@@ -32,10 +32,15 @@ _UNKNOWN_REASONS = frozenset({
     "scheduler_unavailable", "receipt_store_unavailable", "unreadable_receipt",
     "check_unavailable", "not_finished", "try_number_out_of_range", "deployment_unknown",
     "may_have_reattached", "tries_out_of_order", "loop_unknown", "loop_rerun",
-    "iterations_out_of_order", "loop_region_unknown",
+    "iterations_out_of_order", "loop_region_unknown", "capsule_limit_reached",
 })
 #: A task instance asks for one capsule per try; this bounds that work.
 _MAX_TRIES = 1000
+#: Capsules that one call checks, each with up to two ``nova`` processes: room for several
+#: tasks at Airflow's default limit of 1024 map indexes, with retries.
+_MAX_CAPSULES = 10_000
+#: In place of a reason: the limit was reached before this capsule. Never in a finding.
+_NOT_CHECKED = "not checked"
 #: How many unreadable receipts a finding names.
 _MAX_NAMED = 3
 #: How many findings, and how many references, ``Report.to_dict`` writes.
@@ -101,7 +106,8 @@ class Finding:
     map_index: int | None = None
     try_number: int | None = None
     detail: str | None = None
-    """For a person: what to look at. Only ``unreadable_receipt`` has one."""
+    """For a person: what to look at. ``unreadable_receipt`` and ``capsule_limit_reached``
+    have one."""
     iteration: int | None = None
     """Of a task loop, from 1; None outside a loop, or if it is not known."""
 
@@ -224,6 +230,7 @@ def evaluate(
     dag_run_id: str,
     deployment: str | None = None,
     nova: str | None = None,
+    max_capsules: int = _MAX_CAPSULES,
 ) -> Report:
     """Compare the expected set, the scheduler's view and the capsules on disk.
 
@@ -247,7 +254,17 @@ def evaluate(
     another region or of a rerun, and is never a pass. ``loop_region_unknown`` means that
     the region cannot be compared: the state has none, or the task is mapped, for which
     Airflow reports the region of the expansion instead.
+
+    At most *max_capsules* capsules are checked, because each one is hashed and costs up
+    to two ``nova`` runs. If the run has more, ``capsule_limit_reached`` says how many
+    were left, and the verdict is not ``PASS``. What needs no capsule to be opened, such
+    as ``missing_capsule``, is still found for all of them.
+
+    Raises:
+        ValueError: *max_capsules* is less than 1.
     """
+    if max_capsules < 1:
+        raise ValueError("max_capsules must be at least 1")
     findings: list[Finding] = []
     passed: list[Reference] = []
 
@@ -332,6 +349,7 @@ def evaluate(
             find("unexpected_instance", key)
 
     by_instance: dict[_Instance, list[receipts.Receipt]] = {}
+    checked = unchecked = 0
     for key in expected:
         current = states[key]
         if key[2] and key not in regions:
@@ -378,7 +396,11 @@ def evaluate(
             elif (run_ids[candidates[0].capsule_run_id] > 1
                   or digests[candidates[0].capsule_digest] > 1):
                 reason = "shared_capsule"
+            elif checked >= max_capsules:
+                unchecked += 1
+                reason = _NOT_CHECKED
             else:
+                checked += 1
                 reason = _check(candidates[0], capsule_root, policy, nova)
             reasons[number] = reason
             if reason is None:
@@ -391,12 +413,20 @@ def evaluate(
         if not receipts.tries_in_order(good, capsule_root):
             find("tries_out_of_order", key)
         by_instance.setdefault(key[:2], []).extend(good)
-        reattachable = key[0] in policy.may_reattach and None in reasons.values()
+        # A capsule that was not checked could be the good one.
+        reattachable = key[0] in policy.may_reattach and not {None, _NOT_CHECKED}.isdisjoint(
+            reasons.values()
+        )
         for number, reason in reasons.items():
             if reason == "missing_capsule" and reattachable:
                 reason = "may_have_reattached"
-            if reason:
+            if reason and reason != _NOT_CHECKED:
                 find(reason, key, number)
+    if unchecked:
+        findings.append(Finding(
+            "capsule_limit_reached",
+            detail=f"{unchecked} capsules not checked, max_capsules is {max_capsules}",
+        ))
     for instance, mine in by_instance.items():
         if not receipts.iterations_in_order(mine, capsule_root):
             findings.append(Finding("iterations_out_of_order", *instance))

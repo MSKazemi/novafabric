@@ -469,6 +469,33 @@ def test_a_start_is_read_from_a_plain_file_only(tmp_path: Path, kind: str) -> No
     assert (done.stdout, done.stderr) == ("False\n", "")
 
 
+@pytest.mark.parametrize("how", ["absolute", "dots", "link", "link loop", "nul"])
+def test_no_start_is_read_outside_the_capsule_root(tmp_path: Path, how: str) -> None:
+    """For a caller that did not ask ``check_receipt`` first."""
+    capsules, store = _roots(tmp_path)
+    found = []
+    for number, root in ((1, capsules), (2, tmp_path / "theirs")):
+        capsule = _capsule(root, f"RUN{number}")
+        (capsule / "capsule.yaml").write_text(
+            f"created_at: '2027-01-04T00:00:0{number}Z'\n", encoding="utf-8")
+        found.append(_record(store, root, capsule, replace(ATTEMPT, try_number=number)))
+    path = {
+        "absolute": str(capsule),
+        "dots": "../theirs/attempt/RUN2",
+        "link": "linked/RUN2",
+        "link loop": "loop/RUN2",
+        "nul": "attempt/\0/RUN2",
+    }[how]
+    (capsules / "linked").symlink_to(tmp_path / "theirs" / "attempt")
+    (capsules / "loop").symlink_to(capsules / "loop")
+    found[1] = replace(found[1], capsule_path=path)
+    assert receipts.tries_in_order(found, str(capsules)) is False
+    # The same capsule below the root is read.
+    shutil.copytree(capsule, capsules / "attempt" / "RUN2")
+    found[1] = replace(found[1], capsule_path="attempt/RUN2")
+    assert receipts.tries_in_order(found, str(capsules)) is True
+
+
 LOOP = evidence.Loop("0198c0de-0000-7000-8000-000000000001", 1, 2)
 
 

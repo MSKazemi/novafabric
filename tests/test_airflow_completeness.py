@@ -70,7 +70,7 @@ class _Run:
         return capsule
 
     def evaluate(
-        self, states: object = "same", **policy: object
+        self, states: object = "same", *, limit: int | None = None, **policy: object
     ) -> completeness.Report:
         return completeness.evaluate(
             completeness.Policy(expected=EXPECTED, **policy),  # type: ignore[arg-type]
@@ -79,6 +79,7 @@ class _Run:
             str(self.store),
             nova=self.nova,
             **RUN,
+            **({} if limit is None else {"max_capsules": limit}),  # type: ignore[arg-type]
         )
 
 
@@ -237,6 +238,48 @@ def test_exchanged_tries_are_not_a_pass(tmp_path: Path) -> None:
     # Not FAIL: a wrong clock on one worker looks the same.
     assert report.verdict == completeness.UNKNOWN
     assert report.findings == (completeness.Finding("tries_out_of_order", "plan", -1),)
+
+
+@pytest.mark.parametrize("limit", [1, 3, 4])
+def test_the_number_of_nova_runs_has_a_limit(tmp_path: Path, limit: int) -> None:
+    run = _Run(tmp_path)  # four capsules, two nova runs for each
+    calls = tmp_path / "calls"
+    Path(run.nova).write_text(f'#!/bin/sh\necho "$1" >> "{calls}"\n', encoding="utf-8")
+    report = run.evaluate(limit=limit)
+    assert calls.read_text(encoding="utf-8").split() == ["validate", "verify"] * limit
+    assert len(report.evidence) == limit
+    if limit == 4:
+        assert (report.verdict, report.findings) == (completeness.PASS, ())
+        return
+    assert report.verdict == completeness.UNKNOWN
+    assert report.findings == (completeness.Finding(
+        "capsule_limit_reached",
+        detail=f"{4 - limit} capsules not checked, max_capsules is {limit}"),)
+    with pytest.raises(completeness.EvidenceIncompleteError, match="capsules not checked"):
+        completeness.require_pass(report)
+
+
+def test_a_missing_capsule_is_found_beyond_the_limit(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    run.add("work", 1, 2)
+    run.states[2] = replace(run.states[2], try_number=2)
+    shutil.rmtree(run.store / evidence.Attempt("d", "r", "work", 1, 1).directory_name())
+    # The limit is used up by both tries of plan and by work 0.
+    report = run.evaluate(limit=3)
+    assert report.verdict == completeness.FAIL
+    assert _reasons(report) == {
+        ("work", 1, "missing_capsule"), (None, None, "capsule_limit_reached")}
+    # The try that was not checked may have a good capsule, which would cover both.
+    report = run.evaluate(limit=3, may_reattach=frozenset({"work"}))
+    assert report.verdict == completeness.UNKNOWN
+    assert _reasons(report) == {
+        ("work", 1, "may_have_reattached"), (None, None, "capsule_limit_reached")}
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_limit_that_checks_nothing_is_refused(tmp_path: Path, limit: int) -> None:
+    with pytest.raises(ValueError, match="max_capsules"):
+        _Run(tmp_path).evaluate(limit=limit)
 
 
 def test_unexpected_children_and_tries_fail(tmp_path: Path) -> None:

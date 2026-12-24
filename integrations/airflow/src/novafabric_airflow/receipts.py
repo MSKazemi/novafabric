@@ -423,28 +423,48 @@ def scan_run(
     return tuple(found), tuple(unknown), tuple(rejected)
 
 
+def _capsule_of(receipt: Receipt, capsule_root: str) -> Path | None:
+    """The receipt's capsule, or None if it is not below *capsule_root*.
+
+    A receipt is unsigned, so its path can be absolute, climb out with ``..`` or go
+    through a link.
+
+    Raises:
+        OSError, ValueError, RuntimeError: the path cannot be resolved. RuntimeError is
+            a loop of links, on Python 3.12.
+    """
+    root = Path(capsule_root).resolve(strict=True)
+    capsule = (root / receipt.capsule_path).resolve(strict=True)
+    if not capsule.is_relative_to(root) or capsule.name != receipt.capsule_run_id:
+        return None
+    return capsule
+
+
 def check_receipt(receipt: Receipt, capsule_root: str) -> str:
     """``verified``, ``mismatch`` or ``unavailable``: the digest against the disk.
 
     Not a signature or seal check; see ``nova verify`` for that.
     """
     try:
-        root = Path(capsule_root).resolve(strict=True)
-        capsule = (root / receipt.capsule_path).resolve(strict=True)
-        if not capsule.is_relative_to(root) or capsule.name != receipt.capsule_run_id:
+        capsule = _capsule_of(receipt, capsule_root)
+        if capsule is None:
             return UNAVAILABLE
         actual = capsule_digest(capsule)
-    except (OSError, ValueError, RuntimeError):  # RuntimeError: a loop of links, Python 3.12
+    except (OSError, ValueError, RuntimeError):
         return UNAVAILABLE
     return VERIFIED if actual == receipt.capsule_digest else MISMATCH
 
 
 def _started(receipt: Receipt, capsule_root: str) -> datetime | None:
     """When the capsule says its run started, or None if that cannot be read."""
-    path = Path(capsule_root) / receipt.capsule_path / "capsule.yaml"
     try:
+        capsule = _capsule_of(receipt, capsule_root)
+        if capsule is None:
+            return None
         # Whoever can write the capsule root chose this file: a FIFO must not block.
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        descriptor = os.open(
+            capsule / "capsule.yaml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        )
         with os.fdopen(descriptor, "rb") as handle:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 return None
@@ -453,7 +473,7 @@ def _started(receipt: Receipt, capsule_root: str) -> datetime | None:
             return None
         ((_, value),) = _STARTED_RE.findall(raw.decode("utf-8"))
         started = datetime.fromisoformat(value)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return None
     return started if started.tzinfo is not None else None
 
@@ -464,8 +484,9 @@ def tries_in_order(found: Iterable[Receipt], capsule_root: str) -> bool:
     A capsule does not name its try, and a receipt is unsigned, so capsules that were
     exchanged between tries still verify. Their start times are under the seal, and
     Airflow starts a try only after the one before. False also when a start cannot be
-    read, and when the clocks of two workers disagree by more than the time between the
-    tries: it is a reason to look, not a proof. Check seals and digests separately.
+    read, when a capsule is not below *capsule_root*, and when the clocks of two workers
+    disagree by more than the time between the tries: it is a reason to look, not a
+    proof. Check seals and digests separately.
 
     One try alone is always in order: a capsule of another task is not noticed here.
     """
