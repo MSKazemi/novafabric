@@ -2,8 +2,11 @@
 section: Security
 ---
 
-- **A server export that is killed no longer leaves a copy of the capsule in the temporary folder**
-  (works today). The dashboard's cart and single-run exports and `POST /v0/evidence` now work in
-  `.export-staging/` (mode `0700`) inside the evidence folder. The next export there, or the next
-  start of `nova serve`, removes what a killed one left and does not touch a running export. A
-  finished cart bundle that the audit log already names is moved into place instead.
+- **An evidence export that is killed no longer leaves a copy of the capsule in the temporary
+  folder** (works today). The dashboard's exports, `POST /v0/evidence` and `nova export-evidence`
+  work in `.export-staging/` (readable by its owner only) inside the evidence folder, and the next
+  export removes what a killed one left. If that folder cannot be used, `nova export-evidence` uses
+  the system's temporary folder and says so on stderr. Deleting a run reports
+  `evidence-export-staging` under `not_erased` when a staged copy holds, or may hold, that run.
+- **`nova export-evidence --timestamp` writes its new copy under a random private name** and never
+  follows a link (experimental).
