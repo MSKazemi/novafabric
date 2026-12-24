@@ -30,8 +30,8 @@ from novafabric.capture._control_sequences import (
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
-    CREDENTIAL_PARAMS,
     NESTED_CREDENTIAL_PARAMS,
+    RECORDED_CREDENTIAL_PARAMS,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,7 +78,9 @@ PACK_NAME = "gitleaks-core-v0"
 #        follows the `@` shows a login. It leaves `name:tag/path@ref` references and the
 #        placeholder of a port (`$PORT`, `{{port}}`, `%(port)s`) readable.
 # 0.14.0: `named-secret-value`, a value of unknown shape directly after a name such as
-#        `api_key=`, `password:` or `client_secret=` in plain text.
+#        `api_key=`, `password:` or `client_secret=` in plain text. `url-credential` and
+#        `url-access-token` read a name with an index (`key[]=`) or percent-encoded letters
+#        (`k%65y=`), or after a `;` (`?a=1;key=`); `url-credential` also reads `auth=`.
 PACK_VERSION = "0.14.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
@@ -283,8 +285,38 @@ _BEARER = (
 )
 #: What precedes a query or fragment parameter name; ``&amp;`` in HTML and XML.
 _URL_PARAM_START = r"(?:[?&#]|\\u0026)(?:amp;)?"
+#: The parameters before a ``;`` some servers read as a separator (``?a=1;key=…``). The
+#: first must be a ``name=value``: ``&quot;key=`` is HTML text, not a query. It holds no
+#: character a parameter starts after, so no part of a text is read from two starts, and
+#: it is tried last: a credential before the ``;`` is masked first, with all that follows.
+_PART = r"[^?&#;\s\"'\\<>]"
+_AFTER_SEMICOLON = rf"(?:[^?&#;=\s\"'\\<>]++={_PART}*+;(?:{_PART}*+;)*?)??"
+_INDEX = r"(?:\[|%5b)[0-9]*+(?:\]|%5d)"
+
+
+def _parameter_names(names: Iterable[str]) -> str:
+    """Any of *names* before its ``=``: plain, percent-encoded in part, or with an index.
+
+    The encoded spelling is tried only where a ``%`` is near, so that the many other
+    parameters of a text cost one alternation, not two.
+    """
+    plain = tuple(names)
+
+    def encoded(char: str) -> str:
+        if char.isdigit():
+            return char
+        codes = dict.fromkeys(f"{ord(c):02x}" for c in (char.lower(), char.upper()))
+        return f"(?:{re.escape(char)}|%(?:{'|'.join(codes)}))"
+
+    spelled = "|".join("".join(map(encoded, name)) for name in plain)
+    return (
+        f"(?:(?:{'|'.join(map(re.escape, plain))})"
+        f"|(?=[a-z0-9_-]{{0,32}}+%)(?:{spelled}))(?:{_INDEX})*+="
+    )
+
+
 _URL_ACCESS_TOKEN = (
-    _URL_PARAM_START + r"(?i:access_token)="
+    _URL_PARAM_START + _AFTER_SEMICOLON + "(?i:" + _parameter_names(["access_token"]) + ")"
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
 )
 # The other credential parameters, named in :mod:`_url_params`. An exception message
@@ -298,18 +330,17 @@ _URL_ACCESS_TOKEN = (
 # also an assignment in code. The runs are possessive and hold no character a parameter
 # starts after, so the scan stays linear.
 _NESTED_NAMES = "(?:" + "|".join(re.escape(n) for n in NESTED_CREDENTIAL_PARAMS) + ")"
-_NAME_RUN = r"(?:[^?&#=\s\"'\\<>\[\]%]|%(?!5[bd]))*+"
-_INDEX = r"(?:\[|%5b)[0-9]*+(?:\]|%5d)"
+_NAME_RUN = r"(?:[^?&#;=\s\"'\\<>\[\]%]|%(?!5[bd]))*+"
 _INNERMOST = rf"(?:\[|%5b){_NESTED_NAMES}(?:\]|%5d)(?:{_INDEX})*+="
-_NESTED_CREDENTIAL = (
-    rf"%5b{_NESTED_NAMES}%5d(?:{_INDEX})*+="
-    rf"|{_URL_PARAM_START}(?:{_NESTED_NAMES}(?:{_INDEX})++="
-    rf"|{_NAME_RUN}(?:(?!{_INNERMOST})(?:\[|%5b){_NAME_RUN}(?:\]|%5d))*+{_INNERMOST})"
-)
 _URL_CREDENTIAL = (
-    rf"(?:(?i:{_NESTED_CREDENTIAL})|" + _URL_PARAM_START + r"(?i:(?:"
-    + "|".join(re.escape(n) for n in CREDENTIAL_PARAMS if n not in ("access_token", "code"))
-    + rf")=|code=(?=[^&#\s\"'\\<>]{{{CODE_MIN_CHARS}}})))"
+    rf"(?:(?i:%5b{_NESTED_NAMES}%5d(?:{_INDEX})*+=)"
+    rf"|{_URL_PARAM_START}{_AFTER_SEMICOLON}(?i:"
+    + _parameter_names(
+        n for n in RECORDED_CREDENTIAL_PARAMS if n not in ("access_token", "code")
+    )
+    + "|" + _parameter_names(["code"]) + rf"(?=[^&#\s\"'\\<>]{{{CODE_MIN_CHARS}}})"
+    rf"|{_NESTED_NAMES}(?:{_INDEX})++="
+    rf"|{_NAME_RUN}(?:(?!{_INNERMOST})(?:\[|%5b){_NAME_RUN}(?:\]|%5d))*+{_INNERMOST}))"
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
 )
 

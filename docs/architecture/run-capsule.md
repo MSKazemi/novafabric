@@ -512,7 +512,8 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
 more), in any text such as an exception message, and from pack 0.12.2 (works today) the value
 of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`), and from
 pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
-`session_token`, `secret_key` and `x-goog-credential`; from pack 0.14.0 (works today) a value directly after
+`session_token`, `secret_key` and `x-goog-credential`; from pack 0.14.0 (works today) `auth`, and a name with an
+index (`?key[]=`), percent-encoded letters (`?k%65y=`) or a `;` before it (`?a=1;key=`), and a value directly after
 a name (rule `named-secret-value`, below). Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".

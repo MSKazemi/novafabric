@@ -315,9 +315,11 @@ shape (works today). The names, in any letter case, are `key`, `api_key`, `apike
 `passphrase`, `password_confirmation`, `confirm_password`, `current_password`,
 `new_password`, `old_password`, `private_key` and `secret_key`, then `sig`, `signature`,
 `x-amz-credential`, `x-amz-security-token`, `x-amz-signature`, `x-goog-signature`, from pack
-0.12.3 `x-goog-credential`, and `code` when its value is 16 characters or more (a shorter `code`
+0.12.3 `x-goog-credential`, from pack 0.14.0 `auth`, and `code` when its value is 16 characters or more (a shorter `code`
 is usually a status or country code, and is kept). A name is also read after an HTML or XML
-`&amp;` separator. A nested parameter counts by its innermost name (works today):
+`&amp;` separator, and from pack 0.14.0 (works today) with an index (`key[]`, `key[0]`), with
+percent-encoded characters (`k%65y`) and after a `;` that separates parameters (`?a=1;key=…`); the
+value then runs to the next `&`. A nested parameter counts by its innermost name (works today):
 `user[password]`, `auth[token]` and `token[]` are masked, `token_filter[status]` is kept. A
 nested `key` or `code` (`filter[key]`) is kept too, as it usually holds a plain name.
 
@@ -333,7 +335,8 @@ nested `key` or `code` (`filter[key]`) is kept too, as it usually holds a plain 
   `url-credential` rule (pack 0.12.0; `access_token` has its own rule) masks them after `?`,
   `&` or `#`. It reads a value up to the next `&`, `#`, space, quote, backslash, `<` or `>`,
   and keeps one that is shorter than 8 characters, starts with `{`, `}`, `[`, `]`, `$` or
-  `*` (a placeholder), or is under a name with other percent-encoded characters. A binary
+  `*` (a placeholder), or is under a nested name with percent-encoded characters other than its
+  brackets. A `;` counts as a separator there only after a `name=value` that follows `?`, `&` or `#`. A binary
   artifact with a match is left out of the capsule, as for the other name-anchored rules. A
   nested name with percent-encoded brackets (`user%5Bpassword%5D=`) is also read without a
   separator before it, as the first parameter of a form body; one with plain brackets is not (from pack 0.12.2).

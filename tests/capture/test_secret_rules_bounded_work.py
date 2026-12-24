@@ -141,11 +141,16 @@ def test_every_planted_secret_is_redacted_across_pieces(small_limits: None, seed
 def test_the_ids_of_pieces_are_those_of_the_whole_text(small_limits: None) -> None:
     rng = random.Random(5)
     text, _ = _soup(rng, 12_000)
+    # A rule that yields is not reported where a more specific one masks the value.
+    masked_by = {_key(match)[2] for match in secrets._piece_matches(text, _RULES)}
     whole = [
         str(rule["id"])
         for rule in _RULES
-        if rule["pattern"].search(text)
-        or next(secrets._view_spans(rule, secrets.View(text)), None) is not None
+        if (not rule.get("yields") or rule["id"] in masked_by)
+        and (
+            rule["pattern"].search(text)
+            or next(secrets._view_spans(rule, secrets.View(text)), None) is not None
+        )
     ]
     assert scan_text_rule_ids(text) == whole
 
