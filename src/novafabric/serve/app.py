@@ -14780,10 +14780,10 @@ def _evidence_facts(
 
     from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
     from novafabric._capsule_incomplete import (  # noqa: PLC0415
-        capsule_jsonl_streams,
         incomplete_capsule_kind,
         incomplete_capsule_message,
         not_json_lines,
+        streams_to_check,
     )
     from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits  # noqa: PLC0415
     from novafabric.serve.run_detail_read import read_bounded_file  # noqa: PLC0415
@@ -14818,10 +14818,12 @@ def _evidence_facts(
     for root, _dirs, files in os.walk(cdir / "inputs", followlinks=False):
         inputs += sum(1 for name in files if not os.path.islink(os.path.join(root, name)))
 
-    # None: a stream could not be read, or is over a bound, so nobody looked.
+    # None: a stream could not be read, is over a bound or was left out of the list,
+    # so nobody looked.
     not_json = 0
-    all_read = True
-    for stream in capsule_jsonl_streams(cdir):
+    streams, left_out = streams_to_check(cdir)
+    all_read = left_out is None
+    for stream in streams if all_read else []:
         data = _bytes(stream)
         if data is None:
             all_read = False

@@ -18,7 +18,7 @@ The capture writers now remove such a partial record
 (:mod:`novafabric.capture._line_append`), but a capsule written before that, or
 by a process killed mid-write, can still end in one. :func:`torn_jsonl_streams`
 finds such a final line, and ``nova validate``, ``nova replay`` and
-``nova diff`` report it. A whole line that does not parse (a writer outside the
+``nova diff`` report it. A whole line that is not a JSON object (a writer outside the
 capture writers glued its record onto a partial one, or an interrupted record a
 later append moved off the final line by starting a new line after it) is
 counted by :func:`unparseable_whole_lines`. ``nova validate`` fails it in a
@@ -411,17 +411,44 @@ def capsule_jsonl_streams(capsule_dir: Path) -> list[str]:
     """Names of the capsule-root ``*.jsonl`` regular files (no link), sorted.
 
     At most :data:`_MAX_STREAMS_CHECKED` names. Never raises (an unreadable
-    directory answers ``[]``).
+    directory answers ``[]``). A caller that says something about *every* stream
+    needs :func:`streams_to_check`, which also says what was left out.
     """
+    return streams_to_check(capsule_dir)[0]
+
+
+def streams_to_check(capsule_dir: Path) -> tuple[list[str], str | None]:
+    """:func:`capsule_jsonl_streams`, and what is not in that list, or None.
+
+    The second value is a statement for a report: ``*.jsonl`` names over the limit,
+    ones that are no regular file (a link, FIFO or directory: no reader opens it), or
+    a directory that cannot be listed. It holds counts only, never a name. A capsule
+    directory that does not exist leaves nothing out. Never raises.
+    """
+    names: list[str] = []
+    special = 0
     try:
         with os.scandir(capsule_dir) as it:
-            names = sorted(
-                e.name for e in it
-                if e.name.endswith(".jsonl") and e.is_file(follow_symlinks=False)
-            )
+            for entry in it:
+                if not entry.name.endswith(".jsonl"):
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    names.append(entry.name)
+                else:
+                    special += 1
+    except FileNotFoundError:
+        return [], None
     except (OSError, ValueError):
-        return []
-    return names[:_MAX_STREAMS_CHECKED]
+        return [], "the capsule directory could not be listed"
+    left_out = []
+    if special:
+        left_out.append(f"{special} stream(s) are not regular files and were not read")
+    if len(names) > _MAX_STREAMS_CHECKED:
+        left_out.append(
+            f"{len(names) - _MAX_STREAMS_CHECKED} stream file(s) were not looked at "
+            f"(at most {_MAX_STREAMS_CHECKED} are)"
+        )
+    return sorted(names)[:_MAX_STREAMS_CHECKED], "; ".join(left_out) or None
 
 
 def torn_jsonl_streams(capsule_dir: Path) -> list[str]:
@@ -443,11 +470,11 @@ def torn_stream_message(name: str) -> str:
 
 
 def unparseable_whole_lines(capsule_dir: Path, name: str) -> tuple[int, int | None]:
-    """``(count, first line number)`` of newline-terminated lines of *name* that do not parse.
+    """``(count, first line number)`` of the lines of *name* that are not JSON objects.
 
-    Blank lines are not counted, and neither is an unterminated final line
-    (:func:`torn_final_line` reports that one). A line nested deeper than the
-    JSON decoder allows counts as not parsing. The stream is read line by line,
+    Blank lines are not counted, and neither is an unterminated final line that does
+    not parse (:func:`torn_final_line` reports that one). A line nested deeper than
+    the JSON decoder allows counts as not parsing. The stream is read line by line,
     never followed through a link. A missing or unreadable stream answers
     ``(0, None)`` (:func:`scan_whole_lines` tells the two apart). Never raises.
     """
@@ -463,19 +490,17 @@ def scan_whole_lines(capsule_dir: Path, name: str) -> tuple[int, int | None, str
     but could not be opened or read (permissions, a link or special file, an I/O
     error) -- what ``nova validate`` fails for a strict stream. Never raises.
     """
-    count, numbers, unreadable = _scan(capsule_dir, name, torn_too=False)
+    count, numbers, unreadable = scan_lines(capsule_dir, name, torn_too=False)
     return count, numbers[0] if numbers else None, unreadable
 
 
-def unparseable_line_numbers(capsule_dir: Path, name: str) -> tuple[int, list[int]]:
-    """:func:`unparseable_whole_lines` with the first :data:`MAX_LINE_NUMBERS` line numbers."""
-    count, numbers, _unreadable = _scan(capsule_dir, name, torn_too=False)
-    return count, numbers
-
-
-def _scan(
+def scan_lines(
     capsule_dir: Path, name: str, *, torn_too: bool
 ) -> tuple[int, list[int], str | None]:
+    """:func:`scan_whole_lines` with the first :data:`MAX_LINE_NUMBERS` line numbers.
+
+    With *torn_too* a final line that is a partial record is counted as well.
+    """
     from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file  # noqa: PLC0415
 
     try:
@@ -488,19 +513,23 @@ def _scan(
 
 
 def not_json_lines(lines: Iterable[bytes], *, torn_too: bool) -> tuple[int, list[int]]:
-    """How many of *lines* are not JSON, and the numbers of the first of them.
+    """How many of *lines* are not JSON objects, and the numbers of the first of them.
 
-    A blank line is not counted. A final line with no newline is judged only with
-    *torn_too*. Raises only what reading *lines* raises.
+    Every record is an object, and readers skip any other value (``null``, ``7``), so
+    such a line holds no record either. A blank line is not counted. A final line with
+    no newline that does not parse is counted only with *torn_too*. Raises only what
+    reading *lines* raises.
     """
     count = 0
     numbers: list[int] = []
     for number, raw in enumerate(lines, start=1):
-        if not raw.strip() or not (torn_too or raw.endswith(b"\n")):
+        if not raw.strip():
             continue
         try:
-            json.loads(raw.decode("utf-8"))
+            broken = not isinstance(json.loads(raw.decode("utf-8")), dict)
         except (UnicodeDecodeError, ValueError, RecursionError):
+            broken = torn_too or raw.endswith(b"\n")
+        if broken:
             count += 1
             if len(numbers) < MAX_LINE_NUMBERS:
                 numbers.append(number)
@@ -510,21 +539,24 @@ def not_json_lines(lines: Iterable[bytes], *, torn_too: bool) -> tuple[int, list
 def record_incomplete_reason(capsule_dir: Path) -> str | None:
     """Why no report may call the record of *capsule_dir* complete, or None.
 
-    Either the capture stopped part way, or a capsule-root stream holds a line that is
-    not JSON (a torn final line counts): that record is lost to every reader. The text
+    The capture stopped part way; or a capsule-root stream holds a line that is not a
+    JSON object (a torn final line counts), which is lost to every reader; or a stream
+    could not be read or was not looked at, so nobody knows what it holds. The text
     holds counts only, never a name from the capsule. None does not mean that the
-    record is complete. Reads every stream; never raises.
+    record is complete. Reads at most :data:`_MAX_STREAMS_CHECKED` streams; never raises.
     """
     if incomplete_capsule_kind(capsule_dir) is not None:
         return CAPTURE_INCOMPLETE_REASON
-    counts = [
-        _scan(capsule_dir, name, torn_too=True)[0]
-        for name in capsule_jsonl_streams(capsule_dir)
-    ]
-    files = sum(1 for n in counts if n)
-    if not files:
+    names, left_out = streams_to_check(capsule_dir)
+    scans = [scan_lines(capsule_dir, name, torn_too=True) for name in names]
+    found = []
+    if files := sum(1 for count, _, _ in scans if count):
+        lines = sum(count for count, _, _ in scans)
+        found.append(f"{lines} line(s) in {files} stream file(s) are not valid JSON objects")
+    if unread := sum(1 for _, _, unreadable in scans if unreadable is not None):
+        found.append(f"{unread} stream file(s) could not be read")
+    if left_out is not None:
+        found.append(left_out)
+    if not found:
         return None
-    return (
-        f"unreadable_lines: {sum(counts)} line(s) in {files} stream file(s) are not valid "
-        "JSON, so the record of this run is not complete"
-    )
+    return f"unreadable_lines: {'; '.join(found)}, so the record of this run is not complete"

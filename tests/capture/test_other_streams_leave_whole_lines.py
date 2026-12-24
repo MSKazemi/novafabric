@@ -486,7 +486,7 @@ def test_nova_validate_warns_about_exactly_the_healed_line(tmp_path: Path) -> No
         _line_append.append_line(f, b'{"path":"/c"}\n')
     result = CliRunner().invoke(app, ["validate", str(capsule)])
     flat = " ".join(result.output.split())
-    assert "file_events.jsonl: 1 line(s) are not valid JSON (first at line 2)" in flat, flat
+    assert "file_events.jsonl: 1 line(s) are not valid JSON objects (first at line 2)" in flat, flat
     assert "partial record" not in flat, flat
 
 

@@ -110,7 +110,7 @@ describe('redaction, recorded inputs and completeness rows', () => {
   });
 
   it.each([
-    [2, '2 line(s) of the record are not valid JSON'],
+    [2, '2 line(s) of the record are not valid JSON objects'],
     [null, 'was not checked'],
     [undefined, 'was not checked'],
   ])('never passes completeness when unreadable_lines is %s', (unreadable_lines, reason) => {

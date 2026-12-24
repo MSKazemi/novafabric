@@ -37,6 +37,7 @@ from novafabric.capture._locks import CaptureLock
 from novafabric.capture._mcp_offer import (
     UNKNOWN_DEFINITION,
     ToolOffers,
+    identity_text,
     server_identity,
 )
 from novafabric.capture._tool_codec import (
@@ -302,11 +303,11 @@ class MCPHook:
                     try:
                         server_info = getattr(result, "serverInfo", None)
                         if server_info is not None:
-                            name = getattr(server_info, "name", None)
-                            version = getattr(server_info, "version", None)
-                            if isinstance(name, str) and name:
+                            name = identity_text(getattr(server_info, "name", None))
+                            version = identity_text(getattr(server_info, "version", None))
+                            if name is not None:
                                 inner_self._nova_server_name = name
-                            if isinstance(version, str) and version:
+                            if version is not None:
                                 inner_self._nova_server_version = version
                     except Exception:  # noqa: BLE001
                         pass
@@ -359,17 +360,45 @@ class MCPHook:
                     # BaseException: a call cancelled by a timeout or a cancel
                     # scope (CancelledError) was still sent and may have acted.
                     duration_ms = int((time.monotonic() - t0) * 1000)
-                    definition = (
-                        offers.digest(name, before=ticket)
-                        if offers is not None else UNKNOWN_DEFINITION
-                    )
+                    definition = UNKNOWN_DEFINITION
+                    try:
+                        # A cancelled call is not held up any further.
+                        if offers is not None:
+                            definition = (
+                                await offers.digest_async(name, before=ticket)
+                                if isinstance(exc, Exception)
+                                else offers.digest(name, before=ticket, wait_s=0.0)
+                            )
+                    finally:
+                        # Also when the wait is cancelled: the call was made.
+                        hook_self._record_safely(
+                            name,
+                            hook_self._record_error,
+                            inner_self=inner_self,
+                            name=name,
+                            arguments=arguments,
+                            exc=exc,
+                            retry_params=retry_params,
+                            definition=definition,
+                            request_id=request_id,
+                            started=started,
+                            finished=_now(),
+                            duration_ms=duration_ms,
+                        )
+                    raise
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                definition = UNKNOWN_DEFINITION
+                try:
+                    if offers is not None:
+                        definition = await offers.digest_async(name, before=ticket)
+                finally:
                     hook_self._record_safely(
                         name,
-                        hook_self._record_error,
+                        hook_self._record_success,
                         inner_self=inner_self,
                         name=name,
                         arguments=arguments,
-                        exc=exc,
+                        response=response,
                         retry_params=retry_params,
                         definition=definition,
                         request_id=request_id,
@@ -377,26 +406,6 @@ class MCPHook:
                         finished=_now(),
                         duration_ms=duration_ms,
                     )
-                    raise
-                duration_ms = int((time.monotonic() - t0) * 1000)
-                definition = (
-                    offers.digest(name, before=ticket)
-                    if offers is not None else UNKNOWN_DEFINITION
-                )
-                hook_self._record_safely(
-                    name,
-                    hook_self._record_success,
-                    inner_self=inner_self,
-                    name=name,
-                    arguments=arguments,
-                    response=response,
-                    retry_params=retry_params,
-                    definition=definition,
-                    request_id=request_id,
-                    started=started,
-                    finished=_now(),
-                    duration_ms=duration_ms,
-                )
                 return response
 
             target.call_tool = patched_call_tool
@@ -524,12 +533,11 @@ class MCPHook:
         held = getattr(
             getattr(inner_self, "server_info", None), attr.removeprefix("server_"), None
         )
-        if isinstance(held, str) and held:
-            return held
-        value = getattr(inner_self, attr, None)
-        if isinstance(value, str) and value:
-            return value
-        return fallback
+        return (
+            identity_text(held)
+            or identity_text(getattr(inner_self, attr, None))
+            or fallback
+        )
 
     def _base_record(
         self,

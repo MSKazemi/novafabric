@@ -19,14 +19,14 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import (
     STRICT_STREAM_FILES,
-    capsule_jsonl_streams,
     capsule_streams_present,
     manifest_marks_incomplete,
+    scan_lines,
     scan_whole_lines,
+    streams_to_check,
     torn_final_line,
     torn_jsonl_streams,
     torn_stream_message,
-    unparseable_line_numbers,
 )
 from novafabric._oneline import visible
 from novafabric.cli._capsule_ref import (
@@ -220,7 +220,7 @@ def _strict_stream_errors(capsule_dir: Path) -> list[str]:
     """Errors for the strict streams other than ``lineage.jsonl`` (checked on its own).
 
     Each one present is checked by name, never through the 64-stream cap of
-    :func:`capsule_jsonl_streams`. A whole line that is not valid JSON is an
+    :func:`capsule_jsonl_streams`. A whole line that is not a JSON object is an
     error: the score and comment readers, ``nova diff`` and the query indexer
     refuse a ``scores.jsonl`` or ``comments.jsonl`` holding one, and
     ``attestations.jsonl`` holds evidence records only its strict append path
@@ -254,7 +254,7 @@ def _strict_stream_errors(capsule_dir: Path) -> list[str]:
             )
         elif count:
             errors.append(
-                f"{name}: {count} line(s) are not valid JSON (first at line {first}); "
+                f"{name}: {count} line(s) are not valid JSON objects (first at line {first}); "
                 "a strict stream holds only whole JSON records"
             )
     return errors
@@ -333,25 +333,41 @@ def _validate_capsule(capsule_dir: Path) -> None:
     except Exception as exc:  # noqa: BLE001 — surface, don't crash validation
         errors.append(f"model-calls.jsonl: media integrity check failed: {exc}")
 
-    # Whole lines of a capsule-root stream that are not valid JSON -- a record
+    # Whole lines of a capsule-root stream that are not JSON objects -- a record
     # glued onto a partial one, or an interrupted record a later append moved
     # off the final line. In a strict stream it is an error (see
     # _strict_stream_errors); elsewhere it stays advisory, because those
     # readers skip such a line. An unterminated final line is not counted
     # here: the torn-stream check above reports it. lineage.jsonl has its own
-    # per-line check above. Bounded by capsule_jsonl_streams (at most 64).
+    # per-line check above. Bounded by streams_to_check (at most 64), and what it
+    # leaves out, or what cannot be read, is said: silence would read as whole.
     errors.extend(_strict_stream_errors(capsule_dir))
     stream_warnings: list[str] = []
     lost_lines = 0
-    for name in capsule_jsonl_streams(capsule_dir):
+    all_read = True
+    names, left_out = streams_to_check(capsule_dir)
+    if left_out is not None:
+        all_read = False
+        stream_warnings.append(
+            f"{left_out}. Whether the record of this run is complete is not known"
+        )
+    for name in names:
         if name in STRICT_STREAM_FILES:
             continue
-        count, numbers = unparseable_line_numbers(capsule_dir, name)
+        count, numbers, unreadable = scan_lines(capsule_dir, name, torn_too=False)
+        if unreadable is not None:
+            all_read = False
+            stream_warnings.append(
+                f"{name}: present but could not be read ({unreadable}). "
+                "The record of this run is not complete"
+            )
+            continue
         if count:
             lost_lines += count
             more = f" and {count - len(numbers)} more" if count > len(numbers) else ""
             stream_warnings.append(
-                f"{name}: {count} line(s) are not valid JSON (first at line {numbers[0]}). "
+                f"{name}: {count} line(s) are not valid JSON objects "
+                f"(first at line {numbers[0]}). "
                 f"Not read: line(s) {', '.join(map(str, numbers))}{more}. "
                 "The record of this run is not complete"
             )
@@ -381,10 +397,15 @@ def _validate_capsule(capsule_dir: Path) -> None:
         if warning is not None:
             console.print(f"[yellow]⚠[/yellow] {safe(warning)}")
 
+    short = ""
+    if lost_lines:
+        short = f"  not complete: {lost_lines} line(s) not read"
+    elif not all_read:
+        short = "  not known to be complete: not every stream was read"
     console.print(
         f"[green]✓[/green] Valid capsule: {safe(manifest.get('run_id'))}  "
         f"status={safe(manifest.get('status'))}"
-        + (f"  not complete: {lost_lines} line(s) not read" if lost_lines else ""),
+        + short,
         soft_wrap=True,
     )
 

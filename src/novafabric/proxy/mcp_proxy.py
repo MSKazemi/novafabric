@@ -59,6 +59,7 @@ from typing import IO, TYPE_CHECKING, Any, TypeGuard
 from novafabric.capture._mcp_offer import (
     UNKNOWN_DEFINITION,
     ToolOffers,
+    identity_text,
     server_identity,
 )
 from novafabric.capture._tool_codec import MCP_TOOL_DEFINITION_EXT, RECORD_TRUNCATED_EXT
@@ -540,8 +541,8 @@ class MCPProxy:
 
     def _maybe_capture_initialize(self, result: dict[str, Any]) -> None:
         _note_identity(self._state, result)
-        proto = result.get("protocolVersion")
-        if isinstance(proto, str) and proto:
+        proto = identity_text(result.get("protocolVersion"))
+        if proto is not None:
             with self._state.lock:
                 self._state.server.protocol_version = proto
             # R10: note an unfamiliar version but keep forwarding — refusing
@@ -1425,8 +1426,8 @@ class MCPHttpProxy:
     def _capture_initialize(self, result: dict[str, Any]) -> None:
         _note_identity(self._state, result)
         with self._state.lock:
-            proto = result.get("protocolVersion")
-            if isinstance(proto, str) and proto:
+            proto = identity_text(result.get("protocolVersion"))
+            if proto is not None:
                 self._state.server.protocol_version = proto
 
     def run(self) -> int:

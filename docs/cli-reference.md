@@ -1099,6 +1099,7 @@ keeps one list for all its clients, so if the server offers them different defin
 is that of the last one offered to any of them. [`nova diff`](#nova-diff-capsule-a-capsule-b)
 says when it differs between two runs. Replay does not compare it: in a mocked replay `list_tools`
 runs live, and the recorded result is served whatever definition the server offers now.
+A server name, server version or protocol version over 256 characters is cut to 256 and ends in `…`.
 
 **Status: experimental.** `resources/read`, `prompts/get`, and
 `sampling/createMessage` are forwarded but not recorded. Multi-upstream routing and
@@ -10232,23 +10233,25 @@ Smart routing:
   [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
   A capsule-root JSONL stream whose last line is a partial record fails as well
   (`✗ <stream>: the last line is a partial record ...`). A whole line that is not
-  valid JSON depends on the stream (**works today**): in `scores.jsonl`,
+  a JSON object depends on the stream (**works today**): in `scores.jsonl`,
   `comments.jsonl`, `attestations.jsonl` and `lineage.jsonl` it fails validation
-  (exit 1, `✗ <stream>: N line(s) are not valid JSON (first at line M); a strict
+  (exit 1, `✗ <stream>: N line(s) are not valid JSON objects (first at line M); a strict
   stream holds only whole JSON records`). The score and comment readers, `nova diff`
   and the query indexer refuse a `scores.jsonl` or `comments.jsonl` holding such a
   line; `attestations.jsonl` is strict because its records are evidence written only
-  by its append path. The check is for JSON only: a line that is valid JSON but not a
+  by its append path. The check is for JSON objects only: an object that is not a
   valid score or comment record still validates (`lineage.jsonl` lines are also
   checked against the lineage-edge schema). Each strict stream is checked by name,
   however many other streams the capsule holds, and one that is present but cannot
   be read fails too (`✗ <stream>: present but unreadable (...)`).
   In any other capsule-root `*.jsonl` stream it is a warning
-  (`⚠ <stream>: N line(s) are not valid JSON (first at line M). Not read: line(s) M, ....
+  (`⚠ <stream>: N line(s) are not valid JSON objects (first at line M). Not read: line(s) M, ....
   The record of this run is not complete`, with at most ten line numbers) and validation
   still passes (exit 0), because those readers skip the line. The last line then reads
   `✓ Valid capsule: ... not complete: N line(s) not read`: exit 0 says that the capsule's
-  format is valid, not that its record is complete. `nova evidence completeness`, the
+  format is valid, not that its record is complete. A stream that cannot be read, or that was
+  not looked at (at most 64 `*.jsonl` files are), is a warning as well, and the last line then
+  ends in `not known to be complete: not every stream was read`. `nova evidence completeness`, the
   safety case, the Article 12, Annex IV, NIS2, RoPA and NIST AI RMF reports and the
   dashboard's *Capture completeness* check do not call such a run complete either.
 - If `path` is a **directory without `capsule.yaml`** (or `replay_result.yaml`): exit 1
@@ -13735,9 +13738,12 @@ is `partial` (the reason is in `missing_fields`); the HIPAA proof has
 `evidence_status: incomplete` (the reason is in `limitations`); and the NIST AI RMF report has
 no `compliant: true` metric, `completeness: partial` and
 `capsule.yaml:capture_incomplete` in `missing_evidence`, so `export-compliance genai-profile`
-reads no evidence from the capsule. A capsule whose streams hold a line that is not valid JSON
-gets the same treatment, with the reason `unreadable_lines`, in the safety case and in the
-Art. 12, NIS2, Annex IV, Art. 30 and NIST AI RMF reports; the adverse-action and CAT exports
+reads no evidence from the capsule. A capsule whose streams hold a line that is not a JSON
+object, or with a stream that could not be read or was not looked at (at most 64 `*.jsonl` files
+are), gets the same treatment, with the reason `unreadable_lines`, in the safety case and in the
+Art. 12, NIS2, Annex IV, Art. 30 and NIST AI RMF reports. Art. 12, NIS2 and Annex IV refuse
+(exit 1) when `model-calls.jsonl`, `tool-calls.jsonl` or `tool-permission-events.jsonl` is
+present and cannot be read; the adverse-action and CAT exports
 refuse such a line in a file they read. `nova audit` still takes evidence from the lines it
 can read. Exports that take an evidence list from the operator instead
 of a capsule (ISO/IEC 42001, control attestation, GPAI, post-market monitoring, Part 11, model
