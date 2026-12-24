@@ -69,6 +69,7 @@ from novafabric.capture.hooks._otel_genai import (
     safe_response_size,
 )
 from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
+from novafabric.capture.hooks._unlisted_host import note_unlisted_model_call
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
@@ -319,12 +320,19 @@ class AiohttpHook:
     ) -> Any:
         session = getattr(original, "__self__", None)
         opted_in = _bodies_opted_in(get_current_writer(self._writer))
+        claimed = take_claimed_request(str(str_or_url))
         url = (
-            None if take_claimed_request(str(str_or_url))
+            None if claimed
             else self._target_url(session, str_or_url, kwargs.get("params"), opted_in)
         )
         if url is None:
             if original is not None:
+                if not claimed:
+                    # ``json=`` is judged as given: serialising it is the workload's.
+                    note_unlisted_model_call(
+                        _LIBRARY, method, str(str_or_url),
+                        lambda: kwargs.get("json") or kwargs.get("data"),
+                    )
                 with _following(None):
                     return await original(method, str_or_url, **kwargs)
             raise RuntimeError("original _request function required")
