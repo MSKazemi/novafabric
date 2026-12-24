@@ -705,8 +705,10 @@ file or cannot be read is left out of `/api/cost/report`'s capsule total. `total
 `aggregate.notes` then carry `unreadable_runs` (the number of runs left out),
 `notes.cost_is_lower_bound` and `totals.tokens_are_lower_bound` are `true`, and the server log
 names the runs. When no other call in the window has a cost, `cost_usd` is `null` and
-`aggregate.condition` is `absent_contributor`. The ClickHouse branch does not report this:
-such a run is never ingested.
+`aggregate.condition` is `absent_contributor`. The ClickHouse branch reports the same from the
+runs the `nova serve` ingest could not read (`nova.cost_unread_runs`), and adds
+`notes.unreadable_runs_checked: false` when it cannot count them. A run that was ingested
+before its file became unreadable is counted too.
 `/api/cost/report` does not use the runs index: choose a shorter window or one run, or use the
 ClickHouse store.
 

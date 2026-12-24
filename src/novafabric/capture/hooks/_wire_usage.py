@@ -181,6 +181,11 @@ def apply_usage(record: dict[str, Any], chunks: list[str]) -> None:
             for field in ("input_tokens", "output_tokens"):
                 if field in block:
                     record[f"gen_ai.usage.{field}"] = block[field]
+            # ``candidatesTokenCount`` leaves thinking tokens out, and they are output
+            # tokens. ``nova.usage`` keeps both as sent.
+            if provider == "gemini" and {"output_tokens", "reasoning_tokens"} <= set(block):
+                record["gen_ai.usage.output_tokens"] = (
+                    block["output_tokens"] + block["reasoning_tokens"])
         if finish and len(finish) == len(raw):
             record["gen_ai.response.finish_reasons"] = finish
             attach_provider_finish_reasons(record, raw, finish)

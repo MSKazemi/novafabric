@@ -8754,7 +8754,31 @@ def create_app(
                     ch_notes["by_model_truncated_at"] = 50
                 ch_unpriced = list(ch.get("unpriced_models") or [])
                 ch_unpriced_calls = int(ch.get("unpriced_calls") or 0)
-                if checked and ch_unpriced_calls and not ch.get("priced_calls"):
+                ch_left_out: dict[str, Any] = {}
+                if ch.get("unreadable_runs"):
+                    ch_left_out = {"unreadable_runs": ch["unreadable_runs"]}
+                elif ch.get("unreadable_runs", 0) is None:
+                    ch_notes["unreadable_runs_checked"] = False
+                if ch_left_out and not ch.get("priced_calls"):
+                    # A total without those runs is not the total (ADR-0234 D2).
+                    if ch.get("totals"):
+                        ch["totals"]["cost_usd"] = None
+                    ch["aggregate"] = refuse(
+                        AggregateCondition.ABSENT_CONTRIBUTOR,
+                        reason=(
+                            f"the model-calls.jsonl of {ch['unreadable_runs']} run(s) "
+                            "could not be read, and no other call has a cost, so no "
+                            "total can be stated"
+                        ),
+                        remedy=(
+                            "make the file a regular file this server may read; "
+                            "the server log names the runs"
+                        ),
+                        unpriced_models=ch_unpriced,
+                        backend="clickhouse",
+                        **ch_left_out,
+                    ).as_dict()
+                elif checked and ch_unpriced_calls and not ch.get("priced_calls"):
                     # ADR-0234 D2: nothing priced => no cost can be stated.
                     ch["aggregate"] = refuse(
                         AggregateCondition.ABSENT_CONTRIBUTOR,
@@ -8778,6 +8802,8 @@ def create_app(
                         ch_notes["unpriced_models"] = ch_unpriced
                         ch_notes["unpriced_calls"] = ch_unpriced_calls
                         ch_notes["cost_is_lower_bound"] = True
+                    if ch_left_out:
+                        ch_notes.update(ch_left_out, cost_is_lower_bound=True)
                     ch["aggregate"] = computable(
                         (ch.get("totals") or {}).get("cost_usd"), **ch_notes
                     ).as_dict()

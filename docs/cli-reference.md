@@ -661,7 +661,7 @@ patterns:
     transport: "http"
 ```
 
-Since ADR-0324 (**experimental**) a call to a registry host made outside an SDK call is also recorded with its response body and served by mocked replay from those bytes (generic wire; see [replay modes](architecture/replay-modes.md)), so adding a host here also makes it replayable. For such a call the model name (`gen_ai.response.model`; otherwise it mirrors the request), the token counts (`gen_ai.usage.*`, `nova.usage`) and the finish reason are read from the recorded response when it has the Anthropic Messages, OpenAI Chat Completions or Gemini `generateContent` shape, buffered or SSE (**experimental**; for Gemini also the JSON-array stream, without the finish reason); `nova cost estimate` prices those counts, using the requested model when the catalog has no entry for the reported one. A `gzip` or `deflate` stream is decompressed for the record and replayed as plain text, without `content-encoding`. Other shapes, a body that was not recorded (recording off; a `br` or `zstd` stream read over `httpx`) and counts the provider did not send (a stream without `stream_options.include_usage`, or abandoned before its end) are left out of `nova.usage`; the `gen_ai.usage.*` scalars, which every record must hold, stay 0. Gemini and Vertex requests name the model in the URL path, so `gen_ai.request.model` is read from there when the body has none. Gemini counts are copied as sent: `output_tokens` is `candidatesTokenCount`, which does not include the thinking tokens in `reasoning_tokens`. `nova api-proxy` reads Gemini replies the same way. A user-override file **replaces** the vendored default — copy the entries you still want from the default before editing. To override per-invocation, set `NOVAFABRIC_URL_REGISTRY=/abs/path/to/registry.yaml`. Per RFC-0001 §"Adoption / migration plan," merge semantics for overrides are deferred to v0.6 with a dedicated ADR.
+Since ADR-0324 (**experimental**) a call to a registry host made outside an SDK call is also recorded with its response body and served by mocked replay from those bytes (generic wire; see [replay modes](architecture/replay-modes.md)), so adding a host here also makes it replayable. For such a call the model name (`gen_ai.response.model`; otherwise it mirrors the request), the token counts (`gen_ai.usage.*`, `nova.usage`) and the finish reason are read from the recorded response when it has the Anthropic Messages, OpenAI Chat Completions or Gemini `generateContent` shape, buffered or SSE (**experimental**; for Gemini also the JSON-array stream, without the finish reason); `nova cost estimate` prices those counts, using the requested model when the catalog has no entry for the reported one. A `gzip` or `deflate` stream is decompressed for the record and replayed as plain text, without `content-encoding`. Other shapes, a body that was not recorded (recording off; a `br` or `zstd` stream read over `httpx`) and counts the provider did not send (a stream without `stream_options.include_usage`, or abandoned before its end) are left out of `nova.usage`; the `gen_ai.usage.*` scalars, which every record must hold, stay 0. Gemini and Vertex requests name the model in the URL path, so `gen_ai.request.model` is read from there when the body has none. Gemini counts are copied as sent into `nova.usage`, where `output_tokens` is `candidatesTokenCount` and `reasoning_tokens` the thinking tokens; `gen_ai.usage.output_tokens` is their sum. `nova api-proxy` reads Gemini replies the same way. A user-override file **replaces** the vendored default — copy the entries you still want from the default before editing. To override per-invocation, set `NOVAFABRIC_URL_REGISTRY=/abs/path/to/registry.yaml`. Per RFC-0001 §"Adoption / migration plan," merge semantics for overrides are deferred to v0.6 with a dedicated ADR.
 
 **MCP capture (v0.5).** Each `call_tool` invocation produces a `tool-calls.jsonl`
 record with `transport: "mcp"` and a complete `mcp` sub-object:
@@ -13299,9 +13299,10 @@ stored earlier read as reported.
 
 **Unreadable `model-calls.jsonl` (works today).** A run whose file is present but is a link,
 is not a regular file or cannot be read is not ingested: `nova serve` logs a warning with the
-run id and tries again at the next ingest. `nova cost report` reads only `nova.cost_events`,
-so its sums do not include that run and do not say so. A run with no `model-calls.jsonl` made
-no model call.
+run id, marks the run in `nova.cost_unread_runs` and tries again at the next ingest. `nova
+cost report` warns on stderr with the number of marked runs in the window; its table, JSON and
+CSV are unchanged, and a run ingested before its file became unreadable is counted too. A run
+with no `model-calls.jsonl` made
 
 **Token usage-type accounting (ADR-0132 — works today).** `nova capture`
 automatically records the full provider-reported token usage breakdown on each
@@ -13379,8 +13380,13 @@ The report says where that happens. An estimated row lists, when not empty:
 - `double_charged_usage_types`: tokens priced at their own rate and also inside
   the input or output charge (`charged twice:`).
 
-Both are descriptions; no amount changes. Overlap is claimed only for calls whose
-`gen_ai.system` is `openai` or `anthropic`.
+Both are descriptions; they change no amount. Overlap is claimed only for calls
+whose `gen_ai.system` is `openai` or `anthropic`, and for Gemini.
+
+Gemini calls (**experimental**) are priced once per token: with a `cached` rate,
+cache reads are taken out of the input charge; without a `reasoning` rate, thinking
+tokens are charged at the output rate. The second needs a `total_tokens` that shows
+they are outside the output count.
 
 **Distinct tokens.** `distinct_tokens` counts each token once, call by call:
 input + output for OpenAI, and input + cache read + cache write + output for
