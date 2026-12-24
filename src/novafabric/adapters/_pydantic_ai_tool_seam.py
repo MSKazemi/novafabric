@@ -80,7 +80,10 @@ def _is_plain_function_toolset(leaf: Any) -> bool:
 
 
 def _function_of(leaf: Any, name: str) -> Any:
-    tools = getattr(leaf, "tools", None)
+    try:
+        tools = getattr(leaf, "tools", None)
+    except Exception:  # noqa: BLE001 -- a workload's own toolset; its call must still run
+        return None
     return getattr(tools.get(name), "function", None) if isinstance(tools, dict) else None
 
 
