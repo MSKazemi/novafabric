@@ -173,6 +173,14 @@ not a tree over the files of one capsule.
   `$NOVAFABRIC_HOME/novaseal-merkle.db` (set with `merkle_db`, or override
   process-wide with `NOVAFABRIC_SEAL_DB_PATH`). A Postgres backend (a
   `postgresql://` DSN in either place) is experimental.
+- Triggers refuse `UPDATE` and `DELETE` on the leaves. On Postgres they also refuse
+  `TRUNCATE` on both tables and any change to a stored tree head; a log that an
+  earlier release created gets these triggers the next time the owner of its tables
+  opens it. In SQLite the tree heads have no triggers. **Triggers stop mistakes, not
+  the operator:** the owner of the tables, a superuser, or whoever can write the
+  SQLite file can disable them and rewrite the log. The protection against that is a
+  tree head kept outside the operator's control, witnessed or anchored, and checked
+  with `nova seal log verify --consistency N --old-root HEX`.
 - `.seal/log-entry.json` records `leaf_index`, `leaf_hash`, `root_hash`,
   `tree_size` and `entry` for this capsule. New seals also carry the Merkle
   inclusion proof in this file, and the entry is bound to the sealed capsule.
