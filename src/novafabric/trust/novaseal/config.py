@@ -97,7 +97,6 @@ from __future__ import annotations
 import difflib
 import functools
 import os
-import re
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -322,22 +321,17 @@ def previous_merkle_db_uris() -> list[str]:
 
 
 def log_place_is_a_guess() -> bool:
-    """Whether the config has a key that nothing reads and that may name a log.
+    """Whether the config has a key that nothing reads, which may name a log.
 
-    That key may be a misspelt ``merkle_db`` or ``previous_merkle_dbs``. What the known logs
-    do not hold then proves nothing about the log it names. With the current log known, from
-    the file or the environment, a key that is plainly another one misspelt does not count.
+    It may be a misspelt ``merkle_db`` or ``previous_merkle_dbs``, also with the current log
+    known. What the known logs do not hold then proves nothing about the log it names. Every
+    unknown key counts, as for the exports: ``merkel_path`` is as close to ``key_path``.
 
     Raises:
         SealConfigError: the config cannot be used.
     """
     _, raw = _discovered_config()
-    if raw is None:
-        return False
-    unknown = unknown_seal_keys(raw)
-    if not raw.get("merkle_db") and not os.environ.get("NOVAFABRIC_SEAL_DB_PATH"):
-        return bool(unknown)
-    return any(_may_name_a_log(key) for key in unknown)
+    return raw is not None and bool(unknown_seal_keys(raw))
 
 
 def resolve_merkle_db_path() -> Path:
@@ -388,17 +382,6 @@ CONFIG_KEYS = frozenset({
 def unknown_seal_keys(raw: dict[str, Any]) -> list[str]:
     """The keys of *raw* that nothing reads, sorted."""
     return sorted(str(key) for key in raw if key not in CONFIG_KEYS)
-
-
-def _may_name_a_log(key: str) -> bool:
-    """False when the unknown *key* is close to a known key that names no log.
-
-    ``merkle_path`` and ``db_path`` are close to ``key_path``: the words decide first.
-    """
-    if {"merkle", "db", "dbs", "log", "logs"} & set(re.split(r"[^a-z]+", key.lower())):
-        return True
-    close = difflib.get_close_matches(key, CONFIG_KEYS, 1)
-    return not close or close[0] in ("merkle_db", "previous_merkle_dbs")
 
 
 def describe_unknown_keys(raw: dict[str, Any]) -> str:

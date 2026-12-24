@@ -20,11 +20,11 @@ valid one. Capture still runs; the capsule is left unsealed with that message. A
 looks up the log does not stop: it ignores the key, prints a warning on stderr that names it, and
 goes on (works today). `nova doctor --troubleshoot` names the key too.
 
-A misspelt `merkle_db` means that the default log is looked up, not the one you seal into. So with an
-unknown key and no `merkle_db`, `nova verify` does not say that a capsule was never sealed, but that
-a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`). They do the same
-when `merkle_db` or `NOVAFABRIC_SEAL_DB_PATH` names the log and the unknown key may name another one, such
-as a misspelt `previous_merkle_dbs`; a key close to one that names no log, such as `crl_strct`, does not count.
+A misspelt `merkle_db` means that the default log is looked up, not the one you seal into, and a misspelt
+`previous_merkle_dbs` that an earlier log is not. So with any unknown key, `nova verify` does not say that a
+capsule was never sealed, but that a removed seal was not checked, and `nova assure` fails it (exit `1`,
+`unverifiable`). That is so for every unknown key, `crl_strct` too, and also when `merkle_db` or
+`NOVAFABRIC_SEAL_DB_PATH` names the log (works today). The logs that are named are still searched.
 
 <a id="when-the-config-does-not-load"></a>
 **When the config does not load**, for an unknown key or another reason such as a missing key file or a
