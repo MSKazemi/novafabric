@@ -1151,6 +1151,22 @@ views are disabled, and each says why in its title. The page checks this once wh
 it opens. If the graph renderer fails to start even though a context was available,
 the page falls back the same way rather than going blank. With WebGL, nothing changes.
 
+**When a load fails or the data may be old** *(works today in the viewer's source; the
+viewer bundle that `nova serve --topology` serves has not been rebuilt, so the served page
+does not do this yet)*. The viewer keeps the last good data on screen and says what is wrong:
+
+- **Nothing loaded yet:** the message gives the reason, for example `HTTP 500`, and a
+  **Retry** button. The other views stay usable.
+- **A reload failed:** the graph, table or treemap stays, marked as "from the last
+  successful load", with **Retry**. The Table view also has a **Refresh** button.
+- **Only the clusters loaded:** the graph shows them and says that the links between
+  clusters are missing, with **Retry**.
+- **3D view:** a failed window list or snapshot can be retried. A closed live connection
+  is stated in words, because a newer window then does not show itself.
+
+The viewer reads the clusters again by itself when the server regroups them and when a
+dropped topology stream reconnects. Such a reload closes clusters that you had expanded.
+
 **On a server without `--topology`** *(works today)*. `nova serve` mounts the topology
 routes only with `--topology`. Started without it, it still serves the `/topology/`
 page, but every topology route answers HTTP 404. The page then says live topology is
