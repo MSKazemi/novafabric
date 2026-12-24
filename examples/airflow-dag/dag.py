@@ -30,13 +30,14 @@ AGENT = str(Path(__file__).resolve().with_name("agent.py"))
 @task
 def capture_agent(agent_args: list[str]) -> None:
     ti = get_current_context()["ti"]
+    attempt = nova_task.Attempt(ti.dag_id, ti.run_id, ti.task_id, ti.map_index, ti.try_number)
     outcome = nova_task.capture(
         [nova_task.agent_python(), AGENT, *agent_args],
         os.environ.get("NOVA_DEMO_CAPSULE_ROOT"),
-        nova_task.Attempt(ti.dag_id, ti.run_id, ti.task_id, ti.map_index, ti.try_number),
+        attempt,
     )
     # Pushed before raising, so a failed workload still leaves its reference.
-    ti.xcom_push(key="evidence", value=outcome.reference())
+    ti.xcom_push(key="evidence", value=outcome.reference(attempt))
     print(f"evidence={outcome.evidence} capsule={outcome.capsule_dir}")
     if outcome.exit_code != 0:
         raise RuntimeError(f"the agent exited with status {outcome.exit_code}")
@@ -45,10 +46,13 @@ def capture_agent(agent_args: list[str]) -> None:
 @task(trigger_rule="all_done", retries=0)
 def validate_capsule(capture_task_id: str) -> str:
     ti = get_current_context()["ti"]
-    reference = ti.xcom_pull(task_ids=capture_task_id, key="evidence") or {}
     state = nova_task.check(
-        reference.get("capsule_dir"),
+        ti.xcom_pull(task_ids=capture_task_id, key="evidence"),
         os.environ.get("NOVA_DEMO_CAPSULE_ROOT"),
+        dag_id=ti.dag_id,
+        dag_run_id=ti.run_id,
+        task_id=capture_task_id,
+        map_index=ti.map_index,
         require_seal=os.environ.get("NOVA_DEMO_REQUIRE_SEAL") == "1",
         ca_bundle=os.environ.get("NOVA_DEMO_CA_BUNDLE"),
     )

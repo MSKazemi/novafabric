@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -61,9 +62,12 @@ class Outcome:
     capsule_dir: str | None
     detail: str
 
-    def reference(self) -> dict[str, object]:
-        """Small enough for XCom: a locator and statuses, never capsule content."""
-        return asdict(self)
+    def reference(self, attempt: Attempt) -> dict[str, object]:
+        """Small enough for XCom: try number, locator, statuses. No capsule content.
+
+        The checking task knows the rest of the identity itself, but not the try.
+        """
+        return {"try_number": attempt.try_number, **asdict(self)}
 
 
 def find_nova(nova: str | None = None) -> str | None:
@@ -130,26 +134,48 @@ def capture(
 
 
 def check(
-    capsule_dir: str | None,
+    reference: object,
     capsule_root: str | os.PathLike[str] | None,
     *,
+    dag_id: str,
+    dag_run_id: str,
+    task_id: str,
+    map_index: int,
     nova: str | None = None,
     require_seal: bool = False,
     ca_bundle: str | None = None,
 ) -> str:
     """Return ``VALID``, ``INVALID``, ``MISSING`` or ``UNAVAILABLE``.
 
+    *reference* is what :meth:`Outcome.reference` returned; the other arguments name
+    the capture task it must come from. ``INVALID`` also covers a capsule directory
+    that was not made for the referenced try of that task.
+
     ``VALID`` means ``nova validate`` accepted the capsule's structure; it is not
     a tamper check. With *require_seal*, ``nova verify`` must pass too; without
     *ca_bundle* that accepts any signer, including a self-made key.
     """
-    if not capsule_dir:
+    if not isinstance(reference, Mapping):
+        return MISSING
+    capsule_dir = reference.get("capsule_dir")
+    if not isinstance(capsule_dir, str) or not capsule_dir:
         return MISSING
     if not capsule_root:
         return UNAVAILABLE
-    path = Path(capsule_dir).resolve()
-    if not path.is_relative_to(Path(capsule_root).resolve()):
-        return INVALID  # the reference points outside the store this task trusts
+    try_number = reference.get("try_number")
+    if not isinstance(try_number, int):
+        return INVALID
+    # capture() writes <root>/<attempt>/<unique>/<capsule>. Building <attempt> again
+    # from the checking task's own values keeps a reference from borrowing the capsule
+    # of another run, task or try. It also keeps it inside the root.
+    attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number)
+    own = Path(capsule_root).resolve() / attempt.directory_name()
+    try:
+        path = Path(capsule_dir).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return INVALID  # a NUL, or a loop of links: no path that capture() returns
+    if path.parent.parent != own:
+        return INVALID
     if not path.is_dir():
         return MISSING
     executable = find_nova(nova)
