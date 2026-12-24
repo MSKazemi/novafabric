@@ -10285,9 +10285,8 @@ def create_app(
         )
         args = {"name": name, "version": version, "force": force}
         cli_equivalent = f"nova unregister {name}@{version}" + (" --force" if force else "")
-        try:
-            snapshot = unregister_asset(name, version, actor=actor_fp, force=force, db_path=db_path)
-        except Exception as exc:  # noqa: BLE001
+
+        def _refused(exc: Exception) -> None:
             audit.append(
                 action="unregister_asset",
                 args=args,
@@ -10296,10 +10295,17 @@ def create_app(
                 result="error",
                 error=str(exc),
             )
-            if isinstance(exc, AssetNotFoundError):
-                raise HTTPException(status_code=404, detail=str(exc)) from exc
-            if isinstance(exc, UnregisterBlockedError):
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        try:
+            snapshot = unregister_asset(name, version, actor=actor_fp, force=force, db_path=db_path)
+        except AssetNotFoundError as exc:
+            _refused(exc)
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except UnregisterBlockedError as exc:
+            _refused(exc)
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            _refused(exc)
             raise HTTPException(
                 status_code=500,
                 detail=client_error_text(exc, where="DELETE /api/assets/{name}/{version}"),
