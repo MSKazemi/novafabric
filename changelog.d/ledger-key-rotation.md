@@ -12,4 +12,5 @@ section: Added
   a sealed one whose seal was swapped or remade. `--pubkey` without `--root-pubkey` does not check
   attestation lines. The keys
   are static PEM files, so there is no forward security.
+  A rotation line cut short by a killed write is refused, and the CLI reference says how to recover.
   [CLI reference](docs/cli-reference.md#ledger-key-rotation).
