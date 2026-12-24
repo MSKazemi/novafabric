@@ -59,15 +59,24 @@ client = openai.OpenAI(
 kind = os.environ["AGENT_KIND"]
 messages = [{"role": "user", "content": "q"}]
 seen = {"text": [], "arguments": []}
+# The arguments are this agent's output and it runs no function, so it forces the one tool.
+# Unforced, replay could not tell that from a tool that ran live (``undeclared_tool_calls``).
+schema = {"type": "object", "additionalProperties": False, "required": ["city", "days"],
+          "properties": {"city": {"type": "string"}, "days": {"type": "integer"}}}
+function = {"name": "get_weather", "parameters": schema, "strict": True}
+forced = {"tools": [{"type": "function", "function": function}],
+          "tool_choice": {"type": "function", "function": {"name": "get_weather"}}}
 if kind == "helper":
-    with client.chat.completions.stream(model="m", messages=messages) as stream:
+    with client.chat.completions.stream(model="m", messages=messages, **forced) as stream:
         for event in stream:
             if event.type == "content.delta":
                 seen["text"].append(event.delta)
         refs = stream.get_final_completion().choices[0].message.tool_calls or []
     seen["arguments"] = [r.function.arguments for r in refs]
 elif kind == "chat":
-    for chunk in client.chat.completions.create(model="m", messages=messages, stream=True):
+    for chunk in client.chat.completions.create(
+        model="m", messages=messages, stream=True, **forced
+    ):
         for choice in chunk.choices:
             if choice.delta.content:
                 seen["text"].append(choice.delta.content)
@@ -75,7 +84,10 @@ elif kind == "chat":
                 if call.function.arguments:
                     seen["arguments"].append(call.function.arguments)
 else:
-    for event in client.responses.create(model="m", input="q", stream=True):
+    for event in client.responses.create(
+        model="m", input="q", stream=True, tools=[{"type": "function", **function}],
+        tool_choice={"type": "function", "name": "get_weather"},
+    ):
         if event.type == "response.output_text.delta":
             seen["text"].append(event.delta)
         elif event.type == "response.function_call_arguments.delta":
@@ -504,12 +516,20 @@ def test_an_old_capsule_reads_not_compared_and_says_why_and_what_to_do(
             if c["equal"] is False and not c.get("advisory")] == []
 
 
-def test_a_capsule_recorded_now_reads_faithful(env: dict[str, Path], server: _Server) -> None:
+def test_a_capsule_recorded_now_has_its_stream_compared(
+    env: dict[str, Path], server: _Server
+) -> None:
+    """Its stream is judged equal. Its agent leaves the tool call unanswered and did not
+    force it, so whether that tool ran is not known, and only that withholds ``faithful``."""
     result, fidelity, current = _replay_golden(
         env, server, "with-stream-fragments.model-calls.jsonl"
     )
 
-    assert result.exit_code == 0, result.output
-    assert fidelity["verdict"] == "faithful", fidelity
+    checks = {c["name"]: c for c in fidelity["checks"]}
+    assert checks["stream_bytes"]["equal"] is True, fidelity
+    assert result.exit_code == 4, result.output
+    assert fidelity["verdict"] == "not_compared", fidelity
+    assert "'get_weather' may have run live" in fidelity["reason"]
+    assert [n for n, c in checks.items() if c["equal"] is False] == []
     golden = json.loads((GOLDEN / "with-stream-fragments.model-calls.jsonl").read_text())
     assert current["extensions"][EXT] == golden["extensions"][EXT]

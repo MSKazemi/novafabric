@@ -72,7 +72,9 @@ def test_s17_replay_serves_the_recorded_bytes(corpus: Corpus) -> None:
     score, fidelity = _replay_with_fidelity(corpus, "bytes-S17")
     assert _shape_log(base, "capture") == _expected_shape()
     assert _shape_log(base, "replay-bytes-S17") == _expected_shape()
-    assert fidelity["verdict"] == "faithful", fidelity
+    # Its tool call is never answered: PREREGISTRATION-undeclared-tools.md.
+    assert fidelity["verdict"] == "not_compared", fidelity
+    assert "'get_weather' may have run live" in fidelity["reason"]
     assert _stream_bytes(fidelity) == (True, 2, 2)
     assert score.replay.model_hits == 0 and score.replay.live == _NONE_LIVE
 

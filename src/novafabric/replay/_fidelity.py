@@ -102,23 +102,22 @@ from novafabric.capture.file_effects import (
     scope_rule,
 )
 from novafabric.capture.hooks._stream_fragments import MAX_FRAGMENTS
-from novafabric.mcp.exchanges import is_exchange_leg
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._child_observer import UNOBSERVED_PATHS
 from novafabric.replay._contract import (
     COVERAGE_COMPLETE,
     COVERAGE_NONE,
+    MAX_LISTED_LIVE_TOOLS,
     MODEL_SURFACES,
     TOOL_SURFACE_MCP,
     ReplayContractReport,
     interceptable_tool_calls,
-    is_interceptable_tool_call,
     model_queue_key,
     model_queues,
+    not_interceptable_tool_calls,
     served_model_records,
     tool_surface,
 )
-from novafabric.replay._errors import ReplayUndeclaredToolError
 from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
 from novafabric.replay._reach import Reach
 from novafabric.replay._request_compare import (
@@ -136,6 +135,7 @@ from novafabric.replay._stream_bytes import (
     BYTES_UNRECORDED,
 )
 from novafabric.replay._tool_call_outcomes import collapse_tool_divergences
+from novafabric.replay._undeclared_tools import note_for
 
 #: Replay events that show a recorded call was substituted: a model call served from the
 #: capsule, or a tool call mocked from its record.
@@ -1214,12 +1214,9 @@ def tool_sequence_check(
 
 
 def not_interceptable_tool_count(tool_calls: list[dict[str, Any]]) -> int:
-    """Recorded tool calls on a surface replay does not intercept: at replay they
-    re-run live, unobserved. A proxy duplicate of a hook record is not counted."""
-    return sum(
-        1 for r in tool_calls
-        if not (is_interceptable_tool_call(r) or is_exchange_leg(r))
-    )
+    """How many recorded tool calls replay does not intercept: at replay they
+    re-run live, unobserved."""
+    return len(not_interceptable_tool_calls(tool_calls))
 
 
 # ── verdict ──────────────────────────────────────────────────────────────────
@@ -1244,6 +1241,16 @@ def _live_check(
             "the replay made or could not intercept calls the capsule answers: "
             + ", ".join(f"{k}={v}" for k, v in counts.items())
         )
+        if not_interceptable:
+            names = report.not_interceptable_tools[:MAX_LISTED_LIVE_TOOLS]
+            note += f" ({', '.join(names)})" if names else ""
+    elif report.undeclared_deciding:
+        # None was counted, and it is known that this count misses some.
+        return FidelityCheck(
+            "live_calls", None, 0, 0,
+            "none was counted, but a tool replay does not intercept ran live or may have "
+            "(undeclared_tool_calls)",
+        )
     return FidelityCheck("live_calls", not counts, 0, sum(counts.values()), note)
 
 
@@ -1261,32 +1268,19 @@ def _echo_check(report: ReplayContractReport) -> FidelityCheck:
     )
 
 
-def _undeclared_check(
-    events: list[dict[str, Any]], report: ReplayContractReport
-) -> FidelityCheck | None:
-    """Did a served reply ask for a function replay has no result for? ``None``
-    when none did. A reply ``--refuse-undeclared`` stopped never reached the
-    workload, so it is not counted."""
-    refused = {
-        d.get("model_call_id") for d in report.divergences
-        if d.get("kind") == ReplayUndeclaredToolError.kind
-    }
-    names = list(dict.fromkeys(
-        str(name)
-        for ev in events
-        if ev.get("event") == "undeclared_tool_asked"
-        and ev.get("model_call_id") not in refused
-        for name in ev.get("tool_names") or []
-    ))
-    if not names:
+def _undeclared_check(report: ReplayContractReport) -> FidelityCheck | None:
+    """Did a served reply ask for a tool replay has no result for? ``None`` when none did.
+
+    ``null``, never unequal: nothing was seen to differ, but what followed rests on a
+    result the capsule does not hold. It decides the verdict when the tool ran live or may
+    have; structured output and a hand-off run no tool, and are only reported.
+    """
+    counts = report.undeclared_tools
+    if not counts:
         return None
-    listed = _listed(names)
     return FidelityCheck(
-        "undeclared_tool_calls", None, 0, listed,
-        "a served model reply asks for " + ", ".join(repr(n) for n in listed)
-        + ", which the capsule holds no recorded result for under that name: replay "
-        "cannot serve it, so if the workload ran it, it ran live and any side effect "
-        "happened again (--refuse-undeclared refuses such a reply)",
+        "undeclared_tool_calls", None, 0, _listed(list(dict.fromkeys(n for n, _ in counts))),
+        note_for(counts), enforced=report.undeclared_deciding,
     )
 
 
@@ -1607,7 +1601,7 @@ def compute_fidelity(
     ))
     checks.append(_live_check(report, report.as_dict(), tool_calls))
     checks.append(_echo_check(report))
-    undeclared = _undeclared_check(events, report)
+    undeclared = _undeclared_check(report)
     if undeclared is not None:
         checks.append(undeclared)
     checks.append(_observation_check(report))
@@ -1636,6 +1630,8 @@ def compute_fidelity(
             fidelity.reason = stream_bytes.note
         elif requests.enforced and requests.equal is None:
             fidelity.reason = requests.note
+        elif undeclared is not None and undeclared.enforced:
+            fidelity.reason = undeclared.note
         elif coverage is not None:
             fidelity.reason = coverage.note
     return fidelity

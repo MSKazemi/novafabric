@@ -12743,7 +12743,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "refuse-undeclared",
         "label": "--refuse-undeclared",
         "type": "toggle",
-        "hint": "mocked mode only, experimental: refuse a recorded model reply that asks for a function the capsule holds no result for, before the reply is served, so that function never runs. Exit 2 (error.type UndeclaredToolRefused, status aborted), naming the call. Covers model calls over the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, as before.",
+        "hint": "mocked mode only, experimental: refuse a recorded model reply that asks for a function the capsule holds no result for, before the reply is served, so that function never runs. Exit 2 (error.type UndeclaredToolRefused, status aborted), naming the call. Covers model calls over the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, is named in the output, and the fidelity verdict is not `faithful`.",
         "flag": "--refuse-undeclared"
       }
     ],
