@@ -387,15 +387,16 @@ class LSFRunner:
                     break
                 jittered_sleep(poll_interval)
         except (KeyboardInterrupt, SystemExit) as exc:
+            interrupted = {"job_id": job_id, "queue": queue, "final_state": last_state}
             cancel_on_interrupt(
                 exc, job_id,
                 cancel=self.cancel,
                 query=self._query_state,
                 terminal=_LSF_TERMINAL_STATES,
                 poll_interval=poll_interval,
-                runner_metadata={"job_id": job_id, "queue": queue, "final_state": last_state},
+                runner_metadata=interrupted,
                 read_output=lambda: self._read_masked_logs(
-                    output_dir, job_id, secrets, INTERRUPT_SETTLE_INTERVAL_S
+                    output_dir, job_id, secrets, INTERRUPT_SETTLE_INTERVAL_S, interrupted
                 ),
             )
             raise
@@ -415,7 +416,9 @@ class LSFRunner:
         # LSF appends %J (job ID) to the log filenames.
         log_metadata: dict[str, Any] = {}
         if last_state in _LSF_TERMINAL_STATES:
-            _mask_job_report(output_dir / f"stdout.{job_id}.log", secrets, poll_interval)
+            _mask_job_report(
+                output_dir / f"stdout.{job_id}.log", secrets, poll_interval, log_metadata
+            )
             # LSF always writes its job report to -o; -e is not relied on to exist.
             stdout_bytes, stderr_bytes = read_finished_logs(
                 output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
@@ -424,7 +427,7 @@ class LSFRunner:
             stdout_bytes = _masked_report(stdout_bytes, secrets)
         else:
             stdout_bytes, stderr_bytes = self._read_masked_logs(
-                output_dir, job_id, secrets, poll_interval
+                output_dir, job_id, secrets, poll_interval, log_metadata
             )
 
         runner_metadata: dict[str, Any] = {
@@ -581,10 +584,12 @@ class LSFRunner:
 
     def _read_masked_logs(
         self, output_dir: Path, job_id: str, secrets: list[tuple[bytes, bytes]],
-        poll_interval: float,
+        poll_interval: float, metadata: dict[str, Any],
     ) -> tuple[bytes, bytes]:
         """:meth:`_read_log_files` once the job report's secrets are masked."""
-        _mask_job_report(output_dir / f"stdout.{job_id}.log", secrets, poll_interval)
+        _mask_job_report(
+            output_dir / f"stdout.{job_id}.log", secrets, poll_interval, metadata
+        )
         stdout, stderr = self._read_log_files(output_dir, job_id)
         return _masked_report(stdout, secrets), stderr
 
@@ -660,16 +665,38 @@ def _masked_report(stdout: bytes, secrets: list[tuple[bytes, bytes]]) -> bytes:
     return bytes(log)
 
 
-def _mask_job_report(path: Path, secrets: list[tuple[bytes, bytes]], poll_interval: float) -> None:
+def _mask_job_report(
+    path: Path,
+    secrets: list[tuple[bytes, bytes]],
+    poll_interval: float,
+    metadata: dict[str, Any],
+) -> None:
     """Mask the job script's secrets in the log file LSF wrote.
 
     LSF adds a job report to the ``-o`` file, and the report quotes the whole script:
     ``extra_env`` values and secret arguments included. The file is on a shared
     filesystem and, by default, in the capsule that is about to be sealed. Waits a
-    little for the report, which LSF may write just after the job ends.
+    little for the report, which LSF may write just after the job ends. When the whole
+    report was not masked, a warning says so and *metadata* gets ``job_report_unmasked``.
     """
     if not secrets:
         return
+    problem = _masking_problem(path, secrets, poll_interval)
+    if problem is None:
+        return
+    metadata["job_report_unmasked"] = True
+    logger.warning(
+        "the LSF job report in %s was not masked: %s. LSF quotes the job script there, "
+        "so extra_env values and secret arguments may be, or become, readable in that "
+        "file; check it before you share the capsule or the directory",
+        path, problem,
+    )
+
+
+def _masking_problem(
+    path: Path, secrets: list[tuple[bytes, bytes]], poll_interval: float
+) -> str | None:
+    """Mask the job report in *path*; why it is not known to be masked, else ``None``."""
     for attempt in range(LOG_SETTLE_POLLS):
         if attempt:
             jittered_sleep(min(poll_interval, 1.0))
@@ -679,21 +706,20 @@ def _mask_job_report(path: Path, secrets: list[tuple[bytes, bytes]], poll_interv
         except FileNotFoundError:
             continue
         except OSError as exc:
-            logger.warning("could not mask the LSF job report in %s: %s", path, exc)
-            return
+            return f"the log cannot be rewritten ({exc.strerror})"
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
-                return
+                return "it is not a regular file"
             if info.st_size:
                 with mmap.mmap(fd, 0) as log:
                     if _mask_in_place(log, secrets):
-                        return
+                        return None
         except (OSError, ValueError) as exc:
-            logger.warning("could not mask the LSF job report in %s: %s", path, exc)
-            return
+            return f"the log cannot be rewritten ({exc})"
         finally:
             os.close(fd)
+    return "the complete report was not in the log yet"
 
 
 def _core_count(raw: object) -> int:

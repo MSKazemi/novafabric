@@ -138,6 +138,7 @@ def test_the_lsf_job_report_does_not_put_secrets_in_the_capsule(stub, tmp_path: 
         assert b"export SETTING=***" in text
         assert b"s3cr3t" not in text
         assert password.encode() not in text
+    assert "job_report_unmasked" not in result.runner_metadata
 
 
 def test_masking_the_lsf_report_does_not_follow_a_link(stub, tmp_path: Path) -> None:
@@ -148,9 +149,43 @@ def test_masking_the_lsf_report_does_not_follow_a_link(stub, tmp_path: Path) -> 
     target.write_bytes(text)
     (tmp_path / "log").symlink_to(target)
 
-    _mask_job_report(tmp_path / "log", [(b"export K=value", b"export K=*****")], 0.01)
+    metadata: dict[str, object] = {}
+    _mask_job_report(tmp_path / "log", [(b"export K=value", b"export K=*****")], 0.01, metadata)
 
     assert target.read_bytes() == text
+    assert metadata == {"job_report_unmasked": True}
+
+
+@pytest.mark.parametrize("case", ["late report", "cut report", "read-only log"])
+def test_an_lsf_report_that_was_not_masked_is_said(
+    stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    case: str,
+) -> None:
+    bsub = BSUB
+    if case == "late report":
+        bsub = bsub.replace("printf ", "false && printf ").replace("echo 'The output", "# '")
+    elif case == "cut report":
+        bsub = bsub.replace("echo 'The output", "# '")
+    else:
+        real = os.open
+
+        def refuse(path, flags, *args, **kwargs):
+            if str(path).endswith("stdout.42.log") and flags & os.O_RDWR:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", refuse)
+    stub("bsub", bsub)
+    stub("bjobs", "#!/bin/sh\necho '42 me DONE normal h n x Dec 24 10:00'\n")
+    value = "it's-" + "s3cr3t"
+
+    with caplog.at_level("WARNING"):
+        result = LSFRunner().run(_spec(tmp_path, ["true"], extra_env={"SETTING": value}))
+
+    assert result.runner_metadata["job_report_unmasked"] is True
+    assert "stdout.42.log was not masked" in caplog.text
+    assert "s3cr3t" not in caplog.text
+    assert b"s3cr3t" not in result.stdout
 
 
 def test_no_batch_job_may_be_requeued_into_the_same_capsule(

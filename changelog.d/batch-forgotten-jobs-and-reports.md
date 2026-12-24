@@ -9,7 +9,9 @@ section: Fixed
   `aborted`, exit 124. The job script now records its exit status, and that is used. No recorded status is `killed`.
 - **The LSF job report no longer puts secrets in the capsule.** LSF quotes the whole job script in the `-o` log,
   with the `extra_env` values and `--password`/`--token`/`--api-key` style arguments. They are now masked in the
-  log and in the recorded stdout once the job ends. A capsule written by an earlier version with `--runner lsf`
+  log and in the recorded stdout once the job ends, if the report is there within a few seconds and the log can
+  be rewritten. Otherwise a warning names the log, which can still hold them, and the runner result's
+  `runner_metadata` has `job_report_unmasked: true`. A capsule written by an earlier version with `--runner lsf`
   can hold them in `outputs/stdout.txt` and `stdout.<jobid>.log`; check before sharing it.
 - **A Slurm, PBS or LSF job is no longer requeued into the same capsule.** After a preemption or a node failure the
   scheduler could start the workload again, and the calls of both attempts were recorded as one run. Jobs are
