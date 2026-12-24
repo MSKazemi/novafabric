@@ -65,6 +65,8 @@ export interface DiffReport {
   summary: { changed: number; added: number; removed: number };
   /** Streams the engine could not align exactly; absent when the alignment is exact. */
   approximate_alignment?: string[];
+  /** Calls whose content was not compared, when not every pair is loaded: the server's count. */
+  not_compared_total?: number;
   sections: {
     environment: { changes: Array<{ field: string; before: unknown; after: unknown; severity: string }> };
     model_calls: {
@@ -73,8 +75,10 @@ export interface DiffReport {
       added: number;
       removed: number;
       pairs: Array<{ index: number; a_call_id: string; b_call_id: string; changes: Array<{ field: string; before: string; after: string; severity: string }>; not_compared?: string }>;
+      /** How many pairs there are, when `pairs` holds only the first of them. */
+      pairs_total?: number;
     };
-    tool_calls: { aligned: number; changed?: number; added?: number; removed?: number; pairs: Array<{ tool_name?: string; tool_call_id_a?: string; tool_call_id_b?: string; changed?: boolean; added?: boolean; removed?: boolean; result_changed?: boolean; mutation_class?: string; content_not_comparable?: string }> };
+    tool_calls: { aligned: number; changed?: number; added?: number; removed?: number; pairs_total?: number; pairs: Array<{ tool_name?: string; tool_call_id_a?: string; tool_call_id_b?: string; changed?: boolean; added?: boolean; removed?: boolean; result_changed?: boolean; mutation_class?: string; content_not_comparable?: string }> };
     outputs: { changes: Array<{ path: string; before_hash: string | null; after_hash: string | null; severity?: string }> };
   };
 }
