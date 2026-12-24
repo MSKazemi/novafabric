@@ -2158,7 +2158,10 @@ the recorded match key (method, path and a digest of the query and body) and its
 recorded body: as JSON, as Server-Sent Events event by event, or as text (a body or event nested
 too deeply to parse is compared as its raw text). Fields that differ on
 every call to the same model (`id`, `created`, `usage`, `system_fingerprint` and similar) are
-left out, so a rerun that got the same answer is not a change. A reply recorded on one side only
+left out, so a rerun that got the same answer is not a change. The match key's version (`v`) is
+not compared either, but a request whose query held a credential such as `password` can have another
+digest in a capsule recorded with key version 1 than in one recorded with version 2, and then counts as a changed
+request ([match key versions](architecture/replay-modes.md)). A reply recorded on one side only
 counts as changed. Before v0.111.0 these calls compared as unchanged whatever the reply (#490).
 
 **First divergent step (works today).** When the two runs differ, the `text` report names the

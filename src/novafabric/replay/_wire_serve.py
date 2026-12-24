@@ -27,6 +27,8 @@ from novafabric.capture.hooks._wire_body import (
     GENERIC_WIRE_SURFACE,
     MAX_WIRE_BODY_CHARS,
     MAX_WIRE_CHUNKS,
+    WIRE_KEY_VERSION,
+    WIRE_KEY_VERSIONS,
     WIRE_REQUEST_EXT,
     WIRE_RESPONSE_EXT,
     allowed_headers,
@@ -106,22 +108,33 @@ def recorded_streamed(record: dict[str, Any]) -> bool:
     return isinstance(response, dict) and response.get("streamed") is True
 
 
+def _key_version(recorded: dict[str, Any]) -> int | None:
+    """The match-key version of a recorded request: 1 when it names none, ``None`` when
+    this NovaFabric cannot compute it (a newer recording, or not a version)."""
+    version = recorded.get("v", 1)
+    return version if type(version) is int and version in WIRE_KEY_VERSIONS else None
+
+
 def request_mismatch(
     record: dict[str, Any], *, method: str, url: str, body: bytes | str | None, system: str,
 ) -> dict[str, Any] | None:
     """How a live request differs from the record it would be served, or ``None``.
 
     The detail names method, ``gen_ai.system`` and path on both sides and whether the
-    canonical digest differs -- never the request or recorded text."""
+    canonical digest differs -- never the request or recorded text. The live key is
+    computed by the recording's own version; one of an unknown version never matches
+    (``key_version``), since its digest cannot be compared."""
     recorded = _ext(record).get(WIRE_REQUEST_EXT)
     recorded = recorded if isinstance(recorded, dict) else {}
-    live = request_key(method, url, body)
+    version = _key_version(recorded)
+    live = request_key(method, url, body, version=version or WIRE_KEY_VERSION)
     recorded_system = record.get("gen_ai.system")
     differs = {
         "method": recorded.get("method") != live["method"],
         "system": recorded_system != system,
         "path": recorded.get("path") != live["path"],
-        "digest": recorded.get("digest") != live["digest"],
+        "digest": version is not None and recorded.get("digest") != live["digest"],
+        "key_version": version is None,
     }
     if not any(differs.values()):
         return None

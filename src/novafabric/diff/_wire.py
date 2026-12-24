@@ -97,8 +97,15 @@ def _body_view(text: str, content_type: str) -> Any:
 
 
 def wire_request_view(record: dict[str, Any]) -> Any:
-    """The recorded request match key of a generic-wire call (its body digest included)."""
-    return _extensions(record).get(WIRE_REQUEST_EXT)
+    """The recorded request match key of a generic-wire call (its body digest included).
+
+    Its version ``v`` says how the digest was made, not what was asked, so it is left
+    out: the same request recorded before and after a version change is not a change.
+    """
+    request = _extensions(record).get(WIRE_REQUEST_EXT)
+    if not isinstance(request, dict):
+        return request
+    return {k: v for k, v in request.items() if k != "v"}
 
 
 def wire_response_view(record: dict[str, Any]) -> Any:
