@@ -663,7 +663,8 @@ def capture_cmd(
             if skipped := result.otel_genai_skipped_lines:
                 console.print(
                     f"[yellow]![/yellow] {escape(skipped)} record "
-                    f"line{'' if skipped == 1 else 's'} could not be read and ha{'s' if skipped == 1 else 've'} no span",
+                    f"line{'' if skipped == 1 else 's'} could not be read "
+                    f"and ha{'s' if skipped == 1 else 've'} no span",
                     soft_wrap=True,
                 )
 
