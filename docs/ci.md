@@ -451,8 +451,8 @@ so they are listed for review instead of fixed.
 5. **Fixed on 2026-12-02 for the pull-request workflows** (see item 5 of the fixed list above).
    `nightly-scale-gates.yml`, `scorecard.yml` and `cla.yml` still have no group. The first two
    never run on a pull request, so they have no superseded run to cancel.
-6. **Path-filtered workflows cannot simply be made required checks.** These are `airgap-bundle.yml`,
-   `ansible.yml`, `backup-restore-drill.yml`, `collector-ci.yml`, `compose-services.yml`,
+6. **Path-filtered workflows cannot simply be made required checks.** These are `airflow-live.yml`,
+   `airgap-bundle.yml`, `ansible.yml`, `backup-restore-drill.yml`, `collector-ci.yml`, `compose-services.yml`,
    `dashboard.yml`, `helm-kind.yml`, `iac-validate.yml`, `mcp-conformance.yml`,
    `metadata_store_security_gate.yml` and `release-toolchain.yml`.
    A workflow that is skipped by its path filter never reports, so a required check on it would leave

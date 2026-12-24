@@ -15,9 +15,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
 from typer.testing import CliRunner
 
+from novafabric import _bounded_yaml
 from novafabric.cli.main import app
 from novafabric.evidence.ray_attempts import EXTENSION_KEY, aggregate_ray_attempts
 
@@ -70,7 +70,7 @@ def capsule_problems(export: Path, expected: dict[str, Any]) -> list[str]:
     problems = [p for p in (validate(m.parent) for m in manifests) if p is not None]
     wrote: set[str] = set()
     for manifest in manifests:
-        facet = yaml.safe_load(manifest.read_text())["extensions"][EXTENSION_KEY]
+        facet = _bounded_yaml.safe_load(manifest.read_text())["extensions"][EXTENSION_KEY]
         wrote.add(facet["ray"].get("node_id", "unknown"))
     if wrote != set(expected["worker_nodes"]):
         problems.append(f"capsules came from {sorted(wrote)}, not from every worker pod")

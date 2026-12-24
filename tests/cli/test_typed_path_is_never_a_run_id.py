@@ -167,6 +167,9 @@ NOT_LOOKED_UP = {
         "run validate-distributed: parent_run_id",
     ],
     "refuses anything but a plain name before the store is read": ["diagnose: reply_from"],
+    "a KIND=REF text; a run id in it names a run inside the given bundle": [
+        "incident handover: cause_evidence",
+    ],
     "names a stored Sigstore bundle": ["seal sign: capsule_id", "verify: capsule_id"],
     "a node name in the lineage database": [
         "lineage blast-radius: ref",
