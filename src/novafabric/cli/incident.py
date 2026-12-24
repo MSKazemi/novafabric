@@ -28,6 +28,7 @@ from typing import Optional
 
 import typer
 
+from novafabric._oneline import visible
 from novafabric.compliance.incident.aim_export import (
     build_aim_report,
     build_nis2_report_from_incident,
@@ -299,8 +300,10 @@ def incident_handover_cmd(
 
     Writes a DSSE envelope holding the incident record (without its title or history),
     each bundle's SHA-256, run ids, signer and seal notes, and the linked runs no
-    bundle covers. It states no cause and copies none of a bundle's records. Every
-    bundle must verify and hold a linked run. The incident's status is not changed.
+    bundle covers. It states no cause and copies none of a bundle's records. Words
+    that somebody typed, such as the classification, a file name or a seal note, are
+    signed as that party's (text_sources). Every bundle must verify and hold a linked
+    run. The incident's status is not changed.
 
     With an evidence trust list (NOVAFABRIC_EVIDENCE_TRUSTED_KEYS), a bundle signed
     by any other key is refused. Without one, the handover marks each bundle
@@ -347,12 +350,12 @@ def incident_handover_cmd(
     predicate = json.loads(base64.b64decode(envelope["payload"]))["predicate"]
     missing = predicate["runs_without_evidence"]
     if missing:
-        typer.echo(f"Linked runs with no bundle here: {', '.join(missing)}")
+        typer.echo(f"Linked runs with no bundle here: {', '.join(map(visible, missing))}")
     unanchored = predicate["runs_with_unanchored_evidence"]
     if unanchored:
         typer.echo(
             "Warning: no evidence trust list, so nothing checked who signed the bundles. "
-            f"Runs with unanchored evidence only: {', '.join(unanchored)}",
+            f"Runs with unanchored evidence only: {', '.join(map(visible, unanchored))}",
             err=True,
         )
     notes = sum(len(entry["seal_notes"]) for entry in predicate["bundles"])

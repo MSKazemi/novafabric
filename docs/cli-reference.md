@@ -5486,9 +5486,16 @@ The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.ai/incident-handover/v0`): the record's id, classification, severity,
 status, times and run ids, marked `operator_asserted`; each bundle's file name, SHA-256,
 run ids, `signer_trust`, `signer_fingerprints` and `seal_notes`; `runs_without_evidence`;
-`runs_with_unanchored_evidence`; `cause: not_stated`; and `does_not_prove`. The title and
-history of the record are left out, and none of a bundle's records are copied. The
-classification and run ids are signed as typed, and are not scanned for secrets.
+`runs_with_unanchored_evidence`; `cause: not_stated`; `text_sources`; and `does_not_prove`.
+The title and history of the record are left out, and none of a bundle's records are copied.
+The classification and run ids are signed as typed, and are not scanned for secrets.
+
+**A handover states no cause.** Some fields still hold words that somebody wrote, and those can
+name one: a classification `caused_by_vendor`, a bundle named `root-cause.zip`, a link, a seal
+note. `text_sources` names each such field and whose words it holds: `operator_asserted` (who
+typed the record, named the file or added the link) or `bundle_signer_asserted` (the key in that
+bundle's `signer_fingerprints`). Read a cause found there as that party's claim: nothing checked
+it. `nova verify-envelope` says so for every handover.
 
 A bundle carries the key that checks its own signature, so verifying it does not show who
 signed it. The command applies the evidence trust list `nova serve` uses
