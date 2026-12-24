@@ -1,18 +1,21 @@
 # Check the MLflow functions on a real MLflow
 
 **Status: experimental.** Run on 2026-12-24 against MLflow 3.19.0 on one Linux machine, with
-NovaFabric installed from a built wheel: all 17 checks passed.
+NovaFabric installed from a built wheel: all 17 checks passed. The registered model check was added
+later and has not been run yet.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To use the functions, read the [MLflow guide](../../docs/integrations/mlflow.md).
 
-`live/check.py` captures five synthetic runs while no server exists (no key, no paid model), starts
+`live/check.py` captures six synthetic runs while no server exists (no key, no paid model), starts
 an MLflow tracking server, calls NovaFabric's functions and reads the results back through MLflow's
 REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check passes:
 
 - run lookup and linking: the two tags, a dry run, the same link again, another capsule, a changed tag
 - publishing later: one finished run with only the documented tags; the same capsule again, two
   publishers at once and a lost answer all leave one run
+- registered models: a version and an alias, a moved alias, a deleted version and a model made again;
+  a reference recorded in an unsealed capsule, and a signed statement about a sealed one
 - trace export: experiment, nesting, times, names, tokens and errors; the same trace sent again,
   also after a lost answer, is stored once; an experiment that does not exist
 - human feedback import: once, a correction, a withdrawal, no review text in the scores
@@ -23,7 +26,7 @@ REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check p
 - the server down, then back
 - no prompt, completion, tool data, token, path or host name in any request to MLflow or in its
   store; no request to another host by NovaFabric's processes; no password in their output
-- every capsule unchanged, and verified with the server stopped
+- every sealed capsule unchanged, and verified with the server stopped
 
 ## Run it
 

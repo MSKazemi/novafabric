@@ -28,6 +28,9 @@ that the model was loaded or executed, and MLflow gives no digest of the weights
 weights are downloaded and nothing is written to MLflow. Description, tags, stage, user
 and artifact location are not recorded.
 
+A sealed capsule cannot take a reference. :mod:`novafabric.interop.mlflow_registry_attest`
+signs a separate statement about one instead.
+
 The registry is only the one the caller names: ``MLFLOW_TRACKING_URI`` and
 ``MLFLOW_REGISTRY_URI`` are not consulted, and ``mlflow`` is an optional import.
 """
@@ -149,7 +152,7 @@ def read_registered_model(
     wanted = None if version is None else str(version)
     if wanted is not None and not _VERSION_RE.fullmatch(wanted):
         raise MlflowLinkError(
-            "not a model version number; a name such as 'latest' is an alias or a stage"
+            "give the numeric model version, not an alias or stage"
         )
     if alias is not None:
         _check_text(alias, "alias")
@@ -257,7 +260,7 @@ def check_registered_model(
         if (str(now.name), str(now.version)) != (ref.name, ref.version):
             version_state = "unreadable"
         else:
-            # MLflow can give the number of a deleted latest version to a new one.
+            # A model deleted and made again under the same name starts at version 1.
             same = (_identifier(now.run_id), _identifier(getattr(now, "model_id", None))) == (
                 ref.source_run_id,
                 ref.logged_model_id,

@@ -1,9 +1,20 @@
 # MLflow registered models
 
 **Status: experimental.** Python API only; there is no `nova` command for it. Tested with stand-in
-clients, **not against a running MLflow**. For the other MLflow functions see [MLflow](mlflow.md).
+clients. The [live check](../../integrations/mlflow/README.md) has a registry step, but it has **not
+been run against a real MLflow yet**. For the other MLflow functions see [MLflow](mlflow.md).
 
-Record in a Run Capsule which version of an MLflow registered model a run used.
+State which version of an MLflow registered model a run used, in one of two ways:
+
+| | [Record it in the capsule](#recording-in-the-capsule) | [Sign a statement beside it](#signing-a-statement) |
+|---|---|---|
+| Capsule | Must not be sealed yet; `capsule.yaml` changes | Sealed or not; not changed |
+| Alias | Kept, with the version it named | Refused; give the version |
+| Signed | Only by sealing the capsule afterwards | Yes, with your key |
+
+If you do both, record first, then seal, then sign: recording changes the capsule digest.
+
+## Recording in the capsule
 
 ```python
 from novafabric.interop.mlflow_registry import read_registered_model, record_registered_model
@@ -60,16 +71,57 @@ the capsule.
 | Field | Value | Meaning |
 |---|---|---|
 | `version_state` | `same` | The version still has the same source run and logged model |
-| | `changed` | The number now belongs to something else, for example after a delete |
+| | `changed` | The number now belongs to something else: the model was deleted and made again |
 | | `not_found` | The registry says there is no such version |
 | | `unreadable` | No usable answer; nothing is known |
 | `alias_state` | `same`, `moved` | The alias names this version, or the one in `alias_version` |
 | | `unreadable` | The alias was removed, or no usable answer |
 | | `not_used` | The model was not read through an alias |
 
+## Signing a statement
+
+`attest_model_version` reads one numbered version from the registry and signs, with your ed25519
+key, an in-toto statement about a finished capsule's digest. You get a DSSE envelope to keep
+**outside** the capsule.
+
+```python
+import json
+from pathlib import Path
+
+from novafabric.evidence.signing import LocalSigner
+from novafabric.interop.mlflow_registry_attest import (
+    attest_model_version,
+    verify_model_version_attestation,
+)
+
+capsule = "path/to/capsule"
+envelope = attest_model_version(
+    capsule,
+    "credit-risk",
+    "3",
+    signer=LocalSigner(Path("path/to/private.pem")),
+    registry_uri="http://127.0.0.1:5000",
+)
+Path("model-version.dsse.json").write_text(json.dumps(envelope))
+
+# Later, offline, with a public key you already trust.
+predicate = verify_model_version_attestation(
+    envelope, capsule, Path("path/to/public.pem").read_bytes()
+)
+```
+
+The statement holds the same registry fields as above, the capsule run id and seal status, the time
+of the read, `weightsDigestVerified: false` and its own list of limits. Verification fails if the
+signature does not match your key or the capsule digest has changed. As for the
+[back-link](mlflow.md#linking-a-run), `scores.jsonl` and `comments.jsonl` are not part of the digest.
+
 ## Limits
 
-- The entry is your statement. It does not show that the run loaded or executed this model.
-- MLflow gives no digest of the weights, so the entry does not identify them. If the producer
+For both ways:
+
+- It is your statement. It does not show that the run loaded or executed this model.
+- MLflow gives no digest of the weights, so they are not identified. If the producer
   publishes one, pin it with `novafabric.provenance.pin_fingerprint`.
-- The registry is mutable. The entry says what it answered at `resolved_at`.
+- The registry is mutable. You get what it answered when it was read, not that
+  it held the same when the run happened, nor that whoever can write to it is honest.
+- No approval, stage or promotion is implied.

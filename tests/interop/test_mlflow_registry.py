@@ -228,7 +228,7 @@ def test_a_later_check_tells_a_moved_alias_from_a_changed_version() -> None:
     assert states() == ("same", "same", "1")
     registry.aliases["champion"] = "2"
     assert states() == ("same", "moved", "2")
-    registry.runs["1"] = OTHER_RUN  # deleted, and its number given to a new version
+    registry.runs["1"] = OTHER_RUN  # the model was deleted and made again
     assert states() == ("changed", "moved", "2")
     del registry.runs["1"], registry.aliases["champion"]
     assert states() == ("not_found", "unreadable", None)
