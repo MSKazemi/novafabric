@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"text/template"
 	"time"
+	"unicode"
 )
 
 // LeafConfig holds all parameters needed to start a NATS leaf node.
@@ -118,6 +119,27 @@ type Leaf struct {
 // ErrInvalidHubAddress reports a hub address the leaf cannot dial. The message
 // does not repeat the address, which may hold a credential.
 var ErrInvalidHubAddress = errors.New("hpc leaf: invalid hub address, want host:port or tls://host:port")
+
+// errInvalidConfigValue reports a value that cannot stand in the NATS config.
+var errInvalidConfigValue = errors.New("hpc leaf: invalid configuration value")
+
+// nodeIDPattern is what a node ID may hold: the characters of a host name, and '_'.
+var nodeIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]*$`)
+
+// checkConfigValues refuses a value that would change the NATS config. The
+// template puts each one between quotes, so a quote, a backslash or a line break
+// in it could end the string and add settings, such as a second listener.
+func checkConfigValues(cfg LeafConfig) error {
+	if !nodeIDPattern.MatchString(cfg.NodeID) {
+		return fmt.Errorf("%w: node ID %q may hold only letters, digits, '.', '_' and '-'",
+			errInvalidConfigValue, cfg.NodeID)
+	}
+	if strings.ContainsFunc(cfg.TLSDir, func(r rune) bool { return r == '"' || r == '\\' || unicode.IsControl(r) }) {
+		return fmt.Errorf("%w: TLS directory %q holds a quote, a backslash or a control character",
+			errInvalidConfigValue, cfg.TLSDir)
+	}
+	return nil
+}
 
 // hubURL returns the URL the leaf dials for address. nats-server reads a bare
 // "host:port" as a URL whose scheme is the host, and then dials ":7422".
@@ -237,6 +259,9 @@ func (l *Leaf) Stop(_ context.Context, flushTimeout time.Duration) error {
 func (l *Leaf) writeNATSConfig(cfgPath string) error {
 	hub, err := hubURL(l.cfg.HubAddress)
 	if err != nil {
+		return err
+	}
+	if err := checkConfigValues(l.cfg); err != nil {
 		return err
 	}
 	if !leafPassword.MatchString(os.Getenv(LeafPasswordEnv)) {
