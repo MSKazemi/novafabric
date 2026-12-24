@@ -141,6 +141,14 @@ def _severity_attributes(record: dict[str, Any]) -> dict[str, Any]:
     return {SEVERITY_NUMBER_ATTR: severity.number, SEVERITY_TEXT_ATTR: severity.text}
 
 
+#: Span attribute with the ``capture_mode`` of a capsule that NovaFabric did not capture
+#: itself, such as ``otel-import``. Without it the claims of another tool, sent on, would
+#: read as something NovaFabric saw. It is on every span: a receiver can show one alone.
+CAPTURE_MODE_ATTR = "novafabric.capture_mode"
+#: The modes NovaFabric records while the program runs.
+_OWN_CAPTURE_MODES = ("cli-wrapper", "sdk-decorator")
+
+
 #: Span attribute saying that the outcome recorded for a run or call was
 #: ``partial``. OTel has no such span status, so without it an importer reads the
 #: unset status as success.
@@ -266,7 +274,8 @@ def emit_spans(
     content-opt-in gate); when true, content is redacted+bounded via the content bridge.
     Model/tool spans whose record carries a ``log_level`` also get the OTel severity
     projection (:data:`SEVERITY_NUMBER_ATTR`, :data:`SEVERITY_TEXT_ATTR`); absent level →
-    neither attribute.
+    neither attribute. Every span of a capsule that NovaFabric did not capture itself
+    carries :data:`CAPTURE_MODE_ATTR`.
     """
     capsule_dir = Path(capsule_dir)
     manifest: dict[str, Any] = {}
@@ -380,4 +389,8 @@ def emit_spans(
         spans[-1].update(_status_fields(rec.get("status"), _CALL_FAILURES))
 
     spans.extend(parents.spans)
+    capture_mode = manifest.get("capture_mode")
+    if capture_mode is not None and capture_mode not in _OWN_CAPTURE_MODES:
+        for span in spans:
+            span["attributes"][CAPTURE_MODE_ATTR] = str(capture_mode)
     return spans
