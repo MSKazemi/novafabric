@@ -684,6 +684,35 @@ def _has_passing_eval(
     return row is not None
 
 
+def _dataset_version(score_json: str | None) -> str | None:
+    """The dataset version a stored result was measured on; None when none is recorded."""
+    try:
+        parsed = json.loads(score_json or "")
+    except (json.JSONDecodeError, TypeError):
+        return None
+    value = parsed.get("dataset_version") if isinstance(parsed, dict) else None
+    return None if value is None else str(value)
+
+
+def _comparable_results(conn: sqlite3.Connection, asset_id: str) -> list[sqlite3.Row]:
+    """Newest first: each suite's results on the dataset version of its newest one.
+
+    Pass rates on different datasets are not one sample, so the significance gate
+    must not let passes on one outweigh a failure on another.
+    """
+    current: dict[str, str | None] = {}
+    rows: list[sqlite3.Row] = []
+    for row in conn.execute(
+        "SELECT suite_name, passed, score_json FROM eval_results WHERE asset_id = ? "
+        "ORDER BY run_at DESC, rowid DESC",
+        (asset_id,),
+    ):
+        version = _dataset_version(row["score_json"])
+        if current.setdefault(row["suite_name"], version) == version:
+            rows.append(row)
+    return rows
+
+
 def _unexplained_failures(
     conn: sqlite3.Connection,
     asset_id: str,
@@ -702,16 +731,14 @@ def _unexplained_failures(
     from novafabric.eval.significance import SprtVerdict, sprt_bernoulli  # noqa: PLC0415
 
     failing: list[str] = []
+    comparable = _comparable_results(conn, asset_id)
     for latest in _latest_result_per_suite(conn, asset_id):
         if latest["passed"]:
             continue
         newest_first = [
             1 if row["passed"] else 0
-            for row in conn.execute(
-                "SELECT passed FROM eval_results WHERE asset_id = ? AND suite_name = ? "
-                "ORDER BY run_at DESC, rowid DESC",
-                (asset_id, latest["suite_name"]),
-            )
+            for row in comparable
+            if row["suite_name"] == latest["suite_name"]
         ]
         verdict, _ = sprt_bernoulli(newest_first, p0=p0, p1=p1, alpha=alpha, beta=beta)
         if verdict is not SprtVerdict.ACCEPT_H0:
@@ -759,14 +786,11 @@ def _recent_eval_sequence(
 ) -> list[int]:
     """Chronological pass/fail (1/0) sequence for an asset's recent evals.
 
-    Returns up to ``limit`` most-recent ``eval_results`` rows ordered oldest→newest
-    so a sequential test sees them in arrival order. Empty when never evaluated.
+    Returns up to ``limit`` most-recent :func:`_comparable_results` ordered
+    oldest→newest so a sequential test sees them in arrival order. Empty when never
+    evaluated.
     """
-    rows = conn.execute(
-        "SELECT passed FROM eval_results WHERE asset_id = ? "
-        "ORDER BY run_at DESC, rowid DESC LIMIT ?",
-        (asset_id, limit),
-    ).fetchall()
+    rows = _comparable_results(conn, asset_id)[:limit]
     # rows are newest-first; reverse to chronological for the sequential test.
     return [1 if r["passed"] else 0 for r in reversed(rows)]
 
@@ -1129,8 +1153,8 @@ def _check_promote_gates(
             raise PromotionBlockedError(
                 f"Agent '{name}@{version}' blocked by significance gate: a newer "
                 f"evaluation failed (suite {', '.join(failing)}) and there are too few "
-                "passing results to call it noise. Evaluate it again, or use --force "
-                "to override."
+                "passing results on the same dataset version to call it noise. Evaluate "
+                "it again, or use --force to override."
             )
     return not decision.allow
 

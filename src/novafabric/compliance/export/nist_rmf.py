@@ -444,20 +444,24 @@ class NISTAIRMFReporter:
                 # null, 0 or "" used to read as "no regression".
                 if not isinstance(reg_detected, bool):
                     raise ValueError("regression_detected is not true or false")
-                metrics.append(
-                    RMFMetric(
-                        metric_id="MS-2.6",
-                        name="Regression Detection",
-                        rmf_function="MEASURE",
-                        risk_category="reliability",
-                        value=0.0 if reg_detected else 1.0,
-                        measurement_method="regression_report_json",
-                        data_source="regression_report.json",
-                        threshold=1.0,
-                        compliant=not reg_detected,
-                        notes="0.0 = regression detected; 1.0 = no regression",
+                # Runs that cannot be compared show neither a regression nor its absence.
+                if data.get("comparable") is False and not reg_detected:
+                    missing.append("regression_report.json:not_comparable")
+                else:
+                    metrics.append(
+                        RMFMetric(
+                            metric_id="MS-2.6",
+                            name="Regression Detection",
+                            rmf_function="MEASURE",
+                            risk_category="reliability",
+                            value=0.0 if reg_detected else 1.0,
+                            measurement_method="regression_report_json",
+                            data_source="regression_report.json",
+                            threshold=1.0,
+                            compliant=not reg_detected,
+                            notes="0.0 = regression detected; 1.0 = no regression",
+                        )
                     )
-                )
             except Exception:
                 # A report that is present but unreadable is a gap, as for every
                 # other source here. It used to vanish without a trace, so a

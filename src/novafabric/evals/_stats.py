@@ -33,7 +33,8 @@ class MetricComparison(BaseModel):
 class RegressionReport(BaseModel):
     """The comparison of two runs of one suite.
 
-    ``comparable`` is False when the runs are of different suites, a baseline
+    ``comparable`` is False when the runs are of different suites, suite versions
+    or ``oci_digest`` values, a baseline
     metric is missing from the candidate (``missing_metrics``), or a compared
     value, or a confidence bound the z-test would read, is not a finite number:
     such a result is neither a pass nor a regression, it cannot be judged
@@ -108,6 +109,12 @@ class RegressionDetector:
         common_names = sorted(set(baseline_by_name) & set(candidate_by_name))
         missing = sorted(set(baseline_by_name) - set(candidate_by_name))
         same_suite = baseline.suite_id == candidate.suite_id
+        # Another version or image of a suite may score differently on its own.
+        build_differs = [
+            f"{field} {getattr(baseline, field)!r} != {getattr(candidate, field)!r}"
+            for field in ("suite_version", "oci_digest")
+            if getattr(baseline, field) != getattr(candidate, field)
+        ]
 
         comparisons: list[MetricComparison] = []
         for name in common_names:
@@ -154,7 +161,7 @@ class RegressionDetector:
             if not (math.isfinite(mc.baseline_value) and math.isfinite(mc.candidate_value))
             or (mc.p_value is not None and unusable_interval)
         ]
-        comparable = same_suite and not missing and not non_finite
+        comparable = same_suite and not build_differs and not missing and not non_finite
 
         n_sig = sum(1 for mc in comparisons if mc.significant)
         n_total = len(comparisons)
@@ -163,6 +170,8 @@ class RegressionDetector:
                 f"Cannot compare: baseline suite {baseline.suite_id!r}, "
                 f"candidate suite {candidate.suite_id!r}."
             )
+        elif build_differs:
+            summary = f"Cannot compare: {'; '.join(build_differs)}."
         elif missing:
             summary = (
                 f"Cannot compare: the candidate has no {', '.join(missing)} "

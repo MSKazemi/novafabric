@@ -63,3 +63,13 @@ def test_a_real_value_still_passes(
     report = _report(tmp_path, monkeypatch, name, json.dumps(payload))
 
     assert metric_id in _passed(report)
+
+
+def test_a_not_comparable_regression_report_is_not_no_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = '{"regression_detected": false, "comparable": false}'
+    report = _report(tmp_path, monkeypatch, "regression_report.json", payload)
+
+    assert "MS-2.6" not in _passed(report)
+    assert "regression_report.json:not_comparable" in report.missing_evidence

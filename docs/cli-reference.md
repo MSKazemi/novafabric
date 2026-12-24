@@ -3146,7 +3146,8 @@ Options:
 - `--id` (required) — identifier for this baseline
 - `--criterion` (required) — which axis this is a baseline for: `goal` | `trajectory` | `output-dist` | `cost`
 - `--pinned-at` (required) — RFC 3339 timestamp with a UTC offset (`Z` or `±HH:MM`); a bare date or a naive time is refused. The value is stored exactly as given.
-- `--out` — write the pin as JSON to this path (default: print to stdout)
+- `--out` — write the pin as JSON to this path (default: print to stdout). An existing file is
+  overwritten, with a warning on stderr (works today)
 
 Exit codes: `0` (pinned), `2` (missing capsule or `capsule.yaml`, unknown criterion, a `--pinned-at` that is not an RFC 3339 timestamp, or malformed input).
 
@@ -7976,7 +7977,9 @@ regression (`ACCEPT_H1`). Noise (`ACCEPT_H0`) and inconclusive evidence
 gate. It does not let an older pass outweigh a newer failure on too little
 evidence: when a suite's latest result failed, that suite's own results must reach
 `ACCEPT_H0` (with the defaults, 17 passes before one failure), else the promotion
-is blocked. Default hypotheses are `p0=0.9, p1=0.7, alpha=0.05, beta=0.05` (overridable
+is blocked. Only results on the same dataset version as the suite's newest result are
+counted, here and in the SPRT sequence; results with no recorded dataset version form their
+own group (works today). A `--scores-file` sequence is not filtered. Default hypotheses are `p0=0.9, p1=0.7, alpha=0.05, beta=0.05` (overridable
 via the `promote_asset()` API). The flag is opt-in: omitting it preserves the
 default single-passing-eval behavior. `--force` bypasses it.
 
@@ -8752,7 +8755,7 @@ every sample failed), since they give no variance to test against.
 An improvement is never one.
 
 Exit codes: `0` every baseline metric held or improved; `1` a regression; `2` the files
-cannot be compared — different `suite_id`s, a baseline metric is missing from the
+cannot be compared — different `suite_id`s, `suite_version`s or `oci_digest`s, a baseline metric is missing from the
 candidate (a suite that crashed before writing it, or a renamed metric), or a compared
 value, or a confidence bound used by the z-test, is `NaN` or infinite. This includes
 one-sided intervals written with an infinite bound. So
@@ -12259,7 +12262,9 @@ rows are dropped, then its bytes. A failure to drop the rows puts the capsule ba
 bytes cannot be removed, the record is `error` and names where they are. A failed purge
 exits with code 1, and so does any other action that fails (an `error` record with reason
 `backend_error: …`, from `expire-metadata`, `archive`, `anonymize` or `crypto-shred`; works
-today). An item held because two bindings are ambiguous is `error` but still exits `0`.
+today). An item left alone because it has both a `purge` and a `crypto-shred` binding due
+(`ambiguous_binding`) is also `error` and exits with code 1; `--dry-run` only warns (works
+today).
 A purge killed
 midway leaves the capsule in `.deleting/`, where the sweep no longer lists it: `apply` warns
 with the path, and with the `nova capsule delete` command that finishes it when one can

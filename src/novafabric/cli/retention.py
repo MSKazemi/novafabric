@@ -675,7 +675,9 @@ def apply_cmd(
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
-    Exit code 1: an action failed (outcome `error`, reason `backend_error`), or an
+    Exit code 1: an action failed (outcome `error`, reason `backend_error`), an
+    item was not acted on because its bindings conflict (`ambiguous_binding`; a
+    --dry-run only warns), or an
     earlier delete left capsule data behind (warned with its path). A failed purge
     or leftover delete leaves the data on disk.
 
@@ -821,6 +823,16 @@ def apply_cmd(
             "Error: a retention action failed; see the records with outcome error.", err=True
         )
         raise typer.Exit(code=1)
+    ambiguous = [r.item_id for r in records if r.reason == "ambiguous_binding"]
+    if ambiguous:
+        typer.echo(
+            f"{'Warning' if dry_run else 'Error'}: {len(ambiguous)} item(s) have both a "
+            "purge and a crypto-shred binding due (ambiguous_binding); nothing was done "
+            "to them. Narrow or disable one binding.",
+            err=True,
+        )
+        if not dry_run:
+            raise typer.Exit(code=1)
     if leftovers and not dry_run:
         raise typer.Exit(code=1)
     if left:
