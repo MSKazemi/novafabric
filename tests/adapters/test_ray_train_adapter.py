@@ -15,11 +15,14 @@ import pytest
 import yaml
 
 from novafabric.adapters import ray_train
+from novafabric.adapters.ray_core import capture_task
 from novafabric.adapters.ray_train import (
     EXTENSION_KEY,
     capture_train_worker,
     record_checkpoint,
 )
+from novafabric.capture.hooks import ConcurrentCaptureRefused
+from novafabric.replay._errors import ReplayDivergenceError
 
 _SCHEMA = (
     Path(__file__).resolve().parents[2]
@@ -161,6 +164,32 @@ def test_a_capture_failure_never_fails_training(
 
     assert loop() == 5
     assert not list(tmp_path.glob("*/capsule.yaml"))
+
+
+def test_strict_capture_refuses_an_overlap_as_a_ray_task_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[int] = []
+    loop = capture_train_worker("inner", data_dir=tmp_path / "in")(lambda: ran.append(1))
+    outer = capture_task("outer", data_dir=tmp_path / "out")(lambda: loop())
+
+    outer()  # by default the loop runs beside the other capture
+    assert ran == [1]
+    monkeypatch.setenv("NOVAFABRIC_CAPTURE_STRICT", "1")
+    with pytest.raises(ConcurrentCaptureRefused):
+        outer()
+    assert ran == [1]
+
+
+def test_a_replay_divergence_is_not_a_capture_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def diverged(**_kwargs: Any) -> None:
+        raise ReplayDivergenceError("no recorded run is left")
+
+    monkeypatch.setattr(ray_train, "begin_capture", diverged)
+    with pytest.raises(ReplayDivergenceError):
+        capture_train_worker(data_dir=tmp_path)(lambda: None)()
 
 
 def test_coroutines_are_refused() -> None:
