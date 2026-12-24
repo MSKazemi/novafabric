@@ -25,7 +25,7 @@ import time
 from collections.abc import Iterator
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
-from novafabric.object_capsule_store._failure import store_failure_text
+from novafabric.object_capsule_store._failure import store_failure_text, store_gave_no_answer
 from novafabric.object_capsule_store.cas import compute_sha256
 from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
 from novafabric.object_capsule_store.exceptions import ChainIntegrityError
@@ -189,10 +189,22 @@ def rebuild_metadata_db(
     # into this DB with no warning (review storage-backup-03). Any disagreement between a
     # checkpoint and the verified commits becomes an integrity warning here.
     compactor = CheckpointCompactor(adapter)
-    for (tenant, run_id) in sorted(pairs):
+    ordered = sorted(pairs)
+    for number, (tenant, run_id) in enumerate(ordered):
         try:
             commits, problems = compactor.replay_checked(tenant, run_id)
         except Exception as exc:
+            if store_gave_no_answer(exc):
+                # Not tried again for each run: every call to a store that is gone waits for
+                # a timeout. First in the list, which callers cut.
+                left = len(ordered) - number
+                warnings.insert(
+                    0,
+                    f"the object store failed at {tenant}/{run_id}: {store_failure_text(exc)}; "
+                    f"{left} run(s) not rebuilt",
+                )
+                failures += left
+                break
             warnings.append(f"Replay error for {tenant}/{run_id}: {store_failure_text(exc)}")
             failures += 1
             continue

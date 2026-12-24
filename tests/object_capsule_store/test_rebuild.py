@@ -285,3 +285,56 @@ def test_rebuild_unknown_tenant_finds_nothing():
     report = rebuild_metadata_db(adapter, prefix="ac", target_db=":memory:")
 
     assert report.capsules_found == 0
+
+
+def _no_answer(kind: str) -> Exception:
+    if kind == "s3":
+        errors = pytest.importorskip("botocore.exceptions")
+        return errors.EndpointConnectionError(endpoint_url="http://127.0.0.1:1")
+    if kind == "azure":
+        return pytest.importorskip("azure.core.exceptions").ServiceRequestError("no route")
+    if kind == "google":
+        return pytest.importorskip("google.auth.exceptions").TransportError("no route")
+    return ConnectionError("no route")
+
+
+@pytest.mark.parametrize("kind", ["os", "s3", "azure", "google"])
+def test_a_store_that_stops_answering_is_not_asked_for_every_run(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each call to a store that is gone waits for a timeout."""
+    error = _no_answer(kind)
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=5, capsules_per_run=1)
+    real, asked = adapter.get_object, []
+
+    def get_object(key: str) -> bytes:
+        if "run-0000" in key:
+            return real(key)
+        asked.append(key)
+        raise error
+
+    monkeypatch.setattr(adapter, "get_object", get_object)
+    report = rebuild_metadata_db(adapter, prefix="acme")
+    assert len(asked) == 1
+    assert (report.capsules_found, report.failures) == (1, 4)
+    assert "acme/run-0001" in report.integrity_warnings[0]
+    assert "4 run(s) not rebuilt" in report.integrity_warnings[0]
+
+
+def test_one_object_that_the_store_refuses_does_not_stop_the_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    errors = pytest.importorskip("botocore.exceptions")
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=3, capsules_per_run=1)
+    real = adapter.get_object
+
+    def get_object(key: str) -> bytes:
+        if "run-0001" in key:
+            raise errors.ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        return real(key)
+
+    monkeypatch.setattr(adapter, "get_object", get_object)
+    report = rebuild_metadata_db(adapter, prefix="acme")
+    assert (report.capsules_found, report.failures) == (2, 1)
