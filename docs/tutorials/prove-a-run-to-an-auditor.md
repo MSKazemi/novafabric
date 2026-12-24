@@ -260,7 +260,10 @@ An Evidence Bundle: a ZIP with a copy of the capsule (its `.seal/` included), it
 lineage edges, the JSON schemas, in-toto DSSE attestations signed with the Ed25519
 key `nova init` created, and a `manifest.json` with a SHA-256 for every file plus
 the verification recipe ([full list](../architecture/sealing-and-verification.md#what-is-in-the-bundle)).
-Hand over the file.
+Hand over the file, and send `signing_key.pub.pem` separately, over a channel they trust: the
+keys inside the bundle do not show who signed it. They can then
+[check it without NovaFabric](../verify-a-bundle-with-stock-tools.md), or with
+`nova verify incident-4471-evidence.zip --public-key signing_key.pub.pem`.
 
 ---
 

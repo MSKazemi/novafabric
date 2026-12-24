@@ -477,7 +477,9 @@ statement under `not_covered_by_seal`.
   This says nothing about the file between capture and export.
 
 The recipe uses a SHA-256 tool and an Ed25519 verifier, plus some code of your own for the
-manifest hash, the member list and the capsule root (`nova verify` runs all of it):
+manifest hash, the member list and the capsule root (`nova verify` runs all of it).
+[Check an Evidence Bundle without NovaFabric](../verify-a-bundle-with-stock-tools.md) has that
+code and the commands ready to copy:
 
 1. Recompute the manifest hash. The canonical JSON is ASCII: non-ASCII text and DEL are
    written as `\uXXXX` escapes (`jq -a` does this).
