@@ -1,15 +1,12 @@
 import { useState, useCallback } from 'react';
+import { currentSignIn, recallInputs, rememberInput } from '../../../../lib/signOutMemory';
 
-export function useLocalMru(key: string, max = 12): [string[], (v: string) => void] {
-  const [mru, setMru] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem(key) ?? '[]'); } catch { return []; }
-  });
+/** The last values entered in `field`, newest first: for this page only, never stored. */
+export function useLocalMru(field: string, max = 12): [string[], (v: string) => void] {
+  const [mru, setMru] = useState<string[]>(() => recallInputs(field));
+  const [mountedIn] = useState(currentSignIn);
   const push = useCallback((v: string) => {
-    setMru(prev => {
-      const next = [v, ...prev.filter(x => x !== v)].slice(0, max);
-      try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* quota */ }
-      return next;
-    });
-  }, [key, max]);
+    if (mountedIn === currentSignIn()) setMru(rememberInput(field, v, max));
+  }, [field, max, mountedIn]);
   return [mru, push];
 }

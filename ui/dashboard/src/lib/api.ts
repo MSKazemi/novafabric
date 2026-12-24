@@ -24,6 +24,7 @@ import type {
 import type { FilterRunsResponse } from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
+import { forgetInputs, forgetWork } from './signOutMemory';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
 export const TOKEN_KEY = 'novafabric.serve-token';
@@ -458,6 +459,7 @@ export function setConnection(token: string, base: string): void {
 
 export function clearConnection(): void {
   held = null;
+  forgetInputs();
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(BASE_KEY);
 }
@@ -466,7 +468,21 @@ export function getConnection(): { token: string | null; base: string } {
   return getCfg();
 }
 
-type Listener = () => void;
+/** Written and removed at once: tells other tabs a Disconnect from a session that ran out. */
+const DISCONNECT_KEY = 'novafabric.disconnected';
+
+/** Disconnect: forget the connection and what was worked on, here and in other tabs. */
+export function disconnect(): void {
+  forgetWork();
+  try {
+    localStorage.setItem(DISCONNECT_KEY, '1');
+    localStorage.removeItem(DISCONNECT_KEY);
+  } catch { /* other tabs still see the connection go */ }
+  clearConnection();
+}
+
+/** `elsewhere`: another tab ended the connection; otherwise the server refused it. */
+type Listener = (elsewhere: boolean) => void;
 const listeners: Set<Listener> = new Set();
 
 /** Subscribe to auth-state changes (e.g. 401 → cleared). DashboardApp uses this to bounce back to ConnectPanel. */
@@ -475,10 +491,28 @@ export function onAuthChange(fn: Listener): () => void {
   return () => { listeners.delete(fn); };
 }
 
-function emitAuthChange(): void {
+function emitAuthChange(elsewhere = false): void {
   for (const fn of listeners) {
-    try { fn(); } catch { /* ignore */ }
+    try { fn(elsewhere); } catch { /* ignore */ }
   }
+}
+
+/**
+ * End this tab's view when another tab ends the connection both use; until then it
+ * went on showing what it had read. Returns the function that stops following.
+ */
+export function followOtherTabs(): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.storageArea !== localStorage) return;
+    if (e.key === DISCONNECT_KEY && e.newValue !== null) forgetWork();
+    // A null key is `localStorage.clear()`.
+    if ((e.key === BASE_KEY || e.key === null) && localStorage.getItem(BASE_KEY) === null) {
+      clearConnection();
+      emitAuthChange(true);
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
 }
 
 /**
