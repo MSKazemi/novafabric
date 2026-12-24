@@ -6,7 +6,8 @@ each AgentCore trace part (every ``Trace`` kind: orchestration, pre-/post-
 processing, routing, custom orchestration, guardrail, failure) is appended to
 ``bedrock-traces.jsonl`` — the body at the ``forensic`` capture level, a digest
 otherwise. The capsule is written on the shared adapter core and closes when the
-stream ends, however it ends (``success`` / ``failure`` / ``partial``).
+stream ends, however it ends (``success`` / ``failure`` / ``partial``). A stream
+that reports a ``failureTrace`` is a ``failure`` although it ends normally.
 
 ``boto3`` is an **optional** dependency.  :func:`wrap_client` raises
 :class:`ImportError` at call time if not installed.
@@ -92,6 +93,47 @@ def trace_records(event: Any, *, payloads: bool) -> list[dict[str, Any]]:
     return records
 
 
+class BedrockAgentFailureTrace(Exception):
+    """The agent's stream reported a ``failureTrace``; never raised to the caller."""
+
+
+def _failure_trace(event: Any) -> tuple[BedrockAgentFailureTrace, bool] | None:
+    """The failure *event* reports and whether a collaborator's, or ``None``."""
+    part = event.get("trace") if isinstance(event, Mapping) else None
+    if not isinstance(part, Mapping):
+        return None
+    inner = part.get("trace")
+    if not isinstance(inner, Mapping) or "failureTrace" not in inner:
+        return None
+    body = inner["failureTrace"]
+    reason = body.get("failureReason") if isinstance(body, Mapping) else None
+    return BedrockAgentFailureTrace(str(reason or "")), bool(part.get("collaboratorName"))
+
+
+def _judged(stream: Iterator[Any], cap: AdapterCapture | ReplayedRun) -> Iterator[Any]:
+    """Yield *stream* unchanged; fail the run when its traces say the agent failed.
+
+    A collaborator's failure that an answer ``chunk`` follows was handled by the
+    supervisor agent, so it alone does not fail the run.
+    """
+    unanswered: BedrockAgentFailureTrace | None = None
+    for event in stream:
+        try:
+            found = _failure_trace(event)
+            if found is None:
+                if isinstance(event, Mapping) and "chunk" in event:
+                    unanswered = None
+            elif found[1]:
+                unanswered = found[0]
+            else:
+                cap.fail(found[0])
+        except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
+            note_capture_failure(_FRAMEWORK, "outcome", exc)
+        yield event
+    if unanswered is not None:
+        cap.fail(unanswered)
+
+
 def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
     """Yield *stream* unchanged; append its trace parts to the capsule.
 
@@ -124,9 +166,10 @@ class _WrappedBedrockClient:
         """``invoke_agent`` with the run captured until its completion stream ends.
 
         The capsule closes where the run really ends: the stream exhausted
-        (``success``), raising (``failure``, the error still propagates), or
-        closed, abandoned or garbage-collected unread (``partial``). The input
-        text is never copied into the manifest.
+        (``success``, or ``failure`` when it reported a ``failureTrace``),
+        raising (``failure``, the error still propagates), or closed, abandoned or
+        garbage-collected unread (``partial``). The input text is never copied into
+        the manifest.
         """
         if _in_flight.get():
             nested: dict[str, Any] = self._inner.invoke_agent(**kwargs)
@@ -151,6 +194,7 @@ class _WrappedBedrockClient:
         events: Iterator[Any] = iter(stream if stream is not None else ())
         if isinstance(cap, AdapterCapture):
             events = _recorded(events, cap)
+        events = _judged(events, cap)
         guarded = guard_iterator(events, closer, _in_flight)
         close_when_collected(guarded, closer)
         return {**response, "completion": guarded}

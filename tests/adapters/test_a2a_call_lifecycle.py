@@ -125,23 +125,104 @@ def test_stream_capsule_holds_every_event_and_closes_at_the_final_one(
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-def test_transport_error_is_not_a_success_and_releases_the_hooks(
+def test_transport_error_is_a_failure_recorded_before_the_task_ends(
     tmp_path: Path, released: list[str], streaming: bool
 ) -> None:
-    events: list[Any] = [ConnectionError("peer gone")]
+    error = ConnectionError("peer gone")
+    events: list[Any] = [error]
     if streaming:
         events.insert(0, _status(TaskState.TASK_STATE_WORKING))
 
     async def _main() -> None:
-        await _drain(_client(tmp_path, events, streaming=streaming))
+        with pytest.raises(ConnectionError) as raised:
+            await _drain(_client(tmp_path, events, streaming=streaming))
+        assert raised.value is error
+        # The task is still running: the capsule is already written.
+        (manifest,) = _manifests(tmp_path)
+        assert (manifest["status"], manifest["exit_code"]) == ("failure", 1)
+        assert manifest["error"]["type"] == "ConnectionError"
+        assert "peer gone" not in manifest["error"]["message"]
+        assert "partial_reason" not in manifest["metadata"]
+        assert len(released) == 1
 
-    with pytest.raises(ConnectionError):
-        asyncio.run(_main())
+    asyncio.run(_main())
+    assert len(released) == 1
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_a_retry_in_the_same_task_is_its_own_run(
+    tmp_path: Path, released: list[str], streaming: bool
+) -> None:
+    done = (
+        _status(TaskState.TASK_STATE_COMPLETED)
+        if streaming
+        else SendMessageResponse(
+            task=Task(id="t1", status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED))
+        )
+    )
+    events: list[Any] = [ConnectionError("peer gone")]
+    client = _client(tmp_path, events, streaming=streaming)
+
+    async def _main() -> None:
+        with pytest.raises(ConnectionError):
+            await _drain(client)
+        events[0] = done
+        await _drain(client)
+
+    asyncio.run(_main())
+
+    assert sorted(m["status"] for m in _manifests(tmp_path)) == ["failure", "success"]
+    assert len(released) == 2
+
+
+def test_at_a_payload_level_the_error_message_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _level(monkeypatch, "forensic")
+
+    async def _main() -> None:
+        with pytest.raises(ConnectionError):
+            await _drain(_client(tmp_path, [ConnectionError("peer gone")], streaming=False))
+
+    asyncio.run(_main())
 
     (manifest,) = _manifests(tmp_path)
-    assert manifest["status"] == "partial"
-    assert manifest["metadata"]["partial_reason"] == "no_final_response"
-    assert len(released) == 1
+    assert manifest["error"]["message"] == "peer gone"
+
+
+def test_a_cancelled_call_is_partial_at_once(tmp_path: Path) -> None:
+    async def _main() -> None:
+        with pytest.raises(asyncio.CancelledError):
+            await _drain(_client(tmp_path, [asyncio.CancelledError()], streaming=False))
+        (manifest,) = _manifests(tmp_path)
+        assert manifest["status"] == "partial"
+        assert manifest["metadata"]["partial_reason"] == "cancelled"
+
+    asyncio.run(_main())
+
+
+def test_another_calls_error_leaves_an_open_stream_alone(tmp_path: Path) -> None:
+    events = [
+        _status(TaskState.TASK_STATE_WORKING),
+        _status(TaskState.TASK_STATE_COMPLETED),
+    ]
+    other = _client(tmp_path / "other", [ConnectionError("peer gone")], streaming=False)
+
+    async def _main() -> None:
+        stream = _client(tmp_path / "open", events, streaming=True).send_message(
+            SendMessageRequest()
+        )
+        await anext(stream)  # type: ignore[arg-type]
+        with pytest.raises(ConnectionError):
+            await _drain(other)
+        assert _manifests(tmp_path / "open") == []
+        async for _ in stream:
+            pass
+
+    asyncio.run(_main())
+
+    assert [m["status"] for m in _manifests(tmp_path / "open")] == ["success"]
+    assert [m["status"] for m in _manifests(tmp_path / "other")] == ["failure"]
 
 
 @pytest.mark.parametrize("streaming", [True, False])
