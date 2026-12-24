@@ -86,6 +86,10 @@ def _hint_for_error(error: Any) -> str | None:
     return None
 
 
+class _RepeatedKeyError(yaml.constructor.ConstructorError):
+    """Our own, so that the loader leaves the key in it: a user needs to know which one."""
+
+
 class _UniqueKeyLoader(BoundedSafeLoader):
     """The bounded loader, also refusing a repeated key instead of keeping the last one."""
 
@@ -98,7 +102,7 @@ class _UniqueKeyLoader(BoundedSafeLoader):
             if not isinstance(key, yaml.ScalarNode):
                 continue
             if (key.tag, key.value) in seen:
-                raise yaml.constructor.ConstructorError(
+                raise _RepeatedKeyError(
                     None, None, f"found duplicate key {key.value!r}", key.start_mark
                 )
             seen.add((key.tag, key.value))
