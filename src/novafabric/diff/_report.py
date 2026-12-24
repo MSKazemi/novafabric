@@ -74,6 +74,26 @@ class DiffReport:
         return (self.changed_count + self.added_count + self.removed_count) > 0
 
     @property
+    def differing_sections(self) -> list[dict[str, Any]]:
+        """The sections that make :attr:`has_changes` true, with their counts."""
+
+        def calls(section: str, pairs: list[dict[str, Any]]) -> dict[str, Any]:
+            kinds = ("changed", "added", "removed")
+            return {"section": section} | {k: sum(1 for p in pairs if p.get(k)) for k in kinds}
+
+        def entries(section: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
+            return {"section": section, "changed": len(changes), "added": 0, "removed": 0}
+
+        rows = (
+            entries("environment", self.env_changes),
+            calls("model_calls", self.model_call_pairs),
+            calls("tool_calls", self.tool_call_pairs),
+            entries("outputs", self.output_changes),
+            entries("assets", self.asset_changes),
+        )
+        return [row for row in rows if row["changed"] or row["added"] or row["removed"]]
+
+    @property
     def content_not_comparable_count(self) -> int:
         """Paired calls whose keyed content digests could not be compared, and each
         entry of :attr:`withheld_not_compared`.
