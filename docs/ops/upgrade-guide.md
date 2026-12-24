@@ -313,7 +313,9 @@ database its `CREATE … IF NOT EXISTS` statements change nothing. Bootstrap and
 of both tracks take one advisory lock per database, so replicas started together wait for each
 other.
 
-- **Privileges.** Migration `v001` creates the two roles if they are absent. That
+- **Privileges.** Migration `v001` creates the two roles if they are absent. Roles
+  belong to the whole server, so two databases may be migrated for the first time
+  together: the second uses the roles the first one created. Creating them
   needs `CREATEROLE`, and under PostgreSQL's `CREATE ROLE` rules creating a role
   with `BYPASSRLS` also needs a creator that is superuser or has `BYPASSRLS`
   itself. A missing privilege now fails the init container at deploy time, as it

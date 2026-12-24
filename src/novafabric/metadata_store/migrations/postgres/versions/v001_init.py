@@ -45,11 +45,14 @@ def upgrade() -> None:
     # ------------------------------------------------------------------
     # CREATE ROLE IF NOT EXISTS requires Postgres 9.6+.
     # NOBYPASSRLS is the default for new roles but spelled out for clarity.
+    # Roles belong to the whole server and the migration lock to one database: a run in
+    # another database may create the role after the check, which is as good.
     op.execute(
         "DO $$ BEGIN "
         "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'novafabric_app') THEN "
         "    CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS; "
         "  END IF; "
+        "EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; "
         "END $$"
     )
     op.execute(
@@ -57,6 +60,7 @@ def upgrade() -> None:
         "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'novafabric_migrator') THEN "
         "    CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS; "
         "  END IF; "
+        "EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; "
         "END $$"
     )
 

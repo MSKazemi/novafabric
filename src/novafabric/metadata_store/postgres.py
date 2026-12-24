@@ -105,16 +105,20 @@ _TENANT_TABLES = ("runs", "capsules", "signatures", "retention_policies")
 
 # RLS roles + policy DDL applied by bootstrap() for local-mode and test environments.
 # In production, Alembic v001_init.py applies these in a managed migration.
+# Roles belong to the whole server, and the bootstrap lock to one database: a first start
+# in another database may create the role after the check, which is as good.
 _RLS_ROLE_DDL = """
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'novafabric_app') THEN
     CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS;
   END IF;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'novafabric_migrator') THEN
     CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS;
   END IF;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END $$;
 """
 
