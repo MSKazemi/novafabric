@@ -34,6 +34,18 @@ def _get(obj: Any, key: str) -> Any:
     return getattr(obj, key, None)
 
 
+def tool_delta_position(calls: dict[int, dict[str, Any]], index: Any, call_id: Any) -> int:
+    """The position in *calls* (each with its ``id``) of the call that a Chat Completions
+    tool-call delta belongs to. Some gateways send no *index*: then an id not seen before
+    starts a call, and anything else continues the last one."""
+    if isinstance(index, int):
+        return index
+    last = max(calls, default=0)
+    if not isinstance(call_id, str) or not call_id or not calls:
+        return last
+    return next((i for i, call in calls.items() if call["id"] == call_id), last + 1)
+
+
 def parse_tool_arguments(raw: Any) -> dict[str, Any]:
     """Parse a provider's tool arguments into the canonical object form."""
     if isinstance(raw, dict):
