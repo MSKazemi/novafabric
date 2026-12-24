@@ -41,6 +41,27 @@ if TYPE_CHECKING:
 # this many rows per response until the cursor-paged route envelope lands.
 MAX_REPORT_ROWS = 10_000
 
+#: Newest rows the evaluation, policy and seal reports list.
+MAX_LISTED_ROWS = 500
+
+
+def cut_rows(
+    rows: list[dict[str, Any]], most: int | None
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The first *most* of *rows*, and the note that says so when there were more."""
+    if most is None or len(rows) <= most:
+        return rows, []
+    return rows[:most], [
+        f"Only the newest {most:,} rows are listed; more match. Narrow the filters to see the rest."
+    ]
+
+
+class ReportTooLargeError(HTTPException):
+    """413: the report is about a whole that is over the row limit, so no part is given."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status_code=413, detail=detail)
+
 
 def _read_rows(db_path: Path, sql: str, params: list[Any]) -> list[Any]:
     """Rows of a report query, as mappings; writes nothing inside a sealed capsule."""
@@ -635,10 +656,15 @@ def report_evidence_inventory(
     and the TSA chain check. This report used to run the verifier with no anchors,
     so a bundle signed outside the trust list read ``verified: True`` here and
     ``False`` in the list. ``signer_trust`` says whether a trusted key was checked.
+
+    The newest ``MAX_REPORT_ROWS`` bundles are opened, before the dates filter them:
+    :func:`evidence_inventory_notes` says when older ones were left out.
     """
     from novafabric.serve.app import _list_evidence_bundles  # noqa: PLC0415
 
-    listed, _total = _list_evidence_bundles(verdicts=verdicts)
+    listed, _total = _list_evidence_bundles(
+        limit=MAX_REPORT_ROWS, verdicts=verdicts
+    )
     out = [
         {
             "bundle_id": item["bundle_id"],
@@ -654,6 +680,20 @@ def report_evidence_inventory(
     return EVIDENCE_COLS, out
 
 
+def evidence_inventory_notes() -> list[str]:
+    """What the evidence inventory leaves out: bundles past the newest it opens."""
+    from novafabric import _paths  # noqa: PLC0415
+
+    folder = _paths.evidence_dir()
+    stored = sum(1 for _ in folder.glob("*.zip")) if folder.is_dir() else 0
+    if stored <= MAX_REPORT_ROWS:
+        return []
+    return [
+        f"Only the newest {MAX_REPORT_ROWS:,} of {stored:,} stored bundles were read; "
+        "older ones are not in this report, whatever its dates."
+    ]
+
+
 # ── 6–10: DB-backed reports (degrade gracefully when table absent) ─────────────
 
 EVAL_REGRESSION_COLS = ["suite_name", "run_at", "passed", "score"]
@@ -663,6 +703,7 @@ def report_eval_regression(
     from_ts: str | None = None,
     to_ts: str | None = None,
     suite: str | None = None,
+    limit: int = MAX_LISTED_ROWS,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return EVAL_REGRESSION_COLS, []
@@ -678,8 +719,8 @@ def report_eval_regression(
         if suite:
             sql += " AND suite_name = ?"
             params.append(suite)
-        sql += " ORDER BY run_at DESC, rowid DESC LIMIT 500"
-        rows = _read_rows(db_path, sql, params)
+        sql += " ORDER BY run_at DESC, rowid DESC LIMIT ?"
+        rows = _read_rows(db_path, sql, [*params, limit])
         import json as _json
         out = []
         for r in rows:
@@ -708,6 +749,7 @@ def report_policy_audit(
     to_ts: str | None = None,
     policy_id: str | None = None,
     result: str | None = None,
+    limit: int = MAX_LISTED_ROWS,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return POLICY_AUDIT_COLS, []
@@ -726,8 +768,8 @@ def report_policy_audit(
         if result:
             sql += " AND result = ?"
             params.append(result)
-        sql += " ORDER BY checked_at DESC LIMIT 500"
-        rows = _read_rows(db_path, sql, params)
+        sql += " ORDER BY checked_at DESC LIMIT ?"
+        rows = _read_rows(db_path, sql, [*params, limit])
         return POLICY_AUDIT_COLS, [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 — only an absent table is empty
         _nothing_recorded(exc)
@@ -740,6 +782,7 @@ def report_seal_verification(
     db_path: Path | None,
     from_ts: str | None = None,
     to_ts: str | None = None,
+    limit: int = MAX_LISTED_ROWS,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return SEAL_VERIFICATION_COLS, []
@@ -752,8 +795,8 @@ def report_seal_verification(
         if to_ts:
             sql += " AND proposed_at <= ?"
             params.append(upper_bound(to_ts))
-        sql += " ORDER BY proposed_at DESC LIMIT 500"
-        rows = _read_rows(db_path, sql, params)
+        sql += " ORDER BY proposed_at DESC LIMIT ?"
+        rows = _read_rows(db_path, sql, [*params, limit])
         return SEAL_VERIFICATION_COLS, [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 — only an absent table is empty
         _nothing_recorded(exc)
@@ -772,13 +815,22 @@ def report_capsule_compare(
     run_b: str,
     seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    from novafabric.serve.capsule_loader import discover_capsule_dirs, load_capsule_manifest
+    from novafabric.serve.capsule_loader import (
+        ManifestTooLargeError,
+        _read_manifest_for_index,
+        discover_capsule_dirs,
+        load_capsule_manifest,
+    )
 
     def _find(run_id: str) -> tuple[Path | None, dict[str, Any]]:
         for d in discover_capsule_dirs(capsule_dir):
             if d.name == run_id or d.name.startswith(run_id):
                 try:
-                    return d, load_capsule_manifest(d)
+                    return d, load_capsule_manifest(d, _read_manifest_for_index)
+                except ManifestTooLargeError as exc:
+                    raise ReportTooLargeError(
+                        f"run {d.name!r} was not compared: {exc} (NOVA_INDEX_MAX_MANIFEST_KB)"
+                    ) from exc
                 except Exception:  # noqa: BLE001
                     return d, {}
         return None, {}
@@ -816,7 +868,7 @@ _LATEST_PER_SUITE_SQL = (
     "PARTITION BY suite_name ORDER BY run_at DESC, rowid DESC) AS age "
     "FROM eval_results WHERE CASE WHEN json_valid(score_json) "
     "THEN json_extract(score_json, '$.novafabric_version') END = ?"
-    ") WHERE age = 1"
+    ") WHERE age = 1 LIMIT ?"
 )
 
 
@@ -836,6 +888,7 @@ def report_release_comparison(
 
     Raises:
         ReportNotFoundError: a version has no recorded eval result.
+        ReportTooLargeError: a version has results for more suites than the row limit.
     """
     import json as _json
 
@@ -843,9 +896,14 @@ def report_release_comparison(
         rows: list[Any] = []
         if db_path and db_path.exists():
             try:
-                rows = _read_rows(db_path, _LATEST_PER_SUITE_SQL, [version])
+                rows = _read_rows(db_path, _LATEST_PER_SUITE_SQL, [version, MAX_REPORT_ROWS + 1])
             except Exception as exc:  # noqa: BLE001 — only an absent table is empty
                 _nothing_recorded(exc)
+        if len(rows) > MAX_REPORT_ROWS:
+            raise ReportTooLargeError(
+                f"version {version!r} has results for more than {MAX_REPORT_ROWS:,} suites; "
+                "no part of them is compared"
+            )
         if not rows:
             raise ReportNotFoundError(
                 f"no eval results recorded for NovaFabric version {version!r}; "

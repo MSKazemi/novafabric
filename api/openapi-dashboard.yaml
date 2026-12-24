@@ -941,6 +941,13 @@ components:
         dimension:
           title: Dimension
           type: string
+        incomplete_reasons:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Incomplete Reasons
         since:
           title: Since
           type: string

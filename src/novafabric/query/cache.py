@@ -48,7 +48,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
@@ -56,6 +59,7 @@ from novafabric._paths import nova_home
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.eval.score_store import ScoreKey, score_store, stored_score_keys
+from novafabric.query.errors import QueryExecutionError, QueryIndexError, QueryNotReadyError
 from novafabric.query.indexer import (
     INDEXED_FILENAMES,
     UNUSABLE_CAPSULE_ERRORS,
@@ -63,6 +67,7 @@ from novafabric.query.indexer import (
     IndexRows,
     ScoreRow,
     UnusableCapsule,
+    each_capsule,
     note_unusable,
     scan_capsule,
     warn_unusable,
@@ -157,19 +162,25 @@ def capsule_signature(capsule_dir: Path) -> str:
     docstring). Each contributes ``mtime_ns`` and ``size``; a missing file
     contributes a stable placeholder, so its later appearance is a change.
     """
+    return _signature(str(capsule_dir))[0]
+
+
+def _signature(capsule_dir: str) -> tuple[str, int]:
+    """:func:`capsule_signature`, and the bytes of the files it covers."""
     parts: list[str] = []
+    size = 0
     try:
-        st = capsule_dir.stat()
-        parts.append(f"d:{st.st_mtime_ns}")
+        parts.append(f"d:{os.stat(capsule_dir).st_mtime_ns}")
     except OSError:
         parts.append("d:-")
     for name in _INDEXED_FILES:
         try:
-            st = (capsule_dir / name).stat()
+            st = os.stat(f"{capsule_dir}/{name}")
             parts.append(f"{name}:{st.st_mtime_ns}:{st.st_size}")
+            size += st.st_size
         except OSError:
             parts.append(f"{name}:-")
-    return "|".join(parts)
+    return "|".join(parts), size
 
 
 def _store_stamps(capsule_dir: Path) -> list[list[str]]:
@@ -301,14 +312,260 @@ def _parent(capsule_key: str) -> str:
     return capsule_key.rpartition("/")[0]
 
 
-def _load_cached(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
-    """Read the whole cache as ``{capsule_key: (signature, payload)}``."""
-    return {
-        key: (signature, payload)
-        for key, signature, payload in conn.execute(
-            "SELECT capsule_key, signature, payload FROM capsules"
-        )
-    }
+#: Capsules parsed between two writes of the cache, so that their rows are not all held.
+_WRITE_BATCH = 500
+
+#: A capsule directory last written this long before a window opens holds no run of the
+#: window: it is written after the run starts. The day allows for clocks that disagree.
+_CLOCK_SLACK_S = 86_400.0
+
+
+@dataclass
+class ScanLimits:
+    """What one scan may read, for a server; the command line has no limit.
+
+    The work of a scan is then bounded by these numbers, not by the size of the store.
+    """
+
+    #: Capsules looked at, after those last written before the window are left out.
+    capsules: int
+    #: Index rows (model calls and scores) decoded.
+    rows: int
+    #: Capsules that are not in the row cache yet: how many, and the bytes of their files.
+    new_capsules: int
+    new_bytes: int
+    #: Bytes of the indexed files of one capsule. A larger one is unusable.
+    capsule_bytes: int
+    #: Raises :class:`QueryIndexError` for a capsule that is too large to parse.
+    check: Callable[[Path], None]
+    #: Damaged capsules by key, so that they do not use up ``new_capsules`` every time:
+    #: the signature and store stamps they had, and the reason. One dict per server.
+    damaged: dict[str, tuple[str, list[list[str]], str]] = field(default_factory=dict)
+
+
+class CapsuleScan:
+    """One scan of a capsule directory, a capsule at a time and through the row cache.
+
+    Iterate once; each step gives one capsule's rows and nothing is kept, so a consumer
+    holds what it needs. The totals are complete when the iteration ends. Without
+    *limits* it reads everything, as :func:`scan_capsule_dir_cached` does.
+
+    Over a limit an aggregate has no answer (ADR-0234 D2: a total over some of the runs is
+    not a total), so the iteration raises :class:`QueryExecutionError`, or
+    :class:`QueryNotReadyError` when asking again helps. With *newest_first*, for a list
+    of runs or values, it goes from the last directory name (for run ids, ULIDs, the
+    newest) and stops, and :attr:`left_out` says why.
+    """
+
+    def __init__(
+        self,
+        capsule_dir: str | Path,
+        *,
+        limits: ScanLimits | None = None,
+        since_epoch: float | None = None,
+        newest_first: bool = False,
+        use_cache: bool = True,
+        rebuild: bool = False,
+        cache_path: Path | None = None,
+    ) -> None:
+        self._base = Path(capsule_dir)
+        if not self._base.is_dir():
+            raise QueryIndexError(f"capsule directory not found: {self._base}")
+        self._limits = limits
+        self._since = since_epoch
+        self._newest_first = newest_first
+        self._use_cache = use_cache
+        self._rebuild = rebuild
+        self._path = cache_path if cache_path is not None else cache_db_path()
+        self.capsule_count = 0
+        self.unusable: list[UnusableCapsule] = []
+        #: Why runs are missing from a *newest_first* scan; empty when none are.
+        self.left_out: list[str] = []
+
+    def _names(self) -> tuple[list[str], list[str]]:
+        """Every capsule directory name, and those to look at, both sorted."""
+        with os.scandir(self._base) as entries:
+            # The same rule as scan_capsule_dir: a linked entry is never listed.
+            every = sorted(e.name for e in entries if e.is_dir(follow_symlinks=False))
+        if self._limits is None:
+            return every, every
+        chosen = every
+        if self._since is not None:
+            oldest = self._since - _CLOCK_SLACK_S
+            chosen = [n for n in every if _written_at(f"{self._base}/{n}") >= oldest]
+        most = self._limits.capsules
+        if len(chosen) > most:
+            what = f"{len(chosen):,} runs to read, and one request reads at most {most:,}"
+            if not self._newest_first:
+                raise QueryExecutionError(_narrow(what))
+            self.left_out.append(f"there are {what}: those with the latest run ids")
+            chosen = chosen[-most:]
+        return every, chosen
+
+    def __iter__(self) -> Iterator[tuple[list[CallRow], list[ScoreRow]]]:
+        if not self._use_cache:
+            for parsed in each_capsule(self._base, self.unusable):
+                self.capsule_count += 1
+                yield parsed
+            return
+        every, chosen = self._names()
+        limits = self._limits
+        # The base is resolved once and child keys are built by name: resolving each
+        # child was measured at 16.8 ms per 2,000 capsules, against 0.1 ms for the join.
+        base = str(self._base.resolve())
+        cached = None if self._rebuild else _open(self._path, write=False)
+        refreshed: dict[str, tuple[str, str]] = {}
+        dead: set[str] = set()  # damaged: a row from before the damage is pruned
+        rows = new_capsules = new_bytes = unread = 0
+        try:
+            for name in reversed(chosen) if self._newest_first else chosen:
+                key = f"{base}/{name}"
+                child = self._base / name
+                signature, size = _signature(str(child))
+                if limits is not None and size > limits.capsule_bytes:
+                    self._skip(child, QueryIndexError("over the size limit of one run"))
+                    continue
+                found = _cached_rows(cached, key, signature)
+                if found is None:
+                    if limits is not None:
+                        known = _known_damage(limits, key, child, signature)
+                        if known is not None:
+                            self._skip(child, QueryIndexError(known))
+                            dead.add(key)
+                            continue
+                        if new_capsules >= limits.new_capsules or new_bytes >= limits.new_bytes:
+                            unread += 1
+                            if self._newest_first:
+                                continue
+                            break
+                        new_bytes += size
+                    stamps: list[list[str]] = []
+                    try:
+                        if limits is not None:
+                            limits.check(child)
+                        stamps = _store_stamps(child)
+                        found = scan_capsule(child)
+                    except UNUSABLE_CAPSULE_ERRORS as exc:
+                        self._skip(child, exc)
+                        dead.add(key)
+                        if limits is not None and not _may_pass(exc):
+                            limits.damaged[key] = (signature, stamps, str(exc))
+                        continue
+                    if found is None:
+                        continue  # not a capsule
+                    new_capsules += 1
+                    refreshed[key] = (signature, _encode(*found, stamps))
+                    if len(refreshed) >= _WRITE_BATCH:
+                        _write_back(self._path, refreshed, set())
+                        refreshed = {}
+                rows += len(found[0]) + len(found[1])
+                if limits is not None and rows > limits.rows:
+                    what = f"more than {limits.rows:,} model calls and scores to read"
+                    if not self._newest_first:
+                        raise QueryExecutionError(_narrow(what))
+                    self.left_out.append(f"there are {what}: only the latest runs were read")
+                    break
+                self.capsule_count += 1
+                yield found
+        finally:
+            stale = _stale_keys(cached, base, every, dead)
+            _close(cached)
+            if refreshed or stale or self._rebuild:
+                _write_back(self._path, refreshed, stale, rebuilt=(
+                    (base, {f"{base}/{n}" for n in every} - dead) if self._rebuild else None
+                ))
+            if limits is not None:
+                here = {f"{base}/{n}" for n in every}
+                for key in [k for k in limits.damaged if k not in here]:
+                    del limits.damaged[key]
+            warn_unusable(self.unusable)
+        if unread:
+            what = (
+                f"the query index is still being built: this request added {new_capsules:,} "
+                "runs to it and there are more"
+            )
+            if not self._newest_first:
+                raise QueryNotReadyError(f"{what}; ask again")
+            self.left_out.append(f"{what} ({unread:,} runs not read); ask again")
+
+    def _skip(self, child: Path, exc: Exception) -> None:
+        self.unusable.append(note_unusable(child, exc))
+
+
+def _narrow(what: str) -> str:
+    return (
+        f"no figure was computed: {what}. Use a later `since`, or run `nova query` on the "
+        "server's machine, which has no such limit"
+    )
+
+
+def _written_at(path: str) -> float:
+    """Modification time of *path*; unknown counts as recent."""
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return float("inf")
+
+
+def _cached_rows(
+    conn: sqlite3.Connection | None, key: str, signature: str
+) -> tuple[list[CallRow], list[ScoreRow]] | None:
+    """The stored rows of an unchanged capsule; ``None`` means it has to be scanned."""
+    if conn is None:
+        return None
+    try:
+        found = conn.execute(
+            "SELECT payload FROM capsules WHERE capsule_key = ? AND signature = ?",
+            (key, signature),
+        ).fetchall()
+        return _decode(found[0][0]) if found else None
+    except (sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+        # A damaged cache or payload is a cache problem, not a query failure (D3).
+        logger.debug("query cache row unusable for %s (%s): rescanning", key, exc)
+        return None
+
+
+def _stale_keys(
+    conn: sqlite3.Connection | None, base: str, names: list[str], dead: set[str]
+) -> set[str]:
+    """Cached capsules of *base* that are gone or damaged.
+
+    One cache file serves every capsule directory: only this directory's own children
+    can be stale here, never a sibling's or a nested directory's.
+    """
+    if conn is None:
+        return set()
+    live = {f"{base}/{name}" for name in names} - dead
+    try:
+        return {
+            key
+            for (key,) in conn.execute("SELECT capsule_key FROM capsules")
+            if _parent(key) == base and key not in live
+        }
+    except sqlite3.Error as exc:
+        logger.debug("query cache unreadable (%s): nothing pruned", exc)
+        return set()
+
+
+def _may_pass(exc: BaseException) -> bool:
+    """Is this damage an I/O error, which can go away while the files stay the same?"""
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, OSError):
+            return True
+        cause = cause.__cause__
+    return False
+
+
+def _known_damage(limits: ScanLimits, key: str, child: Path, signature: str) -> str | None:
+    """Why this unchanged capsule could not be indexed last time, or ``None``."""
+    known = limits.damaged.get(key)
+    if known is None or known[0] != signature:
+        return None
+    try:
+        return known[2] if known[1] == _store_stamps(child) else None
+    except UNUSABLE_CAPSULE_ERRORS:
+        return known[2]
 
 
 def scan_capsule_dir_cached(
@@ -325,105 +582,30 @@ def scan_capsule_dir_cached(
     is. ``use_cache=False`` takes the plain scan; ``rebuild=True`` ignores the
     stored rows and rewrites them.
     """
-    from novafabric.query.errors import QueryIndexError
-    from novafabric.query.indexer import scan_capsule_dir
-
-    base = Path(capsule_dir)
-    if not use_cache:
-        return scan_capsule_dir(base)
-    if not base.is_dir():
-        raise QueryIndexError(f"capsule directory not found: {base}")
-
-    path = cache_path if cache_path is not None else cache_db_path()
-
-    # Discovery pass — the part a persistent index does not remove. The base is
-    # resolved once and child keys are built by name: resolving each child was
-    # measured at 16.8 ms per 2,000 capsules, against 0.1 ms for the join.
-    resolved_base = str(base.resolve())
-    discovered: list[tuple[str, Path, str]] = []
-    for child in sorted(base.iterdir()):
-        if child.is_symlink() or not child.is_dir():
-            continue  # the same rule as scan_capsule_dir: a linked entry is never listed
-        discovered.append(
-            (f"{resolved_base}/{child.name}", child, capsule_signature(child))
-        )
-
-    cached: dict[str, tuple[str, str]] = {}
-    if not rebuild:
-        conn = _open(path, write=False)
-        if conn is not None:
-            try:
-                cached = _load_cached(conn)
-            except sqlite3.Error as exc:
-                logger.debug("query cache unreadable (%s): full scan", exc)
-                cached = {}
-            finally:
-                _close(conn)
-
+    scan = CapsuleScan(
+        capsule_dir, use_cache=use_cache, rebuild=rebuild, cache_path=cache_path
+    )
     calls: list[CallRow] = []
-    score_rows: list[ScoreRow] = []
-    capsule_count = 0
-    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow], list[list[str]]]] = {}
-    live_keys: list[str] = []
-    unusable: list[UnusableCapsule] = []
-
-    for key, child, signature in discovered:
-        live_keys.append(key)
-        entry = cached.get(key)
-        if not rebuild and entry is not None and entry[0] == signature:
-            try:
-                capsule_calls, capsule_scores = _decode(entry[1])
-            except (KeyError, TypeError, ValueError) as exc:
-                # A damaged payload is a cache problem, not a query failure (D3).
-                logger.debug("query cache row unusable for %s (%s): rescanning", key, exc)
-            else:
-                capsule_count += 1
-                calls.extend(capsule_calls)
-                score_rows.extend(capsule_scores)
-                continue
-
-        try:
-            stamps = _store_stamps(child)
-            scanned = scan_capsule(child)
-        except UNUSABLE_CAPSULE_ERRORS as exc:
-            unusable.append(note_unusable(child, exc))
-            live_keys.pop()  # not live: a row from before the damage is pruned
-            continue
-        if scanned is None:
-            continue  # not a capsule
-        capsule_count += 1
-        capsule_calls, capsule_scores = scanned
+    scores: list[ScoreRow] = []
+    for capsule_calls, capsule_scores in scan:
         calls.extend(capsule_calls)
-        score_rows.extend(capsule_scores)
-        refreshed[key] = (signature, capsule_calls, capsule_scores, stamps)
-
-    # One cache file serves every capsule directory: only this directory's own
-    # children can be stale here — never a sibling's or a nested directory's.
-    live = set(live_keys)
-    stale = {key for key in cached if _parent(key) == resolved_base and key not in live}
-    if refreshed or stale or rebuild:
-        _write_back(
-            path, refreshed, stale, rebuild=rebuild, live_keys=live_keys, base=resolved_base
-        )
-
-    warn_unusable(unusable)
+        scores.extend(capsule_scores)
     return IndexRows(
-        calls=calls, scores=score_rows, capsule_count=capsule_count, unusable=unusable
+        calls=calls, scores=scores, capsule_count=scan.capsule_count, unusable=scan.unusable
     )
 
 
 def _write_back(
     path: Path,
-    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow], list[list[str]]]],
+    refreshed: dict[str, tuple[str, str]],
     stale: set[str],
     *,
-    rebuild: bool,
-    live_keys: list[str],
-    base: str,
+    rebuilt: tuple[str, set[str]] | None = None,
 ) -> None:
-    """Persist refreshed rows and drop rows whose capsule is gone.
+    """Persist refreshed ``{key: (signature, payload)}`` and drop the *stale* keys.
 
-    Only keys directly under *base* (the directory just scanned) are pruned.
+    After a rebuild, which read no stored row, *rebuilt* is the directory just scanned
+    and its live keys: every other key directly under it is dropped too.
 
     Pruning is not housekeeping: ADR-0225 D3 forbids serving a row whose source
     capsule no longer exists, so removal happens in the same transaction as the
@@ -439,9 +621,9 @@ def _write_back(
             # scan that began earlier must not write it back. Under the write lock.
             gone = [key for key in refreshed if not Path(key).is_dir()]
             refreshed = {key: v for key, v in refreshed.items() if key not in gone}
-            stale.update(gone)
-            if rebuild:
-                keep = set(live_keys)
+            stale = stale.union(gone)
+            if rebuilt is not None:
+                base, keep = rebuilt
                 stored = [
                     row[0] for row in conn.execute("SELECT capsule_key FROM capsules")
                 ]
@@ -454,15 +636,7 @@ def _write_back(
             conn.executemany(
                 "INSERT OR REPLACE INTO capsules (capsule_key, signature, payload) "
                 "VALUES (?, ?, ?)",
-                [
-                    (key, signature, _encode(capsule_calls, capsule_scores, stamps))
-                    for key, (
-                        signature,
-                        capsule_calls,
-                        capsule_scores,
-                        stamps,
-                    ) in refreshed.items()
-                ],
+                [(key, *stored_row) for key, stored_row in refreshed.items()],
             )
             conn.commit()
         except sqlite3.Error as exc:
@@ -477,7 +651,9 @@ def _write_back(
 
 __all__ = [
     "CACHE_SCHEMA_VERSION",
+    "CapsuleScan",
     "INDEXER_SCHEMA_VERSION",
+    "ScanLimits",
     "cache_db_path",
     "capsule_signature",
     "scan_capsule_dir_cached",

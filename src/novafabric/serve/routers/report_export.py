@@ -113,7 +113,9 @@ def build_report_export_router(
                 )
             filters = _whitelisted_filters(spec, request)
             # Report builders do sync DB/disk work — worker thread (B4).
-            columns, rows = await asyncio.to_thread(spec.run, capsule_dir, db_path, filters)
+            columns, rows, notes = await asyncio.to_thread(
+                spec.rows_and_notes, capsule_dir, db_path, filters
+            )
             rows = _shown_rows(rid, rows, request)
             if format == "csv":
                 return Response(
@@ -124,7 +126,6 @@ def build_report_export_router(
                     },
                 )
             payload: dict[str, Any] = {"columns": columns, "rows": rows, "count": len(rows)}
-            notes = spec.notes() if spec.notes else []
             if notes:
                 payload["notes"] = notes
             return JSONResponse(payload)
@@ -156,13 +157,14 @@ def build_report_export_router(
             if verdict is not None:
                 return JSONResponse(status_code=409, content={"aggregate": verdict.as_dict()})
         try:
-            columns, rows = await asyncio.to_thread(spec.run, capsule_dir, db_path, filters)
+            columns, rows, notes = await asyncio.to_thread(
+                spec.rows_and_notes, capsule_dir, db_path, filters
+            )
         except TooManyCapsulesError as exc:
             return JSONResponse(
                 status_code=409, content={"aggregate": cut_off_refusal(exc).as_dict()}
             )
         rows = _shown_rows(report_id, rows, request)
-        notes = spec.notes() if spec.notes else []
         if report_id == "run-history":
             cut = await asyncio.to_thread(run_history_truncation, capsule_dir, db_path)
             if cut:

@@ -16,12 +16,13 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from novafabric.query.errors import QueryExecutionError, QueryParseError
-from novafabric.query.indexer import IndexRows
+from novafabric.query.indexer import CallRow, IndexRows, ScoreRow
 from novafabric.query.model import LOG_LEVEL_RANKS, Predicate
 
 logger = logging.getLogger(__name__)
@@ -312,6 +313,16 @@ def _build_where(
     return " AND ".join(clauses), params
 
 
+#: Rows per bulk load and per read of a result.
+_BATCH_ROWS = 5_000
+
+
+def _each(cursor: Any, columns: tuple[str, ...]) -> Iterator[dict[str, Any]]:
+    while batch := cursor.fetchmany(_BATCH_ROWS):
+        for row in batch:
+            yield dict(zip(columns, row))
+
+
 class QueryIndex:
     """An in-memory derived index over one capsule directory scan."""
 
@@ -323,6 +334,14 @@ class QueryIndex:
     @classmethod
     def build(cls, rows: IndexRows, *, engine: str | None = None) -> "QueryIndex":
         """Build the index from scanned rows. ``engine`` forces a backend."""
+        index = cls.create(engine=engine)
+        index._insert(rows.calls, rows.scores)
+        index.info = replace(index.info, capsule_count=rows.capsule_count)
+        return index
+
+    @classmethod
+    def create(cls, *, engine: str | None = None) -> "QueryIndex":
+        """An empty index, to :meth:`load`."""
         chosen = engine or _detect_engine()
         conn: _Connection
         if chosen == "duckdb":
@@ -335,6 +354,32 @@ class QueryIndex:
             raise ValueError(f"unknown query index engine: {chosen!r}")
         conn.execute(_CREATE_CALLS)
         conn.execute(_CREATE_SCORES)
+        built_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        return cls(conn, chosen, IndexInfo(engine=chosen, built_at=built_at, capsule_count=0))
+
+    def load(
+        self,
+        capsules: Iterable[tuple[list[CallRow], list[ScoreRow]]],
+        since_epoch: float | None,
+        until_epoch: float,
+    ) -> None:
+        """Add the rows of a time window, a batch at a time, and count the capsules."""
+        count = 0
+        calls: list[CallRow] = []
+        scores: list[ScoreRow] = []
+        for capsule_calls, capsule_scores in capsules:
+            count += 1
+            created = capsule_calls[0].created_at  # every row of a capsule has the same
+            if created < until_epoch and (since_epoch is None or created >= since_epoch):
+                calls += capsule_calls
+                scores += capsule_scores
+                if len(calls) + len(scores) >= _BATCH_ROWS:
+                    self._insert(calls, scores)
+                    calls, scores = [], []
+        self._insert(calls, scores)
+        self.info = replace(self.info, capsule_count=count)
+
+    def _insert(self, calls: Sequence[CallRow], scores: Sequence[ScoreRow]) -> None:
         # One bulk load per table. See _bulk_insert: SQLite uses executemany,
         # DuckDB uses its columnar Arrow path when pyarrow is available.
         call_params = [
@@ -357,9 +402,9 @@ class QueryIndex:
                     call.latency,
                     call.cost_currency,
             )
-            for call in rows.calls
+            for call in calls
         ]
-        _bulk_insert(conn, chosen, "calls", _CALL_SCHEMA, call_params)
+        _bulk_insert(self._conn, self.engine, "calls", _CALL_SCHEMA, call_params)
         score_params = [
             (
                     score.run_id,
@@ -376,12 +421,9 @@ class QueryIndex:
                     score.name,
                     score.value,
             )
-            for score in rows.scores
+            for score in scores
         ]
-        _bulk_insert(conn, chosen, "scores", _SCORE_SCHEMA, score_params)
-        built_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        info = IndexInfo(engine=chosen, built_at=built_at, capsule_count=rows.capsule_count)
-        return cls(conn, chosen, info)
+        _bulk_insert(self._conn, self.engine, "scores", _SCORE_SCHEMA, score_params)
 
     def _fetch(
         self,
@@ -390,11 +432,10 @@ class QueryIndex:
         predicates: tuple[Predicate, ...],
         since_epoch: float | None,
         until_epoch: float,
-    ) -> list[dict[str, Any]]:
+    ) -> Iterator[dict[str, Any]]:
         where_sql, params = _build_where(predicates, since_epoch, until_epoch)
         sql = f"SELECT {', '.join(columns)} FROM {table} WHERE {where_sql}"
-        cursor = self._conn.execute(sql, params)
-        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        return _each(self._conn.execute(sql, params), columns)
 
     def fetch_calls(
         self,
@@ -403,6 +444,15 @@ class QueryIndex:
         until_epoch: float,
     ) -> list[dict[str, Any]]:
         """Filtered model-call rows (dims + metrics), aggregation-ready."""
+        return list(self.each_call(predicates, since_epoch, until_epoch))
+
+    def each_call(
+        self,
+        predicates: tuple[Predicate, ...],
+        since_epoch: float | None,
+        until_epoch: float,
+    ) -> Iterator[dict[str, Any]]:
+        """:meth:`fetch_calls`, a row at a time. Finish one before the next query."""
         columns = _COLUMNS + _CALL_METRICS + ("cost_currency",)
         return self._fetch("calls", columns, predicates, since_epoch, until_epoch)
 
@@ -422,6 +472,21 @@ class QueryIndex:
         aggregate. Run selection (the filter bar) leaves it ``False``: there a
         model filter legitimately selects runs through their call rows.
         """
+        return list(
+            self.each_score(
+                predicates, since_epoch, until_epoch, for_aggregation=for_aggregation
+            )
+        )
+
+    def each_score(
+        self,
+        predicates: tuple[Predicate, ...],
+        since_epoch: float | None,
+        until_epoch: float,
+        *,
+        for_aggregation: bool = False,
+    ) -> Iterator[dict[str, Any]]:
+        """:meth:`fetch_scores`, a row at a time. Finish one before the next query."""
         if for_aggregation:
             check_score_predicates(predicates)
         columns = _COLUMNS + ("name", "value")

@@ -62,6 +62,22 @@ nova serve --experimental --db-path /tmp/scale-registry.db
 For correctness at volume rather than latency (real capsules written through the SDK, then
 checked against a seeded plan), see [Synthetic workload and verification oracle](synthetic-workload.md).
 
+## Query and filter routes over many runs (measured, not a latency gate)
+
+*Works today.* `/api/query`, a widget's data and the filter bar read the runs one at a time. One warm
+request over 5,000 synthetic runs with 20 model calls each, on a loaded laptop (2026-12-24):
+
+| Route | Added peak memory before | after | CPU after |
+|---|---|---|---|
+| `POST /api/query` | 169–219 MB | 22 MB | 5.5 s |
+| same, `scope: tree` | 297–306 MB | 6–12 MB | 6.7 s |
+| `GET /api/filter/runs` | 92–99 MB | 8–12 MB | 5.7 s |
+| `GET /api/filter/suggest` | 81–92 MB | under 1 MB | 2.9 s |
+
+CPU time is about what it was and still grows with the runs in the window; a shared server stops at the
+limits in the [API reference](../api-reference.md). Listing the runs directory, with one file status
+per run, is not limited. Reads of one server go one after another, so they can wait for each other.
+
 ## Diff of two long runs (measured, not a latency gate)
 
 **Status:** works today; the numbers are one measurement each, not a promise.

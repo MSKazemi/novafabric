@@ -29,8 +29,8 @@ from novafabric.server.errors import (
 from novafabric.server.pagination import (
     InvalidCursorError,
     clamp_limit,
+    encode_cursor,
     encode_keyset_cursor,
-    paginate,
     parse_cursor,
 )
 from novafabric.server.rbac import Role, require_role
@@ -102,12 +102,18 @@ async def list_assets(
                 "listing without a cursor to receive keyset cursors",
                 code="invalid_cursor",
             )
-        from novafabric.registry.service import list_assets as _list_assets
+        from novafabric.registry.service import list_assets_paginated
 
-        summaries = [_to_summary(r) for r in _list_assets(asset_type, status, db_path=db_path)]
-        page, next_cursor = paginate(summaries, limit, parsed.offset)
+        found, count = list_assets_paginated(
+            asset_type, status, limit=limit, offset=parsed.offset, db_path=db_path
+        )
+        after = parsed.offset + limit
         response.headers["Deprecation"] = "true"
-        return {"items": page, "next_cursor": next_cursor, "total": len(summaries)}
+        return {
+            "items": [_to_summary(r) for r in found],
+            "next_cursor": encode_cursor(after) if after < count else None,
+            "total": count,
+        }
 
     first = parsed.kind == "first"
     rows, total = list_assets_keyset(

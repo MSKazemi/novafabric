@@ -225,6 +225,8 @@ export interface FilterSuggestResult {
   truncated: boolean;
   since: string;
   until: string;
+  /** Why whole runs were left out of `values`. Sent only then. */
+  incomplete_reasons?: string[];
 }
 
 /** The DSL's filterable dimensions (query/model.py DIMENSIONS). */
@@ -2393,6 +2395,8 @@ export const api = {
       models: Array<{ model_id: string; call_count: number; verified_count: number; confidence: number }>;
       tools: Array<{ tool_id: string; call_count: number; verified_count: number; confidence: number }>;
       mcp_servers: Array<{ server_id: string; server_name: string; call_count: number }>;
+      /** Sent only when a list is cut at the server's row limit. */
+      truncated?: boolean;
     }>(`/api/kg/agents/${encodeURIComponent(agent_id)}/edges`),
 
   // ---------- DB-CAP-1: Capture-level policy (v0.18.0 — cap-004) ----------
@@ -2877,6 +2881,8 @@ export const api = {
       rego_files: Array<{ file: string; size_bytes: number }>;
       policy_db: string;
       signed_policies: Array<{ version: number; namespace: string; created_at: string }>;
+      /** Sent only when `signed_policies` is cut at the server's row limit. */
+      truncated?: boolean;
     }>('/api/policy/list', namespace ? { namespace } : {}),
 
   // nova policy sign
