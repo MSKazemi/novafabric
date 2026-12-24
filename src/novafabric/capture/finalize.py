@@ -213,13 +213,21 @@ def _sealing_may_be_configured() -> bool:
     Importing the package, with its cryptography, took longer than the rest of finalize,
     and most runs are not sealed. ``load_signing_profile`` stays the one that decides:
     it is asked unless both places it reads are empty, and always where its module is
-    loaded already and asking costs nothing.
+    loaded already and asking costs nothing. A config that cannot be looked at (a home
+    without permission, a network mount that is away) may be there: then it is asked too,
+    and its error is reported.
     """
-    return (
-        "novafabric.trust.novaseal.config" in sys.modules
-        or bool(os.environ.get("NOVAFABRIC_SEAL_CONFIG"))
-        or os.path.lexists(nova_home() / "novaseal.yaml")
-    )
+    if "novafabric.trust.novaseal.config" in sys.modules or os.environ.get(
+        "NOVAFABRIC_SEAL_CONFIG"
+    ):
+        return True
+    try:
+        os.lstat(nova_home() / "novaseal.yaml")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, RuntimeError):  # RuntimeError: no home directory can be found
+        return True
+    return True
 
 
 def seal_capsule(capsule_dir: Path, manifest: dict[str, Any]) -> str | None:

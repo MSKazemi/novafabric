@@ -140,6 +140,21 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[written:]
 
 
+def storable(value: Any) -> Any:
+    r"""*value* with every character UTF-8 cannot hold spelled out, such as ``\udcff``.
+
+    A file name that is not UTF-8, or an escape in somebody else's JSON, puts lone
+    surrogates in a text. The entry of a change that is already made must not fail on them.
+    """
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, dict):
+        return {storable(key): storable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [storable(item) for item in value]
+    return value
+
+
 def _canonical_json(d: dict[str, Any]) -> str:
     # Sorted keys + no whitespace so the hash input is deterministic across
     # Python dict orderings and serialisers.
@@ -273,7 +288,10 @@ class AuditLog:
         resource_id: str,
         details: dict[str, Any] | None = None,
     ) -> AuditEntry:
-        """Append one entry to the log and return the finalised :class:`AuditEntry`."""
+        """Append one entry to the log and return the finalised :class:`AuditEntry`.
+
+        Text that UTF-8 cannot hold is stored escaped (:func:`storable`).
+        """
         # Read-last-hash, write and fsync are one critical section across threads
         # and processes; without it two writers chain onto the same predecessor and
         # fork the chain (review r8: 12 prev_hash mismatches in 40 bypasses).
@@ -285,9 +303,9 @@ class AuditLog:
             entry = AuditEntry(
                 timestamp=datetime.now(tz=timezone.utc),
                 event_type=event_type,
-                actor=actor,
-                resource_id=resource_id,
-                details=details or {},
+                actor=storable(actor),
+                resource_id=storable(resource_id),
+                details=storable(details or {}),
                 prev_hash=_last_entry_hash(fd, size),
                 entry_hash="",
             )

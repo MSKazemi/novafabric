@@ -687,6 +687,6 @@ def redact_cmd(
     total = proof["findings_count"]["total"]
     skip_count = len(proof.get("unsafe_skips", []))
     console.print(
-        f"[green]✓[/green] re-redacted {capsule_dir.name}: "
+        f"[green]✓[/green] re-redacted {escape(capsule_dir.name)}: "
         f"{total} findings, {skip_count} unsafe_skips"
     )
