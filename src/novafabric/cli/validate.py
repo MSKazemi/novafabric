@@ -438,19 +438,24 @@ def _validate_tool_schemas(
 ) -> None:
     """ADR-0128: report tool-call conformance against declared *_schema_ref."""
     from novafabric.capture.schema_validation import (
+        VerdictsNotWrittenError,
         validate_capsule_tool_calls,
         write_back_verdicts,
     )
 
     if write:
+        from novafabric.audit._rewrite import RewriteUnrecordedError
         from novafabric.capsule._manifest_write import SealedCapsuleError
 
         try:
             annotated = write_back_verdicts(capsule_dir)
-        except SealedCapsuleError as exc:
+        except (SealedCapsuleError, VerdictsNotWrittenError) as exc:
             console.print(
                 f"[red]✗[/red] --write refused: {safe(exc)}", markup=True, highlight=False
             )
+            raise typer.Exit(code=1) from None
+        except RewriteUnrecordedError as exc:  # changed; the record is in the message
+            console.print(f"[red]✗[/red] {safe(exc)}", highlight=False, soft_wrap=True)
             raise typer.Exit(code=1) from None
         console.print(
             f"[green]✓[/green] backfilled schema_validation verdicts "

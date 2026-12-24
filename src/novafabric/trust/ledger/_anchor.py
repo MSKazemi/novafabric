@@ -219,17 +219,38 @@ def _stream_problem(capsule_dir: Path, *, appending: bool) -> str:
     return ""
 
 
+def _refuse_held_ledger(capsule_dir: Path) -> None:
+    from novafabric.capsule._held import replace_blocked  # noqa: PLC0415
+
+    names = [
+        f"{LEDGER_DIRNAME}/{CHECKPOINT_FILENAME}",
+        *sorted(anchor_output_names(capsule_dir) - {ATTESTATION_STREAM}),
+    ]
+    there = next((name for name in names if os.path.lexists(capsule_dir / name)), None)
+    if there is None:
+        return
+    blocked = replace_blocked(capsule_dir / there, capsule=capsule_dir)
+    if blocked is not None:
+        raise LedgerNotWritableError(
+            f"{blocked} An anchor would replace {there}. Nothing was written."
+        )
+
+
 def require_writable_ledger(capsule_dir: Path, *, appending: bool = False) -> None:
     """Refuse, before the first write, what would stop an anchor half way.
 
     A rotation and ``attest-replay --anchor`` append their line before the anchor runs;
     they pass *appending*.
 
+    A legal hold or WORM lock keeps a ledger that is there: another anchor would replace
+    its checkpoint. A first anchor only adds files, and is written.
+
     Raises:
         LedgerNotWritableError: nothing may be written.
         CapsuleEntryError: a link or special file where the ledger writes.
     """
     refuse_linked_outputs(capsule_dir)
+    _refuse_held_ledger(capsule_dir)
     ledger = capsule_dir / LEDGER_DIRNAME
     target, problem = capsule_dir, ""
     if os.path.lexists(ledger):

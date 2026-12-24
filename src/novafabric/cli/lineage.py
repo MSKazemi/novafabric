@@ -24,7 +24,7 @@ from novafabric.cli._capsule_check import (
 from novafabric.cli._lineage_args import check_node_kind
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
+from novafabric.cli._sealed_output import refuse_default_output
 from novafabric.lineage._importer import (
     ImportResult,
     index_capsule_lineage,
@@ -532,7 +532,7 @@ def export_prov_cmd(
 
     out_path = Path(output) if output else capsule_dir / default_name
     if not output:  # a named --output is checked for every command
-        refuse_default_in_sealed_capsule(capsule_dir, default_name)
+        refuse_default_output(capsule_dir, default_name)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(rendered, encoding="utf-8")
     label = "PROV-N" if fmt_norm == "prov-n" else "PROV-JSON"

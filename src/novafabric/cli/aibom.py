@@ -19,7 +19,7 @@ from novafabric.cli._capsule_check import (
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.cli._path_arg import require_local_path
-from novafabric.cli._sealed_output import sealed_default_refusal
+from novafabric.cli._sealed_output import held_output_reason, sealed_default_refusal
 
 console = Console()
 
@@ -67,6 +67,10 @@ def _aibom_state(capsule: Path) -> str:
     except (AttributeError, TypeError, ValueError):  # a nested field of the wrong type
         return "invalid"
     return "invalid" if errors else "valid"
+
+
+class _HeldError(typer.BadParameter):
+    """A legal hold or WORM lock keeps the ``aibom.json`` that is there."""
 
 
 def _count_linked_capsules(capsules_dir: Path) -> int:
@@ -202,6 +206,12 @@ def aibom_generate_cmd(
         raise typer.Exit(code=2)
 
     exporter = AIBOMExporter()
+    # As given: both are resolved below, and holds beside a linked store count.
+    stores = tuple(
+        given
+        for given in (capsules_dir, capsule_dir.absolute().parent if capsule_dir else None)
+        if given is not None
+    )
 
     def _generate_one(cap: Path) -> bool:
         """Return True if an AIBOM was written, False if skipped."""
@@ -218,6 +228,17 @@ def aibom_generate_cmd(
         )
         if reason is not None:
             raise typer.BadParameter(reason, param_hint="'CAPSULE_DIR'")
+        reason = held_output_reason(
+            out_path,
+            capsule=cap,
+            stores=stores,
+            instead=(
+                f"Export it outside the capsule: nova export-aibom {cap} "
+                "--output <path outside the capsule>."
+            ),
+        )
+        if reason is not None:
+            raise _HeldError(reason, param_hint="'CAPSULE_DIR'")
         doc = exporter.build_aibom(
             cap,
             citations=citations,
@@ -251,6 +272,9 @@ def aibom_generate_cmd(
                     written += 1
                 else:
                     skipped += 1
+            except _HeldError as exc:
+                failed += 1
+                console.print(f"[yellow]⚠[/yellow] {safe(entry.name)}: {safe(exc.message)}")
             except typer.BadParameter:
                 sealed += 1
                 console.print(f"[yellow]⚠[/yellow] {safe(entry.name)}: sealed, not written")

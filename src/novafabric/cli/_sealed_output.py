@@ -1,4 +1,6 @@
-"""What a command may write into a sealed capsule: by default, nothing.
+"""What a command may write into a sealed or a held capsule.
+
+Into a sealed one, by default, nothing.
 
 Commands write where the user says. When that is inside a sealed capsule, on a
 file the seal covers, the write breaks the seal, so it is refused before the
@@ -10,6 +12,9 @@ command names its own files in may not be anywhere in a sealed capsule.
 A default output goes into the capsule the command reads. A sealed capsule takes
 no such file: strict verification and the commands that sign refuse a file the
 seal does not cover, so the command says to name a path outside it.
+
+A legal hold or WORM lock keeps the files that are there. An output, default or
+named, may be added to a held capsule, and may not replace a file in it.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from typing import Any
 
 import typer
 
+from novafabric.capsule._held import replace_blocked, stores_as_spelled
 from novafabric.capsule._manifest_write import (
     is_sealed,
     sealed_capsule_containing,
@@ -95,6 +101,39 @@ def sealed_output_reason(value: str | os.PathLike[str]) -> str | None:
         f"capsule {capsule} is sealed and the seal covers {path.name}; writing it "
         "would break the seal. Nothing was written. Use a path outside the capsule."
     )
+
+
+def held_output_reason(
+    path: Path,
+    *,
+    capsule: Path | None = None,
+    stores: tuple[Path, ...] = (),
+    instead: str = "Give --output a path outside the capsule.",
+) -> str | None:
+    """Why the file at *path* must stay as it is under a hold or WORM lock, or None.
+
+    *capsule* and *stores* are as in :func:`~novafabric.capsule._held.replace_blocked`.
+    """
+    blocked = replace_blocked(path, capsule=capsule, stores=stores)
+    if blocked is None:
+        return None
+    return f"{blocked} {path.name} is already in the capsule. Nothing was written. {instead}"
+
+
+def _refuse_held_output(value: Any, *, flag: str) -> None:
+    """Refuse an existing file of a held capsule, looked at through any link."""
+    for path in _values(value):
+        try:
+            spelled = Path(path).expanduser()
+            real = Path(os.path.realpath(spelled))
+            if not real.is_file():
+                continue
+        except (OSError, ValueError):  # not a usable name: the command says so
+            continue
+        # As spelled too: holds beside a linked store are found from the link.
+        reason = held_output_reason(real, stores=stores_as_spelled(spelled))
+        if reason is not None:
+            raise typer.BadParameter(reason, param_hint=f"'{flag}'")
 
 
 def sealed_directory_reason(value: str | os.PathLike[str]) -> str | None:
@@ -203,13 +242,15 @@ def sealed_default_refusal(
     )
 
 
-def refuse_default_in_sealed_capsule(capsule_dir: Path, name: str) -> None:
-    """Refuse a command whose default output would go into a sealed capsule.
+def refuse_default_output(capsule_dir: Path, name: str) -> None:
+    """Refuse a default output into a sealed capsule, or over a file of a held one.
 
     Raises:
-        typer.BadParameter: the capsule is sealed; the command must not run.
+        typer.BadParameter: the command must not run.
     """
-    reason = sealed_default_refusal(capsule_dir, name)
+    reason = sealed_default_refusal(capsule_dir, name) or held_output_reason(
+        capsule_dir / name, capsule=capsule_dir
+    )
     if reason is not None:
         raise typer.BadParameter(reason, param_hint="'--output'")
 
@@ -220,9 +261,11 @@ def check_chosen_output(path: Path, *, flag: str = "--output") -> None:
     For a default in the working directory, which can lie in a sealed capsule.
 
     Raises:
-        typer.BadParameter: the seal covers the file; nothing may be written.
+        typer.BadParameter: the seal covers the file, or a hold keeps it; nothing may
+            be written.
     """
     refuse_sealed_output(path, flag=flag)
+    _refuse_held_output(path, flag=flag)
     warn_uncovered_output([path])
 
 
@@ -265,6 +308,7 @@ def _guard_command(command: Any, path: str) -> None:
                 continue
             refuse_sealed_output(value, flag=flag)
             if flag in OUTPUT_FLAGS:  # an output may name a directory
+                _refuse_held_output(value, flag=flag)
                 _refuse_sealed_directory(value, flag=flag, existing_only=True)
         said = warn_uncovered_output(
             [kwargs.get(name) for name in outputs if name not in directories]

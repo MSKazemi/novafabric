@@ -53,12 +53,12 @@ def export_c2pa_cmd(
     """
     from novafabric._capsule_fs import CapsuleEntryError
     from novafabric.capsule._manifest_write import SealedCapsuleError
-    from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
+    from novafabric.cli._sealed_output import refuse_default_output
     from novafabric.evidence.c2pa_exporter import export_c2pa
 
     out_path = Path(output) if output else capsule_dir / "c2pa-manifest.json"
     if not output:  # a named --output is checked for every command
-        refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
+        refuse_default_output(capsule_dir, out_path.name)
 
     try:
         written = export_c2pa(
