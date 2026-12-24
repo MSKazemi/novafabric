@@ -814,6 +814,35 @@ def _(live: Live) -> None:
     expect((found["state"], found["changed"]), ("stale", [score["assessment_id"]]), "a new value")
 
 
+@check("alarm", "scores of an MLflow evaluation feed the alarm; a run without one stops a pass")
+def _(live: Live) -> None:
+    env = {**live.env, "MLFLOW_TRACKING_URI": live.url}
+    made = json.loads(_run([live.python, str(HERE / "evaluate.py"), live.experiment],
+                           env=env, timeout=180, cwd=live.work).splitlines()[-1])
+    names, baseline = list(live.capsules), [1] * 20
+
+    # One evaluation stands for several runs: a receipt binds the trace the caller names.
+    def alarm(answer: str, scored: list[str], listed: list[str], left_out: int) -> dict[str, Any]:
+        receipts = [live.nova("scores", live.capsules[name], made[answer],
+                              tracking_uri=live.relay.url, scorer_versions={"exact_match": "v1"})
+                    for name in scored]
+        return live.nova("alarm", [str(live.capsules[name]) for name in listed], receipts,
+                         baseline, rule="the runs of this check",
+                         candidates=len(listed) + left_out,
+                         left_out={"left out by the check": left_out} if left_out else {})
+
+    found = alarm("wrong", names, names, 0)
+    expect((found["outcomes"], found["alarm"]["verdict"], found["alarm"]["fired"]),
+           ([0] * len(names), "regression", True), "failed scores")
+    expect(alarm("right", names, names, 0)["alarm"]["verdict"], "no-regression", "all passed")
+    found = alarm("right", names[:-1], names, 0)
+    expect((found["reasons"], found["alarm"]["verdict"]),
+           ([None] * (len(names) - 1) + ["no_receipt"], "inconclusive"), "a run without a score")
+    population = alarm("right", names, names[:-1], 1)["alarm"]["population"]
+    expect((population["scored_not_listed"], population["selection"]["candidates"]),
+           (1, len(names)), "a scored run that was left out")
+
+
 # -- checks: traces from MLflow --------------------------------------------------------
 
 

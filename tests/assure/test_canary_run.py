@@ -14,6 +14,7 @@ import pytest
 
 from novafabric.assure.canary import (
     CanaryError,
+    UnsupportedReplayModeError,
     attach_facet,
     facet_from_capsule,
     record_canary_run,
@@ -174,3 +175,26 @@ def test_round_trip_through_a_capsule() -> None:
 def test_an_invalid_record_is_reported() -> None:
     with pytest.raises(CanaryError, match="invalid canary run"):
         facet_from_capsule({"facets": {"canary_run": {"baseline_id": "bl"}}})
+
+
+# ── the replay mode ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode", ["forensic", "semantic", "exact", "intervention", "", "MOCKED"])
+@pytest.mark.parametrize("equivalent", [True, False])
+def test_an_unsupported_replay_mode_gives_no_record(mode: str, equivalent: bool) -> None:
+    """A mode that ran nothing would agree with the baseline on any stack."""
+    with pytest.raises(UnsupportedReplayModeError, match="not supported for a canary"):
+        record_canary_run(
+            "bl-1", ran_at=RAN_AT, stack=STACK, equivalent=equivalent, replay_mode=mode
+        )
+
+
+def test_the_replay_mode_is_kept_and_absent_when_not_stated() -> None:
+    stated = record_canary_run(
+        "bl-1", ran_at=RAN_AT, stack=STACK, equivalent=True, replay_mode="mocked"
+    )
+    silent = record_canary_run("bl-1", ran_at=RAN_AT, stack=STACK, equivalent=True)
+
+    assert attach_facet({}, stated)["facets"]["canary_run"]["replay_mode"] == "mocked"
+    assert "replay_mode" not in attach_facet({}, silent)["facets"]["canary_run"]

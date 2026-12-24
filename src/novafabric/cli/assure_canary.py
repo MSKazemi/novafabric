@@ -81,6 +81,10 @@ def record(
     if baseline_stack is not None and not isinstance(baseline_stack, dict):
         err_console.print("[red]'baseline_stack' must be an object.[/red]")
         raise typer.Exit(2)
+    replay_mode = doc.get("replay_mode")
+    if replay_mode is not None and not isinstance(replay_mode, str):
+        err_console.print("[red]'replay_mode' must be a string.[/red]")
+        raise typer.Exit(2)
 
     try:
         run = record_canary_run(
@@ -90,6 +94,7 @@ def record(
             equivalent=doc["equivalent"],
             drift_score=doc.get("drift_score"),
             baseline_stack=baseline_stack,
+            replay_mode=replay_mode,
         )
     except CanaryError as exc:
         err_console.print(f"[red]Cannot record the canary run:[/red] {escape(str(exc))}")
@@ -113,6 +118,11 @@ def record(
         err_console.print(
             "[yellow]baseline stack unknown[/yellow] — this run was not confirmed "
             "to be a like-for-like comparison."
+        )
+    if run.replay_mode is None:
+        err_console.print(
+            "[yellow]replay mode not stated[/yellow] — this record does not show that the "
+            "program ran again."
         )
     err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
 
