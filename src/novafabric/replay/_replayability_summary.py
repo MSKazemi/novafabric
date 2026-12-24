@@ -695,7 +695,7 @@ def assess_streams(
         unreadable={
             _MODEL_CALLS: bad_models, _TOOL_CALLS: bad_tools, _HEALTH: int(not health_readable),
         },
-        pack=recorded_pack_of_text(proof, models, tools),
+        pack=recorded_pack_of_text(proof),
     )
 
 

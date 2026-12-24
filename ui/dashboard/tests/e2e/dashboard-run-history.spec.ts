@@ -28,7 +28,7 @@ const row = (page: Page, i: number) => page.getByRole('button', { name: new RegE
 const events = (page: Page) => page.getByRole('listbox', { name: 'Run events in recorded order' });
 const selected = (page: Page) => events(page).getByRole('option', { selected: true });
 const detail = (page: Page) => page.getByRole('region', { name: 'Run detail' });
-const opened = (page: Page, id: string) => detail(page).locator('header code').filter({ hasText: id });
+const opened = (page: Page, id: string) => detail(page).locator('header h2').filter({ hasText: id });
 const entries = (page: Page) => page.evaluate(() => window.history.length);
 
 test.beforeEach(async ({ page }) => {

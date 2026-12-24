@@ -755,9 +755,7 @@ class ReplayEngine:
             # ADR-0306 r3: a payloads-off tool result the next recorded model
             # request echoes under exactly the recorded digest is servable.
             # Digests are compared under the secret rules they were taken with.
-            self._recorded_pack = recorded_pack(
-                load_proof(self._capsule_dir), recorded_model_records, tool_records
-            )
+            self._recorded_pack = recorded_pack(load_proof(self._capsule_dir))
             tool_calls = recover_tool_results_from_echo(
                 tool_calls, recorded_model_records, pack=self._recorded_pack
             )

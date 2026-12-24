@@ -11,5 +11,5 @@ section: Security
   export and the safety case agree. The dashboard's verify route no longer answers 404 when `capsule.yaml`
   is gone and `.seal` is not a directory.
 - **Reports that do not check the seal refuse a capsule whose `.seal` cannot be read** (works today), for
-  example `nova cost estimate`, `nova media list` and `nova graph agent`. They read past a file or link at
-  `.seal` with exit 0. See [the reference](docs/cli-reference.md#empty-or-damaged-capsules-works-today).
+  example `nova cost estimate`, `nova media list`, `nova graph agent` and `nova kg ingest`. They read past a
+  file or link at `.seal` with exit 0. See [the reference](docs/cli-reference.md#empty-or-damaged-capsules-works-today).

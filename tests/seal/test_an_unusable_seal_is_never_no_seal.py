@@ -65,6 +65,48 @@ def test_a_report_without_a_seal_check_of_its_own_refuses_it(capsule: Path, kind
     assert "seal cannot be read" in result.stderr and "nova verify" in result.stderr
 
 
+@pytest.mark.parametrize("kind", ["file", "link", "dangling-link", "no-access"])
+@pytest.mark.parametrize("manifest", [True, False])
+def test_kg_and_graph_commands_refuse_it_also_without_a_manifest(
+    capsule: Path, tmp_path: Path, kind: str, manifest: bool
+) -> None:
+    (capsule / "lineage.jsonl").write_text("")
+    if not manifest:
+        (capsule / "capsule.yaml").unlink()
+    store = tmp_path / "kg"
+    with unusable_seal(capsule, kind):
+        ingest = CliRunner().invoke(app, ["kg", "ingest", str(capsule), "--path", str(store)])
+        detect = CliRunner().invoke(app, ["kg", "detect", str(capsule)])
+        graph = CliRunner().invoke(app, ["graph", "agent", str(capsule)])
+    assert [ingest.exit_code, detect.exit_code, graph.exit_code] == [2, 2, 1], ingest.output
+    for result in (ingest, detect, graph):
+        assert "seal cannot be read" in result.stderr and "nova verify" in result.stderr
+    assert not store.exists()
+
+
+def test_a_bulk_kg_ingest_leaves_it_out_and_names_it(capsule: Path, tmp_path: Path) -> None:
+    pytest.importorskip("kuzu")
+    shutil.copytree(capsule, capsule.parent / "sound")
+    with unusable_seal(capsule, "file"):
+        result = CliRunner().invoke(
+            app,
+            ["kg", "ingest", "--all", "--capsule-dir", str(capsule.parent),
+             "--path", str(tmp_path / "kg")],
+            env={"COLUMNS": "400"},
+        )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "seal cannot be read" in result.stderr and capsule.name in result.stderr
+    assert "1 failed" in result.stdout and "2 capsule(s) scanned" in result.stdout
+
+
+def test_kg_ingest_still_takes_a_sealed_capsule(capsule: Path, tmp_path: Path) -> None:
+    pytest.importorskip("kuzu")
+    result = CliRunner().invoke(
+        app, ["kg", "ingest", str(capsule), "--path", str(tmp_path / "kg")]
+    )
+    assert result.exit_code == 0, result.output
+
+
 def test_the_manifest_reader_still_reads_a_sound_and_an_unsealed_capsule(capsule: Path) -> None:
     sealed = read_capsule_manifest(capsule)
     assert sealed is not None and sealed.sealed

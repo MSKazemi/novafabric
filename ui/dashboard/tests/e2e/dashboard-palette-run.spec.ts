@@ -8,7 +8,7 @@ const capsule = (id: string) => ({
 });
 
 const inspectorRun = (page: import('@playwright/test').Page) =>
-  page.getByRole('main').locator('header code').filter({ hasText: /^run-\d+$/ });
+  page.getByRole('main').locator('header h2').filter({ hasText: /^run-\d+$/ });
 
 test('live run result from Home opens that run, including an ID outside the initial list', async ({ page }) => {
   await mockApi(page, {

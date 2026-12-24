@@ -439,7 +439,7 @@ _NAMED_CHAR = r"[A-Za-z0-9_+/=~!@#%^*?.:\-]"
 #: `next_token`, `PageToken` and the like mark a place in a list; a replay needs them.
 _PAGING_WORDS = ("next", "page", "pagination", "continuation", "cursor", "update", "sequence")
 _NOT_PAGING = "".join(rf"(?<!{word})(?<!{word}[ _-])" for word in _PAGING_WORDS)
-_NAMED_SECRET = (
+_NAMED_HEAD = (
     # Not a part of a path or an ARN (`...:secret:aws/x`).
     r"(?=[pPsStTaA])(?=(?i:pas|sec|tok|api|acc))(?<![:/])"
     # `existingSecret=name` in a Helm chart names a Kubernetes object.
@@ -458,6 +458,9 @@ _NAMED_SECRET = (
     r"|(?i:(?:sha|md|blake)[0-9][0-9a-z]{0,5}[:\-]"  # a digest that names its algorithm
     r"|(?:env|file|vault|arn|ref|op):"  # where the secret is, not the secret
     r"|your[_-]|x{4}))"  # a placeholder
+)
+_NAMED_SECRET = (
+    _NAMED_HEAD +
     # Looked for before the value is read: once it is, the match cannot fail, so no text is
     # read twice and the scan stays linear.
     rf"(?={_NAMED_CHAR}{{8}})(?={_NAMED_CHAR}{{0,64}}?[0-9])"
@@ -656,7 +659,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 13, 2)
+_LAST_CHANGED_RULE = (0, 14, 0)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:
@@ -1139,7 +1142,40 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
         # Raw matches carry len(rules): they widen a match but never name it.
         label = min((s for s in cluster if s[2] < len(rules)), key=lambda s: (s[0] - s[1], s[2]))[2]
         out.append((start, end, rules[label], strip_sequences(text[start:end])))
-    return out
+    # Alone, a rule that yields cannot tell that another one reads more of such a value.
+    for rule in rules if out and len(rules) > 1 else []:
+        if rule.get("yields"):
+            out += _after_a_taken_name(rule, text, out)
+    return sorted(out, key=lambda match: match[0])
+
+
+#: How far before the end of a match a name can start that runs on over that end.
+_TAKEN_NAME_CHARS = 32
+
+
+def _after_a_taken_name(rule: dict[str, Any], text: str, taken: list[_Match]) -> list[_Match]:
+    """Values of *rule* whose name is inside a match of *taken*, and which are not.
+
+    A key can run on into the next name, also over a removal
+    (``ghp_...ESC[0mAPI_TOKEN="value"``). With that name replaced, no later pass would find
+    the value.
+    """
+    pattern = rule["pattern"]
+    starts = sorted(start for start, _end, _rule, _secret in taken)
+    found: dict[int, re.Match[str]] = {}
+    for start, end, _rule, _secret in taken:
+        # A value ends where the next match starts, so no text is read twice.
+        following = bisect.bisect_left(starts, end)
+        limit = starts[following] if following < len(starts) else len(text)
+        for at in range(max(start, end - _TAKEN_NAME_CHARS), end):
+            m = pattern.match(text, at, limit)
+            if m is not None and m.start(1) >= end:
+                found.setdefault(m.start(1), m)
+                break
+    return [
+        (*m.span(1), rule, m.group(1))
+        for m in _left_by_others(pattern, (found[at] for at in sorted(found)), taken)
+    ]
 
 
 #: Bounded work. A text over ``_SCAN_SMALL_CHARS`` is scanned in pieces cut after
@@ -1369,28 +1405,70 @@ def _redact_named(
     A structure is redacted one string at a time, so a rule that needs its key name
     never sees it in ``{"SecretAccessKey": value}`` or ``[flag, value]``.
 
-    A rule that ``yields`` is left to the pass over the string alone, after the rules that
-    know a value's shape. Here it would name such a value first, and a digest over the
-    structure would no longer agree with the stored line.
+    A rule that ``yields`` hides the whole value here, but leaves its marker to a rule that
+    knows the value: that one names it in the stored line, and a digest over the structure
+    has to agree with that line.
     """
     offset = len(name) + 1
     for rule in _RULES:
-        if "secret_group" not in rule or rule.get("yields") or rule["id"] in without:
+        if "secret_group" not in rule or rule["id"] in without:
             continue
         # Rebuilt per rule: an earlier rule's replacement changes the length of
         # *value*, and stale offsets would splice the next mask off target.
         joined = f"{name} {value}"
-        for start, end, matched, secret in sorted(
-            _matches(joined, [rule]), key=lambda m: m[0], reverse=True
-        ):
+        found = _matches(joined, [rule])
+        if rule.get("yields") and _after_a_taken_name(rule, joined, found):
+            # A key among those values is left to its own rule, which also reads one that a
+            # control sequence splits.
+            known = _matches(joined, _known_rules(without))
+            found += _after_a_taken_name(rule, joined, found + known)
+        for start, end, matched, secret in sorted(found, key=lambda m: m[0], reverse=True):
             if start >= offset:
                 replaced_by = str(matched["id"])  # the rule's, or the scan limit's
-                value = (
-                    value[: start - offset]
-                    + _replacement(replaced_by, strategy_for(replaced_by), secret)
-                    + value[end - offset :]
-                )
+                marker = _replacement(replaced_by, strategy_for(replaced_by), secret)
+                if matched.get("yields"):
+                    marker = _known_marker(secret, strategy_for, without) or marker
+                value = value[: start - offset] + marker + value[end - offset :]
+        if rule.get("yields") and "[REDACTED:" in value:
+            value = _mask_marked_values(rule, joined[:offset] + value, strategy_for)[offset:]
     return value
+
+
+#: A value after a name in a stored line, where another rule masked a part of it.
+_MARKED_VALUE_RE = re.compile(rf"{_NAMED_HEAD}((?:{_NAMED_CHAR}|\[REDACTED:[A-Za-z0-9:\-]+\])++)")
+
+
+def _mask_marked_values(
+    rule: dict[str, Any], text: str, strategy_for: Callable[[str], str]
+) -> str:
+    """Hide what is left of such a value, as :func:`_redact_named` hid it in the original."""
+
+    def _repl(m: re.Match[str]) -> str:
+        whole = m.group(1)
+        if "[" not in whole or _is_masked(whole):
+            return m.group()
+        rule_id = str(rule["id"])
+        return m.group()[: -len(whole)] + _replacement(rule_id, strategy_for(rule_id), whole)
+
+    return _MARKED_VALUE_RE.sub(_repl, text)
+
+
+def _is_masked(value: str) -> bool:
+    """Whether no letter or digit of *value* is left beside its markers."""
+    return not any(c.isalnum() for c in _WHOLE_MARKER_RE.sub("", value))
+
+
+def _known_rules(without: frozenset[str]) -> list[dict[str, Any]]:
+    """The rules that know a value by its shape or place, not by a name alone."""
+    return [r for r in _RULES if not r.get("yields") and r["id"] not in without]
+
+
+def _known_marker(
+    secret: str, strategy_for: Callable[[str], str], without: frozenset[str]
+) -> str | None:
+    """*secret* as the rules that know a shape mask it; None if a letter or digit is left."""
+    masked = _redact(secret, _known_rules(without), strategy_for)
+    return masked if _is_masked(masked) else None
 
 
 #: Not a pack rule: it reads an argument vector, where the flag before a value says what

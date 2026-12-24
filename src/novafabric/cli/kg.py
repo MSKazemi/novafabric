@@ -22,7 +22,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._oneline import printable
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, unusable_seal_problem
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path, require_sqlite_database
@@ -367,6 +367,7 @@ def kg_ingest_cmd(
         total_skipped = 0
         total_written = 0
         failed = 0
+        refused: list[str] = []
 
         with Progress(
             SpinnerColumn(),
@@ -377,6 +378,12 @@ def kg_ingest_cmd(
             ptask = progress.add_task(f"Ingesting {len(dirs)} capsule(s)…", total=len(dirs))
             for i, cdir in enumerate(dirs, 1):
                 progress.update(ptask, description=f"[{i}/{len(dirs)}] {cdir.name}")
+                problem = unusable_seal_problem(cdir)
+                if problem is not None:
+                    refused.append(problem)
+                    failed += 1
+                    progress.advance(ptask)
+                    continue
                 try:
                     result = ingest_capsule_dir(
                         pipeline, cdir, novaseal_valid=novaseal_verified,
@@ -392,6 +399,8 @@ def kg_ingest_cmd(
                     failed += 1
                 progress.advance(ptask)
 
+        for problem in refused:
+            typer.echo(f"error: {problem}", err=True)
         console.print(
             f"Bulk ingest complete: [cyan]{len(dirs)}[/cyan] capsule(s) scanned · "
             f"[green]{total_ingested}[/green] events ingested · "
@@ -412,6 +421,11 @@ def kg_ingest_cmd(
             highlight=False,
         )
         raise typer.Exit(1)
+    if source == "local-dir" and capsule_dir is not None:  # before the store is created
+        problem = unusable_seal_problem(capsule_dir)
+        if problem is not None:
+            typer.echo(f"error: {problem}", err=True)
+            raise typer.Exit(2)
 
     import asyncio
     from typing import Any as _Any

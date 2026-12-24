@@ -169,7 +169,7 @@ test('open a run from the list, then an event in Events, with the keyboard only'
   await page.keyboard.press('Enter');
   const views = page.getByRole('tablist', { name: 'Run detail view' });
   await expect(views).toBeVisible();
-  await expect(page.getByRole('main').locator('header code').filter({ hasText: RUN })).toBeVisible();
+  await expect(page.getByRole('main').locator('header h2').filter({ hasText: RUN })).toBeVisible();
 
   // Into the opened run: the view switcher is the next stop group; arrows pick Events.
   await tabTo(page, views.getByRole('tab', { selected: true }), 'run: view switcher');

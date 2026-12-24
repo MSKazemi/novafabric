@@ -3972,8 +3972,11 @@ the `run_id` of its `capsule.yaml`, whatever its folder is called; the output na
 differs. Only when `capsule.yaml` names no `run_id` is the folder name used, and a note on stderr says
 so (works today). Up to 0.122.0 the folder name was always used: importing such a capsule again
 replaces what was stored under the folder name, in one transaction. A renamed copy that lies beside
-the run's own folder, and a capsule that names a run already indexed from a different capsule, are
-reported as skipped. A capsule whose
+the run's own folder, and a capsule in a folder not named after the run that lacks an edge the index
+has for that run (a trimmed copy, or a different capsule that names the run), are reported as skipped.
+When the folder is named after the run, its edges replace the indexed ones, and a warning on stderr
+gives the number of edges that went away. A capsule whose `run_id` or lineage holds text that UTF-8
+cannot store is skipped too. A capsule whose
 `lineage.jsonl` is invalid, or whose edges are already indexed under another capsule, is reported
 as skipped, the others are still indexed, and the command exits `1`. A capsule with no
 `lineage.jsonl` is skipped without failing. A capsule with a
@@ -15059,7 +15062,9 @@ digests, leaves the seal itself verifying, so such a capsule appears only in
 `tampered_capsules`, on the call that ingests it.
 `POST /api/kg/ingest` already refuses (HTTP error) a capsule holding a top-level symlink,
 a linked `.seal` included. `nova kg ingest` itself takes its verified flag from the
-command line and does not read the seal.
+command line and does not verify the seal. It refuses a capsule whose `.seal` is a file, a link or
+cannot be read (exit `2`, nothing written); `--all` names such a capsule on stderr, counts it as
+failed and ingests the others (exit `0`).
 
 ```bash
 # Single capsule
@@ -16847,8 +16852,9 @@ Re-witness the five-point FRE-902(14) gate for a custody block and exit `3` unle
 
 **Limit of blocks bound by releases up to 0.122.0.** Those releases bound every audit entry filed
 under the folder name. Such a block still passes when it holds exactly those entries, but one of them
-can record a rewrite of another run whose folder had the same name. The check prints a note when it
-accepts a block that way; bind the capsule again to get a block without this limit. An entry of an
+can be about another run whose folder had the same name, for example an export policy decision. The
+check prints a note when it accepts a block that way; bind the capsule again to get a block without
+this limit. A block with an entry that names another run does not pass. An entry of an
 earlier release filed under a name equal to the `run_id` is taken to be about that run.
 
 A point the checker was not given the material for fails, so a block alone is never

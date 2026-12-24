@@ -592,3 +592,26 @@ def test_the_commands_say_what_is_unattributed(tmp_path, monkeypatch):
     checked = _check(out, cap, pub)
     assert checked.exit_code == 0, checked.output
     assert "unattributed" in checked.output
+
+
+def test_an_old_block_with_an_event_that_names_another_run_fails(tmp_path, monkeypatch):
+    cap, signer, pub, log = _renamed(tmp_path, monkeypatch)
+    log.append(AuditEventType.POLICY_ALLOW, "op", "my-run", {"action": "evidence_export"})
+    other = tmp_path / "elsewhere" / "my-run"
+    other.mkdir(parents=True)
+    (other / "capsule.yaml").write_text("run_id: 01HXAY7M5JZ8R7K4P9DPBYK2ZZ\n")
+    _rewrite(other)
+
+    old = _as_bound_by_0_122(_custody_block(cap, signer), log, "my-run")
+    result = _recheck(old, cap, pub)
+
+    assert not result.points["custody"]
+    assert any("names another run" in r for r in result.reasons)
+
+
+def test_a_run_id_that_utf8_cannot_hold_keeps_its_events(tmp_path, monkeypatch):
+    cap, _, _, _ = _renamed(tmp_path, monkeypatch)
+    (cap / "capsule.yaml").write_text('run_id: "\\uD800x"\n')
+    _rewrite(cap)
+    coc = build_chain_of_custody(cap, audit_log_path=tmp_path / "audit.jsonl")
+    assert (len(coc.custody_events), coc.unattributed_events) == (1, None)

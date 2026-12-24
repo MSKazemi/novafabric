@@ -258,17 +258,21 @@ class LineageStore:
         capsule_run_id: str,
         *,
         folder: str | None = None,
-    ) -> None:
+    ) -> int:
         """Replace the edges indexed under *capsule_run_id*, in one transaction.
+
+        Returns how many edges the run had before that are not in *edges*: 0 without
+        *folder*, for a capture that has just ended.
 
         *folder* is the capsule's directory name, given when the run id was read from its
         manifest. What an earlier import stored under a folder name is then replaced too.
 
         Raises:
-            LineageRunHeldError: *folder* is not the run id, and the run id holds edges
-                of which this capsule has none. Two capsules name one run; the indexed
-                one is kept.
+            LineageRunHeldError: *folder* is not the run id, and the run holds an edge
+                that this capsule does not have. It is a trimmed copy or another capsule
+                that names the run; what is indexed is kept.
         """
+        dropped = 0
         with self._conn:
             stale: set[str] = set()
             if folder is not None:
@@ -282,9 +286,11 @@ class LineageStore:
                         (capsule_run_id,),
                     )
                 }
-                if folder != capsule_run_id and held and not held & edge_ids:
+                dropped = len(held - edge_ids)
+                if folder != capsule_run_id and dropped:
                     raise LineageRunHeldError(
-                        f"run {capsule_run_id} is already indexed from another capsule"
+                        f"run {capsule_run_id} is already indexed from another capsule or a "
+                        f"fuller copy: {dropped} of its {len(held)} edge(s) are not in this one"
                     )
                 stale = _forget_folder_rows(self._conn, edge_ids, capsule_run_id, folder)
             self._conn.execute(
@@ -329,6 +335,7 @@ class LineageStore:
                 )
             if folder is not None:
                 _forget_folder_nodes(self._conn, stale, folder, capsule_run_id)
+        return dropped
 
     def deleted_assets(self, refs: Collection[str]) -> list[str]:
         """Those of the asset node *refs* that were registered here and are not any more.

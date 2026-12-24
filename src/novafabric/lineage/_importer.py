@@ -114,6 +114,8 @@ class ImportResult:
     folder: str = ""
     #: ``capsule.yaml`` names no run, so ``capsule_run_id`` is the directory name.
     run_id_from_folder: bool = False
+    #: Edges the run had in the index that this capsule does not have; they are gone.
+    edges_dropped: int = 0
 
     @property
     def invalid(self) -> bool:
@@ -158,7 +160,13 @@ def index_capsule_lineage(
         earlier = None if from_folder else folder
     else:
         earlier = None  # captured just now: nothing was imported from it before
-    result = _index(capsule_dir, run_id or folder, earlier, db_path)
+    try:
+        result = _index(capsule_dir, run_id or folder, earlier, db_path)
+    except UnicodeEncodeError:
+        # A lone surrogate, which YAML and JSON can spell and SQLite cannot store. Only
+        # this capsule is refused: an import goes on with the others.
+        why = "its run_id or lineage holds a character that UTF-8 cannot store"
+        result = ImportResult(run_id or folder, 0, 0, skipped=True, warning=why)
     result.folder = folder
     result.run_id_from_folder = from_folder
     return result
@@ -205,6 +213,8 @@ def _index(
                 node = _node_from_node_dict(node_dict, run_id_for_node)
                 nodes_by_id[node.node_id] = node
 
+    except UnicodeEncodeError:
+        raise  # a ValueError, but the caller has the plain words for it
     except (
         json.JSONDecodeError,
         KeyError,
@@ -234,7 +244,7 @@ def _index(
     nodes = list(nodes_by_id.values())
     store = LineageStore(db_path=db_path)
     try:
-        store.replace_capsule_lineage(
+        dropped = store.replace_capsule_lineage(
             nodes=nodes, edges=edges, capsule_run_id=capsule_run_id, folder=folder
         )
     except LineageRunHeldError as exc:
@@ -261,6 +271,7 @@ def _index(
         edges_indexed=len(edges),
         nodes_indexed=len(nodes),
         skipped=False,
+        edges_dropped=dropped,
     )
 
 

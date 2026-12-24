@@ -1001,6 +1001,7 @@ class ImportResult:
     warning: str | None = None
     folder: str = ""                  # the capsule's directory name
     run_id_from_folder: bool = False  # capsule.yaml names no run_id
+    edges_dropped: int = 0            # indexed for the run before, not in this capsule
 ```
 
 > The lineage store also emits **OpenLineage 2.0.2** START/COMPLETE/FAIL events

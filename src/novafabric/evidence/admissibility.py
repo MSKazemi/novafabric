@@ -21,7 +21,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from novafabric.audit._log import AuditLog
+from novafabric.audit._log import AuditLog, storable
 from novafabric.audit._models import AuditEntry
 from novafabric.evidence.merkle import capsule_merkle_root, capsule_root
 
@@ -189,7 +189,9 @@ def _recorded_run_id(capsule_dir: Path) -> str | None:
     from novafabric.kg.capsule_ingest import recorded_run_id  # noqa: PLC0415
 
     try:
-        return recorded_run_id(capsule_dir)
+        # Spelled as the audit log stores it.
+        run_id = recorded_run_id(capsule_dir)
+        return None if run_id is None else str(storable(run_id))
     except YamlLimitError:
         return None
 
@@ -209,6 +211,7 @@ def _custody_entries(
     log: AuditLog, run_id: str | None, folder: str
 ) -> tuple[list[AuditEntry], list[AuditEntry]]:
     """The entries of *run_id*, and those under *folder* that no run can be read from."""
+    run_id, folder = storable(run_id), storable(folder)  # as the log spells them
     bound: list[AuditEntry] = []
     unattributed: list[AuditEntry] = []
     for entry in log.query():
@@ -475,7 +478,8 @@ def _custody_holds(
         return False
     claimed = [e.entry_hash for e in coc.custody_events]
     listed = [e.entry_hash for e in coc.unattributed_events or []]
-    bound, unattributed = _custody_entries(log, _recorded_run_id(capsule_dir), capsule_dir.name)
+    run_id = _recorded_run_id(capsule_dir)
+    bound, unattributed = _custody_entries(log, run_id, capsule_dir.name)
     same_events = claimed == [e.entry_hash for e in bound]
     if same_events:
         if listed == [e.entry_hash for e in unattributed]:
@@ -485,9 +489,11 @@ def _custody_holds(
                     "run; the block lists them as unattributed"
                 )
             return True
-    if coc.unattributed_events is None and claimed == [
-        e.entry_hash for e in log.query(capsule_dir.name)
-    ]:
+    by_folder = log.query(storable(capsule_dir.name))
+    if coc.unattributed_events is None and claimed == [e.entry_hash for e in by_folder]:
+        if any(e.details.get("run_id") not in (None, run_id) for e in by_folder):
+            reasons.append("custody: an event of the block names another run")
+            return False
         notes.append(
             "custody: bound by folder name, as releases up to 0.122.0 did; an event can be "
             "about another run whose folder had that name"

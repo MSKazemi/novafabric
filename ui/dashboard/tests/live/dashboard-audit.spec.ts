@@ -50,7 +50,7 @@ interface View {
 const VIEWS: View[] = [
   { name: 'connect', path: '/dashboard', ready: { css: 'h1', text: 'Connect to' }, anonymous: true },
   ...TABS.map(({ id, label }) => ({ name: id, path: `/dashboard?tab=${id}`, ready: { css: '#main-content h1', text: label } })),
-  { name: 'run', path: `/dashboard?tab=runs&run=${RUN}`, ready: { css: 'header code', text: RUN } },
+  { name: 'run', path: `/dashboard?tab=runs&run=${RUN}`, ready: { css: 'header h2', text: RUN } },
   { name: 'run-trace', path: `/dashboard?tab=runs&run=${RUN}&view=trace`, ready: { css: '[id^="trace-row-"]' } },
   { name: 'diff-result', path: `/dashboard?tab=diff&run_a=${RUN}&run_b=${OTHER_RUN}`, ready: { css: '[data-testid="aligned-diff"]' } },
   { name: 'topology', path: '/topology/', ready: { css: '[aria-label="Agent topology graph"] canvas' } },
