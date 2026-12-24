@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import random
+import time
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -184,18 +185,24 @@ def test_the_server_names_the_problem_with_the_clusters_it_serves(
     )
     with TestClient(app) as client:
 
-        def problem_after_seed() -> str | None:
-            assert client.post("/api/topology/seed", headers=headers).status_code == 200
-            answer = client.get("/topology/clusters", headers=headers)
-            assert answer.status_code == 200
-            value: str | None = answer.headers.get("X-Nova-Topology-Problem")
-            return value
+        def seed_until(expected: str | None) -> bool:
+            # A seed during a running pass (the one of the start, for instance) is answered
+            # by that pass, which may have grouped before the patch: seed again.
+            end = time.monotonic() + 30
+            while time.monotonic() < end:
+                assert client.post("/api/topology/seed", headers=headers).status_code == 200
+                answer = client.get("/topology/clusters", headers=headers)
+                assert answer.status_code == 200
+                if answer.headers.get("X-Nova-Topology-Problem") == expected:
+                    return True
+                time.sleep(0.05)
+            return False
 
-        assert problem_after_seed() is None
+        assert seed_until(None)
         with monkeypatch.context() as patch:
             patch.setattr(topology_extractor, "group_nodes", _broken)
-            assert problem_after_seed() == "grouping"
+            assert seed_until("grouping")
         with monkeypatch.context() as patch:
             patch.setattr(cluster_layout, "_force", _broken)
-            assert problem_after_seed() == "layout"
-        assert problem_after_seed() is None
+            assert seed_until("layout")
+        assert seed_until(None)
