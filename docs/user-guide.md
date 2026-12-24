@@ -2496,7 +2496,7 @@ nova ingest-capsule <run_id>                    # index a single capsule
 nova ingest-capsule --watch                     # foreground watcher loop
 ```
 
-Two watcher backends: `WatchdogBackend` (`pip install novafabric[watch]`; uses
+Two watcher backends: `WatchdogBackend` (`pip install 'novafabric[watch]'`; uses
 inotify/FSEvents) and `PollingBackend` (zero extra deps). The default, `auto`, uses
 watchdog when it is installed and falls back to polling otherwise. Force one with
 `NOVA_WATCHER_BACKEND=polling|watchdog` and set the poll period with
