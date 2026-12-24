@@ -97,7 +97,9 @@ def test_an_attempt_whose_capture_failed_is_never_complete(
     def broken(**_kwargs: object) -> None:
         raise OSError("disk full")
 
-    @capture_task("lossy", data_dir=tmp_path)
+    capsules = tmp_path / "capsules"  # the failure is also counted in the home, under tmp_path
+
+    @capture_task("lossy", data_dir=capsules)
     def lossy() -> int:
         return 7
 
@@ -106,7 +108,7 @@ def test_an_attempt_whose_capture_failed_is_never_complete(
     assert lossy(nova_context=context) == 7  # capture failure never fails the task
 
     report = aggregate_ray_attempts(
-        tmp_path.iterdir(), expected_logical_ids=[context.logical_id]
+        capsules.iterdir(), expected_logical_ids=[context.logical_id]
     )
     assert [r.reason for r in report.rejected] == ["incomplete_capture"]
     assert report.completeness == "partial"

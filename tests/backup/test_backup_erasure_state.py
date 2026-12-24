@@ -12,6 +12,7 @@ import pytest
 
 from novafabric.audit import AuditEventType, AuditLog
 from novafabric.backup import create_backup, restore_backup
+from novafabric.pii.erasure_queue import ErasureQueue
 from novafabric.registry.store import get_connection, init_schema
 
 
@@ -35,6 +36,7 @@ def _seed(home: Path) -> None:
     imports = home / "import-receipts"
     imports.mkdir()
     (imports / "i1.json").write_text('{"import_id": "i1"}')
+    ErasureQueue(home / "erasure.db").close()  # a restore refuses a queue it cannot read
     conn = sqlite3.connect(home / "erasure.db")
     conn.execute("CREATE TABLE t (x TEXT)")
     conn.execute("INSERT INTO t VALUES ('at-backup')")
