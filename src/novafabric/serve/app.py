@@ -8454,7 +8454,8 @@ def create_app(
         not a NovaSeal log.
 
         ``capsule_included`` (with ``capsule_id``): whether a seal entry's
-        ``capsule_id`` equals the given value exactly — never a pattern match.
+        ``capsule_id`` equals the given value exactly — never a pattern match. ``null``
+        when no entry that can be read does and one cannot be read: it may be that one.
         """
         return await asyncio.to_thread(_verify_seal_log_read_only, capsule_id)
 
@@ -8471,6 +8472,7 @@ def create_app(
         )
         from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
             MerkleError,
+            UnreadableEntryError,
             open_existing_merkle_log,
         )
 
@@ -8515,7 +8517,12 @@ def create_app(
             )
         try:
             result = log.verify_consistency()
-            included = log.has_entry_for_capsule_id(capsule_id) if capsule_id else None
+            included: bool | None = None
+            if capsule_id:
+                try:
+                    included = log.has_entry_for_capsule_id(capsule_id)
+                except UnreadableEntryError as exc:
+                    logger.warning("seal_log_verify_unreadable_entry", extra={"reason": str(exc)})
         except sqlite3.DatabaseError as exc:
             raise HTTPException(
                 status_code=422, detail=withheld_text(
