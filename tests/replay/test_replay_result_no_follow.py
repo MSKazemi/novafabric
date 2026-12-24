@@ -171,7 +171,7 @@ def test_links_a_replayed_command_plants_are_never_followed(
 _LOOK = """
 import os
 base = {base!r}
-print(os.listdir(base))
+print(os.listdir(base) if os.path.isdir(base) else [])  # hidden under /tmp
 try:
     os.mkdir(os.path.join(base, "forged"))
     print("planted")
