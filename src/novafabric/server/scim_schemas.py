@@ -24,7 +24,14 @@ __all__ = [
     "ScimUserResource",
 ]
 
-_IGNORED = "Other attributes are accepted and not stored."
+
+def _ignored(name: str) -> dict[str, Any]:
+    return {
+        "description": (
+            f"Other attributes are accepted and not stored, but without `{name}` one whose name "
+            f"ends in `{name}` is a 400. Letter case does not count in attribute names."
+        )
+    }
 
 
 class ScimErrorBody(BaseModel):
@@ -178,7 +185,7 @@ class ScimServiceProviderConfig(BaseModel):
 class ScimUserRequest(BaseModel):
     """A user to create."""
 
-    model_config = ConfigDict(extra="allow", json_schema_extra={"description": _IGNORED})
+    model_config = ConfigDict(extra="allow", json_schema_extra=_ignored("active"))
 
     schemas: list[str] = Field(
         description="Must contain `urn:ietf:params:scim:schemas:core:2.0:User`."
@@ -193,7 +200,7 @@ class ScimUserRequest(BaseModel):
 class ScimGroupRequest(BaseModel):
     """A group to create, or to put in the place of another."""
 
-    model_config = ConfigDict(extra="allow", json_schema_extra={"description": _IGNORED})
+    model_config = ConfigDict(extra="allow", json_schema_extra=_ignored("members"))
 
     schemas: list[str] = Field(
         description="Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`."

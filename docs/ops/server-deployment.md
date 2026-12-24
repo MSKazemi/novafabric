@@ -907,21 +907,29 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). Here and in a `PATCH`, the letter case of attribute names does not count (`Active`); one given in two spellings is a 400, and so is a create without `active` but with an unknown key that ends in it (`isActive`, `urn:…:User:active`). |
+| `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). Here and in a `PATCH`, the letter case of attribute names does not count (`Active`); one given in two spellings is a 400, and so is a create without `active` but with an unknown key that ends in it (`isActive`). The full name `urn:ietf:params:scim:schemas:core:2.0:User:active` is the same attribute; an object below that schema name that holds one of them is a 400. |
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
 | `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` paging, at most 200 per page. |
-| `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
+| `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). There is no `PUT` on a user: see the note on Okta below. |
 | `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). Leaves a tombstone that keeps the `userName` blocked. |
 | `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). A group has at most 100,000 members: a create or change over that is a 413. |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
 | `GET` | `/scim/v2/Groups?filter=…` | List; `eq` filter on `displayName`/`externalId`; paged like Users. |
 | `PATCH` | `/scim/v2/Groups/{id}` | Membership change: `add` or `remove` with path `members` and the members in `value` (the Entra ID form), or `remove` with path `members[value eq "<id>"]`. `remove` with path `members` and no `value` empties the group. A `value` of `null`, a member entry without a `value`, an `add` without a `value`, or a `remove` with an unknown key in place of `value` (`Value`) is a 400, and `replace` is refused: use `PUT`. |
-| `PUT` | `/scim/v2/Groups/{id}` | Full-replace update: without `members` it empties the group. Here and in a create, the letter case of `members`, `displayName`, `externalId` and `schemas` does not count (`Members`); one given in two spellings is a 400, and so is a body without `members` but with an unknown key that ends in it (`urn:…:Group:members`). |
+| `PUT` | `/scim/v2/Groups/{id}` | Full-replace update: without `members` it empties the group. Here and in a create, the letter case of `members`, `displayName`, `externalId` and `schemas` does not count (`Members`); one given in two spellings is a 400, and so is a body without `members` but with an unknown key that ends in it (`groupMembers`). The full name `urn:ietf:params:scim:schemas:core:2.0:Group:members` is the same attribute; an object below that schema name that holds one of them is a 400. |
 | `DELETE` | `/scim/v2/Groups/{id}` | Delete a group. |
 | `GET` | `/scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas` | SCIM capability discovery. |
 
 Responses use `application/scim+json` and the RFC 7644 error envelope, not
 the NovaFabric `/v0/` error model.
+
+**Okta custom apps cannot deactivate a user here yet.** An Okta integration made with the
+App Integration Wizard sends every change of a user, deactivation included, as
+`PUT /Users/{id}` ([Okta, SCIM 2.0](https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/)).
+The server has no such route and answers `405`: the user stays active and keeps their roles.
+With such an integration, deactivate the user with a `PATCH` or a `DELETE` of your own. Okta
+says that new catalogue (OIN) integrations deactivate with a `PATCH`, which works. A `replace` on a
+group, which Okta uses to rename a group or to send all its members, is refused with a `400`.
 
 ### De-provisioning semantics
 
@@ -967,7 +975,8 @@ the NovaFabric `/v0/` error model.
   the append-only `scim_audit_events` table.
 - PII minimization: only `userName`, `active`, `externalId`, `displayName`
   and `emails` are stored. Other wire attributes (enterprise extension,
-  addresses, phone numbers, …) are accepted but dropped, never persisted.
+  addresses, phone numbers, …) are never persisted. They are accepted and dropped,
+  except a key that could be a misspelt `active` or `members`: see the table above.
 
 ### Group → role mapping (shipped, experimental)
 

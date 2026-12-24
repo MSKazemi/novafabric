@@ -2972,7 +2972,9 @@ paths:
           application/json:
             schema:
               additionalProperties: true
-              description: Other attributes are accepted and not stored.
+              description: Other attributes are accepted and not stored, but without
+                `members` one whose name ends in `members` is a 400. Letter case does
+                not count in attribute names.
               properties:
                 displayName:
                   minLength: 1
@@ -3012,7 +3014,9 @@ paths:
           application/scim+json:
             schema:
               additionalProperties: true
-              description: Other attributes are accepted and not stored.
+              description: Other attributes are accepted and not stored, but without
+                `members` one whose name ends in `members` is a 400. Letter case does
+                not count in attribute names.
               properties:
                 displayName:
                   minLength: 1
@@ -3380,7 +3384,9 @@ paths:
           application/json:
             schema:
               additionalProperties: true
-              description: Other attributes are accepted and not stored.
+              description: Other attributes are accepted and not stored, but without
+                `members` one whose name ends in `members` is a 400. Letter case does
+                not count in attribute names.
               properties:
                 displayName:
                   minLength: 1
@@ -3420,7 +3426,9 @@ paths:
           application/scim+json:
             schema:
               additionalProperties: true
-              description: Other attributes are accepted and not stored.
+              description: Other attributes are accepted and not stored, but without
+                `members` one whose name ends in `members` is a 400. Letter case does
+                not count in attribute names.
               properties:
                 displayName:
                   minLength: 1
@@ -3636,7 +3644,9 @@ paths:
           application/json:
             schema:
               additionalProperties: true
-              description: Other attributes are accepted and not stored.
+              description: Other attributes are accepted and not stored, but without
+                `active` one whose name ends in `active` is a 400. Letter case does
+                not count in attribute names.
               properties:
                 active:
                   default: true
@@ -3689,7 +3699,9 @@ paths:
           application/scim+json:
             schema:
               additionalProperties: true
-              description: Other attributes are accepted and not stored.
+              description: Other attributes are accepted and not stored, but without
+                `active` one whose name ends in `active` is a 400. Letter case does
+                not count in attribute names.
               properties:
                 active:
                   default: true
