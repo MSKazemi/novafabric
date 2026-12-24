@@ -608,6 +608,8 @@ _MAY_HAVE = frozenset({
     "PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES",
     "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "TZ", "LD_LIBRARY_PATH", "PYTHONPATH",
     "PYTHONUSERBASE", "HOME", "PWD",
+    # Set by the replay engine itself, always to "1": no release check during a replay.
+    "PYDANTIC_AI_NO_VERSION_CHECK",
 })
 
 _ENVIRONMENT = """
@@ -649,6 +651,7 @@ def _assert_only_the_listed_variables(seen: dict[str, Any]) -> None:
         assert not extra, f"{who}: {sorted(extra)}"
         assert env["TZ"] == "UTC" and env["PATH"] == os.environ["PATH"]
         assert env["HOME"] == seen["cwd"], "the home directory is the job's own"
+        assert env.get("PYDANTIC_AI_NO_VERSION_CHECK", "1") == "1"
 
 
 def _environment_seen(tmp_path: Path) -> dict[str, Any]:

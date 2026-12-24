@@ -16805,7 +16805,7 @@ was always `true`, and the block said NovaSeal had signed the record whether or 
 
 The custody events are the audit entries filed under the capsule's `run_id`, and those filed under a
 folder name that name this `run_id` in their details. `nova redact` and the other commands that rewrite
-a capsule, and the policy decision of `nova evidence bundle`, record it since this release. An entry
+a capsule, and the policy decision of `nova export-evidence`, record it since this release. An entry
 filed under the folder name that names no run, as earlier releases wrote them, cannot be attributed:
 two runs can have had the same folder name. It is not bound but listed in `unattributed_events`, and
 a note on stderr gives the number (works today). The field is absent when there are none. A capsule

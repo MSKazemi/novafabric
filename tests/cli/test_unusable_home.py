@@ -190,4 +190,4 @@ def test_a_damaged_alias_table_is_one_line(home: Path, tmp_path: Path) -> None:
     code, output = _run(f"kg alias list x --alias-db {damaged}")
 
     assert code == 2, output
-    assert "file is not a database" in output
+    assert "is not a SQLite database" in output

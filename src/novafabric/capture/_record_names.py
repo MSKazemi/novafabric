@@ -56,7 +56,7 @@ KNOWN_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "openai_agents_tool_class", "openai_agents_tool_seam", "provider_finish_reasons",
     "pydantic_ai_tool_call_id", "pydantic_ai_toolset_class", "ray",
     "ray_serve", "ray_train", "record_role", "record_truncated", "refusal",
-    "replay.rewritten_at_capture", "replay_placeholder", "replay_surface",
+    "replay.recorded_pack", "replay.rewritten_at_capture", "replay_placeholder", "replay_surface",
     "response_not_recorded", "response_status", "result_codec", "result_digest", "result_source",
     "result_source_model_call_id", "sdk_error", "sdk_helper", "smolagents.code_execution",
     "smolagents.managed_agent", "smolagents.outcome_scope", "smolagents.requested_only",
