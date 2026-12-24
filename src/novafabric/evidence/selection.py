@@ -27,11 +27,17 @@ SELECTION_KIND: Final = "https://novafabric.ai/evidence-bundle-selection/v0"
 #: can be verified.
 MAX_LISTED_RUNS: Final = 100_000
 
+#: How far the exporter's own words about the export go. Signed as is: a verifier refuses
+#: a declaration that claims more for them.
+STATED_NOT_CHECKED: Final = "stated by the exporter, not checked"
+MAX_STATED_CHARS: Final = 200
+
 #: Written with the lists, so the limits travel with the claim.
 DOES_NOT_PROVE: Final = (
     "that the list is every run that happened: the exporter wrote it",
     "why a run was left out, or that the runs held are representative",
-    "that the export was authorized, or that the runs belong to one tenant",
+    "that the export was authorized: export_statement is the exporter's own words",
+    "that the runs belong to one tenant",
     "that any control is met: this is supporting evidence only",
 )
 
@@ -54,6 +60,16 @@ class SelectionCounts(BaseModel):
     left_out: int
 
 
+class ExportStatement(BaseModel):
+    """Who exported, and under which authority, in the exporter's words. ``None``: not stated."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    exported_by: str | None
+    authority: str | None
+    basis: Literal["stated by the exporter, not checked"]
+
+
 class BundleSelection(BaseModel):
     """``selection.json``. An unknown field is refused: it could say something was left out."""
 
@@ -63,6 +79,7 @@ class BundleSelection(BaseModel):
     counts: SelectionCounts
     held_run_ids: list[str]
     left_out_run_ids: list[str]
+    export_statement: ExportStatement
     does_not_prove: list[str]
 
     @property
@@ -104,13 +121,46 @@ class BundleSelection(BaseModel):
         return json.dumps(self.model_dump(mode="json"), indent=2, sort_keys=True)
 
 
-def declare_selection(population: Sequence[str], held: Sequence[str]) -> BundleSelection:
+def state_export(exported_by: str | None, authority: str | None) -> ExportStatement:
+    """The exporter's own words, bounded. Nothing here looks up a person or a permission.
+
+    Raises:
+        SelectionError: a text is empty, too long, not one printable line, or looks like it
+            holds a secret (it goes to the recipient as it is).
+    """
+    from novafabric.capture.secrets import scan_text_rule_ids  # noqa: PLC0415
+
+    for name, text in (("exported by", exported_by), ("authority", authority)):
+        if text is None:
+            continue
+        if not text.strip() or len(text) > MAX_STATED_CHARS or not text.isprintable():
+            raise SelectionError(
+                f"the {name!r} text must be one printable line of 1 to {MAX_STATED_CHARS} "
+                "characters"
+            )
+        if rules := scan_text_rule_ids(text):
+            raise SelectionError(
+                f"the {name!r} text looks like it holds a secret ({', '.join(rules)})"
+            )
+    return ExportStatement(
+        exported_by=exported_by, authority=authority, basis=STATED_NOT_CHECKED
+    )
+
+
+def declare_selection(
+    population: Sequence[str],
+    held: Sequence[str],
+    *,
+    exported_by: str | None = None,
+    authority: str | None = None,
+) -> BundleSelection:
     """The declaration of a bundle that holds *held* out of *population*.
 
     Raises:
         SelectionError: the list is empty, too long, repeats a run or holds something that
-            is no run ID, or a held run is not in it.
+            is no run ID, a held run is not in it, or :func:`state_export` refuses a text.
     """
+    statement = state_export(exported_by, authority)
     if not population:
         raise SelectionError("the list of runs in scope is empty")
     if len(population) > MAX_LISTED_RUNS:
@@ -134,6 +184,7 @@ def declare_selection(population: Sequence[str], held: Sequence[str]) -> BundleS
         ),
         held_run_ids=sorted(held),
         left_out_run_ids=left_out,
+        export_statement=statement,
         does_not_prove=list(DOES_NOT_PROVE),
     )
 
@@ -171,6 +222,7 @@ def readme_section(selection: BundleSelection) -> str:
         f"{SELECTION_FILENAME} names every run on that list. To check it, after the steps\n"
         "below: its digest is in `members` (step 6), `held_run_ids` are exactly the run_ids\n"
         "of the verified run statements, no run is listed twice, and the counts match the\n"
-        "lists. A verifier that does not know this file may print PASSED and not mention it.\n"
+        "lists. `export_statement` is the exporter's own words; nobody checked them.\n"
+        "A verifier that does not know this file may print PASSED and not mention it.\n"
         "\n"
     )

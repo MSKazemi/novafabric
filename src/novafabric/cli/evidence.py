@@ -814,6 +814,19 @@ def evidence_export_selection_cmd(
             help="Permit export when redaction-proof.json contains unsafe_skips entries",
         ),
     ] = False,
+    exported_by: Annotated[
+        Optional[str],
+        typer.Option(
+            "--exported-by", help="Who exports, in your words. Signed, sent and not checked"
+        ),
+    ] = None,
+    authority: Annotated[
+        Optional[str],
+        typer.Option(
+            "--authority",
+            help="What allows the export, such as a request number. Signed, sent and not checked",
+        ),
+    ] = None,
 ) -> None:
     """Export some of the runs in scope as one bundle that says what it leaves out (experimental).
 
@@ -821,6 +834,9 @@ def evidence_export_selection_cmd(
     --population, split into the runs it holds and the runs it leaves out, with the counts.
     `nova verify` then reports a PARTIAL hand-over, offline. The recipient sees the IDs of
     the runs left out. Every capsule must be in the list.
+
+    --exported-by and --authority are signed as "stated by the exporter, not checked". This
+    command checks no permission; only the export policy, when you run one, can refuse.
 
     Scope: the named capsules; writes one ZIP.
 
@@ -857,6 +873,8 @@ def evidence_export_selection_cmd(
                 require_seal=require_seal,
                 workspace=work,
                 population=[line.strip() for line in lines if line.strip()],
+                exported_by=exported_by,
+                authority=authority,
             )
             builder.build()
     except CapsuleSealInvalidError as exc:
@@ -936,8 +954,10 @@ def evidence_sample_index_cmd(
     """Sign which runs were sampled for review, and their Evidence Bundles (experimental).
 
     Writes a DSSE envelope holding every listed run ID, the sample, and each sampled
-    bundle's SHA-256. Nothing is copied out of a bundle. A sampled run with no bundle is
-    listed without one. Every bundle must verify and hold a sampled run. It is supporting
+    bundle's SHA-256. A sampled run with no bundle is
+    listed without one. Every bundle must verify and hold a sampled run. For each run with
+    a bundle the index repeats when it started and finished, how it was captured and at
+    which capture level, as its signed capsule records them. It is supporting
     evidence only: no AIUC accreditation or endorsement.
 
     Scope: the files named here; writes one JSON file.
@@ -1033,6 +1053,8 @@ def evidence_verify_sample_cmd(
     # ascii() so that a run ID from the index cannot drive the terminal.
     for result in report.results:
         typer.echo(f"{result.status.value:<13} {result.run_id!a}  {result.reason}")
+        if result.recorded is not None:
+            typer.echo(" " * 14 + "; ".join(f"{k}: {v}" for k, v in result.recorded.items()))
     for problem in report.problems:
         typer.echo(f"INDEX PROBLEM {problem!a}")
     counts = report.index["counts"]

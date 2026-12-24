@@ -501,6 +501,8 @@ manifest hash, the member list and the capsule root (`nova verify` runs all of i
    are exactly the `run_id`s of the verified run statements, no run is listed twice, and the
    counts match the lists. When `left_out_run_ids` is not empty the bundle is a **partial
    hand-over**. Without the file, the bundle says nothing about what was left out.
+   `export_statement` is the exporter's own words: the signature shows that they were not
+   changed, not that the export was authorized.
 
 These steps verify the bundle's signatures and members. They do **not** verify the
 capsule's own seal. For that, run `nova verify` on the unzipped `run-capsule/`

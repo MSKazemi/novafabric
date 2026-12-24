@@ -5537,11 +5537,13 @@ Hand over some of the runs in scope as one Evidence Bundle that says what it lea
 ```bash
 printf '%s\n' <run-id> <run-id> <run-id> > runs.txt        # every run in scope
 nova evidence export-selection path/to/capsule-a path/to/capsule-b \
-  --population runs.txt --key signing_key.pem --output handover.zip
+  --population runs.txt --key signing_key.pem --output handover.zip \
+  --exported-by "A. Tester" --authority "review request 12"      # both optional
 ```
 
 The bundle is an ordinary Evidence Bundle with one more file, `selection.json`: the run IDs it
-holds, the run IDs it leaves out, the three counts, and `does_not_prove`. The bundle's
+holds, the run IDs it leaves out, the three counts, `export_statement` and `does_not_prove`. The
+bundle's
 `README.md` starts with the same sentence. The signed members statement covers both, so removing
 or editing either fails verification. The recipient needs the ZIP and your public key, and no
 server, database or network:
@@ -5552,7 +5554,7 @@ nova verify handover.zip --public-key signer.pub.pem
 
 For a bundle that leaves runs out, `nova verify` ends with `PASSED — PARTIAL hand-over` and the
 counts, and names up to 20 of the runs left out; `--json` adds `scope_note` and `selection`
-(`partial`, `listed`, `held`, `left_out`, `left_out_run_ids`). The exit code is 0, because the
+(`partial`, `listed`, `held`, `left_out`, `left_out_run_ids`, `export_statement`). The exit code is 0, because the
 files are sound: **read `selection.partial`, not only `valid`.** Verification fails when the runs
 listed as held are not the runs the bundle signs, a run is listed twice, the counts do not match
 the lists, or the file has a field this version does not know.
@@ -5561,6 +5563,10 @@ the lists, or the file has a field this version does not know.
   repeated run ID and an empty list are refused too. The limit is 100,000 listed runs.
 - **The recipient sees the ID of every listed run**, also of those left out. Leave a run out of
   the file if its ID must not be shared; then the bundle does not say that it exists.
+- `--exported-by` and `--authority` record who exports and what allows it, in your words. They are
+  signed and shown as **"stated by the exporter, not checked"**, or as "not stated". The command
+  checks no permission: only the export policy below can refuse. Each is one printable line of at
+  most 200 characters, and a text that looks like a secret is refused. The recipient sees both.
 - `--require-seal` and `--allow-unsafe-skips` mean what they do for `nova export-evidence`. The
   export policy applies in the same way. `--timestamp`, `--with-custody` and `--include-derived`
   are not available here.
@@ -5590,8 +5596,14 @@ each with `nova export-evidence`, then run the command again with one `--bundle`
 The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.ai/audit-sample-index/v0`): the selection method, **every listed run
 ID** (including those not sampled), the counts, each sample's bundle file name and SHA-256,
-and `does_not_prove`. Nothing is copied out of a bundle. The seeded sample is the first N
+and `does_not_prove`. The seeded sample is the first N
 run IDs ordered by `sha256(seed NUL run_id)`.
+For each run with a bundle, `recorded` repeats four fields of its signed `capsule.yaml`:
+`started_at`, `finished_at`, `capture_mode` and `capture_level`. An absent field is `not recorded`;
+one that holds something else than a time or a short name is `recorded, but not usable`. **Native
+captures do not record a capture level today**, so it is `not recorded` for them; imported runs
+have one. Nothing else is copied out of a bundle. `verify-sample` prints the fields and reports
+`INVALID_SEAL` when they differ from the bundle's signed capsule.
 Whoever receives the index therefore sees the IDs of the runs that were not sampled; leave a
 run out of the population if its ID must not be shared.
 
@@ -5601,7 +5613,7 @@ nova evidence verify-sample sample-index.json --bundle-dir bundles/ \
 ```
 
 The public key must reach the reviewer separately from the files. Each run is one of
-`VALID`, `INVALID_SEAL` (bytes or signed content changed), `UNSIGNED`, `MISSING` (the named
+`VALID`, `INVALID_SEAL` (bytes or signed content changed, or `recorded` differs), `UNSIGNED`, `MISSING` (the named
 bundle is not there), `INCOMPLETE` (the capture stopped part way), `UNVERIFIABLE` (unpinned
 signer, unreadable or partly signed bundle) or `NOT_OBSERVED` (the index records no bundle).
 The command exits 0 only when every sampled run is `VALID`.

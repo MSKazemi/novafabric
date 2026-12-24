@@ -1499,6 +1499,8 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         expected_roots: Mapping[Path, str] | None = None,
         workspace: Path | None = None,
         population: Sequence[str] | None = None,
+        exported_by: str | None = None,
+        authority: str | None = None,
     ) -> None:
         """*expected_roots*: the Merkle root each capsule had when the caller resolved it.
 
@@ -1509,7 +1511,8 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         which names the runs it holds and the ones it leaves out
         (:mod:`novafabric.evidence.selection`). :meth:`build` raises
         :class:`~novafabric.evidence.selection.SelectionError` before anything is signed
-        when a capsule is not in it. Experimental.
+        when a capsule is not in it. *exported_by* and *authority* are recorded there as
+        the exporter's unchecked words. Experimental.
         """
         ordered = self._normalize(capsule_dirs)
         super().__init__(
@@ -1524,6 +1527,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         self._capsule_dirs = ordered
         self._curation = curation
         self._population = None if population is None else tuple(population)
+        self._stated = {"exported_by": exported_by, "authority": authority}
         #: What ``selection.json`` says, once built. ``None`` without a *population*.
         self.selection: BundleSelection | None = None
         self._expected_roots = {
@@ -1575,7 +1579,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
             self._validate_capsule(capsule_dir)
         run_ids = _set_member_run_ids(self._capsule_dirs)
         if self._population is not None:
-            self.selection = declare_selection(self._population, run_ids)
+            self.selection = declare_selection(self._population, run_ids, **self._stated)
 
         self._run_policy_gate(self._capsule_dirs)
 

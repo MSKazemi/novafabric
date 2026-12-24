@@ -236,6 +236,19 @@ def _health_drops(capsule_dir: Path) -> dict[str, int]:
     return drops
 
 
+def recorded_capture_level(manifest: dict[str, Any]) -> Any:
+    """The capture level a ``capsule.yaml`` records, or ``None``.
+
+    Importers record it under ``metadata``. Native captures record none today.
+    """
+    capture, metadata = manifest.get("capture"), manifest.get("metadata")
+    return (
+        (capture.get("level") if isinstance(capture, dict) else None)
+        or manifest.get("capture_level")
+        or (metadata.get("capture_level") if isinstance(metadata, dict) else None)
+    )
+
+
 def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertion:
     """Compute the assertion from the capsule's actual contents."""
     counts: dict[str, int] = {}
@@ -253,14 +266,7 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
 
     manifest = _read_manifest(capsule_dir)
     capture = manifest.get("capture", {}) if isinstance(manifest, dict) else {}
-    metadata = manifest.get("metadata")
-    metadata = metadata if isinstance(metadata, dict) else {}
-    capture_level = str(
-        capture.get("level")
-        or manifest.get("capture_level")
-        or metadata.get("capture_level")  # where the importers record it
-        or "unknown"
-    )
+    capture_level = str(recorded_capture_level(manifest) or "unknown")
     hooks_raw = capture.get("hooks") or manifest.get("hooks") or []
     active_hooks = [str(h) for h in hooks_raw] if isinstance(hooks_raw, list) else []
     dropped_raw = capture.get("dropped_counts") or {}

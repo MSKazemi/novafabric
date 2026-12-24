@@ -35,6 +35,7 @@ from novafabric.evidence.signing import LocalSigner, generate_keypair
 runner = CliRunner()
 #: What each synthetic run prints. It is evidence content, so no index may repeat it.
 CANARY = "canary-matter-text"
+BASIS = "stated by the exporter, not checked"
 
 
 @pytest.fixture(scope="module")
@@ -70,11 +71,14 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
 
 
-def _export(runs: dict[str, Any], population: list[str], held: int = 2) -> Result:
+def _export(
+    runs: dict[str, Any], population: list[str], held: int = 2, *extra: str
+) -> Result:
     Path("runs.txt").write_text("\n".join(population) + "\n")
     return runner.invoke(app, [
         "evidence", "export-selection", *map(str, runs["capsules"][:held]),
         "--population", "runs.txt", "--key", str(runs["key"]), "--output", "handover.zip",
+        *extra,
     ])  # fmt: skip
 
 
@@ -154,7 +158,9 @@ def test_a_partial_bundle_says_so_offline_under_the_pinned_key(
     assert report["selection"] == {
         "partial": True, "listed": held + 2, "held": held, "left_out": 2,
         "left_out_run_ids": ["run-left-1", "run-left-2"],
+        "export_statement": {"exported_by": None, "authority": None, "basis": BASIS},
     }  # fmt: skip
+    assert f"exported by: not stated; authority: not stated ({BASIS})" in flat
     assert said in report["scope_note"]
     # A reader without this verifier is told first.
     assert _members(bundle)["README.md"].decode().startswith(said)
@@ -219,6 +225,14 @@ def _new_field(d: dict[str, Any]) -> None:
     d["also_left_out"] = ["run-x"]
 
 
+def _claims_a_check(d: dict[str, Any]) -> None:
+    d["export_statement"]["basis"] = "checked by NovaFabric"
+
+
+def _no_statement(d: dict[str, Any]) -> None:
+    del d["export_statement"]
+
+
 def _bool_count(d: dict[str, Any]) -> None:
     d["left_out_run_ids"] = ["run-left-1"]
     d["counts"].update(left_out=True, listed=3)
@@ -233,6 +247,8 @@ def _bool_count(d: dict[str, Any]) -> None:
         (_miscount, "do not match its lists"),
         (_new_field, "not a declaration this version reads"),
         (_bool_count, "not a declaration this version reads"),
+        (_claims_a_check, "not a declaration this version reads"),
+        (_no_statement, "not a declaration this version reads"),
     ],
 )
 def test_a_declaration_its_own_signer_made_inconsistent_fails(
@@ -268,6 +284,56 @@ def test_a_wrong_scope_is_refused_and_nothing_is_written(
     assert not Path("handover.zip").exists()
 
 
+def test_the_exporters_own_words_are_signed_and_shown_as_unchecked(
+    runs: dict[str, Any],
+) -> None:
+    said = ("--exported-by", "[bold]A. Tester[/bold]", "--authority", "review request 12")
+    result = _export(runs, [*runs["ids"][:2], "run-left-1"], 2, *said)
+    assert result.exit_code == 0, result.output
+
+    text = " ".join(_nova_verify(Path("handover.zip"), runs["pub"]).output.split())
+    report = json.loads(_nova_verify(Path("handover.zip"), runs["pub"], "--json").output)
+
+    # The markup is shown, not obeyed.
+    assert (
+        f"exported by: [bold]A. Tester[/bold]; authority: review request 12 ({BASIS})" in text
+    )
+    assert report["selection"]["export_statement"] == {
+        "exported_by": "[bold]A. Tester[/bold]", "authority": "review request 12", "basis": BASIS,
+    }  # fmt: skip
+    # The API's one-line note carries counts only, never somebody's text.
+    assert "Tester" not in report["scope_note"]
+
+    def _other_authority(d: dict[str, Any]) -> None:
+        d["export_statement"]["authority"] = "court order"
+
+    assert not _outcome(_rewrite(Path("handover.zip"), _other_authority, None), runs["pub"]).ok
+
+
+@pytest.mark.parametrize("option", ["--exported-by", "--authority"])
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        (" ", "one printable line"),
+        ("two\nlines", "one printable line"),
+        ("hidden \u202e order", "one printable line"),
+        ("x" * 201, "one printable line"),
+        # Built from two pieces, so that no scanner takes this file for a leak.
+        ("key AKIA" + "IOSFODNN7EXAMPLQ", "looks like it holds a secret"),
+    ],
+    ids=["blank", "two-lines", "bidi", "long", "secret"],
+)
+def test_an_unusable_export_statement_is_refused_and_nothing_is_written(
+    runs: dict[str, Any], option: str, text: str, why: str
+) -> None:
+    result = _export(runs, runs["ids"][:2], 2, option, text)
+
+    assert result.exit_code == 1, result.output
+    assert why in " ".join(result.output.split())
+    assert "AKIA" not in result.output
+    assert not Path("handover.zip").exists()
+
+
 def test_a_hand_over_of_one_matter_holds_nothing_of_another(runs: dict[str, Any]) -> None:
     """Matter B's run exists beside matter A's and is in no list: no byte names it."""
     files = _members(_partial(runs))
@@ -277,7 +343,8 @@ def test_a_hand_over_of_one_matter_holds_nothing_of_another(runs: dict[str, Any]
     # The declaration and the page a reader opens hold IDs and counts, no evidence content.
     assert CANARY.encode() not in files["selection.json"] + files["README.md"]
     assert set(json.loads(files["selection.json"])) == {
-        "kind", "counts", "held_run_ids", "left_out_run_ids", "does_not_prove",
+        "kind", "counts", "held_run_ids", "left_out_run_ids", "export_statement",
+        "does_not_prove",
     }  # fmt: skip
 
 

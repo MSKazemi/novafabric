@@ -54,7 +54,8 @@ It also reads `selection.json` (experimental), which
 [`nova evidence export-selection`](../cli-reference.md#nova-evidence-export-selection-experimental)
 writes: the counts and lists must agree with each other and with the runs the bundle signs. A page
 released before this file existed answers PASSED and does not say the bundle is
-partial. A bundle without the file says nothing about what was left out.
+partial. A bundle without the file says nothing about what was left out. Who exported, and under
+which authority, is shown as "Stated by the exporter, not checked".
 
 The page from an earlier release (v0.111.0 to v0.122.0) does not check the redaction or energy
 subjects or the carried files, and does not require a run statement, so it can answer PASSED on

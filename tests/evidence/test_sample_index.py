@@ -8,6 +8,7 @@ import json
 import socket
 import sys
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,12 @@ from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
 from novafabric.evidence.bundle import EvidenceBundleBuilder
 from novafabric.evidence.intoto import dsse_sign
-from novafabric.evidence.sample_index import SampleStatus, _sample_status, select_seeded
+from novafabric.evidence.sample_index import (
+    SampleStatus,
+    _recorded,
+    _sample_status,
+    select_seeded,
+)
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 runner = CliRunner()
@@ -222,6 +228,87 @@ def test_a_resigned_index_that_repeats_a_sample_is_reported(tmp_path: Path) -> N
 
     assert result.exit_code == 1
     assert "a run is listed twice" in result.output
+
+
+def test_the_index_repeats_when_and_how_each_run_was_captured(tmp_path: Path) -> None:
+    key, pub = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+    result = _index(
+        tmp_path, key, [run_id, "run-other"],
+        "--select", run_id, "--select", "run-other", "--bundle", str(bundle),
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    with zipfile.ZipFile(bundle) as zf:
+        capsule = yaml.load(zf.read("run-capsule/capsule.yaml"), Loader=yaml.BaseLoader)
+
+    recorded, unobserved = [
+        s["recorded"] for s in _statement(tmp_path / "index.json")["predicate"]["samples"]
+    ]
+
+    assert unobserved is None
+    assert recorded["capture_mode"] == capsule["capture_mode"] == "cli-wrapper"
+    assert datetime.fromisoformat(recorded["started_at"]) == datetime.fromisoformat(
+        capsule["created_at"]
+    )
+    assert datetime.fromisoformat(recorded["finished_at"]) == datetime.fromisoformat(
+        capsule["finished_at"]
+    )
+    # A native capture does not record its level, and the index does not guess one.
+    assert recorded["capture_level"] == "not recorded"
+    shown = _verify(pub).output
+    assert f"started_at: {recorded['started_at']}" in shown
+    assert "capture_level: not recorded" in shown
+
+
+def _capsule_zip(tmp_path: Path, text: str) -> dict[str, str]:
+    path = tmp_path / "capsule.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("run-capsule/capsule.yaml", text)
+    with zipfile.ZipFile(path) as zf:
+        return _recorded(zf, "run-capsule/capsule.yaml")
+
+
+def test_a_field_is_repeated_only_as_a_time_or_a_short_name(tmp_path: Path) -> None:
+    unusable = "recorded, but not usable"
+
+    assert _capsule_zip(tmp_path, "run_id: r\n") == dict.fromkeys(
+        ("started_at", "finished_at", "capture_mode", "capture_level"), "not recorded"
+    )
+    assert _capsule_zip(
+        tmp_path,
+        "created_at: 2026-12-01T10:00:00+00:00\nfinished_at: canary text\n"
+        "capture_mode: canary free text\nmetadata: {capture_level: ingested-otlp}\n",
+    ) == {
+        "started_at": "2026-12-01T10:00:00+00:00", "finished_at": unusable,
+        "capture_mode": unusable, "capture_level": "ingested-otlp",
+    }  # fmt: skip
+    assert set(_capsule_zip(tmp_path, "[not a capsule").values()) == {unusable}
+
+
+@pytest.mark.parametrize("change", ["period", "level", "dropped"])
+def test_a_resigned_index_that_misstates_a_run_is_reported(tmp_path: Path, change: str) -> None:
+    key, pub = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+    built = _index(tmp_path, key, [run_id], "--select", run_id, "--bundle", str(bundle))
+    assert built.exit_code == 0, built.output
+    statement = _statement(tmp_path / "index.json")
+    (sample,) = statement["predicate"]["samples"]
+    if change == "period":
+        sample["recorded"]["started_at"] = "2020-01-01T00:00:00+00:00"
+    elif change == "level":
+        sample["recorded"]["capture_level"] = "full"
+    else:
+        # An index from before the field says nothing, and verifies as it did.
+        del sample["recorded"]
+    (tmp_path / "index.json").write_text(json.dumps(dsse_sign(statement, LocalSigner(key))))
+
+    result = _verify(pub)
+
+    assert result.exit_code == (0 if change == "dropped" else 1), result.output
+    assert ("INVALID_SEAL" in result.output) is (change != "dropped")
+    assert ("differs from what the signed capsule records" in result.output) is (
+        change != "dropped"
+    )
 
 
 def test_the_index_holds_no_content_of_the_run(tmp_path: Path) -> None:

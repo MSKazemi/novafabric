@@ -68,6 +68,7 @@ source you trust, not from whoever sent you the bundle.</p>
   const PREDICATE_ENERGY = "https://novafabric.io/energy-receipts/v0";
   const SELECTION = "selection.json";
   const SELECTION_KIND = "https://novafabric.ai/evidence-bundle-selection/v0";
+  const STATED = "stated by the exporter, not checked";
   const CURATION = "curation.json";
   const CURATED_NOTE = "Curated set: an operator picked these runs (curation.json); the bundle "
     + "does not say that it holds every run";
@@ -1180,7 +1181,7 @@ source you trust, not from whoever sent you the bundle.</p>
 
   /** {problems, note, partial, leftOut} for selection.json: what the bundle says it leaves out. */
   function selectionState(names, read, signedRunIds, membersSigned) {
-    const none = { problems: [], note: null, partial: false, leftOut: [] };
+    const none = { problems: [], note: null, partial: false, leftOut: [], stated: [] };
     if (!names.has(SELECTION)) {
       return { ...none, note: membersSigned && names.has(CURATION) ? CURATED_NOTE : null };
     }
@@ -1200,8 +1201,13 @@ source you trust, not from whoever sent you the bundle.</p>
     const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string");
     const counts = get(doc, "counts");
     const held = get(doc, "held_run_ids"), leftOut = get(doc, "left_out_run_ids");
+    const said = get(doc, "export_statement");
+    const text = (v) => v === null || typeof v === "string";
     // An unknown field is refused: it could say something else was left out.
-    if (!hasExactly(doc, ["kind", "counts", "held_run_ids", "left_out_run_ids", "does_not_prove"])
+    if (!hasExactly(doc, ["kind", "counts", "held_run_ids", "left_out_run_ids", "export_statement",
+                          "does_not_prove"])
+        || !hasExactly(said, ["exported_by", "authority", "basis"]) || get(said, "basis") !== STATED
+        || !text(said.get("exported_by")) || !text(said.get("authority"))
         || get(doc, "kind") !== SELECTION_KIND || !hasExactly(counts, ["listed", "held", "left_out"])
         || !strings(held) || !strings(leftOut) || !strings(get(doc, "does_not_prove"))) {
       return bad(`${SELECTION} is not a declaration this version reads`);
@@ -1222,7 +1228,9 @@ source you trust, not from whoever sent you the bundle.</p>
         + `listed; ${leftOut.length} left out`
       : `This bundle holds all ${listed} runs its producer listed; it does not show that the list `
         + "is every run";
-    return { problems, note, partial, leftOut };
+    const stated = [`Exported by: ${said.get("exported_by") || "not stated"}`,
+                    `Authority: ${said.get("authority") || "not stated"}`];
+    return { problems, note, partial, leftOut, stated };
   }
 
   async function run(bytes, trustedText) {
@@ -1327,7 +1335,7 @@ source you trust, not from whoever sent you the bundle.</p>
     return {
       verdict, signerTrust, checks, problems, notChecked, unsignedMembers: m.unsigned,
       fingerprints: s.fingerprints, hasTimestampToken: Boolean(token && token.size > 0),
-      scopeNote: scope.note, partial: scope.partial, leftOut: scope.leftOut,
+      scopeNote: scope.note, partial: scope.partial, leftOut: scope.leftOut, stated: scope.stated,
     };
   }
 
@@ -1341,7 +1349,7 @@ source you trust, not from whoever sent you the bundle.</p>
         signerTrust: "none", checks: [], problems: [String(err.message || err)],
         notChecked: ["Everything: verification did not complete"], unsignedMembers: [],
         fingerprints: [], hasTimestampToken: false,
-        scopeNote: null, partial: false, leftOut: [],
+        scopeNote: null, partial: false, leftOut: [], stated: [],
       };
     }
   }
@@ -1411,6 +1419,7 @@ source you trust, not from whoever sent you the bundle.</p>
     section("Checks", result.checks.map((c) => `${c.status.replace("_", " ").toUpperCase()}: ${c.name}`));
     section("Problems", result.problems);
     section("Runs left out of this bundle", result.leftOut);
+    section("Stated by the exporter, not checked", result.stated);
     section("Signer key fingerprints", result.fingerprints);
     section("Files no signature covers", result.unsignedMembers);
     section("Not checked by this page", result.notChecked.concat(

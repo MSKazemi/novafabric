@@ -5406,6 +5406,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Permit export when redaction-proof.json contains unsafe_skips entries",
         "flag": "--allow-unsafe-skips"
+      },
+      {
+        "key": "exported-by",
+        "label": "--exported-by",
+        "type": "text",
+        "hint": "Who exports, in your words. Signed, sent and not checked",
+        "flag": "--exported-by"
+      },
+      {
+        "key": "authority",
+        "label": "--authority",
+        "type": "text",
+        "hint": "What allows the export, such as a request number. Signed, sent and not checked",
+        "flag": "--authority"
       }
     ],
     "docsPath": "/docs/cli-reference/",

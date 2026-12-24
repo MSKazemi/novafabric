@@ -1881,6 +1881,7 @@ def _bundle_report(
             "partial": outcome.selection.partial,
             **outcome.selection.counts.model_dump(),
             "left_out_run_ids": list(outcome.selection.left_out_run_ids),
+            "export_statement": outcome.selection.export_statement.model_dump(),
         }
     return {
         **incomplete_fields,
@@ -1964,7 +1965,15 @@ def _print_scope(outcome: Any) -> None:
     if outcome.scope_note is None:
         return
     console.print(f"  [yellow]![/yellow] {_archive_text(outcome.scope_note)}", soft_wrap=True)
-    left_out = outcome.selection.left_out_run_ids if outcome.selection is not None else []
+    if outcome.selection is None:
+        return
+    said = outcome.selection.export_statement
+    console.print(
+        f"    exported by: {_archive_text(said.exported_by or 'not stated')}; "
+        f"authority: {_archive_text(said.authority or 'not stated')} ({said.basis})",
+        soft_wrap=True,
+    )
+    left_out = outcome.selection.left_out_run_ids
     for run_id in left_out[:_LEFT_OUT_SHOWN]:
         console.print(f"    left out: {_archive_text(run_id)}", soft_wrap=True)
     if len(left_out) > _LEFT_OUT_SHOWN:

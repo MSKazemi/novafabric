@@ -114,8 +114,9 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
                 for c in (unsafe, corrected)
             ]
             bundles[name] = CapsuleSetBundleBuilder(
-                [unsafe, corrected], signer, root / f"{name}.zip", population=[*ids, *left_out]
-            ).build()
+                [unsafe, corrected], signer, root / f"{name}.zip", population=[*ids, *left_out],
+                exported_by="<b>A. Tester</b>" if name == "partial" else None,
+            ).build()  # fmt: skip
         mp.setattr(EvidenceBundleBuilder, "_SIGN_MEMBERS", False)
         bundles["legacy"] = EvidenceBundleBuilder(corrected, signer, root / "legacy.zip").build()
     finally:
@@ -251,6 +252,8 @@ def test_the_page_says_what_a_selection_leaves_out(built: dict[str, Any], name: 
     assert result["leftOut"] == (["run-left-1", "run-left-2"] if name == "partial" else [])
     note = {"partial": "holds 2 of the 4 runs", "whole": "holds all 2 runs", "curated": "Curated"}
     assert note[name] in result["scopeNote"] if name in note else result["scopeNote"] is None
+    who = {"partial": "<b>A. Tester</b>", "whole": "not stated"}.get(name)
+    assert result["stated"] == ([f"Exported by: {who}", "Authority: not stated"] if who else [])
 
 
 def _resign(built: dict[str, Any], members: dict[str, bytes]) -> None:
@@ -273,9 +276,13 @@ def _resign(built: dict[str, Any], members: dict[str, bytes]) -> None:
         ({"left_out_run_ids": ["run-left-1", "run-left-1"]}, "lists a run twice"),
         ({"held_run_ids": ["run-x", "run-y"]}, "are not the runs the bundle signs"),
         ({"note": "nothing is missing"}, "not a declaration this version reads"),
+        (
+            {"export_statement": {"exported_by": "A", "authority": "B", "basis": "checked"}},
+            "not a declaration this version reads",
+        ),
         (None, ""),
     ],
-    ids=["count", "repeated", "other-runs", "unknown-field", "unsigned-edit"],
+    ids=["count", "repeated", "other-runs", "unknown-field", "claims-a-check", "unsigned-edit"],
 )
 def test_a_wrong_declaration_fails_in_both(
     built: dict[str, Any], change: dict[str, Any] | None, why: str, request: Any
