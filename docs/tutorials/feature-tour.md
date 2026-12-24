@@ -506,12 +506,14 @@ opt-in; the bundle output is byte-for-byte unchanged without the flag):
 # Emit <bundle>.dsse.json alongside the ZIP (wraps the bundle manifest)
 nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --dsse
 
-# Emit a SLSA v1 provenance attestation on a successful promotion
-nova promote direct my-model@1.0.0 --to staging --slsa-provenance --slsa-out my-model.slsa.json
+# Emit a SLSA v1 provenance attestation on a successful promotion (the asset must be registered)
+nova register examples/assets/model-basic.yaml
+nova promote direct fraud-detection-model@1.2.0 --to staging --slsa-provenance --slsa-out my-model.slsa.json
 
 # Verify any of the above with the public key (same verdict as `cosign verify-blob-attestation`)
 nova verify-envelope bundle.zip.dsse.json --key ed25519.pub.pem
-# ✓ verified  payloadType=application/vnd.novafabric.bundle+json  keyid=…
+# ✓ verified  payloadType=application/vnd.novafabric.bundle+json  signer key id=sha256:…
+#   envelope keyid (unverified, not signed): sha256:…
 ```
 
 The inner bundle bytes are the envelope payload verbatim — **wrap, don't replace.** See
@@ -947,9 +949,11 @@ captures dataset versions/hashes and seeds, and its byproducts bind the promoted
 the exact gating **eval verdict**:
 
 ```bash
-nova promote direct my-model@1.0.0 --to staging \
+nova promote direct fraud-detection-model@1.2.0 --to staging \
     --slsa-provenance --slsa-ml-profile --slsa-out my-model.slsa.json
 ```
+
+(`fraud-detection-model` is the example asset registered in §8.)
 
 The result is DSSE-signed and verifies with `nova verify-envelope` (or stock `cosign`)
 exactly like the generic attestation.
