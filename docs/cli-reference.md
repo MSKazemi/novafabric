@@ -14645,7 +14645,8 @@ manifest points at the file (`extensions."com.amazonaws.bedrock".traces_ref`) on
 one was written, and it never copies `inputText`. A trace that cannot be written (a full
 disk, say) does not interrupt the stream: `metadata.dropped_traces` counts the events whose
 trace is missing. The capsule closes when the stream ends:
-`success` when exhausted, `failure` when it raises (e.g. throttling; the exception still
+`success` when exhausted, `failure` when the stream carried a `failureTrace` (a collaborator
+agent's failure that an answer `chunk` follows does not count; experimental), `failure` when it raises (e.g. throttling; the exception still
 reaches you) or when `invoke_agent` itself fails, and `partial` (`metadata.partial_reason:
 abandoned`) when you stop reading, close it, or drop it unread.
 `capture_mode` is `sdk-decorator` and `command` is an `@bedrock-agentcore:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
@@ -14688,9 +14689,13 @@ response is the last, whatever the task's state.
 or rejected task. Any other task is `partial`, with `metadata.partial_reason`:
 `cancelled` (canceled), `interrupted` (waiting for input or authorisation) or
 `no_final_response` (submitted, working or unspecified). The adapter does not capture
-`get_task`, so the capsule does not learn how such a task ended later. The SDK calls the interceptor for neither a transport error nor a stream
-you stop reading; the capsule is then closed when the calling task ends, as `partial`
-with `partial_reason: no_final_response` (or `cancelled` if the task was cancelled).
+`get_task`, so the capsule does not learn how such a task ended later.
+
+A call that raises (a transport error) is a `failure` as soon as it raises, and a cancelled
+one is `partial` with `cancelled`. The SDK has no interceptor hook for this, so the adapter
+passes `BaseClient`'s execute methods through; the exception reaches you unchanged. The SDK
+also calls nothing for a stream you stop reading; that capsule is closed when the calling
+task ends, as `partial` with `partial_reason: no_final_response` (or `cancelled`).
 
 This implements RFC-0002 §Q4 (full A2A protocol-aware capture), deferred until A2A SDK
 reached 1.0 stability.

@@ -852,8 +852,9 @@ same object; the patched methods take exactly the arguments the framework's do, 
 call (sync or async) is one capsule — a captured call that makes another, such as `kickoff_async` running `kickoff`,
 records into the outer capsule.
 
-An A2A call or a Google ADK invocation that ends without the framework telling the
-adapter (a transport error in A2A, an outside cancellation such as a timeout in ADK) is
+An A2A call that raises is recorded as a `failure` at once. An A2A stream you stop reading, or a
+Google ADK invocation cancelled from outside (a timeout, say), ends without the framework telling the
+adapter and is
 closed when the task that made it ends, as `status: partial` with
 `metadata.partial_reason` `cancelled` or `no_final_response`. An A2A call whose task
 is still running or waiting for you when the response arrives is `partial` too, not a
