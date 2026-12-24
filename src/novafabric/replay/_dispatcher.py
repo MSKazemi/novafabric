@@ -211,6 +211,7 @@ from novafabric.replay._stream_bytes import StreamPlan, body_outcome, stream_sta
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
 from novafabric.replay._unrecorded_model_call import (
     MODEL_API_SURFACE,
+    MODEL_BODY_SURFACE,
     UNRECORDED_MODEL_SURFACE,
     json_rpc_exempts,
     model_api_path,
@@ -218,6 +219,7 @@ from novafabric.replay._unrecorded_model_call import (
     recorded_model_hosts,
     recorded_model_systems,
     registry_model_system,
+    sends_model_request,
     unrecorded_model_call_divergence,
 )
 from novafabric.replay._wire_serve import (
@@ -1862,11 +1864,12 @@ class MockModelDispatcher:
         self, method: str, url: str, sent: Callable[[], Any] = lambda: None
     ) -> bool:
         """The rule for a POST no seam served (``_unrecorded_model_call``): one to a
-        model-API path, or to a host the capsule or the URL registry ties to a
-        recorded provider, is the divergence ``unrecorded_model_call``. It is refused
-        (raises, nothing is sent) unless ``--permissive``, which prints it, counts it
-        live and lets it run. Whether it was counted. *sent* reads the request body,
-        only when the rule would otherwise apply (:func:`json_rpc_exempts`)."""
+        model-API path, to a host the capsule or the URL registry ties to a recorded
+        provider, or with a model request as its body, is the divergence
+        ``unrecorded_model_call``. It is refused (raises, nothing is sent) unless
+        ``--permissive``, which prints it, counts it live and lets it run. Whether it was
+        counted. *sent* reads the request body (raises for one that would have to be
+        consumed)."""
         if is_handled_upstream() or method.upper() != "POST":
             return False
         path = model_api_path(url)
@@ -1884,18 +1887,25 @@ class MockModelDispatcher:
                 return False
         except Exception:  # noqa: BLE001 -- the path alone still decides
             system = None
-        if (system is None and path is None) or json_rpc_exempts(path, sent):
+        by_body = system is None and path is None
+        if by_body:
+            if not sends_model_request(sent):
+                return False
+        elif json_rpc_exempts(path, sent):
             return False
         divergence = unrecorded_model_call_divergence(
             divergence_policy=self._live_policy, host=host or "an unreadable host",
-            method=method, path=path, blocked=self._sends_blocked,
+            method=method, path=path, blocked=self._sends_blocked, by_body=by_body,
         )
         _report_divergence(self._events, self._live_policy, ReplayUnrecordedModelCallError(
             divergence["message"], host=divergence["host"],
         ))
         self._emit_let_through(
             provider=system or QUEUE_PROVIDER[GENERIC_WIRE_QUEUE],
-            surface=UNRECORDED_MODEL_SURFACE if system else MODEL_API_SURFACE,
+            surface=(
+                UNRECORDED_MODEL_SURFACE if system
+                else MODEL_BODY_SURFACE if by_body else MODEL_API_SURFACE
+            ),
             system=system, host=host, unrecorded=True,
         )
         return True

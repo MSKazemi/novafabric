@@ -1314,8 +1314,8 @@ unsupported surface (`parse`, legacy completions, `with_raw_response`), an MCP o
 `record.tool` call whose record cannot be served (`tool_result_not_servable`), or a
 recorded response that is never requested makes the replay `failure` with a
 `divergence_reason`. A model request with no recorded answer is not sent, also when
-it goes around the SDK to a model-API path such as `/v1/chat/completions` on any
-host (experimental;
+it goes around the SDK to a model-API path such as `/v1/chat/completions`, or with a
+JSON body that names a model and its input, on any host (experimental;
 [which requests, and what is not detected](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
 `--permissive` keeps the older warn-and-continue behaviour: it sends such a request,
 prints it and only reports — except that an unmatched MCP or `record.tool` call runs live only if
