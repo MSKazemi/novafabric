@@ -20,7 +20,7 @@ Anti-patterns explicitly forbidden by this runner (per ADR-0025
   - No host-PID / host-network / host-IPC namespaces by default.
   - No mounting the docker socket into the container.
   - No hardcoded image registries — image must be passed via
-    ``runner_options['image']`` or ``.novafabric/runners.yaml``.
+    ``runner_options['image']``.
 """
 from __future__ import annotations
 
@@ -264,8 +264,7 @@ class DockerRunner:
                 runner_status="failed_setup",
                 runner_error=(
                     "DockerRunner requires runner_options['image']. "
-                    "Pass --runner-option image=<ref> or set image: in "
-                    ".novafabric/runners.yaml"
+                    "Pass --runner-option image=<ref>."
                 ),
             )
         try:
