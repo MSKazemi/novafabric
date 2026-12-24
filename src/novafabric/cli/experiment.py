@@ -120,11 +120,13 @@ def _print_numeric_comparison(comparison: ExperimentComparison) -> None:
         console.print("drift: [yellow]not tested[/yellow] (needs at least 2 paired items)")
     else:
         low, high = drift["ci"]
-        label = "[yellow]detected[/yellow]" if drift["detected"] else "not detected"
-        console.print(f"drift: {label}  (95% CI of the shift: {low:+.4g} to {high:+.4g})")
+        console.print(
+            f"drift: {'[yellow]detected[/yellow]' if drift['detected'] else 'not detected'}  "
+            f"(95% CI of the shift: {low:+.4g} to {high:+.4g})"
+        )
     console.print(
         "SPRT verdict: not applied (numeric metrics are not gated)  "
-        f"(exit {comparison.exit_code})"
+        f"(exit {int(comparison.exit_code)})"
     )
 
 
