@@ -500,6 +500,7 @@ def _parse_previous_merkle_dbs(raw: dict[str, object]) -> list[str]:
     from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
         MerkleLocationError,
         normalize_location,
+        shown_location,
     )
 
     locations: list[str] = []
@@ -509,7 +510,9 @@ def _parse_previous_merkle_dbs(raw: dict[str, object]) -> list[str]:
         except MerkleLocationError as exc:
             raise SealConfigError(f"novaseal.yaml previous_merkle_dbs: {exc}") from exc
         if isinstance(location, Path) and not location.is_file():
-            raise SealConfigError(f"NovaSeal previous_merkle_dbs entry not found: {location}")
+            raise SealConfigError(
+                f"NovaSeal previous_merkle_dbs entry not found: {shown_location(location)}"
+            )
         locations.append(str(location))
     return locations
 

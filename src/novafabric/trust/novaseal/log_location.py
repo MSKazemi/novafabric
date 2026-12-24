@@ -14,7 +14,11 @@ psycopg 3 connects with). Any other ``scheme://`` — ``postgresql+psycopg2://``
 lost a slash (``postgres:/…``) are refused, never opened as a file.
 
 A DSN is shown to people only through :func:`redact_location`, which drops the
-password; nothing in NovaSeal writes a DSN to disk.
+password; NovaSeal does not write an accepted DSN to disk.
+
+``user:password@host`` with no scheme is also a legal file name, so it cannot be
+refused as surely wrong: it is opened as a file, and a message that names the file
+uses :func:`shown_location`, which drops the password.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ __all__ = [
     "is_postgres_dsn",
     "normalize_location",
     "redact_location",
+    "shown_location",
 ]
 
 _LIBPQ_SCHEMES = ("postgres://", "postgresql://")
@@ -47,6 +52,9 @@ _MAY_HOLD_A_CREDENTIAL = re.compile(r":/|@|(?i:password|passwd|pwd)\s*=")
 # A libpq keyword/value DSN ("host=db user=nova password=x"): a first token
 # "key=" with no path separator before the "=".
 _LIBPQ_KEYWORD = re.compile(r"^[A-Za-z_]+\s*=")
+# A relative value whose first component is "name:…", with an "@" later: the shape of
+# "user:password@host" written without a scheme.
+_SCHEMELESS_USERINFO = re.compile(r"[^/:]*+:.*@", re.DOTALL)
 
 
 class MerkleLocationError(ValueError):
@@ -91,6 +99,16 @@ def redact_location(location: str | Path) -> str:
     URL parser would not find its password).
     """
     return _PASSWORD_ASSIGNMENT.sub(r"\1***", _redact_userinfo(str(location)))
+
+
+def shown_location(location: str | Path) -> str:
+    """*location*, a file, as a message may name it.
+
+    A path is returned as it is, unless it has the shape of ``user:password@host``
+    with no scheme: then it is masked like a DSN, because it may be one.
+    """
+    text = str(location)
+    return redact_location(text) if _SCHEMELESS_USERINFO.match(text) else text
 
 
 def normalize_location(location: str | Path) -> str | Path:
