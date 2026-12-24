@@ -11975,13 +11975,19 @@ a server delete removes for a tenant. A `run_id` written as a number is matched 
 Which capsules "stay" is read from the `capsule.yaml` files of the deleted capsule's own store
 (experimental):
 
-- A **manifest that cannot be read** (permissions, a link, an over-size file) may hold any
+- A **manifest that cannot be read** (permissions, a link to a file, an over-size file) may hold any
   `run_id`. While such a capsule is in the store, a delete still removes the capsule but keeps the
   lineage, metadata-store and knowledge-graph rows stored under its `run_id`, and logs a warning
-  that names the unreadable capsule. Repair or remove it **before** you delete for erasure: the
-  kept rows are not removed later.
-- A **damaged manifest** (not a YAML mapping) keeps the rows of its directory name and of any
-  `run_id` its text still shows.
+  that names the unreadable capsule.
+- A **damaged manifest** (not a YAML mapping) counts with the `run_id` its text states on a line of
+  its own. Without such a line it keeps the rows of its directory name and of any `run_id` its text
+  shows or, when it contains a backslash, may hide.
+- A manifest that is a **link to nothing** keeps only the rows of its directory name.
+- Rows kept because a manifest does not say which run it has are an **incomplete erasure**: the
+  stores are named under `not_erased` (`local-lineage`, `local-metadata-store`, `knowledge-graph`),
+  and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
+  delete for erasure: the kept rows are not removed later. Rows of a run that another capsule is
+  known to have are that capsule's, and are not named.
 - **Two stores that share one registry, metadata database or `NOVA_KG_PATH` graph** are not
   compared. Deleting a capsule from one store removes the rows of its `run_id` even when the other
   store holds a capsule with the same id. Give each store its own databases, or ingest the
@@ -12037,6 +12043,9 @@ store *may* hold the run's data. It is detected from:
 
 | Name under `not_erased` | Detected from |
 |---|---|
+| `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has |
+| `local-metadata-store` | the same in the local metadata database |
+| `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
 | `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres` |
 | `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set |
 | `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set |

@@ -18,6 +18,8 @@
    normative key-material deny-filter applies again (defense in depth).
    A capsule that a retention purge erased after the set was taken is not
    restored, nor are its stored scores or index rows (:func:`_erased_since`).
+   After such a purge a knowledge graph kept in a capsule store is not restored
+   either: it is rebuilt from the capsules (:func:`_is_graph_member`).
    A set holds regular files only, so each restored capsule then gets back
    the format's required ``inputs/`` and ``outputs/`` directories when they
    are missing (an empty directory is not a member of any set).
@@ -332,6 +334,11 @@ def restore_backup(
     erased_in_set = sorted(
         {run_id for m in set_members if (run_id := _erased_capsule(m, erased))}
     )
+    # The graph in the set was written before the purge: it can hold the erased runs.
+    graph_members = [
+        m.path for m in restorable if erased and _is_graph_member(m, home, roots)
+    ]
+    restorable = [m for m in restorable if m.path not in graph_members]
     # Holds, WORM locks and policies only get added back, never rolled back: a
     # hold placed after the backup must survive a restore.
     live_registry_files = {
@@ -406,6 +413,13 @@ def restore_backup(
             f"after this set was taken ({bounded_names(erased_in_set)}); they remain only "
             "in the set"
         )
+    if graph_members:
+        detail += (
+            f"; knowledge graph NOT restored ({bounded_names(graph_members)}): it may hold "
+            "capsules that a retention purge erased after this set was taken. Ingest the "
+            "restored capsules again: `nova serve` does it, or run `nova kg ingest --all "
+            "--path <graph file>`"
+        )
     replaced_in_set = _conflicting_copies(home, restorable, roots)
     if replaced_in_set:
         detail += (
@@ -461,7 +475,14 @@ def restore_backup(
     steps.append(_run_migrations(home))
     index_dbs = {m.path for m in restorable} & {"registry.db", "metadata.db"}
     if erased and (index_dbs or is_pg):
-        steps.append(_replay_capsule_erasures(home, sorted(erased), index_dbs, is_pg=is_pg))
+        stores = {home / name for name in _HOME_CAPSULE_TREES} | {
+            resolve_origin_root(CAPSULE_DIR_ORIGIN, home, capsule_dir=capsule_dir)
+        }
+        steps.append(
+            _replay_capsule_erasures(
+                home, sorted(erased), index_dbs, is_pg=is_pg, stores=sorted(stores)
+            )
+        )
 
     # --- 5. NORMATIVE crypto-shred replay (ADR-0181 D4) ----------------------
     # Default decision log = the deployment audit-log path; when the set
@@ -919,16 +940,48 @@ def _erased_capsule(member: BackupMember, erased: set[str]) -> Optional[str]:
     return rest[0] if len(rest) > 1 and rest[0] in erased else None
 
 
+def _is_graph_member(
+    member: BackupMember, home: Path, roots: dict[str, Optional[Path]]
+) -> bool:
+    """Whether *member* is a graph file, or the ingest tracker, kept in a capsule store.
+
+    That is the default place in the store, or the one ``NOVA_KG_PATH`` names. The
+    tracker goes with the graph: it would mark the capsules as ingested.
+    """
+    tree = _capsule_tree_root(member)
+    if tree is None:
+        return False
+    if PurePosixPath(member.path).relative_to(tree).parts[:2] == (".nova", "kg"):
+        return True
+    configured = os.environ.get("NOVA_KG_PATH")
+    if not configured:
+        return False
+    graph = Path(configured).resolve()
+    path = _dest_for(member, home, roots).resolve()
+    names = (graph.name, "ingest_tracker.db")  # each with its write-ahead files
+    return path.parent == graph.parent and path.name.startswith(names)
+
+
 def _replay_capsule_erasures(
-    home: Path, erased: list[str], index_dbs: set[str], *, is_pg: bool
+    home: Path,
+    erased: list[str],
+    index_dbs: set[str],
+    *,
+    is_pg: bool,
+    stores: Sequence[Path],
 ) -> RestoreStepResult:
-    """Remove erased runs from the restored index databases."""
+    """Remove erased runs from the restored index databases.
+
+    As the purge did, except for the lineage and metadata rows of a run that a
+    capsule in one of the capsule *stores* still has.
+    """
     name = "capsule-erasure-replay"
     try:
-        drop_index_rows(
+        remains, unclear = drop_index_rows(
             erased,
             registry=home / "registry.db" if "registry.db" in index_dbs else None,
             metadata=home / "metadata.db" if "metadata.db" in index_dbs else None,
+            stores=stores,
         )
     except (OSError, sqlite3.Error) as exc:
         return RestoreStepResult(
@@ -939,10 +992,23 @@ def _replay_capsule_erasures(
                 f"({bounded_names(erased)}) could not be removed ({exc}) — restore failed"
             ),
         )
+    if remains:
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"rows of erased capsules ({bounded_names(erased)}) were kept in "
+                f"{', '.join(remains)}: the manifest of {bounded_names(unclear)} does not "
+                "say which run it has, so it may need them — restore failed. Delete the "
+                "rows yourself, or, if that manifest is not from this set, repair it and "
+                "restore again"
+            ),
+        )
     detail = (
         f"{len(erased)} capsule(s) erased by a retention purge since the set was taken "
         f"({bounded_names(erased)}): their index rows were removed from "
-        f"{', '.join(sorted(index_dbs)) or 'no restored database'}"
+        f"{', '.join(sorted(index_dbs)) or 'no restored database'}, except lineage and "
+        "metadata rows of a run that another stored capsule has"
     )
     if is_pg:
         detail += (

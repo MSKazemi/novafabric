@@ -8,7 +8,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from novafabric.cli.main import app
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LineageEdge, node_from_edge_dict
 from novafabric.metadata_store.sqlite import SQLiteMetadataStore
@@ -33,6 +35,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (home / "capsules").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     for var in ("NOVAFABRIC_DB_PATH", "NOVAFABRIC_METADATA_DB_PATH", "NOVA_KG_PATH"):
         monkeypatch.delenv(var, raising=False)
     return home
@@ -241,6 +244,25 @@ def test_tenant_metadata_rows_stay_while_another_capsule_has_the_run(
     assert (left, outcome.metadata_rows_removed) == (copies, 1 - copies)
 
 
+def _due(home: Path, name: str) -> PlannedDecision:
+    """A plan entry that purges the capsule *name*."""
+    now = datetime.now(tz=timezone.utc)
+    return PlannedDecision(
+        item=SweepItem(
+            item_id=name,
+            item_kind=ItemKind.CAPSULE,
+            created_at=now - timedelta(days=400),
+            path=home / "capsules" / name,
+        ),
+        binding_id="b",
+        matched_binding_ids=["b"],
+        action=RetentionAction.PURGE,
+        due_at=now - timedelta(days=1),
+        decision=Decision.DUE,
+        reason="due",
+    )
+
+
 def test_a_sweep_reads_the_other_manifests_once(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -255,24 +277,7 @@ def test_a_sweep_reads_the_other_manifests_once(
         return real(path, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(derived, "read_capsule_member_or_none", counting)
-    now = datetime.now(tz=timezone.utc)
-    plan = [
-        PlannedDecision(
-            item=SweepItem(
-                item_id=name,
-                item_kind=ItemKind.CAPSULE,
-                created_at=now - timedelta(days=400),
-                path=home / "capsules" / name,
-            ),
-            binding_id="b",
-            matched_binding_ids=["b"],
-            action=RetentionAction.PURGE,
-            due_at=now - timedelta(days=1),
-            decision=Decision.DUE,
-            reason="due",
-        )
-        for name in ("run-one", "run-two")
-    ]
+    plan = [_due(home, name) for name in ("run-one", "run-two")]
 
     records = SweepExecutor(registry="r", principal="p", audit_log=None).execute(
         plan, dry_run=False
@@ -280,3 +285,108 @@ def test_a_sweep_reads_the_other_manifests_once(
 
     assert [r.outcome for r in records] == [SweepOutcome.APPLIED] * 2
     assert reads.count(bystander / "capsule.yaml") == 1
+
+
+#: Manifests of another capsule that may hold any run id: nothing in them says which.
+UNKNOWN_MANIFESTS = ['run_id: "bad\\q"\n', 'command: "C:\\q"\n']
+
+
+def _bad_neighbour(home: Path, manifest: str | None) -> Path:
+    """Another capsule: a manifest that does not parse, or (None) a link to nothing."""
+    capsule = home / "capsules" / "bad-neighbour"
+    capsule.mkdir()
+    if manifest is None:
+        (capsule / "capsule.yaml").symlink_to(home / "not-there.yaml")
+    else:
+        (capsule / "capsule.yaml").write_text(manifest)
+    return capsule
+
+
+@pytest.mark.parametrize("manifest", [None, 'run_id: run-else\ncommand: "C:\\q"\n'])
+def test_a_bad_manifest_that_cannot_hold_the_run_does_not_keep_its_rows(
+    home: Path, manifest: str | None
+) -> None:
+    purged = _capsule(home, "run-gone", "run-gone")
+    _bad_neighbour(home, manifest)
+    _seed(home, "run-gone", purged)
+    left: list[str] = []
+
+    drop_derived_rows(purged.name, purged, graph=graph_entry(purged), left=left)
+
+    assert _runs(home) == ([], [], [])
+    assert left == []
+
+
+def test_a_damaged_manifest_that_states_the_run_id_keeps_the_rows(home: Path) -> None:
+    purged = _capsule(home, "dir-a", "run-shared")
+    neighbour = _bad_neighbour(home, 'run_id: run-shared\ncommand: "C:\\q"\n')
+    _seed(home, "run-shared", neighbour)
+    left: list[str] = []
+
+    drop_derived_rows(purged.name, purged, graph=graph_entry(purged), left=left)
+
+    assert _runs(home) == (["run-shared"], ["run-shared"], ["run-shared"])
+    assert left == []  # they are the other capsule's rows, not a leftover
+
+
+@pytest.mark.parametrize("manifest", UNKNOWN_MANIFESTS)
+def test_rows_kept_on_a_doubt_are_reported(home: Path, manifest: str) -> None:
+    purged = _capsule(home, "run-gone", "run-gone")
+    _bad_neighbour(home, manifest)
+    _seed(home, "run-gone", purged)
+    left: list[str] = []
+
+    drop_derived_rows(purged.name, purged, graph=graph_entry(purged), left=left)
+
+    assert _runs(home) == (["run-gone"], [], ["run-gone"])
+    assert left == ["local-lineage", "local-metadata-store"]
+    assert derived.not_erased(kept=left)[:2] == left
+
+
+def test_a_doubt_without_rows_is_not_reported(home: Path) -> None:
+    purged = _capsule(home, "run-gone", "run-gone")
+    other = _capsule(home, "run-other", "run-other")
+    _bad_neighbour(home, UNKNOWN_MANIFESTS[0])
+    _seed(home, "run-other", other)
+    left: list[str] = []
+
+    drop_derived_rows(purged.name, purged, graph=graph_entry(purged), left=left)
+
+    assert _runs(home) == (["run-other"], ["run-other"], ["run-other"])
+    assert left == []
+
+
+def test_a_graph_that_keeps_the_run_on_a_doubt_is_reported(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    purged = _capsule(home, "run-gone", "run-gone")
+    _bad_neighbour(home, UNKNOWN_MANIFESTS[0])
+    graph_file = home / "capsules" / ".nova" / "kg" / "nova_kg.kuzu"
+    graph_file.parent.mkdir(parents=True)
+    graph_file.touch()
+    purges: list[list[str]] = []
+    monkeypatch.setattr(derived, "_forget_keys", lambda _path, keys: purges.append(keys))
+    left: list[str] = []
+
+    drop_derived_rows(purged.name, purged, graph=graph_entry(purged), left=left)
+
+    assert purges == [[str(purged.resolve())]]
+    assert left == ["knowledge-graph"]
+
+
+def test_the_delete_command_and_a_sweep_say_the_erasure_is_incomplete(home: Path) -> None:
+    for name in ("run-one", "run-two"):
+        _seed(home, name, _capsule(home, name, name))
+    _bad_neighbour(home, UNKNOWN_MANIFESTS[0])
+
+    deleted = CliRunner().invoke(
+        app, ["capsule", "delete", "run-one", "--registry", "r", "--force"]
+    )
+    records = SweepExecutor(registry="r", principal="p", audit_log=None).execute(
+        [_due(home, "run-two")], dry_run=False
+    )
+
+    assert deleted.exit_code == 4, deleted.output
+    assert "local-lineage, local-metadata-store" in deleted.output
+    assert records[0].outcome is SweepOutcome.APPLIED
+    assert records[0].not_erased == ["local-lineage", "local-metadata-store"]

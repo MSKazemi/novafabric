@@ -24,7 +24,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -53,6 +53,9 @@ _GRAPH_BUSY_PAUSE_S = 0.5
 _LITERAL_RUN_ID = re.compile(r"[A-Za-z0-9._:-]+")
 #: ... unless it can be ``str()`` of a number, date or boolean (``1_000`` is "1000").
 _MAY_BE_A_SCALAR = re.compile(r"[-+]?[0-9][0-9.:+-]*(e[-+]?[0-9]+)?|True|False|-?inf|nan")
+#: A whole top-level ``run_id`` line of a manifest that does not parse. One cut off at
+#: the end of the file, or continued on the next line, does not match.
+_RUN_ID_LINE = re.compile(r"^run_id:[ \t][^\r\n]*\r?\n(?![ \t])", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -146,12 +149,13 @@ def _copy_stores() -> list[str]:
     return left
 
 
-def not_erased(*, metadata_rows_removed: int = 0) -> list[str]:
-    """Stores this environment is configured to use that a local purge leaves as they are.
+def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> list[str]:
+    """Stores that may still hold the run after a local purge.
 
     *metadata_rows_removed* is what the delete itself removed from the metadata
     store (a server delete with a tenant): a PostgreSQL store it did delete from
-    is then not named.
+    is then not named. *kept* names the local stores in which the delete kept rows
+    (the ``left`` of :func:`drop_derived_rows`); they come first.
 
     Read from the settings and the files on this host; no connection is made, so
     a named store *may* hold rows of the run. An empty list is not proof of
@@ -159,7 +163,7 @@ def not_erased(*, metadata_rows_removed: int = 0) -> list[str]:
     another host's settings cannot be seen from here.
     """
     env = os.environ
-    left: list[str] = []
+    left: list[str] = list(kept)
     postgres = env.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres"
     if postgres and not metadata_rows_removed:
         left.append("postgresql-metadata-store")
@@ -184,16 +188,35 @@ def not_erased(*, metadata_rows_removed: int = 0) -> list[str]:
     return left + _copy_stores()
 
 
-def _ids_shown(path: Path, text: str, wanted: frozenset[str]) -> set[str]:
-    """The run ids the capsule at *path*, with the manifest *text*, may have."""
+def _parsed(text: str) -> object:
+    """*text* as YAML, or None when it does not parse."""
     try:
-        manifest = _bounded_yaml.safe_load(text)
+        return _bounded_yaml.safe_load(text)
     except (YamlLimitError, ValueError, RecursionError, yaml.YAMLError):
-        manifest = None
+        return None
+
+
+def _stated_run_ids(text: str) -> set[str]:
+    """The ``run_id`` a manifest that does not parse still states; empty if unclear."""
+    stated = {manifest_run_id(_parsed(line)) for line in _RUN_ID_LINE.findall(text)}
+    return set() if None in stated else {i for i in stated if i}
+
+
+def _ids_shown(path: Path, text: str, wanted: frozenset[str]) -> tuple[set[str], bool]:
+    """The run ids of the capsule at *path*, whose manifest is *text*.
+
+    The flag is False when the manifest does not say, and these are the *wanted*
+    ids it may have.
+    """
+    manifest = _parsed(text)
     if isinstance(manifest, dict):
-        return {manifest_run_id(manifest) or path.name}
+        return {manifest_run_id(manifest) or path.name}, True
+    stated = _stated_run_ids(text)
+    if stated:
+        return stated, True
     # Damaged: keep the data. Its directory name, and any wanted id it still shows.
-    return {path.name} | {i for i in wanted if i in text or "\\" in text}
+    # An escape can spell an id that the text does not show.
+    return {path.name} | {i for i in wanted if i in text or "\\" in text}, False
 
 
 class RunIdDirs:
@@ -202,7 +225,8 @@ class RunIdDirs:
     Every manifest of a store is read, so a batch of purges shares one of these.
     A directory that has gone since no longer counts; a capsule added since is
     not seen. A manifest that exists but cannot be read may hold any run id, so
-    all of them count as kept while it is there.
+    all of them count as kept while it is there. :meth:`in_doubt` tells the ids
+    that are kept for such a reason only.
 
     Raises ``OSError`` when a store cannot be listed, so nothing is removed on a
     guess.
@@ -214,6 +238,7 @@ class RunIdDirs:
             e.capsule_path.name for e in entries
         )
         self._dirs: dict[str, set[str]] = {}  # run id -> resolved capsule directories
+        self._maybe: dict[str, set[str]] = {}  # the same, where the manifest does not say
         self._unreadable: set[str] = set()
         # Lets most manifests be skipped unparsed.
         literal = all(
@@ -236,6 +261,14 @@ class RunIdDirs:
                 return  # not a capsule
             except OSError:
                 pass
+            try:
+                os.stat(manifest)
+            except FileNotFoundError:
+                # A link to nothing: no manifest either, only the directory's name.
+                self._maybe.setdefault(path.name, set()).add(str(path.resolve()))
+                return
+            except OSError:
+                pass
             log.warning(
                 "capsule %s: manifest cannot be read, so purges keep the rows of "
                 "the run ids they would remove",
@@ -250,8 +283,10 @@ class RunIdDirs:
             and not any(i in text for i in self._wanted)
         ):
             return
-        for run_id in _ids_shown(path, text, self._wanted):
-            self._dirs.setdefault(run_id, set()).add(str(path.resolve()))
+        run_ids, certain = _ids_shown(path, text, self._wanted)
+        found = self._dirs if certain else self._maybe
+        for run_id in run_ids:
+            found.setdefault(run_id, set()).add(str(path.resolve()))
 
     def covers(self, entries: Sequence[GraphEntry]) -> bool:
         """Whether this was read for every store and run id of *entries*."""
@@ -263,14 +298,27 @@ class RunIdDirs:
     def kept(self, entries: Sequence[GraphEntry]) -> set[str]:
         """Run ids of *entries* that a capsule staying in the store also has."""
         leaving = {e.resolved for e in entries}
-
-        def _stays(dirs: set[str]) -> bool:
-            return any(d not in leaving and os.path.isdir(d) for d in dirs)
-
         wanted = {e.run_id for e in entries}
-        if _stays(self._unreadable):
-            return wanted
-        return {i for i in wanted if _stays(self._dirs.get(i, set()))}
+        certain = {i for i in wanted if self._staying(self._dirs.get(i, ()), leaving)}
+        return certain | set(self.in_doubt(entries))
+
+    def in_doubt(self, entries: Sequence[GraphEntry]) -> dict[str, list[str]]:
+        """The kept run ids that no staying capsule is known to have.
+
+        Each with the names of the directories whose manifest does not say.
+        """
+        leaving = {e.resolved for e in entries}
+        unreadable = self._staying(self._unreadable, leaving)
+        doubt: dict[str, list[str]] = {}
+        for run_id in {e.run_id for e in entries}:
+            maybe = unreadable + self._staying(self._maybe.get(run_id, ()), leaving)
+            if maybe and not self._staying(self._dirs.get(run_id, ()), leaving):
+                doubt[run_id] = sorted(Path(d).name for d in maybe)
+        return doubt
+
+    @staticmethod
+    def _staying(dirs: Iterable[str], leaving: set[str]) -> list[str]:
+        return [d for d in dirs if d not in leaving and os.path.isdir(d)]
 
 
 def _read_for(entries: Sequence[GraphEntry], known: RunIdDirs | None) -> RunIdDirs:
@@ -367,6 +415,23 @@ def _listed_elsewhere(conn: sqlite3.Connection, run_id: str, entry: GraphEntry) 
     return bool(row and row[0]) and str(Path(row[0]).resolve()) != entry.resolved
 
 
+def _would_remove(
+    conn: sqlite3.Connection,
+    remove: Callable[[sqlite3.Connection, str], None],
+    run_ids: Iterable[str],
+) -> bool:
+    """Whether *remove* finds rows of any of *run_ids*. Changes nothing."""
+    before = conn.total_changes
+    conn.execute("SAVEPOINT would_remove")
+    try:
+        for run_id in run_ids:
+            remove(conn, run_id)
+        return conn.total_changes > before
+    finally:
+        conn.execute("ROLLBACK TO would_remove")
+        conn.execute("RELEASE would_remove")
+
+
 def drop_derived_rows(
     run_id: str,
     capsule_path: Path,
@@ -375,6 +440,7 @@ def drop_derived_rows(
     graph: GraphEntry,
     in_graph: bool = True,
     known: RunIdDirs | None = None,
+    left: list[str] | None = None,
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
 
@@ -387,6 +453,11 @@ def drop_derived_rows(
     Lineage and metadata rows of an id that another capsule in the same store has
     stay. So does its runs-cache and content-search entry, unless it shows the
     purged capsule: the next index scan then lists the one that stays.
+
+    Rows also stay when the manifest of another capsule does not say which run it
+    has. The stores where that kept something are appended to *left*, for
+    :func:`not_erased`: the erasure is then incomplete. For the knowledge graph,
+    which is not searched, that means it *may* hold the run.
 
     Raises on any failure, so the caller keeps the capsule and can retry. The
     graph is purged first, before any database is write-locked, because that call
@@ -411,15 +482,20 @@ def drop_derived_rows(
         registry, metadata, cache = (_existing(path) for path in paths)
         ids: list[str] = []
         kept: set[str] = set()
-        if registry is not None or metadata is not None:
+        doubt: dict[str, list[str]] = {}
+        remains: list[str] = []
+        has_graph = any(path.exists() for path in _by_graph([graph]))
+        if registry is not None or metadata is not None or has_graph:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
             # Before the first delete: an unlistable store removes nothing.
             entries = [replace(graph, run_id=i) for i in ids]
             known = _read_for(entries, known)
-            kept = known.kept(entries)
+            kept, doubt = known.kept(entries), known.in_doubt(entries)
         if in_graph:
             forget_in_knowledge_graph([graph], known)
             set_ingest_tracked([graph], False)
+        if has_graph and graph.run_id in doubt:
+            remains.append("knowledge-graph")
         if registry is not None:
             ensure_runs_cache(registry)
             for i in ids:
@@ -427,47 +503,93 @@ def drop_derived_rows(
                     capsule_index.remove_run(registry, i)
                 if i not in kept:
                     remove_run_lineage(registry, i)
+            if _would_remove(registry, remove_run_lineage, doubt):
+                remains.append("local-lineage")
         if metadata is not None:
             for i in ids:
                 if i not in kept:
                     remove_run_rows(metadata, i)
+            if _would_remove(metadata, remove_run_rows, doubt):
+                remains.append("local-metadata-store")
         if cache is not None:
             forget_capsule(cache, capsule_path)
         for conn in opened.values():
             conn.commit()
+        if remains:
+            log.warning(
+                "capsule %s: rows of its run are kept in %s, because the manifest of %s "
+                "does not say which run it has",
+                graph.capsule_path.name,
+                ", ".join(remains),
+                ", ".join(sorted({name for names in doubt.values() for name in names})[:5]),
+            )
+            if left is not None:
+                left.extend(remains)
     finally:
         for conn in opened.values():
             conn.close()  # discards whatever was not committed
 
 
 def drop_index_rows(
-    run_ids: Iterable[str], *, registry: Path | None, metadata: Path | None
-) -> None:
+    run_ids: Iterable[str],
+    *,
+    registry: Path | None,
+    metadata: Path | None,
+    stores: Iterable[Path] = (),
+) -> tuple[list[str], list[str]]:
     """Remove erased runs from index databases that a restore brought back.
 
     Only the two databases a backup set carries, at the paths given: not the ones
     this process is configured with. Both are scrubbed afterwards. Raises on any
     failure.
+
+    As in :func:`drop_derived_rows`, the rows of an id that another capsule in one
+    of the capsule *stores* has stay. Returns the names of the databases that kept
+    rows only because a manifest does not say which run it has, and the names of
+    those capsules.
     """
     ids = list(run_ids)
+    entries = [
+        GraphEntry(store / i, str((store / i).resolve()), i)
+        for store in stores
+        if store.is_dir()
+        for i in ids
+    ]
+    known = RunIdDirs(entries)
+    kept, doubt = known.kept(entries), known.in_doubt(entries)
+    remains: list[str] = []
     for path, is_registry in ((registry, True), (metadata, False)):
         if path is None or not path.is_file():
             continue
+        remove = remove_run_lineage if is_registry else remove_run_rows
         conn = connect_sqlite(path)
         try:
             conn.execute("PRAGMA secure_delete=ON")
             if is_registry:
                 ensure_runs_cache(conn)
             for run_id in ids:
-                if is_registry:
+                if is_registry and not (run_id in kept and _lists_another(conn, run_id)):
                     capsule_index.remove_run(conn, run_id)
-                    remove_run_lineage(conn, run_id)
-                else:
-                    remove_run_rows(conn, run_id)
+                if run_id not in kept:
+                    remove(conn, run_id)
+            if _would_remove(conn, remove, doubt):
+                remains.append("local-lineage" if is_registry else "local-metadata-store")
             conn.commit()
         finally:
             conn.close()
         _scrub_one(path)
+    return remains, sorted({name for names in doubt.values() for name in names})
+
+
+def _lists_another(conn: sqlite3.Connection, run_id: str) -> bool:
+    """Whether the runs-cache row of *run_id* shows a capsule not named after it.
+
+    By name, not by path: a restored row can show the path the store had elsewhere.
+    """
+    row = conn.execute(
+        "SELECT capsule_path FROM runs_cache WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    return bool(row and row[0]) and Path(row[0]).name != run_id
 
 
 def _scrub_one(path: Path) -> None:

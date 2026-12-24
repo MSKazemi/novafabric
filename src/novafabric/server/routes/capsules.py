@@ -776,13 +776,15 @@ def _delete_one(
 
     store, tenant_id = _index_store(auth)
     graph = graph_entry(capsule_dir / run_id)  # before the delete moves it
+    kept: list[str] = []  # local stores that keep rows of the run
     conn = capsule_index.open_index(db_path)
     try:
         outcome = capsule_delete.execute_delete(
             capsule_dir, run_id, conn,
             store=store, tenant_id=tenant_id, actor=auth.subject,
             drop_rows=partial(
-                drop_derived_rows, run_id, capsule_dir / run_id, db_path, graph=graph
+                drop_derived_rows, run_id, capsule_dir / run_id, db_path, graph=graph,
+                left=kept,
             ),
         )
     except capsule_delete.DeleteFailedError as exc:
@@ -804,7 +806,7 @@ def _delete_one(
     # ADR-0208 D3 (experimental): negative usage-ledger rows so workspace
     # budgets reflect the reclaimed storage. Fail-safe, never fails the delete.
     _record_usage_capsule_deleted(request, run_id, auth.subject)
-    left = not_erased(metadata_rows_removed=outcome.metadata_rows_removed)
+    left = not_erased(metadata_rows_removed=outcome.metadata_rows_removed, kept=kept)
     partly: dict[str, Any] = {"not_erased": left} if left else {}
     if outcome.residue:  # name only: the path is the server's
         partly["residue"] = Path(outcome.residue).name
@@ -923,12 +925,14 @@ def _bulk_delete(
     except Exception as exc:  # noqa: BLE001 — each of these items reports it and is kept
         graph_error = exc
 
-    def _drop_rows(run_id: str, graph: GraphEntry, in_graph: bool) -> None:
+    def _drop_rows(
+        run_id: str, graph: GraphEntry, in_graph: bool, rows_left: list[str]
+    ) -> None:
         if not in_graph and graph_error is not None:
             raise graph_error
         drop_derived_rows(
             run_id, capsule_dir / run_id, db_path, graph=graph, in_graph=in_graph,
-            known=known,
+            known=known, left=rows_left,
         )
 
     conn = capsule_index.open_index(db_path)
@@ -994,10 +998,13 @@ def _bulk_delete(
             try:
                 # Not in the batch purge (put back above): purge it on its own.
                 graph = ready.get(run_id) or graph_entry(capsule_dir / run_id)
+                rows_left: list[str] = []
                 outcome = capsule_delete.execute_delete(
                     capsule_dir, run_id, conn,
                     store=store, tenant_id=tenant_id, actor=auth.subject,
-                    drop_rows=partial(_drop_rows, run_id, graph, run_id not in ready),
+                    drop_rows=partial(
+                        _drop_rows, run_id, graph, run_id not in ready, rows_left
+                    ),
                     known=known,
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
@@ -1009,7 +1016,9 @@ def _bulk_delete(
                 counts["errors"] += 1
                 continue
             gone[run_id] = graph
-            kept = not_erased(metadata_rows_removed=outcome.metadata_rows_removed)
+            kept = not_erased(
+                metadata_rows_removed=outcome.metadata_rows_removed, kept=rows_left
+            )
             left.update(dict.fromkeys(kept))
             residue = {"residue": Path(outcome.residue).name} if outcome.residue else {}
             results.append({"run_id": run_id, "outcome": "deleted", **residue})

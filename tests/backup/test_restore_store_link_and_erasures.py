@@ -8,6 +8,7 @@ moves, and a capsule that a retention purge erased does not come back.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,8 +19,11 @@ from typer.testing import CliRunner
 from novafabric.backup import create_backup, restore_backup
 from novafabric.backup.restore import RestoreError, _not_before, _purged_ids
 from novafabric.cli.main import app
+from novafabric.lineage._store import LineageStore
+from novafabric.lineage._types import LineageEdge, node_from_edge_dict
 from novafabric.pii.dek import DEKStore
 from novafabric.pii.dek.store import ErasureHeldReceipt, ErasureReceipt
+from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.registry.store import get_connection, init_schema
 from novafabric.retention.holds import active_hold_ids, release_hold
 from novafabric.retention.models import PURGE_RESIDUE_REASON
@@ -302,3 +306,173 @@ def test_which_purge_records_keep_a_capsule_out(tmp_path: Path) -> None:
 
     assert _purged_ids(log, since) == {"applied", "residue", "no-time"}
     assert _not_before("2026-05-01T00:00:00", since)  # no offset: cannot compare
+
+
+# -- what else the set holds of an erased run --------------------------------
+
+
+def _shared_run(home: Path, neighbour: str) -> None:
+    """``cap-old``, due for a purge, beside a capsule with the manifest *neighbour*."""
+    _policy(home)
+    _capsule(home / "capsules", "cap-old", old=True)
+    other = home / "capsules" / "copy-dir"
+    other.mkdir()
+    (other / "capsule.yaml").write_text(neighbour)
+    conn = sqlite3.connect(home / "metadata.db")
+    conn.execute("CREATE TABLE runs (run_id TEXT)")
+    conn.execute("INSERT INTO runs VALUES ('cap-old')")
+    conn.commit()
+    conn.close()
+    with LineageStore(home / "registry.db") as store:
+        edge = LineageEdge(
+            edge_id="e",
+            source={"kind": "run", "ref": "cap-old"},
+            target={"kind": "model", "ref": "local:m"},
+            edge_type="consumed",
+            confidence="observed",
+            capsule_run_id="cap-old",
+        )
+        nodes = [node_from_edge_dict(d) for d in (edge.source, edge.target)]
+        store.replace_capsule_lineage(nodes, [edge], "cap-old")
+    conn = sqlite3.connect(home / "registry.db")
+    ensure_runs_cache(conn)
+    conn.execute(
+        "INSERT INTO runs_cache (run_id, capsule_path) VALUES ('cap-old', ?)",
+        (str((home / "capsules" / "cap-old").resolve()),),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _indexed(home: Path) -> tuple[int, int, int]:
+    """How many metadata, lineage and runs-cache rows ``cap-old`` has."""
+    counts = []
+    for name, table, column in (
+        ("metadata.db", "runs", "run_id"),
+        ("registry.db", "lineage_edges", "capsule_run_id"),
+        ("registry.db", "runs_cache", "run_id"),
+    ):
+        conn = sqlite3.connect(home / name)
+        sql = f"SELECT COUNT(*) FROM {table} WHERE {column} = 'cap-old'"  # noqa: S608
+        counts.append(conn.execute(sql).fetchone()[0])
+        conn.close()
+    return counts[0], counts[1], counts[2]
+
+
+def test_a_restore_keeps_the_rows_a_remaining_capsule_needs(
+    home: Path, tmp_path: Path
+) -> None:
+    _shared_run(home, "run_id: cap-old\n")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    _purge()
+    live = _indexed(home)
+    elsewhere = tmp_path / "another-home"
+
+    results = [
+        restore_backup(archive, home=target, force=True) for target in (home, elsewhere)
+    ]
+
+    # The listing row showed the purged capsule; the next index scan lists the copy.
+    assert live == (1, 1, 0)
+    for target, result in zip((home, elsewhere), results, strict=True):
+        assert result.ok, [s for s in result.steps if not s.ok]
+        assert _indexed(target) == live
+        assert not (target / "capsules" / "cap-old").exists()
+
+
+def test_a_restore_that_cannot_tell_whose_rows_they_are_fails(
+    home: Path, tmp_path: Path
+) -> None:
+    _shared_run(home, "run_id: other\n")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    _purge()
+    shutil.rmtree(home / "capsules" / "copy-dir")
+    _capsule(home / "capsules", "newer")
+    (home / "capsules" / "newer" / "capsule.yaml").write_text('run_id: "bad\\q"\n')
+
+    # The store on other storage is not in the set, so it stays with its capsules.
+    outside = tmp_path / "outside"
+    (home / "capsules").rename(outside)
+    result = restore_backup(archive, home=home, force=True, capsule_dir=outside)
+
+    assert not result.ok
+    detail = _step(result, "capsule-erasure-replay")
+    assert "local-lineage, local-metadata-store" in detail
+    assert "newer" in detail
+    assert _indexed(home) == (1, 1, 0)
+
+
+def test_a_restore_does_not_bring_an_erased_run_back_into_the_graph(
+    home: Path, tmp_path: Path
+) -> None:
+    _policy(home)
+    _capsule(home / "capsules", "cap-old", old=True)
+    _capsule(home / "capsules", "cap-kept")
+    folder = home / "capsules" / ".nova" / "kg"
+    folder.mkdir(parents=True)
+    names = ("nova_kg.kuzu", "nova_kg.kuzu.wal", "ingest_tracker.db")
+    for name in names:
+        (folder / name).write_text("as it was before the purge")
+    before = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+
+    # Nothing erased since: the graph is restored as it was.
+    plain = restore_backup(before, home=home, force=True)
+    assert plain.ok
+    assert "knowledge graph" not in _step(plain, "extract")
+    assert sorted(p.name for p in folder.iterdir()) == sorted(names)
+
+    for name in names:
+        (folder / name).unlink()  # the purge would refuse to write this stand-in
+    _purge()
+    result = restore_backup(before, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    detail = _step(result, "extract")
+    assert "knowledge graph NOT restored" in detail
+    assert "nova kg ingest --all" in detail
+    assert not folder.exists()
+    assert (home / "capsules" / "cap-kept" / "capsule.json").is_file()
+
+
+def test_a_graph_configured_elsewhere_in_the_store_is_left_out_too(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _policy(home)
+    _capsule(home / "capsules", "cap-old", old=True)
+    folder = home / "capsules" / "graph"
+    folder.mkdir()
+    for name in ("my.kuzu", "my.kuzu.wal", "ingest_tracker.db", "notes.txt"):
+        (folder / name).write_text("x")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    for name in ("my.kuzu", "my.kuzu.wal", "ingest_tracker.db"):
+        (folder / name).unlink()
+    monkeypatch.setenv("NOVA_KG_PATH", str(folder / "my.kuzu"))
+    _purge()
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert "knowledge graph NOT restored" in _step(result, "extract")
+    assert [p.name for p in folder.iterdir()] == ["notes.txt"]
+
+
+def test_a_live_graph_outside_the_home_stays_when_the_one_in_the_set_is_left_out(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "store"
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(store))
+    _policy(home)
+    _capsule(store, "cap-old", old=True)
+    graph = store / ".nova" / "kg" / "nova_kg.kuzu"
+    graph.parent.mkdir(parents=True)
+    graph.write_text("before the purge")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    graph.unlink()
+    _purge()
+    graph.write_text("after the purge")
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert "knowledge graph NOT restored" in _step(result, "extract")
+    assert graph.read_text() == "after the purge"

@@ -489,6 +489,18 @@ files aside together with it.
   back. A live capsule store that holds a newer capsule under a purged id is treated like any
   other data newer than the set. A restored PostgreSQL database may hold rows for a purged
   run again; delete them there.
+  - **Shared runs.** Lineage and metadata rows stay when another capsule in a restored store has the
+    purged `run_id`, as they did at the purge. If rows stay only because a capsule's manifest does
+    not say which run it has, the `capsule-erasure-replay` step names that capsule and the restore
+    ends as failed. Delete the run's rows from `lineage_edges` and `lineage_nodes` in `registry.db`
+    and from `runs`, `capsules` and `signatures` in `metadata.db`. If the capsule is not from the
+    set, you can instead repair it and restore again.
+  - **The knowledge graph.** After such a purge, the graph files and the ingest tracker in the
+    set (`<capsule store>/.nova/kg/`, or the place in a capsule store that `NOVA_KG_PATH` names) are
+    **not** restored, because they can hold the erased runs. The `extract` step names them. Ingest
+    the restored capsules again: `nova serve` does it, or run
+    `nova kg ingest --all --path <graph file>`. Counts that did not come from capsules
+    (`--source nats`) are not rebuilt; they stay only in the set.
 - **Legal holds beside a linked capsule store.** Older servers wrote holds beside the store. When
   `--force` replaces a link on the way to the store, the active holds there are first copied into
   `<home>/registries/`, and the `prepare-home` step says so. If such a location cannot be read
