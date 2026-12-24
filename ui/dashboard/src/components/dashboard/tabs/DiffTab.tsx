@@ -23,6 +23,7 @@ import { runLabel, shortTs } from '../../../lib/runUtils';
 import { SuggestInput } from '../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { forgetDiffPair, recallDiffPair, rememberDiffPair, useDiffPairUrl, type DiffPair } from '../../../lib/diffUrlState';
+import { currentSignIn } from '../../../lib/signOutMemory';
 import { notifyUrlStateChanged } from '../../../lib/useUrlState';
 import MultiAlignedTable from '../../diff/MultiAlignedTable';
 import TimelineView from '../../diff/TimelineView';
@@ -265,6 +266,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
     setError(null); setBusy(true); setReport(null);
     setCapsuleA(null); setCapsuleB(null); setTraceExpanded(false);
     setRawDiff(null); setRecordsNotice(null);
+    const askedIn = currentSignIn();
     try {
       const r = await api.diff(runA, runB);
       // Each run's records can be tens of megabytes (#270): asked for only once
@@ -287,7 +289,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
       setRawDiff(r);
       if (ca) setCapsuleA(ca);
       if (cb) setCapsuleB(cb);
-      rememberDiffPair({ a: runA, b: runB });
+      if (askedIn === currentSignIn()) rememberDiffPair({ a: runA, b: runB });
     } catch (e) {
       // The report, aligned view and capsules were cleared above, so a refusal or a
       // missing run is shown alone, never next to a diff or a verdict.

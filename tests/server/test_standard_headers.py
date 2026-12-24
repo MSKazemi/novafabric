@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -43,19 +44,20 @@ def events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("NOVAFABRIC_JOBS_DB", str(tmp_path / "jobs.db"))
     monkeypatch.setitem(replays._EVENTS, REPLAY, [{"event": "progress", "n": n} for n in range(3)])
+    monkeypatch.setattr(replays, "_FINISHED", deque([REPLAY]))
     store = replays._jobs()
     store.enqueue("replay", {"run_id": "run-1", "mode": "dry_run"}, job_id=REPLAY)
     store.cancel(REPLAY)
     config = ServerConfig(local_token=LOCAL, db_path=str(tmp_path / "registry.db"))
     client = TestClient(create_app(config), headers={"Authorization": f"Bearer {LOCAL}"})
 
-    def read(header: str | None = None, query: str | None = None) -> str:
+    def read(header: str | None = None, query: str | None = None, status: int = 200) -> str:
         answer = client.get(
             f"/v0/replays/{REPLAY}/events",
             headers={} if header is None else {"Last-Event-ID": header},
             params={} if query is None else {"Last-Event-ID": query},
         )
-        assert answer.status_code == 200
+        assert answer.status_code == status
         return answer.text
 
     return read
@@ -70,7 +72,23 @@ def test_a_client_that_echoes_the_last_id_gets_only_what_it_missed(events: Any) 
     assert _ids(whole) == ["0", "1", "2"]
     assert whole.endswith(f'data: {{"event": "cancelled", "replay_id": "{REPLAY}"}}\n\n')
     assert _ids(events(header="0")) == ["1", "2"]
-    assert _ids(events(header="2")) == []
+
+
+def test_a_client_that_has_every_event_is_told_to_stop(
+    events: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browser reconnects whenever a stream ends, unless the answer is 204."""
+    assert events(header="2", status=204) == ""
+    assert events(query="2", status=204) == ""
+
+    final = f'data: {{"event": "cancelled", "replay_id": "{REPLAY}"}}\n\n'
+    # Its job has ended, but its thread may still log an event.
+    monkeypatch.setattr(replays, "_FINISHED", deque())
+    assert events(header="2") == final
+    # The log is gone, for example after a restart.
+    monkeypatch.setattr(replays, "_FINISHED", deque([REPLAY]))
+    monkeypatch.delitem(replays._EVENTS, REPLAY)
+    assert events(header="2") == final
 
 
 def test_the_query_parameter_wins_over_the_header(events: Any) -> None:

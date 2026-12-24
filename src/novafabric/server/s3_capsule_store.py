@@ -181,6 +181,19 @@ def _seal_problem(capsule_dir: Path) -> str | None:
     return "it is not sealed" if verdict.coverage == "absent" else str(verdict.reason)
 
 
+def _read_manifest(path: Path) -> dict[str, Any]:
+    """The manifest at *path*; ``ValueError``, naming no content, when it cannot be served."""
+    try:
+        if path.stat().st_size > _MAX_MANIFEST_BYTES:
+            raise ValueError("too large")
+        manifest = _bounded_yaml.safe_load(path.read_bytes())
+    except Exception as exc:  # noqa: BLE001 — any unreadable manifest is refused
+        raise ValueError(f"its {_MANIFEST} is not readable or is too large") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError(f"its {_MANIFEST} is not a mapping")
+    return manifest
+
+
 class S3CapsuleStore:
     """:class:`~novafabric.server.capsule_store.CapsuleStore` over an S3-compatible bucket."""
 
@@ -298,6 +311,13 @@ class S3CapsuleStore:
         problem = _seal_problem(staged)
         if problem is not None:
             raise CapsuleNotSealedError(problem)
+        # What a read would refuse must not be acknowledged.
+        try:
+            manifest = _read_manifest(staged / _MANIFEST)
+        except ValueError as exc:
+            raise CapsuleRejectedError(str(exc)) from exc
+        if str(manifest.get("run_id")) != run_id:
+            raise CapsuleRejectedError(f"its {_MANIFEST} names another run")
 
         entries = []
         for name in names:
@@ -385,10 +405,9 @@ class S3CapsuleStore:
         """Nothing to do: :meth:`sync_index` backfills from the commits."""
 
     def sync_index(self, conn: sqlite3.Connection) -> None:
-        # Commits first: a file is written before the commit that names it, so
-        # every commit listed here has its files in the later listing.
-        commits = self._commits()
-        stored = self._sizes(f"{self._prefix}blobs/")
+        # Rows, then commits, then files. A row is written after its commit was seen,
+        # so a row without a commit below is stale, not another request's new one. A
+        # file is written before its commit, so every commit has its files listed.
         listed = {
             row["run_id"]: row["status"]
             for row in conn.execute("SELECT run_id, status FROM runs_cache")
@@ -397,12 +416,17 @@ class S3CapsuleStore:
             row["run_id"]: (row["commit_stamp"], row["files"])
             for row in conn.execute("SELECT run_id, commit_stamp, files FROM capsule_files")
         }
+        commits = self._commits()
+        stored = self._sizes(f"{self._prefix}blobs/")
         for run_id in listed.keys() - commits.keys():
             capsule_index.remove_run(conn, run_id)
         conn.executemany(
             "DELETE FROM capsule_files WHERE run_id = ?",
             [(run_id,) for run_id in seen.keys() - commits.keys()],
         )
+        # Never hold the write lock across a read of the bucket: another list request
+        # waits for it only a few seconds and then fails.
+        conn.commit()
         for run_id, stamp in sorted(commits.items()):
             # An unreadable capsule is looked at again, in case the bucket was repaired.
             if (
@@ -423,7 +447,7 @@ class S3CapsuleStore:
                 )
             else:
                 conn.execute("DELETE FROM capsule_files WHERE run_id = ?", (run_id,))
-        conn.commit()
+            conn.commit()
 
     def scan_manifests(self) -> Iterator[dict[str, Any]]:
         for run_id in sorted(self._commits(), reverse=True):
@@ -514,6 +538,14 @@ class S3CapsuleStore:
             raise self._damaged(run_id, "its commit is not readable") from exc
         if commit.run_id != run_id:
             raise self._damaged(run_id, "its commit names another run")
+        # Publishing lists every folder, so this is damage and not a store to retry.
+        folders = set(commit.directories)
+        for entry in commit.files:
+            folder = entry.path.rpartition("/")[0]
+            if folder and folder not in folders:
+                raise self._damaged(
+                    run_id, f"its commit does not list the folder of {entry.path!r}"
+                )
         return commit
 
     def _download(self, run_id: str, entry: _FileEntry, target: Path) -> None:
@@ -535,14 +567,9 @@ class S3CapsuleStore:
 
     def _manifest_of(self, run_id: str, path: Path) -> dict[str, Any]:
         try:
-            if path.stat().st_size > _MAX_MANIFEST_BYTES:
-                raise ValueError("too large")
-            manifest = _bounded_yaml.safe_load(path.read_bytes())
-        except Exception as exc:  # noqa: BLE001 — any unreadable manifest is damage
-            raise self._damaged(run_id, f"its {_MANIFEST} is not readable") from exc
-        if not isinstance(manifest, dict):
-            raise self._damaged(run_id, f"its {_MANIFEST} is not a mapping")
-        return manifest
+            return _read_manifest(path)
+        except ValueError as exc:
+            raise self._damaged(run_id, str(exc)) from exc
 
     def _entries(self, prefix: str) -> list[tuple[str, int | None, str | None]]:
         with self._reaching("a listing"):

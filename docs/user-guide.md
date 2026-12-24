@@ -139,6 +139,9 @@ On success:
 ✓ Capsule written: /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
 ```
 
+A line that starts with `replay:` follows. It says whether a strict mocked replay could serve
+what was recorded.
+
 When the command fails, a second line says where its output is:
 
 ```
@@ -1118,10 +1121,13 @@ Clean output:
 With findings:
 
 ```
-! 01HXAY7M5JZ8R7K4P9DPBYK2WX: 2 findings (critical=2, high=0, medium=0, low=0)
-rule_id          severity  target           strategy
-openai-api-key   critical  model-calls.jsonl  mask
-github-token     critical  outputs/stdout.txt  mask
+! 01HXAY7M5JZ8R7K4P9DPBYK2WX: 2 findings (critical=1, high=1, medium=0, low=0)
+┏━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┓
+┃ rule_id         ┃ severity ┃ target             ┃ strategy ┃
+┡━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━┩
+│ openai-api-key  │ critical │ outputs/stdout.txt │ mask     │
+│ mistral-api-key │ high     │ outputs/stdout.txt │ mask     │
+└─────────────────┴──────────┴────────────────────┴──────────┘
 ```
 
 Use `--fail-on <severity>` to gate CI on severity level:
@@ -1150,8 +1156,9 @@ nova search --reindex                 # index what `nova capture` wrote; run it 
 ```
 
 The index lives in the local registry DB (SQLite FTS5, zero new
-dependencies) and only ever contains **post-redaction** capsule text — the
-same four files the secret scanner redacts before a capsule is complete.
+dependencies) and only ever contains **post-redaction** capsule text, from four files:
+`model-calls.jsonl`, `tool-calls.jsonl`, `trace.jsonl` and `capsule.yaml`. What the
+workload printed (`outputs/stdout.txt`, `outputs/stderr.txt`) is not indexed.
 New capsules are indexed automatically at ingest (`nova serve` /
 `nova ingest-capsule`); run `nova search --reindex` once to backfill
 capsules captured before this feature. A capsule missing one of those files
@@ -1333,11 +1340,11 @@ plugin, and OpenAI Agents and LangChain tools through their `wrap_tools`) — an
 `allow: true` override — and never stop a tool replay does not intercept:
 
 ```bash
-nova replay ~/.novafabric/capsules/01HX.../ --mode mocked \
-  --allow-readonly             # rung: read-only tool calls
-  --allow-mutating             # rung: idempotent / non-idempotent writes (+ policy gate)
-  --allow-external-side-effects  # rung: external-side-effect tools (+ policy gate)
-  --allow-unknown-mutation     # rung: unclassified tools (+ policy gate)
+# Pass only the rungs you need; the flags can be combined.
+nova replay <capsule> --mode mocked --allow-readonly               # read-only tool calls
+nova replay <capsule> --mode mocked --allow-mutating               # idempotent / non-idempotent writes (+ policy gate)
+nova replay <capsule> --mode mocked --allow-external-side-effects  # external-side-effect tools (+ policy gate)
+nova replay <capsule> --mode mocked --allow-unknown-mutation       # unclassified tools (+ policy gate)
 ```
 
 **Per-tool overrides** (experimental, since v0.105.0, ADR-0306). A capsule's
@@ -1409,6 +1416,8 @@ Sample output:
 ```
 Diff: 01HX... → 01HY...
   changed=1  added=0  removed=0
+  First divergence: none in model or tool calls
+
 Outputs:
   ~ outputs/stdout.txt
 ```
@@ -1726,6 +1735,10 @@ nova redact <capsule> --strategy-override openai-api-key:hash
 nova redact <capsule> --strategy-override github-token:drop
 ```
 
+Capture already replaced what it found, so a re-scan sees only what is left in the files: an
+override does not change values that are already masked, and the new proof lists only the
+findings of the re-scan.
+
 **Mark a finding as an acknowledged false positive:**
 
 ```bash
@@ -1880,11 +1893,11 @@ Two transport modes are supported.
 **Stdio mode (default):** wraps the upstream MCP server process.
 
 ```bash
-NOVAFABRIC_CAPSULE_DIR=/path/to/.novafabric/runs/01HX...
+export NOVAFABRIC_CAPSULE_DIR=/path/to/.novafabric/runs   # a fresh capsule is created under it
 nova mcp-proxy -- npx -y @modelcontextprotocol/server-filesystem /tmp
 ```
 
-Or with an explicit flag:
+Or name the capsule directory itself:
 
 ```bash
 nova mcp-proxy \
@@ -1973,20 +1986,22 @@ nova api-proxy \
   --upstream-url https://api.openai.com \
   --listen 127.0.0.1:8765
 
-# Terminal 2: point your LLM client at the proxy
-export OPENAI_BASE_URL=http://127.0.0.1:8765
-claude ...     # Claude Code
-# or: cursor, continue, any Node/Go/Rust LLM client
+# Terminal 2: point your LLM client at the proxy. The path is forwarded as it is, and
+# OpenAI clients expect the /v1 in the base URL.
+export OPENAI_BASE_URL=http://127.0.0.1:8765/v1
+node my_agent.js     # any client that reads OPENAI_BASE_URL
 ```
 
-For Anthropic:
+For Anthropic, whose clients add `/v1` themselves:
 
 ```bash
 nova api-proxy \
   --upstream-url https://api.anthropic.com \
   --listen 127.0.0.1:8765
 
+# in a second terminal
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8765
+claude               # Claude Code
 ```
 
 **Options:**
@@ -2360,6 +2375,9 @@ group.
 ```bash
 nova eval agent support-triage-agent@v1.0.0
 ```
+
+A suite that no installed package registers fails the eval (exit 1). `triage_accuracy_suite` in
+the example spec is such a name: replace it with a suite you have.
 
 After a passing eval, `nova promote direct <name@version> --to staging` will succeed without
 `--force`. `production` is a protected stage: reach it with `nova promote propose` +

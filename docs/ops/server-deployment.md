@@ -1073,6 +1073,8 @@ What changes with `backend: s3`:
 - **Only sealed capsules** are accepted. An upload without a seal that verifies
   is `422 capsule_not_sealed`; the filesystem store would keep it and answer
   `seal_invalid: true`. The list does not check seals: no `seal_invalid` there.
+- **A manifest that could not be served later** is refused with `400` before
+  anything is written: a `capsule.yaml` that is unreadable or over 16 MiB.
 - A `201` means every file was written, read back and compared, and the commit
   object was created. A stored run id is never overwritten; a second upload of
   it is `409`, also when the content is the same.

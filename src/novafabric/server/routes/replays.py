@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
@@ -86,6 +86,8 @@ _FINISHED: deque[str] = deque()  # finished jobs still in _EVENTS, oldest first
 _EVENTS_LOCK = threading.Lock()
 _MAX_EVENTS_PER_JOB = 1000
 _MAX_FINISHED_EVENT_LOGS = 100
+
+_ENDED = (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED)
 
 # Path-keyed cache: NOVAFABRIC_HOME can differ per process configuration (and
 # per test); the store for a given db path is constructed once. Recovery
@@ -261,37 +263,49 @@ async def cancel_replay(
             "description": "Server-sent events, until the replay ends.",
             "content": {"text/event-stream": {"schema": {"type": "string"}}},
         },
+        204: {
+            "description": "The replay has ended and the client has every numbered event: "
+            "do not reconnect. `GET /v0/replays/{replay_id}` has the final state.",
+        },
         **error_responses(404),
     },
 )
 async def replay_events(
     request: Request,
     replay_id: str,
-    last_event_id: str | None = Query(
-        default=None,
-        alias="Last-Event-ID",
-        description="Resume after this event id. It wins over the header of the same name.",
-    ),
-    last_event_id_header: str | None = Header(
-        default=None,
-        alias="Last-Event-ID",
-        description="Resume after this event id; a standard event-stream client sends it when "
-        "it reconnects. An id this stream did not send starts it from the first event.",
-    ),
+    last_event_id: Annotated[
+        str | None,
+        Query(
+            alias="Last-Event-ID",
+            description="Resume after this event id. It wins over the header of the same name.",
+        ),
+    ] = None,
+    last_event_id_header: Annotated[
+        str | None,
+        Header(
+            alias="Last-Event-ID",
+            description="Resume after this event id; a standard event-stream client sends it when "
+            "it reconnects. An id this stream did not send starts it from the first event.",
+        ),
+    ] = None,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
-) -> StreamingResponse:
+) -> Response:
     """Replay progress. The stream ends if the credential stops being accepted.
 
     Progress events are numbered with `id`. The last event names the final state
-    (`completed`, `failed` or `cancelled`) and has no `id`: close the client on it,
-    because a standard one reconnects whenever a stream ends.
+    (`completed`, `failed` or `cancelled`) and has no `id`. A standard client
+    reconnects whenever a stream ends: resuming a finished replay after its last
+    numbered event is answered 204, which stops it.
     """
-    _get_job(replay_id)  # validates existence
+    job = _get_job(replay_id)  # validates existence
+    resume_at = next_event_index(
+        last_event_id if last_event_id is not None else last_event_id_header
+    )
+    if job.state in _ENDED and _has_every_event(replay_id, resume_at):
+        return Response(status_code=204, headers={"Cache-Control": "no-cache"})
 
     async def event_generator() -> Any:
-        from_idx = next_event_index(
-            last_event_id if last_event_id is not None else last_event_id_header
-        )
+        from_idx = resume_at
         resuming = True
         max_polls = 300  # safety bound (~30 s at 100 ms intervals)
         polls = 0
@@ -325,7 +339,7 @@ async def replay_events(
                 yield f"id: {i}\ndata: {data}\n\n"
                 from_idx = i + 1
 
-            if job.state in (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED):
+            if job.state in _ENDED:
                 terminal_data = json.dumps(
                     {"event": _STATE_TO_API[job.state], "replay_id": replay_id}
                 )
@@ -364,6 +378,17 @@ def _push_event(replay_id: str, event_type: str, data: dict[str, Any]) -> None:
         events = _EVENTS.setdefault(replay_id, [])
         if len(events) < _MAX_EVENTS_PER_JOB:
             events.append({"event": event_type, **data})
+
+
+def _has_every_event(replay_id: str, resume_at: int) -> bool:
+    """Whether a client resuming at *resume_at* has all of a log that grows no more.
+
+    The job's state is stored before its last event is logged, so an ended job alone
+    does not say that; a retired log does.
+    """
+    with _EVENTS_LOCK:
+        events = _EVENTS.get(replay_id)
+        return bool(events) and replay_id in _FINISHED and resume_at == len(events or ())
 
 
 def _retire_events(replay_id: str) -> None:

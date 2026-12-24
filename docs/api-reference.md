@@ -643,14 +643,19 @@ with `id`. After a lost connection a standard event-stream client sends the last
 `Last-Event-ID` header and gets only what it missed. The query parameter of the same name does the
 same, and wins when both are sent. An id the stream did not send (not a number, or past its last
 event) starts it from the first event. The last event names the final state (`completed`, `failed` or
-`cancelled`) and has no `id`: close the client when it arrives, because a standard one reconnects
-whenever a stream ends.
+`cancelled`) and has no `id`. A standard client reconnects whenever a stream ends; when the replay has
+ended and the id is that of its last numbered event, the answer is **204**, which tells the client to
+stop. A client that did not get the final state reads it from `GET /v0/replays/{replay_id}`. A server
+that no longer holds the progress events (after a restart, or for an old replay) sends the final event
+again instead, so closing the client on that event is still the surest.
 
 **SCIM lists** *(works today)*. `GET /scim/v2/Users` and `/scim/v2/Groups` are paged with `startIndex`
 (from 1) and `count` (RFC 7644, section 3.4.2.4). One answer holds at most 200 resources, also when
 `count` is larger or absent; `totalResults` is the whole number, and `count=0` returns only that. A
 page of groups also ends early when its groups have over 100,000 members together, so ask for the next
-page from `startIndex` + `itemsPerPage`. One group is always returned with all its members.
+page from `startIndex` + `itemsPerPage`. One group is always returned with all its members. A stored
+email that holds a character no answer can encode is returned with U+FFFD in its place, and the server
+log names the user's id; provision the user again to correct it.
 
 ## Writes into a sealed capsule (works today)
 

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api, getConnection, type CostAggregate, type RunSummary } from '../../../lib/api';
 import { withBearer } from '../../../lib/bearer';
+import { RESUME_KEY } from '../../../lib/signOutMemory';
 import { relativeTime } from '../../../lib/time';
 import { usePolling } from '../../../lib/usePolling';
 import type { Tab } from '../Sidebar';
@@ -46,7 +47,7 @@ interface HomeCounts {
 
 function readResume(): ResumeItem[] {
   try {
-    const raw = localStorage.getItem('novafabric.resume-items');
+    const raw = localStorage.getItem(RESUME_KEY);
     return raw ? (JSON.parse(raw) as ResumeItem[]) : [];
   } catch { return []; }
 }
@@ -55,7 +56,7 @@ export function writeResumeItem(item: ResumeItem): void {
   try {
     const existing = readResume().filter((r) => r.tab !== item.tab || r.label !== item.label);
     const updated = [{ ...item, ts: new Date().toISOString() }, ...existing].slice(0, 3);
-    localStorage.setItem('novafabric.resume-items', JSON.stringify(updated));
+    localStorage.setItem(RESUME_KEY, JSON.stringify(updated));
   } catch { /* ignore */ }
 }
 
