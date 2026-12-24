@@ -1013,9 +1013,10 @@ the YAML file it is dropped silently — no warning is logged.
 ## S3 capsule store (experimental)
 
 > **Status: experimental.** Off by default: a server keeps capsules in its
-> capsule directory. This first slice covers upload, get and list, for one
-> organization. It is not a high-availability, multi-replica or legal-retention
-> feature, and it sets no Object Lock.
+> capsule directory. The S3 store covers upload, get, list, evidence export and
+> seal verification, for one organization. It is not a high-availability,
+> multi-replica or legal-retention feature. It sets no Object Lock itself; with
+> `require_object_lock: true` it checks the retention your bucket applies.
 
 The server can keep accepted capsules in an S3-compatible bucket you operate.
 The bucket must exist, and the service must honour conditional create
@@ -1030,10 +1031,12 @@ capsule_store:
   endpoint_url: https://s3.example.org   # omit for AWS S3
   allow_insecure_endpoint: false         # plain http is otherwise loopback only
   require_object_lock: false             # true: refuse a bucket or a write without COMPLIANCE retention
+  max_concurrent_downloads: 16           # downloaded capsules held at once, per worker (1-256)
 ```
 
 Env overrides: `NOVAFABRIC_SERVER_CAPSULE_STORE_BACKEND`, `_BUCKET`, `_PREFIX`,
-`_ENDPOINT_URL` and `NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT`
+`_ENDPOINT_URL`, `_REQUIRE_OBJECT_LOCK`, `_MAX_CONCURRENT_DOWNLOADS` and
+`NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT`
 (it allows plain http beyond loopback). `NOVA_S3_*` variables never select this store. Credentials come from the usual AWS environment variables,
 files or instance role, never from the config file. The server needs to list,
 read and write objects under the prefix.
@@ -1078,6 +1081,12 @@ What changes with `backend: s3`:
   written in either case. A capsule that is not stored is `404` for an export
   and `exit_code` 10 for a verification, as on the filesystem. The whole capsule
   is downloaded for each request.
+- **Downloads are bounded.** A get, an export or a seal verification holds one of
+  `max_concurrent_downloads` slots from its first read of the bucket until its
+  temporary copy is removed, also when it fails. With every slot taken, the next
+  one is `503 server_busy` with `Retry-After: 5`; there is no queue. The limit is
+  per server process. It does not cover the list, and it bounds the number of
+  copies, not their size.
 - **Refused with `501 unsupported_with_object_store`:** delete and bulk delete,
   score submission, replay, registration suggestions and usage reports.
 - The server refuses to start with storage quotas or usage metering configured,
@@ -1102,19 +1111,11 @@ What changes with `backend: s3`:
   service reports Object Lock correctly is **not assumed**: test yours. The
   option is refused with `backend: filesystem`. It is not a legal retention
   guarantee.
-- **IAM for the WORM writes.** The bucket needs Object Lock, and with it versioning:
-  a put that returns no `VersionId` cannot be read back and fails. After each put the adapter reads the retention of
-  that version back with **`s3:GetObjectRetention`**; a write is reported as locked
-  only when that read confirms a `COMPLIANCE` lock lasting at least as long as asked.
-  When the read proves that a version has no lock, or a weaker or shorter one, the
-  adapter removes that version by its `VersionId`, which needs
-  **`s3:DeleteObjectVersion`**, and the write fails; the error says whether the
-  version was removed. A failed read (throttling,
-  denied access, a network error) removes nothing and the write fails too. A
-  delete is never sent without a `VersionId`: on a versioned bucket that would only
-  add a delete marker and leave the version in place. Grant both actions to the
-  identity that writes capsules; without `s3:GetObjectRetention` every WORM write is
-  refused.
+- **IAM for `require_object_lock`.** Beyond list, read and write, the server's
+  identity needs `s3:GetBucketObjectLockConfiguration` (the start-up check) and
+  `s3:GetObjectRetention` (the check after each write). The server removes no
+  object version, so it needs no `s3:DeleteObjectVersion`; a write it cannot
+  confirm as locked is answered `503` and the object stays in the bucket.
 - Back up the bucket yourself: `nova backup` does not read it.
 
 ---

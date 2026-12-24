@@ -432,6 +432,9 @@ class CapsuleStoreConfig(BaseModel):
     #: Object Lock COMPLIANCE, and refuses a publish whose objects do not read back
     #: locked. It sets no lock itself: the bucket's default retention does.
     require_object_lock: bool = False
+    #: s3 only. Capsules one worker may hold downloaded at once (get, evidence export,
+    #: seal verification); the next one is ``503`` with ``Retry-After``.
+    max_concurrent_downloads: int = Field(default=16, ge=1, le=256)
 
     @field_validator("prefix")
     @classmethod
@@ -815,6 +818,8 @@ class ServerConfig(BaseModel):
             self.capsule_store.require_object_lock = _env_bool(
                 "NOVAFABRIC_SERVER_CAPSULE_STORE_REQUIRE_OBJECT_LOCK", val
             )
+        if val := os.environ.get("NOVAFABRIC_SERVER_CAPSULE_STORE_MAX_CONCURRENT_DOWNLOADS"):
+            self.capsule_store.max_concurrent_downloads = int(val)
         if val := os.environ.get("NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT"):
             self.capsule_store.allow_insecure_endpoint = _env_bool(
                 "NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT", val

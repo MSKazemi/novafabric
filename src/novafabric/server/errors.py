@@ -144,6 +144,12 @@ async def capsule_store_unavailable_handler(request: Request, exc: Exception) ->
     return answer
 
 
+async def capsule_store_busy_handler(request: Request, exc: Exception) -> JSONResponse:
+    answer = error_response(503, "server_busy", "The server is busy; retry.")
+    answer.headers["Retry-After"] = "5"
+    return answer
+
+
 async def capsule_integrity_handler(request: Request, exc: Exception) -> JSONResponse:
     return error_response(
         500,
