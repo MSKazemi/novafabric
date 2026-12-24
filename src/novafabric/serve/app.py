@@ -5440,7 +5440,7 @@ def create_app(
                 args,
             )
 
-    @app.post("/api/assets/{asset_id}/eval")
+    @app.post("/api/assets/{asset_id}/eval", responses=documented_refusals(422))
     async def eval_asset_by_id_endpoint(
         asset_id: str,
         body: EvalRequest = Body(...),
@@ -5465,7 +5465,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
         return await eval_asset_endpoint(row["name"], row["version"], body, actor_fp)
 
-    @app.post("/api/assets/{name}/{version}/eval")
+    @app.post("/api/assets/{name}/{version}/eval", responses=documented_refusals(422))
     async def eval_asset_endpoint(
         name: str,
         version: str,
@@ -5508,6 +5508,8 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
+            if isinstance(e, StoredRecordError):
+                raise
             raise HTTPException(
                 status_code=500, detail=client_error_text(e, where="eval")
             ) from e
@@ -5766,7 +5768,7 @@ def create_app(
 
     # ---------- Layer B: Promote ----------
 
-    @app.post("/api/assets/{asset_id}/promote")
+    @app.post("/api/assets/{asset_id}/promote", responses=documented_refusals(422))
     async def promote_asset_by_id_endpoint(
         asset_id: str,
         body: PromoteRequest = Body(...),
@@ -5791,7 +5793,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
         return await promote_asset_endpoint(row["name"], row["version"], body, actor_fp)
 
-    @app.post("/api/assets/{name}/{version}/promote")
+    @app.post("/api/assets/{name}/{version}/promote", responses=documented_refusals(422))
     async def promote_asset_endpoint(
         name: str,
         version: str,
@@ -5844,6 +5846,7 @@ def create_app(
             AssetNotFoundError,
             InvalidLifecycleTransitionError,
             PromotionBlockedError,
+            StoredRecordError,
         ) as e:
             audit.append(
                 action="promote_asset",
@@ -5853,6 +5856,8 @@ def create_app(
                 result="error",
                 error=str(e),
             )
+            if isinstance(e, StoredRecordError):
+                raise
             if isinstance(e, AssetNotFoundError):
                 code = 404
             elif isinstance(e, InvalidLifecycleTransitionError):
@@ -5880,7 +5885,11 @@ def create_app(
 
     # ---------- Layer B: Rollback ----------
 
-    @app.post("/api/assets/{name}/rollback", response_model=dict[str, Any])
+    @app.post(
+        "/api/assets/{name}/rollback",
+        response_model=dict[str, Any],
+        responses=documented_refusals(422),
+    )
     async def rollback_asset_endpoint(
         name: str,
         body: RollbackRequest = Body(...),
@@ -5917,7 +5926,7 @@ def create_app(
                 db_path=db_path,
                 policy_subject=f"serve:{actor_fp}",
             )
-        except (InvalidLifecycleTransitionError, PromotionBlockedError) as e:
+        except (InvalidLifecycleTransitionError, PromotionBlockedError, StoredRecordError) as e:
             audit.append(
                 action="rollback_asset",
                 args=args,
@@ -5926,6 +5935,8 @@ def create_app(
                 result="error",
                 error=str(e),
             )
+            if isinstance(e, StoredRecordError):
+                raise
             if isinstance(e, DirectPromotionDeniedError):
                 code = 403
             elif isinstance(e, InvalidLifecycleTransitionError):
@@ -10875,7 +10886,11 @@ def create_app(
 
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------
 
-    @app.delete("/api/assets/{name}/{version}", dependencies=[Depends(verify_token)])
+    @app.delete(
+        "/api/assets/{name}/{version}",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def unregister_asset_endpoint(
         name: str,
         version: str,
@@ -10911,6 +10926,8 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             _refused(exc)
+            if isinstance(exc, StoredRecordError):
+                raise
             raise HTTPException(
                 status_code=500,
                 detail=client_error_text(exc, where="DELETE /api/assets/{name}/{version}"),
@@ -12200,7 +12217,7 @@ def create_app(
 
     # ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
 
-    @app.post("/api/compliance/pii/erase")
+    @app.post("/api/compliance/pii/erase", responses=documented_refusals(422))
     async def compliance_pii_erase_endpoint(
         body: dict[str, Any] = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -12330,6 +12347,8 @@ def create_app(
                 "subject_id": subject_id,
                 "error": "no DEK found",
             }
+        except StoredRecordError:
+            raise  # nothing was erased; the handler answers 422
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
@@ -14402,6 +14421,10 @@ def create_app(
         if format == "csv":
             # Streamed in keyset pages — bounded memory at any store size
             # (ADR-0199 rule 1).
+            if db_path is not None:
+                await asyncio.to_thread(
+                    _reports.check_run_history, from_ts, to_ts, status, agent, db_path
+                )
             return StreamingResponse(
                 _reports.iter_run_history_csv(
                     capsule_dir, from_ts, to_ts, status, agent,

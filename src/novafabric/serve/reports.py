@@ -406,6 +406,25 @@ def _keyset_order(position: tuple[str | None, str]) -> tuple[bool, str, str]:
     return created_at is not None, created_at or "", run_id
 
 
+def check_run_history(
+    from_ts: str | None, to_ts: str | None, status: str | None, agent: str | None, db_path: Path
+) -> None:
+    """Raise ``StoredRecordError`` before :func:`iter_run_history_csv` starts, not within it.
+
+    A response that has started keeps its 200, so an error on a later page could only cut the
+    download off.
+    """
+    con = _cache_conn(db_path)
+    if con is None:
+        return
+    try:
+        from novafabric.registry.runs_cache import check_commands  # noqa: PLC0415
+
+        check_commands(con, since=from_ts, until=to_ts, status=status, agent=agent)
+    finally:
+        con.close()
+
+
 def iter_run_history_csv(
     capsule_dir: Path,
     from_ts: str | None = None,

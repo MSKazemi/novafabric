@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _paths as _nf_paths
+from novafabric._lines import split_lines
 from novafabric._safe_path import write_private_file
 from novafabric.capture._line_append import append_line
 
@@ -77,22 +78,29 @@ def digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
 
 
+def _read_lines(path: Path) -> list[tuple[str, dict[str, Any] | None]]:
+    """Each line of the store with its record, or ``None`` for a line that holds none.
+
+    A byte that is not UTF-8 damages its own line only: decoded strictly, it refused every
+    issued token. ``surrogateescape`` keeps the byte, so :func:`_write_lines` writes it back.
+    """
+    lines: list[tuple[str, dict[str, Any] | None]] = []
+    for line in split_lines(path.read_bytes().decode("utf-8", "surrogateescape")):
+        try:
+            line.encode("utf-8")
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            record = None
+        lines.append((line, record if isinstance(record, dict) else None))
+    return lines
+
+
 def load() -> list[dict[str, Any]]:
     """Every record in the store, oldest first. Malformed lines are skipped."""
     path = tokens_path()
     if not path.exists():
         return []
-    records: list[dict[str, Any]] = []
-    for line in path.read_text().splitlines():
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(record, dict):
-            records.append(record)
-    return records
+    return [record for _line, record in _read_lines(path) if record is not None]
 
 
 def _write_lines(path: Path, lines: list[str]) -> None:
@@ -107,7 +115,8 @@ def _write_lines(path: Path, lines: list[str]) -> None:
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(path.parent)
-    write_private_file(path, "".join(line + "\n" for line in lines).encode("utf-8"))
+    text = "".join(line + "\n" for line in lines)
+    write_private_file(path, text.encode("utf-8", "surrogateescape"))
 
 
 def _split_ended(path: Path) -> tuple[list[str], int]:
@@ -119,15 +128,10 @@ def _split_ended(path: Path) -> tuple[list[str], int]:
         return [], 0
     kept: list[str] = []
     dropped = 0
-    for line in path.read_text().splitlines():
+    for line, record in _read_lines(path):
         if not line.strip():
             continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            kept.append(line)
-            continue
-        if isinstance(record, dict) and _ended(record):
+        if record is not None and _ended(record):
             dropped += 1
         else:
             kept.append(line)
@@ -382,12 +386,8 @@ def _revoke_where(matches: Callable[[dict[str, Any]], bool]) -> int:
             return 0
         lines: list[str] = []
         count = 0
-        for line in path.read_text().splitlines():
-            try:
-                record = json.loads(line)
-            except ValueError:
-                record = None
-            if isinstance(record, dict) and matches(record):
+        for line, record in _read_lines(path):
+            if record is not None and matches(record):
                 record["revoked"] = True
                 line = json.dumps(record)
                 count += 1
@@ -421,20 +421,13 @@ def unreadable_lines() -> list[int]:
     """
     path = tokens_path()
     try:
-        text = path.read_text()
+        lines = _read_lines(path)
     except FileNotFoundError:
         if path.is_symlink():
             raise
         return []
-    damaged: list[int] = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            damaged.append(number)
-            continue
-        if not isinstance(record, dict):
-            damaged.append(number)
-    return damaged
+    return [
+        number
+        for number, (line, record) in enumerate(lines, start=1)
+        if line.strip() and record is None
+    ]

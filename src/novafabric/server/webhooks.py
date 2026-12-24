@@ -853,6 +853,14 @@ def update_webhook(
     conn = _get_conn(db_path)
     try:
         if updates:
+            if "event_types" not in updates:
+                # The answer holds the stored filter. One that cannot be read refuses the
+                # change here, before it is stored, and not after.
+                stored = conn.execute(
+                    f"SELECT {_HOOK_COLUMNS} FROM webhooks WHERE hook_id = ?", (hook_id,)
+                ).fetchone()
+                if stored is not None:
+                    _row_to_record(stored)
             updates["updated_at"] = _now().isoformat()
             assignments = ", ".join(f"{name} = ?" for name in updates)
             cur = conn.execute(

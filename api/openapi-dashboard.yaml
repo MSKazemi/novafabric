@@ -3285,8 +3285,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Eval Asset By Id Endpoint
       x-nova-contract: pending
   /api/assets/{asset_id}/eval-history:
@@ -3386,8 +3394,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Promote Asset By Id Endpoint
       x-nova-contract: pending
   /api/assets/{name}/diff:
@@ -3496,8 +3512,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Rollback Asset Endpoint
       x-nova-contract: pending
   /api/assets/{name}/{version}:
@@ -3552,8 +3576,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Unregister Asset Endpoint
       x-nova-contract: pending
     get:
@@ -3668,8 +3700,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Eval Asset Endpoint
       x-nova-contract: pending
   /api/assets/{name}/{version}/promote:
@@ -3728,8 +3768,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Promote Asset Endpoint
       x-nova-contract: pending
   /api/assure/{run_id}:
@@ -4897,8 +4945,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Compliance Pii Erase Endpoint
       x-nova-contract: pending
   /api/compliance/subject-proof:
@@ -6792,8 +6848,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Release Hold
       tags:
       - holds

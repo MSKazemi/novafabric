@@ -435,9 +435,12 @@ def _maybe_touch_last_used(
     request and ``/livez``. The next request tries again.
     """
     if stored_last_used is not None:
-        last = datetime.fromisoformat(stored_last_used)
-        if (now - last).total_seconds() < interval_seconds:
-            return
+        try:
+            last = datetime.fromisoformat(stored_last_used)
+            if (now - last).total_seconds() < interval_seconds:
+                return
+        except (ValueError, TypeError):  # damaged: write a good time over it
+            logger.debug("API key %s: its last_used_at cannot be read", key_id)
     try:
         conn.execute("PRAGMA busy_timeout = 0")
         conn.execute(
@@ -463,6 +466,18 @@ def _stored_roles(key_id: str, text: Any) -> list[str]:
     return roles
 
 
+def _has_ended(key_id: str, row: sqlite3.Row, now: datetime) -> bool:
+    """Whether the key is past its expiry or, once rotated, past its overlap window (ADR-0193 D3).
+
+    Raises :class:`StoredRecordError` when a stored time cannot be read.
+    """
+    with reading_stored_record("a stored API key", key_id):
+        return any(
+            row[column] is not None and now >= datetime.fromisoformat(row[column])
+            for column in ("expires_at", "rotate_expires_at")
+        )
+
+
 def verify_key(
     key: str,
     *,
@@ -473,8 +488,8 @@ def verify_key(
 
     None (never an exception) for: malformed keys, unknown key_ids, secret
     mismatch, revoked keys, expired keys, rotated predecessors whose
-    overlap window has elapsed (ADR-0193 D3), and keys whose stored roles are
-    not a list of strings. The secret comparison is
+    overlap window has elapsed (ADR-0193 D3), and keys whose stored roles,
+    expiry or overlap window cannot be read. The secret comparison is
     constant-time (``hmac.compare_digest`` over sha256 hex digests).
 
     On success, ``last_used_at`` is refreshed at most once per
@@ -500,25 +515,20 @@ def verify_key(
             # Equalize work for unknown key_ids; the result is always a reject.
             hmac.compare_digest(presented, presented)
             return None
-        if not hmac.compare_digest(presented, row["secret_sha256"]):
+        # As bytes: compare_digest raises on text that is not ASCII, which a damaged row can hold.
+        if not hmac.compare_digest(presented.encode(), str(row["secret_sha256"]).encode()):
             return None
         if row["revoked_at"] is not None:
             return None
         now = datetime.now(timezone.utc)
-        if row["expires_at"] is not None and now >= datetime.fromisoformat(
-            row["expires_at"]
-        ):
-            return None
-        # Rotated predecessor: valid only until the overlap window elapses.
-        if row["rotate_expires_at"] is not None and now >= datetime.fromisoformat(
-            row["rotate_expires_at"]
-        ):
-            return None
-
         try:
+            if _has_ended(key_id, row, now):
+                return None
             roles = _stored_roles(key_id, row["roles"])
         except StoredRecordError:
-            logger.warning("API key %s refused: its stored roles cannot be read", key_id)
+            logger.warning(
+                "API key %s refused: its stored roles or end times cannot be read", key_id
+            )
             return None
 
         _maybe_touch_last_used(

@@ -449,7 +449,9 @@ answers **422** with a fixed text and an error reference, for example
 `a stored webhook cannot be read (details in the server log, error ref 3f9c2a7d1e04)`. The answer never
 repeats what is stored. The server log has the cause under the same reference and, except for the
 promotion policy and the durations of `GET /api/analytics/summary`, the id of the record. One damaged
-record refuses the whole list, so a list never leaves a record out without saying so. The routes are:
+record refuses the whole list, so a list never leaves a record out without saying so. The run-history CSV
+checks every run that its filters match before it starts, so it is refused as a whole and not cut off.
+The routes are:
 
 | Server | Record | `GET` routes |
 |---|---|---|
@@ -463,6 +465,21 @@ record refuses the whole list, so a list never leaves a record out without sayin
 | `nova server` | a webhook | `/v0/webhooks`, `/v0/webhooks/{hook_id}`, `/v0/webhooks/{hook_id}/deliveries` |
 | `nova server` | a replay job | `/v0/replays/{replay_id}`, `/v0/replays/{replay_id}/events` |
 | `nova server` | a SCIM user | `/scim/v2/Users`, `/scim/v2/Users/{user_id}` (in the SCIM error shape) |
+
+These writes read a stored record first. When it cannot be read they answer 422 and change nothing:
+
+| Server | Record | Routes |
+|---|---|---|
+| `nova serve` | the status of an asset | `POST /api/assets/{asset_id}/promote`, `POST /api/assets/{name}/{version}/promote`, `POST /api/assets/{name}/rollback`, `DELETE /api/assets/{name}/{version}` |
+| `nova serve` | an asset spec | `POST /api/assets/{asset_id}/eval`, `POST /api/assets/{name}/{version}/eval` |
+| `nova serve` | the creation time of a data subject's key | `POST /api/compliance/pii/erase`: the retention window cannot be checked, so the key is kept. The server log does not name the subject |
+| `nova serve` | a legal-hold ledger that is not UTF-8 text | `POST /api/holds/{hold_id}/release`, when no other ledger has the hold. The ledger stays an active hold, and holds in other registries can be released |
+| `nova server` | the status of an asset | `PUT /v0/assets/{asset_id}/promote` |
+| `nova server` | the event filter of a webhook | `PATCH /v0/webhooks/{hook_id}` without `event_types` |
+
+A line of the issued-token file that cannot be read, for example because of one byte that is not UTF-8,
+authenticates nothing. The other tokens keep working and can be revoked, the line is kept as it is, and
+`nova doctor` reports it.
 
 A damaged record does not block the actions that take access away:
 
@@ -480,8 +497,9 @@ edge and the context of a review item read as empty, an erasure receipt reads as
 `{"kind": "unparseable_receipt"}`, and an evaluation score reads as `null`. `GET /api/admin/api-keys`
 reports a key store it cannot read in its `error` field.
 
-An API key whose stored roles are not a JSON list of strings grants nothing: a request that uses it gets
-**401**, and the server log names the key id.
+An API key whose stored roles are not a JSON list of strings, or whose expiry or rotation end is not a
+time with an offset, grants nothing: a request that uses it gets **401**, and the server log names the key
+id. A damaged `last_used_at` refuses nothing: the next request that uses the key writes a good time over it.
 
 ## Aggregates and the honest-degradation rule (ADR-0234, experimental)
 

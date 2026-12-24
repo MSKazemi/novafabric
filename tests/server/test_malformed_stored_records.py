@@ -1,4 +1,4 @@
-"""A stored record that cannot be read is refused by the ``nova server`` GET routes, not a 500.
+"""A stored record that cannot be read is refused by the ``nova server`` routes, not a 500.
 
 The answer is a fixed text with an error reference, in the shape ``api/openapi.yaml`` documents:
 it never repeats what is stored. The server log names the record.
@@ -30,6 +30,17 @@ from .test_openapi_matches_server import (  # noqa: E402
 MARKER = "stored-text-7731"
 NOT_JSON = f"{{{MARKER}"
 REFUSED = r"^{} cannot be read \(details in the server log, error ref [0-9a-f]{{12}}\)$"
+
+ASSET_YAML = """
+novafabric_spec_version: "0.1"
+asset_type: model
+name: stored-model
+version: "1.0.0"
+status: development
+spec:
+  framework: pytorch
+  artifact_path: /tmp/model.pt
+"""
 
 #: What a seed returns: the database, the table with its key column, the key of the row, and the
 #: GET requests that read the row.
@@ -203,6 +214,74 @@ def test_a_key_with_a_damaged_expiry_is_not_copied_by_a_rotation(home: Path) -> 
     answer = api.call("POST", "/v0/api-keys/{key_id}/rotate", 422, key_id=seeded[3])
     api.check()
     assert MARKER not in answer.text
+
+
+def _signs_in(api: Api, status: int) -> None:
+    api.call("GET", "/v0/assets", status, caller="reader")
+    api.check()
+
+
+@pytest.mark.parametrize("stored", [MARKER, "2026-01-01T00:00:00", "5"])
+def test_a_damaged_last_use_does_not_refuse_a_valid_key(home: Path, stored: str) -> None:  # noqa: F811
+    from novafabric.server import api_keys
+
+    api = Api(home)
+    seeded = _api_key(api)
+    _damage(seeded, "last_used_at", stored)
+    _signs_in(api, 200)
+    listed = {key["key_id"]: key for key in api_keys.list_keys(db_path=api.db_path)}
+    assert listed[seeded[3]]["last_used_at"].endswith("+00:00"), "the time was not repaired"
+
+
+@pytest.mark.parametrize("column", ["expires_at", "rotate_expires_at"])
+@pytest.mark.parametrize("stored", [MARKER, "", "2999-01-01T00:00:00"])
+def test_a_key_with_a_damaged_end_is_refused_and_not_told_to_retry(
+    home: Path,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    column: str,
+    stored: str,
+) -> None:
+    api = Api(home)
+    seeded = _api_key(api)
+    _damage(seeded, column, stored)
+    with caplog.at_level(logging.WARNING):
+        _signs_in(api, 401)
+    assert [m for m in caplog.messages if seeded[3] in m and "refused" in m]
+
+
+def test_a_key_with_a_damaged_digest_matches_nothing(home: Path) -> None:  # noqa: F811
+    api = Api(home)
+    _damage(_api_key(api), "secret_sha256", "d\u00e9j\u00e0")
+    _signs_in(api, 401)
+
+
+def test_an_asset_with_a_damaged_status_is_not_promoted(home: Path) -> None:  # noqa: F811
+    api = Api(home)
+    asset = api.call("POST", "/v0/assets", 201, json={"spec_yaml": ASSET_YAML}).json()["id"]
+    seeded: Seeded = (api.db_path, "assets", "id", asset, [])
+    _damage(seeded, "status", MARKER)
+    answer = api.call(
+        "PUT", "/v0/assets/{asset_id}/promote", 422, asset_id=asset, json={"to_status": "staging"}
+    )
+    api.check()
+    assert re.match(REFUSED.format("a stored asset"), _text(answer)), answer.text
+    assert MARKER not in answer.text
+
+
+def test_a_refused_change_of_a_damaged_webhook_stores_nothing(home: Path) -> None:  # noqa: F811
+    api = Api(home)
+    seeded = _webhook(api)
+    one = {"hook_id": seeded[3]}
+    _damage(seeded, "event_types", NOT_JSON)
+
+    api.call("PATCH", "/v0/webhooks/{hook_id}", 422, json={"disabled": True}, **one)
+    row = sqlite3.connect(api.db_path).execute("SELECT disabled FROM webhooks").fetchone()
+    assert row == (0,), "the refused change was stored"
+    body = {"disabled": True, "event_types": ["capsule.created"]}
+    hook = api.call("PATCH", "/v0/webhooks/{hook_id}", 200, json=body, **one).json()["webhook"]
+    assert hook["disabled"] is True and hook["event_types"] == ["capsule.created"]
+    api.call("PATCH", "/v0/webhooks/{hook_id}", 404, json={"disabled": True})
+    api.check()
 
 
 def _patch(path: str, value: Any) -> dict[str, Any]:
