@@ -231,8 +231,15 @@ def build_run_facets(
         facets[EXEC_PARAMS_FACET_KEY] = execution_parameters_facet(exec_params)
 
     if with_otel_correlation:
-        trace_id = str(manifest.get("trace_id", "")).lower()
-        span_id = str(manifest.get("span_id", "")).lower()
+        if manifest.get("trace_id") is None and manifest.get("span_id") is None:
+            # `nova capture` records neither. The run's OTel GenAI spans have ids derived
+            # from its run id, so these are the ones `nova emit-otel-genai` sends.
+            from novafabric.otel.genai_emitter import run_span_ids
+
+            trace_id, span_id = run_span_ids(run_id)
+        else:
+            trace_id = str(manifest.get("trace_id", "")).lower()
+            span_id = str(manifest.get("span_id", "")).lower()
         if len(trace_id) == 32 and len(span_id) == 16:
             facets[OTEL_CORRELATION_FACET_KEY] = otel_correlation_facet(trace_id, span_id)
 
