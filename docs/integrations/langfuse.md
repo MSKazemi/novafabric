@@ -134,8 +134,8 @@ file.
 ## Which Langfuse prompt a run used
 
 **Status: experimental; ships in the next release.** Tested with spans recorded from Langfuse's
-Python SDK 5.3.0. [The live check](../../integrations/langfuse/README.md) has a case for it that
-has **not** been run against a Langfuse server yet.
+Python SDK 5.3.0. [The live check](../../integrations/langfuse/README.md) passed for it on
+2026-12-24, with that SDK and a self-hosted Langfuse 4.104.0. Langfuse Cloud was not tried.
 
 When a model span sent to the [OTLP import](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental)
 carries Langfuse's

@@ -1,8 +1,7 @@
 # Check the trace export on a real Langfuse
 
-**Status: experimental.** Tested once, on 2026-12-24: the first 15 checks passed
-against a self-hosted Langfuse 4.104.0 on one Linux machine. The 16th, `prompt-link`, was added
-after that and has not been run against a Langfuse server yet.
+**Status: experimental.** Tested on 2026-12-24: all 16 checks passed
+against a self-hosted Langfuse 4.104.0 on one Linux machine.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To send your own runs, read the [Langfuse export guide](../../docs/integrations/langfuse.md).
