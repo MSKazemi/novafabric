@@ -1129,6 +1129,10 @@ An `event_id` that two different events carry is listed in the report's
 `conflicting_event_ids` and in a warning line; both events are kept, and the exit code
 stays 0. The same bytes delivered twice are not a conflict.
 
+The command writes files only. It does not touch a DuckDB or ClickHouse database; to fill a new
+one from the files, see
+[Events stored up to v0.123.0](collector-reference.md#events-stored-up-to-v01230).
+
 Events without a parseable `run_id` are routed to the `_unattributed`
 partition, never dropped. A `run_id` comes from whoever published the event, so it
 names a file only when it is one plain file name (`<run_id>.jsonl`); an absolute,
@@ -11883,7 +11887,7 @@ failed).
 | `NOVA_CLICKHOUSE_USER` | `default` | ClickHouse username for Evidence Fabric Tier 2 connection. |
 | `NOVA_CLICKHOUSE_PASSWORD` | `` | ClickHouse password for Evidence Fabric Tier 2 connection. |
 | `NOVA_COLLECTOR_TOKEN` | — | Token the Python cluster collector (`collector_app`, `POST /capsule`) requires in the `X-Nova-Token` header from every caller, loopback included; compared in constant time. **Unset = local mode:** only a loopback caller with a `localhost`/`127.0.0.1`/`[::1]` `Host` header and no proxy header (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`) is served, everyone else gets `403`, and a warning is logged at startup. Set it before the collector is reachable from a network. |
-| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the collector's caller is authenticated as (the token, or the local-mode caller). Every ingested event is stored under it; a request `tenant_id` or event `tenant` naming another tenant is refused with `403`. One collector and token per tenant. |
+| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the collector's caller is authenticated as (the token, or the local-mode caller). Every ingested event is stored under it; a request `tenant_id`, or an event `tenant` or `tenant_id`, naming another tenant is refused with `403`. One collector and token per tenant. |
 | `NOVA_COLLECTOR_HEALTH_FILE` | — (then `$NOVAFABRIC_HOME/collector-health.json`, then `/tmp/novafabric-collector-health.json`) | Collector health-check file that `nova serve` reads for the dashboard's collector status; when set, it is tried first. **Nothing in NovaFabric writes this file** (the shipped collector binary does not): the dashboard shows a collector only when an external writer puts a JSON object with `spool_lag`, `signing_p99_ms`, `events_per_sec`, `last_heartbeat` and `version` there. `NOVA_COLLECTOR_METRICS_URL` is deprecated and ignored (it logs one warning per process; the collector exports no metrics endpoint). |
 | `NOVA_CAP003_ENABLED` | `false` | Set to `true` to activate the dual-object-store erasure path (cap-003 compliance). Requires S3 GOVERNANCE Object Lock. |
 | `NOVA_DLQ_DIR` | — | Directory the Go spool package opens as a dead-letter queue, for an event a spool *write* refuses because the spool is full. `novafabric-spool-forwarder` creates the directory and never writes to it, and no other shipped program reads the variable. An event the destination refuses for its size is kept in the spool directory instead ([collector reference](collector-reference.md)). |
@@ -12273,9 +12277,11 @@ delete still answers 200: a capsule that was deleted without its entry reports `
 - **Local spool segments** (experimental). Events captured with `--emit-spool` stay in the spool
   directory until the forwarder or the size limit reclaims them.
 - **DuckDB evidence store** (experimental). Rows in `evidence.duckdb` or
-  `NOVA_EVIDENCE_DUCKDB_PATH` are not deleted, so delete the run's rows there.
+  `NOVA_EVIDENCE_DUCKDB_PATH` are not deleted, so delete the run's rows there, by `run_id`:
+  rows of captured events stored up to v0.123.0 have
+  [the wrong tenant and time](collector-reference.md#events-stored-up-to-v01230).
 - **ClickHouse evidence store** (experimental). Rows in the database at `NOVA_CLICKHOUSE_URL`
-  are not deleted, so delete the run's rows there.
+  are not deleted, so delete the run's rows there, by `run_id` for the same reason.
 - **Replay output** (experimental). Replay capsules, and the output of `nova replay` and of the
   dashboard's replay routes, stay in the capsule store or `$NOVAFABRIC_HOME/replays`. A replay
   capsule has its own run id and may be sealed: delete it as a capsule of its own.

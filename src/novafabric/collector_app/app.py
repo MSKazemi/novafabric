@@ -38,9 +38,10 @@ Auth
 Tenant
 ------
 The tenant is a property of the **authenticated principal**, never of the request.
-A token authenticates one tenant: ``NOVA_COLLECTOR_TENANT`` (default ``"default"``,
-the accumulators' own default). Local mode is the same principal. A request body
-``tenant_id`` or an event ``tenant`` that names a different tenant is refused with
+A token authenticates one tenant: ``NOVA_COLLECTOR_TENANT`` (default ``"default"``).
+Local mode is the same principal. A request body
+``tenant_id``, or an event's ``tenant`` or ``tenant_id`` (an Event Envelope v1 has the
+latter), that names a different tenant is refused with
 ``403`` rather than silently rewritten, so a misconfigured client fails loudly.
 Serving several tenants means one collector (and one token) per tenant.
 
@@ -88,6 +89,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, FailFast, Field, ValidationError, field_validator
 
 from novafabric._token_env import read_token_env
+from novafabric.evidence_fabric._event_fields import invalid_fields
 from novafabric.serve.auth import PROXY_HEADERS, is_localhost_host, token_matches
 from novafabric.serve.body_limits import read_body_capped
 from novafabric.serve.validation_errors import install_bounded_validation_errors
@@ -123,8 +125,9 @@ class CapsuleEvent(BaseModel):
     accumulator (a ``500``). Any other key is kept and passed through unchanged.
     ``model``/``tokens_in``/``tokens_out`` are the DuckDB columns, ``model_id``/
     ``tokens_total`` the ClickHouse ones; both accumulators read either spelling
-    (:mod:`novafabric.evidence_fabric._event_fields`). ``tenant`` is checked against
-    the principal by the route, not here.
+    (:mod:`novafabric.evidence_fabric._event_fields`). An event may also be an Event
+    Envelope v1, whose fields the route checks with the accumulators' own rules.
+    ``tenant`` and ``tenant_id`` are checked against the principal by the route, not here.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -428,9 +431,9 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
         so an unauthenticated caller could make the collector buffer any size.
 
         Each event is stamped with the authenticated principal's tenant, and with
-        ``run_id = capsule_id`` unless it carries its own. A body ``tenant_id`` or an
-        event ``tenant`` naming another tenant fails the whole batch with ``403``;
-        nothing is ingested. A malformed event (no ``event_type``, a field of the
+        ``run_id = capsule_id`` unless it carries its own. A body ``tenant_id``, or an
+        event ``tenant`` or ``tenant_id``, naming another tenant fails the whole batch
+        with ``403``; nothing is ingested. A malformed event (no ``event_type``, a field of the
         wrong type, a token count out of range) fails it with ``422`` before any
         event is handled, so nothing is ingested then either.
 
@@ -442,14 +445,30 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
         if body.tenant_id is not None and body.tenant_id != principal.tenant:
             raise _tenant_mismatch(principal, body.tenant_id)
         enriched = []
-        for event in body.events:
+        for index, event in enumerate(body.events):
             # exclude_unset: an absent optional field stays absent, as the client sent it.
             enriched_ev = event.model_dump(exclude_unset=True)
             claimed = enriched_ev.get("tenant", principal.tenant)
             if claimed != principal.tenant:
                 raise _tenant_mismatch(principal, claimed)
+            # null is how an envelope says "no tenant"; "" says as little.
+            claimed = enriched_ev.get("tenant_id") or principal.tenant
+            if claimed != principal.tenant:
+                raise _tenant_mismatch(principal, claimed)
             enriched_ev.setdefault("run_id", body.capsule_id)
             enriched_ev["tenant"] = principal.tenant
+            if bad := invalid_fields(enriched_ev):
+                raise RequestValidationError(
+                    [
+                        {
+                            "type": "value_error",
+                            "loc": ("body", "events", index, *name.split(".")),
+                            "msg": "Value error, not a value this field can store",
+                            "input": None,
+                        }
+                        for name in bad
+                    ]
+                )
             enriched.append(enriched_ev)
 
         # Off the event loop: a blocking insert here stalled every request, /health too.

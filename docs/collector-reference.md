@@ -92,6 +92,105 @@ with an error that names the stream, `NOVA_NATS_STREAM` and the `NOVA_EVIDENCE` 
 server ...` and exits 1, and `NATSJetStreamConsumer.start()` raises
 `EvidenceStreamNotFoundError`. Neither falls back to another stream.
 
+## What the accumulators store of an event
+
+*(Experimental.)* `DuckDBAccumulator` and `ClickHouseAccumulator` read an event the same way, into
+the table `capsule_events`. An event is either flat, as `POST /capsule` takes it, or an Event
+Envelope v1, which `nova capture --emit-spool` writes. A flat field wins when an event has both.
+
+| Stored | Flat event | Envelope |
+|---|---|---|
+| Tenant | `tenant` | `tenant_id` |
+| Time | `ts` | `started_at` |
+| Model | `model_id` or `model` | `payload.model_id` or `payload.model` |
+| Tool | `tool_name` | `payload.tool_name` |
+| Tokens | `tokens_in`, `tokens_out`, `tokens_total` | `payload.input_tokens`, `payload.output_tokens`, or the same two in `payload.usage` |
+
+The payload is read for model calls (`model_call`, `ModelCallCompleted`, `ModelCallFailed`) and
+tool calls (`tool_call`, `ToolCallCompleted`, `ToolCallFailed`) only. A time that cannot be read is
+replaced by the time of ingestion, with a warning. DuckDB has no column for `tokens_total` alone.
+
+**An event that names no tenant.** It is stored under the tenant `(unknown)`, with a warning that
+gives the number of such events, and no tenant's usage or cost contains it. The same holds when
+`tenant` and `tenant_id` name two different tenants, and for lineage edges. Do not give a tenant
+this name.
+
+- **This applies to every event of `nova capture --emit-spool`:** capture has no tenant setting, so
+  it writes `tenant_id: null`. For their usage, ask for that tenant:
+  `store.query_cost_report("(unknown)", start, end)`.
+- `POST /capsule` stores every event under the collector's own tenant (`NOVA_COLLECTOR_TENANT`), so
+  nothing is unknown there. It refuses an event that names another tenant with `403`.
+- `nova serve` reports the tenant `default` from a DuckDB store and gives the number of model calls
+  left out as `unknown_tenant_calls`. `ClickHouseAccumulator.aggregate_cost_report` and
+  `nova insights --cost-db` add all tenants together, the unknown one included.
+
+**Cost of captured calls.** The envelope has the token counts of a call, but not its cached tokens
+or a cost the provider reported. `query_cost_report` therefore prices all input tokens at the full
+input price. `nova cost estimate` reads the capsule, which has both.
+
+### Events stored up to v0.123.0
+
+Both accumulators read the flat fields only. Each envelope was stored under the tenant `default`,
+at the time of ingestion, without its model, tool or tokens, and without a warning. So its calls
+and cost are missing from every report, `default` holds events of other tenants, and a selection by
+time or tenant (a report, an export, a deletion) takes the wrong rows. The `run_id` and
+`event_type` are right. These rows are not changed for you.
+
+To find them in DuckDB (in ClickHouse, use `model_id IS NULL AND tool_name IS NULL` instead of the
+two comparisons with `''`):
+
+```sql
+SELECT event_type, count(*) AS events, count(DISTINCT run_id) AS runs, min(ts), max(ts)
+FROM capsule_events
+WHERE tenant = 'default' AND model = '' AND tool_name = ''
+  AND event_type IN ('RunStarted', 'RunCompleted', 'RunFailed', 'RunAborted',
+                     'ModelCallCompleted', 'ModelCallFailed',
+                     'ToolCallCompleted', 'ToolCallFailed')
+GROUP BY event_type;
+```
+
+Run it before you store events with a newer version: from then on, a run event (`RunStarted` and
+the others) of a tenant that is really named `default` matches as well.
+
+`nova collector rebuild` does not correct them: it writes files and does not open a database. The
+stream still has the original events, for as long as it keeps them, so you can fill a **new**
+database from those files. Do not fill the old one: its rows stay, and the events would be there
+twice.
+
+```bash
+nova collector rebuild --target ./rebuilt
+```
+
+```python
+import asyncio
+import json
+from pathlib import Path
+
+from novafabric.evidence_fabric import DuckDBAccumulator, EventQueueConsumer
+
+
+async def refill(partitions: Path, database: Path) -> None:
+    store = DuckDBAccumulator(database)
+    consumer = EventQueueConsumer(store)
+    await consumer.start()
+    for partition in sorted(partitions.glob("*.jsonl")):
+        if partition.stem == "_unattributed":  # no run_id: they cannot be stored
+            continue
+        with partition.open(encoding="utf-8") as lines:
+            for line in lines:
+                await consumer.publish(json.loads(line))
+    await consumer.stop()
+    print(consumer.stats)  # "errors" and "dead_letter" must be 0
+
+
+asyncio.run(refill(Path("rebuilt"), Path("evidence-new.duckdb")))
+```
+
+For ClickHouse, create an empty database, name it in `NOVA_CLICKHOUSE_DB`, and use
+`ClickHouseAccumulator()` as the store. Events that name no tenant go under `(unknown)` here too.
+When the stream no longer has the events, delete the rows found above, or leave them: no report
+counts them as a call.
+
 ## Building
 
 You need Go 1.27.0 or newer (see `collector/go.mod`).

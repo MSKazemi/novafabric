@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -70,3 +71,22 @@ def test_a_run_duckdb_does_not_hold_gets_no_other_runs_cost(client: TestClient) 
     body = _report(client, "?run_id=run-z")
     assert body["backend"] == "capsules"
     assert body["by_model"] == []
+
+
+def test_calls_of_an_unknown_tenant_are_named_and_not_added(
+    client: TestClient, tmp_path: Path
+) -> None:
+    before = _report(client, "")
+    assert "unknown_tenant_calls" not in before["aggregate"]["notes"]
+    envelope = {
+        "run_id": "run-c",
+        "event_type": "ModelCallCompleted",
+        "tenant_id": None,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "payload": {"model_id": "gpt-4o", "input_tokens": 500, "output_tokens": 5},
+    }
+    with DuckDBAccumulator(tmp_path / "evidence.duckdb") as acc:
+        acc.ingest_capsule_events([envelope, envelope])
+    after = _report(client, "")
+    assert after["totals"] == before["totals"]
+    assert after["aggregate"]["notes"]["unknown_tenant_calls"] == 2

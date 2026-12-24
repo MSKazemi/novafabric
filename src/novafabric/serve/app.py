@@ -9069,8 +9069,12 @@ def create_app(
         # promise that cost data needs no external infrastructure.
         _by_model_raw: dict[str, Any] = {}
         _unreadable: list[str] = []  # runs the capsule scan could not read
+        _unknown_tenant_calls = 0  # DuckDB rows whose event named no tenant
         _backend = "duckdb"
         try:
+            from novafabric.evidence_fabric._event_fields import (
+                UNKNOWN_TENANT,  # noqa: PLC0415
+            )
             from novafabric.evidence_fabric.duckdb_accumulator import (
                 DuckDBAccumulator,  # noqa: PLC0415
             )
@@ -9084,17 +9088,21 @@ def create_app(
             _end = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
             _start = _end - _dt.timedelta(days=days)
 
-            def _duckdb_query() -> dict[str, Any]:
+            def _duckdb_query() -> tuple[dict[str, Any], int]:
                 with DuckDBAccumulator(_duckdb_path) as _acc:
-                    return _acc.query_cost_report(
-                        tenant="default",
-                        start=_start,
-                        end=_end,
-                        run_id=run_id or None,  # "?run_id=" means every run
+                    mine, unknown = (
+                        _acc.query_cost_report(
+                            tenant=tenant,
+                            start=_start,
+                            end=_end,
+                            run_id=run_id or None,  # "?run_id=" means every run
+                        )
+                        for tenant in ("default", UNKNOWN_TENANT)
                     )
+                    return mine, sum(int(v["calls"]) for v in unknown.values())
 
-            _by_model_raw = await asyncio.get_event_loop().run_in_executor(
-                None, _duckdb_query
+            _by_model_raw, _unknown_tenant_calls = (
+                await asyncio.get_event_loop().run_in_executor(None, _duckdb_query)
             )
         except Exception as exc:  # noqa: BLE001 — duckdb is an optional extra
             logger.debug("cost/report: DuckDB backend unavailable: %s", exc)
@@ -9236,6 +9244,9 @@ def create_app(
         else:
             cost_total = round(total_cost, 6)
             notes: dict[str, Any] = {"backend": _backend}
+            if _unknown_tenant_calls and _backend == "duckdb":
+                # In no tenant's total, this one included, so it is said here.
+                notes["unknown_tenant_calls"] = _unknown_tenant_calls
             if unpriced_calls:
                 notes["unpriced_models"] = unpriced
                 notes["unpriced_calls"] = unpriced_calls

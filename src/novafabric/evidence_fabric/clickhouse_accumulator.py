@@ -28,9 +28,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 from novafabric.evidence_fabric._event_fields import (
-    event_model,
+    analytic_fields,
+    event_tenant,
     event_time,
-    event_tokens_total,
+    unknown_tenant_warning,
 )
 
 logger = logging.getLogger(__name__)
@@ -148,9 +149,9 @@ class ClickHouseAccumulator:
     def ingest_edges(self, edges: list[dict[str, Any]]) -> int:
         """Bulk-insert lineage edges into ClickHouse.
 
-        Each dict must contain ``from_ref``, ``to_ref``, ``edge_type``,
-        ``tenant``.  Optional: ``created_at`` (read as an event's ``ts`` is),
-        ``meta`` (str or dict, JSON-serialized if dict).
+        Each dict must contain ``from_ref``, ``to_ref``, ``edge_type``, and should name
+        its ``tenant`` (see :meth:`ingest_events`).  Optional: ``created_at`` (read as
+        an event's ``ts`` is), ``meta`` (str or dict, JSON-serialized if dict).
 
         Returns:
             Number of rows inserted.
@@ -178,7 +179,7 @@ class ClickHouseAccumulator:
                     e["from_ref"],
                     e["to_ref"],
                     e["edge_type"],
-                    e.get("tenant", "default"),
+                    event_tenant(e),
                     meta,
                     created_at or now,
                 ]
@@ -196,17 +197,22 @@ class ClickHouseAccumulator:
                 "got the ingest time",
                 unreadable,
             )
+        tenants = [row[3] for row in rows]
+        if warning := unknown_tenant_warning("ClickHouseAccumulator", tenants, "edge"):
+            logger.warning(warning)
         return len(edges)
 
     def ingest_events(self, events: list[dict[str, Any]]) -> int:
         """Bulk-insert capsule events into ClickHouse.
 
-        Each dict must contain ``run_id``, ``event_type``, ``tenant``.
+        Each dict must contain ``run_id`` and ``event_type``, and should name its
+        ``tenant``: one that does not is stored for the tenant ``(unknown)``, with a warning.
         Optional: ``model_id`` or ``model`` (str), ``tool_name`` (str), ``ts``
         (datetime or ISO-8601 string; the ingest time when missing, unreadable or
         outside 1900-2299), and
-        ``tokens_total`` or ``tokens_in``/``tokens_out`` (int) — read like the DuckDB
-        accumulator reads them (:mod:`novafabric.evidence_fabric._event_fields`).
+        ``tokens_total`` or ``tokens_in``/``tokens_out`` (int). An Event Envelope v1 is
+        read from its own fields (``tenant_id``, ``started_at``, ``payload``) — both like
+        the DuckDB accumulator (:mod:`novafabric.evidence_fabric._event_fields`).
 
         Returns:
             Number of rows inserted.
@@ -222,17 +228,18 @@ class ClickHouseAccumulator:
         unreadable_ts = 0
         rows = []
         for ev in events:
-            ts = _datetime64(ev.get("ts"))
-            if ts is None and ev.get("ts") is not None:
+            fields = analytic_fields(ev)
+            ts = _datetime64(fields.time)
+            if ts is None and (fields.time is not None or fields.time_unreadable):
                 unreadable_ts += 1
             rows.append(
                 [
                     ev["run_id"],
                     ev["event_type"],
-                    event_model(ev),
-                    ev.get("tool_name"),
-                    ev.get("tenant", "default"),
-                    event_tokens_total(ev),
+                    fields.model,
+                    fields.tool_name,
+                    fields.tenant,
+                    fields.tokens_total,
                     ts or now,
                 ]
             )
@@ -257,6 +264,9 @@ class ClickHouseAccumulator:
                 "ingest time",
                 unreadable_ts,
             )
+        tenants = [row[4] for row in rows]
+        if warning := unknown_tenant_warning("ClickHouseAccumulator", tenants, "event"):
+            logger.warning(warning)
         return len(events)
 
     # ------------------------------------------------------------------
@@ -273,6 +283,8 @@ class ClickHouseAccumulator:
 
     def aggregate_cost_report(self, since_iso: str) -> list[dict[str, Any]]:
         """Return per-model call count and total tokens since a given timestamp.
+
+        Over every tenant together, the events that named none included.
 
         Replaces the stub in ``nova cost report`` when ClickHouse is active.
 
