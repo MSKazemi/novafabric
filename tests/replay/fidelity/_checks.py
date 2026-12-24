@@ -264,6 +264,8 @@ def control_claims(name: str) -> tuple[str, ...] | None:
         return ("model",)  # S6b: the recording makes model calls; its file step is replay-only
     if kind in ("drop-response", "force-live", "mutated-output", "extra-live-call"):
         sid = arg or "S1"
+    elif arg in SCENARIOS:
+        sid = arg
     else:
         sid = {
             "tool-not-served": "S3",

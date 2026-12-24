@@ -420,7 +420,7 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/golden-venv/bin/python" \
             -c "$RUNNER_TEMP/constraints.txt" "$RUNNER_TEMP"/dist/novafabric-*.whl \
             openai pytest pytest-timeout pyyaml mcp boto3 ollama openai-agents \
-            langchain-core langgraph
+            langchain-core langgraph google-adk
           "$RUNNER_TEMP/golden-venv/bin/python" -c \
             "import novafabric; assert 'site-packages' in novafabric.__file__, novafabric.__file__"
           # The walkthrough still exits 0 without some packaged data, so check every

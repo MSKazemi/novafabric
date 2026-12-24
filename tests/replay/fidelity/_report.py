@@ -87,7 +87,9 @@ ORACLE_SCOPE = (
     "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a "
     f"loopback model server ({_MODEL_SERVER_LIST}), plus a canary string in the workload "
     "output. Other providers and "
-    "frameworks (ADK) are not scored here. LangGraph is scored only for one native wrap() "
+    "frameworks are not scored here. Google ADK is scored only for one function tool through "
+    "the tool plugin under Runner.run_async, not streamed, with a model class of the workload "
+    "over the OpenAI SDK, not ADK's own Gemini classes. LangGraph is scored only for one native wrap() "
     "adapter capsule with one unwrapped @tool at forensic level; the engine compares no process "
     "output for it, so it is never counted as faithful. The OpenAI Agents SDK is scored only for "
     "one wrap_tools function tool under Runner.run_sync on the Responses API, not streamed, and "
@@ -126,8 +128,8 @@ ORACLE_SCOPE = (
 #: ``test_fidelity_bedrock_converse.py`` (S18) and
 #: ``test_fidelity_bedrock_conversestream.py`` (S19) and
 #: ``test_fidelity_ollama_sdk.py`` (S20) and
-#: ``test_fidelity_openai_agents.py`` (S21), ``test_fidelity_errors_and_wire.py`` (S22-S24)
-#: and ``test_fidelity_langgraph_adapter.py`` (S25).
+#: ``test_fidelity_openai_agents.py`` (S21), ``test_fidelity_errors_and_wire.py`` (S22-S24),
+#: ``test_fidelity_langgraph_adapter.py`` (S25) and ``test_fidelity_google_adk.py`` (S26).
 _NOT_FAITHFUL_LIVE = frozenset({"live-reported", "live-unreported"})
 REQUIRED_CONTROLS: dict[str, frozenset[str]] = {
     "drop-response": frozenset({"refused", "diverged"}),
@@ -165,6 +167,9 @@ for _control in ("drop-response", "force-live", "mutated-output"):
         REQUIRED_CONTROLS[f"{_control}:{_sid}"] = REQUIRED_CONTROLS[_control]
 for _control in ("drop-response", "force-live", "mutated-output"):
     REQUIRED_CONTROLS[f"{_control}:S25"] = REQUIRED_CONTROLS[_control]
+    REQUIRED_CONTROLS[f"{_control}:S26"] = REQUIRED_CONTROLS[_control]
+REQUIRED_CONTROLS["tool-live:S26"] = _NOT_FAITHFUL_LIVE
+REQUIRED_CONTROLS["drop-tool-record:S26"] = frozenset({"diverged"})
 REQUIRED_CONTROLS["tool-live:S25"] = _NOT_FAITHFUL_LIVE
 REQUIRED_CONTROLS["facet-removed:S25"] = frozenset({"refused"})
 REQUIRED_CONTROLS["entry-changed:S25"] = frozenset({"refused"})
