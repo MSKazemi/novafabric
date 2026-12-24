@@ -42,8 +42,13 @@ HOST = "127.0.0.1:4321"
 BEARER = {"host": HOST, "authorization": f"Bearer {TOKEN}"}
 VIEWER_BEARER = {"host": HOST, "authorization": f"Bearer {VIEWER}"}
 RECHECK_ENV = "NOVA_SERVE_STREAM_RECHECK_SECONDS"
-#: How long a test waits for a stream to end before calling it still open.
+#: How long a test waits for a stream to end before calling it still open. Well under the
+#: 15 s default interval, so an app that ignores the interval a test sets fails.
 WAIT_S = 3.0
+#: How long a test waits for a response to begin. No test is about how fast that is, and
+#: the first request on a new app prepares its routes on the event loop (FastAPI does it
+#: lazily), which alone has outlasted WAIT_S on a loaded machine. Only stops a hang.
+START_S = 60.0
 
 SSE_STREAMS = ["/api/runs/stream", "/metrics/stream"]
 STREAM_NAMES = {"/api/runs/stream": "runs", "/metrics/stream": "metrics"}
@@ -142,7 +147,7 @@ class Stream:
             self.body += message.get("body", b"")
 
     async def started(self) -> int:
-        await asyncio.wait_for(self._started.wait(), WAIT_S)
+        await asyncio.wait_for(self._started.wait(), START_S)
         return self.status
 
     async def ends_within(self, seconds: float) -> bool:
