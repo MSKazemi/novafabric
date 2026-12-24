@@ -59,7 +59,7 @@ from novafabric.capture._content_projection import WITHHELD_TEXT
 from novafabric.capture._tool_codec import MUTATION_CLASSES
 from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.run_settings import run_settings
-from novafabric.capture.secrets import cut_after_redaction
+from novafabric.capture.secrets import cut_after_redaction, redact_secrets_in_text
 from novafabric.policies.capture_level import PAYLOAD_LEVELS
 
 __all__ = [
@@ -711,7 +711,9 @@ def _resolve_for_record(
             "resolution": resolution,
         }
     except Exception as exc:  # noqa: BLE001 — capture must never block the workload
-        logger.warning("%s: %r not resolved (%s)", caller, ref, type(exc).__name__)
+        # The record is scanned at finalization; the log is not.
+        shown = redact_secrets_in_text(ref)
+        logger.warning("%s: %r not resolved (%s)", caller, shown, type(exc).__name__)
         resolution, status, template = None, None, None
         # No `asset_ref`: an alias must not become a lineage node.
         line = {"requested_ref": ref, "registry": "local", "resolved_version": "unknown"}

@@ -36,3 +36,21 @@ export function cutLabel(name: string, shown: number, total: number, parts = 1):
   ];
   return notes.length > 0 ? `${name} (${notes.join(', ')})` : name;
 }
+
+/**
+ * The Langfuse prompt an imported call carries, as the sender stated it, or null.
+ * NovaFabric did not look it up, so the text says so. The name and version are
+ * read as a pair: one spelling's version is not joined to the other's name.
+ */
+export function statedPrompt(record: Obj): string | null {
+  const stated = record['otlp.unmapped'];
+  if (typeof stated !== 'object' || stated === null) return null;
+  for (const prefix of ['langfuse.observation.prompt', 'langfuse.prompt']) {
+    const name = (stated as Obj)[`${prefix}.name`];
+    if (typeof name !== 'string' || name === '') continue;
+    const version = (stated as Obj)[`${prefix}.version`];
+    const known = Number.isInteger(version) || (typeof version === 'string' && version !== '');
+    return `Langfuse prompt ${name}, ${known ? `version ${version}` : 'version not stated'} (stated by the source, not checked)`;
+  }
+  return null;
+}

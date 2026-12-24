@@ -35,9 +35,11 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   ``NOVA_CAPTURE_LEVEL=forensic`` (or ``air_gapped``) stores the values and
   lists their digests under ``otlp.content_digests``. Content is carried over
   only when present in the span; nothing is fabricated.
+- A model span's Langfuse prompt name and version (``content_gate.SOURCE_PROMPT_KEYS``)
+  are carried under ``otlp.unmapped`` as the sender stated them. Nothing checks them.
 - Unknown ``gen_ai.*`` / ``novafabric.*`` attributes that are kept are carried
   under the event's ``otlp.unmapped`` key and enumerated in the result;
-  other-namespace span attributes are dropped but their keys are enumerated, and
+  attributes of any other namespace are dropped but their keys are enumerated, and
   so are content keys on a tool or agent span, which no record carries.
 - A NeMo Guardrails rail span or an OpenInference ``GUARDRAIL`` span that
   blocked, failed, or does not say it passed becomes a ``GuardrailEvaluated``
@@ -129,6 +131,7 @@ from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
     MAX_NAME_CHARS,
     MAX_SCANNED_NAME_CHARS,
+    SOURCE_PROMPT_KEYS,
     STATUS_MESSAGE_FIELD,
     WITHHELD_ERROR_MESSAGE,
     WITHHELD_RECORD_KEY,
@@ -1124,9 +1127,10 @@ def _split_unknown(
     result: GenAIIngestResult,
     *,
     preserved: bool = True,
+    also: frozenset[str] = frozenset(),
     content: _EventContent | None = None,
 ) -> dict[str, Any]:
-    """Partition unknown attributes: gen_ai./novafabric. carried, rest enumerated.
+    """Partition unknown attributes: gen_ai./novafabric. and *also* carried, rest enumerated.
 
     ``preserved=False`` is for a span kind whose attributes are not written anywhere
     (an agent span contributes only its name and provider): its unknown keys are
@@ -1139,7 +1143,7 @@ def _split_unknown(
     for key, value in attrs.items():
         if key in _KNOWN_KEYS:
             continue
-        if preserved and key.startswith(("gen_ai.", "novafabric.")):
+        if preserved and (key in also or key.startswith(("gen_ai.", "novafabric."))):
             _carry(key, value, unmapped, content, result)
         else:
             result.dropped_keys.append(key)
@@ -1540,7 +1544,9 @@ def _map_spans(
         for key in sorted(passthrough & attrs.keys()):
             # Content keys land here only when the span carried them (ADR-0021).
             event[key] = attrs[key]
-        unmapped = _split_unknown(attrs, result, content=gate)
+        # Langfuse links a prompt to a generation only.
+        also = SOURCE_PROMPT_KEYS if kind == "model" else frozenset()
+        unmapped = _split_unknown(attrs, result, also=also, content=gate)
         for key in _USAGE_KEYS:
             if key not in event:
                 continue
