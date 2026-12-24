@@ -131,6 +131,9 @@ class MlflowPublishReceipt(BaseModel):
     status: PublishStatus
     experiment_id: str
     mlflow_run_id: str | None = None
+    #: How many active runs of the experiment had this capsule's tags, if one was found
+    #: (at most 100 are read). With more than one, ``mlflow_run_id`` is only one of them.
+    matching_runs: int | None = None
     mlflow_source: str | None = None
     capsule_run_id: str
     capsule_digest: str
@@ -253,11 +256,16 @@ def publish_run(
     if client is None and not dry_run:
         raise MlflowLinkError("dry_run=False needs a client or a tracking_uri")
 
-    def receipt(status: PublishStatus, mlflow_run_id: str | None = None) -> MlflowPublishReceipt:
+    def receipt(
+        status: PublishStatus,
+        mlflow_run_id: str | None = None,
+        matching_runs: int | None = None,
+    ) -> MlflowPublishReceipt:
         return MlflowPublishReceipt(
             status=status,
             experiment_id=experiment_id,
             mlflow_run_id=mlflow_run_id,
+            matching_runs=matching_runs,
             mlflow_source=_describe_source(tracking_uri),
             capsule_run_id=capsule_run_id,
             capsule_digest=digest,
@@ -310,8 +318,8 @@ def _publish_to(
         return receipt("run_unavailable")
     if active:
         if unfinished and ours and not dry_run and not _end_record(client, run_id):
-            return receipt("terminate_failed", run_id)
-        return receipt("already_published", run_id)
+            return receipt("terminate_failed", run_id, len(active))
+        return receipt("already_published", run_id, len(active))
     if found:
         return receipt("run_deleted")
     if dry_run:
