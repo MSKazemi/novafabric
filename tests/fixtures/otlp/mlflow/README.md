@@ -1,13 +1,13 @@
 # MLflow OTLP payloads
 
-**These payloads are written by hand. They were not recorded from MLflow.** They follow the
-attribute mapping read in the MLflow 3.19.0 source (`mlflow/tracing/processor/otel.py`,
-`mlflow/tracing/export/genai_semconv/`). All content is synthetic (`CANARY-*`).
+Recorded on 2026-12-24 from the OTLP/HTTP protobuf exporter of MLflow 3.19.0 with
+[`generate.py`](generate.py), which says how to record them again. Each file is one request body as
+received. All content is synthetic (`CANARY-*`); no model was called.
 
-| File | Models an export with |
+| File | Exported with |
 |---|---|
-| `handwritten-genai-semconv.json` | `MLFLOW_ENABLE_OTEL_GENAI_SEMCONV=true` |
-| `handwritten-mlflow-default.json` | that variable unset (MLflow's default) |
+| `genai-semconv.pb` | `MLFLOW_ENABLE_OTEL_GENAI_SEMCONV=true` |
+| `mlflow-default.pb` | that variable unset (MLflow's default) |
 
-They prove how the ingest treats these attributes, not that MLflow sends them.
-`generate.py` is meant to replace them with a recording; **it has not been run yet.**
+They show what this MLflow release sends for these five spans. Other releases, span types and
+autologging integrations can differ.
