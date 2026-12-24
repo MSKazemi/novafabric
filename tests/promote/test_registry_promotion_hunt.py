@@ -36,7 +36,7 @@ from novafabric.promote.predicates import (
 )
 from novafabric.promote.verifier import verify_sod
 from novafabric.registry import labels, protected_labels, service
-from novafabric.registry.store import get_connection
+from novafabric.registry.store import get_connection, record_status_change, spec_digest
 from novafabric.spec.models import AssetStatus
 from novafabric.spec.validator import validate_spec
 from novafabric.trust import keyring
@@ -525,3 +525,75 @@ def test_a_label_on_an_archived_version_says_so(
     assert cli("status", "t").count("archived") == 2
     assert "archived" in cli("set", "t", "prod", "2.0.0")
     assert "archived" in cli("set", "t", "canary", "2.0.0")
+
+
+def _steps(tmp_path: Path, db: Path, steps: str) -> list[str]:
+    """Run ``+N`` (register and promote N.0.0), ``<`` (rollback), ``<N`` (``--to N.0.0``)."""
+    restored = []
+    for step in steps.split():
+        version = f"{step[1:]}.0.0" if step[1:] else None
+        if step[0] == "+":
+            assert version is not None
+            _register(tmp_path, db, version)
+            service.promote_asset("t", version, AssetStatus.production, "ci", db_path=db)
+        else:
+            done = service.rollback_asset("t", version, actor="sre", db_path=db)
+            restored.append(done["restored_version"][0])
+    return restored
+
+
+@pytest.mark.parametrize(
+    ("steps", "restored"),
+    [
+        ("+1 +2 +3 < <3 <", "232"),  # the reported case: 2 was good all along
+        ("+1 +2 +3 < <3 < <", "2321"),  # rolled back again: 3 is withdrawn again
+        ("+1 +2 +3 < <3 <2 <", "2321"),  # an undo of the undo withdraws 3 again
+        ("+1 +2 +3 < <3 <2 <3 <", "23232"),
+        ("+1 +2 +3 < <", "21"),  # twice in a row
+        ("+1 +2 +3 < < <2 <", "2121"),  # undo of the second only: 3 stays withdrawn
+        ("+1 +2 +3 < < <3 <", "2131"),  # undo of both: 2 stays withdrawn by the second
+        ("+1 +2 +3 < +4 <", "22"),
+        ("+1 +2 +3 < <3 +4 < <", "2332"),
+        # 4 was promoted after the first rollback: replacing it by the withdrawn 3
+        # is no undo of anything 4 stood in for, so 4 must not come back.
+        ("+1 +2 +3 < +4 <3 <", "232"),
+        ("+1 +2 +3 < +4 < <4 <", "2242"),
+    ],
+)
+def test_a_rollback_after_an_undo_restores_the_version_that_was_good(
+    tmp_path: Path, db: Path, steps: str, restored: str
+) -> None:
+    assert "".join(_steps(tmp_path, db, steps)) == restored
+
+
+@pytest.mark.parametrize("steps", ["+1 +2 <", "+1 +2 +3 < <"])
+def test_only_withdrawn_versions_left_is_a_refusal(
+    tmp_path: Path, db: Path, steps: str
+) -> None:
+    _steps(tmp_path, db, steps)
+    with pytest.raises(service.RollbackError, match="earlier rollback withdrew"):
+        service.rollback_asset("t", None, actor="sre", db_path=db)
+
+
+@pytest.mark.parametrize("via", ["rollback", None])
+def test_a_history_that_cannot_tell_refuses_and_asks_for_a_version(
+    tmp_path: Path, db: Path, via: str | None
+) -> None:
+    """2.0.0 was archived by a writer that left no restore row, or no row at all."""
+    _steps(tmp_path, db, "+1 +2 +3")
+    conn = get_connection(db)
+    row = conn.execute("SELECT * FROM assets WHERE version = '2.0.0'").fetchone()
+    conn.execute("UPDATE assets SET status = 'archived' WHERE version = '2.0.0'")
+    if via is not None:
+        record_status_change(
+            conn, asset_name="t", version="2.0.0", from_status="production",
+            to_status="archived", changed_at=row["promoted_at"], changed_by="old",
+            via=via, asset_id=row["id"], spec_sha256=spec_digest(row["spec_json"]),
+        )
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(service.RollbackError, match="--to"):
+        service.rollback_asset("t", None, actor="sre", db_path=db)
+    assert service.get_asset("t", "3.0.0", db_path=db)["status"] == "production"
+    assert _steps(tmp_path, db, "<2") == ["2"]

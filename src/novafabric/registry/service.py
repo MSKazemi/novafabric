@@ -1492,20 +1492,66 @@ def _production_history(conn: sqlite3.Connection, name: str) -> list[str]:
     return versions
 
 
-def _withdrawn_by_rollback(conn: sqlite3.Connection, name: str) -> set[str]:
-    """Versions of *name* whose latest status change is a rollback archiving them."""
-    latest: dict[str, sqlite3.Row] = {}
+def _withdrawn_by_rollback(
+    conn: sqlite3.Connection, name: str
+) -> tuple[set[str], set[str]]:
+    """``(withdrawn, unclear)``: versions of *name* a rollback must not pick by itself.
+
+    A rollback withdraws the version it archives, until that version enters
+    production again. The exception is an undo: a rollback to a version that is
+    itself withdrawn says the earlier rollback was the mistake, so the version
+    that rollback had put in its place is archived but not withdrawn. Only that
+    stand-in is excused (directly, or as the last of several rollbacks in a row).
+    A version promoted since the earlier rollback is withdrawn like any other,
+    even when the rollback that archives it restores a withdrawn version.
+
+    *unclear* holds archived versions whose history does not say how they left
+    production: a rollback row without the restore row written with it, or no
+    row at all because another release or tool changed the status.
+    """
+    stand_in: dict[str, str] = {}  # withdrawn version -> the version restored instead
+    entered_via: dict[str, str] = {}
+    last_status: dict[str, str] = {}
+    unclear: set[str] = set()
+    archiving: sqlite3.Row | None = None  # a rollback's first row, until its second
     for h in conn.execute(
-        "SELECT version, to_status, via FROM asset_status_history "
+        "SELECT version, to_status, via, changed_at FROM asset_status_history "
         "WHERE asset_name = ? ORDER BY id",
         (name,),
     ):
-        latest[str(h["version"])] = h
-    return {
-        version
-        for version, h in latest.items()
-        if h["via"] == "rollback" and h["to_status"] == AssetStatus.archived.value
-    }
+        version, via = str(h["version"]), str(h["via"])
+        last_status[version] = str(h["to_status"])
+        restoring = h["to_status"] == AssetStatus.production.value
+        if archiving is not None:
+            left = str(archiving["version"])
+            if (
+                restoring
+                and via.startswith("rollback")
+                and h["changed_at"] == archiving["changed_at"]
+            ):
+                undone = stand_in.get(version)
+                while undone is not None and undone != left:
+                    undone = stand_in.get(undone)
+                if undone is None or not entered_via.get(left, "").startswith("rollback"):
+                    stand_in[left] = version
+            else:
+                unclear.add(left)
+            archiving = None
+        if restoring:
+            stand_in.pop(version, None)
+            unclear.discard(version)
+            entered_via[version] = via
+        elif via == "rollback" and h["to_status"] == AssetStatus.archived.value:
+            archiving = h
+    if archiving is not None:
+        unclear.add(str(archiving["version"]))
+    for a in conn.execute(
+        "SELECT version FROM assets WHERE name = ? AND status = ?",
+        (name, AssetStatus.archived.value),
+    ):
+        if last_status.get(str(a["version"])) != AssetStatus.archived.value:
+            unclear.add(str(a["version"]))
+    return set(stand_in), unclear
 
 
 def _choose_rollback(
@@ -1551,10 +1597,16 @@ def _choose_rollback(
             )
     else:
         target_row = None
-        withdrawn = _withdrawn_by_rollback(conn, name)
+        withdrawn, unclear = _withdrawn_by_rollback(conn, name)
         for v in previously_production:
             if v == current_version or v in withdrawn:
                 continue
+            if v in unclear:
+                raise RollbackError(
+                    f"The status history of '{name}@{v}' does not say whether it was "
+                    "withdrawn, so it is not chosen automatically; nothing was written. "
+                    "Name the version to restore with --to <version>."
+                )
             target_row = conn.execute(
                 "SELECT * FROM assets WHERE name = ? AND version = ?",
                 (name, v),
@@ -1603,7 +1655,9 @@ def rollback_asset(
         target_version: Explicit version to restore. If ``None``, the most recent
             version with production history, other than the current one, is used;
             no other version is ever chosen automatically. A version an earlier
-            rollback withdrew is skipped: only naming it restores it.
+            rollback withdrew is skipped: only naming it restores it, and the
+            version that rollback had restored stays eligible. A version whose
+            history does not say whether it was withdrawn is refused.
         actor: Operator identity written to the audit trail and ``promoted_by``.
         db_path: Override the registry DB path.
         policy_subject: The authenticated identity the policy sees for a gated
