@@ -8,8 +8,9 @@ when you need to go back. Labels follow the
 
 > **Before every upgrade: take a backup.** The
 > [Backup & Restore Runbook](backup-restore.md) is the authoritative
-> procedure (`nova backup create` for local installs, `pg_dump` for server
-> mode). Its cadence table says it plainly: back up *before upgrades,
+> procedure (`nova backup create` for local installs, `nova backup create
+> --profile pg` for server mode; `pg_dump` alone misses the API keys, SCIM users
+> and capsules in the server's home). Its cadence table says it plainly: back up *before upgrades,
 > always*. A verified backup is also the only fully supported downgrade path
 > (§7).
 
@@ -37,8 +38,9 @@ applied.
 
 What this buys you as an operator:
 
-1. The standard upgrade "**migrate the schema, then roll the writer**" is
-   safe, with a bounded write-unavailability window.
+1. The standard upgrade (§3) is safe, with a bounded write-unavailability window. A
+   migration that the previous release cannot write through is an exception and is named
+   in §4c and §6; MetadataStore `v006` is one.
 2. **Rolling the code back one minor version without rolling back the schema
    is safe only if the release added no migration, on the registry track or on
    the MetadataStore track.** The previous minor does not know a new revision:
@@ -89,20 +91,30 @@ see §4a.
 **Status: experimental** (server mode itself is experimental).
 
 The supported topology is a **single writer** (ADR-0180), so the sequence is
-strictly: back up → migrate schema → roll the one writer.
+strictly: back up → stop the writer → upgrade the package → migrate the schema → start the
+new writer.
+
+Stop the server **before** `pip install -U` in the same environment. A running server loads
+some modules only when it first needs them, so after the files change it mixes the two
+releases: in a rehearsal from v0.122.0, a replay on the still running server failed with an
+`ImportError`. To keep the old server up while you migrate, install the new release in a
+second environment (or image) and run the migrations from there. That is safe only for a
+release whose migrations the old writer can use: v0.122.0 cannot store signatures once
+MetadataStore `v006` is applied (§4c), so stop it first.
 
 ```bash
-# 1. Back up (pg_dump; see backup-restore.md §1.2)
+# 1. Back up the database and the server's home (see backup-restore.md §1.2)
 export NOVAFABRIC_POSTGRES_DSN="$NOVA_DSN"   # what nova db upgrade / nova server read
 # `nova backup create` keeps the password out of pg_dump's argv (PGPASSWORD);
 # a raw `pg_dump --dbname="$NOVA_DSN"` would show it to every local user in `ps`.
 nova backup create --profile pg -o pre-upgrade.tar.gz   # reads NOVA_DSN
 
-# 2. Upgrade the package on the server host
+# 2. Stop the server process
+
+# 3. Upgrade the package on the server host
 pip install -U 'novafabric[server]'
 
-# 3. Apply migrations (expand-contract-safe per §1) while the OLD writer
-#    is still running — N code against N+1 schema is within the contract:
+# 4. Apply migrations.
 # Note --track registry: this migrates the registry/server DB the server
 # opens — a bare `nova db upgrade` migrates the separate MetadataStore tier
 # instead (ADR-0211 D5):
@@ -115,11 +127,11 @@ nova db upgrade --track registry --backend postgres    # experimental
 # BEFORE the registry track (§4b):
 #   nova db upgrade --backend postgres
 
-# 4. Roll the writer: stop the old process, start the new one.
+# 5. Start the new server.
 #    Never run two writers at once (ADR-0180 fencing invariant).
 nova server start --backend postgres
 
-# 5. Verify
+# 6. Verify
 nova doctor --check-storage --backend postgres --postgres-dsn "$NOVA_DSN"
 ```
 
@@ -335,9 +347,10 @@ other.
   track) from `nova db upgrade`, or when the store next opens it. If a row has no
   `tenant_id`, which only the tables an older server bootstrapped allow, `v006` and the
   bootstrap stop, say how many there are, and change nothing: give each its tenant or delete
-  it, as a superuser or a role with `BYPASSRLS`. **Old replicas:** from the first start of the
-  new release, a replica still on v0.122.0 cannot store signatures in this table
-  (`InvalidColumnReference`), so stop the old replicas before you start the new ones.
+  it, as a superuser or a role with `BYPASSRLS`. **Old replicas:** once `v006` is applied, by
+  `nova db upgrade` or by the first start of the new release, a replica still on v0.122.0
+  cannot store signatures in this table (`InvalidColumnReference`), so stop the old replicas
+  before you migrate. Its reads, its run records and the `/v0` routes keep working.
   This is an accepted exception to the rule that a migration works with the code of the
   previous minor version ([release process, §0](../release-process.md)): no command or route
   of v0.122.0 or of this release stores signatures through this table. The exception ends with
@@ -554,6 +567,9 @@ These changes were prepared as 0.123.0, which was never tagged or published. Rea
 - **Capture below `forensic`:** A2A content and failed-run error messages are no longer kept.
 - **Workspace-bound keys:** jobs that read stored data or `/metrics` need an unbound key.
 - **Killed captures:** run `nova doctor --recover` before exporting one.
+- **Postgres MetadataStore:** stop v0.122.0 servers before `nova db upgrade` (`v006`, §4c).
+- **Going back** to v0.122.0 needs the backup or one SQL step: see
+  [§7](#back-to-v01220-from-metadatastore-v006).
 
 ### v0.122.0 — broader redaction and stricter evidence checks
 
@@ -719,7 +735,11 @@ server answers `/readyz`, it reads the old runs and writes new ones, and a later
    ([Backup & Restore Runbook](backup-restore.md)), in this order: a newer `nova restore`
    migrates a Postgres database again. What was recorded after the backup is lost. Tested with
    `pg_restore` into a new database, and on SQLite with `nova restore <set> --force`, which
-   keeps the replaced files aside.
+   keeps the replaced files aside. On a server that never sealed a capsule, the
+   `nova restore` of v0.122.0 can end with `Restore FAILED` because `novaseal-merkle.db` `is
+   not a NovaSeal Merkle log (no leaves table)`. If that is the only `✗` and
+   `sqlite3 novaseal-merkle.db .tables` lists `promote_policy` and nothing else, there was no
+   log to verify and the data is restored. Later releases do not report it.
 2. **Undo this one migration by hand**, which keeps what was recorded since. Only for these two
    revisions, and only after a new backup. On Postgres, as the owner of the tables:
 
