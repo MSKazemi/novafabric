@@ -116,7 +116,7 @@ class _InputError(Exception):
 
 
 def _fail(message: str) -> typer.Exit:
-    err_console.print(f"[red]{message}[/red]", soft_wrap=True)
+    err_console.print(f"[red]{escape(message)}[/red]", soft_wrap=True)
     return typer.Exit(2)
 
 

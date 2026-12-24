@@ -153,7 +153,7 @@ def kg_init_cmd(
     """
     require_local_path(path, "--path")
     _open_store(path)
-    console.print(f"[green]KG schema initialised at[/green] {path}")
+    console.print(f"[green]KG schema initialised at[/green] {escape(path)}")
 
 
 def _print_left_out(store: Path) -> None:
@@ -779,7 +779,7 @@ def kg_alias_list_cmd(
 
     if not entries:
         console.print(
-            f"[dim]No aliases registered for canonical name {canonical!r}.[/dim]"
+            f"[dim]No aliases registered for canonical name {escape(repr(canonical))}.[/dim]"
         )
         return
 
@@ -870,8 +870,8 @@ def kg_alias_register_cmd(
     replaced = resolver.register(entry)
     resolver.close()
     console.print(
-        f"[green]Registered:[/green] {alias!r} → {canonical!r} "
-        f"(type={entity_type}, confidence={confidence:.3f})"
+        f"[green]Registered:[/green] {escape(repr(alias))} → {escape(repr(canonical))} "
+        f"(type={escape(entity_type)}, confidence={confidence:.3f})"
     )
     if replaced is not None and replaced.canonical != canonical:
         typer.echo(
@@ -1152,21 +1152,29 @@ def kg_build_provenance_cmd(
         conforms, report = validate_provo(graph)
         if not conforms:
             console.print(
-                f"[red]✗[/red] SHACL validation failed for {capsule_dir.name} "
+                f"[red]✗[/red] SHACL validation failed for {escape(capsule_dir.name)} "
                 f"({triple_count} triples):",
                 highlight=False,
             )
-            console.print(report, highlight=False)
+            console.print(report, highlight=False, markup=False)
             raise typer.Exit(1)
         console.print(
             f"[green]✓[/green] SHACL-valid: {triple_count} PROV-O triples "
-            f"from {capsule_dir.name}"
+            f"from {escape(capsule_dir.name)}"
         )
 
-    serialized = graph.serialize(format=rdf_format)
+    from rdflib.plugin import PluginException
+
+    try:
+        serialized = graph.serialize(format=rdf_format)
+    except PluginException:
+        raise typer.BadParameter(
+            f"{rdf_format!r} is not an RDF serialization; use turtle, nt or json-ld",
+            param_hint="'--format'",
+        ) from None
     if output is not None:
         output.write_text(serialized, encoding="utf-8")
-        console.print(f"[green]✓[/green] provenance graph written: {output}")
+        console.print(f"[green]✓[/green] provenance graph written: {escape(output)}")
     else:
         typer.echo(serialized)
 
@@ -1253,8 +1261,8 @@ def kg_build_cmd(
 
     gate = "SHACL-valid" if result.validated else "unvalidated"
     console.print(
-        f"[green]✓[/green] SPKG built from {capsule_dir.name} ({gate}): "
-        f"{result.triples} PROV-O triples · {result.edges_ingested} LPG edges → {path}"
+        f"[green]✓[/green] SPKG built from {escape(capsule_dir.name)} ({gate}): "
+        f"{result.triples} PROV-O triples · {result.edges_ingested} LPG edges → {escape(path)}"
     )
 
 
@@ -1373,7 +1381,7 @@ def _parse_entity(spec: str) -> tuple[str, str]:
     """Parse a ``kind:ref`` entity spec (ref may itself contain ':')."""
     if ":" not in spec:
         console.print(
-            f"[red]Error:[/red] entity must be 'kind:ref' (got {spec!r}), "
+            f"[red]Error:[/red] entity must be 'kind:ref' (got {escape(repr(spec))}), "
             "e.g. run:my-run or model:gpt-4o",
             highlight=False,
         )

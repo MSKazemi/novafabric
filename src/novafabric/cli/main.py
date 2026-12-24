@@ -272,6 +272,20 @@ def _json_input_error(exc: BaseException) -> str | None:
     return "an input is not usable JSON: it holds a number with too many digits"
 
 
+def _is_undecodable_text(exc: ValueError) -> bool:
+    """Whether *exc* is text with a lone surrogate that could not be written as UTF-8.
+
+    Python puts an argument byte that is not UTF-8 into the text as one (``\\udcff``), and
+    a JSON file can hold one as an escape. Pydantic reports it in a type of its own.
+    """
+    from pydantic_core import PydanticSerializationError  # noqa: PLC0415
+
+    if isinstance(exc, UnicodeEncodeError):
+        # Rich adds advice about the terminal's encoding to the reason.
+        return exc.reason.startswith("surrogates not allowed")
+    return isinstance(exc, PydanticSerializationError) and "surrogates not allowed" in str(exc)
+
+
 def _is_path_error(exc: OSError | RuntimeError) -> bool:
     """Whether *exc* says that a named path cannot be used.
 
@@ -346,6 +360,11 @@ class _NovaGroup(TyperGroup):
             except ValueError as exc:
                 if (reason := _json_input_error(exc)) is not None:
                     typer.echo(f"error: {reason}", err=True)
+                    raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from None
+                if _is_undecodable_text(exc):
+                    typer.echo(
+                        "error: an argument or an input holds text that is not UTF-8", err=True
+                    )
                     raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from None
                 # A refused Merkle log location or token variable: the message
                 # leaves out the secret, which a traceback would show. Or a damaged key.

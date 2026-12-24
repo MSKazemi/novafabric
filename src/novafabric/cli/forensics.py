@@ -78,11 +78,11 @@ def timeline_cmd(
         err_console.print("[red]--require-verified needs --capsule-root.[/red]")
         raise typer.Exit(2)
     if capsule_root is not None and not capsule_root.is_dir():
-        err_console.print(f"[red]Capsule root is not a directory:[/red] {capsule_root}")
+        err_console.print(f"[red]Capsule root is not a directory:[/red] {safe(capsule_root)}")
         raise typer.Exit(2)
 
     if not evidence.exists():
-        err_console.print(f"[red]Evidence document not found:[/red] {evidence}")
+        err_console.print(f"[red]Evidence document not found:[/red] {safe(evidence)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(evidence.read_text())

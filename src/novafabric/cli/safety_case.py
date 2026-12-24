@@ -59,7 +59,7 @@ def _resolve_capsule(ref: str) -> Path:
     candidate = Path(ref)
     if candidate.is_dir() and (candidate / "capsule.yaml").exists():
         return candidate
-    console.print(f"[red]Not a valid capsule directory: {ref}[/red]")
+    console.print(f"[red]Not a valid capsule directory: {safe(ref)}[/red]")
     raise typer.Exit(code=1)
 
 

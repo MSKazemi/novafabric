@@ -453,7 +453,7 @@ def _build_plan(
             wanted = RetentionAction(action_filter)
         except ValueError as exc:
             console.print(
-                f"[red]✗[/red] unknown action {action_filter!r}; "
+                f"[red]✗[/red] unknown action {escape(repr(action_filter))}; "
                 "expected expire-metadata | purge | crypto-shred"
             )
             raise typer.Exit(code=1) from exc
@@ -1022,7 +1022,9 @@ def explain_cmd(
     items = enumerate_capsules(resolved_dir)
     item = next((i for i in items if i.item_id == capsule_id), None)
     if item is None:
-        console.print(f"[red]✗[/red] capsule {capsule_id!r} not found in {resolved_dir}")
+        console.print(
+            f"[red]✗[/red] capsule {escape(repr(capsule_id))} not found in {escape(resolved_dir)}"
+        )
         raise typer.Exit(code=1)
     now = datetime.now(tz=timezone.utc)
     locks = _read_worm_locks(files)

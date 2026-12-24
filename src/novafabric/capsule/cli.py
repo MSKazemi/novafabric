@@ -138,7 +138,7 @@ def validate_distributed_cmd(
     from novafabric.capsule.validator import DistributedCapsuleValidator
 
     if not capsule_dir.is_dir():
-        console.print(f"[red]x[/red] Not a directory: {capsule_dir}")
+        console.print(f"[red]x[/red] Not a directory: {safe(capsule_dir)}")
         raise typer.Exit(code=1)
 
     # Never through a link or into a FIFO: present but unusable raises
@@ -147,7 +147,7 @@ def validate_distributed_cmd(
         capsule_dir / "capsule.json", operation="nova run validate-distributed"
     )
     if manifest_text is None:
-        console.print(f"[red]x[/red] capsule.json not found in {capsule_dir}")
+        console.print(f"[red]x[/red] capsule.json not found in {safe(capsule_dir)}")
         raise typer.Exit(code=1)
 
     # Parsed even with --parent-run-id: the validator reads the same file, and
@@ -204,7 +204,7 @@ def show_cmd(
     from novafabric.capsule.tree_assembler import CapsuleTreeAssembler
 
     if not capsule_dir.is_dir():
-        console.print(f"[red]x[/red] Not a directory: {capsule_dir}")
+        console.print(f"[red]x[/red] Not a directory: {safe(capsule_dir)}")
         raise typer.Exit(code=1)
 
     # Determine spool dir and run_id
@@ -309,7 +309,7 @@ def show_cmd(
         if output == "json":
             typer.echo(json.dumps(children, indent=2))
         else:
-            console.print(f"[bold]Children of[/bold] {run_id}:")
+            console.print(f"[bold]Children of[/bold] {safe(run_id)}:")
             if not children:
                 console.print("  [dim](none)[/dim]")
             sealed_tree = assembler.is_sealed(run_id) or any(
@@ -369,7 +369,7 @@ def lineage_cmd(
         invalid = [t for t in raw_types if t not in valid_values]
         if invalid:
             console.print(
-                f"[red]x[/red] Unknown edge types: {', '.join(invalid)}. "
+                f"[red]x[/red] Unknown edge types: {safe(', '.join(invalid))}. "
                 f"Valid: {', '.join(sorted(valid_values))}"
             )
             raise typer.Exit(code=1)
@@ -416,8 +416,8 @@ def lineage_cmd(
     else:
         if not edges:
             console.print(
-                f"[dim]No lineage edges found for {run_id}"
-                + (f" (filter: {edge_types})" if edge_types else "")
+                f"[dim]No lineage edges found for {safe(run_id)}"
+                + (f" (filter: {safe(edge_types)})" if edge_types else "")
                 + "[/dim]"
             )
             return

@@ -346,7 +346,7 @@ def conformance(
     )
 
     if not capsule.is_dir():
-        err_console.print(f"[red]Capsule not found:[/red] {capsule}")
+        err_console.print(f"[red]Capsule not found:[/red] {escape(capsule)}")
         raise typer.Exit(2)
     try:
         calls = read_trajectory(capsule)
@@ -366,7 +366,7 @@ def conformance(
             )
         else:
             console.print(
-                f"[red]Digest MISMATCH[/red]\n  supplied:   {verify}\n"
+                f"[red]Digest MISMATCH[/red]\n  supplied:   {escape(verify)}\n"
                 f"  recomputed: {seal.sealed_digest}"
             )
         raise typer.Exit(0 if ok else 1)

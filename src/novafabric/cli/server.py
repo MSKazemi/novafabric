@@ -1550,15 +1550,16 @@ def _parse_days(value: str) -> int:
     """
     text = value.strip()
     digits = text[:-1] if text.endswith("d") else text
-    if not (digits.isascii() and digits.isdigit()) or int(digits) <= 0:
+    # Without leading zeros and compared by length first: int() refuses past 4,300 digits.
+    significant = digits.lstrip("0")
+    if not (digits.isascii() and digits.isdigit()) or not significant:
         raise typer.BadParameter(
             f"{value!r} is not a positive number of days (e.g. 90d or 30)",
             param_hint="'--expires-in'",
         )
-    days = int(digits)
-    if days > _MAX_EXPIRY_DAYS:
+    if len(significant) > len(str(_MAX_EXPIRY_DAYS)) or int(significant) > _MAX_EXPIRY_DAYS:
         raise typer.BadParameter(
             f"{value!r} is more than {_MAX_EXPIRY_DAYS} days (ten years)",
             param_hint="'--expires-in'",
         )
-    return days
+    return int(significant)

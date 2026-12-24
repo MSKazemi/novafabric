@@ -134,7 +134,7 @@ def capsule_delete(
         console.print(f"[red]{escape(exc)}[/red]")
         raise typer.Exit(code=1) from None
     if not core.is_valid_run_id(capsule_id):
-        console.print(f"[red]Invalid capsule id: {capsule_id!r}[/red]")
+        console.print(f"[red]Invalid capsule id: {escape(repr(capsule_id))}[/red]")
         raise typer.Exit(code=1)
 
     # A delete that was killed left the capsule aside; it is back for the checks
@@ -169,7 +169,8 @@ def capsule_delete(
 
             if not core.capsule_exists(store, capsule_id):
                 console.print(
-                    f"[red]Capsule not found:[/red] {capsule_id} in {store} — nothing deleted.",
+                    f"[red]Capsule not found:[/red] {escape(capsule_id)} in {escape(store)} "
+                    "— nothing deleted.",
                     soft_wrap=True,
                 )
                 raise typer.Exit(code=1)

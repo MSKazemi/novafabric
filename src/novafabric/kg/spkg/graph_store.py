@@ -77,6 +77,7 @@ class SpkgGraphStore:
             self._tmp_dir = tempfile.mkdtemp()
             db_path = Path(self._tmp_dir) / "spkg.kuzu"
         refuse_database_in_sealed_capsule(db_path)
+        str(db_path).encode("utf-8")  # kuzu reports a name it cannot take as a TypeError
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._db = kuzu.Database(str(db_path))
         self._conn = kuzu.Connection(self._db)

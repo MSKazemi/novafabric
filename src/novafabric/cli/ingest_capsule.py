@@ -100,7 +100,7 @@ def ingest_capsule_cmd(
 
     if not resolved_dir.exists():
         console.print(
-            f"[yellow]warning:[/yellow] capsule dir does not exist: {resolved_dir}"
+            f"[yellow]warning:[/yellow] capsule dir does not exist: {escape(resolved_dir)}"
         )
         # Only --all has nothing left to do (0 capsules, exit 0). A single
         # RUN_ID still resolves below: an absolute capsule path is ingested,
