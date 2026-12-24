@@ -420,6 +420,15 @@ model host; a redirect you follow by hand (`next_request`, `response.next`); and
 below the methods capture watches (an `httpx` release without its current redirect methods,
 an `aiohttp` connector whose `connect` does not call the base class).
 
+With `requests`, a redirect request your program sends itself (`response.next`, the
+`request` of a followed redirect's response, or a `copy()` of either) is a call of its own
+each time it is sent, always recorded without its query and fragment (**works today**). Two
+cases are not recognised, and keep the query apart from
+[credential parameters](faq.md#what-does-the-secret-scan-not-catch): a request your program
+builds from a redirect's URL, and the hops of a `requests.Session` subclass that overrides
+`resolve_redirects`, or both `rebuild_method` and `rebuild_auth`, without calling the
+original.
+
 A call made through the OpenAI or Anthropic SDK passes through both layers, so it
 leaves two kinds of record: the SDK hook's **logical** record (with the response) and
 one wire-level **transport** record per HTTP attempt beneath it, retries included.

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pickle
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -54,7 +55,7 @@ class _Handler(BaseHTTPRequestHandler):
     password, a query and a fragment in the URL; ``/v1/here`` 307 to ``/v1/ok`` with
     the same query; ``/v1/far`` 307 to ``other``'s
     ``/v1/moved``, so the chain has two hops there. ``/v1/back`` 307 to the first
-    server (``home``), with the same query."""
+    server (``home``), with the same query; ``/v1/back2`` to its ``/v1/here``."""
 
     protocol_version = "HTTP/1.1"
     seen: list[str] = []
@@ -69,6 +70,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/v1/away": self.other.replace("//", "//user:" + "pw@") + "/v1/flaky" + _SENT_QUERY,
             "/v1/far": self.other + "/v1/moved",
             "/v1/back": self.home + "/v1/ok" + _SENT_QUERY,
+            "/v1/back2": self.home + "/v1/here" + _SENT_QUERY,
         }.get(self.path)
         if self.path == "/v1/drop" and first:
             self.close_connection = True
@@ -78,7 +80,7 @@ class _Handler(BaseHTTPRequestHandler):
             status = 503
         elif self.path in ("/v1/moved", "/v1/gone"):
             status, location = 307, "/v1/ok" if self.path == "/v1/moved" else "/v1/down"
-        if self.path == "/v1/here":
+        if self.path.partition("?")[0] == "/v1/here":
             status, location = 307, "/v1/ok" + _SENT_QUERY
         if away is not None:
             status, location = 307, away
@@ -464,6 +466,117 @@ def test_requests_redirect_followed_by_hand_keeps_no_query(tmp_path: Path) -> No
         session.send(first.next)
         assert cap.network() == [("/v1/here", 307), ("/v1/ok", 200)]
         assert not any(value in cap.written() for value in _UNLISTED)
+
+
+def _next_after_a_timeout(cap: _Capture, session: requests.Session) -> None:
+    hop = session.post(cap.base + "/v1/here", data=BODY, allow_redirects=False).next
+    assert hop is not None
+    real, sent = session.get_adapter(cap.base).send, []
+
+    def times_out_once(*args: Any, **kwargs: Any) -> Any:
+        sent.append(1)
+        if len(sent) == 1:
+            raise requests.Timeout("no answer")
+        return real(*args, **kwargs)
+
+    session.get_adapter(cap.base).send = times_out_once  # type: ignore[method-assign]
+    with pytest.raises(requests.Timeout):
+        session.send(hop)
+    session.send(hop)
+
+
+def _request_of_a_followed_redirect(cap: _Capture, session: requests.Session) -> None:
+    session.send(session.post(cap.base + "/v1/here", data=BODY).request)
+
+
+def _copy_of_next(cap: _Capture, session: requests.Session) -> None:
+    hop = session.post(cap.base + "/v1/here", data=BODY, allow_redirects=False).next
+    assert hop is not None
+    session.send(hop.copy())
+    session.send(hop.copy().copy())
+
+
+def _history_entry_that_was_a_hop(cap: _Capture, session: requests.Session) -> None:
+    final = session.post(cap.other + "/v1/back2", data=BODY)
+    assert [r.status_code for r in final.history] == [307, 307]
+    session.send(final.history[1].request, allow_redirects=False)
+
+
+@pytest.mark.parametrize(
+    ("resend", "network"),
+    [
+        (_next_after_a_timeout, [("/v1/here", 307), ("/v1/ok", 599), ("/v1/ok", 200)]),
+        (_request_of_a_followed_redirect, [("/v1/here", 200), ("/v1/ok", 200)]),
+        (_copy_of_next, [("/v1/here", 307), ("/v1/ok", 200), ("/v1/ok", 200)]),
+        (_history_entry_that_was_a_hop,
+         [("/v1/here", 307), ("/v1/ok", 200), ("/v1/here", 307)]),
+    ],
+)
+def test_requests_redirect_sent_again_is_a_call_without_its_query(
+    tmp_path: Path, resend: Any, network: list[tuple[str, int]],
+) -> None:
+    with _captured(tmp_path) as cap:
+        resend(cap, _session())
+        assert cap.network() == network
+        assert not any(value in cap.written() for value in _UNLISTED)
+
+
+class _OwnRebuildMethod(requests.Session):
+    def rebuild_method(self, prepared_request: Any, response: Any) -> None:
+        pass
+
+
+class _OwnRebuildAuth(requests.Session):
+    def rebuild_auth(self, prepared_request: Any, response: Any) -> None:
+        pass
+
+
+@pytest.mark.parametrize("session_type", [_OwnRebuildMethod, _OwnRebuildAuth])
+def test_requests_session_overriding_a_redirect_method_is_one_call(
+    tmp_path: Path, session_type: Any,
+) -> None:
+    with _captured(tmp_path) as cap:
+        session = session_type()
+        session.trust_env = False
+        assert session.post(cap.base + "/v1/here", data=BODY).status_code == 200
+        assert (cap.calls(), cap.network()) == (["success"], [("/v1/here", 200)])
+        assert not any(value in cap.written() for value in _UNLISTED)
+
+
+def test_requests_redirect_holds_only_a_flag_and_the_hook_is_removed(tmp_path: Path) -> None:
+    """The request can outlive the call and be pickled where NovaFabric is not installed."""
+    methods = [
+        (requests.sessions.SessionRedirectMixin, "rebuild_method"),
+        (requests.sessions.SessionRedirectMixin, "rebuild_auth"),
+        (requests.PreparedRequest, "copy"),
+    ]
+    before = [getattr(owner, name) for owner, name in methods]
+    with _captured(tmp_path) as cap:
+        assert [getattr(owner, name) for owner, name in methods] != before
+        session = _session()
+        first = session.post(cap.base + "/v1/here", data=BODY, allow_redirects=False)
+        assert first.next is not None
+        added = {k: v for k, v in vars(first.next).items() if "novafabric" in k}
+        assert list(added.values()) == [True]
+        assert not any("novafabric" in k for k in vars(first.request.copy()))
+        assert b"novafabric." not in pickle.dumps(first.next)
+    assert [getattr(owner, name) for owner, name in methods] == before
+
+
+def test_requests_without_a_redirect_method_is_still_captured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another ``requests`` version may lack one: the other marks still hold."""
+    real = requests.sessions.SessionRedirectMixin
+
+    class _Older:
+        rebuild_method = real.rebuild_method
+
+    monkeypatch.setattr(requests.sessions, "SessionRedirectMixin", _Older)
+    with _captured(tmp_path) as cap:
+        assert _requests_post(cap.base + "/v1/ok") == 200
+        assert cap.network() == [("/v1/ok", 200)]
+    assert not hasattr(_Older, "rebuild_auth")
 
 
 def test_urllib3_pool_manager_outside_the_registry_lists_nothing(tmp_path: Path) -> None:

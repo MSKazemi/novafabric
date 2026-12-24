@@ -43,6 +43,18 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     "bearer-without-a-digit": ("Bearer " + "abcdefGHIJKLmnopqrSTUVwx", "without a digit"),
     "azure-openai-hex32": ("0123456789abcdef" * 2, "Azure"),
     "email-address": ("jane.doe" + "@example.com", "email addresses"),
+    # A database URL whose password reads as something else: `host:port/…`, a query, the
+    # next URL, or the end of the string around it.
+    **{
+        f"database-password-{name}": ("postgres://nova:" + password + "@db/nova", phrase)
+        for name, password, phrase in [
+            ("like-a-port", "123/" + "hunter2pw", "starts like a port (1 to 5"),
+            ("with-a-query", "ab/?x=" + "hunter2pw", "`?name=`"),
+            ("with-a-scheme", "ab/x://" + "hunter2pw", "`://`"),
+            ("with-a-double-quote", 'ab/"' + "hunter2pw", 'unencoded space, quote `"`'),
+            ("with-a-backslash", "ab/\\" + "hunter2pw", "backslash, `<` or `>`"),
+        ]
+    },
     # A key split by a control sequence the scanner does not read. Each is the first
     # 16 characters, the sequence, then 33 more: no rule matches either part.
     **{

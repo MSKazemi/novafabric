@@ -992,7 +992,11 @@ client as it arrives, chunked when the upstream declared no usable length.
 **Works today (from a checkout; not in a release yet):** when a client retries an
 `input_required` call with `inputResponses`, the message is forwarded unchanged, but the
 recorded request keeps only each input key and its `action`; what a person typed reads
-`(withheld)`. What the server sends back is recorded as it is, under secret redaction. See
+`(withheld)`. If that retry fails with a JSON-RPC error, the error can quote what was typed, so
+its `message` and `data` read `(withheld)` too and only a numeric `code` is kept (this also
+covers the proxy's own "upstream unreachable" error). A stdio request over the 16 MiB
+limit is not read for this, so the error that answers it is kept. Any other answer, a tool
+result with `isError` included, is recorded as it is, under secret redaction. See
 [MCP capture](concepts.md) for the digest kept instead and what is not covered.
 
 In HTTP mode an SSE answer (`text/event-stream`) is relayed to the client as it
