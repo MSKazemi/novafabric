@@ -7,6 +7,7 @@ Langfuse credentials are read from the environment and are sent only to an
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import sys
 
@@ -22,14 +23,15 @@ def main() -> int:
     headers: dict[str, str] = {}
     if args.endpoint.startswith("https://"):
         try:
-            headers = {
-                "Authorization": f"Bearer {os.environ['LANGFUSE_SECRET_KEY']}",
-                "langfuse-project-id": os.environ["LANGFUSE_PROJECT_ID"],
-                "x-langfuse-ingestion-version": "4",
-            }
+            sign_in = f"{os.environ['LANGFUSE_PROJECT_ID']}:{os.environ['LANGFUSE_SECRET_KEY']}"
         except KeyError as missing:
             print(f"refused: {missing.args[0]} is not set", file=sys.stderr)
             return 2
+        # The project id as the user name: Langfuse then refuses a key of another project.
+        headers = {
+            "Authorization": "Basic " + base64.b64encode(sign_in.encode()).decode(),
+            "x-langfuse-ingestion-version": "4",
+        }
 
     try:
         result = export_capsule(args.capsule, args.endpoint, headers=headers)
