@@ -48,6 +48,7 @@ directories do not count.
 | The loop raised an exception | A capsule with status `failure`. |
 | The loop was stopped by `KeyboardInterrupt` or `SystemExit` | A capsule with status `partial`, with the checkpoints recorded until then. |
 | The worker process was killed, by the system or by Ray after another worker failed | A directory without `capsule.yaml`. Readers reject it as `incomplete_capture`. |
+| The capsule was copied only in part | Readers reject it as `damaged_copy`, and its rank is missing until the whole capsule is collected. |
 | The worker never started, or capture could not start | Nothing. |
 | Ray restarted the workers (`FailureConfig(max_failures=...)`) | One more capsule for each worker that ran again. |
 

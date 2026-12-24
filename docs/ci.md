@@ -251,7 +251,8 @@ virtual environment (`uv build --wheel`, then `uv pip install` it with the versi
 `uv.lock`, plus `openai pytest pytest-timeout pyyaml mcp boto3 ollama openai-agents`), then run
 `python examples/evidence_lab/run.py --scenario service-incident-v1 --profile signed-offline
 --require-verified --output-dir <dir>` and
-`pytest -o pythonpath=tests -o addopts="" tests/replay/fidelity tests/test_golden_capsule_compat.py`
+`pytest -o pythonpath=tests -o addopts="" tests/replay/fidelity tests/test_golden_capsule_compat.py
+tests/evidence/test_ray_attempts_golden.py`
 with that venv's interpreter. The workflow's steps are the exact recipe. This is a local
 reproduction of a source-commit build, not of the wheel `publish-pypi.yml` uploads. What this
 artifact does not show: default prompt and response privacy (#225 acceptance criterion 2) is
