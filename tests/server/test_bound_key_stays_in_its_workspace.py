@@ -186,6 +186,40 @@ def test_an_unbound_key_is_unaffected(db: Path, spaces: dict[str, str]) -> None:
     assert created.status_code == 201, created.text
 
 
+@pytest.mark.parametrize("workspace", ["", " "])
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "/v0/version", None),
+        ("GET", "/v0/usage", None),
+        ("GET", "/v0/workspaces", None),
+        ("GET", "/v0/capsules", None),
+        ("POST", "/v0/api-keys", {"owner": "new"}),
+    ],
+)
+def test_a_key_with_a_blank_workspace_is_not_an_unbound_key(
+    db: Path, spaces: dict[str, str], workspace: str, method: str, path: str, body: object
+) -> None:
+    """An unset variable in the command that creates the key gives one. It names no workspace."""
+    key, key_id = _key(db, workspace)
+
+    response = _client(db).request(method, path, headers=_auth(key), json=body)
+
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "workspace_binding_invalid"
+    assert [row["key_id"] for row in api_keys.list_keys(db_path=db)] == [key_id]
+
+
+def test_with_enforcement_off_a_key_with_a_blank_workspace_works_as_before(
+    db: Path, spaces: dict[str, str]
+) -> None:
+    key, _ = _key(db, "")
+
+    response = _client(db, enforce=False).get("/v0/workspaces", headers=_auth(key))
+
+    assert response.status_code == 200, response.text
+
+
 def test_with_enforcement_off_the_binding_stays_attribution_only(
     db: Path, spaces: dict[str, str]
 ) -> None:

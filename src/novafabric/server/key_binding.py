@@ -338,11 +338,14 @@ def enforce_bound_target(
 
 
 def bound_workspace(request: Request, ctx: AuthContext) -> str | None:
-    """The workspace this caller is held to, or None (unbound, or enforcement off)."""
+    """The workspace this caller is held to, or None (unbound, or enforcement off).
+
+    A blank name is a binding too, to a workspace that does not exist.
+    """
     config = getattr(request.app.state, "config", None)
     if config is None or not config.api_keys.enforce_workspace_binding:
         return None
-    return ctx.workspace or None
+    return ctx.workspace
 
 
 def _route_rule(request: Request) -> BindingRule | str:
