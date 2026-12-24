@@ -6,10 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 )
@@ -24,7 +27,8 @@ type kmsKeyResponse struct {
 // by an mTLS KMS endpoint.
 type KeystoreConfig struct {
 	// Endpoint is the base URL of the NovaSeal KMS, e.g.
-	// "https://kms.internal:8443". Required.
+	// "https://kms.internal:8443". Required. http:// is refused unless the host
+	// is a loopback address, because the KMS answers with the private key.
 	Endpoint string
 
 	// CacheTTL is how long a fetched key is considered fresh before the
@@ -81,6 +85,9 @@ func NewKeystore(cfg KeystoreConfig, tlsCert tls.Certificate) (*Keystore, error)
 	if cfg.Endpoint == "" {
 		return nil, fmt.Errorf("novaseal: KeystoreConfig.Endpoint must not be empty")
 	}
+	if err := checkEndpoint(cfg.Endpoint); err != nil {
+		return nil, err
+	}
 	// withDefaults replaces only zero. A negative RotationInterval reached
 	// time.NewTicker in the rotation goroutine, which panics on a non-positive
 	// duration and took the whole process down after the initial fetch had
@@ -100,8 +107,17 @@ func NewKeystore(cfg KeystoreConfig, tlsCert tls.Certificate) (*Keystore, error)
 	}
 
 	ks := &Keystore{
-		cfg:    cfg,
-		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		cfg: cfg,
+		client: &http.Client{
+			Transport: transport,
+			Timeout:   10 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 { // net/http's own limit, which this function replaces
+					return errors.New("novaseal: KMS stopped after 10 redirects")
+				}
+				return checkEndpointURL(req.URL)
+			},
+		},
 		stopCh: make(chan struct{}),
 	}
 
@@ -116,6 +132,33 @@ func NewKeystore(cfg KeystoreConfig, tlsCert tls.Certificate) (*Keystore, error)
 	go ks.rotationLoop()
 
 	return ks, nil
+}
+
+// ErrInsecureEndpoint reports a KMS URL that would send the private signing key
+// over the network without TLS.
+var ErrInsecureEndpoint = errors.New("novaseal: the KMS endpoint must be an https:// URL (http:// only on a loopback address)")
+
+// checkEndpoint refuses a KMS endpoint that is not https. Its errors do not
+// repeat the endpoint, which may hold a credential.
+func checkEndpoint(endpoint string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return ErrInsecureEndpoint
+	}
+	return checkEndpointURL(u)
+}
+
+// checkEndpointURL is checkEndpoint for a parsed URL; redirects go through it too.
+func checkEndpointURL(u *url.URL) error {
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" {
+		if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+	}
+	return ErrInsecureEndpoint
 }
 
 // GetActiveSigner returns a [Signer] for the current active key.
