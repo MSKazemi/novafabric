@@ -13,7 +13,7 @@ import os
 import re
 import shlex
 import stat
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -66,6 +66,8 @@ PACK_NAME = "gitleaks-core-v0"
 #        line break or tab between them in a JSON line.
 # 0.12.5: no new rule; `aws-secret-access-key` also reads `>`, `|`, a backtick and `*` there
 #        (XML, `=>`, Markdown), and `\u003e`, `\u003d` and the like in a JSON line.
+#        In a binary file it and `private-key` also read several lines. `private-key`
+#        reads a body with an escaped `/` in its first 16 characters.
 PACK_VERSION = "0.12.5"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
@@ -200,7 +202,7 @@ _PEM_GAP = r"(?:" + _PEM_BREAK + r"|" + _PEM_PREFIX + r")*+"
 _PRIVATE_KEY = (
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" + _PEM_GAP +
     r"((?:[A-Za-z][A-Za-z\-]{0,30}:[^\\\r\n\"]{0,200}+" + _PEM_BREAK + _PEM_GAP + r"){0,8}+"
-    r"[A-Za-z0-9+/]{16}+" + _PEM_CHAR + r"*+"
+    r"(?:[A-Za-z0-9+/]|\\++/){16}+" + _PEM_CHAR + r"*+"  # some JSON writers escape a `/`
     # A further line of the body; or, for a key joined onto one line, a long run or the
     # last one before the END line -- so words after a cut-off key are not taken.
     r"(?:(?:[ \t]|\\++t)*+(?:\r?\n|\\++[rn])" + _PEM_GAP + _PEM_CHAR + r"++"
@@ -208,6 +210,26 @@ _PRIVATE_KEY = (
     r"(?:" + _PEM_CHAR + r"{16,}+|" + _PEM_CHAR + r"++(?=(?:[ \t]|\\++t)*+-----END ))"
     r")*+)"
 )
+# Programs that read keys (libcrypto, ssh-keygen) hold the BEGIN and END lines as plain
+# strings, and a match drops a binary file. So a key on several lines of one counts only
+# with a real body: one line of 40 base64 characters, and either the END line after 60 of
+# them (an Ed25519 key, the shortest, has 64) or, for a key that was cut off, 300.
+_PEM_END = re.compile(_PEM_GAP + r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY")
+_PEM_RUN = re.compile(r"[A-Za-z0-9+/]{16,}")
+_PEM_LINE_MIN = 40
+_PEM_MIN = 60
+_PEM_MIN_WITHOUT_END = 300
+
+
+def _is_key_body(body: str, text: str, end: int) -> bool:
+    """Whether *body*, which ends at *end* of *text*, is long enough to be a private key."""
+    runs = [len(run) for run in _PEM_RUN.findall(re.sub(r"\\+/", "/", body))]
+    if max(runs, default=0) < _PEM_LINE_MIN:
+        return False
+    need = _PEM_MIN if _PEM_END.match(text, end) else _PEM_MIN_WITHOUT_END
+    return sum(runs) >= need
+
+
 _JWT = r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
 _SLACK = r"(?:xox[abeoprs]|xapp)-(?=[A-Za-z\-]{0,64}+[0-9])[A-Za-z0-9\-]{10,}"
 _GOOGLE = r"AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])"
@@ -506,10 +528,10 @@ MAX_ARTIFACT_SCAN_BYTES = 64 * 1024 * 1024
 # ADR-0009: binaries are scanned via string extraction (ASCII runs >= 8 chars).
 # ESC, BEL and the two shift bytes do not end a run, so a sequence stays in it.
 _BINARY_STRING_RE = re.compile(rb"[\x07\x0e\x0f\x1b\x20-\x7e]{8,}")
-# The same with line breaks and tabs in it, for the one rule that reads a name and a
-# value on two lines.
+# The same with line breaks and tabs in it, for the two rules that read several lines: a
+# key name with its value, and a private key (see ``_is_key_body``).
 _BINARY_BLOCK_RE = re.compile(rb"[\x07\x09-\x0f\x1b\x20-\x7e]{8,}")
-_BINARY_BLOCK_RULES = [r for r in _RULES if r["id"] == "aws-secret-access-key"]
+_BINARY_BLOCK_RULES = [r for r in _RULES if r["id"] in ("aws-secret-access-key", "private-key")]
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # A binary with a match is DROPPED, so only rules with a distinctive key prefix may
 # decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
@@ -1727,13 +1749,26 @@ class SecretScannerV0:
         base: int = 0,
         strategy: str | None = None,
     ) -> list[dict[str, Any]]:
+        return self._match_findings(
+            content, _matches(content, rules), kind, ref, base, strategy
+        )
+
+    def _match_findings(
+        self,
+        content: str,
+        matches: Iterable[_Match],
+        kind: str,
+        ref: str,
+        base: int,
+        strategy: str | None,
+    ) -> list[dict[str, Any]]:
         return [
             self._finding(
                 rule, kind, ref, base + start, secret,
                 strategy or self._strategy_for(str(rule["id"])),
                 _utf8_length(content, start, end),
             )
-            for start, end, rule, secret in _matches(content, rules)
+            for start, end, rule, secret in matches
         ]
 
     def _text_findings(self, content: str, kind: str, ref: str) -> list[dict[str, Any]]:
@@ -2057,22 +2092,30 @@ class SecretScannerV0:
         A run that starts later is seen whole in the next window.
         """
         findings: list[dict[str, Any]] = []
-        for pattern, rules in (
-            (_BINARY_STRING_RE, _DROP_RULES),
-            (_BINARY_BLOCK_RE, _BINARY_BLOCK_RULES),
-        ):
-            seen = {(f["rule_id"], f["byte_offset"]) for f in findings}
-            for run in pattern.finditer(data):
-                if run.start() >= safe:
-                    break
-                text = run.group().decode("ascii")
-                findings.extend(
-                    f
-                    for f in self._span_findings(
-                        text, rules, kind, ref, base + run.start(), "drop"
-                    )
-                    if (f["rule_id"], f["byte_offset"]) not in seen
+        for run in _BINARY_STRING_RE.finditer(data):
+            if run.start() >= safe:
+                break
+            text = run.group().decode("ascii")
+            findings += self._span_findings(
+                text, _DROP_RULES, kind, ref, base + run.start(), "drop"
+            )
+        seen = {(f["rule_id"], f["byte_offset"]) for f in findings}
+        for run in _BINARY_BLOCK_RE.finditer(data):
+            if run.start() >= safe:
+                break
+            text = run.group().decode("ascii")
+            matches = (
+                m
+                for m in _matches(text, _BINARY_BLOCK_RULES)
+                if m[2]["id"] != "private-key" or _is_key_body(m[3], text, m[1])
+            )
+            findings += (
+                f
+                for f in self._match_findings(
+                    text, matches, kind, ref, base + run.start(), "drop"
                 )
+                if (f["rule_id"], f["byte_offset"]) not in seen
+            )
         return findings
 
     def _scan_large_binary(
