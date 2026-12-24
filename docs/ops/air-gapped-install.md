@@ -466,6 +466,30 @@ their SHA-256 over a second channel):
   copy that can print `OK` for anything. Do not run it before something you
   trust has verified the bundle.
 
+**Hand over the public key (experimental).** The signature proves only that the holder of that key
+signed the bundle, so whoever installs must know that the key is yours. On the build machine, print
+its fingerprint and pass it on over a channel that does not carry the bundle, such as a phone call or
+a signed change ticket:
+
+```bash
+openssl pkey -in airgap-signing.pem -pubout -outform DER | sha256sum
+```
+
+On the isolated host, compare it with the key that arrived, before the first use:
+
+```bash
+openssl pkey -pubin -in airgap-signing.pub.pem -outform DER | sha256sum
+```
+
+The fingerprint is of the key itself, so line endings in the PEM file do not change it. Keep the checked
+key on the isolated side, writable by administrators only, and use that copy for every later bundle.
+
+- **A new signing key** needs the same handover again. The verifier takes one key at a time, so keep
+  the old one for as long as you verify bundles it signed.
+- **A lost or stolen signing key:** the verifier has no revocation list and a key has no expiry date.
+  Remove the public key from every isolated host yourself, and build and sign the bundles again with a new
+  key. A bundle signed with the stolen key verifies wherever the old public key is still used.
+
 ```bash
 python3 verify_airgap_bundle.py --bundle novafabric-airgap.tar \
     --public-key airgap-signing.pub.pem --extract-to ./nova-airgap
