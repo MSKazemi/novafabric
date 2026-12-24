@@ -742,3 +742,14 @@ class TestNovaInit:
         assert result.exit_code == 1
         assert "nova seal init --force" in result.output
         assert key.read_bytes() == before
+
+
+def test_the_ca_bundle_command_is_printed_on_one_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wrapped at the terminal width, the command broke when it was copied."""
+    monkeypatch.setenv("COLUMNS", "60")
+    result = _seal_init(home)
+    assert result.exit_code == 0, result.output
+    command = f"nova verify --ca-bundle {_paths(home).ca_cert} <capsule-dir>"
+    assert command in result.output
