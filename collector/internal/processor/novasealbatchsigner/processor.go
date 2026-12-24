@@ -273,6 +273,11 @@ func (p *novaSealBatchSignerProcessor) signResourceLogs(
 	// Write signature back into the pdata ResourceLogs at the same index.
 	pdataRL := ld.ResourceLogs().At(idx)
 	attrs := pdataRL.Resource().Attributes()
+	// PutStr replaces only the first copy of a key. A sender may repeat one, and the
+	// verifier reads the last copy, so remove them all. The signature does not cover them.
+	attrs.RemoveIf(func(key string, _ pcommon.Value) bool {
+		return key == "nova.batch.signature" || key == "nova.batch.signing_key_id"
+	})
 	attrs.PutStr("nova.batch.signature", base64.StdEncoding.EncodeToString(sig))
 	attrs.PutStr("nova.batch.signing_key_id", keyID)
 	return nil
