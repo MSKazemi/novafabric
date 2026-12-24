@@ -141,7 +141,7 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 | `partial` | It rejected some spans; see `rejected_spans`. Do not resend the request. |
 | `retryable` | HTTP 429, 502, 503 or 504. You may send it again later. |
 | `rejected` | Any other HTTP status, including 401, 500 and redirects. |
-| `unreachable` | No connection was made. |
+| `unreachable` | Nothing was sent: no connection was made, or this computer had no thread or file handle left to limit its time. |
 | `unconfirmed` | Sent, or partly sent, with no usable answer. It may or may not have arrived. |
 
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
