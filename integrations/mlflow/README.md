@@ -67,7 +67,8 @@ step took and the machine, and exits 1 on any failure:
 python3 integrations/mlflow/live/demo_from_wheel.py --work ~/nova-mlflow-demo-check
 ```
 
-*Not run yet* on a machine that can be named, so no time is given here.
+Last run on 2026-12-24 on an AWS c7i.8xlarge (32 CPUs, 62 GiB) with Python 3.12.3: the demo and the
+six commands passed. The demo took 26 s there. That is one run, not a benchmark.
 
 ## Licences of what it downloads
 
