@@ -34,6 +34,7 @@ Live-cluster validation is a separate acceptance gate (see ROADMAP).
 from __future__ import annotations
 
 import functools
+import os
 import re
 import shlex
 import shutil
@@ -46,6 +47,7 @@ from novafabric.capture.secrets import mask_secret_flag_values
 from novafabric.runners._env import scrub_client_output, shell_safe_env
 from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
+    LOG_SETTLE_POLLS,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
@@ -60,7 +62,14 @@ from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
 
 # PBS qstat -f job_state values that are terminal.
-_PBS_TERMINAL_STATES = {"C", "F"}  # Completed / Finished (OpenPBS)
+#: Not a PBS code: the server answered that it does not know the job. OpenPBS keeps no
+#: finished job unless ``job_history_enable`` is set (off by default), and Torque drops
+#: one after ``keep_completed``, so this is how a finished job normally looks there.
+_PBS_UNKNOWN_JOB = "UNKNOWN"
+_PBS_TERMINAL_STATES = {"C", "F", _PBS_UNKNOWN_JOB}  # Completed / Finished (OpenPBS)
+
+#: ``qstat``'s exit status for ``PBSE_UNKJOBID`` (15001), as the shell sees it.
+_QSTAT_UNKNOWN_JOB_EXIT = 15001 & 0xFF
 
 # qsub output: "12345.hostname" or plain "12345"
 _QSUB_JOBID_RE = re.compile(r"(\d+(?:\.\S+)?)")
@@ -80,8 +89,8 @@ _PBS_SCRIPT_TEMPLATE = """\
 #PBS -q {queue}
 #PBS -o {log_dir}/stdout.{run_id}.log
 #PBS -e {log_dir}/stderr.{run_id}.log
-#PBS -v PYTHONPATH,NOVA_CAPSULE_DIR,NOVA_RUN_ID
-
+#PBS -r n
+{forward_pythonpath}
 cd "$PBS_O_WORKDIR"
 
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
@@ -90,6 +99,9 @@ export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
 export NOVAFABRIC_SPAN_ID={span_id}
 
 {command}
+nf_status=$?
+echo "$nf_status" > {status_file}
+exit "$nf_status"
 """
 
 
@@ -238,6 +250,7 @@ class PBSRunner:
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
         span_id = spec.env.get("NOVAFABRIC_SPAN_ID", "0" * 16)
+        status_path = spec.capsule_dir.absolute() / f".nova-exit.{spec.run_id}"
         render = functools.partial(
             _PBS_SCRIPT_TEMPLATE.format,
             job_name=job_name,
@@ -251,6 +264,12 @@ class PBSRunner:
             sitecustomize_dir=_shell_quote(str(spec.capsule_dir.absolute())),
             capsule_dir=_shell_quote(str(spec.capsule_dir.absolute())),
             span_id=_shell_quote(span_id),
+            # Only a variable that is set: OpenPBS's qsub refuses the whole job
+            # ("cannot send environment with the job") for a ``-v`` name that is not.
+            forward_pythonpath=(
+                "#PBS -v PYTHONPATH\n" if os.environ.get("PYTHONPATH") else ""
+            ),
+            status_file=_shell_quote(str(status_path)),
         )
         script_content = render(
             command=" ".join(_shell_quote(a) for a in spec.command),
@@ -382,6 +401,15 @@ class PBSRunner:
         else:
             stdout_bytes, stderr_bytes = read_log_pair(*_log_paths(output_dir, spec.run_id))
 
+        # The server forgot the job, and its exit status with it: use the one the job
+        # script recorded. A job that was killed or deleted recorded none.
+        if last_state == _PBS_UNKNOWN_JOB and not exit_status_str:
+            exit_status_str = _recorded_exit_status(status_path, poll_interval)
+        try:
+            status_path.unlink(missing_ok=True)  # not evidence: keep it out of the seal
+        except OSError:
+            pass
+
         runner_metadata: dict[str, Any] = {
             "job_id": job_id,
             "queue": queue,
@@ -416,7 +444,7 @@ class PBSRunner:
                 stderr=stderr_bytes,
                 runner_error=(
                     f"job {job_id} ended in state {last_state} without an exit status "
-                    "(for example deleted before it ran)"
+                    "(for example killed, or deleted before it ran)"
                 ),
                 runner_metadata=runner_metadata,
             )
@@ -497,7 +525,11 @@ class PBSRunner:
         "Job has finished, use -x or -H" — so a failed ``-f`` is retried as
         ``-x -f`` (review capture-runners-19). On Torque ``-x`` means XML, which
         the parser reads too.
+
+        :data:`_PBS_UNKNOWN_JOB` when the server says it does not know the job. A
+        client that could not reach the server says something else, and is ``None``.
         """
+        unknown = False
         for argv in ([self._qstat, "-f", job_id], [self._qstat, "-x", "-f", job_id]):
             try:
                 proc = subprocess.run(argv, capture_output=True, timeout=10)
@@ -507,7 +539,12 @@ class PBSRunner:
                 state, exit_status = self._parse_status(proc.stdout.decode(errors="replace"))
                 if state is not None:
                     return state, exit_status
-        return None, ""
+            elif (
+                proc.returncode == _QSTAT_UNKNOWN_JOB_EXIT
+                or b"unknown job id" in (proc.stderr or b"").lower()
+            ):
+                unknown = True
+        return (_PBS_UNKNOWN_JOB if unknown else None), ""
 
     def _parse_status(self, qstat_output: str) -> tuple[str | None, str]:
         """Parse ``qstat -f`` output and return ``(state, exit_status)``."""
@@ -533,6 +570,28 @@ class PBSRunner:
 def _log_paths(output_dir: Path, run_id: str) -> tuple[Path, Path]:
     """This run's stdout and stderr log files (the ``#PBS -o`` / ``-e`` targets)."""
     return output_dir / f"stdout.{run_id}.log", output_dir / f"stderr.{run_id}.log"
+
+
+def _recorded_exit_status(path: Path, poll_interval: float) -> str:
+    """The exit status the job script wrote to *path*; ``""`` when there is none.
+
+    Waits a little for the file, as for the job's logs (a shared filesystem's cache).
+    """
+    for attempt in range(LOG_SETTLE_POLLS):
+        if attempt:
+            jittered_sleep(min(poll_interval, 1.0))
+        try:
+            # The workload can write here: never follow a link or block on a FIFO.
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                text = os.read(fd, 16).decode(errors="replace").strip()
+            finally:
+                os.close(fd)
+        except OSError:
+            continue
+        if text.isdecimal():
+            return text
+    return ""
 
 
 def _exports(env: dict[str, str]) -> str:
