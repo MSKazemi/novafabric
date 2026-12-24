@@ -11,8 +11,8 @@ section: Fixed
   signing key exists, the exports
   named below refuse (`seal_config_unusable`), and `nova verify` says what was not checked. A capture
   goes on and records why the capsule is not sealed. Messages name the file and the kind of error
-  and quote nothing from it. **What may change for you:** with such a file, `nova verify` exits `1`
-  with a report instead of `2`, and `nova backup create` writes an unsigned set and says why. With
+  and quote nothing from it. **What may change for you:** with such a file,
+  `nova backup create` writes an unsigned set and says why. `nova verify` exits `1`, as in v0.122.0. With
   no file at the default place nothing changes.
 - **A `NOVAFABRIC_SEAL_CONFIG` that names a missing file is treated the same way when the log is
   looked up** (works today), no longer as "no config". `nova seal init` only warns about it.

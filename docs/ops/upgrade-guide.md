@@ -18,10 +18,11 @@ when you need to go back. Labels follow the
 
 ## This release: before, during, after, going back
 
-**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This list is
-for a working installation of the release before this one. From v0.122.0, work through
-[the list for v0.122.0](#from-v01220-before-during-after-going-back) as well, and through its database migration. From an
-older release, read the entries in [§6](#6-version-specific-upgrade-notes) first.
+**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. The last
+published release is v0.122.0. From it there are two lists: this one and
+[the second one](#from-v01220-before-during-after-going-back). **Work through both.** The steps of the upgrade, with its
+**database migration**, are in the second. From an older release, read the entries in
+[§6](#6-version-specific-upgrade-notes) first.
 
 ### Before
 
@@ -29,12 +30,12 @@ Install this release in a second virtualenv (here `new/`), so that you can run i
 
 | Do this | Check |
 |---|---|
-| Take a backup with the **old** release. It leaves out the same files as before: see [the list for v0.122.0](#before-from-v01220). | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| Take a backup with the **old** release. It leaves out files that you must copy yourself: see [the second list](#before-from-v01220). | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
 | `nova api-proxy` in a systemd unit of your own: add `SuccessExitStatus=143` to its `[Service]` section. Stopped by SIGTERM it now exits 143, and by SIGHUP 129, after it has recorded the calls still open. Without the line a normal stop is shown as failed. | after the upgrade: `systemctl stop <unit>`, then `systemctl status <unit>` does not say `failed` |
 | Verify the Evidence Bundles you rely on with the new release. It also checks the parts of `manifest.json` that no signature covers, and fails a bundle in which one was edited or added, or whose `signed_at` is not a UTC time such as `2026-01-31T10:11:12Z`. The API, the MCP evidence server and the browser verifier do the same. | `new/bin/nova verify <bundle>.zip` exits 0 |
 | OTLP/JSON that you write by hand (experimental): add a `service.name` to the resource. When a span names no service, no instrumentation scope and no NovaFabric mark, the run is now `partial`, not `success`. Exports written by an OpenTelemetry SDK name a scope. | `source_missing` in `metadata.otlp.status_reasons` of the capsule |
 | Your own Python programs that use `KGStore`: close a store before you open the same file again. The second open in one process now raises `StoreAlreadyOpenError`; before, it could damage the file. | your tests |
-| Repair or remove a `novaseal.yaml` that cannot be read, is not valid YAML, is empty or is not a mapping. It was read as "no file"; now it is an error. `nova verify` exits 1 with a report (it was 2), and the commands that need the log, such as `nova seal log verify` and `nova policy list`, exit 2. `nova seal init` exits 1 and changes nothing, and so does `nova init --force` when a signing key exists. The [exports that check it](../novaseal-configuration.md#when-the-config-does-not-load) refuse (`seal_config_unusable`). Captures go on **unsealed**, and `nova backup create` writes an unsigned set. `nova assure` exits 1 (`unverifiable`) for **every capsule without a seal**, also one that was **never sealed**, because a removed seal cannot be ruled out; before, it did so only when the default log recorded the run. | `new/bin/nova doctor --check-server` prints no `FAIL  seal-key` |
+| Repair or remove a `novaseal.yaml` that cannot be read, is not valid YAML, is empty or is not a mapping. It was read as "no file" when the log was looked up; now it is an error. `nova verify` exits 1, as in v0.122.0, and the commands that need the log, such as `nova seal log verify` and `nova policy list`, exit 2; v0.122.0 used the default log and exited 0. `nova seal init` exits 1 and changes nothing, and so does `nova init --force` when a signing key exists. The [exports that check it](../novaseal-configuration.md#when-the-config-does-not-load) refuse (`seal_config_unusable`). Captures go on **unsealed**, and `nova backup create` writes an unsigned set. `nova assure` exits 1 (`unverifiable`) for **every capsule without a seal**, also one that was **never sealed**, because a removed seal cannot be ruled out; before, it did so only when the default log recorded the run. | `new/bin/nova doctor --check-server` prints no `FAIL  seal-key` |
 | Correct or unset a `NOVAFABRIC_SEAL_CONFIG` that names a missing file. Captures were already unsealed with a warning, but the lookup of the log read it as "no file" and used the default log. Now commands that need the log, such as `nova seal log verify` and `nova policy list`, exit 2, the [exports that check it](../novaseal-configuration.md#when-the-config-does-not-load) refuse (`seal_config_unusable`), and `nova assure` exits 1 for every capsule without a seal, as in the row above. `nova seal init` only warns about the variable: it works on the default file, and captures stay unsealed until you correct the variable. With `NOVAFABRIC_SEAL_DB_PATH` set, the log is still found. | the same command, in the environment of the service or job |
 | Before you export from a host with a `novaseal.yaml`, make sure that it loads. If it does not, for example because of an unknown key such as `merkel_db`, a missing key file or a log listed under `previous_merkle_dbs` that is not there, `nova export-evidence` and the other [exports that check it](../novaseal-configuration.md#when-the-config-does-not-load) now refuse **every capsule without a seal**, also one that was **never sealed** (`seal_config_unusable`): nothing there tells it from a capsule whose seal was removed. `nova eval run` does not pass such a capsule. For a missing previous log, `nova assure` exits 1 too. Before, a capsule that was never sealed was exported. Hosts without a NovaSeal config are not affected. | the same command |
 | The same host, before you replay or score: while `novaseal.yaml` cannot be used, a `mocked` or `intervention` replay refuses **every capsule without a seal**, no score is added to one, and `nova energy verify` (exit 3), `nova eval contamination-check` (exit 4) and `nova provenance verify --strict` (exit 1) fail it, also one that was **never sealed**. `sign_reperformance` (Python API) does not sign a comparison with an unsealed replay capsule there. Captures on such a host are unsealed, so correct the file first. Hosts without a NovaSeal config are not affected. | the same command |
@@ -44,14 +45,12 @@ Install this release in a second virtualenv (here `new/`), so that you can run i
 
 ### During
 
-This release has no database migration.
+Follow [During (from v0.122.0)](#during-from-v01220). It has **one database migration**. Two things are added to it:
 
 | Step | Check |
 |---|---|
-| 1. Stop all servers, proxies and captures. | `pgrep -af 'nova (server\|serve\|capture\|api-proxy\|mcp-proxy)'` prints nothing |
-| 2. Install the new release. Never replace the package under a running server. | `nova --version` |
-| 3. Start one server, and reload open dashboard pages. | `curl -fsS http://127.0.0.1:7433/readyz` |
-| 4. Replace saved copies of the offline browser verifier. An older copy does not check the unsigned parts of `manifest.json`. | open a known good bundle with the new page |
+| With step 3, stop the proxies too. | `pgrep -af 'nova (server\|serve\|capture\|api-proxy\|mcp-proxy)'` prints nothing |
+| At the end, replace saved copies of the offline browser verifier. An older copy does not check the unsigned parts of `manifest.json`. | open a known good bundle with the new page |
 
 ### After
 
@@ -78,7 +77,7 @@ This release has no database migration.
 | The audit log has three new event types, `capsule.rewrite`, `seal.ratchet.rotate` and `tenant_key.revoke`, and `run.index_delete_refused` now also records a delete that the retention window refused. The actor of a new entry is `cli-user` for a command, `nova restore` for a rotation during a restore, `serve:<token fingerprint>` for a rotation or a repeated OTLP request in `nova serve`, and `python-api` for a Python call that names none. See [the export reference](../cli-reference.md#nova-audit-log-export-experimental-adr-0191). | your SIEM filters and alert rules |
 | `nova audit-log export` says on stderr how many lines it could not read, and which. With `--source audit` it exits 3, as before. The dashboard log has no chain, so with `--source dashboard` the exit code stays 0 and the message is the only sign. | the text on stderr of scheduled exports |
 | A `nova capture` capsule names the active hooks in `metadata.wire_capture_hooks` (experimental), or says `wire_capture: not-reported` or `none-active`. A call count of `0` with one of these two does not mean that no call was made. | `grep -A3 '^metadata:' <capsule>/capsule.yaml` |
-| `nova verify` exits 1, no longer 2, for a `.seal` that cannot be read, and `--json` then prints a result with `valid: false`. | `nova verify <capsule> --json` |
+| `nova verify --json` prints a result with `valid: false` for a `.seal` that cannot be read; v0.122.0 ended with a traceback. The exit code is 1, as before. | `nova verify <capsule> --json` |
 | Commands that do not check the seal themselves now refuse a capsule whose `.seal` is a file, a link or cannot be read, or whose `.seal/manifest.dsse` is damaged. Most read past it with exit 0. `nova cost estimate`, `nova graph agent`, `nova lineage import`, `nova lineage emit-openlineage` and `nova pii status` exit 1; `nova media list`, `nova energy`, `nova eval contamination-check`, `nova eval inter-rater`, `nova eval offline`, `nova comment list` and `thread`, `nova provenance show`, `verify`, `output`, `watermark show` and `bind`, and `nova kg ingest`, `build-provenance`, `build`, `detect`, `attack-path` and `blast-radius` exit 2. `nova kg ingest --all` counts such a capsule as failed, ingests the others and exits 0. `nova seal sign`, in-toto statements and a key rotation in the accountability ledger refuse it too, and `list_capsules` of the MCP evidence server says `sealed: true`. | `find <capsule store> -maxdepth 2 -name .seal ! -type d` lists such files and links, not damaged manifests; `nova verify <capsule>` finds both and gives the reason |
 | **`nova lineage emit-openlineage` and `nova energy attest` refuse a capsule whose seal was removed or does not verify** (exit 2; it was 0). One such capsule in a folder stops the whole `emit-openlineage` batch before anything is sent. While `novaseal.yaml` cannot be used they refuse every capsule without a seal too. Find out why the seal fails, and move the capsule out of the folder to send the others. `GET /api/lineage/{run_id}/emit-openlineage` still answers, with `seal_status` and `seal_reason`. | `nova verify <capsule>` for each capsule of the batch; the command names the ones it refuses |
 | **Three checks no longer pass a capsule whose seal was removed or does not verify**, for example because a file was edited after sealing: `nova energy verify` exits 3, `nova eval contamination-check` exits 4 and `nova provenance verify --strict` exits 1. Reports such as `nova cost estimate`, `nova media list`, `nova memory`, `nova lineage import` and `nova kg ingest` keep their exit code and print a `Finding:` line on stderr. They now read every sealed file, so they take longer on a large capsule. | `nova verify <capsule>` gives the reasons; jobs that treat any text on stderr as a failure |
@@ -117,8 +116,8 @@ Then run the general checks in [§8](#8-post-upgrade-verification).
 
 ### Going back
 
-Stop the servers and install the release you came from. There is no migration to undo. That release reads and validates
-the capsules, and verifies the Evidence Bundles, that this one wrote. These differences remain:
+Follow [Going back (from v0.122.0)](#going-back-from-v01220). It undoes the **database migration** and names the capsules
+that v0.122.0 does not read. These differences remain as well:
 
 | What to know | Check |
 |---|---|
