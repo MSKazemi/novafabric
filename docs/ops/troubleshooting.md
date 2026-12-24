@@ -178,7 +178,9 @@ What is done for you:
   (from ruleset `v8`, which also replaces a quoted value under a secret-like key up to its closing
   quote, not only up to its first space). Ruleset `v9` (works today) adds `pwd` and `pepper`
   keys, the value after a secret command-line flag (`--token <x>`) and the secret part of a
-  Slack or Discord webhook URL.
+  Slack or Discord webhook URL. Ruleset `v13` (works today) also replaces a URL password that
+  follows a user name holding `@`, and a database URL password holding an unescaped `/`, `?` or
+  `#`.
 - Only regular `*.log` files are read. A symbolic link in the log directory is skipped, so
   it cannot pull a file from elsewhere into the archive.
 - A recent log that could not be read, or did not fit in the 5 MiB log limit, is named in

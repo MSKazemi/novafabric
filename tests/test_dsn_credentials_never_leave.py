@@ -53,6 +53,21 @@ def test_a_dsn_without_a_password_is_unchanged() -> None:
     assert libpq_args("host=db dbname=nova") == ("host=db dbname=nova", {})
 
 
+@pytest.mark.parametrize("dsn", [
+    f"postgresql://nova:a/{SECRET}@db.internal/nova",  # an unescaped / ? # in the password
+    f"postgresql://nova:a?{SECRET}@db.internal/nova",
+    f"postgresql://nova:a#{SECRET}@db.internal/nova",
+    f"postgresql://do/main:{SECRET}@db.internal/nova",
+    f'"postgresql://nova:{SECRET}@db.internal/nova"',
+])
+def test_a_malformed_url_is_not_echoed_in_part(dsn: str) -> None:
+    assert redact_dsn(dsn) == "unknown/unknown"
+
+
+def test_a_user_name_with_an_at_sign_keeps_host_and_database() -> None:
+    assert redact_dsn(f"postgresql://us@er:{SECRET}@db.internal/nova") == "db.internal/nova"
+
+
 def test_pg_dump_argv_carries_no_password(tmp_path: Path) -> None:
     from novafabric.backup import create
 

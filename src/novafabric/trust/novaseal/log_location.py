@@ -33,14 +33,10 @@ __all__ = [
 _LIBPQ_SCHEMES = ("postgres://", "postgresql://")
 _SQLALCHEMY_PSYCOPG = "postgresql+psycopg://"
 _URL_LIKE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]+:/")
-# The password runs to the LAST "@" of the whole string, so one containing "@",
-# "/", "?" or "#" is redacted whole (review trust-evidence-16). A URL with a port
-# and an "@" further on loses more than its password: too much, never too little.
-# Spaces or quotes before the scheme are passed over: a value pasted with them
-# holds the same password.
-_USERINFO_PASSWORD = re.compile(
-    r"^([\s\"']*[A-Za-z][A-Za-z0-9+.\-]+:/+[^/:@]*):.*@", re.DOTALL
-)
+# What may precede the user name: spaces or quotes pasted with the value, then a
+# scheme and its slashes. A scheme counts only with a slash, so that
+# "user:password@host" is not read as the scheme "user".
+_BEFORE_USER = re.compile(r"^[\s\"']*(?:[A-Za-z][A-Za-z0-9+.\-]*:[/\\]+)?")
 # ``?password=…`` in a URL and ``password=…`` in a keyword string.
 _PASSWORD_ASSIGNMENT = re.compile(
     r"((?i:password|passwd|pwd)\s*=\s*)(?:'(?:\\.|[^'\\])*+'?|[^\s&\"']+)"
@@ -69,14 +65,32 @@ def is_plain_path(location: str) -> bool:
     return not _MAY_HOLD_A_CREDENTIAL.search(location)
 
 
+def _redact_userinfo(text: str) -> str:
+    """*text* with everything from the user name's ``:`` to the last ``@`` masked.
+
+    The user name ends at the first ``:``, whatever it holds (``@``, ``/``), and
+    the password at the LAST ``@`` of the whole string, so one holding ``@``,
+    ``/``, ``?`` or ``#`` is masked whole (review trust-evidence-16). An address
+    with a port and an ``@`` further on loses more than its password: too much,
+    never too little.
+    """
+    head, at, tail = text.rpartition("@")
+    before_user = _BEFORE_USER.match(head)
+    colon = head.find(":", before_user.end() if before_user else 0)
+    if not at or colon < 0:
+        return text
+    if _PASSWORD_ASSIGNMENT.search(head):
+        tail = "***"  # the last "@" may be part of that password
+    return f"{head[:colon]}:***@{tail}"
+
+
 def redact_location(location: str | Path) -> str:
     """*location* safe to print: a password in it is replaced with ``***``.
 
     Works on malformed URLs too (``postgres:/user:pw@host`` has no netloc, so a
     URL parser would not find its password).
     """
-    shown = _USERINFO_PASSWORD.sub(r"\1:***@", str(location))
-    return _PASSWORD_ASSIGNMENT.sub(r"\1***", shown)
+    return _PASSWORD_ASSIGNMENT.sub(r"\1***", _redact_userinfo(str(location)))
 
 
 def normalize_location(location: str | Path) -> str | Path:

@@ -91,3 +91,31 @@ def test_a_port_is_not_taken_for_a_password() -> None:
     assert redact_location("postgresql://db:5432/x?sslmode=require") == (
         "postgresql://db:5432/x?sslmode=require"
     )
+
+
+@pytest.mark.parametrize(
+    ("location", "shown"),
+    [
+        (f"postgresql://us@er:{_PASSWORD}@db:5432/x", "postgresql://us@er:***@db:5432/x"),
+        (f"postgresql://me@corp.example:{_PASSWORD}@db/x", "postgresql://me@corp.example:***@db/x"),
+        (f"postgresql://do/main:{_PASSWORD}@db/x", "postgresql://do/main:***@db/x"),
+        (f"postgresql://us@er:p@{_PASSWORD}@db/x", "postgresql://us@er:***@db/x"),
+        (f"postgresql:user:{_PASSWORD}@db/x", "postgresql:***@db/x"),
+        (f"postgresql//user:{_PASSWORD}@db/x", "postgresql//user:***@db/x"),
+        (f"//user:{_PASSWORD}@db/x", "//user:***@db/x"),
+        (f"user:{_PASSWORD}@db:5432/x", "user:***@db:5432/x"),
+        (f"us@er:{_PASSWORD}@db:5432/x", "us@er:***@db:5432/x"),
+        # The last "@" is inside a password parameter: nothing after the colon is kept.
+        (f"postgresql://db:5432/x?password=a@{_PASSWORD}", "postgresql://db:***@***"),
+    ],
+)
+def test_a_malformed_address_shows_no_password(location: str, shown: str) -> None:
+    assert redact_location(location) == shown
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["postgresql://nova@db:5432/x", "postgresql://me@corp@db:5432/x", "nova@db.internal/x"],
+)
+def test_an_address_without_a_password_is_unchanged(location: str) -> None:
+    assert redact_location(location) == location
