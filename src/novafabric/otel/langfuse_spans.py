@@ -76,4 +76,19 @@ def _usage(raw: Any) -> dict[str, Any]:
         parsed = json.loads(raw, parse_constant=str, parse_float=finite_or_text)
     except (ValueError, RecursionError):
         return {}
-    return parsed if isinstance(parsed, dict) else {}
+    if not isinstance(parsed, dict):
+        return {}
+    # A count only: short text under a usage key is kept as structure, and this is
+    # a free-form map in which the sender can put anything.
+    return {name: value for name, value in parsed.items() if _is_count(value)}
+
+
+def _is_count(value: Any) -> bool:
+    """A number, or text that reads as one ("12", "NaN", "1e400")."""
+    if not isinstance(value, str):
+        return isinstance(value, (int, float))
+    try:
+        float(value)
+    except ValueError:
+        return False
+    return True

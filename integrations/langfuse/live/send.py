@@ -2,11 +2,13 @@
 
 ``send.py describe CAPSULE`` prints the request the exporter would send and its
 SHA-256. ``send.py send ENDPOINT RECEIPT_DIR CAPSULE`` sends it through the queue,
-with the headers that ``docs/integrations/langfuse.md`` documents.
+with the headers that ``docs/integrations/langfuse.md`` documents. With
+``NOVA_LIVE_BASIC=1`` the project id is the user name of HTTP basic authentication.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -23,16 +25,21 @@ def describe(capsule: str) -> dict[str, object]:
     return {"request": request, "sha256": hashlib.sha256(body).hexdigest()}
 
 
+def headers() -> dict[str, str]:
+    project, key = os.environ["LANGFUSE_PROJECT_ID"], os.environ["LANGFUSE_SECRET_KEY"]
+    version = {"x-langfuse-ingestion-version": "4"}
+    if os.environ.get("NOVA_LIVE_BASIC"):
+        pair = base64.b64encode(f"{project}:{key}".encode()).decode()
+        return {"Authorization": f"Basic {pair}", **version}
+    return {"Authorization": f"Bearer {key}", "langfuse-project-id": project, **version}
+
+
 def send(endpoint: str, receipt_dir: str, capsule: str) -> dict[str, object]:
     queue = ExportQueue(
         endpoint,
         allowed_hosts=["127.0.0.1"],
         receipt_dir=receipt_dir,
-        headers={
-            "Authorization": f"Bearer {os.environ['LANGFUSE_SECRET_KEY']}",
-            "langfuse-project-id": os.environ["LANGFUSE_PROJECT_ID"],
-            "x-langfuse-ingestion-version": "4",
-        },
+        headers=headers(),
         timeout_s=30,
     )
     queue.submit(capsule)
