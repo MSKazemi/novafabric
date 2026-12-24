@@ -438,6 +438,7 @@ def assess(
     *model_records* is the whole ``model-calls.jsonl`` (transport records
     included: ADR-0305 roles depend on the records around them).
     """
+    from novafabric.mcp.exchanges import is_exchange_leg
     from novafabric.replay._echo_recovery import recover_tool_results_from_echo
     from novafabric.replay._flags import ReplayFlags
     from novafabric.replay._policy import PolicyEvaluator
@@ -446,7 +447,7 @@ def assess(
     # Same step the engine runs before classifying (ADR-0306 r3): a payloads-off
     # tool result the next model request echoes under its digest is servable.
     tool_calls = recover_tool_results_from_echo(
-        [r for r in tool_calls if isinstance(r, dict)],
+        [r for r in tool_calls if isinstance(r, dict) and not is_exchange_leg(r)],
         [r for r in model_records if isinstance(r, dict)],
     )
     # The coverage a strict mocked replay computes (ADR-0306 r3c), from the same

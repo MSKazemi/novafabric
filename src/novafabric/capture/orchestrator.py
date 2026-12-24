@@ -67,6 +67,7 @@ from novafabric.capture.tamper import (
 )
 from novafabric.capture.variant import resolve_variant_attribution
 from novafabric.cost.usage_types import usage_totals_from_model_calls
+from novafabric.mcp.exchanges import count_tool_call_lines
 from novafabric.runners import LocalRunner, RunnerJobSpec, RunnerSpec
 from novafabric.runners._types import interrupted_result
 
@@ -749,9 +750,7 @@ class CaptureOrchestrator:
         tool_calls_text = read_capsule_text_or_none(
             capsule_dir, "tool-calls.jsonl", operation="nova capture"
         )
-        tool_call_count = sum(
-            1 for line in split_lines(tool_calls_text or "") if line.strip()
-        )
+        tool_call_count = count_tool_call_lines(split_lines(tool_calls_text or ""))
         if self._masking_pipeline is not None:
             from novafabric.masking._pipeline import run_or_withhold
 

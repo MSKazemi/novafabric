@@ -1,11 +1,14 @@
 """SEP-2322 multi-round-trip exchange capture (NF-038 R3–R5, R10).
 
 MCP 2026-07-28 replaced server-initiated sampling/elicitation with
-**payload-carried multi-round-trip** exchanges: the server sends
-``elicitation/inputRequired``, the client replies ``elicitation/inputResponses``,
-possibly several times. Capturing those as opaque blobs would lose the
-ordering and round structure a replay needs (spec §5 rejects exactly that), so
-each leg becomes a first-class, round-indexed record.
+**payload-carried multi-round-trip** exchanges (Multi Round-Trip Requests): the
+server answers ``tools/call``, ``prompts/get`` or ``resources/read`` with a result
+whose ``resultType`` is ``input_required`` and an ``inputRequests`` map, and the
+client retries the request with a matching ``inputResponses`` map, possibly several
+times. Capturing those as opaque blobs would lose the ordering and round structure
+a replay needs (spec §5 rejects exactly that), so each entry of either map becomes
+a first-class, round-indexed record. The record holds a digest; the content stays
+in the messages' own records.
 
 Pure functions over already-parsed JSON-RPC messages — no I/O, no proxy state
 beyond the tracker you hand it — so the wire behaviour can be tested without a
@@ -13,9 +16,11 @@ live MCP server.
 
 Two invariants the tests pin:
 
-- **Grouping is by JSON-RPC id, not by arrival order.** Concurrent exchanges
-  interleave on the wire; keying off order would splice two conversations
-  together, which is worse than not capturing them.
+- **Grouping is never by arrival order.** Concurrent exchanges interleave on the
+  wire; keying off order would splice two conversations together, which is worse
+  than not capturing them. A retry has a new JSON-RPC id, so it is matched to the
+  answer it follows by the echoed ``requestState`` and the request itself (method
+  and parameters). When more than one open exchange matches, none is chosen.
 - **``round`` counts request/response *pairs*, not messages.** A two-round
   exchange yields four records with rounds 1,1,2,2 (AC2), so a reader can see
   the turn structure rather than a flat message list.
@@ -25,11 +30,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from novafabric.capture._ulid import new_ulid
-from novafabric.capture.secrets import redact_json_strings
+from novafabric.capture.secrets import redact_identifiers, redact_json_strings
 
 #: Newest MCP revision this build understands (spec §1).
 SUPPORTED_PROTOCOL_VERSION: Final[str] = "2026-07-28"
@@ -38,9 +44,30 @@ SUPPORTED_PROTOCOL_VERSION: Final[str] = "2026-07-28"
 #: version rather than assuming the newest.
 LEGACY_PROTOCOL_VERSION: Final[str] = "2025-06-18"
 
-#: SEP-2322 method names, server→client then client→server.
+#: Draft SEP-2322 method names. The published 2026-07-28 revision defines neither;
+#: they stay recognised so a peer that does send them is still recorded.
 INPUT_REQUIRED: Final[str] = "elicitation/inputRequired"
 INPUT_RESPONSES: Final[str] = "elicitation/inputResponses"
+
+#: ``resultType`` of an answer that asks for input (2026-07-28).
+INPUT_REQUIRED_RESULT_TYPE: Final[str] = "input_required"
+
+#: The requests a server may answer that way.
+MRTR_METHODS: Final[frozenset[str]] = frozenset(
+    {"tools/call", "prompts/get", "resources/read"}
+)
+
+#: What an ``inputRequests`` entry may ask for.
+INPUT_METHODS: Final[frozenset[str]] = frozenset(
+    {"elicitation/create", "sampling/createMessage", "roots/list"}
+)
+
+#: Which entry of ``inputRequests`` / ``inputResponses`` a record is.
+INPUT_KEY_EXT: Final[str] = "io.novafabric.mcp_input_key"
+
+#: Requests awaiting an answer, and answers awaiting a retry, kept per tracker.
+_MAX_OPEN: Final[int] = 1000
+_MAX_KEY_CHARS: Final[int] = 200
 
 #: Namespaced key carrying a detected Tasks extension (R5). Reverse-DNS so it
 #: cannot collide with a future first-class field.
@@ -104,6 +131,62 @@ def protocol_version_note(negotiated: str | None) -> str | None:
     )
 
 
+def is_exchange_leg(record: dict[str, Any]) -> bool:
+    """True for an exchange record in ``tool-calls.jsonl``: it is not a tool call."""
+    return (
+        record.get("kind") == "mcp"
+        and "mcp_exchange_id" in record
+        and "tool_name" not in record
+    )
+
+
+def count_tool_call_lines(lines: Iterable[str]) -> int:
+    """Records in ``tool-calls.jsonl`` that are tool calls, not exchange legs.
+
+    A line that cannot be read still counts: it may have been one.
+    """
+    count = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        if '"mcp_exchange_id"' in line:
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                record = None
+            if isinstance(record, dict) and is_exchange_leg(record):
+                continue
+        count += 1
+    return count
+
+
+def _id_key(rpc_id: Any) -> str:
+    """A JSON-RPC id with its type kept: ``1`` and ``"1"`` differ."""
+    return json.dumps(rpc_id, sort_keys=True)
+
+
+def _call_digest(method: str, params: dict[str, Any]) -> str:
+    """What stays the same between a request and its retry. Memory only, never stored."""
+    same = {
+        k: v for k, v in params.items()
+        if k not in ("inputResponses", "requestState", "_meta")
+    }
+    return payload_digest({"method": method, "params": same})
+
+
+def _response_method(response: Any) -> str | None:
+    """What *response* answers, from its own fields, when its request is not known."""
+    if not isinstance(response, dict):
+        return None
+    if "action" in response:
+        return "elicitation/create"
+    if "model" in response and "role" in response:
+        return "sampling/createMessage"
+    if "roots" in response:
+        return "roots/list"
+    return None
+
+
 @dataclass
 class _Exchange:
     exchange_id: str
@@ -112,9 +195,52 @@ class _Exchange:
     awaiting_response: bool = False
 
 
+def _leg_record(
+    message: dict[str, Any],
+    method: str,
+    exchange: _Exchange,
+    direction: str,
+    payload: Any,
+    protocol_version: str | None,
+) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "tool_call_id": new_ulid(),
+        "kind": "mcp",
+        "mcp_method": method,
+        "mcp_exchange_id": exchange.exchange_id,
+        "round": exchange.round,
+        "direction": direction,
+        # Over the redacted payload, so a detected secret leaves no digest to
+        # test guesses against (as ADR-0306 does for `record.tool`).
+        "payload_digest": payload_digest(redact_json_strings(payload)),
+        # An elicitation exchange asks a human for input; it does not act
+        # on the world. Marking it mutating would inflate the
+        # mutating-tool count the replay-safety gate reads.
+        "mutates": False,
+    }
+    if protocol_version:
+        record["mcp_protocol_version"] = protocol_version
+
+    tasks = detect_tasks_extension(message)
+    if tasks is not None:
+        record["extensions"] = {TASKS_EXTENSION_KEY: tasks}
+    return record
+
+
+@dataclass
+class _Open:
+    """An ``input_required`` answer whose retry has not been seen."""
+
+    call: str
+    request_state: Any
+    exchange: _Exchange
+    #: ``inputRequests`` key to the method it asked for.
+    asked: dict[str, str]
+
+
 @dataclass
 class ExchangeTracker:
-    """Groups SEP-2322 legs into rounds, keyed by JSON-RPC id.
+    """Groups exchange legs into rounds.
 
     One tracker per proxied session. Not thread-safe by itself — the proxy
     holds its own lock, and duplicating locking here would be a second place
@@ -122,6 +248,124 @@ class ExchangeTracker:
     """
 
     _by_rpc_id: dict[str, _Exchange] = field(default_factory=dict)
+    #: Request id to (call digest, the exchange it retries).
+    _requests: dict[str, tuple[str, _Exchange | None]] = field(default_factory=dict)
+    _open: list[_Open] = field(default_factory=list)
+
+    def observe_all(
+        self,
+        message: dict[str, Any],
+        *,
+        direction: str,
+        protocol_version: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The capture records *message* gives rise to, often none.
+
+        One per ``inputRequests`` entry of an ``input_required`` answer and one per
+        ``inputResponses`` entry of the retry, or the single record of
+        :meth:`observe`. Call it on the whole stream, requests included: an answer
+        is only read as such when its request was seen.
+        """
+        leg = self.observe(message, direction=direction, protocol_version=protocol_version)
+        if leg is not None:
+            return [leg]
+        if direction == "client_to_server":
+            return self._observe_request(message, protocol_version)
+        if direction == "server_to_client":
+            return self._observe_answer(message, protocol_version)
+        return []
+
+    def _observe_request(
+        self, message: dict[str, Any], protocol_version: str | None
+    ) -> list[dict[str, Any]]:
+        method, rpc_id, params = (message.get(k) for k in ("method", "id", "params"))
+        if not (isinstance(method, str) and method in MRTR_METHODS):
+            return []
+        if rpc_id is None or not isinstance(params, dict):
+            return []
+        call = _call_digest(method, params)
+        state = params.get("requestState")
+        responses = params.get("inputResponses")
+        exchange: _Exchange | None = None
+        asked: dict[str, str] = {}
+        if state is not None or responses is not None:
+            matches = [
+                i for i, o in enumerate(self._open)
+                if o.call == call and o.request_state == state
+            ]
+            if len(matches) == 1:
+                answered = self._open.pop(matches[0])
+                exchange, asked = answered.exchange, answered.asked
+
+        records: list[dict[str, Any]] = []
+        if isinstance(responses, dict):
+            for key, response in responses.items():
+                wanted = asked.get(key) or _response_method(response)
+                if wanted is None:
+                    continue
+                exchange = exchange or _Exchange(exchange_id=new_ulid())
+                records.append(self._entry_record(
+                    message, wanted, exchange, "client_to_server",
+                    key, response, protocol_version,
+                ))
+            if records and exchange is not None:
+                exchange.round += 1
+
+        self._requests[_id_key(rpc_id)] = (call, exchange)
+        if len(self._requests) > _MAX_OPEN:
+            del self._requests[next(iter(self._requests))]
+        return records
+
+    def _observe_answer(
+        self, message: dict[str, Any], protocol_version: str | None
+    ) -> list[dict[str, Any]]:
+        # A request the server sends numbers its ids on its own: it answers nothing.
+        if "method" in message or message.get("id") is None:
+            return []
+        if "result" not in message and "error" not in message:
+            return []
+        pending = self._requests.pop(_id_key(message["id"]), None)
+        result = message.get("result")
+        if pending is None or not isinstance(result, dict):
+            return []
+        if result.get("resultType") != INPUT_REQUIRED_RESULT_TYPE:
+            return []
+        call, exchange = pending
+        exchange = exchange or _Exchange(exchange_id=new_ulid())
+        requests = result.get("inputRequests")
+        asked: dict[str, str] = {}
+        records: list[dict[str, Any]] = []
+        for key, entry in (requests.items() if isinstance(requests, dict) else ()):
+            method = entry.get("method") if isinstance(entry, dict) else None
+            if not (isinstance(method, str) and method in INPUT_METHODS):
+                continue
+            asked[key] = method
+            records.append(self._entry_record(
+                message, method, exchange, "server_to_client",
+                key, entry.get("params", {}), protocol_version,
+            ))
+        self._open.append(_Open(call, result.get("requestState"), exchange, asked))
+        if len(self._open) > _MAX_OPEN:
+            del self._open[0]
+        return records
+
+    def _entry_record(
+        self,
+        message: dict[str, Any],
+        method: str,
+        exchange: _Exchange,
+        direction: str,
+        key: str,
+        payload: Any,
+        protocol_version: str | None,
+    ) -> dict[str, Any]:
+        record = _leg_record(
+            message, method, exchange, direction, payload, protocol_version
+        )
+        record.setdefault("extensions", {})[INPUT_KEY_EXT] = (
+            redact_identifiers(key)[:_MAX_KEY_CHARS]
+        )
+        return record
 
     def observe(
         self,
@@ -130,10 +374,10 @@ class ExchangeTracker:
         direction: str,
         protocol_version: str | None = None,
     ) -> dict[str, Any] | None:
-        """Return a capture record for an SEP-2322 leg, or ``None``.
+        """Return a capture record for a draft SEP-2322 method, or ``None``.
 
-        ``None`` means "not an elicitation leg" — every other message type is
-        left entirely alone, so this can be called on the whole stream.
+        ``None`` means "not such a message" — every other message type is left
+        entirely alone. The 2026-07-28 wire shape is read by :meth:`observe_all`.
         """
         method = message.get("method")
         if method not in (INPUT_REQUIRED, INPUT_RESPONSES):
@@ -159,27 +403,10 @@ class ExchangeTracker:
         else:
             exchange.awaiting_response = False
 
-        record: dict[str, Any] = {
-            "tool_call_id": new_ulid(),
-            "kind": "mcp",
-            "mcp_method": method,
-            "mcp_exchange_id": exchange.exchange_id,
-            "round": exchange.round,
-            "direction": direction,
-            # Over the redacted payload, so a detected secret leaves no digest to
-            # test guesses against (as ADR-0306 does for `record.tool`).
-            "payload_digest": payload_digest(redact_json_strings(message.get("params", {}))),
-            # An elicitation exchange asks a human for input; it does not act
-            # on the world. Marking it mutating would inflate the
-            # mutating-tool count the replay-safety gate reads.
-            "mutates": False,
-        }
-        if protocol_version:
-            record["mcp_protocol_version"] = protocol_version
-
-        tasks = detect_tasks_extension(message)
-        if tasks is not None:
-            record["extensions"] = {TASKS_EXTENSION_KEY: tasks}
+        record = _leg_record(
+            message, method, exchange, direction,
+            message.get("params", {}), protocol_version,
+        )
 
         # The response closes this round; the next request increments.
         if method == INPUT_RESPONSES:

@@ -33,13 +33,11 @@ def replay(vector: dict[str, Any]) -> list[dict[str, Any]]:
     tracker = ExchangeTracker()
     records: list[dict[str, Any]] = []
     for leg in vector["messages"]:
-        record = tracker.observe(
+        records.extend(tracker.observe_all(
             leg["message"],
             direction=leg["direction"],
             protocol_version=vector.get("protocol_version"),
-        )
-        if record is not None:
-            records.append(record)
+        ))
     return records
 
 

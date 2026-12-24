@@ -28,6 +28,7 @@ from novafabric.capture._tool_codec import MUTATION_CLASSES, is_withheld_tool_re
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.process_invocation import ADAPTER_RUNS_ENV
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.mcp.exchanges import is_exchange_leg
 from novafabric.policy import (
     PolicyDeniedError,
     PolicyInput,
@@ -675,7 +676,11 @@ class ReplayEngine:
         # role depends on the records around it.
         recorded_model_records = _read_jsonl(self._capsule_dir / "model-calls.jsonl")
         model_calls = logical_model_calls(recorded_model_records)
-        tool_calls = _read_jsonl(self._capsule_dir / "tool-calls.jsonl")
+        # MCP input-request exchange records share the stream; they are not calls.
+        tool_calls = [
+            r for r in _read_jsonl(self._capsule_dir / "tool-calls.jsonl")
+            if not is_exchange_leg(r)
+        ]
         if self._flags.mode == "mocked":
             # ADR-0306 r3: a payloads-off tool result the next recorded model
             # request echoes under exactly the recorded digest is servable.

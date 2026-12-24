@@ -1308,11 +1308,13 @@ months later and the turn structure is gone. On failure the vector's `why`
 field is printed, so a reader learns what breaks in the product rather than
 just which assertion tripped.
 
-Shipped vectors cover: a two-round SEP-2322 elicitation (rounds 1,1,2,2 under
-one exchange id), concurrent interleaved exchanges (grouping must key off
-JSON-RPC id, never arrival order), Tasks-as-extension passthrough, and a leg
-with no id (which must *not* be captured, since correlating it under a
-fabricated id would invent a grouping).
+Shipped vectors cover: a 2026-07-28 multi round-trip elicitation (an
+`input_required` answer and its retry under a new JSON-RPC id share one exchange
+id), and four cases on the draft SEP-2322 method names, which the published
+revision does not define: two rounds (1,1,2,2 under one exchange id), concurrent
+interleaved exchanges (grouping never keys off arrival order), Tasks-as-extension
+passthrough, and a leg with no id (which must *not* be captured, since
+correlating it under a fabricated id would invent a grouping).
 
 Exit codes: `0` (all passed), `1` (a vector failed), `2` (no vectors found —
 a suite with no vectors proves nothing).

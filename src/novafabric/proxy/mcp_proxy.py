@@ -34,9 +34,12 @@ The HTTP listener is for MCP clients, not web pages: a request whose ``Host`` or
 ``Origin`` a browser page could have produced is refused with 403
 (:func:`novafabric.proxy._relay.browser_refusal`).
 
-Still out of scope: ``resources/read``, ``prompts/get``,
-``sampling/createMessage``, ``elicitation/create``, multi-upstream
-routing, auth, message rewriting.
+The input an ``input_required`` answer asks for, and the client's responses to
+it, get exchange records of their own (:mod:`novafabric.mcp.exchanges`).
+
+Still out of scope: call records for ``resources/read`` and ``prompts/get``,
+server-initiated ``sampling/createMessage`` and ``elicitation/create`` (older
+revisions), multi-upstream routing, auth, message rewriting.
 """
 from __future__ import annotations
 
@@ -374,8 +377,8 @@ class MCPProxy:
             )
 
     def _note_client_message(self, msg: dict[str, Any], *, truncated: bool) -> None:
-        # SEP-2322 (NF-038 R3/R4): capture the client's inputResponses leg
-        # before the tools/call filter below, which would otherwise drop it.
+        # NF-038 R3/R4: capture the client's inputResponses before the
+        # tools/call filter below, which would otherwise drop them.
         if not truncated:
             self._capture_elicitation(msg, direction="client_to_server")
         method = msg.get("method")
@@ -428,8 +431,8 @@ class MCPProxy:
             note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _note_server_message(self, msg: dict[str, Any], *, truncated: bool) -> None:
-        # SEP-2322 (NF-038 R3/R4): the server-initiated inputRequired leg is
-        # a request, so it never matches the pending-response path below.
+        # NF-038 R3/R4: what an input_required answer asks for. Before the
+        # pending-response path below, so the request legs precede the call record.
         if not truncated:
             self._capture_elicitation(msg, direction="server_to_client")
         rpc_id = msg.get("id")
@@ -497,23 +500,8 @@ class MCPProxy:
             note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _capture_elicitation(self, msg: dict[str, Any], *, direction: str) -> None:
-        """Record one SEP-2322 leg, if this message is one (NF-038 R3–R5).
-
-        Fail-open like the rest of the proxy: a capture fault must never
-        interrupt the proxied exchange, because the user's MCP session
-        matters more than our evidence of it.
-        """
-        try:
-            with self._state.lock:
-                record = self._state.exchanges.observe(
-                    msg,
-                    direction=direction,
-                    protocol_version=self._state.server.protocol_version,
-                )
-            if record is not None:
-                self._writer.append_tool_call(record)
-        except Exception as exc:  # noqa: BLE001 — capture must not break the proxy
-            note_capture_failure("mcp-proxy", "tool-calls", exc)
+        """Record the exchange legs *msg* gives rise to, if any (NF-038 R3–R5)."""
+        _capture_legs(self._state, self._writer, (msg, direction))
 
     def _maybe_capture_initialize(self, result: dict[str, Any]) -> None:
         server_info = result.get("serverInfo")
@@ -596,6 +584,31 @@ class MCPProxy:
                 record["result"] = result
                 _mark_tool_error(record, result)
         return record
+
+
+def _capture_legs(
+    state: _ProxyState, writer: "CapsuleWriter", *messages: tuple[dict[str, Any], str]
+) -> None:
+    """Record the exchange legs of ``(message, direction)`` pairs, seen in order.
+
+    The pairs are observed under one lock, so two HTTP clients that reuse an id
+    cannot cross a request with each other's answer. Fail-open like the rest of the
+    proxy: the user's MCP session matters more than our evidence of it.
+    """
+    try:
+        with state.lock:
+            records = [
+                record
+                for msg, direction in messages
+                for record in state.exchanges.observe_all(
+                    msg, direction=direction,
+                    protocol_version=state.server.protocol_version,
+                )
+            ]
+        for record in records:
+            writer.append_tool_call(record)
+    except Exception as exc:  # noqa: BLE001 — capture must not break the proxy
+        note_capture_failure("mcp-proxy", "tool-calls", exc)
 
 
 def _jsonrpc_error(err: Any) -> dict[str, Any]:
@@ -1229,6 +1242,12 @@ class MCPHttpProxy:
                 version=self._state.server.version,
                 protocol_version=self._state.server.protocol_version,
             )
+        # Before the call's own record, as the stdio pumps order them. A truncated
+        # answer holds only its naming fields, which give no legs.
+        _capture_legs(
+            self._state, self._writer,
+            (request_msg, "client_to_server"), (response_msg, "server_to_client"),
+        )
         record = _record_from_http_call(
             request_envelope=request_msg,
             response_envelope=response_msg,
