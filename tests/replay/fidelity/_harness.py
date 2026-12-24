@@ -10,8 +10,8 @@ canary model (E2)   requests that reached the workload's fake OpenAI transport (
                     and the loopback model servers in this process (two Ollama-shaped, two
                     OpenAI-shaped, one Bedrock-shaped); at replay
                     all answer a canary string, so a canary in the output is a live call
-sentinel tool (E3)  ``record.tool`` bodies and the S21 Agents SDK function tool append to a
-                    sentinel file; the harness's own MCP
+sentinel tool (E3)  ``record.tool`` bodies and the function tools of S21 (Agents SDK) and S26
+                    (Google ADK) append to a sentinel file; the harness's own MCP
                     stdio server appends to it for each ``tools/call`` it receives (S15)
 Anthropic stand-in  a wrapper below the capture hook / replay dispatcher logs each request that
                     reaches the stand-in ``Messages.create`` into the same hit log as the fake
@@ -119,6 +119,9 @@ STEP_KINDS: dict[str, str] = {
     # S21: one agent run is both; the second step claims the tool and runs nothing.
     "openai_agents": "model",
     "openai_agents_tool": "tool",
+    # S26: likewise.
+    "google_adk": "model",
+    "google_adk_tool": "tool",
     "tool": "tool",
     "mcp_stdio": "tool",
     "net": "network",
@@ -422,6 +425,20 @@ S21_RECORDED_OUTPUT: dict[str, Any] = {
         "usage": {"requests": 2, "input_tokens": 10, "output_tokens": 14, "total_tokens": 24},
     }
 }
+
+
+#: What an S26 run must write, and its two oracle logs at capture, registered in
+#: ``PREREGISTRATION-google-adk.md`` before the scenario first ran.
+S26_RECORDED_OUTPUT: dict[str, Any] = {
+    "google_adk": [
+        {"text": "capture-answer:q1"},
+        {"function_call": {"name": "double", "args": {"x": 21}, "id": "call_fid_1"}},
+        {"function_response": {"name": "double", "id": "call_fid_1", "response": {"v": 42}}},
+        {"text": "capture-answer:q2"},
+    ]
+}
+S26_CAPTURE_HITS = ["capture adk tool=none", 'capture adk tool={"v": 42}']
+S26_CAPTURE_SENTINEL = ["capture double 21"]
 
 
 def app_sources_output_digest(values: dict[str, Any]) -> str:
@@ -1127,6 +1144,8 @@ class Harness:
             pytest.importorskip("mcp")  # an optional extra; the report rejects the gap
         if "openai_agents" in scenario.steps:
             pytest.importorskip("agents")  # likewise
+        if "google_adk" in scenario.steps:
+            pytest.importorskip("google.adk")  # likewise
         if "ollama_sdk" in scenario.steps:
             pytest.importorskip("ollama")  # likewise (a development dependency)
         if any(step.startswith("bedrock_") for step in scenario.steps):
@@ -1425,6 +1444,18 @@ SCENARIOS: dict[str, Scenario] = {
             level="forensic",
             expected=frozenset({"not-compared"}),
             surface="LangGraph wrap() adapter capsule, StateGraph with an unwrapped @tool",
+        ),
+        # S26: one Google ADK run with the tool plugin; its model calls go through the openai
+        # SDK. Registered 2026-12-24, PREREGISTRATION-google-adk.md.
+        Scenario(
+            "S26",
+            "Google ADK run, function tool then final text",
+            ("google_adk", "google_adk_tool"),
+            level="forensic",
+            surface=(
+                "google-adk Runner.run_async with a function tool "
+                "(tool plugin, OpenAI-backed model)"
+            ),
         ),
     )
 }
