@@ -106,25 +106,36 @@ def attest(
         records=_ATTEST_STREAMS,
         seal_checked=True,
     )
-    from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import sealed_view  # noqa: PLC0415
 
-    # Receipts are statements about the run: none over a seal that was removed or fails.
-    seal_is_valid_or_refuse(capsule_dir)
+    # Receipts are statements about the run: none over a seal that was removed or fails,
+    # and none from a file the seal does not cover, which a note then names.
+    with sealed_view(capsule_dir) as view:
+        _attest(capsule_dir, view, node_id=node_id, rapl_base=rapl_base, output=output)
+
+
+def _attest(
+    capsule_dir: Path,
+    view: Path,
+    *,
+    node_id: str | None,
+    rapl_base: Path | None,
+    output: Path | None,
+) -> None:
+    """Write the receipts of *view*, which is what the seal of *capsule_dir* covers of it."""
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, "energy-receipts.jsonl")
     base = rapl_base or Path("/sys/class/powercap")
     try:
-        receipts = attest_capsule(capsule_dir, rapl_base=base, node_id=node_id)
+        receipts = attest_capsule(view, rapl_base=base, node_id=node_id)
     except EnergySamplesError as exc:
         typer.echo(f"error: {exc}; no receipts written", err=True)
         raise typer.Exit(code=2) from exc
-    warn_skipped_lines(capsule_dir, _ATTEST_STREAMS, "the energy receipts")
+    warn_skipped_lines(view, _ATTEST_STREAMS, "the energy receipts")
     try:
         if output is not None:
             output.parent.mkdir(parents=True, exist_ok=True)
-        path = write_receipts(
-            capsule_dir, [*job_receipts(capsule_dir), *receipts], output=output
-        )
+        path = write_receipts(capsule_dir, [*job_receipts(view), *receipts], output=output)
     except SealedCapsuleError as exc:
         raise typer.BadParameter(str(exc)) from exc
     except ValueError as exc:

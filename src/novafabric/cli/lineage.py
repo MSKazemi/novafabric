@@ -641,6 +641,7 @@ def emit_openlineage_cmd(
     if damaged or unread:
         raise typer.Exit(code=1)
     _refuse_failed_seals(capsule_dirs)
+    from novafabric.compliance.export._seal_guard import sealed_view  # noqa: PLC0415
 
     # Resolve effective target
     if output is not None:
@@ -667,12 +668,14 @@ def emit_openlineage_cmd(
     delivered = 0
     for capsule_dir in capsule_dirs:
         skipped: dict[str, int] = {}
-        events = build_events_from_capsule(
-            capsule_dir,
-            with_facets=effective_facets,
-            with_otel_correlation=otel_correlation,
-            skipped=skipped,
-        )
+        # Without a file the seal does not cover, which a note then names.
+        with sealed_view(capsule_dir) as view:
+            events = build_events_from_capsule(
+                view,
+                with_facets=effective_facets,
+                with_otel_correlation=otel_correlation,
+                skipped=skipped,
+            )
         echo_skipped_lines(capsule_dir, skipped, OPENLINEAGE_EVENTS)
         try:
             emit_to(events, target)
