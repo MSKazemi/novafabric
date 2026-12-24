@@ -488,7 +488,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--previous-bundles", "Evidence Bundle of the earlier cycle, or a directory of .zip bundles (--cycles; repeatable). (repeatable — add more in your terminal)"],
     ["--current-bundles", "Evidence Bundle of the later cycle, or a directory of .zip bundles (--cycles; repeatable). (repeatable — add more in your terminal)"],
     ["--public-key", "PEM public key allowed to sign a cycle file (--cycles; repeatable). (repeatable — add more in your terminal)"],
-    ["--bundle-key", "PEM public key allowed to sign a bundle (--cycles; repeatable). Default: the --public-key keys. (repeatable — add more in your terminal)"],
+    ["--bundle-key", "PEM public key allowed to sign a bundle (--cycles; repeatable). Required: the --public-key keys do not count here. (repeatable — add more in your terminal)"],
   ]],
   ["doctor", "infra", "Run diagnostic checks on the installation.", [
     ["--check-storage", "Report backend name, schema version, migration status, and row counts per table (ADR-0016). Read-only: creates no directory, database, or WAL/SHM file; a missing SQLite database is reported as 'would be created on first use'.", {"type": "toggle"}],
