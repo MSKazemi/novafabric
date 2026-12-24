@@ -22,7 +22,11 @@ section: Fixed
   `merkle_db` is not set, `nova verify` says that a removed seal was not checked.
 - **Exports refuse every capsule without a seal while the NovaSeal configuration does not load**
   (works today), with reason `seal_config_unusable`: an unknown key, a missing key file or any other
-  error. With a misspelt `merkle_db`, a capsule whose seal had been removed could be exported.
+  error. With a misspelt `merkle_db`, a capsule whose seal had been removed could be exported. The
+  Article 12 report, `nova export-compliance iso42001 --capsule`, the OTLP export and the MLflow link
+  refuse too, a Ray report rejects such a capsule, and it cannot become a regression case. The evidence
+  gate, which never passed it, now gives this reason. The other regulatory reports are still written,
+  and run lists still show it as not sealed.
   **What may change for you:** on such a host capsules that were never sealed are refused too, because
   nothing tells the two apart. Correct `novaseal.yaml` first. Hosts without one are not affected.
 - **`nova assure` fails every capsule without a seal when the place of the NovaSeal log is unknown**

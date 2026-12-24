@@ -72,9 +72,9 @@ def broken_seal_message(capsule_dir: Path) -> str | None:
     The verdict is the one ``nova verify`` would give; the text names the capsule directory
     and the reason code only.
     """
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
 
-    verdict = seal_verdict(Path(capsule_dir))
+    verdict = seal_verdict_for_reading(Path(capsule_dir))
     if verdict.coverage != "invalid":
         return None
     name = Path(capsule_dir).resolve().name
