@@ -227,6 +227,21 @@ def test_a_malformed_list_of_files_is_a_stated_failure(received: _Received, subj
     assert "list of files is malformed" in result.output
 
 
+@pytest.mark.parametrize("output", ["text", "report"])
+def test_a_described_bundle_that_is_not_in_the_list_of_files_fails(
+    received: _Received, output: str
+) -> None:
+    statement = _statement(received.a, received.b)
+    del statement["subject"][1]
+    received.sign(statement)
+
+    result = received.check(received.a, extra=("--format", output))
+
+    assert result.exit_code == 1, result.output
+    assert "not in its list of files: b.zip" in result.output
+    assert "all of them and no other" not in result.output
+
+
 def test_the_report_says_who_stated_what_and_what_was_checked(received: _Received) -> None:
     links = [{"kind": "approval", "ref": "CHG-1", "source": OPERATOR}]
     received.sign(_statement(received.a, received.b, links=links))

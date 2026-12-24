@@ -108,8 +108,19 @@ def check_files(statement: dict[str, Any], paths: Sequence[Path]) -> list[FileRe
     """Compare *paths* with the files the handover names: each one, and no other.
 
     The digest decides. A file that was only renamed is still the one the signer named.
+
+    Raises:
+        HandoverError: the list of files cannot be read, or the handover describes a bundle
+            that is not in it: "all of them" would then leave that one out in silence.
     """
     left = named_files(statement)
+    names = {name for name, _ in left}
+    for told in map(_mapping, _items(_mapping(statement.get("predicate")).get("bundles"))):
+        if told and str(told.get("name")) not in names:
+            raise HandoverError(
+                "the handover describes a bundle that is not in its list of files: "
+                + visible(str(told.get("name")))
+            )
     signed = {sha256 for _, sha256 in left}
     read = [(path.name, _read(path)) for path in paths]
     results: dict[int, FileResult] = {}
