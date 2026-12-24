@@ -239,7 +239,9 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 - **A task loop (Airflow 3.4) with more than one iteration never passes.** All
   iterations of a task have the same map index and try number, so they give
   `conflicting_capsules` or `reported_twice`. A loop that ran once can pass, if the loop's
-  own gate task (`<group>.__loop_gate`) is in `not_captured`.
+  own gate task is in `not_captured`. Airflow names that task after the `until` function, for
+  example `refine.good_enough`; it is `<group>.__loop_gate` only when `until` is missing or has no
+  usable name, as for a lambda.
 - **Not covered:** no operator that asks Airflow for the task states, no Evidence
   Bundle for the DAG run, no comparison of a capsule's own status with the
   scheduler's state.

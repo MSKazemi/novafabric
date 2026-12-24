@@ -988,9 +988,8 @@ from `generate_report` itself.
    format, and a CLI test for the new `--format` value.
 4. Add the value to the `--format` `options` of the hand-curated `nova report` entry in
    `ui/dashboard/src/components/dashboard/commands/commandRegistry.ts`, which is what the
-   CommandsTab shows. That list is maintained by hand: the generated registry records
-   `--format` as free text, and its guard compares command paths only, so nothing catches a
-   stale choice list.
+   CommandsTab shows. That list is maintained by hand: a test fails when it names a choice that
+   the command does not accept, but nothing tells you that a new choice is missing from it.
 
 ## Extending failure attribution (diagnose/, ADR-0084)
 
