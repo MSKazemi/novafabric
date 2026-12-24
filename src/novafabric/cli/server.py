@@ -718,6 +718,7 @@ def _revoke_token_on_server(
 
     import httpx
 
+    from novafabric._oneline import one_line
     from novafabric.proxy._url import redacted_url
 
     if not re.fullmatch(_REVOKE_TOKEN_ID_RE, token_id):
@@ -770,7 +771,8 @@ def _revoke_token_on_server(
         elif resp.status_code == 404:
             hint = " This server may predate offline-token revocation."
         typer.echo(
-            f"Server refused the revocation: HTTP {resp.status_code}: {resp.text[:500]}{hint}",
+            f"Server refused the revocation: HTTP {resp.status_code}: "
+            f"{one_line(resp.text, 500)}{hint}",
             err=True,
         )
         raise typer.Exit(code=1)
@@ -781,14 +783,15 @@ def _revoke_token_on_server(
         data = None
     if not isinstance(data, dict) or data.get("revoked") is not True:
         typer.echo(
-            f"Server answered HTTP 200 without confirming the revocation: {resp.text[:500]}",
+            "Server answered HTTP 200 without confirming the revocation: "
+            f"{one_line(resp.text, 500)}",
             err=True,
         )
         raise typer.Exit(code=1)
 
     if data.get("already_revoked") is True:
         since = data.get("revoked_at")
-        suffix = f" (since {since})" if isinstance(since, str) and since else ""
+        suffix = f" (since {one_line(since)})" if isinstance(since, str) and since else ""
         typer.echo(f"Token '{token_id}' was already revoked on {shown}{suffix}.")
     else:
         typer.echo(f"Token '{token_id}' revoked on {shown}.")

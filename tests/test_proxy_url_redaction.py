@@ -26,6 +26,7 @@ from novafabric.proxy.mcp_proxy import MCPHttpProxy
         "http://user:4242/ss@host",
         "http://user:4242?ss@host",
         "http://user:hunter2[@host",
+        "http://user%3Ahunter2%40host/x",
         "ftp://user:hunter2@host",
         "http://",
     ],
