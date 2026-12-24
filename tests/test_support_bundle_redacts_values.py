@@ -477,9 +477,16 @@ _BARE_KEYS = [
 ]
 
 
-@pytest.mark.parametrize("before", [
+_ESCAPES = [
     "%2F", "%3D", "%20", "%22", "%252F", "%25252f", r"\n", r"\t", r"\u0026", r"\u003d",
-])
+    # The text of Python bytes and strings, and of C and shell strings.
+    r"\x00", r"\xff", r"\\x00", r"\a", r"\v", r"\0", r"\01", r"\012", r"\U0001f511",
+    # A terminal colour or cursor sequence, raw and as a JSON or shell string writes it.
+    "\x1b[0m", "\x1b[1;31m", "\x1b[2K", r"\u001b[32m", r"\x1b[0m", r"\033[0m", r"\e[1;31m",
+]
+
+
+@pytest.mark.parametrize("before", _ESCAPES)
 @pytest.mark.parametrize("key", _BARE_KEYS)
 def test_a_bare_key_right_after_an_escape_is_redacted(key: str, before: str) -> None:
     line = f"GET /x?p=a{before}{key}%2Fb"
@@ -488,8 +495,29 @@ def test_a_bare_key_right_after_an_escape_is_redacted(key: str, before: str) -> 
 
 
 def test_a_key_shape_inside_a_longer_word_is_kept() -> None:
-    for line in ("x2F" + _BARE_KEYS[0], "%2FA" + _BARE_KEYS[0], "un" + _BARE_KEYS[0]):
-        assert redact_line(line) == line
+    for before in ("x2F", "%2FA", "un", "x00", r"\x00A", r"\x0", "u0026", "012", "[0m", r"\q"):
+        assert redact_line(before + _BARE_KEYS[0]) == before + _BARE_KEYS[0]
+
+
+@pytest.mark.parametrize("before", [b for b in _ESCAPES if not b.startswith("%")])
+@pytest.mark.parametrize("scheme", ["Bearer", "Basic"])
+def test_a_bearer_or_basic_credential_right_after_an_escape_is_redacted(
+    scheme: str, before: str
+) -> None:
+    secret = "Zx9kQ2mN" + "p7LwZx9k"
+    assert redact_line(f"b'a{before}{scheme} {secret}'") == f"b'a{before}{scheme} {REDACTED}'"
+    kept = f"b'a{before}{scheme.lower()} auth'"
+    assert redact_line(kept) == kept
+
+
+@pytest.mark.parametrize("run", [
+    r"\x00" * 40_000, "\x1b[0m" * 40_000, r"\033[1;31m" * 15_000, r"\0" * 60_000,
+    r"\x00AKIA" * 20_000, r"\nBearer " * 15_000, "\x1b[" + "0;" * 60_000,
+])
+def test_a_long_run_of_escapes_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    redact_line(run)
+    assert time.perf_counter() - started < 5
 
 
 @pytest.mark.parametrize(("line", "expected"), [
