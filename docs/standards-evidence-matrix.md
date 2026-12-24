@@ -80,7 +80,7 @@ What the result does and does not show:
   recipe checks reject them.
 - **Check every certificate against your pin, not one.** An envelope re-signed with another key
   verifies against the certificate beside it.
-- **Releases up to v0.121.0 leave two rules out of the bundle's README recipe:** the producer
+- **Releases up to v0.122.0 leave two rules out of the bundle's README recipe:** the producer
   writes non-ASCII text as `\uXXXX` (use `jq -a`; raw UTF-8 gives a different
   `manifest_hash`), and every certificate, not one, must match your pin. The recipe now says both;
   a bundle already exported keeps its old text.
