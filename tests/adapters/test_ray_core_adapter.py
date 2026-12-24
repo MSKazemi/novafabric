@@ -715,3 +715,43 @@ def test_live_reused_task_worker_carries_no_context(ray_cluster: Any, tmp_path: 
         context.logical_id
     ]
     assert not any("parent_run_id" in f for f in facets)
+
+
+def test_live_retried_parent_is_one_operation_and_its_lost_attempt_is_named(
+    ray_cluster: Any, tmp_path: Path
+) -> None:
+    ray = ray_cluster
+    marker = tmp_path / "attempted"
+    store = tmp_path / "store"
+
+    @ray.remote
+    @capture_task("leaf", data_dir=store)
+    def leaf() -> int:
+        return 1
+
+    @ray.remote(max_retries=1)
+    @capture_task("root", data_dir=store)
+    def root() -> str | None:
+        context = child_invocation()
+        ray.get(leaf.remote(nova_context=context))
+        if not marker.exists():
+            marker.write_text("x")
+            os._exit(1)  # after its child has finished
+        return context.parent_run_id
+
+    context = new_invocation()
+    finished_root = ray.get(root.remote(nova_context=context), timeout=180)
+    lost = _the_unfinished_capsule(store)
+    capsules = [d for d in store.iterdir() if d.is_dir()]
+    report = aggregate_ray_attempts(capsules, expected_logical_ids=[context.logical_id])
+    attempts = {o.logical_id: [a.run_id for a in o.attempts] for o in report.operations}
+    assert attempts.pop(context.logical_id) == [finished_root]
+    assert [len(runs) for runs in attempts.values()] == [1, 1]  # one leaf call per root attempt
+    assert [(r.name, r.reason) for r in report.rejected] == [(lost.name, "incomplete_capture")]
+    assert report.missing_parent_run_ids == [lost.name]
+    assert report.completeness == "partial"
+    # The first leaf still names the lost attempt when its directory was never collected.
+    collected = [d for d in capsules if d != lost]
+    report = aggregate_ray_attempts(collected, expected_logical_ids=[context.logical_id])
+    assert (report.rejected, report.completeness) == ([], "partial")
+    assert report.missing_parent_run_ids == [lost.name]

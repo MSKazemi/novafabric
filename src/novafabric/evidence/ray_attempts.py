@@ -8,13 +8,18 @@ A delivery is identified by capsule ``run_id`` and digest (the capsule Merkle ro
 files). The same pair twice counts once; one ``run_id`` with two digests is invalid and none of
 its copies is used.
 
-``completeness`` speaks only about logical operations, against a set the caller declares:
+``completeness`` speaks about logical operations and the parents they name:
 
-* ``unknown`` -- no expected set was given;
-* ``complete`` -- every expected operation has at least one usable capsule and no input was
-  rejected (a capsule with a finalization error is) or in conflict. It does **not** say that
-  every attempt was observed (a worker can die before it writes), or that any attempt succeeded;
-* ``partial`` -- anything else.
+* ``partial`` -- something is known to be absent or unusable: an input was rejected (an attempt
+  that did not finish is, by the name of its directory) or in conflict, a capsule names a parent
+  that has no usable capsule here, or an expected operation has none. An attempt that succeeded
+  does not hide the others;
+* ``unknown`` -- none of that, but the caller declared no expected set;
+* ``complete`` -- none of that, and every expected operation has a usable capsule. It does **not**
+  say that every attempt was observed (a worker can die before it writes, or with its disk), or
+  that any attempt succeeded.
+
+A parent may be a capsule of another kind, such as the driver's; it is used only for that link.
 
 ``logical_id`` and the Ray identifiers are claims recorded by the worker, not proof of execution.
 """
@@ -22,6 +27,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -87,6 +93,8 @@ class RayAttemptReport(BaseModel):
     completeness: Completeness
     operations: list[RayOperation]
     missing_logical_ids: list[str]
+    #: Parents named by a usable attempt that have no usable capsule here themselves.
+    missing_parent_run_ids: list[str]
     unexpected_logical_ids: list[str]
     conflicts: list[RayConflict]
     rejected: list[RayRejected]
@@ -113,8 +121,8 @@ def aggregate_ray_attempts(
     if expected is not None and not expected:
         raise ValueError("expected_logical_ids is empty; pass None when the set is not known")
 
-    # run_id -> digest -> (logical_id, attempt)
-    delivered: dict[str, dict[str, tuple[str, RayAttempt]]] = {}
+    # run_id -> digest -> what was read
+    delivered: dict[str, dict[str, _Delivery]] = {}
     rejected: list[RayRejected] = []
     duplicates = 0
     for capsule_dir in map(Path, capsule_dirs):
@@ -122,29 +130,44 @@ def aggregate_ray_attempts(
         if isinstance(read, str):
             rejected.append(RayRejected(name=capsule_dir.name, reason=read))
             continue
-        _, attempt = read
-        by_digest = delivered.setdefault(attempt.run_id, {})
-        if attempt.digest in by_digest:
+        by_digest = delivered.setdefault(read.run_id, {})
+        if read.digest in by_digest:
             duplicates += 1
         else:
-            by_digest[attempt.digest] = read
+            by_digest[read.digest] = read
 
     operations: dict[str, list[RayAttempt]] = {}
     conflicts: list[RayConflict] = []
+    parents: set[str] = set()
+    others: dict[str, str] = {}  # run_id -> directory name of a capsule without a Ray facet
     for run_id, by_digest in sorted(delivered.items()):
         if len(by_digest) > 1:
             conflicts.append(RayConflict(run_id=run_id, digests=sorted(by_digest)))
             continue
-        ((logical_id, attempt),) = by_digest.values()
+        (one,) = by_digest.values()
+        if one.ray is None:
+            others[run_id] = one.name
+            continue
+        logical_id, attempt = one.ray
         operations.setdefault(logical_id, []).append(attempt)
+        if attempt.parent_run_id is not None:
+            parents.add(attempt.parent_run_id)
 
-    completeness: Completeness = "unknown"
+    rejected.extend(
+        RayRejected(name=name, reason="not_a_ray_attempt")
+        for run_id, name in others.items()
+        if run_id not in parents
+    )
+    usable = {a.run_id for attempts in operations.values() for a in attempts} | others.keys()
+    missing_parents = sorted(parents - usable)
     missing: list[str] = []
     unexpected: list[str] = []
     if expected is not None:
         missing = sorted(expected - operations.keys())
         unexpected = sorted(operations.keys() - expected)
-        completeness = "partial" if missing or conflicts or rejected else "complete"
+    completeness: Completeness = "unknown" if expected is None else "complete"
+    if missing or missing_parents or conflicts or rejected:
+        completeness = "partial"
     return RayAttemptReport(
         completeness=completeness,
         operations=[
@@ -152,6 +175,7 @@ def aggregate_ray_attempts(
             for key, value in sorted(operations.items())
         ],
         missing_logical_ids=missing,
+        missing_parent_run_ids=missing_parents,
         unexpected_logical_ids=unexpected,
         conflicts=conflicts,
         rejected=sorted(rejected, key=lambda item: (item.name, item.reason)),
@@ -159,8 +183,18 @@ def aggregate_ray_attempts(
     )
 
 
-def _read_attempt(capsule_dir: Path) -> tuple[str, RayAttempt] | RejectionReason:
-    """``(logical_id, attempt)`` of one capsule, or why it cannot be used."""
+@dataclass(frozen=True)
+class _Delivery:
+    """One readable capsule; ``ray`` is ``(logical_id, attempt)``, None without a Ray facet."""
+
+    name: str
+    run_id: str
+    digest: str
+    ray: tuple[str, RayAttempt] | None = None
+
+
+def _read_attempt(capsule_dir: Path) -> _Delivery | RejectionReason:
+    """One capsule, or why it cannot be used."""
     if incomplete_capsule_kind(capsule_dir) is not None:
         return "incomplete_capture"
     try:
@@ -190,9 +224,11 @@ def _read_attempt(capsule_dir: Path) -> tuple[str, RayAttempt] | RejectionReason
         return "incomplete_capture"
     extensions = manifest.get("extensions")
     facet = extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None
+    run_id = manifest.get("run_id")
+    if facet is None and isinstance(run_id, str):
+        return _Delivery(name=capsule_dir.name, run_id=run_id, digest=digest)
     if not isinstance(facet, dict):
         return "not_a_ray_attempt"
-    run_id = manifest.get("run_id")
     status = manifest.get("status")
     logical_id = facet.get("logical_id")
     source = facet.get("logical_id_source")
@@ -202,12 +238,16 @@ def _read_attempt(capsule_dir: Path) -> tuple[str, RayAttempt] | RejectionReason
         and isinstance(status, str)
         and isinstance(logical_id, str)
         and isinstance(source, str)
+        and (parent is None or isinstance(parent, str))  # a link that cannot be read is no root
     ):
         return "not_a_ray_attempt"
-    return logical_id, RayAttempt(
+    attempt = RayAttempt(
         run_id=run_id,
         digest=digest,
         status=status,
         logical_id_source=source,
-        parent_run_id=parent if isinstance(parent, str) else None,
+        parent_run_id=parent,
+    )
+    return _Delivery(
+        name=capsule_dir.name, run_id=run_id, digest=digest, ray=(logical_id, attempt)
     )
