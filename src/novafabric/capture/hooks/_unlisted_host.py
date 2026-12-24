@@ -53,9 +53,10 @@ _GOOGLE_METHODS = (
 _TOKENIZER_PATHS = (
     "/messages/count_tokens", "/responses/input_tokens", "/tokenize", "/detokenize",
 )
-#: Where an upload of a finished call holds the answer, and what was measured of the call.
+#: Where an upload of a finished call holds the answer, and how long the call took.
+#: Its token counts are in ``usage``.
 _ANSWER_KEYS = ("output", "completion", "response")
-_MEASURED_KEYS = ("usage", "latency", "latency_ms", "duration_ms", "end_time")
+_DURATION_KEYS = ("latency", "latency_ms", "duration_ms")
 
 
 def _names_a_model_method(url: str) -> bool:
@@ -73,11 +74,18 @@ def _path_ends_in(url: str, endings: tuple[str, ...]) -> bool:
 def _reports_a_finished_call(body: dict[str, Any]) -> bool:
     """*body* holds the answer and a measurement of the call beside the model and its input.
 
-    Both are asked for: a request may well have an ``output`` (a format, say) or a
-    ``usage`` (a request to report it), but not the two together.
+    Both are asked for, and the measurement must be a number: a request may well have an
+    ``output`` (a format, say) and a ``usage`` that only asks for the counts
+    (``{"include": true}``).
     """
-    return any(body.get(key) for key in _ANSWER_KEYS) and any(
-        body.get(key) is not None for key in _MEASURED_KEYS
+    if not any(body.get(key) for key in _ANSWER_KEYS):
+        return False
+    usage = body.get("usage")
+    measured = [body.get(key) for key in _DURATION_KEYS]
+    if isinstance(usage, dict):
+        measured.extend(usage.values())
+    return any(
+        isinstance(value, (int, float)) and not isinstance(value, bool) for value in measured
     )
 
 

@@ -297,6 +297,12 @@ def test_an_upload_of_a_finished_call_is_not_a_model_call(body: dict[str, Any]) 
         ("/api/log", {"model": "m", "input": "q", "output": "mp3"}),  # may be a format
         ("/api/run", {"model": "m", "input": "q", "usage": {"include": True}}),
         ("/api/run", {**FINISHED, "output": ""}),
+        ("/api/run", {**FINISHED, "latency_ms": True}),
+        ("/api/run", {**FINISHED, "latency_ms": "low"}),
+        ("/api/run", {**FINISHED, "latency_ms": None, "usage": {"include": True}}),
+        ("/api/run", {**FINISHED, "latency_ms": None, "usage": False}),
+        ("/api/run", {**FINISHED, "latency_ms": None, "usage": 1}),
+        ("/api/run", {**FINISHED, "latency_ms": None, "usage": {}}),
         ("/v1/responses", FINISHED),  # a path of a model API
         ("/v1/chat/completions", FINISHED),
     ],
