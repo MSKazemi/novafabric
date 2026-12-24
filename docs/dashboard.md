@@ -2293,6 +2293,18 @@ and the screenshot matrix of the issue are **planned**.
   screen or has no focus indicator (an outline, a ring or an accent border), when focus does not move
   into an opened view or come back when it closes, when a dialog lets Tab out, or when a screen lacks
   one `h1` and a `main` landmark. It does not run axe and does not cover the other views.
+- **Evidence for a review, in one run** *(experimental, not in CI; not run in a browser yet)*:
+  `npm run build:dashboard`, then `npm run test:audit` in `ui/dashboard/`. It starts a real
+  `nova serve` on made-up data in a temporary home and opens the connect screen, all 30 sidebar
+  views, a run, its trace, a diff and the topology viewer at 1440, 1024, 768 and 390 px in the dark
+  and the light theme. For each it keeps a picture, what axe finds with no rule turned off, and the
+  errors of the page. It then compares run counts, one asset, one incident and the command list
+  between the dashboard, the API and the CLI, and runs the speed measurement (`npm run test:perf`).
+  The result is `test-results/audit/index.md`, with the commit, the date, what could not be recorded
+  and what is not covered. It records findings and has no pass mark: it exits non-zero when something
+  could not be recorded, not when axe finds something. Git ignores the folder. A page that shows the
+  session token is not photographed. Not covered: other browsers, what opens on a click, server
+  mode, and a person's review.
 - **Manual screen-reader walkthrough (NVDA / VoiceOver): not done yet.**
 
 ### Known gaps
