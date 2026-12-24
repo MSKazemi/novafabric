@@ -12,6 +12,8 @@
 #   testbed.sh offline-mlflow
 #                      sync, capture a job array on a node with no default route and
 #                      publish it to MLflow afterwards (offline-mlflow.sh)
+#   testbed.sh requeue sync, then capture a job, requeue it while it runs and capture it
+#                      again: the capsules must tell the attempts apart (requeue.sh)
 #   testbed.sh down    remove the containers AND the volumes
 #   testbed.sh logs    print every daemon's log
 #   testbed.sh shell   a shell as `nova` on the submit node
@@ -138,6 +140,10 @@ case "${1:-}" in
   up) cmd_up ;;
   sync) cmd_sync ;;
   test) cmd_test ;;
+  requeue)
+    cmd_sync
+    bash "$HERE/requeue.sh"
+    ;;
   offline-mlflow)
     cmd_sync
     bash "$HERE/offline-mlflow.sh"
@@ -145,5 +151,5 @@ case "${1:-}" in
   down) cmd_down ;;
   logs) compose logs --no-color ;;
   shell) compose exec -u nova -w /shared/src slurmctld bash ;;
-  *) die "usage: $0 up|sync|test|offline-mlflow|down|logs|shell" ;;
+  *) die "usage: $0 up|sync|test|offline-mlflow|requeue|down|logs|shell" ;;
 esac

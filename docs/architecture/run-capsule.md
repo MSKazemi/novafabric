@@ -346,6 +346,7 @@ Slurm job.
 | `runner.image.unresolved_reason` | instead of all three above | why no digest was recorded: the image could not be inspected, the pod was not found, or the tag pointed at a different image after the run than before it |
 | `slurm.job_id` | `SLURM_JOB_ID` is set, or `--runner slurm` | the job id |
 | `slurm.array_job_id`, `slurm.array_task_id` | array jobs | `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID` |
+| `slurm.restart_count` | Slurm restarted the job, for example with `scontrol requeue` (*since v0.124.0*) | `SLURM_RESTART_COUNT`, a whole number. All attempts of a job share `job_id`; this tells them apart. Slurm sets the variable only after a restart, so **absent means not reported, not 0**: the first attempt has none, and neither has a capsule from an earlier version or from `--runner slurm` |
 | `slurm.partition`, `slurm.cluster` | when Slurm set them | `SLURM_JOB_PARTITION`, `SLURM_CLUSTER_NAME`. For `--runner slurm`: the partition only if you requested one, the cluster only on a multi-cluster site |
 | `slurm.node_count` | when Slurm set it | `SLURM_JOB_NUM_NODES` |
 | `slurm.node_list_hash` | when Slurm set it | `sha256:` + 16 hex of `SLURM_JOB_NODELIST`. Node names are hostnames, so they are hashed like `env.lock:host.hostname`. To check a node list, hash the same string |
