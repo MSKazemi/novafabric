@@ -11379,6 +11379,8 @@ restore would not move aside, is also refused before anything changes.
 A restore does not undo a retention purge: a capsule purged after the set was taken stays out,
 with its scores and index rows (`nova capsule delete` and API deletes are undone). Legal holds
 beside a linked capsule store that `--force` replaces are copied into `<home>/registries/` first.
+An unexpired WORM lock or a legal hold in a `worm.db` there that the home does not have, or a
+`worm.db` there that cannot be read, refuses the restore (exit 1) before anything changes.
 See [Backup and restore](ops/backup-restore.md).
 
 `pg`-dump sets restore automatically (ADR-0217): a non-empty target DB is

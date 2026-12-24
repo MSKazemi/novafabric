@@ -350,6 +350,47 @@ the locks are recorded elsewhere and you have decided they no longer apply, and 
 decision. The local WORM adapter is dev/test-only (ADR-0031); production immutability comes
 from the object store's own lock (S3 Object Lock, Azure immutable blob, GCS Bucket Lock).
 
+### WORM locks beside a linked capsule store
+
+**Status: experimental.** `nova restore --force` refuses to replace the link to a capsule store
+while a `worm.db` beside the link target (`<target>/../registries/<r>/worm.db`) holds locks that
+the home does not have. Put the locks into `<home>/registries/<r>/worm.db`, under the **same**
+registry name, then run the restore again. The restore compares the two files itself, so the old
+file can stay where it is. Stop everything that writes to either file first.
+
+1. **Choose the file to start from.** If `<home>/registries/<r>/worm.db` exists, back it up and go
+   to step 2. If it does not, look in the set: a restore never overwrites a file that is already in
+   `<home>/registries/`, so locks that exist only in the set would be left out.
+   - The set has `registries/<r>/worm.db` (`tar -tzf set.tar.gz | grep worm.db`): extract that
+     member into `<home>/registries/<r>/`, then go to step 2.
+   - The set has none: copy the old file with `cp -p` into `<home>/registries/<r>/`, and restore.
+2. **Add the old locks.** The later date wins and every hold id is kept:
+
+   ```bash
+   sqlite3 -bail <home>/registries/<r>/worm.db <<'SQL'
+   ATTACH '/old/registries/<r>/worm.db' AS old;
+   INSERT INTO worm_capsules (capsule_id, data, sha256, locked_until, hold_ids)
+   SELECT capsule_id, data, sha256, locked_until, hold_ids FROM old.worm_capsules WHERE true
+   ON CONFLICT (capsule_id) DO UPDATE SET
+     locked_until = max(locked_until, excluded.locked_until),
+     hold_ids = trim(hold_ids || ',' || excluded.hold_ids, ',');
+   SQL
+   ```
+
+   For a capsule that is in both files, the stored copy already in the home is kept.
+3. **Restore again**, then check with `nova retention plan --registry <r>`, which shows the
+   `worm_hold` rows.
+
+If the old file cannot be read, follow
+[Unreadable WORM or retention-policy files](#unreadable-worm-or-retention-policy-files). If it cannot
+be repaired, place a hold before you go on, so that nothing it may have locked is deleted:
+`nova hold create <r> --reason "worm.db lost"`. Then rename the damaged file (keep it as evidence)
+and restore. Release the hold only once you know which locks applied.
+
+If the whole location is away (storage not mounted), the restore is not refused: it places the
+`hold-unread-…` hold described under [Part 2](#part-2--nova-backup-tooling), which keeps deletion
+refused. Before you release that hold, add the WORM locks found there as in step 2.
+
 ## Part 2 — `nova backup` tooling
 
 Governed by [ADR-0181](../decisions.md)
@@ -506,9 +547,14 @@ files aside together with it.
   configured one), the active holds there are first copied into
   `<home>/registries/`, and the `prepare-home` step says so. If such a location cannot be read
   (storage not mounted), a hold named `hold-unread-…` is placed instead and keeps deletion
-  refused: check the holds there, then `nova hold release <id>`. WORM locks and retention
+  refused: check the holds and WORM locks there, then `nova hold release <id>`. Retention
   policies kept beside the old store are **not** copied; the step names the ones it can see, and
   you move them into `<home>/registries/`.
+- **WORM locks beside a linked capsule store.** Nothing reads a `worm.db` beside the old link
+  target once the link is replaced. The restore is therefore refused, before anything changes, when
+  such a file has an unexpired lock or a legal hold that `<home>/registries/<r>/worm.db` of the same
+  registry does not have, or when it cannot be read. The refusal names the file. See
+  [WORM locks beside a linked capsule store](#worm-locks-beside-a-linked-capsule-store).
 - **Broken links.** If a file would be restored through a link that does not resolve, and the
   restore would not move that link aside, it is refused before anything changes.
 

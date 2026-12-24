@@ -53,6 +53,7 @@ every surfaced error.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -112,13 +113,16 @@ from novafabric.retention.holds import (
     UNRESOLVED_LINK_REASON,
     WORM_DB_FILENAME,
     HoldStoreError,
+    RegistryStateUnreadableError,
     capsule_base_holds_roots,
     carry_holds,
+    entry_present,
     link_does_not_resolve,
     read_holds_to_carry,
     unread_holds_line,
 )
 from novafabric.retention.models import PURGE_RESIDUE_REASON
+from novafabric.retention.worm_state import WormStateUnavailableError, read_worm_locks
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
@@ -224,8 +228,9 @@ def restore_backup(
     Raises:
         RestoreError: verification of the set failed, the profile is not
             restorable in this slice, the home is non-empty without *force*,
-            or a member path is unsafe. In all these cases the target home
-            has not been modified.
+            a WORM lock beside a store link that *force* replaces would no
+            longer be read, or a member path is unsafe. In all these cases the
+            target home has not been modified.
     """
     home = home.expanduser()
     try:
@@ -780,6 +785,64 @@ def _reached_through(store: Path, entries: list[Path]) -> bool:
     return any(path.is_relative_to(t) for path in readings(store) for t in targets)
 
 
+def _worm_dbs_in(root: Path) -> list[Path]:
+    """Every ``<root>/<registry>/worm.db`` entry, a dangling link included.
+
+    Not ``Path.glob``: it leaves out a dangling link, which is a file that cannot
+    be read. What cannot be examined is left out, see the caller.
+    """
+    try:
+        entries = [root / name / WORM_DB_FILENAME for name in sorted(os.listdir(root))]
+    except OSError:
+        return []
+    found = []
+    for path in entries:
+        with contextlib.suppress(RegistryStateUnreadableError):
+            if entry_present(path):
+                found.append(path)
+    return found
+
+
+def _reject_lost_worm_locks(old_roots: list[Path], canonical: Path) -> None:
+    """Refuse, before anything changes, to put a WORM lock out of every reader's sight.
+
+    *old_roots* are the registry locations nothing reads once the store link is
+    replaced. A lock there may be left behind only when it has expired, or when
+    the ``worm.db`` of the **same** registry under *canonical* locks the capsule at
+    least as long: a crypto-shred sweep reads its own registry's file only.
+
+    A location that cannot be looked into (storage not mounted) does not refuse:
+    the stand-in hold that :func:`_carry_holds_from_replaced_store` places keeps
+    deletion refused, and a restore must work when that storage is lost.
+    """
+    now = datetime.now(tz=timezone.utc)
+    problems: list[str] = []
+    for root in old_roots:
+        for old in _worm_dbs_in(root):
+            kept = canonical / old.parent.name / WORM_DB_FILENAME
+            try:
+                locks = read_worm_locks([], required=[old])
+                binding = {run: until for run, until in locks.items() if until > now}
+                covered = read_worm_locks([kept]) if binding else {}
+            except WormStateUnavailableError as exc:
+                problems.append(f"{exc.path} cannot be read ({exc.reason})")
+                continue
+            lost = sorted(r for r, until in binding.items() if covered.get(r, now) < until)
+            if lost:
+                problems.append(
+                    f"{old} locks {len(lost)} capsule(s) ({bounded_names(lost)}) that "
+                    f"{kept} does not lock as long"
+                )
+    if problems:
+        raise RestoreError(
+            "this restore replaces the link to a capsule store, and the WORM locks beside "
+            f"that store would no longer be read: {'; '.join(problems)}. Add the locks to "
+            f"{canonical}/<registry>/{WORM_DB_FILENAME}, or repair a file that cannot be "
+            "read, then restore again (docs/ops/backup-restore.md, 'WORM locks beside a "
+            "linked capsule store'). Nothing was changed."
+        )
+
+
 def _carry_holds_from_replaced_store(
     home: Path,
     capsule_dir: Optional[Path],
@@ -793,7 +856,8 @@ def _carry_holds_from_replaced_store(
     nothing points at them afterwards, so their active lines go into
     ``<home>/registries`` first. A location that cannot be read becomes a hold of
     its own, in every registry the restored home has: in doubt, a hold stays in
-    force.
+    force. WORM locks there are not copied: one still in force refuses the restore
+    (:func:`_reject_lost_worm_locks`).
     """
     replaced = [home / name for name in moving]
     canonical = home / REGISTRIES_DIR
@@ -807,6 +871,7 @@ def _carry_holds_from_replaced_store(
     old_roots = list(by_real_path.values())
     if not old_roots:
         return _CarriedHolds({})
+    _reject_lost_worm_locks(old_roots, canonical)
     try:
         found = read_holds_to_carry(old_roots)
         lines = {registry: list(kept) for registry, kept in found.lines.items()}
@@ -833,8 +898,8 @@ def _carry_holds_from_replaced_store(
                 )
             detail += (
                 f"; legal holds could not be read at {', '.join(found.unread)}: hold "
-                f"{hold_id} keeps deletion refused — check them, then run "
-                f"`nova hold release {hold_id}`"
+                f"{hold_id} keeps deletion refused — check the holds and WORM locks "
+                f"there, then run `nova hold release {hold_id}`"
             )
         carry_holds(canonical, lines)
     except (OSError, HoldStoreError, SealedCapsuleError) as exc:
@@ -846,13 +911,12 @@ def _carry_holds_from_replaced_store(
     left = [
         str(path)
         for root in old_roots
-        for name in (WORM_DB_FILENAME, RETENTION_POLICY_FILENAME)
         # A root that cannot be listed yields nothing here; the hold above covers it.
-        for path in sorted(root.glob(f"*/{name}"))
+        for path in sorted(root.glob(f"*/{RETENTION_POLICY_FILENAME}"))
     ]
     if left:
         detail += (
-            "; WARNING: WORM locks and retention policies beside the replaced store are "
+            "; WARNING: retention policies beside the replaced store are "
             f"no longer read ({bounded_names(left)}): move them into {REGISTRIES_DIR}/"
         )
     return _CarriedHolds(lines, detail)
