@@ -29,6 +29,7 @@ CAPTURED = "CAPTURED"
 UNAVAILABLE = "UNAVAILABLE"
 MISSING = "MISSING"
 MISMATCH = "MISMATCH"
+UNKNOWN = "UNKNOWN"
 INVALID = "INVALID"
 VALID = "VALID"
 
@@ -49,10 +50,16 @@ class Attempt:
     task_id: str
     map_index: int
     try_number: int
+    deployment: str | None = None
+    """A name the DAG author gives this Airflow deployment; None means unknown."""
+
+    def identity(self) -> dict[str, object]:
+        """The fields. An unknown deployment is left out, as before it existed."""
+        return {k: v for k, v in asdict(self).items() if k != "deployment" or v is not None}
 
     def directory_name(self) -> str:
         """A fixed-length path component. No scheduler string reaches the path."""
-        encoded = json.dumps(asdict(self), sort_keys=True).encode("utf-8")
+        encoded = json.dumps(self.identity(), sort_keys=True).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()[:32]
 
 
@@ -67,7 +74,7 @@ class Outcome:
 
     def reference(self, attempt: Attempt) -> dict[str, object]:
         """Small enough for XCom: identity, locator, statuses. No capsule content."""
-        return {**asdict(attempt), **asdict(self)}
+        return {**attempt.identity(), **asdict(self)}
 
 
 class Stopper:
@@ -208,16 +215,19 @@ def check(
     dag_run_id: str,
     task_id: str,
     map_index: int,
+    deployment: str | None = None,
     nova: str | None = None,
     require_seal: bool = False,
     ca_bundle: str | None = None,
 ) -> str:
     """State of the capsule a capture task referred to.
 
-    ``MISMATCH`` means the reference belongs to another DAG run, task or map
-    index. ``INVALID`` also covers a capsule directory other than one made for
-    the referenced attempt under *capsule_root*. ``VALID`` means ``nova validate`` accepted the
-    structure; it is not a tamper check. With *require_seal*, ``nova verify`` must pass too; without
+    ``MISMATCH`` means the reference belongs to another deployment, DAG run, task or
+    map index. ``UNKNOWN`` means that only one of the reference and *deployment* names
+    a deployment, so it cannot be told whether they are the same. ``INVALID`` also
+    covers a capsule directory other than one made for the referenced attempt under
+    *capsule_root*. ``VALID`` means ``nova validate`` accepted the structure; it is not
+    a tamper check. With *require_seal*, ``nova verify`` must pass too; without
     *ca_bundle* that accepts any signer, including a self-made key.
     """
     if not isinstance(reference, Mapping):
@@ -228,6 +238,11 @@ def check(
     }
     if any(reference.get(key) != value for key, value in expected.items()):
         return MISMATCH
+    named = reference.get("deployment")
+    if named != deployment:
+        return UNKNOWN if named is None or deployment is None else MISMATCH
+    if deployment == "":
+        return UNKNOWN  # a lost setting, not a name
     capsule_dir = reference.get("capsule_dir")
     if not isinstance(capsule_dir, str) or not capsule_dir:
         return MISSING
@@ -239,7 +254,7 @@ def check(
     try_number = reference.get("try_number")
     if not isinstance(try_number, int):
         return INVALID
-    attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number)
+    attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number, deployment)
     own = Path(capsule_root).resolve() / attempt.directory_name()
     if path.parent.parent != own:
         return INVALID

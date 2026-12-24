@@ -178,3 +178,63 @@ def test_a_secret_like_run_id_never_reaches_an_event(tmp_path: Path, run_id: str
 ])
 def test_ordinary_identifiers_are_kept(name: str) -> None:
     assert lineage._public(name) == name
+
+
+def test_deployments_do_not_mix_and_an_unknown_one_is_not_joined(tmp_path: Path) -> None:
+    nova = _nova()
+    for name, run_id in (("a", RUN_A), ("b", RUN_B)):
+        _record(tmp_path, _capsule(tmp_path, run_id), replace(ATTEMPT, deployment=name))
+    for name, run_id in (("a", RUN_A), ("b", RUN_B)):
+        (row,) = _correlate(tmp_path, deployment=name, nova=nova).rows
+        assert (row.state, row.capsule_run_id) == (lineage.MATCHED, run_id)
+        assert {e["run"]["facets"][lineage.FACET_KEY]["deployment"] for e in row.events} == {name}
+    (row,) = _correlate(tmp_path, nova=nova).rows
+    assert (row.state, row.events) == (lineage.UNKNOWN, ())
+    assert _correlate(tmp_path, deployment="c", nova=nova).rows == ()
+
+
+PARENT = lineage.ParentRun("0190a5f2-7c1e-7000-8000-000000000001", "airflow-prod", "d")
+
+
+def test_the_events_name_the_parent_run_that_was_passed(tmp_path: Path) -> None:
+    nova = _nova()
+    _record(tmp_path, _capsule(tmp_path))
+    (plain,) = _correlate(tmp_path, nova=nova).rows
+    (row,) = _correlate(tmp_path, parent=PARENT, nova=nova).rows
+    assert (plain.parent_linked, row.parent_linked) == (False, True)
+    for event, before in zip(row.events, plain.events, strict=True):
+        assert "deployment" not in before["run"]["facets"][lineage.FACET_KEY]
+        parent = event["run"]["facets"].pop("parent")
+        assert parent["run"] == {"runId": PARENT.run_id}
+        assert parent["job"] == {"namespace": "airflow-prod", "name": "d"}
+        assert event == before  # nothing else changes, the capsule's run id least of all
+
+
+def test_a_parent_never_replaces_the_capsules_own_or_points_to_itself(tmp_path: Path) -> None:
+    nova = _nova()
+    capsule = _capsule(tmp_path)
+    _record(tmp_path, capsule)
+    (plain,) = _correlate(tmp_path, nova=nova).rows
+    own = replace(PARENT, run_id=str(plain.openlineage_run_id))
+    assert _correlate(tmp_path, parent=own, nova=nova).rows == (plain,)
+
+    replay = _capsule(tmp_path, RUN_B)
+    (replay / "lineage.jsonl").write_text(json.dumps(
+        {"edge_type": "replayed_from", "target": {"run_id": RUN_A}}) + "\n", encoding="utf-8")
+    second = replace(ATTEMPT, try_number=2)
+    _record(tmp_path, replay, second)
+    row = _correlate(tmp_path, parent=PARENT, nova=nova).rows[1]
+    assert (row.state, row.parent_linked) == (lineage.MATCHED, False)
+    # The exporter names a replay's parent on the last event only.
+    parents = [e["run"]["facets"]["parent"]["run"]["runId"]
+               for e in row.events if "parent" in e["run"]["facets"]]
+    assert parents == [plain.openlineage_run_id]
+
+
+@pytest.mark.parametrize("changes", [
+    {"run_id": "manual__2026-12-24T10:00:00+00:00"}, {"run_id": ""}, {"run_id": None},
+    {"run_id": "{0190a5f2-7c1e-7000-8000-000000000001}"}, {"job_namespace": ""}, {"job_name": ""},
+])
+def test_a_parent_that_is_no_openlineage_run_is_refused(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        replace(PARENT, **changes)

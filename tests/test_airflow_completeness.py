@@ -325,3 +325,40 @@ def test_an_incomplete_or_foreign_listing_is_unknown(tmp_path: Path) -> None:
         states = completeness.task_states(pages, **RUN)
         assert states is None, pages
     assert run.evaluate(None).verdict == completeness.UNKNOWN
+
+
+def test_the_gate_counts_only_its_own_deployment(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+
+    def evaluate(deployment: str | None) -> completeness.Report:
+        return completeness.evaluate(
+            completeness.Policy(expected=frozenset({("plan", -1)})),
+            [completeness.TaskState("plan", -1, 1, "success")],
+            str(run.capsules), str(run.store), nova=run.nova, deployment=deployment, **RUN)
+
+    shutil.rmtree(run.store)
+    run.store.mkdir()
+
+    def add(deployment: str | None) -> None:
+        attempt = evidence.Attempt("d", "r", "plan", -1, 1, deployment)
+        name = f"capsule-{deployment}"
+        capsule = run.capsules / attempt.directory_name() / name / name
+        capsule.mkdir(parents=True)
+        (capsule / "capsule.yaml").write_text(name, encoding="utf-8")
+        assert receipts.record(attempt, str(capsule), str(run.capsules), str(run.store))
+
+    add("a")
+    add("b")
+    for name in ("a", "b"):
+        report = evaluate(name)
+        assert report.verdict == completeness.PASS
+        assert [r.capsule_run_id for r in report.evidence] == [f"capsule-{name}"]
+        assert report.to_dict()["deployment"] == name
+    assert _reasons(evaluate("c")) == {("plan", -1, "missing_capsule")}
+    unnamed = evaluate(None)
+    assert unnamed.verdict == completeness.UNKNOWN
+    assert _reasons(unnamed) == {("plan", -1, "deployment_unknown")}
+
+    add(None)  # may be a second capsule of either
+    for asked in ("a", None, "c"):
+        assert evaluate(asked).verdict == completeness.UNKNOWN
