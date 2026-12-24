@@ -10106,7 +10106,9 @@ nova doctor --recover --legacy
   and `redaction-proof.json` what was masked.
 - POSIX only: on Windows there is no lock, so a capsule is recovered only with `--legacy`.
 
-`--capsules` names the capsule store (default: the configured capsule directory).
+`--capsules` names the capsule store (default: the configured capsule directory). A store, or a
+capsule directory in it, that cannot be read exits **1** and says so: what is in it was not checked.
+A store that does not exist yet has nothing to recover (exit `0`).
 
 ### nova doctor [--check-extras] [--check-storage] [--check-scheduler] [--check-tokens] [--check-server] [--check-cves]
 
@@ -10147,7 +10149,7 @@ old ones in the clear.
 operator who does not already know such records exist is exactly the operator who will not
 think to ask about them. Only the explicit `--check-tokens` makes it affect the exit code
 (**1** when any are found, or when the token store cannot be read), so no existing invocation
-changes its result. An unreadable store is reported as `cannot read token store: <reason>`,
+changes its result. An unreadable store, or one with a damaged record, is reported as `cannot read token store: <reason>`,
 never as OK. The report counts
 the affected records and never prints a secret.
 
