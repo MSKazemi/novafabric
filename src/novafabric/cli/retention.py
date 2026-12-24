@@ -735,6 +735,32 @@ def apply_cmd(
     plan = sweep.acted  # capture capsules only when the policy opts in
     due_count = sum(1 for d in plan if d.decision is Decision.DUE)
 
+    needs_shred = any(
+        d.decision is Decision.DUE and d.action is RetentionAction.CRYPTO_SHRED
+        for d in plan
+    )
+    from novafabric.pii.erasure_queue import (
+        DEFAULT_RETENTION_MONTHS,
+        retention_months_from_env,
+        retention_window_notice,
+    )
+
+    from_option = retention_months is not None
+    if retention_months is None:
+        # Read only when a key may be destroyed: a bad value must not stop a sweep
+        # that shreds nothing.
+        try:
+            retention_months = (
+                retention_months_from_env() if needs_shred else DEFAULT_RETENTION_MONTHS
+            )
+        except ValueError as exc:
+            console.print(f"[red]✗[/red] {escape(str(exc))}")
+            raise typer.Exit(code=1) from exc
+    if needs_shred:  # before the question: the answer may destroy a key
+        typer.echo(
+            retention_window_notice(retention_months, from_option=from_option), err=True
+        )
+
     if not dry_run and due_count > 0 and not yes:
         console.print(
             f"[yellow]{due_count} due item(s)[/yellow] would be acted on "
@@ -746,25 +772,6 @@ def apply_cmd(
             raise typer.Exit(code=1)
 
     dek_store: DEKStore | None = None
-    needs_shred = any(
-        d.decision is Decision.DUE and d.action is RetentionAction.CRYPTO_SHRED
-        for d in plan
-    )
-    if retention_months is None:
-        from novafabric.pii.erasure_queue import (
-            DEFAULT_RETENTION_MONTHS,
-            retention_months_from_env,
-        )
-
-        # Read only when a key may be destroyed: a bad value must not stop a sweep
-        # that shreds nothing.
-        try:
-            retention_months = (
-                retention_months_from_env() if needs_shred else DEFAULT_RETENTION_MONTHS
-            )
-        except ValueError as exc:
-            console.print(f"[red]✗[/red] {escape(str(exc))}")
-            raise typer.Exit(code=1) from exc
     if not dry_run and needs_shred:
         dek_store = open_dek_store(_nova_home())
     try:
