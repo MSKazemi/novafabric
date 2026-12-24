@@ -2,7 +2,7 @@
 section: Changed
 ---
 
-- **OTLP ingest writes each capsule a little faster.** `nova serve` now serialises the
+- **OTLP ingest writes each capsule a little faster** (experimental). `nova serve` now serialises the
   installed-package section of `env.lock` once and reuses that text while the section is
   unchanged. The file has the same bytes as before, and each capsule is still scanned, sealed and
   logged on its own. In an in-process run of 32 four-span traces on one 12-thread laptop with other

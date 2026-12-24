@@ -46,7 +46,8 @@ it sends the headers you pass.
 `langfuse-project-id` (read in its source code): with the wrong key, the export is accepted into the
 other project. To have Langfuse refuse a key of another project with 403, send the project id as the
 user name of HTTP basic authentication instead of the first two headers; the exporter reports
-`rejected` and does not retry. The live check for this has not run yet.
+`rejected` and does not retry. The [live check](../../integrations/langfuse/README.md) passed for
+this on 2026-12-24, on a self-hosted Langfuse 4.104.0.
 
 ```python
 import base64
@@ -141,7 +142,7 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 | `partial` | It rejected some spans; see `rejected_spans`. Do not resend the request. |
 | `retryable` | HTTP 429, 502, 503 or 504. You may send it again later. |
 | `rejected` | Any other HTTP status, including 401, 500 and redirects. |
-| `unreachable` | No connection was made. |
+| `unreachable` | Nothing was sent: no connection was made, or this computer had no thread or file handle left to limit its time. |
 | `unconfirmed` | Sent, or partly sent, with no usable answer. It may or may not have arrived. |
 
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
@@ -176,7 +177,7 @@ import does with repeated spans, missing parents and mixed traces.
 
 ## Which Langfuse prompt a run used
 
-**Status: experimental; ships in the next release.** Tested with spans recorded from Langfuse's
+**Status: experimental; first ships in v0.124.0.** Tested with spans recorded from Langfuse's
 Python SDK 5.3.0. [The live check](../../integrations/langfuse/README.md) passed for it on
 2026-12-24, with that SDK and a self-hosted Langfuse 4.104.0. Langfuse Cloud was not tried.
 

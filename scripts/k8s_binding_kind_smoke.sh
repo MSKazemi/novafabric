@@ -156,6 +156,9 @@ check_offline() {
   "${OFFLINE[@]}" env NOVAFABRIC_HOME="$WORK/home" \
     "$PYTHON" "$EXAMPLE/run.py" check "$WORK/out" || status=$?
   if [ -n "${NOVA_BINDING_OUT:-}" ]; then
+    # run.py removes its signing keys itself, unless it was killed.
+    mkdir -p "$WORK/out/keys"
+    find "$WORK/out/keys" -type f ! -name '*.pub.pem' -delete
     cp -R "$WORK/out" "$NOVA_BINDING_OUT"
     log "the evidence is in $NOVA_BINDING_OUT"
   fi

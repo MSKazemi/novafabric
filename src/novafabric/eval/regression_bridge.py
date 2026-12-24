@@ -66,7 +66,8 @@ _MAX_COMPARED_BYTES = 64 * 1024 * 1024
 #: An input this long is also searched for inside a longer captured text. A shorter one
 #: must equal a whole captured string: common short phrases occur in any long prompt.
 _MIN_CONTAINED_CHARS = 40
-#: JSON held as a string inside JSON (a tool call's arguments) is parsed this deep.
+#: JSON held as a string inside JSON (a tool call's arguments) is parsed this deep. A
+#: capsule that nests deeper is not compared: ``capture_not_checked``.
 _MAX_EMBEDDED_JSON = 4
 
 ExclusionReason = Literal[
@@ -87,6 +88,10 @@ ExclusionReason = Literal[
 
 class RegressionBridgeError(Exception):
     """The dataset or a holdout file cannot be used, or the write is refused."""
+
+
+class _TooDeepError(Exception):
+    """Captured JSON nests deeper than it is read, so not all of its text is compared."""
 
 
 class ReviewedCase(BaseModel):
@@ -159,19 +164,30 @@ def _source(capsule_dir: Path) -> tuple[dict[str, object], list[ExclusionReason]
 
 
 def _strings(document: Any) -> Iterator[str]:
-    """Every string in parsed JSON or YAML, also in JSON held as a string."""
-    stack, seen = [(document, 0)], set()
+    """Every string in parsed JSON or YAML, also in JSON held as a string.
+
+    Raises :class:`_TooDeepError` for text that nests deeper than it is read.
+    """
+    stack: list[tuple[Any, int]] = [(document, 0)]
+    # Holds the nodes too: the id of one that is freed goes to the next one parsed, which
+    # would then be passed over.
+    seen: dict[int, Any] = {}
     while stack:
         node, embedded = stack.pop()
         if isinstance(node, str):
             yield node
-            if embedded < _MAX_EMBEDDED_JSON and node.lstrip()[:1] in ("{", "["):
+            if node.lstrip()[:1] in ("{", "["):
                 try:
-                    stack.append((json.loads(node), embedded + 1))
-                except (ValueError, RecursionError):
-                    pass  # not JSON: already yielded as text
+                    inner = json.loads(node)
+                except ValueError:
+                    continue  # not JSON: already yielded as text
+                except RecursionError as exc:
+                    raise _TooDeepError from exc
+                if embedded == _MAX_EMBEDDED_JSON:
+                    raise _TooDeepError
+                stack.append((inner, embedded + 1))
         elif isinstance(node, (dict, list)) and id(node) not in seen:
-            seen.add(id(node))  # YAML aliases share one object
+            seen[id(node)] = node  # YAML aliases share one object
             children = node.values() if isinstance(node, dict) else node
             stack.extend((child, embedded) for child in children)
 
@@ -199,8 +215,10 @@ def _captured_texts(capsule_dir: Path) -> Iterator[str]:
         for document in documents:
             try:
                 parsed = json.loads(document)
-            except (ValueError, RecursionError):
+            except ValueError:
                 continue  # compared as text above
+            except RecursionError as exc:
+                raise _TooDeepError from exc
             yield from _strings(parsed)
 
 
@@ -215,7 +233,7 @@ def _captured_text_problems(case: ReviewedCase, capsule_dir: Path) -> list[Exclu
             found = _normalise(text)
             if found == wanted or (contained and wanted in found):
                 return ["unchanged_captured_text"]
-    except (OSError, CapsuleEntryError, CapsuleManifestError):
+    except (OSError, CapsuleEntryError, CapsuleManifestError, _TooDeepError):
         return ["capture_not_checked"]
     return []
 

@@ -94,8 +94,8 @@ test('an N-run comparison with one refused run marks only that run as refused, w
   await mockDiffPerPair(page, 'run-003');
   await gotoDashboard(page, 'run_ids=run-001,run-002,run-003');
 
-  const refused = page.getByRole('button', { name: /vs\s*run-003…/ });
-  const allowed = page.getByRole('button', { name: /vs\s*run-002…/ });
+  const refused = page.getByRole('button', { name: /vs\s*run-003/ });
+  const allowed = page.getByRole('button', { name: /vs\s*run-002/ });
   await expect(refused).toContainText('error');
   await expect(refused.locator('[data-verdict]')).toHaveCount(0);
   // The other run's comparison still completes and carries the server's verdict.

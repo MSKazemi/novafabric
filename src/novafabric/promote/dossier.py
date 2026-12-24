@@ -164,10 +164,15 @@ def build_dossier(
     )
     version_evidence = model_version_signal(candidate, model_version, gaps)
 
+    unanchored: dict[str, set[Path]] = {}
+
     def held(capsule: Path) -> bool:
         # The scores of every item carry the verdict, so each capsule is held to the
         # candidate's standard. The gate reports the ones that fall short.
-        return _capsule(capsule, "item", ca_bundle, tsa_ca_bundle, []).verification == "verified"
+        item = _capsule(capsule, "item", ca_bundle, tsa_ca_bundle, [])
+        for claim in item.unanchored:
+            unanchored.setdefault(claim, set()).add(capsule.resolve())
+        return item.verification == "verified"
 
     evaluation_evidence = evaluation_signal(
         candidate,
@@ -175,6 +180,10 @@ def build_dossier(
         evaluation,
         verified=held,
         gaps=gaps,
+    )
+    gaps.extend(
+        f"evaluation: {len(capsules)} item capsule(s) not anchored: {claim}"
+        for claim, capsules in sorted(unanchored.items())
     )
     review_evidence = human_review_signal(candidate, data_dir, gaps)
     run_id, verified = candidate_evidence.run_id, candidate_evidence.verification == "verified"

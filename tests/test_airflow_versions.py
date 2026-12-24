@@ -11,8 +11,10 @@ from collections.abc import Iterator
 from importlib import metadata
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 PACKAGE = REPO / "integrations" / "airflow"
@@ -85,6 +87,40 @@ def test_a_newer_or_unknown_airflow_loads_with_a_warning(
     assert record.levelno == logging.WARNING
     assert "tested on Airflow 3.4 only" in record.getMessage()
     assert (version or "of unknown version") in record.getMessage()
+
+
+@pytest.mark.parametrize("broken", [None, "", KeyError("Version")])
+def test_a_task_sdk_with_broken_metadata_loads_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, broken: Any
+) -> None:
+    """A ``dist-info`` without a version: ``importlib.metadata`` returns None for it."""
+    def installed(_name: str) -> Any:
+        if isinstance(broken, Exception):
+            raise broken
+        return broken
+
+    monkeypatch.setattr(versions.metadata, "version", installed)
+    assert novafabric_airflow.NovaCaptureOperator.__name__ == "NovaCaptureOperator"
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "Task SDK of unknown version" in record.getMessage()
+
+
+def test_the_live_workflow_runs_when_a_file_that_the_check_reads_changes() -> None:
+    """All but NovaFabric itself, which the check builds from the whole checkout."""
+    workflow = yaml.safe_load(
+        (REPO / ".github" / "workflows" / "airflow-live.yml").read_text(encoding="utf-8"))
+    patterns = workflow[True]["pull_request"]["paths"]  # YAML 1.1 reads the key `on` as true
+    source = (PACKAGE / "live" / "check.py").read_text(encoding="utf-8")
+    read = {"/".join(re.findall(r'"([^"]+)"', parts))
+            for parts in re.findall(r'REPO((?: / "[^"]+")+)', source)}
+    assert {"examples/airflow-dag", "integrations/mlflow/live/nova_side.py"} <= read
+    for path in read:
+        assert (REPO / path).exists(), path
+        assert any(
+            path == pattern or f"{path}/".startswith(pattern.removesuffix("**"))
+            for pattern in patterns if pattern == path or pattern.endswith("/**")
+        ), path
 
 
 def test_every_place_names_the_same_versions() -> None:

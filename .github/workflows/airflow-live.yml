@@ -4,10 +4,14 @@ name: airflow-live
 # Task SDK. This runs the operators on a real Airflow: live/check.py installs the version that
 # novafabric_airflow/versions.py names, starts `airflow standalone` and a local MLflow server,
 # and runs synthetic DAGs. No key, no model. Not a required check.
+# It also builds NovaFabric from the checkout. A change of NovaFabric alone does not start it,
+# because nearly every pull request is one: start it by hand for those.
 on:
   pull_request:
     paths:
       - "integrations/airflow/**"
+      - "examples/airflow-dag/**"
+      - "integrations/mlflow/live/nova_side.py"
       - ".github/workflows/airflow-live.yml"
   workflow_dispatch:
 

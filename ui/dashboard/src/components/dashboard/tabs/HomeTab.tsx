@@ -96,7 +96,7 @@ function JourneyCard({
   return (
     <button
       onClick={onClick}
-      className="text-left rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 hover:border-[var(--color-accent)] transition-colors group relative overflow-hidden"
+      className="flex flex-col text-left rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 hover:border-[var(--color-accent)] transition-colors group relative overflow-hidden"
     >
       <span aria-hidden="true" className={clsx('absolute top-0 left-0 right-0 h-0.5', accentClass)} />
       <div className="text-xl mb-2">{icon}</div>

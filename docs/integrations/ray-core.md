@@ -133,13 +133,15 @@ print(report.completeness)
   so each attempt's children are separate operations.
 - A copy that does not hold what its own manifest lists, such as one whose transfer stopped half
   way, is rejected as `damaged_copy`. Collect it again in the same place. If you keep it beside the
-  whole copy, the two are a conflict, and `rejected` names the damaged directory. A capsule whose
-  seal was removed has no such list and is not checked.
+  whole copy, the two are a conflict, and `rejected` names the damaged directory.
 - A capsule whose capture records `metadata.finalization_error` is rejected as
   `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.124.0.
 - `complete` does **not** mean that every attempt was observed or that any attempt succeeded.
 - The digest tells two different copies of one capsule apart. It does not by itself show that a
-  single copy is unaltered. A sealed capsule with an invalid seal is rejected.
+  single copy is unaltered. For that, look at `seal` on each attempt: `valid`, with the `signer`
+  its certificate names, or `absent`, which means not sealed. A capsule with a broken or removed
+  seal is rejected as `invalid_seal`, and its `seal` says why. This includes a capsule you unsealed
+  on purpose, for example with `nova redact`.
 - There is no CLI command and no store search: you pass the directories.
 
 ## When the capsule store is not reachable
@@ -162,6 +164,12 @@ not proof that a call ran.
 - **Without a seal, whoever can write to the store can claim any operation**, and the report believes
   it. With a [seal](../novaseal-configuration.md), a later change is rejected as `invalid_seal`. A seal does not
   make true what the worker claimed before it.
+- **A deleted seal is noticed only where something still shows it**: the seal log of the host that
+  makes the report, a kept `.seal.unsealed-…` directory or an `unseal-record.json`. Otherwise the
+  capsule reads `absent`, so if you seal your capsules, treat `absent` as a loss. A seal log in
+  Postgres is not read.
+- A capsule that was changed and sealed again with another key reads `valid`, unless you pin your
+  signing CA with [`ca_bundle`](../novaseal-configuration.md#ca_bundle--signer-certificate-chain-validation-adr-0055).
 
 ## Limits
 

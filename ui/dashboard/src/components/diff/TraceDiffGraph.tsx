@@ -1,4 +1,5 @@
 import { clsx } from 'clsx';
+import { shortId } from '../../lib/shortId';
 
 interface RawSpan {
   span_id?: string;
@@ -164,7 +165,7 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
       {/* Summary */}
       <div className="flex flex-wrap items-center gap-4 mb-4 text-xs">
         <div className="font-mono text-[var(--color-text-faint)]">
-          <span className="text-[var(--color-text)]">{runAId.slice(0, 12)}…</span> → <span className="text-[var(--color-text)]">{runBId.slice(0, 12)}…</span>
+          <span className="text-[var(--color-text)]">{shortId(runAId, 12)}</span> → <span className="text-[var(--color-text)]">{shortId(runBId, 12)}</span>
         </div>
         {totalDelta != null && (
           <span className={clsx('font-mono tabular-nums font-medium', totalDelta > 0 ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-status-success)]')}>
@@ -214,8 +215,8 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
         {/* Header */}
         <div role="row" className="grid grid-cols-[220px_1fr_1fr_160px] text-[9px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium border-b border-[var(--color-border)] bg-[var(--color-bg-sunken)]">
           <div role="columnheader" className="px-3 py-2">Span</div>
-          <div role="columnheader" className="px-3 py-2 text-right border-l border-[var(--color-border)]">A · {runAId.slice(0, 8)}…</div>
-          <div role="columnheader" className="px-3 py-2 text-right border-l border-[var(--color-border)]">B · {runBId.slice(0, 8)}…</div>
+          <div role="columnheader" className="px-3 py-2 text-right border-l border-[var(--color-border)]">A · {shortId(runAId, 8)}</div>
+          <div role="columnheader" className="px-3 py-2 text-right border-l border-[var(--color-border)]">B · {shortId(runBId, 8)}</div>
           <div role="columnheader" className="px-3 py-2 border-l border-[var(--color-border)]">Delta</div>
         </div>
 

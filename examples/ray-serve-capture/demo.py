@@ -31,6 +31,8 @@ from typing import Any
 import httpx
 import yaml
 
+from novafabric import _bounded_yaml
+
 HERE = Path(__file__).resolve().parent
 FACET = "io.novafabric.ray_serve"
 WIRE_RESPONSE = "io.novafabric.wire.response"
@@ -78,7 +80,7 @@ def read_receipts(store: Path, seen: dict[Path, Receipt]) -> list[Receipt]:
         if path in seen:
             continue
         try:
-            manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+            manifest = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError):
             continue  # being replaced
         if not isinstance(manifest, dict) or FACET not in manifest.get("extensions", {}):

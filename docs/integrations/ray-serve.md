@@ -58,7 +58,11 @@ values, headers and exception messages are not recorded, apart from the one id y
 
 The `status` is `success`, `failure` when the method or its stream raised, or `partial` when it was
 stopped: `metadata.partial_reason` is `cancelled` for a cancelled request and `abandoned` for a
-stream that nobody read to its end. Two things it does not say:
+stream that nobody read to its end. It is `unknown`, also with `partial`, when the answer was a stream
+whose end could not be seen: a response object that does not accept a wrapped body, or **one streaming
+response object returned for several requests at the same time**, because nothing tells which read belongs
+to which request (from then on this holds for every receipt of that object). The answers are not affected.
+Two things the status does not say:
 
 - An HTTP error that the method *returns*, such as a `JSONResponse` with status 500, is a `success`.
 - A client that hangs up after the last event it wants (`data: [DONE]`) but before the end of the
@@ -106,9 +110,8 @@ correlation, not proof: the client can choose the id.
   overhead figure is published; `demo.py` measures it on your machine.
 - At most 64 receipts wait per replica. When the queue is full, further receipts are **dropped**,
   logged and counted, so the set of capsules is not a complete request log. **Expect this under
-  steady load:** in a first trial of `demo.py` on Ray 2.61.0 (two replicas, 32 CPUs, small requests
-  sent one after another, about 10 ms each), only 1452 of 3120 requests kept their receipt. Other
-  checks of the demo failed in that trial, so it does not count as a passing run.
+  steady load:** in one run of `demo.py` on Ray 2.61.0 (two replicas, 32 CPUs, small requests
+  sent one after another, about 10 ms each), only 1460 of 3120 requests kept their receipt.
 - A replica that is killed can also leave a directory without `capsule.yaml`.
 - Model calls made inside the request are not recorded (`metadata.wire_capture` is
   `skipped-concurrent`), and a receipt holds no link to a client's capsule.

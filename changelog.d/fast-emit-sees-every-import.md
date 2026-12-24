@@ -3,10 +3,6 @@ section: Fixed
 ---
 
 - **`nova capture --fast-emit` records an SDK however the workload loads it, and says when it could
-  not** (works today). The flag patches an SDK when the workload imports it. It missed one
-  found by another import finder in front of ours, one loaded after the workload reset
-  `sys.meta_path`, one whose loader only has `load_module`, and one imported a second time as a new
-  module. These are now recorded. When the process ends, each SDK it loaded is checked:
-  if one is not patched, or was patched only some time after its load, `capture-health.json` counts a
-  lost record. A module of your own that only has the name of an SDK does not count. The default, without the flag, is unchanged: it
-  imports every installed SDK when the process starts.
+  not** (works today). SDKs loaded through another import finder, after a reset of `sys.meta_path`
+  or a second time were missed. An SDK that is still not patched when the process ends counts as a
+  lost record in `capture-health.json`.

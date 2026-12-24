@@ -1,8 +1,9 @@
 # Record a history on a real Temporal server
 
-**Status: experimental.** Run once, on 2026-12-24, on one x86_64 Linux machine: Temporal CLI 1.11.0
-(server 1.33.0) and Python SDK 1.38.0. The tests in `tests/cli/test_temporal_recorded_history.py`
-read that recording.
+**Status: experimental.** Run once, on 2026-12-24, with Temporal CLI 1.11.0 (server 1.33.0) and
+Python SDK 1.38.0. What it recorded is in the repository, in `tests/fixtures/temporal/recorded/`: the
+history, and a manifest with these versions and the history's digest. The tests in
+`tests/cli/test_temporal_recorded_history.py` read it.
 
 This folder holds a test tool, not an integration: installing NovaFabric does not install any of it.
 To import your own history, read

@@ -354,7 +354,7 @@ def _capture_incomplete(capsule_dir: Path, dsse_bytes: bytes) -> bool:
     return signed_capture_incomplete(dsse_bytes) or manifest_marks_incomplete(capsule_dir)
 
 
-#: The envelope whose signature was checked is not the one the files were compared with.
+#: The envelope whose signature was checked is not the one that was there just before.
 SEAL_CHANGED_ERROR = "manifest.dsse changed while it was being verified; verify again"
 
 
@@ -999,17 +999,17 @@ def verify_capsule(
 
     seal_dir = capsule_dir / ".seal"
     read_errors: list[str] = []
+    before = b""
     try:
-        dsse_bytes = read_capsule_file(
+        before = read_capsule_file(
             capsule_dir,
             ".seal/manifest.dsse",
             operation=_OPERATION,
             max_bytes=_MAX_ENVELOPE_BYTES,
         )
     except FileNotFoundError:
-        dsse_bytes = b""
+        pass
     except CapsuleEntryError as exc:
-        dsse_bytes = b""
         read_errors.append(f"manifest.dsse not read: {exc}")
 
     merkle_log, previous_logs = _open_logs(profile)
@@ -1020,13 +1020,12 @@ def verify_capsule(
             if opened is not None:
                 opened.close()
 
+    # Everything below is about the envelope whose signature was checked: the files, the
+    # signer's chain and the timestamp. Of another read, a seal swapped in between would
+    # lend its signature to a payload, or its trusted chain to a signer, it does not have.
+    dsse_bytes = result.envelope
     derived_capsule_id = derive_capsule_id(dsse_bytes)
-    # The signature was checked on a read of its own; the files are compared with this
-    # one. A seal swapped in between would lend its signature to a payload it never signed.
-    if (
-        result.signed_payload_sha256 is not None
-        and result.signed_payload_sha256 != derived_capsule_id
-    ):
+    if dsse_bytes != before and not read_errors:
         read_errors.append(SEAL_CHANGED_ERROR)
 
     chain_bundle = ca_bundle if ca_bundle is not None else getattr(profile, "ca_bundle", None)
@@ -1151,6 +1150,9 @@ class SealVerdict:
     coverage: SealCoverage
     reason: str
     detail: str = ""
+    #: Subject of the signing certificate of a seal that verifies. The signer's own claim,
+    #: unless the profile it was verified against pins a CA.
+    signer: str | None = field(default=None, compare=False)
 
 
 def _failure_reason(result: CapsuleVerification) -> str:
@@ -1218,12 +1220,13 @@ def capsule_seal_verdict(
         if not result.seal_valid:
             errors = result.all_errors()
             return SealVerdict("invalid", _failure_reason(result), errors[0] if errors else "")
+        signer = result.result.signer_subject
         unlisted = sorted(set(must_cover) & set(result.binding.unlisted))
         if unlisted:
-            return SealVerdict("unbound", "unbound_files", ", ".join(unlisted))
+            return SealVerdict("unbound", "unbound_files", ", ".join(unlisted), signer)
         if must_cover and not result.binding.digests_present:
-            return SealVerdict("unbound", "no_evidence_digests")
-        return SealVerdict("bound", "valid")
+            return SealVerdict("unbound", "no_evidence_digests", signer=signer)
+        return SealVerdict("bound", "valid", signer=signer)
     except Exception:  # noqa: BLE001 — a seal that cannot be verified is not valid
         logger.debug("seal verification failed for %s", capsule_dir, exc_info=True)
         return SealVerdict("invalid", "verification_error")
