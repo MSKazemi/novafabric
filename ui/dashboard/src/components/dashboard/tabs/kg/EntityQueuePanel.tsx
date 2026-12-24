@@ -58,7 +58,7 @@ export default function EntityQueuePanel() {
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
-      <div className="flex items-start justify-between">
+      <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="text-xs font-semibold text-[var(--color-text)]">Entity Review Queue</h3>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">

@@ -165,15 +165,19 @@ function StreamTable({
   const differing = part ? part.changed + part.added + part.removed + counts.not_compared : rows.length - counts.unchanged;
   const total = onlyDifferences ? differing : part?.total ?? rows.length;
   return (
-    <div className="overflow-x-auto">
+    // A size container: 100cqw below is the width in view, however wide the table is.
+    <div className="overflow-x-auto [container-type:inline-size]">
       <table
         ref={el => tableRef(stream, el)}
         // Focus lands here when the button that held it leaves with its rows.
         tabIndex={-1}
         aria-rowcount={total + 1}
-        className="w-full text-xs border-collapse focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+        // Below this width the record ids broke in the middle; the box above scrolls instead.
+        className="w-full min-w-[34rem] text-xs border-collapse focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
       >
         <caption className="text-left text-sm font-medium text-[var(--color-text)] mb-1">
+          {/* The table can be wider than a phone; its title stays in view. */}
+          <span className="inline-block sticky left-0 max-w-[100cqw]">
           {STREAM_TITLE[stream]}
           <span className="ml-2 text-[11px] font-normal text-[var(--color-text-muted)]">
             {part
@@ -181,6 +185,7 @@ function StreamTable({
               : `${rows.length} aligned pair${rows.length !== 1 ? 's' : ''}: ${counts.changed} changed, ${counts.added} added, ${counts.removed} removed, ${counts.unchanged} unchanged`}
             {counts.not_compared > 0 ? `, ${counts.not_compared} ${part ? 'shown with ' : ''}content not compared` : ''}
             {onlyDifferences && counts.unchanged > 0 ? ` (unchanged pairs hidden)` : ''}
+          </span>
           </span>
         </caption>
         <thead>
@@ -272,7 +277,7 @@ function StreamTable({
             </tr>
             {detail !== null && (
               <tr data-detail-for={row.key}>
-                <td colSpan={stream === 'tool_calls' ? 6 : 5} className="pb-2">{detail}</td>
+                <td colSpan={stream === 'tool_calls' ? 6 : 5} className="pb-2"><div className="sticky left-0 w-[100cqw]">{detail}</div></td>
               </tr>
             )}
             </Fragment>

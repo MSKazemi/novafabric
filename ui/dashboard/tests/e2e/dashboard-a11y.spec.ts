@@ -201,7 +201,9 @@ for (const width of [390, 640] as const) {
 
     test('Home: the cards of one row start at the same height', async ({ page }) => {
       await gotoDashboard(page);
-      const tops = await page.locator('button:has(h2)').evaluateAll((cards) => cards.map((c) => {
+      const cards = page.locator('button:has(h2)');
+      await expect(cards.nth(2)).toBeVisible();
+      const tops = await cards.evaluateAll((els) => els.map((c) => {
         const [card, title] = [c.getBoundingClientRect(), c.querySelector('h2')!.getBoundingClientRect()];
         return Math.round(title.top - card.top);
       }));

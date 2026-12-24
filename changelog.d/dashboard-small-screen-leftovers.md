@@ -10,3 +10,6 @@ section: Fixed
   graph's alias fields stack, and the Home cards of one row start at the same height.
 - **The lineage graph shows which node has the keyboard focus.** The outline was removed by the graph
   library's stylesheet; it now stands out from the dark canvas in both themes.
+- **Long commands and counts stay on a phone's screen.** The copyable commands in the knowledge graph,
+  Lineage and Governance panels wrap, and so do the change counts of a structural diff. The topology
+  page has a heading, and the retry button of a failed eval trend is announced by the text it shows.

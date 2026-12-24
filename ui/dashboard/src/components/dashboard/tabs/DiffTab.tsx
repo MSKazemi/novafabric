@@ -894,7 +894,7 @@ function MultiDiffCard({
         <div className="border-t border-[var(--color-border)] p-4 space-y-1">
           {result.busy && (
             <p className="text-xs font-mono text-[var(--color-text-faint)]">
-              Comparing {baseline.slice(0, 8)}… → {result.runId.slice(0, 8)}…
+              Comparing {shortId(baseline, 8)} → {shortId(result.runId, 8)}
             </p>
           )}
           {result.error && (
