@@ -237,6 +237,9 @@ class VerificationResult:
     # SHA-256 (hex) of the payload whose signature verified, from the same read of the
     # envelope: the seal's ``capsule_id``. None when the signature did not verify.
     signed_payload_sha256: str | None = None
+    # The ``manifest.dsse`` that was read and checked, empty if none was. Whoever goes on
+    # to say more about the seal uses these bytes: a second read may see another seal.
+    envelope: bytes = field(default=b"", repr=False)  # noqa: RUF009
 
     def __str__(self) -> str:
         parts = [
@@ -736,6 +739,7 @@ def verify_seal_dir(
         local_seal_identity=bool(signer and signer.local_seal_identity),
         certificate_bound=certificate_bound,
         signed_payload_sha256=payload_capsule_id,
+        envelope=dsse_bytes,
     )
 
 

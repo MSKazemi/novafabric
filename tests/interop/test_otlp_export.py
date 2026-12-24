@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -355,6 +357,29 @@ def test_an_unreachable_endpoint_is_reported_not_raised(tmp_path: Path) -> None:
     result = export_capsule(_capsule(tmp_path), "http://127.0.0.1:1/v1/traces", timeout_s=2)
 
     assert (result.status, result.http_status) == ("unreachable", None)
+
+
+@pytest.mark.parametrize("missing", ["thread", "handle"])
+def test_without_a_time_limit_nothing_is_sent_and_it_is_reported(
+    tmp_path: Path, receiver: Receiver, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """The computer is out of threads, or out of file handles once it has connected."""
+    capsule = _capsule(tmp_path)
+
+    if missing == "thread":
+        def no_thread(self: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(threading.Timer, "start", no_thread)
+    else:
+        def no_handle(self: socket.socket) -> socket.socket:
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        monkeypatch.setattr(socket.socket, "dup", no_handle)
+    result = export_capsule(capsule, receiver.url)
+
+    assert (result.status, result.http_status) == ("unreachable", None)
+    assert receiver.requests == []
 
 
 def test_too_many_spans_are_refused_before_sending(
