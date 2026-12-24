@@ -64,7 +64,7 @@ skipped. For a Service called `nova-tls` they are `NOVA_TLS_PORT=tcp://…`, `NO
 `NOVA_TLS_SERVICE_PORT…` and `NOVA_TLS_PORT_443_TCP…`. A Service called `novafabric-server` sets
 `NOVAFABRIC_SERVER_PORT=tcp://…`: the server then keeps the port of its file, or the default.
 
-Write `enabled: false` to keep a block's settings with the protection off. See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
+A TLS path that is `null` or has no value (`cert_path:`) counts as not set. Write `enabled: false` to keep a block's settings with the protection off. See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
 Postgres backend and migration from SQLite.
 
 > **Local auth (ADR-0184, experimental — shipped 2026-07-16).** With OIDC

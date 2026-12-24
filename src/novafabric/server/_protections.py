@@ -178,7 +178,9 @@ def protection_problems(
         ("tls", "the listener would serve plain HTTP", "NOVA_TLS_ENABLED"),
         ("step_up", "no fresh sign-in would be asked for", "NOVAFABRIC_SERVER_STEP_UP_ENABLED"),
     ):
-        stated = getattr(config, block).model_fields_set
+        settings = getattr(config, block)
+        # ``key: null`` asks for nothing.
+        stated = {k for k in settings.model_fields_set if getattr(settings, k) is not None}
         if stated and "enabled" not in stated:
             keys = ", ".join(f"{block}.{key}" for key in sorted(stated))
             problems.append(

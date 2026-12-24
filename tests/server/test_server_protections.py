@@ -30,6 +30,7 @@ def _write(tmp_path: Path, text: str) -> Path:
 #: What reads as on, and the setting the message must name.
 REFUSED = [
     ("tls: {cert_path: /a, key_path: /b}", {}, "tls.enabled"),
+    ("tls: {cert_path: /a, key_path: null}", {}, "tls.enabled"),
     ("", {"NOVA_TLS_CERT_PATH": "/a", "NOVA_TLS_KEY_PATH": "/b"}, "NOVA_TLS_ENABLED"),
     ("step_up: {max_age_seconds: 60}", {}, "step_up.enabled"),
     ("", {"NOVAFABRIC_SERVER_STEP_UP_MAX_AGE_SECONDS": "60"}, "step_up.enabled"),
@@ -69,6 +70,9 @@ def test_start_refuses_a_protection_that_is_not_on(
         ("tls: {enabled: false, cert_path: /a}\nstep_up: {enabled: false, max_age_seconds: 9}", {}),
         ("step_up: {max_age_seconds: 60}", {"NOVAFABRIC_SERVER_STEP_UP_ENABLED": "1"}),
         ("rate_limits: {enabled: false, quota: {max_bytes_hard: 5}}", {}),
+        # A null asks for nothing, as a template with empty values writes it.
+        ("tls: {cert_path: null, key_path: null}", {}),
+        ("tls:\n  cert_path:\n  key_path:\n", {}),
     ],
 )
 def test_a_stated_choice_is_accepted_quietly(
