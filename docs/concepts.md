@@ -620,6 +620,7 @@ line following the [OpenTelemetry GenAI semantic conventions](https://openteleme
   "gen_ai.response.finish_reasons": ["stop"],
   "gen_ai.usage.input_tokens": 42,
   "gen_ai.usage.output_tokens": 18,
+  "nova.usage": {"input_tokens": 42, "output_tokens": 18, "total_tokens": 60},
   "endpoint": "https://api.openai.com/v1/chat/completions"
 }
 ```
