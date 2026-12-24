@@ -443,9 +443,13 @@ that is not a JSON object, or text that is not UTF-8. These commands then print 
 - `rollback` to a version whose status or spec cannot be read, and `rollback` without `--to` when it would come to a
   version that was in production and is not UTF-8 text: name another one with `--to`. The version that is rolled back,
   and any other version of the asset, may have a damaged spec;
+- `rollback`, with or without `--to`, when a version that entered production after the one it would withdraw has a
+  status that cannot be read: that version may be the one in production;
 - `rollback`, with or without `--to`, when the **version text** of any registration of the asset is not UTF-8, or a
   registration that was in production is no longer stored under the name and version its status history gives. It may be
-  the one in production now;
+  the one in production now. Every command finds a registration by name and version, so none can remove this one. The
+  refusal says what can be done: restore the registry from a backup set with [`nova restore`](#nova-restore-set-path-experimental-adr-0181--adr-0211),
+  which also puts the other stores of the set back, or correct the row in the registry database;
 - `unregister`, also with `--force`, when the **status** cannot be read: the asset may be in production;
 - `eval agent`, when the spec cannot be read or the row is not UTF-8 text;
 - `hold release`, for a hold ledger that is not UTF-8 text, when no other ledger has the hold. It names the ledger.

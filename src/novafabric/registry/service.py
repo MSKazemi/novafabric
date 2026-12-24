@@ -1607,6 +1607,48 @@ def _history_binds(history: sqlite3.Row, asset: sqlite3.Row) -> bool:
     return changed is not None and created is not None and changed >= created
 
 
+@contextmanager
+def _unnameable_registration() -> Iterator[None]:
+    """Say in a ``StoredRecordError`` of the block what can be done about the record.
+
+    Every command finds a registration by name and version, so none can remove or
+    archive one whose name or version is damaged.
+    """
+    try:
+        yield
+    except StoredRecordError as exc:
+        exc.add_note(
+            "no command can repair its name or version: restore the registry from a backup "
+            "set with 'nova restore', or correct the row in the registry database"
+        )
+        raise
+
+
+def _refuse_unknown_newer_status(
+    conn: sqlite3.Connection, name: str, current_version: str
+) -> None:
+    """Refuse when a version that entered production after *current_version* has a status
+    that cannot be read: it may be the one in production, and so the one to withdraw.
+
+    Its content is not compared with the history, unlike for a restore: this only refuses.
+
+    Raises:
+        StoredRecordError: there is such a version.
+    """
+    with _any_text(conn):  # a replaced byte leaves a status unknown
+        entered = conn.execute(
+            "SELECT a.version, a.status FROM asset_status_history h JOIN assets a "
+            "ON a.name = h.asset_name AND a.version = h.version "
+            "AND (h.asset_id IS NULL OR h.asset_id = a.id) "
+            "WHERE h.asset_name = ? AND h.to_status = ? ORDER BY h.id DESC",
+            (name, AssetStatus.production.value),
+        ).fetchall()
+    for row in entered:
+        if row["version"] == current_version:
+            return
+        _stored_status(row["status"], name, str(row["version"]))
+
+
 def _production_history(
     conn: sqlite3.Connection, name: str
 ) -> tuple[list[str], dict[str, StoredRecordError]]:
@@ -1637,7 +1679,10 @@ def _production_history(
                 ).fetchone()
             # No row: it was unregistered.
             if now is not None and tuple(now) != (name, version):
-                with reading_stored_record("a stored asset", f"{name}@{version}"):
+                with (
+                    _unnameable_registration(),
+                    reading_stored_record("a stored asset", f"{name}@{version}"),
+                ):
                     raise ValueError("it is not stored under this name and version")
         if version not in assets:
             columns = "id, spec_json, created_at"
@@ -1657,7 +1702,7 @@ def _production_history(
         if binds:
             versions.append(version)
     # One the history does not lead to: never in production, or before the history had ids.
-    with reading_stored_text("a stored asset", name):
+    with _unnameable_registration(), reading_stored_text("a stored asset", name):
         conn.execute("SELECT version FROM assets WHERE name = ?", (name,)).fetchall()
     return versions, unreadable
 
@@ -1761,6 +1806,7 @@ def _choose_rollback(
         (v for v in previously_production if v in in_production),
         next(iter(in_production)),
     )
+    _refuse_unknown_newer_status(conn, name, current_version)
 
     if target_version:
         target_row = _asset_row(conn, name, target_version)
@@ -1866,7 +1912,8 @@ def rollback_asset(
             already the current production version; or the versions changed while
             the rollback ran (nothing is written).
         StoredRecordError: the status or spec of the version to restore, or the version
-            text of any registration of *name*, cannot be read. Other damage to another
+            text of any registration of *name*, or the status of a version that entered
+            production after the one to withdraw, cannot be read. Other damage to another
             version, the one to withdraw included, does not block an explicit target.
         DirectPromotionDeniedError: a target with no production history lacks an
             explicit ``promote_direct`` allow.
