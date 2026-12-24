@@ -8688,6 +8688,42 @@ paths:
                 title: Response Capture Level Get Endpoint Api Policy Capture Level Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
@@ -8732,12 +8768,78 @@ paths:
                 title: Response Capture Level Set Endpoint Api Policy Capture Level Post
                 type: object
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body cannot be decoded, or its content is refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
+        '413':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body is over the size limit.
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or the
+            promotion-policy store cannot be used (`detail` is a text).
       summary: Capture Level Set Endpoint
       x-nova-contract: pending
   /api/policy/check:
@@ -8793,12 +8895,78 @@ paths:
                 title: Response Policy Check Endpoint Api Policy Check Post
                 type: object
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body cannot be decoded, or its content is refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
+        '413':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body is over the size limit.
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or the
+            promotion-policy store cannot be used (`detail` is a text).
       summary: Policy Check Endpoint
       x-nova-contract: pending
   /api/policy/explain:
@@ -8879,6 +9047,42 @@ paths:
                 title: Response Policy Explain Endpoint Api Policy Explain Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
@@ -8924,6 +9128,42 @@ paths:
                 title: Response Policy List Endpoint Api Policy List Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
@@ -9000,6 +9240,42 @@ paths:
                 title: Response Policy Recent Decisions Endpoint Api Policy Recent Decisions Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
@@ -9045,6 +9321,75 @@ paths:
                 title: Response Policy Sign Endpoint Api Policy Sign Post
                 type: object
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body cannot be decoded, or its content is refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
+        '409':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request would write into a sealed capsule.
+        '413':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body is over the size limit.
         '422':
           content:
             application/json:
@@ -9107,6 +9452,64 @@ paths:
                 title: Response Policy Test Endpoint Api Policy Test Post
                 type: object
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body cannot be decoded, or its content is refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
+        '413':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body is over the size limit.
         '422':
           content:
             application/json:
@@ -11927,6 +12330,42 @@ paths:
                 title: Response Seal Policy Endpoint Api Seal Policy Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
