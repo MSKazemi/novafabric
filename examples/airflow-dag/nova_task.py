@@ -153,14 +153,15 @@ def check(
 
     ``VALID`` means ``nova validate`` accepted the capsule's structure; it is not
     a tamper check. With *require_seal*, ``nova verify`` must pass too; without
-    *ca_bundle* that accepts any signer, including a self-made key.
+    *ca_bundle* that accepts any signer, including a self-made key. An empty
+    *ca_bundle* is ``UNAVAILABLE``: a lost setting, not a request for any signer.
     """
     if not isinstance(reference, Mapping):
         return MISSING
     capsule_dir = reference.get("capsule_dir")
     if not isinstance(capsule_dir, str) or not capsule_dir:
         return MISSING
-    if not capsule_root:
+    if not capsule_root or ca_bundle == "":
         return UNAVAILABLE
     try_number = reference.get("try_number")
     if not isinstance(try_number, int):

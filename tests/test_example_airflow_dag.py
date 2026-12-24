@@ -271,6 +271,7 @@ def test_the_dag_checks_the_capsule_of_its_own_run_and_task(
     monkeypatch.setenv("NOVA_DEMO_CAPSULE_ROOT", str(root))
     monkeypatch.setenv("NOVA_DEMO_NOVA", accepts_all)
     monkeypatch.delenv("NOVA_DEMO_REQUIRE_SEAL", raising=False)
+    monkeypatch.delenv("NOVA_DEMO_CA_BUNDLE", raising=False)
 
     def captured(argv: list[str]) -> int:
         capsule = Path(argv[argv.index("--output-dir") + 1]) / "capsule"
@@ -285,6 +286,10 @@ def test_the_dag_checks_the_capsule_of_its_own_run_and_task(
 
     ti.task_id, ti.try_number = "validate_x", 1
     assert dag.validate_capsule.function("capture_x") == nova_task.VALID
+    monkeypatch.setenv("NOVA_DEMO_CA_BUNDLE", "")
+    with pytest.raises(RuntimeError, match="evidence gate: UNAVAILABLE"):
+        dag.validate_capsule.function("capture_x")
+    monkeypatch.delenv("NOVA_DEMO_CA_BUNDLE")
     ti.xcoms["capture_x", "evidence"] = ti.xcoms["capture_y", "evidence"]
     with pytest.raises(RuntimeError, match="evidence gate: INVALID"):
         dag.validate_capsule.function("capture_x")
@@ -295,6 +300,19 @@ def test_check_reports_missing_and_invalid(tmp_path: Path, nova: str) -> None:
     assert _check(reference, tmp_path, nova=nova) == nova_task.INVALID  # an empty directory
     Path(str(reference["capsule_dir"])).rmdir()
     assert _check(reference, tmp_path, nova=nova) == nova_task.MISSING
+
+
+@pytest.mark.parametrize("require_seal", [True, False])
+def test_an_empty_ca_bundle_never_means_any_signer(
+    tmp_path: Path, accepts_all: str, require_seal: bool
+) -> None:
+    reference = _reference(tmp_path, _attempt())
+    for ca_bundle, expected in (
+        ("", nova_task.UNAVAILABLE), (None, nova_task.VALID), ("/ca.pem", nova_task.VALID),
+    ):
+        state = _check(reference, tmp_path, nova=accepts_all, require_seal=require_seal,
+                       ca_bundle=ca_bundle)
+        assert state == expected, ca_bundle
 
 
 def test_require_seal_rejects_an_unsealed_capsule(
