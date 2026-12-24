@@ -8493,7 +8493,8 @@ decision (and the `significance-gate/v1` gate only when that gate ran: an agent 
 digest is the sha256 of the registered asset spec; the attestation is signed with the keyring
 Ed25519 key for `--identity` (default: OS username; this SLSA option is the one place an
 identity still defaults) and written to `<name>-<version>.slsa.json`
-(or `--slsa-out`). Verify it with `nova verify-envelope`. **Opt-in:** without the flag, promotion
+(or `--slsa-out`). A path that cannot be written exits `2` before the asset is promoted. Verify it with
+`nova verify-envelope`. **Opt-in:** without the flag, promotion
 behavior and output are unchanged.
 
 **`--slsa-ml-profile`** (NF-057, experimental, [ADR-0105](./decisions.md)) — with
