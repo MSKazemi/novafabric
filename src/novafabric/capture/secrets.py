@@ -70,7 +70,9 @@ PACK_NAME = "gitleaks-core-v0"
 #        In a binary file it and `private-key` also read several lines. `private-key`
 #        reads a body with an escaped `/` in its first 16 characters.
 # 0.13.0: `together-prefixed-key` (`tgp_v1_`, `tgo_v1_`), the keys Together issues now.
-PACK_VERSION = "0.13.0"
+# 0.13.1: no new rule; `url-password` takes an unescaped `/`, `?` or `#` in the password
+#        of any URL but a web or ssh one (`redis://`, `mongodb://`, `amqp://`, `nats://`).
+PACK_VERSION = "0.13.1"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -305,14 +307,13 @@ _URL_CREDENTIAL = (
 )
 
 
-# The `url-password` rule reads a database URL further than any other: its password may
-# hold `/`, `?` or `#` unescaped (base64 does), where elsewhere these end the authority.
-# True right after the `://` of one; a look-behind has a fixed width, hence one per
-# scheme and driver length.
-_AT_DB_SCHEME = "|".join(
-    rf"(?<=(?i:{scheme}){driver}://)"
-    for scheme in ("postgres", "postgresql", "mysql", "mariadb")
-    for driver in ["", *(rf"\+[A-Za-z0-9_]{{{n}}}" for n in range(1, 17))]
+# The `url-password` rule reads most URLs further than web ones: the password in a
+# database, cache or broker URL may hold `/`, `?` or `#` unescaped (base64 does). In a web
+# URL these end the authority, and an `@` further on is common in a path (`/@scope/pkg`);
+# in an ssh one a path may follow the colon (`git+ssh://git@host:org/repo@v1`).
+# True right after the `://` of one; a look-behind has a fixed width, hence one per scheme.
+_AT_WEB_OR_SSH_SCHEME = "|".join(
+    rf"(?<=(?i:{scheme})://)" for scheme in ("http", "https", "ws", "wss", "ssh")
 )
 _ESCAPED_CHAR = r"\\u[0-9a-fA-F]{4}"
 # A "?" that opens a query string (`?name=`) is not part of a password, so an "@" in a
@@ -323,7 +324,7 @@ _NOT_A_QUERY = r"\?(?![A-Za-z_][A-Za-z0-9_.\-]{0,63}+=)"
 # authority; and, for a password holding both "@" and "/", a later "@" reached without
 # passing a list separator or a quote. No part runs past a "://", so the scan of a long
 # string of URLs stays linear.
-_DB_PASSWORD = (
+_LONG_PASSWORD = (
     r"(?!\d{1,5}[/?#,])"
     rf"(?:[^\s\"'<>\\@?:]++|:(?!//)|'(?![,.;+)\]}}])|{_NOT_A_QUERY}|{_ESCAPED_CHAR})++"
     rf"(?:@(?:[^\s/?#\"<>\\@]++|{_ESCAPED_CHAR})*+)*"
@@ -469,21 +470,21 @@ _RULES: list[dict[str, Any]] = [
     # password cannot contain `/ ? #`, whitespace or a quote that ends the string around
     # it, which also keeps a match inside one URL and the scan linear: it starts at `://`
     # and cannot run past the next one. The greedy run ends at the last `@`. Group 1 is
-    # set, and empty, for a database URL; group 2 is the password. `\uXXXX` is a non-ASCII character
-    # in a serialized stream. A value that is already masked is not a password, and
-    # the colon inside a marker is not the one that ends a user name: the user part
-    # takes a whole marker or none of it.
+    # set, and empty, for a URL that is not a web or ssh one; group 2 is the password.
+    # `\uXXXX` is a non-ASCII character in a serialized stream. A value that is already
+    # masked is not a password, and the colon inside a marker is not the one that ends a
+    # user name: the user part takes a whole marker or none of it.
     {"id": "url-password", "severity": "high",
      "secret_group": 2,
      "pattern": re.compile(
          r"://(?<=[A-Za-z0-9+.\-]://)"
          # Not an IPv6 host, whose colons are not the one that ends a user name.
-         rf"(?:(?:{_AT_DB_SCHEME})(?!\[(?!REDACTED:))())?"
+         rf"(?:(?!{_AT_WEB_OR_SSH_SCHEME})(?!\[(?!REDACTED:))())?"
          r"(?:[^\s:/?#\"<>\\\[]++"
          r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]"
          r"|\[(?!REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]))*+:"
          r"(?!(?:\[REDACTED(?::[A-Za-z0-9:\-]+)?\]|\*+)@)"
-         rf"((?(1){_DB_PASSWORD}|(?!))"
+         rf"((?(1){_LONG_PASSWORD}|(?!))"
          r"|(?:[^\s/?#\"<>\\]|\\u[0-9a-fA-F]{4})"
          r"[^\s/?#\"<>\\]*(?:\\u[0-9a-fA-F]{4}[^\s/?#\"<>\\]*)*)"
          r"(?=@)"

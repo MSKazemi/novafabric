@@ -300,8 +300,8 @@ own API keys and webhook secrets, and â€” from pack 0.7.0, shipped in v0.105.0 â
 GitHub credentials. From pack 0.8.0, new in v0.111.0, it also masks the password in a
 `scheme://user:password@host` URL, such as a database connection string (from pack 0.12.1,
 works today, also when a PostgreSQL, MySQL or MariaDB password holds an unencoded `/`, `?`
-or `#`; the cases still missed are listed in the
-[Run Capsule reference](architecture/run-capsule.md)). Pack 0.9.0 adds PEM
+or `#`, and from pack 0.13.1 in any URL but a web or `ssh` one; the cases still missed are
+listed in the [Run Capsule reference](architecture/run-capsule.md)). Pack 0.9.0 adds PEM
 private keys, JWTs, bearer tokens, Slack, Google API, GitLab and Stripe live keys and
 `access_token` URL values, and recorded commands have the value after `--password`-style
 flags masked.
