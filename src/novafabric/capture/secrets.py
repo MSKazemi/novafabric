@@ -1317,6 +1317,18 @@ def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
 _JSON_TOKEN_RE = re.compile(
     r"\"(?:[^\"\\]|\\.)*+\"|[{}\[\]:,]|[^\s{}\[\]:,\"]++", re.DOTALL
 )
+#: The whitespace JSON allows before a value.
+_JSON_SPACE = " \t\r\n"
+
+
+def _json_part(arg: str) -> tuple[str, str]:
+    """``("", arg)``, or ``("--name=", value)``: the second part is what may be JSON."""
+    name, separator, inline = arg.partition("=")
+    return (name + separator, inline) if separator and arg.startswith("-") else ("", arg)
+
+
+def _looks_like_json(text: str) -> bool:
+    return text.lstrip(_JSON_SPACE).startswith(("{", "["))
 
 
 def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
@@ -1326,7 +1338,7 @@ def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
     typed, which writing the parsed document back would not give: a repeated key would
     be lost. An argument too large or too deep to be checked is masked whole.
     """
-    if not arg.startswith(("{", "[")):
+    if not _looks_like_json(arg):
         return arg
     if len(arg) > _SCAN_PIECE_CHARS:
         return replace(arg)
@@ -1383,6 +1395,7 @@ def _mask_flag_values(
     previous = ""
     for arg in argv:
         name, separator, inline = arg.partition("=")
+        head, body = _json_part(arg)
         if (
             _takes_the_next_word(previous)
             and arg
@@ -1390,11 +1403,11 @@ def _mask_flag_values(
             and not _left_to_the_pack(previous, arg)
         ):
             out.append(replace(arg))
-        elif (masked := _mask_json_values(arg, replace)) != arg:
-            out.append(masked)
         elif separator and inline and _is_secret_flag(name):
             keep = _left_to_the_pack(name, inline)
             out.append(arg if keep else f"{name}={replace(inline)}")
+        elif (masked := _mask_json_values(body, replace)) != body:
+            out.append(head + masked)
         elif _SHELL_C_RE.fullmatch(previous):
             out.append(_mask_shell_flags(arg, replace))
         else:
@@ -1406,7 +1419,8 @@ def _mask_flag_values(
 def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     """*argv* with the value of every ``--password``/``--token``/``--api-key`` style
     flag masked, for a copy that is recorded -- never for the command that is run.
-    So is the value of a key of such a name in an argument that is a JSON object or list.
+    So is the value of a key of such a name in a JSON object or list that is an argument
+    or the value of any ``--name=``.
 
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """
@@ -1430,13 +1444,20 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
         for plain in (value, value.replace("$", "$$")):
             for form in (plain, shlex.quote(plain), json.dumps(plain)[1:-1]):
                 forms[form] = (marker, short)
-    # A JSON argument also as a whole: no flag is beside a short value in it.
+    # A JSON argument also as a whole: no flag is beside a short value in it. The quotes
+    # may start after ``--name=``, and a message may have trimmed the text.
     for arg, kept in zip(argv, masked, strict=True):
-        if arg != kept and arg.startswith(("{", "[")):
+        head, body = _json_part(arg)
+        if not kept.startswith(head):  # masked whole
+            head, body = "", arg
+        if arg == kept or not _looks_like_json(body):
+            continue
+        safe = kept[len(head) :]
+        for whole, shown in ((arg, kept), (body, safe), (body.strip(), safe.strip())):
             for quote in (str, shlex.quote, lambda plain: json.dumps(plain)[1:-1]):
                 for double in ("$", "$$"):
-                    form = quote(arg.replace("$", double))
-                    forms[form] = (quote(kept.replace("$", double)), False)
+                    form = quote(whole.replace("$", double))
+                    forms[form] = (quote(shown.replace("$", double)), False)
     for form in sorted(forms, key=len, reverse=True):
         marker, short = forms[form]
         text = _mask_after_flag(text, form, marker) if short else text.replace(form, marker)
