@@ -191,7 +191,10 @@ def test_each_ingest_appends_its_own_record(
     client: Any, audit_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
-    ids = {_post(client, _payload()).json()["capsule_id"] for _ in range(2)}
+    # Two requests, not one sent twice: a copy makes no capsule and no record.
+    first, second = _payload(), {**_payload(), "x-number": 2}
+    ids = {_post(client, p).json()["capsule_id"] for p in (first, second, first)}
+    assert len(ids) == 2
     assert {r["args"]["capsule_id"] for r in _content_records(audit_file)} == ids
     assert len(_content_records(audit_file)) == 2
 

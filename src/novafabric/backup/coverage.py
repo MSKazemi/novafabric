@@ -128,6 +128,7 @@ UNARCHIVED_STORES: tuple[str, ...] = (
     "legal_hold",
     "object_store",
     "otlp-logs",
+    "otlp-requests",
     "policy",
     "replays",
     "sessions",

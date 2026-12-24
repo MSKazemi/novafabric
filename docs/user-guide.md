@@ -562,9 +562,8 @@ must be `1`, and a request cannot change it.
 - A request with more than 32 trace ids is not split. It becomes one capsule, `partial` with
   `multiple_traces`, as with the setting off. Nothing is refused or dropped.
 - A trace sent in two requests stays two capsules. Capsules are never appended to.
-- The same export sent twice makes two capsules, and a total over both counts its tokens twice:
-  only repeats inside one request are left out. Ingest does not deduplicate requests, and a
-  capsule records no trace id or request digest to match them by.
+- The same request sent again does not make a second capsule; see "A request that is sent
+  again" below.
 - Resource attributes are not a split key: two tenants' traces in one request are kept apart
   only if their trace ids differ.
 
@@ -590,11 +589,35 @@ a 500. When a capsule was not written, the JSON answer also carries the OTLP fie
 protobuf request, so a protobuf exporter may not read it.
 **Check `write_error` or `partialSuccess`: a 200 is not proof that every trace was stored.**
 
+**A request that is sent again (experimental).** An exporter that gets no answer in time sends
+the same request again. `nova serve` recognises it and answers with the capsules it already
+made: a normal success, with `received_again` saying how often the request came before.
+
+- *Same* means the same bytes after gunzip, from the same token, in the same encoding, with the
+  same capsule directory, split setting and content mode. An exporter that regroups its spans
+  sends another request, and that makes a new capsule. So does a changed token: two senders
+  are never told about each other's requests.
+- The manifest holds `metadata.otlp.request_digest`, a keyed digest like the content digests. An
+  unsealed capsule also counts the later copies in `metadata.otlp.request_received_again`. A
+  sealed capsule is never changed; the server log names it each time.
+- Copies that arrive together make one capsule: the later ones wait, at most 60 seconds, and then
+  get a 503, which exporters retry.
+- If the first attempt failed or the server was killed, the retry writes what is missing. Files a
+  killed attempt left behind stay for `nova doctor --recover`.
+- **If the capsule was deleted, by retention, erasure or hand, it is not written again.** The
+  answer is still a success, with `{"capsule_id": null, "deleted": true}` for that capsule, so
+  that an automatic retry does not bring back what somebody removed. To import the data again on
+  purpose, send it with another token. This is not an erasure control: the same spans in another
+  request are ingested.
+- The index is `$NOVAFABRIC_HOME/otlp-requests/`. It holds digests, capsule ids and counts, and the
+  newest 100,000 requests. A request older than that, or sent after the index was lost, is new. If
+  the index or the digest key cannot be used, ingest goes on without this check and logs a warning.
+
 Each capsule is scanned, sealed and, with a timestamp authority configured, timestamped on its
 own, one after another, before the request is answered. A split request therefore takes
 several times as long as the same spans in one capsule, and can exceed an exporter's timeout;
-the exporter's retry then makes the capsules a second time. Lower the exporter's batch size or
-raise its timeout.
+the exporter's retry then waits for the first attempt and gets its capsules. Lower the
+exporter's batch size or raise its timeout.
 
 Measured on an AWS c7i.8xlarge (32 vCPU), one request at a time, four spans per trace, sealed
 with a local `nova seal init` key; median of 30 requests, one run. The timestamp authority (TSA)

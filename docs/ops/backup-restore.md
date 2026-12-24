@@ -593,8 +593,9 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 
 **Also not in a set, and named only when present (works today):** `sessions/`,
 `evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
-`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`
-and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
+`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`,
+`otlp-requests/` (without it, an OTLP request sent again after a restore makes a second
+capsule) and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
 hold files; back them up yourself. A configured capsule store that is not there
 (an unmounted volume) is named by a `capsule-store-missing` row, and a `--tenant`
 with no run chain is named in the `object-store` row. The command still exits 0,

@@ -427,10 +427,13 @@ def test_spans_of_an_unwritten_capsule_are_reported_rejected(
     client: TestClient, split: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A stock exporter reads ``partialSuccess``, not ``capsules[].write_error``."""
-    payload = _export(*[_span(_trace(n), n, f"m{n}") for n in (1, 2, 3)])
-    assert "partialSuccess" not in _post(client, payload)
+    clean, failing = (
+        _export(*[_span(_trace(n), n, f"m{n}") for n in numbers])
+        for numbers in ((1, 2, 3), (4, 5, 6))
+    )
+    assert "partialSuccess" not in _post(client, clean)
     _fail_writes(monkeypatch, failing={2})
-    assert _post(client, payload)["partialSuccess"] == {
+    assert _post(client, failing)["partialSuccess"] == {
         "rejectedSpans": 1,
         "errorMessage": "1 of 3 capsules could not be written",
     }

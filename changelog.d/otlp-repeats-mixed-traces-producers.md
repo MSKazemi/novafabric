@@ -11,4 +11,4 @@ section: Fixed
   each, every call names its trace's span as parent, and `otlp.trace_count` gives the number; before,
   the calls of two runs could not be told apart. `otlp.producers` and `otlp.producer_support`
   (`tested`, `untested`, `unidentified`) say whether the exporter's version was tested against this
-  mapping. An export that is sent again as a new request is still a second capsule.
+  mapping.
