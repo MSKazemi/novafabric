@@ -145,6 +145,21 @@ def test_what_decides_on_evidence_does_not_take_it_as_unsealed(
     )
 
 
+def test_the_eval_gate_does_not_pass_it(
+    host: Host, broken: Callable[[], None]  # noqa: F811
+) -> None:
+    from novafabric.evals._seal import broken_seal_finding
+
+    never = _never_sealed(host)
+    assert broken_seal_finding(never) is None
+    broken()
+    for capsule in (never, host.signed):
+        finding = broken_seal_finding(capsule)
+        assert finding is not None and finding.reason == "seal_config_unusable"
+        assert "could not be checked" in finding.message and MARK not in finding.message
+    assert broken_seal_finding(host.stripped) is not None
+
+
 def test_a_removed_seal_that_is_found_keeps_its_reason(host: Host) -> None:  # noqa: F811
     host.config.write_text(host.config.read_text() + "crl_strct: true\n")
     assert seal_verdict(host.stripped).reason == "seal_removed"
