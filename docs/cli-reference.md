@@ -14919,7 +14919,9 @@ A purge is never reported as done after such a crash.
 
 One cause is known. Releases before 0.115.0 could open the store twice in one process,
 which damages it, and KuzuDB (0.11.3, its last release) can then crash in the checkpoint
-it runs on close, even in a release that opens the store once. A damaged store can still
+it runs on close, or take more and more memory there, even in a release that opens the
+store once. A program that uses `KGStore` directly cannot do this any more: a second open
+in one process raises `StoreAlreadyOpenError`. A damaged store can still
 answer `store_health: ok`, and it can stop opening at any later write. Nothing here
 repairs it: **if a release before 0.115.0 ever wrote to your store, rebuild it as
 described below.** Other causes are not ruled out.

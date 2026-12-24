@@ -14,7 +14,9 @@ via ``representative_capsule_id`` for edge upserts.
 from __future__ import annotations
 
 import logging
+import os
 import threading
+import weakref
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +30,17 @@ logger = logging.getLogger(__name__)
 
 #: In Kuzu's message when another process holds the store: transient, not damage.
 LOCKED_MESSAGE = "Could not set lock"
+
+
+class StoreAlreadyOpenError(RuntimeError):
+    """This process already holds the store open. Close that one first."""
+
+
+#: The open store of each file. Kuzu's own lock is for other processes only, and two
+#: stores on one file in one process damage it: a process that later opens it once can
+#: be killed while closing it. Weak, because a dropped store is closed by Kuzu.
+_open_stores: dict[str, weakref.ref[KGStore]] = {}
+_open_stores_lock = threading.Lock()
 
 # Prometheus metrics — optional at runtime (prometheus_client is a dev dep).
 #
@@ -294,6 +307,9 @@ class KGStore:
 
         Pass ``read_only=True`` when no write method will be called: an existing
         store is then left unchanged.
+
+        Raises:
+            StoreAlreadyOpenError: this process has the store open already.
         """
         try:
             import kuzu as _kuzu
@@ -311,21 +327,45 @@ class KGStore:
             forget_tracked_capsules(self.db_path)
             forget_close_crashes(self.db_path)
 
-        self._db = _open_database(_kuzu, self.db_path, read_only=read_only)
-        self._conn = _kuzu.Connection(self._db)
+        self._claim(None if str(db_path) == ":memory:" else os.path.realpath(self.db_path))
+        try:
+            self._db = _open_database(_kuzu, self.db_path, read_only=read_only)
+            self._conn = _kuzu.Connection(self._db)
+        except BaseException:
+            self._release()
+            raise
         self._write_lock = threading.Lock()
         self._initialized = False
         self._metrics = metrics if metrics is not None else KGMetrics.process_default()
 
-    def close(self) -> None:
-        """Close the connection, then the database. Safe to call twice.
+    def _claim(self, file: str | None) -> None:
+        """Make this the process's one open store on *file* (``None``: in memory)."""
+        self._file = file
+        if file is None:
+            return
+        with _open_stores_lock:
+            held = _open_stores.get(file)
+            if held is not None and held() is not None:
+                raise StoreAlreadyOpenError(
+                    f"the knowledge-graph store {file} is already open in this process; "
+                    "close it before opening it again"
+                )
+            _open_stores[file] = weakref.ref(self)
 
-        Never hold two open stores on one file in one process: Kuzu does not
-        support it and can end the process with a segmentation fault.
-        """
+    def _release(self) -> None:
+        if self._file is None:
+            return
+        with _open_stores_lock:
+            held = _open_stores.get(self._file)
+            if held is not None and held() is self:
+                del _open_stores[self._file]
+
+    def close(self) -> None:
+        """Close the connection, then the database. Safe to call twice."""
         with self._write_lock:
             self._conn.close()
             self._db.close()
+            self._release()
 
     # ------------------------------------------------------------------
     # Schema
