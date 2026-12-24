@@ -230,7 +230,7 @@ def test_a_run_event_that_sums_up_its_calls_is_not_counted_again() -> None:
     [
         ({"input_tokens": 10, "output_tokens": 5}, 15, 0),
         ({"input_tokens": 10, "output_tokens": 0}, 10, 0),
-        ({"input_tokens": 10, "output_tokens": None}, 10, 1),
+        ({"input_tokens": 10, "output_tokens": None}, None, 1),
         ({"input_tokens": None, "output_tokens": None}, None, 1),
         ({}, None, 1),
     ],
@@ -248,7 +248,9 @@ def test_a_count_the_envelope_does_not_have_is_not_a_zero(
     with DuckDBAccumulator(Path(":memory:")) as store:
         store.ingest_capsule_events([event])
         report = store.query_cost_report("acme", datetime.min, datetime.max)["gpt-4o"]
-    assert (report["estimated_tokens"], report["calls_without_tokens"]) == (total or 0, without)
+    # The report keeps the count it has and says the sum leaves some out.
+    known = sum(count or 0 for count in tokens.values())
+    assert (report["estimated_tokens"], report["calls_without_tokens"]) == (known, without)
     assert report["unpriced_calls"] == without
 
 

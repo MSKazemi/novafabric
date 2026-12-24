@@ -89,7 +89,8 @@ class RunRecord(BaseModel):
 
     Every numeric field is ``None`` when the capsule recorded nothing for it — never ``0.0``.
     ``cost_calls`` travels with ``cost`` so a *partial* sum is visible as one: a run whose 10
-    calls include 2 with cost data has a cost, and it is not the run's cost.
+    calls include 2 with cost data has a cost, and it is not the run's cost. ``token_calls``
+    does the same for ``total_tokens``.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -103,6 +104,8 @@ class RunRecord(BaseModel):
     cost_currency: str | None = None
     #: How many of this run's model calls carried cost data.
     cost_calls: int = 0
+    #: How many of them reported both token counts.
+    token_calls: int = 0
     prompt_tokens: float | None = None
     completion_tokens: float | None = None
     total_tokens: float | None = None
@@ -203,7 +206,7 @@ def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow
     cost, cost_calls = _sum_optional([c.cost for c in calls])
     prompt, _ = _sum_optional([c.prompt_tokens for c in calls])
     completion, _ = _sum_optional([c.completion_tokens for c in calls])
-    total, _ = _sum_optional([c.total_tokens for c in calls])
+    total, token_calls = _sum_optional([c.total_tokens for c in calls])
     latency, _ = _sum_optional([c.latency for c in calls])
 
     # The indexer emits one synthetic placeholder row for a capsule with no model calls, so a
@@ -230,6 +233,7 @@ def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow
         cost=cost,
         cost_currency=next(iter(currencies), None) if cost is not None else None,
         cost_calls=cost_calls,
+        token_calls=token_calls,
         prompt_tokens=prompt,
         completion_tokens=completion,
         total_tokens=total,

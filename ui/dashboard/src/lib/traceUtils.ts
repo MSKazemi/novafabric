@@ -132,6 +132,30 @@ export interface NormalizedToolCall {
   raw: Record<string, unknown>;
 }
 
+/**
+ * A model call's token count, or undefined when it was not reported.
+ *
+ * The rule of `measured_tokens` in `cost/pricing_catalog.py`: `gen_ai.usage.*` is
+ * required, so capture writes 0 when the provider sent nothing. `nova.usage` holds only
+ * the counts that were sent; a 0 it does not state is unknown. A record without the
+ * block is from an older version and is shown as recorded.
+ */
+export function measuredTokens(
+  raw: Record<string, unknown>,
+  name: 'input_tokens' | 'output_tokens',
+): number | undefined {
+  const count = (v: unknown) => (typeof v === 'number' ? v : undefined);
+  const recorded = count(raw[`gen_ai.usage.${name}`]);
+  const usage = raw['nova.usage'];
+  if (recorded || !usage || typeof usage !== 'object') return recorded;
+  const block = usage as Record<string, unknown>;
+  const stated = count(block[name]);
+  if (stated !== undefined || name === 'input_tokens') return stated;
+  // An embeddings reply has no output: its total is its input.
+  const total = count(block.total_tokens);
+  return recorded === 0 && total !== undefined && total === count(block.input_tokens) ? 0 : undefined;
+}
+
 // ─── Normalisers ──────────────────────────────────────────────────────────────
 
 export function normalizeModelCall(raw: Record<string, unknown>): NormalizedModelCall {
@@ -170,8 +194,8 @@ export function normalizeModelCall(raw: Record<string, unknown>): NormalizedMode
     finishReason,
     completionPreview: completionText ? completionText.slice(0, 500) : undefined,
     completionChars: completionText.length,
-    inputTokens: g('gen_ai.usage.input_tokens') as number | undefined,
-    outputTokens: g('gen_ai.usage.output_tokens') as number | undefined,
+    inputTokens: measuredTokens(raw, 'input_tokens'),
+    outputTokens: measuredTokens(raw, 'output_tokens'),
     cacheHit: cache?.hit,
     cacheKind: cache?.kind,
     agent,

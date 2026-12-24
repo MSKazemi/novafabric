@@ -12,6 +12,7 @@ from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsu
 from novafabric._oneline import one_line
 from novafabric.assure.models import AssuranceResult, CheckStatus
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cost.pricing_catalog import measured_tokens
 
 _TOOL_RATIO_WARN = 10   # tool_calls per model_call
 _TOOL_RATIO_FAIL = 50
@@ -371,9 +372,7 @@ class LLM04Check(BaseCheck):
             return self._skip(
                 "model-calls.jsonl empty or absent — cannot assess token bounds"
             )
-        # Review misc-3-02: the record field is ``gen_ai.usage.input_tokens``
-        # (schema-required); ``tokens.input`` is written nowhere, so this read 0.
-        counted = [_count(c.get("gen_ai.usage.input_tokens")) for c in calls]
+        counted = [measured_tokens(c)[0] for c in calls]
         total_input = sum(n for n in counted if n is not None)
         if total_input > _TOKEN_WARN:
             return self._warn(
@@ -383,8 +382,7 @@ class LLM04Check(BaseCheck):
             )
         if unreadable:
             return self._skip_unreadable("model-calls.jsonl", unreadable)
-        # A model call has at least one input token: 0 is what a writer fills in
-        # when it saw no usage (no response parsed, a failed call).
+        # A model call has at least one input token, so a stated 0 is no count either.
         missing = sum(1 for n in counted if not n)
         if missing:
             return self._skip(

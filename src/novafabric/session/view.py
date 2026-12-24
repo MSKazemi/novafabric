@@ -48,6 +48,8 @@ class ResolvedMember(BaseModel):
     duration_ms: int | None = None
     finished_at: str | None = None
     total_tokens: int | None = None
+    #: Model calls whose record states no total; non-zero makes the total a lower bound.
+    calls_without_total_tokens: int = 0
     #: Recorded ``nova.cost`` totals from the member's model calls, by currency.
     cost_by_currency: dict[str, float] | None = None
     #: Model calls with no recorded cost; non-zero makes the cost a lower bound.
@@ -67,6 +69,8 @@ class SessionStats(BaseModel):
     first_started_at: str | None = None
     last_finished_at: str | None = None
     total_tokens: int | None = None
+    #: Model calls of resolved members that ``total_tokens`` leaves out.
+    calls_without_total_tokens: int = 0
     cost_by_currency: dict[str, float] | None = None
     #: How many members recorded each total; fewer than ``turns`` makes it a lower bound.
     duration_reported_members: int = 0
@@ -126,6 +130,17 @@ def _member_cost(capsule_dir: Path) -> tuple[dict[str, float], int]:
     return totals, unpriced
 
 
+def _calls_without_total(capsule_dir: Path) -> int:
+    """The member's model calls whose ``nova.usage`` states no ``total_tokens``."""
+    from novafabric.capture.record_roles import read_logical_model_calls
+
+    return sum(
+        not isinstance(block := record.get("nova.usage"), dict)
+        or type(block.get("total_tokens")) is not int
+        for record in read_logical_model_calls(capsule_dir / "model-calls.jsonl", required=True)
+    )
+
+
 def _resolve_one(member: MemberRun, session_dir: Path, capsule_base: Path | None) -> ResolvedMember:
     candidates, digest = _candidate_dirs(member, session_dir, capsule_base)
     found: Path | None = None
@@ -174,6 +189,7 @@ def _resolve_one(member: MemberRun, session_dir: Path, capsule_base: Path | None
                 resolved.total_tokens = tokens
     try:
         cost, resolved.unpriced_calls = _member_cost(found)
+        resolved.calls_without_total_tokens = _calls_without_total(found)
     except CapsuleEntryError as exc:
         logger.warning("session member %s: model calls not read: %s", member.run_id, exc)
         resolved.cost_unreadable = True
@@ -229,6 +245,7 @@ def session_stats(resolved: list[ResolvedMember]) -> SessionStats:
         first_started_at=min(starts) if starts else None,
         last_finished_at=max(finishes) if finishes else None,
         total_tokens=sum(tokens) if tokens else None,
+        calls_without_total_tokens=sum(r.calls_without_total_tokens for r in ok),
         cost_by_currency=cost or None,
         duration_reported_members=len(durations),
         tokens_reported_members=len(tokens),
