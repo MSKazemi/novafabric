@@ -148,7 +148,7 @@ class Relay:
                     return
                 self.answer(reply.status, answer, reply.headers.get("content-type", ""))
 
-            do_GET = do_POST = do_PATCH = do_DELETE = pass_on  # noqa: N815
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = pass_on  # noqa: N815
 
         self.url = _serve(Handler)
 
@@ -159,7 +159,7 @@ class ClosedDoor(_Quiet):
     def refuse(self) -> None:
         self.answer(502, b"")
 
-    do_CONNECT = do_GET = do_POST = refuse  # noqa: N815
+    do_CONNECT = do_GET = do_POST = do_PUT = refuse  # noqa: N815
 
 
 class NovaDoor(ClosedDoor):
@@ -171,7 +171,7 @@ class NovaDoor(ClosedDoor):
         self.asked.append(f"{self.command} {self.path}")
         self.answer(502, b"")
 
-    do_CONNECT = do_GET = do_POST = refuse  # noqa: N815
+    do_CONNECT = do_GET = do_POST = do_PUT = refuse  # noqa: N815
 
 
 def _serve(handler: type[BaseHTTPRequestHandler]) -> str:
