@@ -26,8 +26,8 @@ code. From a capsule you can **replay** the run, **diff** it against another run
 its **lineage**, and export a **signed Evidence Bundle** that an auditor can verify
 without NovaFabric installed.
 
-It runs from a laptop to Docker, Kubernetes and SLURM clusters, online or air-gapped,
-with no accounts and no telemetry.
+It runs on a laptop, and in Docker, on Kubernetes and on SLURM clusters through runners that
+are experimental; online or air-gapped, with no accounts and no telemetry.
 
 <p align="center">
   <img src="docs/assets/demo.svg" alt="Terminal demo: nova capture records an agent run into a portable capsule, nova validate checks it, nova replay reads it back in forensic mode with no network or API keys, a second capture runs the agent again, and nova diff shows what changed between the two capsules." width="700">
@@ -47,11 +47,11 @@ server running.
 
 | Capability | What you get | Maturity |
 |---|---|---|
-| **Zero-code capture** | `nova capture <command>` records OpenAI, Anthropic, MCP and HTTP-client calls; transparent proxies cover non-Python clients | works today |
+| **Zero-code capture** | `nova capture <command>` records OpenAI, Anthropic, MCP and HTTP-client calls; transparent proxies (experimental) cover non-Python clients | works today (proxies experimental) |
 | **Replay** | Mocked re-execution against recorded responses (and counterfactual `intervention`), plus capsule checks that execute nothing | works today (`intervention` experimental) |
 | **Diff and CI gate** | Align two runs call by call; `--assert-no-regressions` fails the build on behavioural change | works today |
 | **Lineage** | Provenance and blast-radius queries; OpenLineage and W3C PROV export | works today |
-| **Signed evidence** | DSSE-signed seals and a Merkle log (opt-in), plus Evidence Bundles anyone can verify with standard tools | works today |
+| **Signed evidence** | Signed Evidence Bundles whose digests and signatures anyone can check with standard tools; opt-in capsule seals (DSSE) with a Merkle log | works today (capsule seals experimental) |
 | **Secret scanning** | Every capsule is scanned and carries a redaction proof; a capsule without one is invalid | works today |
 | **Server mode, dashboard, cluster collector** | Multi-user REST API, OIDC/RBAC, web dashboard, HPC/Kubernetes collection | experimental |
 
@@ -172,16 +172,19 @@ OpenAI, Anthropic and MCP SDKs and the `httpx`, `requests`, `aiohttp` and `urlli
 clients. It classifies provider traffic (including AWS Bedrock) and records each call
 with OpenTelemetry GenAI fields. Hooks for SDKs that are not installed are skipped.
 Clients that are not written in Python (Claude Code, Cursor, Node or Go agents) are
-captured by two transparent proxies, `nova api-proxy` and `nova mcp-proxy`. Third-party
+captured by two transparent proxies, `nova api-proxy` and `nova mcp-proxy` (experimental). Third-party
 hooks plug in through the `novafabric.hooks` entry-point group.
 
 **Redaction is a precondition.** Before a capsule is finalized, NovaFabric
 secret-scans the event streams, the manifest, `env.lock` and every file under `inputs/`
-and `outputs/` (31 API-key and token rules, one of them for the password in a
+and `outputs/` (32 API-key and token rules, one of them for the password in a
 `user:password@` URL; PII masking is a separate opt-in). Detected
 values are redacted in place, and a hash-chained `redaction-proof.json` records what was
 checked. The scanner matches **known key formats**: a capsule is *secret-scanned*, not
 guaranteed secret-free. See [what the scan does not catch](docs/faq.md#what-does-the-secret-scan-not-catch).
+A capsule holds the full prompts, replies and MCP tool arguments and results that capture
+recorded, [at every capture level](docs/faq.md#does-a-lower-capture-level-keep-my-prompts-out-of-the-capsule):
+protect it as you would the conversation itself.
 
 **Replay** has **two replay modes and three capsule checks**, all selected with
 `nova replay --mode`. The replay modes re-run the workload; the capsule checks only read
@@ -198,7 +201,7 @@ the capsule.
 NovaFabric does **not** claim exact replay of remote LLM calls. See the
 [replay support matrix](docs/architecture/replay-modes.md#support-matrix).
 
-**Evidence.** Sealing is opt-in. Once you configure a signing key, each capsule is
+**Evidence.** Sealing is opt-in and experimental. Once you configure a signing key, each capsule is
 signed (DSSE, ECDSA P-256), entered in a tamper-evident Merkle log, and optionally
 timestamped (RFC 3161). `nova verify` checks it offline. `nova export-evidence` builds a
 signed Evidence Bundle: a ZIP whose file digests and signatures you can check with `sha256sum`
@@ -210,8 +213,9 @@ also finds added files; the capsule's own seal is a separate `nova verify` on `r
 Evidence Bundle. The capsule is the source of truth; the lineage graph and the runs index
 are derived from capsules and can be rebuilt. The asset registry (assets, eval results,
 promotions, approvals) is **not**, and the server metadata database is only partly
-rebuildable: back up both. Local mode uses SQLite and never needs a server. Server mode (SQLite by default, Postgres for row-level security and
-more than one worker) is optional and additive. See the
+rebuildable: back up both. Local mode uses SQLite and never needs a server. Server mode (experimental) is optional and additive.
+It keeps its data in SQLite and a capsule directory; the opt-in Postgres backend allows more than
+one worker on the same host but [does not hold that data today](docs/ops/server-deployment.md#what-is-stored-where). See the
 [architecture overview](docs/architecture.md).
 
 ## When to use NovaFabric
@@ -241,20 +245,23 @@ OpenAI Agents SDK do, and sits beside inference servers, never in the request pa
 
 | | **NovaFabric** | Self-hosted observability (Langfuse, Arize Phoenix) | Hosted SaaS (LangSmith, W&B, Helicone) |
 |---|---|---|---|
-| Deployment | Self-hosted CLI, server optional, **no account** | Self-hosted server and database | Managed cloud service |
-| Primary artifact | Portable evidence **capsule** (a folder) | Trace row in a database | Trace row in a vendor cloud |
-| Where data lives | **On your machine** | Your server | Vendor cloud |
-| Replay of a run | **Two replay modes**, plus three capsule checks | — | — |
-| Run-to-run structural diff | **Yes** | Partial (evals) | Partial (evals) |
-| Cryptographic provenance | **Yes**, opt-in: in-toto DSSE, Sigstore, RFC 3161 | — | — |
-| Capture without code changes | **Yes**: SDK, wire-level, proxy | SDK instrumentation | SDK or proxy |
-| NovaFabric itself works offline | **Yes** | Self-hosted only | — |
+| Deployment | Self-hosted CLI, server optional, **no account** | Self-hosted server; Langfuse also runs a managed cloud | Managed cloud by default; some offer self-hosting |
+| Primary artifact | Portable evidence **capsule** (a folder) | not verified | not verified |
+| Where data lives | **On your machine** | Your server (or Langfuse Cloud) | Vendor cloud unless self-hosted |
+| Replay of a run | **Two replay modes**, plus three capsule checks | not verified | LangSmith opens a traced LLM run in its Playground; replay against recorded replies not verified |
+| Run-to-run structural diff | **Yes** | not verified | not verified |
+| Cryptographic provenance | **Yes**, opt-in: in-toto DSSE, Sigstore, RFC 3161 (seals experimental) | not verified | not verified |
+| Capture without code changes | **Yes**: SDK, wire-level, proxy (experimental) | not verified | not verified |
+| NovaFabric itself works offline | **Yes** | Runs on your infrastructure; fully air-gapped use not verified | not verified |
+
+*Not verified* means we have not checked it against the vendor's documentation, not that the tool
+lacks it. Sources and dates are in the [full comparison](docs/comparison.md).
 
 The two categories are complementary. Observability platforms are stronger at live
 cost and token analytics, alerting and prompt experimentation. NovaFabric emits
 OpenTelemetry GenAI spans and OpenLineage events, so it can feed an existing stack
-while keeping portable capsules for replay and audit. See the
-[full comparison](docs/comparison.md), including where NovaFabric loses.
+while keeping portable capsules for replay and audit. The full comparison also says where
+NovaFabric loses.
 
 **Standards used:** [OpenTelemetry GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/) ·
 [MCP](https://modelcontextprotocol.io/) · [OpenLineage](https://openlineage.io/) ·
@@ -267,10 +274,11 @@ W3C PROV · C2PA (experimental). Each claim is listed, with how to check it, in
 
 **Beta: v0.123.0.**
 
-- **Usable today:** local capture, replay, diff, lineage (SQLite), the trust layer
-  (signing, secret scanning, redaction), the asset registry, policy and approval gates,
+- **Usable today:** local capture, replay, diff, lineage (SQLite), signed
+  Evidence Bundles, secret scanning and redaction, the asset registry, policy and approval gates,
   and the standard evaluation suites.
-- **Experimental:** server mode, the cluster-scale collector, the object capsule store,
+- **Experimental:** capsule sealing (NovaSeal), the proxies, the Docker, Kubernetes and SLURM
+  runners, server mode, the cluster-scale collector, the object capsule store,
   the dashboard, the at-scale lineage backends, and the feature cohorts shipped since
   v0.59.
 

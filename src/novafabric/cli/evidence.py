@@ -56,6 +56,7 @@ from novafabric.evidence.sample_index import (
     decode_predicate,
     verify_sample_index,
 )
+from novafabric.evidence.selection import SelectionError
 from novafabric.evidence.signing import LocalSigner
 
 console = Console()
@@ -173,6 +174,21 @@ def evidence_completeness_cmd(
             "(experimental; not signed, so not with --key).",
         ),
     ] = False,
+    mlflow_run: Annotated[
+        Optional[str],
+        typer.Option(
+            "--mlflow-run",
+            help="With --coverage: also compare the capsule with this MLflow run "
+            "(experimental; reads --mlflow-uri, needs the mlflow package).",
+        ),
+    ] = None,
+    mlflow_uri: Annotated[
+        Optional[str],
+        typer.Option(
+            "--mlflow-uri",
+            help="Tracking server of --mlflow-run. MLFLOW_TRACKING_URI is not read.",
+        ),
+    ] = None,
 ) -> None:
     """Compute (and optionally attest) the capsule completeness assertion.
 
@@ -186,7 +202,11 @@ def evidence_completeness_cmd(
     Examples:
       nova evidence completeness 01HX...
       nova evidence completeness path/to/capsule --key ed25519.pem -o completeness.intoto.json
+      nova evidence completeness 01HX... --coverage --mlflow-run ID --mlflow-uri URI
     """
+    if (mlflow_run is None) != (mlflow_uri is None) or (mlflow_run and not coverage):
+        console.print("[red]✗[/red] --mlflow-run needs --mlflow-uri and --coverage.")
+        raise typer.Exit(code=2)
     if coverage and key is not None:
         console.print("[red]✗[/red] --coverage is not signed; drop --key.")
         raise typer.Exit(code=2)
@@ -198,6 +218,19 @@ def evidence_completeness_cmd(
     if coverage:
         report = compute_coverage(capsule_dir, run_id=capsule_dir.name)
         payload = report.model_dump_json(indent=2)
+        if mlflow_run is not None:
+            from novafabric.interop.mlflow_compare import compare_run  # noqa: PLC0415
+            from novafabric.interop.mlflow_link import MlflowLinkError  # noqa: PLC0415
+
+            try:
+                compared = compare_run(capsule_dir, mlflow_run, tracking_uri=mlflow_uri)
+            except MlflowLinkError as exc:
+                console.print(f"[red]✗[/red] Not compared with MLflow: {safe(exc)}")
+                raise typer.Exit(code=2) from exc
+            # Only when asked for, so the plain report keeps its shape.
+            document = report.model_dump(mode="json")
+            document["mlflow"] = compared.model_dump(mode="json")
+            payload = json.dumps(document, indent=2)
         if output:
             _write_output(output, payload + "\n")
             console.print(f"Wrote coverage report to {safe(output)}")
@@ -776,6 +809,132 @@ def evidence_check_admissibility_cmd(
         raise typer.Exit(code=3)
 
 
+@evidence_app.command("export-selection")
+def evidence_export_selection_cmd(
+    capsule: Annotated[
+        list[Path],
+        typer.Argument(
+            exists=True, file_okay=False, help="Run Capsule directories to hand over"
+        ),
+    ],
+    population: Annotated[
+        Path,
+        typer.Option(
+            "--population",
+            exists=True,
+            dir_okay=False,
+            help="Text file of every run ID in scope, one per line",
+        ),
+    ],
+    key: Annotated[
+        Path,
+        typer.Option(
+            "--key", exists=True, dir_okay=False, help="PEM-encoded ed25519 private key"
+        ),
+    ],
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Evidence Bundle ZIP to write")
+    ],
+    require_seal: Annotated[
+        bool,
+        typer.Option("--require-seal", help="Refuse (exit 2) a capsule that carries no .seal"),
+    ] = False,
+    allow_unsafe_skips: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unsafe-skips",
+            help="Permit export when redaction-proof.json contains unsafe_skips entries",
+        ),
+    ] = False,
+    exported_by: Annotated[
+        Optional[str],
+        typer.Option(
+            "--exported-by", help="Who exports, in your words. Signed, sent and not checked"
+        ),
+    ] = None,
+    authority: Annotated[
+        Optional[str],
+        typer.Option(
+            "--authority",
+            help="What allows the export, such as a request number. Signed, sent and not checked",
+        ),
+    ] = None,
+) -> None:
+    """Export some of the runs in scope as one bundle that says what it leaves out (experimental).
+
+    The bundle carries selection.json, covered by its signature: every run ID in
+    --population, split into the runs it holds and the runs it leaves out, with the counts.
+    `nova verify` then reports a PARTIAL hand-over, offline. The recipient sees the IDs of
+    the runs left out. Every capsule must be in the list.
+
+    --exported-by and --authority are signed as "stated by the exporter, not checked". This
+    command checks no permission; only the export policy, when you run one, can refuse.
+
+    Scope: the named capsules; writes one ZIP.
+
+    \b
+    Examples:
+      nova evidence export-selection runs/<run-id> runs/<run-id> --population runs.txt \\
+        --key signing_key.pem --output handover.zip
+    """
+    from novafabric.cli.export_evidence import _staging_folder  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        CapsuleSealInvalidError,
+    )
+    from novafabric.evidence.bundle import (  # noqa: PLC0415
+        CapsuleSetBundleBuilder,
+        CapsuleValidationError,
+        PolicyAuditUnavailableError,
+        UnsafeSkipsError,
+        UnusableProofError,
+    )
+    from novafabric.policy import PolicyDeniedError  # noqa: PLC0415
+
+    if output.exists() and any(output.samefile(p) for p in (population, key)):
+        console.print("[red]Error:[/red] --output is one of the input files")
+        raise typer.Exit(code=1)
+    signer = _load_signer(key)
+    try:
+        lines = population.read_text(encoding="utf-8").splitlines()
+        with _staging_folder() as work:
+            builder = CapsuleSetBundleBuilder(
+                capsule,
+                signer,
+                output,
+                allow_unsafe_skips=allow_unsafe_skips,
+                require_seal=require_seal,
+                workspace=work,
+                population=[line.strip() for line in lines if line.strip()],
+                exported_by=exported_by,
+                authority=authority,
+            )
+            builder.build()
+    except CapsuleSealInvalidError as exc:
+        # As `nova export-evidence` does: exit 2, no file written.
+        raise typer.BadParameter(str(exc)) from exc
+    except (UnsafeSkipsError, UnusableProofError) as exc:
+        console.print(f"[red]Error:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=2) from exc
+    except (
+        CapsuleEntryError,
+        CapsuleValidationError,
+        PolicyAuditUnavailableError,
+        PolicyDeniedError,
+        SelectionError,
+        OSError,
+        UnicodeDecodeError,
+    ) as exc:
+        console.print(f"[red]Error:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+    assert builder.selection is not None  # build() sets it whenever a population is given
+    console.print(f"evidence bundle written: {safe(output)}", soft_wrap=True)
+    console.print(safe(builder.selection.note()), soft_wrap=True)
+    if builder.selection.partial:
+        console.print("The recipient sees the IDs of the runs left out.", soft_wrap=True)
+    for note in builder.seal_notes:
+        console.print(f"[yellow]![/yellow] {safe(note)}", soft_wrap=True)
+
+
 @evidence_app.command("sample-index")
 def evidence_sample_index_cmd(
     population: Annotated[
@@ -827,8 +986,10 @@ def evidence_sample_index_cmd(
     """Sign which runs were sampled for review, and their Evidence Bundles (experimental).
 
     Writes a DSSE envelope holding every listed run ID, the sample, and each sampled
-    bundle's SHA-256. Nothing is copied out of a bundle. A sampled run with no bundle is
-    listed without one. Every bundle must verify and hold a sampled run. It is supporting
+    bundle's SHA-256. A sampled run with no bundle is
+    listed without one. Every bundle must verify and hold a sampled run. For each run with
+    a bundle the index repeats when it started and finished, how it was captured and at
+    which capture level, as its signed capsule records them. It is supporting
     evidence only: no AIUC accreditation or endorsement.
 
     Scope: the files named here; writes one JSON file.
@@ -924,6 +1085,8 @@ def evidence_verify_sample_cmd(
     # ascii() so that a run ID from the index cannot drive the terminal.
     for result in report.results:
         typer.echo(f"{result.status.value:<13} {result.run_id!a}  {result.reason}")
+        if result.recorded is not None:
+            typer.echo(" " * 14 + "; ".join(f"{k}: {v}" for k, v in result.recorded.items()))
     for problem in report.problems:
         typer.echo(f"INDEX PROBLEM {problem!a}")
     counts = report.index["counts"]

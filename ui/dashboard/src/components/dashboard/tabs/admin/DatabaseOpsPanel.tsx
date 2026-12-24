@@ -173,9 +173,9 @@ export default function DatabaseOpsPanel() {
         <div className="space-y-2">
           <p className="text-xs font-medium text-[var(--color-text)]">Migrate SQLite → Postgres</p>
           <p className="text-[10px] text-[var(--color-text-faint)]">
-            One-time idempotent migration. Requires <code className="font-mono text-[10px]">NOVA_POSTGRES_URL</code>.
+            One-time idempotent migration.
           </p>
-          <CliRefRow cmd="nova db migrate-to-postgres --postgres-url postgresql://user:pass@host:5432/nova" label="CLI reference" />
+          <CliRefRow cmd="nova db migrate-to-postgres --source metadata.db --target postgresql://user:pass@host:5432/nova" label="CLI reference" />
         </div>
 
         {/* CLI-only: rebuild metadata DB */}

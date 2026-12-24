@@ -1,7 +1,8 @@
 # Check the trace export on a real Langfuse
 
-**Status: experimental.** Tested once, on 2026-12-24: all 15 checks passed
-against a self-hosted Langfuse 4.104.0 on one Linux machine.
+**Status: experimental.** Tested on 2026-12-24: all 16 checks passed
+against a self-hosted Langfuse 4.104.0 on one Linux machine. The 17th check, `scores`, was added
+later and has not run against a real Langfuse yet.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To send your own runs, read the [Langfuse export guide](../../docs/integrations/langfuse.md).
@@ -18,6 +19,15 @@ public API. It prints `PASS` or `FAIL` per check and exits 0 only if every check
 - an export while Langfuse is down, then a second one: the run is there once
 - an answer that is lost, so that the same request is sent twice: one trace
 - the delivery receipts, and a wrong key
+- the other direction (`prompt-link`): Langfuse's own SDK makes two generations linked to a prompt
+  version, and the same export, imported by NovaFabric, states that prompt and version
+- scores (`scores`): numeric, categorical and boolean scores are made through Langfuse's public
+  API, on a trace and on an observation, with and without a comment. One is changed and one
+  deleted. The export is imported twice: every value and target is compared, no comment is kept,
+  the second import adds nothing, and the sealed capsule does not change
+
+The `scores` check leaves the export, unchanged, as `langfuse-scores.json` in the work folder. It
+holds made-up content only; the check fails if a key, an address or a path is in it.
 
 ## Run it
 
@@ -65,4 +75,5 @@ publishers, to the machine you run it on.
 | `postgres` 17 | PostgreSQL License |
 
 The images also hold operating system packages under their own licences. The Python package
-`openai` (Apache-2.0) goes into the script's own virtual environment.
+`openai` (Apache-2.0) goes into the script's own virtual environments, and `langfuse` (MIT) into
+one of them.

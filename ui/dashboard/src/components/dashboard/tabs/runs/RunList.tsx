@@ -9,7 +9,7 @@
  * two action rows), so the tab keeps its own `useVirtualizer` rather than
  * adopting the plain-table `DataTable`.
  */
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef, type RefObject } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { clsx } from 'clsx';
 import type { RunSummary } from '../../../../lib/api';
@@ -50,6 +50,8 @@ export interface RunListProps {
   /** ADR-0239: add a run reference to the session evidence cart. */
   onAddToCart?: (runIds: string[]) => void;
   inCart?: (runId: string) => boolean;
+  /** Set to a function that scrolls the list to a run; false when the run is not listed. */
+  revealRef?: RefObject<((runId: string) => boolean) | null>;
 }
 
 function ValidationErrorBadge({ errors }: { errors: string[] }) {
@@ -103,6 +105,7 @@ export default function RunList({
   loadMore,
   onAddToCart,
   inCart,
+  revealRef,
 }: RunListProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -126,6 +129,15 @@ export default function RunList({
     estimateSize: () => 40,
     overscan: 10,
   });
+  useEffect(() => {
+    if (!revealRef) return;
+    revealRef.current = runId => {
+      const index = visibleRuns.findIndex(r => r.run_id === runId);
+      if (index >= 0) rowVirtualizer.scrollToIndex(index);
+      return index >= 0;
+    };
+    return () => { revealRef.current = null; };
+  }, [revealRef, visibleRuns, rowVirtualizer]);
 
   return (
     <>

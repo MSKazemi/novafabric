@@ -449,10 +449,13 @@ def test_live_check_never_clears_a_folder_it_did_not_make(tmp_path: Path) -> Non
     assert kept.is_dir()
 
 
-def test_live_check_uses_the_airflow_version_of_the_example() -> None:
+def test_live_check_uses_the_versions_that_are_pinned_elsewhere() -> None:
     pin = (SRC.parents[2] / "examples" / "airflow-dag" / "requirements.txt").read_text("utf-8")
     version = pin.split("apache-airflow==")[1].split()[0]
     assert f'AIRFLOW_VERSION = "{version}"' in (LIVE / "check.py").read_text("utf-8")
+    (pin,) = [line for line in (LIVE.parents[1] / "mlflow" / "live" / "check.py")
+              .read_text("utf-8").splitlines() if line.startswith("MLFLOW_VERSION = ")]
+    assert pin in (LIVE / "check.py").read_text("utf-8").splitlines()
     compile((LIVE / "nova_live_dags.py").read_text("utf-8"), "nova_live_dags.py", "exec")
 
 
@@ -519,6 +522,7 @@ def test_live_check_stops_at_once_when_standalone_does_not_start(
         script.parent.mkdir(parents=True)
         script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         script.chmod(0o755)
+    (tmp_path / "mlflow-venv").mkdir()
     done = _live_check("--work", str(tmp_path), "--reuse")
     assert done.returncode == 1
     assert "Exception in thread Thread-1:" in done.stdout

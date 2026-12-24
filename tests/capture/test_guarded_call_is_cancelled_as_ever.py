@@ -12,12 +12,15 @@ import gc
 import sys
 import types
 import weakref
+from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import anyio
 import pytest
 
 from novafabric.capture.hooks._lifecycle import abandonment_safe
+from novafabric.sdk.agent import agent
 
 
 async def _connect() -> str:
@@ -96,3 +99,27 @@ def test_the_guard_does_not_keep_an_exception_alive() -> None:
         assert fail()() is None
     finally:
         gc.enable()
+
+
+def test_an_agent_generator_sees_no_exception_but_its_own(tmp_path: Path) -> None:
+    """The same for an exception thrown into an async generator under ``@agent``."""
+    seen: list[Any] = []
+
+    @agent(name="a", version="1", capsule_dir=tmp_path)
+    async def steps() -> AsyncIterator[int]:
+        try:
+            yield 1
+        except ValueError:
+            pass
+        seen.append(sys.exc_info()[1])
+        raise LookupError("its own")
+
+    async def go() -> None:
+        running = steps()
+        await anext(running)
+        await running.athrow(ValueError("thrown in"))  # type: ignore[attr-defined]
+
+    with pytest.raises(LookupError) as raised:
+        asyncio.run(go())
+    assert seen == [None]
+    assert raised.value.__context__ is None

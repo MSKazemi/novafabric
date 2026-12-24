@@ -9,7 +9,7 @@
  */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api } from '../../../lib/api';
-import type { RunSummary, FullCapsule } from '../../../lib/api';
+import type { RunSummary } from '../../../lib/api';
 import ConfirmDialog from '../ConfirmDialog';
 import NotErasedNotice from '../../ui/NotErasedNotice';
 import EvidenceCartPanel from '../EvidenceCartPanel';
@@ -30,13 +30,12 @@ import FilterBar from './runs/FilterBar';
 import AggregateStrip from './runs/AggregateStrip';
 import { FailedRunsStrip } from './runs/FailurePanels';
 import { useFilteredRuns } from './runs/useFilteredRuns';
-import { useUrlState, URL_STATE_CHANGED } from '../../../lib/useUrlState';
+import { useRunDetail } from './runs/useRunDetail';
+import { useRunFocus } from './runs/useRunFocus';
+import { useUrlState, URL_STATE_CHANGED, writeUrlParams, type HistoryMode } from '../../../lib/useUrlState';
 import type { DiffPair } from '../../../lib/diffUrlState';
 import { ignoreSingleKeyShortcut, isTypingTarget, modalDialogOpen } from '../../../lib/shortcuts';
-import {
-  classifyRunLookupError, parseRunParam, runLookupMessage,
-  type InvestigationLinkContext, type InvestigationTarget,
-} from '../../../lib/investigationContext';
+import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 import {
   LINKABLE_VIEWS, parseDate, parseScope, parseSort, parseStatus, parseView, type FilterScope,
 } from './runs/viewState';
@@ -76,15 +75,22 @@ export default function RunsTab({
   const [eventParam, setEventParam] = useUrlState('event', '');
   const [selected, setSelectedState] = useState<RunSummary | null>(() => (runParam ? stubRun(runParam) : null));
   const selectedIdRef = useRef<string | null>(runParam || null);
-  const setSelected = useCallback((r: RunSummary | null) => {
+  // Opening or closing a run is a history entry, so Back returns to the run and the event
+  // before it. The run and its event are written at once: they are one step, not two.
+  const setSelected = useCallback((r: RunSummary | null, how: HistoryMode = 'push') => {
     // An event key names a record of one capsule: a different run starts unselected.
-    if (selectedIdRef.current !== (r?.run_id ?? null)) setEventParam('');
+    if (selectedIdRef.current !== (r?.run_id ?? null)) {
+      writeUrlParams({ run: r?.run_id ?? null, event: null }, how);
+      setEventParam('');
+    }
     selectedIdRef.current = r?.run_id ?? null;
     setSelectedState(r);
     setRunParam(r?.run_id ?? '');
   }, [setRunParam, setEventParam]);
-  const [capsule, setCapsule] = useState<FullCapsule | null>(null);
-  const [detailError, setDetailError] = useState<{ runId: string; message: string } | null>(null);
+  const selectEvent = useCallback((key: string, how?: 'browse') => {
+    writeUrlParams({ event: key }, how === 'browse' ? { browse: 'event' } : 'push');
+    setEventParam(key);
+  }, [setEventParam]);
   const [actionTarget, setActionTarget] = useState<{ run: RunSummary; action: RunAction } | null>(null);
   // Deletes that left data behind, until dismissed; a later delete must not hide an earlier one.
   const [partialDeletes, setPartialDeletes] = useState<{ runId: string; stores?: string[]; residue?: string }[]>([]);
@@ -96,8 +102,8 @@ export default function RunsTab({
   const [rawSort, setRawSort] = useUrlState('sort', 'newest');
   const sort: RunSort = parseSort(rawSort);
   const setSort = setRawSort as (v: RunSort) => void;
-  const [rawSince, setSince] = useUrlState('since', '', { push: true });
-  const [rawUntil, setUntil] = useUrlState('until', '', { push: true });
+  const [rawSince, setSince] = useUrlState('since', '', { browse: true });
+  const [rawUntil, setUntil] = useUrlState('until', '', { browse: true });
   const since = parseDate(rawSince);
   const until = parseDate(rawUntil);
   const [filterText, setFilterText] = useUrlState('f', '', { push: true });
@@ -128,6 +134,10 @@ export default function RunsTab({
   const [replayResult, setReplayResult] = useState<{ runId: string; result: ReplayResult } | null>(null);
   const filterActive = filterText.trim() !== '';
   const filtered = useFilteredRuns({ filter: filterText.trim(), scope, since, until, refreshTick });
+
+  // The open run's records, read in parts when there are many (ADR-0339).
+  const selectedId = selected?.run_id ?? null;
+  const { capsule, error: detailError, rest } = useRunDetail(selectedId);
 
   // A run can only have children if it's a distributed (parent/worker) capsule.
   // For ordinary single-process runs the "Children" tab is meaningless and
@@ -163,35 +173,25 @@ export default function RunsTab({
     selectedRunId: selected?.run_id ?? null,
   });
 
-  const selectedId = selected?.run_id ?? null;
-  useEffect(() => {
-    if (!selectedId) { setCapsule(null); setDetailError(null); return; }
-    let cancelled = false;
-    setCapsule(null);
-    setDetailError(null);
-    // #255 — a hand-edited link can carry an ID no run can have: say so, and never ask the server.
-    const param = parseRunParam(selectedId);
-    if (param.state === 'malformed') {
-      setDetailError({ runId: selectedId, message: runLookupMessage('malformed', param.reason) });
-      return;
-    }
-    api.getRun(selectedId)
-      .then(c => {
-        if (cancelled) return;
-        if (c.run_id !== selectedId) {
-          setDetailError({ runId: selectedId, message: 'Run detail does not match the requested run ID.' });
-          return;
-        }
-        setCapsule(c);
-      })
-      .catch(e => {
-        if (cancelled) return;
-        // 404 / 401 / 403 are named for what they are; the server's own message is kept.
-        const failure = classifyRunLookupError(e);
-        setDetailError({ runId: selectedId, message: runLookupMessage(failure.kind, failure.detail) });
-      });
-    return () => { cancelled = true; };
-  }, [selectedId]);
+  // Where focus goes when the selection moves away from under it.
+  const revealRef = useRef<((runId: string) => boolean) | null>(null);
+  const focus = useRunFocus({
+    selectedId,
+    run: runParam,
+    event: eventParam,
+    settled: capsule !== null || detailError !== null,
+    revealRow: runId => revealRef.current?.(runId) ?? false,
+  });
+  /** The user opens a run (`browse`: steps to it with j/k). */
+  const openRun = (r: RunSummary, how?: 'browse') => {
+    if (r.run_id !== selectedId) focus.opening(r.run_id);
+    setSelected(r, how === 'browse' ? { browse: 'run' } : 'push');
+  };
+  /** Back to the list, with focus on the row of the run just closed (#280). */
+  const closeRun = () => {
+    if (selectedId) focus.closing(selectedId);
+    setSelected(null);
+  };
 
   // Back/forward (or a pasted link) moved `?run=`: follow it.
   useEffect(() => {
@@ -201,13 +201,13 @@ export default function RunsTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runParam]);
 
-  // A deep-linked run starts as a stub; swap in the real summary once listed.
-  useEffect(() => {
-    if (!selected || selected.capsule_path) return;
-    const pool = [...(runs ?? []), ...(filtered.result?.items ?? [])];
-    const full = pool.find(r => r.run_id === selected.run_id);
-    if (full) setSelectedState(full);
-  }, [runs, filtered.result, selected]);
+  // A deep-linked run starts as a stub; swap in the real summary once listed. While
+  // rendering, not after it: the summary's notices are above the trace, and would push
+  // a linked call that was just scrolled into view out of it again.
+  if (selected && !selected.capsule_path) {
+    const full = [...(runs ?? []), ...(filtered.result?.items ?? [])].find(r => r.run_id === selected.run_id);
+    if (full && full !== selected) setSelectedState(full);
+  }
 
   // Keyboard: j/k to move selection in the run list
   useEffect(() => {
@@ -218,18 +218,7 @@ export default function RunsTab({
       // drop the run selection underneath it.
       if (e.key === 'Escape') {
         if (modalDialogOpen()) return;
-        const closing = selected?.run_id;
-        setSelected(null);
-        // #280: the inspector that held focus is gone — give focus back to the run's row,
-        // or to the main region when that row is not rendered (filtered or paged out).
-        if (closing) {
-          requestAnimationFrame(() => {
-            if (document.activeElement && document.activeElement !== document.body) return;
-            const rows = document.querySelectorAll<HTMLElement>('[data-run-row]');
-            const row = Array.from(rows).find(el => el.dataset.runRow === closing);
-            (row ?? document.getElementById('main-content'))?.focus();
-          });
-        }
+        closeRun();
         return;
       }
       // Ctrl/Cmd+K (palette) used to move the selection up as a side effect.
@@ -239,7 +228,7 @@ export default function RunsTab({
         if (visible.length === 0) return;
         const idx = selected ? visible.findIndex(r => r.run_id === selected.run_id) : -1;
         const next = e.key === 'j' ? Math.min(idx + 1, visible.length - 1) : Math.max(idx - 1, 0);
-        setSelected(visible[next]);
+        openRun(visible[next], 'browse');
       }
     }
     window.addEventListener('keydown', onKey);
@@ -339,8 +328,8 @@ export default function RunsTab({
         const { not_erased: left, residue } = await api.deleteRun(run.run_id);
         setRuns(prev => prev ? prev.filter(r => r.run_id !== run.run_id) : prev);
         if (selected?.run_id === run.run_id) {
-          setSelected(null);
-          setCapsule(null);
+          // Replaced, not added: Back must not lead to a run that is gone.
+          setSelected(null, 'replace');
         }
         if (left?.length || residue) {
           setPartialDeletes(prev => [...prev, { runId: run.run_id, stores: left, residue }]);
@@ -399,7 +388,7 @@ export default function RunsTab({
   const actionMeta = buildActionMeta(actionTarget);
 
   return (
-    <div className="grid lg:grid-cols-[320px_1fr] gap-4 h-full">
+    <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 h-full">
       <EvidenceCartPanel onFlash={onFlash} />
       {partialDeletes.length > 0 && (
         <div className="lg:col-span-2 space-y-2">
@@ -414,8 +403,8 @@ export default function RunsTab({
           ))}
         </div>
       )}
-      {/* Run list panel */}
-      <aside className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-y-auto flex flex-col" style={{ maxHeight: 'calc(100vh - 3rem)' }}>
+      {/* Run list panel. Below lg the view is one step at a time: the list, or the open run. */}
+      <aside data-runs-list="" className={`${selected ? 'max-lg:hidden ' : ''}rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-y-auto flex flex-col`} style={{ maxHeight: 'calc(100vh - 3rem)' }}>
         <RunFilters
           visibleCount={visibleRuns.length}
           totalApprox={filterActive ? (filtered.result?.matched ?? 0) : totalApprox}
@@ -469,7 +458,7 @@ export default function RunsTab({
             until={until}
             refreshTick={refreshTick}
             selectedId={selected?.run_id ?? null}
-            onOpen={setSelected}
+            onOpen={r => openRun(r)}
           />
         )}
         {truncation && !filterActive && (
@@ -497,7 +486,7 @@ export default function RunsTab({
           loadedCount={runs.length}
           totalApprox={filterActive ? (filtered.result?.matched ?? 0) : totalApprox}
           selected={selected}
-          onSelect={setSelected}
+          onSelect={r => openRun(r)}
           checkedIds={checkedIds}
           setCheckedIds={setCheckedIds}
           compareA={compareA}
@@ -507,22 +496,23 @@ export default function RunsTab({
           validationStates={validationStates}
           onValidate={handleValidate}
           onAction={(run, action) => setActionTarget({ run, action })}
-          onShowSecrets={(r) => { setSelected(r); setDetailView('secrets'); }}
+          onShowSecrets={(r) => { openRun(r); setDetailView('secrets'); }}
           hasMore={filterActive ? false : hasMore}
           loadingMore={loadingMore}
           loadMore={loadMore}
           onAddToCart={ids => ids.forEach(id => cart.add('run', id))}
           inCart={id => cart.has('run', id)}
+          revealRef={revealRef}
         />
       </aside>
 
       {/* Detail panel */}
       <RunInspector
         selected={selected}
-        // A palette jump can render before the detail-fetch effect clears the
-        // previous result. Never expose another run's capsule or error in that frame.
-        capsule={capsule?.run_id === selectedId ? capsule : null}
-        detailError={detailError?.runId === selectedId ? detailError.message : null}
+        capsule={capsule}
+        detailError={detailError}
+        rest={rest}
+        onClose={closeRun}
         runs={runs}
         isDistributed={isDistributed}
         detailView={detailView}
@@ -531,20 +521,20 @@ export default function RunsTab({
         secretsState={secretsState}
         childrenState={childrenState}
         forensicsState={forensicsState}
-        onSelect={setSelected}
-        onSelectId={id => setSelected(
+        onSelect={r => openRun(r)}
+        onSelectId={id => openRun(
           [...(runs ?? []), ...(filtered.result?.items ?? [])].find(r => r.run_id === id) ?? stubRun(id),
         )}
         onAction={(run, action) => setActionTarget({ run, action })}
         onCompareTo={onCompareTo}
         onCompareReplay={onCompareReplay}
         selectedEventKey={eventParam}
-        onSelectEvent={setEventParam}
+        onSelectEvent={selectEvent}
         onInvestigate={onInvestigate}
       />
 
       {/* v0.46.0 parity panels — span both grid columns, below the runs table area */}
-      <div className="lg:col-span-2 space-y-4">
+      <div className={`${selected ? 'max-lg:hidden ' : ''}min-w-0 lg:col-span-2 space-y-4`}>
         <CapsuleTreePanel runIds={visibleRuns.map(r => r.run_id)} />
         <RunSpoolLineagePanel runIds={visibleRuns.map(r => r.run_id)} />
         <ScanSecretsPanel runIds={visibleRuns.map(r => r.run_id)} />

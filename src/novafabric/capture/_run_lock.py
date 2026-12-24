@@ -22,6 +22,13 @@ Limit: a runner that does not start the workload as a child of ``nova capture`` 
 a pod, a batch job) cannot pass the descriptor on. For those the lock covers
 ``nova capture`` itself; a workload that outlives it is not seen by this lock. Their lock
 file says so, and recovery leaves such a capsule unless told ``--legacy``.
+
+The lock also names the call it belongs to, where the capture knows it (experimental): one
+line, ``call framework=ray logical_id=<ulid> parent_run_id=<ulid>``. It is all a capture that
+is killed at once leaves to say which call it was. Only the keys of :data:`IDENTITY_KEYS` are
+written or read, each with a fixed form that holds no content. It is one line so that a
+reader sees all of it or none: a missing parent then means "no parent", never "cut off".
+It is a claim of the recording process, outside any seal.
 """
 
 from __future__ import annotations
@@ -29,8 +36,11 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import socket
+import stat
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 try:
@@ -52,6 +62,16 @@ _DETACHED = b"detached\n"
 
 #: Written into the lock of a run whose maskers were resolved and are none.
 _NO_MASKERS = "maskers none"
+
+_ULID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
+
+#: What a lock may say about its call, and the only form each value may have.
+IDENTITY_KEYS: dict[str, re.Pattern[str]] = {
+    "framework": re.compile(r"[a-z][a-z0-9_.-]{0,31}"),
+    "logical_id": _ULID,
+    "parent_run_id": _ULID,
+}
+_CALL = "call "
 
 #: An :func:`is_held` probe holds a shared lock for an instant; retry past it.
 _ATTEMPTS = 50
@@ -98,6 +118,54 @@ def record_no_maskers(fd: int) -> None:
 def had_no_maskers(store: Path, run_id: str) -> bool:
     """Whether :func:`record_no_maskers` was called for this unfinished run."""
     return _NO_MASKERS in _lines(lock_path(store, run_id))
+
+
+def checked_identity(values: Mapping[str, object]) -> dict[str, str] | None:
+    """The allow-listed part of *values*, or ``None`` when there is none or one is malformed.
+
+    One bad value voids all of them: without its parent, a call would read as a root.
+    """
+    found: dict[str, str] = {}
+    for key, form in IDENTITY_KEYS.items():
+        if key not in values:
+            continue
+        value = values[key]
+        if not isinstance(value, str) or form.fullmatch(value) is None:
+            return None
+        found[key] = value
+    return found or None
+
+
+def record_identity(fd: int, values: Mapping[str, str]) -> None:
+    """Record which call this run is, as one line. Never raises; a failure leaves none."""
+    identity = checked_identity(values)
+    if identity is None or len(identity) != len(values):
+        _log.warning("capture: the call's identifiers are not in the allowed form; not recorded")
+        return
+    line = (_CALL + " ".join(f"{k}={v}" for k, v in identity.items()) + "\n").encode()
+    try:
+        end = os.lseek(fd, 0, os.SEEK_END)
+        if os.write(fd, line) != len(line):  # a full disk: keep no part a later line would join
+            os.ftruncate(fd, end)
+            os.lseek(fd, end, os.SEEK_SET)
+            _log.warning("capture: could not record the call's identifiers in the run lock")
+    except OSError:
+        _log.warning("capture: could not record the call's identifiers in the run lock")
+
+
+def identity_of(store: Path, run_id: str) -> dict[str, str] | None:
+    """What :func:`record_identity` wrote for this unfinished run; ``None``: not known.
+
+    A key this version does not know is ignored. Two records that differ are not known.
+    """
+    if fcntl is None:
+        return None  # no lock was ever taken here
+    records = {line for line in _lines(lock_path(store, run_id)) if line.startswith(_CALL)}
+    if len(records) != 1:
+        return None
+    pairs = [part.partition("=")[::2] for part in records.pop()[len(_CALL) :].split(" ")]
+    values = dict(pairs)
+    return checked_identity(values) if len(values) == len(pairs) else None
 
 
 def run_id_of(lock_file: Path) -> str:
@@ -195,7 +263,8 @@ def group_alive(path: Path) -> bool:
 def _lines(path: Path) -> list[str]:
     """The complete lines of a lock file; empty when it cannot be read."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        # O_NONBLOCK: a FIFO planted at the name must not hang a reader.
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return []
     try:
@@ -225,10 +294,13 @@ def is_held(path: Path) -> bool:
     if fcntl is None:
         return True  # cannot tell: treat as alive, never rewrite
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        # O_NONBLOCK: a FIFO planted at the name must not hang the probe.
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return False
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return True  # not a lock file of ours: cannot tell, never rewrite
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:

@@ -63,6 +63,18 @@ export function missingOptionalExtras(rows: ExtraRow[] | null | undefined): Miss
   return out;
 }
 
+/**
+ * A doctor result in one sentence, for a screen reader: the result replaces the
+ * page's content without moving focus when nothing failed. Empty when there is
+ * no result. Counts only what the server listed; the overall verdict has its own text.
+ */
+export function doctorResultText(checks: ReadonlyArray<{ name: string; ok: boolean }> | null): string {
+  if (checks === null) return '';
+  const failed = checks.filter((c) => !c.ok).map((c) => c.name);
+  const text = `Diagnostics finished: ${checks.length - failed.length} of ${checks.length} checks ok`;
+  return failed.length > 0 ? `${text}. Failed: ${failed.join(', ')}.` : `${text}.`;
+}
+
 /** The support-handoff context a doctor result calls for. */
 export type DoctorSupportContext = SupportFailureKind | 'health' | 'missing-extra';
 

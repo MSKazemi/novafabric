@@ -339,7 +339,7 @@ def test_the_forwarder_gets_the_usual_stack_limit(node: dict[str, Path], shell: 
 def test_an_uncommitted_event_is_named_though_the_forwarder_reports_success(
     node: dict[str, Path], shell: list[str], name: str
 ) -> None:
-    fwd_log = _forwarder(node)  # exits 0, as forwarders up to v0.123.0 do
+    fwd_log = _forwarder(node)  # exits 0, as forwarders up to v0.122.0 do
     (node["spool"] / "4242" / name).write_text("event")
     assert _run(node, shell, FWD_ARGV_LOG=str(fwd_log)).returncode == 0
     assert ("can be unsent events" in _log(node)) == (".jsonl." in name)

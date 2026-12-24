@@ -2,7 +2,7 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from 're
 import type { ReactNode } from 'react';
 import { clsx } from 'clsx';
 import { capsules } from '../../lib/fixtures';
-import { durationText, recordedDuration } from './callFacts';
+import { durationText, recordedDuration, statedPrompt } from './callFacts';
 import { api } from '../../lib/api';
 import type { RunSummary } from '../../lib/api';
 import { validateCapsule } from '../../lib/validate';
@@ -637,6 +637,7 @@ function ModelCallsView({ calls, hoveredSpan }: { calls: unknown[]; hoveredSpan:
     <ul className="space-y-3">
       {calls.map((call, i) => {
         const c = normalizeModelCall(call as Record<string, unknown>);
+        const prompt = statedPrompt(c.raw);
         const matched = hoveredSpan?.startsWith('model_') && hoveredSpan.endsWith(String(i + 1).padStart(3, '0'));
         const ok = c.status === 'success' || c.status === 'ok';
         return (
@@ -666,6 +667,7 @@ function ModelCallsView({ calls, hoveredSpan }: { calls: unknown[]; hoveredSpan:
               </div>
               <code className="text-xs text-[var(--color-text-faint)]">{c.id}</code>
             </header>
+            {prompt && <p className="mb-2 text-xs text-[var(--color-text-muted)] break-words">{prompt}</p>}
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-[var(--color-text-muted)]">
               {c.temperature != null && (
                 <div className="flex justify-between">

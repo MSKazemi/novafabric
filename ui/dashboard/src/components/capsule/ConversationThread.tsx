@@ -4,13 +4,15 @@ import {
   normalizeModelCall,
   normalizeToolCall,
   propagateAgents,
+  agentTextColor,
   buildAgentColors,
   agentInitial,
   type NormalizedModelCall,
   type NormalizedToolCall,
 } from '../../lib/traceUtils';
+import { QUIET_TEXT_ON_TINT } from '../../lib/quietText';
 import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
-import { callOutcome, cutLabel, durationText } from './callFacts';
+import { callOutcome, cutLabel, durationText, statedPrompt } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
 import { WINDOW_ABOVE } from './rowFind';
 import WindowedRows from './WindowedRows';
@@ -40,7 +42,7 @@ function AgentAvatar({
       className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold border-2 select-none"
       style={{
         background: `${color}22`,
-        color,
+        color: agentTextColor(color),
         borderColor: outcome === 'ok' ? color : outcome === 'failed' ? 'var(--color-status-failure)' : 'var(--color-text-faint)',
       }}
       title={agent ?? 'unknown agent'}
@@ -79,6 +81,7 @@ function ModelBubble({
   tabIndex?: 0 | -1;
 }) {
   const outcome = callOutcome(data.raw);
+  const prompt = statedPrompt(data.raw);
   const letter = data.agent ? agentInitial(data.agent) : 'M';
   const hasDetail = !!(data.completionPreview || data.messages.length > 0);
 
@@ -98,7 +101,7 @@ function ModelBubble({
             {data.agent && (
               <span
                 className="text-[9px] font-medium px-1 py-px rounded"
-                style={{ background: `${color}20`, color }}
+                style={{ background: `${color}20`, color: agentTextColor(color) }}
               >
                 {data.agent}
               </span>
@@ -165,6 +168,7 @@ function ModelBubble({
             {data.maxTokens != null && <span className="ml-2">max {data.maxTokens} tok</span>}
             {data.phase && <span className="ml-2 italic">[{data.phase}]</span>}
           </p>
+          {prompt && <p className="text-[10px] text-[var(--color-text-muted)] break-words">{prompt}</p>}
         </button>
 
         {/* Completion preview (always visible if present and short) */}
@@ -237,12 +241,12 @@ function ToolBubble({
             {data.agent && (
               <span
                 className="text-[9px] font-medium px-1 py-px rounded"
-                style={{ background: `${color}20`, color }}
+                style={{ background: `${color}20`, color: agentTextColor(color) }}
               >
                 {data.agent}
               </span>
             )}
-            <code className="text-xs font-mono font-medium text-[var(--color-text)]">
+            <code className="min-w-0 text-xs font-mono font-medium text-[var(--color-text)] [overflow-wrap:anywhere]">
               {data.toolName}
             </code>
             {data.transport && (
@@ -313,7 +317,7 @@ function AgentDivider({ agent, color }: { agent: string; color: string }) {
       <div className="flex-1 h-px bg-[var(--color-border)]" />
       <span
         className="text-[9px] font-mono uppercase tracking-widest px-2 py-0.5 rounded-full border"
-        style={{ color, borderColor: `${color}40`, background: `${color}10` }}
+        style={{ color: agentTextColor(color), borderColor: `${color}40`, background: `${color}10` }}
       >
         {agent}
       </span>
@@ -447,6 +451,7 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
           data-selected={isSelected ? 'true' : undefined}
           className={clsx(
             'rounded',
+            isSelected && QUIET_TEXT_ON_TINT,
             isSelected && 'bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] outline outline-1 outline-[var(--color-accent)] p-1',
           )}
         >

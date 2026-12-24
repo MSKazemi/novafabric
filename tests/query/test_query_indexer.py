@@ -203,7 +203,7 @@ def test_non_finite_metrics_in_a_capsule_are_absent(
     assert call.latency is None
     assert call.prompt_tokens is None
     assert call.completion_tokens == 7.0
-    assert call.total_tokens == 7.0  # the absent prompt count adds nothing
+    assert call.total_tokens is None  # part of a call's tokens is not its total
 
 
 def _assert_left_out(capsule_dir: Path, capsule_id: str, reason: str) -> None:

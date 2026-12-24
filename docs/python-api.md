@@ -1,7 +1,7 @@
 # Python API Reference
 
-NovaFabric is a CLI-first toolkit, but every capability the `nova` command
-exposes is also reachable as a typed Python API. This reference documents the
+NovaFabric is a CLI-first toolkit whose main capabilities are also reachable as a
+typed Python API. This reference documents the
 public symbols for programmatic **capture, replay, diff, lineage, registry,
 spec validation, reporting, and signing** — so you can embed NovaFabric in a
 test harness, a CI script, an internal tool, or a notebook without shelling out.
@@ -363,6 +363,10 @@ written, at every capture level; the asset's content is not.
 - A reference that does not resolve (no such asset or label, or no registry) is
   recorded with `resolved_version: "unknown"`, gets no lineage edge, and the
   call returns `None`. A string that is not a reference is not recorded.
+- A credential in the name, label or version is redacted in the capsule by the secret scan at
+  finalization, and in the log line for a reference that does not resolve. Personal data, such
+  as an email address, is masked only if you configure a masker. The registry itself is not
+  scanned: do not put a secret in a prompt's name, label or text.
 - Outside capture it does nothing. It never raises.
 - The registry is only read: no schema init or migration, and no file is created
   beside it. One that cannot be read that way counts as unresolved.
@@ -370,8 +374,9 @@ written, at every capture level; the asset's content is not.
   `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
   sent to the model: it records what the registry resolved when you called it.
 - MCP servers and skills are not registry asset types, so this does not cover
-  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the `serverInfo` version when the server sends
-  one, and `"unknown"` otherwise.
+  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the server's name and version when the server sends
+  them, and `"unknown"` otherwise, and a digest of the tool's definition
+  ([details](cli-reference.md#nova-mcp-proxy-experimental-v05x)).
 
 ### `record.skill(ref, path)`
 
@@ -406,8 +411,16 @@ if check and check["status"] != "match":
 
 `signature` is always `none`: registry assets are not signed. `match` says the
 file equals what your local registry holds, not who wrote it, and anyone who can
-write that registry can change both. It does not show that the agent used the
+write that registry can change both. `match` does not mean safe either: NovaFabric does
+not search a skill for hidden instructions, so one that was in the file when you
+registered it still matches. An instruction added later, in a comment or in
+invisible Unicode characters, is `changed`. The check does not show that the agent used the
 file, or followed it. Outside capture the call does nothing and returns `None`.
+
+`nova diff` says when the file differs between two runs, also under the same registry version
+([details](cli-reference.md#nova-diff-capsule-a-capsule-b)).
+
+[`examples/skill-check`](../examples/skill-check/) is a runnable demo.
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 

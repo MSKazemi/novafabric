@@ -54,7 +54,10 @@ from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_n
 #: ``client_assertion``, and masks the value of each up to the next parameter, not
 #: only to a ``,``. It reads a parameter after ``#`` and a JSON-escaped ``&``
 #: (``\u0026``) too, and a nested one with percent-encoded brackets wherever it stands.
-REDACTION_RULESET_VERSION = "v15"
+#: v16 masks a URL password holding an unescaped ``/``, ``?`` or ``#`` whatever the scheme,
+#: and one holding a space or a quote in any URL but an http(s) or ws(s) one.
+#: It also adds Together project and organization keys (``tgp_v1_``, ``tgo_v1_``).
+REDACTION_RULESET_VERSION = "v16"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -278,6 +281,7 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("replicate-api-key", r"r8_[A-Za-z0-9]{37}"),
     ("groq-api-key", r"gsk_[A-Za-z0-9]{40,}"),
     ("perplexity-api-key", r"pplx-[A-Za-z0-9]{40,}"),
+    ("together-prefixed-key", r"tg[po]_v1_[A-Za-z0-9_\-]{40,}"),
     ("langfuse-key", r"[ps]k-lf-[A-Za-z0-9\-]{30,50}"),
     ("langsmith-key", r"ls__[A-Za-z0-9]{40,60}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),
@@ -305,15 +309,16 @@ _VALUE_SECRET_RE = re.compile(
 
 #: Ruleset v4 — the password of a URL's userinfo. Greedy up to the authority's
 #: *last* ``@``, so a password with an unescaped ``@`` is covered in full; the
-#: scheme, user and host stay, so the value remains diagnosable.
+#: scheme, user and host stay, so the value remains diagnosable. Since v16 it only
+#: catches what :func:`_url_password_spans` does not: a user name holding a quote.
 _URL_USERINFO_RE = re.compile(r"(://[^/\s:]*:)[^\s/?#]+@")
-#: Ruleset v13 — a database URL, masked from the user name's ``:`` to the last
-#: ``@``, whatever the user name or password holds. Only these schemes, where an
-#: ``@`` further on is rare; the bound keeps the scan linear.
-_DB_URL_USERINFO_RE = re.compile(
-    r"(?i)((?:postgres(?:ql)?|mysql|mariadb)(?:\+[a-z0-9]+)?://[^\s:\"']*+:)"
-    r"[^\s\"']{1,2048}@"
-)
+#: Ruleset v16 — a URL up to the ``:`` after its user name, or after its host when it has
+#: no user name: the two look alike, so :func:`_url_password_spans` masks either.
+_URL_USER_RE = re.compile(r"""://[^\s:"']*+:""")
+_WEB_SCHEMES = ("http", "https", "ws", "wss")
+#: How far a web URL runs: to a space, or to a quote that looks like a closing one.
+_WEB_URL_RE = re.compile(r"""(?:[^\s"']|["'](?![\s,:;}\])>]|\Z))*+""")
+_END_OF_LINE_RE = re.compile(r"[\r\n]|\Z")
 #: Ruleset v10 — a token alone as http(s) userinfo: 20+ characters mixing letters
 #: and digits, so a plain user name (``git@``, ``alice@``) stays.
 _URL_TOKEN_RE = re.compile(
@@ -398,6 +403,53 @@ def redact_value(value: Any) -> Any:
     return value
 
 
+def _url_password_spans(text: str) -> list[tuple[int, int]]:
+    """Where the URL passwords of *text* are, in order and apart from each other.
+
+    A password that is not escaped may hold anything, so it is taken to run to the last
+    ``@`` of the line: too much rather than too little. ``db:5432/x is down, ask a@b.c``
+    loses all from the port to that ``@``. In a web URL it stops at a space or a closing
+    quote, because log lines are full of those with an ``@`` further on.
+
+    Each end is looked up once and reused, so the time is linear in the length of *text*.
+    """
+    spans: list[tuple[int, int]] = []
+    masked = line_end = line_at = web_end = web_at = -1
+    for found in _URL_USER_RE.finditer(text):
+        start = found.end()
+        if start <= masked:
+            continue
+        if text[max(0, found.start() - 5) : found.start()].lower().endswith(_WEB_SCHEMES):
+            if start > web_end:
+                run = _WEB_URL_RE.match(text, start)
+                web_end = run.end() if run else start
+                web_at = text.rfind("@", start, web_end)
+            at = web_at
+        else:
+            if start > line_end:
+                end = _END_OF_LINE_RE.search(text, start)
+                line_end = end.start() if end else len(text)
+                line_at = text.rfind("@", start, line_end)
+            at = line_at
+        if at > start:
+            spans.append((start, at))
+            masked = at
+    return spans
+
+
+def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """*text* with each of *spans* replaced; those that overlap or touch, by one mark."""
+    pieces: list[str] = []
+    done = 0
+    masked = -1
+    for start, end in sorted(spans):
+        if start > masked:
+            pieces += [text[done:start], REDACTED]
+        masked = max(masked, end)
+        done = masked
+    return "".join(pieces) + text[done:]
+
+
 def redact_line(line: str) -> str:
     """Redact secrets in a free-text *line*, key-driven then value-driven.
 
@@ -423,7 +475,10 @@ def redact_line(line: str) -> str:
     runs before the key-driven rule, which would otherwise redact only the
     scheme word (``Bearer``) and keep the credential after it. Ruleset v14: a
     percent-encoded secret parameter name is written out first, and a nested one
-    (``user[password]=``) is redacted by its innermost name.
+    (``user[password]=``) is redacted by its innermost name. Ruleset v16: the passwords
+    of URLs and the values of secret-like keys are found in the same text and masked
+    together, because either may start inside the other (``dsn: postgresql://u:a'b@h``,
+    ``postgresql://h:5432/x?pwd=a@b``) and would leave the rest of it in clear.
     """
     line = redact_private_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
@@ -435,9 +490,9 @@ def redact_line(line: str) -> str:
     line = _mask_nested(line, _ENCODED_NESTED_RE)
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
-    line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
+    named = [(m.end(2), m.end()) for m in _LINE_SECRET_RE.finditer(line)]
+    line = _mask_spans(line, named + _url_password_spans(line))
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
-    line = _DB_URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)

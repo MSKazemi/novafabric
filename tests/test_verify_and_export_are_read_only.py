@@ -69,6 +69,11 @@ COMMANDS: dict[str, tuple[str, int]] = {
     "eval export-inspect": ("{cap} --output {out}/inspect.json", 0),
     "eval suite-chain verify": ("{doc} --capsule {cap}", 2),
     "evidence attest-replay": ("{cap} --key {key} --output {out}/replay.json", 2),
+    # {doc} is no list of run IDs, so it is refused once every capsule has been read.
+    "evidence export-selection": (
+        "{cap} --population {doc} --key {key} --output {out}/handover.zip",
+        1,
+    ),
     "evidence check-admissibility": ("{doc} --capsule {cap}", 3),
     "export": ("{cap} --html --output {out}/view.html", 0),
     "export-adverse-action": ("--run-id {run} --capsule-dir {base} --out {out}/aa", 0),

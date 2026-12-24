@@ -64,6 +64,434 @@
       "type": "boolean",
       "description": "Whether the verdict is conclusive. False exactly when nova diff --assert-no-regressions would exit 2 because the comparison establishes no verdict; has_changes false then only means that no change was found. Optional."
     },
+    "tool_definitions": {
+      "type": "object",
+      "description": "The MCP tools both runs called, sorted by the digests recorded for their definitions: 'changed', 'same', or 'not_known' when a run recorded none, or is a replay. Information only: it takes no part in summary, has_changes or complete. Absent when the runs share no MCP tool. Optional.",
+      "required": [
+        "changed",
+        "same",
+        "not_known"
+      ],
+      "properties": {
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "tool_name",
+              "unknown_calls"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unknown_calls": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "same": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "tool_name",
+              "unknown_calls"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unknown_calls": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "not_known": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "tool_name",
+              "unknown_calls"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unknown_calls": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "skill_files": {
+      "type": "object",
+      "description": "The skill files of the assets both runs recorded, sorted by the file digests record.skill wrote: 'changed', 'same', or 'not_known' when a run holds no digest. 'statuses' is what each run said of the file against its registry. Information only: it takes no part in summary, has_changes or complete. Absent when neither run checked the file of a shared asset. Optional.",
+      "required": [
+        "changed",
+        "same",
+        "not_known"
+      ],
+      "properties": {
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "asset_type",
+              "asset_name",
+              "before",
+              "after",
+              "statuses",
+              "unknown_checks"
+            ],
+            "properties": {
+              "asset_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "asset_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "statuses": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "b": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "unknown_checks": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "same": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "asset_type",
+              "asset_name",
+              "before",
+              "after",
+              "statuses",
+              "unknown_checks"
+            ],
+            "properties": {
+              "asset_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "asset_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "statuses": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "b": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "unknown_checks": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "not_known": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "asset_type",
+              "asset_name",
+              "statuses",
+              "unknown_checks"
+            ],
+            "properties": {
+              "asset_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "asset_name": {
+                "type": "string"
+              },
+              "statuses": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "b": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "unknown_checks": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "assert_no_regressions": {
+      "type": "object",
+      "description": "The --assert-no-regressions gate: its result, the sections that made it fail with their counts, and the reason when it could not compare. Present only when the gate was asked for. Optional.",
+      "additionalProperties": true,
+      "required": [
+        "result",
+        "failed_on"
+      ],
+      "properties": {
+        "result": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail",
+            "cannot_compare"
+          ]
+        },
+        "failed_on": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "section",
+              "changed",
+              "added",
+              "removed"
+            ],
+            "properties": {
+              "section": {
+                "type": "string"
+              },
+              "changed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "added": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "removed": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
     "approximate_alignment": {
       "type": "array",
       "items": {

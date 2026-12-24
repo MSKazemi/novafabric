@@ -7,6 +7,12 @@ none of its records. It can also carry the operator's references to decisions,
 approvals, investigations, pull requests and retests: the signature covers what was
 typed, and nothing fetches or checks what a reference points at.
 
+NovaFabric states no cause. The operator can state one, as a hypothesis or as supported by
+evidence the statement names; it stays the operator's claim and nothing tests it. Other
+values are words that somebody wrote too, and can name a cause: a classification, a run id,
+a file name, a link, a note of a bundle's signer. ``text_sources`` says whose words each
+such field holds. All of them are scanned for secrets first, because the recipient reads them.
+
 The key that checks a bundle ships inside it, so only the operator's evidence trust
 list says who signed one. With a list, a bundle from any other key is refused;
 without one, the statement says ``unanchored`` for each bundle and run.
@@ -17,8 +23,10 @@ from __future__ import annotations
 import hashlib
 import re
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -40,7 +48,8 @@ PREDICATE_HANDOVER = "https://novafabric.ai/incident-handover/v0"
 
 #: Signed with the statement, so the limits travel with the claim.
 DOES_NOT_PROVE = (
-    "why the incident happened: no cause is stated or tested",
+    "why the incident happened: no cause is stated or tested here, and one that a field "
+    "in text_sources names is the claim of the party given there",
     "that the incident record is true or complete: the signer typed it",
     "that these bundles are all the evidence that exists",
     "who holds the signing key, unless its id was obtained separately",
@@ -48,6 +57,22 @@ DOES_NOT_PROVE = (
     "who signed a bundle marked unanchored: it verifies only under the key it ships",
     "that a run is fully sealed where its bundle carries seal_notes",
 )
+
+OPERATOR = "operator_asserted"
+BUNDLE_SIGNER = "bundle_signer_asserted"
+#: Every field that can hold words NovaFabric did not write, and whose they are. The
+#: signer of a bundle is the one its ``signer_fingerprints`` and ``signer_trust`` describe.
+#: ``links`` and ``stated_cause`` are added when present. A new field with such words
+#: belongs here, and in the secret scan of :func:`build_handover`.
+TEXT_SOURCES = {
+    "subject.name": OPERATOR,
+    "incident": OPERATOR,
+    "bundles.name": OPERATOR,
+    "bundles.run_ids": BUNDLE_SIGNER,
+    "bundles.seal_notes": BUNDLE_SIGNER,
+    "runs_without_evidence": OPERATOR,
+    "runs_with_unanchored_evidence": OPERATOR,
+}
 
 LINK_KINDS = ("decision", "approval", "investigation", "pull_request", "retest")
 MAX_LINKS = 100
@@ -60,8 +85,107 @@ LINKS_DO_NOT_PROVE = (
 )
 
 
+MAX_CAUSE_CHARS = 1000
+CAUSE_EVIDENCE_KINDS = ("bundle", "run", "link")
+#: Takes the place of the first ``DOES_NOT_PROVE`` line when the operator states a cause.
+CAUSE_DOES_NOT_PROVE = (
+    "why the incident happened: the stated cause is the operator's claim, and so is "
+    "the word `supported`. Nothing tested the cause, or that the evidence named for it bears it out"
+)
+
+
+class CauseBasis(str, Enum):
+    HYPOTHESIS = "hypothesis"
+    SUPPORTED = "supported"
+
+
+@dataclass(frozen=True)
+class StatedCause:
+    """A cause in the operator's words; *evidence* is ``KIND=REF``, see ``CAUSE_EVIDENCE_KINDS``."""
+
+    text: str
+    basis: CauseBasis = CauseBasis.HYPOTHESIS
+    evidence: Sequence[str] = ()
+
+
 class HandoverError(ValueError):
-    """A bundle or a link cannot be named in a handover."""
+    """A value cannot be signed in a handover."""
+
+
+def _refuse_secrets(values: Iterable[tuple[str, str]]) -> None:
+    """Refuse the first ``(field, value)`` the scanner matches, naming only the field."""
+    for name, value in values:
+        if rules := scan_text_rule_ids(value):
+            raise HandoverError(
+                f"{name} looks like it holds a secret ({', '.join(rules)}); nothing was signed"
+            )
+
+
+def _numbered(values: Iterable[str], name: str) -> list[tuple[str, str]]:
+    return [(name.format(n), value) for n, value in enumerate(values, 1)]
+
+
+def names_evidence(statement: dict[str, Any], kind: object, ref: object) -> bool:
+    """Whether *statement* itself names this evidence, exactly once for a bundle's name.
+
+    A linked run that no bundle covers is named, but as a run without evidence. The
+    recipient uses this on a statement of any shape.
+    """
+
+    def entries(holder: object, key: str) -> list[dict[str, Any]]:
+        value = holder.get(key) if isinstance(holder, dict) else None
+        return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+    if not isinstance(ref, str):
+        return False
+    predicate = statement.get("predicate")
+    if kind == "bundle":
+        return [s.get("name") for s in entries(statement, "subject")].count(ref) == 1
+    if kind == "run":
+        held = [b.get("run_ids") for b in entries(predicate, "bundles")]
+        return any(isinstance(ids, list) and ref in ids for ids in held)
+    return kind == "link" and any(link.get("ref") == ref for link in entries(predicate, "links"))
+
+
+def _cause_entry(cause: StatedCause) -> dict[str, Any]:
+    """*cause* as a signed claim; its evidence is compared once the statement is built."""
+    text = cause.text
+    if not text.strip() or len(text) > MAX_CAUSE_CHARS or not text.isprintable():
+        raise HandoverError(
+            f"the cause must be one printable line of 1 to {MAX_CAUSE_CHARS} characters"
+        )
+    _refuse_secrets([("the cause", text)])
+    if len(cause.evidence) > MAX_LINKS:
+        raise HandoverError(f"at most {MAX_LINKS} references to evidence for the cause")
+    evidence = []
+    for number, item in enumerate(cause.evidence, 1):
+        kind, _, ref = item.partition("=")
+        if kind not in CAUSE_EVIDENCE_KINDS or not ref:
+            raise HandoverError(
+                f"cause evidence {number} is not KIND=REF with KIND one of "
+                f"{', '.join(CAUSE_EVIDENCE_KINDS)}"
+            )
+        evidence.append({"kind": kind, "ref": ref})
+    basis = CauseBasis(cause.basis)
+    if basis is CauseBasis.SUPPORTED and not evidence:
+        raise HandoverError(
+            "a supported cause must name evidence this handover holds; without any, "
+            "it is a hypothesis"
+        )
+    return {"text": text, "basis": basis.value, "evidence": evidence, "source": OPERATOR}
+
+
+def _require_named_evidence(statement: dict[str, Any], evidence: list[dict[str, str]]) -> None:
+    where = {
+        "bundle": "the file name of exactly one bundle",
+        "run": "a run that one of the bundles holds",
+        "link": "the REF of one of the links",
+    }
+    for number, item in enumerate(evidence, 1):
+        if not names_evidence(statement, item["kind"], item["ref"]):
+            raise HandoverError(
+                f"cause evidence {number} ({item['kind']}) is not {where[item['kind']]}"
+            )
 
 
 def _link_entry(number: int, link: str) -> dict[str, str]:
@@ -87,7 +211,7 @@ def _link_entry(number: int, link: str) -> dict[str, str]:
         )
     if scan_text_rule_ids(ref):
         raise HandoverError(f"link {number} ({kind}): REF looks like it holds a secret")
-    return {"kind": kind, "ref": ref, "source": "operator_asserted"}
+    return {"kind": kind, "ref": ref, "source": OPERATOR}
 
 
 def _bundle_entry(path: Path, anchors: Sequence[bytes]) -> tuple[str, BundleVerification]:
@@ -127,14 +251,25 @@ def build_handover(
     *,
     now: datetime,
     links: Sequence[str] = (),
+    cause: StatedCause | None = None,
 ) -> dict[str, Any]:
     """A signed DSSE envelope linking *incident* to *bundles* and ``KIND=REF`` *links*.
 
     Raises:
         HandoverError: a bundle does not verify, is signed by a key outside the
             operator's trust list, or holds no run the incident names; the
-            configured trust list cannot be used; or a link is refused.
+            configured trust list cannot be used; a link or the cause is refused; or a
+            text to be signed looks like it holds a secret.
     """
+    # Before anything else can fail: the errors below name the incident and the files.
+    _refuse_secrets(
+        [
+            ("the incident id", incident.id),
+            ("the classification", incident.classification),
+            *_numbered(incident.run_ids, "run id {} of the incident"),
+            *_numbered((path.name for path in bundles), "the file name of bundle {}"),
+        ]
+    )
     # Here, as the MCP tool does: importing the CLI does not load the serve package.
     from novafabric.serve.evidence_verify import evidence_trust_anchors  # noqa: PLC0415
 
@@ -145,14 +280,22 @@ def build_handover(
     if len(links) > MAX_LINKS:
         raise HandoverError(f"at most {MAX_LINKS} links")
     claims = [_link_entry(number, link) for number, link in enumerate(links, 1)]
+    stated = None if cause is None else _cause_entry(cause)
     linked = set(incident.run_ids)
     subjects: list[dict[str, Any]] = []
     entries: list[dict[str, Any]] = []
     covered: set[str] = set()
     anchored: set[str] = set()
-    for path in bundles:
+    for number, path in enumerate(bundles, 1):
         sha256, outcome = _bundle_entry(path, anchors)
         run_ids = sorted(outcome.signatures.signed_run_ids)
+        notes = list(outcome.signatures.seal_notes)
+        _refuse_secrets(
+            [
+                *_numbered(run_ids, f"run id {{}} in bundle {number}"),
+                *_numbered(notes, f"seal note {{}} of bundle {number}"),
+            ]
+        )
         if not linked.intersection(run_ids):
             raise HandoverError(f"{path.name} holds no run linked to {incident.id}")
         covered.update(run_ids)
@@ -166,7 +309,7 @@ def build_handover(
                 "members_signed": outcome.members_signed,
                 "signer_trust": outcome.signer_trust,
                 "signer_fingerprints": list(outcome.signatures.signer_fingerprints),
-                "seal_notes": list(outcome.signatures.seal_notes),
+                "seal_notes": notes,
             }
         )
 
@@ -185,10 +328,16 @@ def build_handover(
         },
     )
     does_not_prove = list(DOES_NOT_PROVE)
-    predicate_links: dict[str, Any] = {}
-    # Absent when there are none, so a handover without links is unchanged.
+    text_sources = dict(TEXT_SOURCES)
+    optional: dict[str, Any] = {}
+    # Absent when not given, so a handover without links or a cause is unchanged.
+    if stated is not None:
+        optional["stated_cause"] = stated
+        text_sources["stated_cause"] = OPERATOR
+        does_not_prove[0] = CAUSE_DOES_NOT_PROVE
     if claims:
-        predicate_links["links"] = claims
+        optional["links"] = claims
+        text_sources["links"] = OPERATOR
         does_not_prove.append(LINKS_DO_NOT_PROVE)
     statement = {
         "_type": INTOTO_STATEMENT_TYPE,
@@ -196,14 +345,17 @@ def build_handover(
         "predicateType": PREDICATE_HANDOVER,
         "predicate": {
             "created_at": now.isoformat(),
-            "incident": {**record, "source": "operator_asserted"},
+            "incident": {**record, "source": OPERATOR},
             "bundles": entries,
             "runs_without_evidence": sorted(linked - covered),
             # Covered, but only by bundles whose signer nothing checked.
             "runs_with_unanchored_evidence": sorted((linked & covered) - anchored),
-            "cause": "not_stated",
+            "cause": "not_stated" if stated is None else OPERATOR,
+            "text_sources": text_sources,
             "does_not_prove": does_not_prove,
-            **predicate_links,
+            **optional,
         },
     }
+    if stated is not None:
+        _require_named_evidence(statement, stated["evidence"])
     return dsse_sign(statement, signer)

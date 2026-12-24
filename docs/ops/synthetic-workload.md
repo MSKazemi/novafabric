@@ -251,7 +251,8 @@ the sum of the two budgets, plus a few seconds of start-up, under it.
 
 - **Server mode, Postgres, object storage and concurrent writers.** It writes in-process to the
   local filesystem and the SQLite lineage index only. The `postgres-scale` and
-  `object-store-scale` nightly jobs cover those tiers separately.
+  `object-store-scale` nightly jobs cover those tiers separately. For both servers, Postgres and
+  concurrent clients on one machine, see [Mixed load](mixed-load.md).
 - **Sealing by default, timestamps and cloud keys.** Capsules are unsealed unless you pass
   `--seal`, and the nightly job does not pass it. `--seal` uses a local key with no RFC 3161
   timestamp; KMS-backed profiles and timestamp authorities are not exercised.

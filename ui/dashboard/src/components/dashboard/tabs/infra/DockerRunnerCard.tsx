@@ -56,7 +56,7 @@ export default function DockerRunnerCard() {
       </div>
 
       <p className="text-[11px] text-[var(--color-text-faint)] italic leading-relaxed border-l-2 border-[var(--color-border)] pl-2">
-        Configure defaults in <code className="font-mono">.novafabric/runners.yaml</code> to avoid repeating <code className="font-mono">--runner-option</code> on every invocation.
+        Every option is given with <code className="font-mono">--runner-option</code> on each invocation; there is no file for defaults.
       </p>
     </div>
   );

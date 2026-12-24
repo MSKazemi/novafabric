@@ -24,8 +24,9 @@ without the capture orchestrator.
 
 Honesty rules (ADR-0021 §4, ADR-0009):
 
-- Only spans carrying at least one ``gen_ai.*`` attribute become capsule events;
-  every other span is counted as skipped — never guessed at.
+- Only spans carrying at least one ``gen_ai.*`` attribute, or one that a translation
+  (:mod:`~novafabric.otel.openinference`, :mod:`~novafabric.otel.langfuse_spans`) maps to
+  one, become capsule events; every other span is counted as skipped — never guessed at.
 - OTLP content defaults (:mod:`novafabric.otel.content_gate`): by default,
   ingest keeps span structure and keyed digests and withholds message content.
   Message/choice content, tool arguments and results, unknown non-numeric
@@ -35,9 +36,11 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   ``NOVA_CAPTURE_LEVEL=forensic`` (or ``air_gapped``) stores the values and
   lists their digests under ``otlp.content_digests``. Content is carried over
   only when present in the span; nothing is fabricated.
+- A model span's Langfuse prompt name and version (``content_gate.SOURCE_PROMPT_KEYS``)
+  are carried under ``otlp.unmapped`` as the sender stated them. Nothing checks them.
 - Unknown ``gen_ai.*`` / ``novafabric.*`` attributes that are kept are carried
   under the event's ``otlp.unmapped`` key and enumerated in the result;
-  other-namespace span attributes are dropped but their keys are enumerated, and
+  attributes of any other namespace are dropped but their keys are enumerated, and
   so are content keys on a tool or agent span, which no record carries.
 - A NeMo Guardrails rail span or an OpenInference ``GUARDRAIL`` span that
   blocked, failed, or does not say it passed becomes a ``GuardrailEvaluated``
@@ -127,6 +130,7 @@ from novafabric.capture.log_level import (
 from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
     MAX_NAME_CHARS,
+    SOURCE_PROMPT_KEYS,
     STATUS_MESSAGE_FIELD,
     WITHHELD_ERROR_MESSAGE,
     WITHHELD_RECORD_KEY,
@@ -146,6 +150,8 @@ from novafabric.otel.genai_emitter import (
     SEVERITY_NUMBER_ATTR,
     SEVERITY_TEXT_ATTR,
 )
+from novafabric.otel.langfuse_spans import says_it_failed
+from novafabric.otel.langfuse_spans import translate_attributes as translate_langfuse
 from novafabric.otel.openinference import (
     AGENT_TOOLKIT_KIND_KEY,
     SPAN_KIND_KEY,
@@ -199,6 +205,7 @@ MAX_VALUE_DEPTH = 32
 #: version is the one the scope reports, so what else was installed is not covered.
 TESTED_PRODUCERS = frozenset({
     "@mastra/otel-exporter@1.6.5",
+    "langfuse-sdk@5.3.0",
     "nemo-guardrails@0.25.0",
     "nemo_guardrails@0.25.0",
 })
@@ -714,7 +721,10 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
                     "start_malformed": start_malformed,
                     "flags": _to_nanos(raw.get("flags")),
                     # OTel sets error.type on an operation that ended in an error.
-                    "error": status_error or bool(attributes.get("error.type")),
+                    # Langfuse says so with a level, which its SDK repeats as the status.
+                    "error": status_error
+                    or bool(attributes.get("error.type"))
+                    or says_it_failed(attributes),
                     "status_error": status_error,
                     "unknown": _unknown_outcome(
                         status, start, end, attributes.get(OUTCOME_ATTR),
@@ -1048,7 +1058,11 @@ def _base_event(
         event["status"] = "error"
         event["error"] = {
             "type": "OTLPErrorType",
-            "message": "span carries error.type",
+            "message": (
+                "span carries error.type"
+                if span["attributes"].get("error.type")
+                else "span carries the Langfuse level ERROR"
+            ),
             "traceback_ref": None,
         }
     elif span["unknown"]:
@@ -1126,9 +1140,10 @@ def _split_unknown(
     result: GenAIIngestResult,
     *,
     preserved: bool = True,
+    also: frozenset[str] = frozenset(),
     content: _EventContent | None = None,
 ) -> dict[str, Any]:
-    """Partition unknown attributes: gen_ai./novafabric. carried, rest enumerated.
+    """Partition unknown attributes: gen_ai./novafabric. and *also* carried, rest enumerated.
 
     ``preserved=False`` is for a span kind whose attributes are not written anywhere
     (an agent span contributes only its name and provider): its unknown keys are
@@ -1141,7 +1156,7 @@ def _split_unknown(
     for key, value in attrs.items():
         if key in _KNOWN_KEYS:
             continue
-        if preserved and key.startswith(("gen_ai.", "novafabric.")):
+        if preserved and (key in also or key.startswith(("gen_ai.", "novafabric."))):
             _carry(key, value, unmapped, content, result)
         else:
             result.dropped_keys.append(key)
@@ -1471,6 +1486,7 @@ def _map_spans(
         # path as natively-emitted ones. Non-OpenInference spans pass through
         # untouched.
         attrs = translate_openinference(attrs)
+        attrs = translate_langfuse(attrs)
         attrs = _fill_provider(attrs)
         check.span(span, attrs)
         genai = any(k.startswith("gen_ai.") for k in attrs)
@@ -1543,7 +1559,9 @@ def _map_spans(
         for key in sorted(passthrough & attrs.keys()):
             # Content keys land here only when the span carried them (ADR-0021).
             event[key] = attrs[key]
-        unmapped = _split_unknown(attrs, result, content=gate)
+        # Langfuse links a prompt to a generation only.
+        also = SOURCE_PROMPT_KEYS if kind == "model" else frozenset()
+        unmapped = _split_unknown(attrs, result, also=also, content=gate)
         for key in _USAGE_KEYS:
             if key not in event:
                 continue
@@ -1553,6 +1571,14 @@ def _map_spans(
                 continue
             # kept for the reader, but never presented as measured usage
             _carry(key, event.pop(key), unmapped, gate, result)
+        if kind == "model":
+            # What the source reported, as every writer states it; a missing count is
+            # left out here and above, never filled with a 0.
+            event["nova.usage"] = {
+                key.removeprefix("gen_ai.usage."): event[key]
+                for key in _USAGE_KEYS
+                if key in event
+            }
         for key in sorted(_FIELD_TYPES.keys() & event.keys()):
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ServeTimeoutError } from '@/lib/api';
-import { classifySupportFailure, doctorSupportContext, missingOptionalExtras } from '@/lib/supportFailure';
+import { classifySupportFailure, doctorResultText, doctorSupportContext, missingOptionalExtras } from '@/lib/supportFailure';
 import type { ExtraRow } from '@/lib/capabilities';
 
 describe('classifySupportFailure', () => {
@@ -100,5 +100,14 @@ describe('doctorSupportContext', () => {
 
   it('treats a result that has not arrived as nothing to report', () => {
     expect(doctorSupportContext({ ...base, ok: null, checks: null })).toBeNull();
+  });
+});
+
+describe('doctorResultText', () => {
+  it('counts the checks, names the failed ones, and is empty without a result', () => {
+    expect(doctorResultText(null)).toBe('');
+    expect(doctorResultText([{ name: 'a', ok: true }, { name: 'b', ok: true }])).toBe('Diagnostics finished: 2 of 2 checks ok.');
+    expect(doctorResultText([{ name: 'a', ok: true }, { name: 'b', ok: false }, { name: 'c', ok: false }]))
+      .toBe('Diagnostics finished: 1 of 3 checks ok. Failed: b, c.');
   });
 });

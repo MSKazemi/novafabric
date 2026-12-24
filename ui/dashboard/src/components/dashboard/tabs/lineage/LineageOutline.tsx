@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { explainPath, outlineItemParts, relationsOf, type Relation } from '../../../../lib/lineageOutline';
 import { splitNodeId, type ScopeEdge } from '../../../../lib/lineageScope';
+import { QUIET_TEXT_ON_TINT } from '../../../../lib/quietText';
 
 export interface LineageOutlineProps {
   /** Drawn node ids, in priority order. */
@@ -264,7 +265,7 @@ export default function LineageOutline({ nodeIds, edges, focus, hops, selected, 
         className="outline-none focus-visible:[&>div]:outline focus-visible:[&>div]:outline-2 focus-visible:[&>div]:outline-[var(--color-accent)]"
       >
         <div
-          className={`flex items-center gap-1 rounded px-1 py-1 cursor-pointer ${isSel ? 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]' : 'hover:bg-[var(--color-bg-sunken)]'}`}
+          className={`flex items-center gap-1 rounded px-1 py-1 cursor-pointer ${isSel ? `${QUIET_TEXT_ON_TINT} bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]` : 'hover:bg-[var(--color-bg-sunken)]'}`}
           style={{ paddingLeft: `${(it.level - 1) * 1.25 + 0.375}rem` }}
         >
           <span

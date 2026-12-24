@@ -11,6 +11,7 @@ from rich.console import Console
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._oneline import printable
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._cycle_diff import run_cycle_diff
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.eval.regression_diff import (
@@ -266,6 +267,8 @@ def _capsule_diff(
                 payload["graph_shape"] = shape.to_document()
             if environment is not None:
                 payload["environment_filter"] = environment
+            if assert_no_regressions:
+                payload["assert_no_regressions"] = _gate_document(report)
             typer.echo(json.dumps(payload, indent=2))
         else:
             doc = {**report.as_dict(), **trust}
@@ -273,6 +276,8 @@ def _capsule_diff(
                 doc["graph_shape"] = shape.to_document()
             if environment is not None:
                 doc["environment_filter"] = environment
+            if assert_no_regressions:
+                doc["assert_no_regressions"] = _gate_document(report)
             typer.echo(json.dumps(doc, indent=2))
     elif output_format == "github-annotation":
         typer.echo(format_github_annotations(report))
@@ -320,6 +325,7 @@ def _capsule_diff(
             )
             raise typer.Exit(code=EXIT_CANNOT_COMPARE)
         if report.has_changes:
+            _say_gate_failed(report.differing_sections, output_format)
             raise typer.Exit(code=EXIT_DIFFERENCES)
     if assert_same_shape and shape is not None:
         # Checked before the verdict, as for --assert-no-regressions: a shape
@@ -397,6 +403,28 @@ def _run_significance(
     code = diff.exit_code()
     if code != 0:
         raise typer.Exit(code=code)
+
+
+#: The parameters ``--cycles`` reads. Every other one is refused with it, so an option
+#: added for another mode is refused too instead of being ignored.
+_CYCLES_PARAMETERS = frozenset(
+    {
+        "ref_a", "ref_b", "cycles", "previous_bundles", "current_bundles", "public_key",
+        "bundle_key", "output_format", "json_flag", "assert_no_regressions",
+    }
+)
+
+
+def _options_not_for_cycles(ctx: typer.Context) -> list[str]:
+    """The options given on this command line that ``--cycles`` would not read."""
+    given: list[str] = []
+    for parameter in ctx.command.params:
+        if parameter.name is None or parameter.name in _CYCLES_PARAMETERS:
+            continue
+        source = ctx.get_parameter_source(parameter.name)
+        if source is not None and source.name != "DEFAULT":
+            given.append(parameter.opts[0])
+    return given
 
 
 def _resolve_output_format(
@@ -519,13 +547,55 @@ def diff_cmd(
             ),
         ),
     ] = False,
+    cycles: Annotated[
+        bool,
+        typer.Option(
+            "--cycles",
+            help=(
+                "Experimental: the two arguments are signed assessment cycle files, the "
+                "earlier one first. Both and all their Evidence Bundles must verify, "
+                "otherwise nothing is compared (exit 2)."
+            ),
+        ),
+    ] = False,
+    previous_bundles: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--previous-bundles",
+            help="Evidence Bundle of the earlier cycle, or a directory of .zip bundles "
+            "(--cycles; repeatable).",
+        ),
+    ] = None,
+    current_bundles: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--current-bundles",
+            help="Evidence Bundle of the later cycle, or a directory of .zip bundles "
+            "(--cycles; repeatable).",
+        ),
+    ] = None,
+    public_key: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--public-key",
+            help="PEM public key allowed to sign a cycle file (--cycles; repeatable).",
+        ),
+    ] = None,
+    bundle_key: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--bundle-key",
+            help="PEM public key allowed to sign a bundle (--cycles; repeatable). "
+            "Default: the --public-key keys.",
+        ),
+    ] = None,
 ) -> None:
-    """Compare two asset versions or two run capsules.
+    """Compare two asset versions, two run capsules or two assessment cycles.
 
     Accepts either asset refs (name@version) or capsule directory paths.
     Both arguments must be the same type — two asset refs or two capsule paths.
 
-    Scope: two assets or two capsules.
+    Scope: two assets, two capsules or (--cycles) two signed assessment cycles.
 
     \b
     Examples:
@@ -562,6 +632,10 @@ def diff_cmd(
       nova diff --media runs/run-01/ runs/run-02/
       nova diff --media --perceptual runs/run-01/ runs/run-02/ --json
 
+      # Compare two signed assessment cycles after verifying both (experimental)
+      nova diff --cycles q1.json q2.json --previous-bundles q1/ \\
+        --current-bundles q2/ --public-key signer.pub.pem
+
     \b
     Exit codes (capsule and asset diffs):
       0  no difference, or a difference with no gate flag (the diff only reports)
@@ -584,8 +658,45 @@ def diff_cmd(
          that cannot be compared, or an approximate alignment
       3  --significance found a significant regression (SPRT accept_h1)
     --media reports and never gates: 0 whatever it finds, 2 if it cannot run.
+    --cycles: 2 if a cycle or a bundle does not verify. --assert-no-regressions
+    then exits 1 on a change or a gap, 2 if only unknown items are listed.
     """
     output_format = _resolve_output_format(ctx, output_format, json_flag)
+    cycle_inputs = (previous_bundles, current_bundles, public_key, bundle_key)
+    if cycles:
+        refused = _options_not_for_cycles(ctx)
+        if output_format == DiffOutputFormat.github_annotation:
+            refused.append("--output-format github-annotation")
+        if refused:
+            raise typer.BadParameter(
+                f"--cycles cannot be combined with {', '.join(refused)}",
+                param_hint="'--cycles'",
+            )
+        if ref_a is None or ref_b is None:
+            raise typer.BadParameter("--cycles needs two signed cycle files")
+        if not (previous_bundles and current_bundles and public_key):
+            raise typer.BadParameter(
+                "--cycles needs --previous-bundles, --current-bundles and --public-key",
+                param_hint="'--cycles'",
+            )
+        raise typer.Exit(
+            code=run_cycle_diff(
+                Path(ref_a),
+                Path(ref_b),
+                previous_bundles=previous_bundles,
+                current_bundles=current_bundles,
+                public_keys=public_key,
+                bundle_keys=bundle_key or [],
+                as_json=output_format == DiffOutputFormat.json,
+                gate=assert_no_regressions,
+            )
+        )
+    if any(cycle_inputs):
+        raise typer.BadParameter(
+            "--previous-bundles, --current-bundles, --public-key and --bundle-key "
+            "apply to --cycles only",
+            param_hint="'--cycles'",
+        )
     if (media or significance) and output_format == DiffOutputFormat.github_annotation:
         raise typer.BadParameter(
             "--output-format github-annotation is not supported with --media or "
@@ -736,6 +847,32 @@ def _why_incomplete(report: DiffReport) -> str:
     )
 
 
+def _gate_document(report: DiffReport) -> dict[str, Any]:
+    """``--assert-no-regressions`` in the ``json`` output: its result, and why."""
+    if not report.is_complete:
+        return {
+            "result": "cannot_compare",
+            "failed_on": [],
+            "reason": _why_incomplete(report),
+        }
+    failed_on = report.differing_sections
+    return {"result": "fail" if failed_on else "pass", "failed_on": failed_on}
+
+
+def _say_gate_failed(failed_on: list[dict[str, Any]], output_format: DiffOutputFormat) -> None:
+    """Name the differences that made the gate exit 1; ``json`` carries them itself."""
+    if output_format == DiffOutputFormat.json:
+        return
+    parts = []
+    for row in failed_on:
+        counts = [f"{row[kind]} {kind}" for kind in ("changed", "added", "removed") if row[kind]]
+        parts.append(f"{row['section'].replace('_', ' ')} ({', '.join(counts)})")
+    typer.echo(
+        f"--assert-no-regressions: failed: the two sides differ in {'; '.join(parts)} (exit 1).",
+        err=True,
+    )
+
+
 def _asset_diff(
     ref_a: str, ref_b: str, output_format: DiffOutputFormat, assert_no_regressions: bool
 ) -> None:
@@ -774,6 +911,16 @@ def _asset_diff(
         json.loads(asset_b.get("spec_json") or "{}"),
     )
     messages = _asset_diff_messages(doc)
+    failed_on = (
+        [{"section": "spec"} | {k: len(doc[k]) for k in ("changed", "added", "removed")}]
+        if doc["has_changes"]
+        else []
+    )
+    if assert_no_regressions:
+        doc["assert_no_regressions"] = {
+            "result": "fail" if failed_on else "pass",
+            "failed_on": failed_on,
+        }
 
     if output_format == DiffOutputFormat.json:
         typer.echo(json.dumps(doc, indent=2))
@@ -798,6 +945,7 @@ def _asset_diff(
             _plain(f"  {message}")
 
     if assert_no_regressions and doc["has_changes"]:
+        _say_gate_failed(failed_on, output_format)
         raise typer.Exit(code=EXIT_DIFFERENCES)
 
 

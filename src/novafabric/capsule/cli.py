@@ -16,7 +16,7 @@
 
 Commands added (FR-06, FR-09, FR-13, FR-27):
   nova new-run-id              — print a fresh ULID (FR-27)
-  nova validate --distributed  — validate distributed run (FR-06)
+  nova run validate-distributed — validate distributed run (FR-06)
   nova show --with-children    — show parent + children tree (FR-13)
   nova lineage --edge-types    — filtered lineage traversal (FR-09)
 """

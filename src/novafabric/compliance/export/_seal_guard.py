@@ -65,6 +65,7 @@ from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_REASON,
     holds_unredacted_streams,
     incomplete_capsule_kind,
+    record_incomplete_reason,
     unredacted_capsule_message,
 )
 from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
@@ -443,12 +444,12 @@ def capture_incomplete_reason(capsule_dir: Path) -> str | None:
 def partial_if_capture_incomplete(
     entries: list[CompletenessSummaryEntry], capsule_dir: Path
 ) -> list[CompletenessSummaryEntry]:
-    """Rows read from an incomplete capsule are at most ``partial``, and say why.
+    """Rows read from a capsule whose record is not whole are at most ``partial``, and say why.
 
     An ``operator_asserted`` row is not read from the capsule, and a ``missing`` row
     already claims nothing.
     """
-    reason = capture_incomplete_reason(capsule_dir)
+    reason = record_incomplete_reason(capsule_dir)
     if reason is None:
         return entries
     return [

@@ -7,6 +7,7 @@ import { Panel, SectionHeading } from './helpers';
 import SupportHandoff from '../../SupportHandoff';
 import {
   classifySupportFailure,
+  doctorResultText,
   doctorSupportContext,
   missingOptionalExtras,
   type MissingExtra,
@@ -23,6 +24,7 @@ export default function DoctorPanel() {
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const run = useCallback(async () => {
+    if (loading) return;
     setLoading(true);
     setErr(null);
     setErrKind(null);
@@ -41,7 +43,7 @@ export default function DoctorPanel() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loading]);
 
   const supportContext = loading
     ? null
@@ -55,8 +57,9 @@ export default function DoctorPanel() {
           ref={triggerRef}
           type="button"
           onClick={run}
-          disabled={loading}
-          className="text-[10px] font-mono px-2.5 py-1 rounded border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] disabled:opacity-50 transition-colors"
+          // Not `disabled`: that drops the keyboard focus, and a healthy result does not move it anywhere.
+          aria-disabled={loading || undefined}
+          className="text-[10px] font-mono px-2.5 py-1 rounded border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] aria-disabled:opacity-50 transition-colors"
         >
           {loading ? 'running…' : 'nova doctor'}
         </button>
@@ -64,7 +67,9 @@ export default function DoctorPanel() {
       <p className="text-xs text-[var(--color-text-muted)] mb-3">
         Check all NovaFabric subsystems: capsule dir, registry DB, lineage store, OPA binary, NovaSeal, KG store, and Python version.
       </p>
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {/* Always mounted, so a result that moves no focus is still announced. */}
+      <p className="sr-only" aria-live="polite">{loading ? 'Running diagnostics.' : doctorResultText(checks)}</p>
+      {err && <p role="alert" className="break-words text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
       {doctorOk === false && (
         <p role="alert" className="text-xs text-[var(--color-status-failure)]">
           The overall diagnostic check reported a failure, even if no individual check is listed as failed.

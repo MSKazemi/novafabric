@@ -13,6 +13,10 @@
  *   2. Type floor. `--text-2xs` is the smallest size the dashboard uses.
  *      A `text-[Npx]` class or an SVG `fontSize` below it is counted per file
  *      (SUB_FLOOR_BASELINE) and may not grow. Use `text-2xs`.
+ *   3. Colours that are not hex. Tailwind palette classes (`bg-teal-500`) and colour
+ *      functions or short hex in a string are counted per file the same way.
+ *   4. Undeclared tokens. A `var(--color-x)` that tokens.css does not declare paints
+ *      nothing, so every one that is used must be declared.
  *
  * Every hex value in any theme or accent block of tokens.css counts as a token
  * value. Contrast of the tokens themselves is gated by design-token-contrast.test.ts.
@@ -67,6 +71,32 @@ function fontSizesPx(src: string): number[] {
   return out;
 }
 
+const PALETTE_CLASS =
+  /(?<![\w-])(?:text|bg|border|ring|outline|fill|stroke|from|via|to|divide|accent|caret|decoration|shadow|placeholder)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|white|black)(?![\w-])/g;
+
+/** Tailwind classes that name a colour of Tailwind's own palette instead of a token. */
+function paletteClasses(src: string): string[] {
+  return stripComments(src).match(PALETTE_CLASS) ?? [];
+}
+
+/** Colour functions with literal values, and 3, 4 or 8 digit hex that is a whole string or class value. */
+function colourFunctions(src: string): string[] {
+  return (
+    stripComments(src).match(
+      /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[\d.]|(?<=['"`[])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{3,4})(?=['"`\]])/g,
+    ) ?? []
+  );
+}
+
+function countPerFile(find: (src: string) => string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const f of FILES) {
+    const n = find(f.text).length;
+    if (n > 0) out[f.path] = n;
+  }
+  return out;
+}
+
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const p = join(dir, name);
@@ -102,8 +132,23 @@ const OTHER_HEX_BASELINE: Record<string, number> = {
   'components/dashboard/tabs/AnalyticsTab.tsx': 3,
   'components/dashboard/tabs/CostTab.tsx': 1,
   'components/dashboard/ReportChart.tsx': 1,
-  'components/lineage/LineageGraph.tsx': 3,
   'lib/traceUtils.ts': 10,
+};
+
+/** Tailwind palette classes. Ratchet only: use a `--color-*` token. */
+const PALETTE_BASELINE: Record<string, number> = {
+  'components/dashboard/tabs/HomeTab.tsx': 7, // decorative stripes on the journey cards
+  'components/dashboard/tabs/admin/TokensPanel.tsx': 1, // this and the next four: modal scrims
+  'components/dashboard/tabs/registry/ApprovalsDialog.tsx': 1,
+  'components/dashboard/tabs/registry/CompareVersionsDialog.tsx': 1,
+  'components/dashboard/tabs/registry/SuggestionDraftDialog.tsx': 1,
+  'components/ui/CommandPalette.tsx': 1,
+  'components/hero/TerminalReplay.tsx': 1, // shadow
+};
+
+/** Colour functions and short hex. Ratchet only. */
+const COLOUR_FUNCTION_BASELINE: Record<string, number> = {
+  'lib/chartExport.ts': 1, // compared with a computed style, never painted
 };
 
 /** Font sizes below the `--text-2xs` floor. Ratchet only: migrate to `text-2xs`. */
@@ -167,7 +212,7 @@ describe('design token adoption: hex colours', () => {
   it('reads the colour tokens it guards', () => {
     expect(tokenHex.has('#0a0a0c')).toBe(true); // --color-bg
     expect(tokenHex.has('#c4f0a8')).toBe(true); // --color-accent
-    expect(tokenHex.has('#2f6a14')).toBe(true); // light accent
+    expect(tokenHex.has('#2e6714')).toBe(true); // light accent
     expect(tokenHex.size).toBeGreaterThan(30);
   });
 
@@ -204,6 +249,28 @@ describe('design token adoption: hex colours', () => {
   });
 });
 
+describe('design token adoption: colours that are not hex', () => {
+  it('keeps Tailwind palette classes at or below their per-file baseline', () => {
+    expect(countPerFile(paletteClasses), 'use a --color-* token, or lower this table when a file is migrated').toEqual(
+      PALETTE_BASELINE,
+    );
+  });
+
+  it('keeps colour functions and short hex at or below their per-file baseline', () => {
+    expect(countPerFile(colourFunctions), 'use a --color-* token, or lower this table').toEqual(COLOUR_FUNCTION_BASELINE);
+  });
+
+  it('uses only colour tokens that tokens.css declares', () => {
+    const declared = new Set([...TOKENS_CSS.matchAll(/(--color-[\w-]+)\s*:/g)].map((m) => m[1]));
+    const undeclared = FILES.flatMap((f) =>
+      [...stripComments(f.text).matchAll(/var\((--color-[\w-]+)/g)]
+        .filter((m) => !declared.has(m[1]))
+        .map((m) => `${f.path}: ${m[1]}`),
+    );
+    expect(undeclared).toEqual([]);
+  });
+});
+
 describe('design token adoption: type floor', () => {
   const floor = typeFloorPx(TOKENS_CSS);
 
@@ -232,6 +299,17 @@ describe('design token adoption: scanner', () => {
       "const c = '#10B981'; // trailing #111114",
     ].join('\n');
     expect(hexLiterals(src)).toEqual(['#10b981']);
+  });
+
+  it('finds palette classes, colour functions and short hex, and leaves tokens alone', () => {
+    const src = [
+      'a="hover:bg-teal-500 bg-black/40 text-white to-blue-500" // bg-red-500',
+      'b="text-[var(--color-text)] border-current from-scratch text-balance"',
+      "c={{ background: 'hsl(220 13% 10%)', color: '#fff', x: 'color-mix(in oklab, var(--color-bg) 5%, transparent)' }}",
+      'd="bg-[#ffffff80]" // see #123',
+    ].join('\n');
+    expect(paletteClasses(src)).toEqual(['bg-teal-500', 'bg-black', 'text-white', 'to-blue-500']);
+    expect(colourFunctions(src)).toEqual(['hsl(2', '#fff', '#ffffff80']);
   });
 
   it('reads tailwind classes, rem sizes and SVG font sizes', () => {

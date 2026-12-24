@@ -18,7 +18,6 @@ import os
 import re
 import shlex
 import sqlite3
-import stat
 import sys
 import tempfile
 import threading
@@ -74,6 +73,7 @@ from novafabric.capsule._manifest_write import (
     SealedCapsuleError,
     sealed_capsule_containing,
 )
+from novafabric.query.cache import RunDateStore
 from novafabric.registry.runs_cache import (
     count_cached_runs,
 )
@@ -111,6 +111,7 @@ from novafabric.serve.capsule_loader import (
     confined_capsule_root,
     discover_capsule_dirs,
     discover_ingestable_dirs,
+    ended_before,
     fallback_capsules_since,
     fallback_truncation,
     list_run_summaries,
@@ -1114,6 +1115,7 @@ def _cost_report_from_capsules(
     run_id: "str | None" = None,
     bounds: "tuple[int, int, int, int, int] | None" = None,
     unreadable: "list[str] | None" = None,
+    dates: "RunDateStore | None" = None,
 ) -> "dict[str, Any]":
     """Aggregate per-model token usage straight from capsule ``model-calls.jsonl``.
 
@@ -1127,7 +1129,8 @@ def _cost_report_from_capsules(
 
     Returns the ``{model: {...}}`` shape of ``query_cost_report``. A run whose
     ``model-calls.jsonl`` is present but cannot be read is not in it; its id is
-    added to *unreadable*, so the caller can say the total is incomplete.
+    added to *unreadable*, so the caller can say the total is incomplete. *dates* keeps
+    when the runs ended from one call to the next.
 
     Raises:
         OSError: *capsule_dir* cannot be listed.
@@ -1153,20 +1156,15 @@ def _cost_report_from_capsules(
     dirs = capsule_dirs_with_entry(capsule_dir, "model-calls.jsonl")
     if run_id:
         dirs = [d for d in dirs if d.name == run_id]
-    for cdir in fallback_capsules_since(dirs, "model-calls.jsonl", cutoff.timestamp()):
+    since, dates = cutoff.timestamp(), dates or RunDateStore()
+    for cdir in fallback_capsules_since(dirs, "model-calls.jsonl", since, dates):
         # ADR-0305: one entry per logical call, never one per wire attempt.
         try:
             records = _calls_for_total(cdir, bounds)
         except (CapsuleEntryError, OSError) as exc:
-            # A regular file last written before the window holds no call of it.
-            try:
-                found = (cdir / "model-calls.jsonl").lstat()
-            except OSError:
-                found = None
-            if (
-                found is not None
-                and stat.S_ISREG(found.st_mode)
-                and found.st_mtime < cutoff.timestamp()
+            # The regular file of a run that ended before the window holds no call of it.
+            if is_capsule_regular_file(cdir, "model-calls.jsonl") and ended_before(
+                [cdir], "model-calls.jsonl", since, dates
             ):
                 continue
             logger.warning("cost report: model calls of run %s not read: %s", cdir.name, exc)
@@ -2595,8 +2593,9 @@ def create_app(
                     ),
                     remedy=(
                         "set NOVA_CLICKHOUSE_URL to a reachable ClickHouse instance "
-                        "and run `nova cost ingest`, or read per-run cost from the "
-                        "capsule's cost facet instead"
+                        "and restart `nova serve`, which then copies the costs there "
+                        "every two minutes, or read per-run cost from the capsule's "
+                        "cost facet instead"
                     ),
                 ).as_dict(),
             }
@@ -9310,7 +9309,7 @@ def create_app(
                     apart = {
                         note: sum(int(v["calls"]) for v in found[tenant].values())
                         for note, tenant in (
-                            # Up to v0.123.0 every event without a tenant went here.
+                            # Up to v0.122.0 every event without a tenant went here.
                             ("default_tenant_calls", DEFAULT_TENANT),
                             ("unknown_tenant_calls", UNKNOWN_TENANT),
                         )
@@ -9334,7 +9333,7 @@ def create_app(
                 _by_model_raw = await asyncio.get_event_loop().run_in_executor(
                     None if bounds is None else run_reads,
                     lambda: _cost_report_from_capsules(
-                        capsule_dir, days, run_id, bounds, _unreadable
+                        capsule_dir, days, run_id, bounds, _unreadable, query_reads.dates
                     ),
                 )
                 _backend = "capsules"
@@ -9374,7 +9373,8 @@ def create_app(
                         ),
                         remedy=(
                             "choose a shorter window or one run id, or set "
-                            "NOVA_CLICKHOUSE_URL and run `nova cost ingest`"
+                            "NOVA_CLICKHOUSE_URL and restart `nova serve`, which then "
+                            "copies the costs there every two minutes"
                         ),
                         capsules=exc.capsules,
                         limit=exc.limit,
@@ -9455,7 +9455,7 @@ def create_app(
                 ),
                 remedy=(
                     "those calls can belong to another tenant, so they are not added; check "
-                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.123.0' in the "
+                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.122.0' in the "
                     "collector reference"
                 ),
                 backend=_backend,
@@ -14074,19 +14074,24 @@ def create_app(
             seals=_seal_listing,
         )
         invalid = sum(1 for row in rows if row.get(SEAL_INVALID_FIELD))
+        # Without the index there is no next page to ask for, so what is left out is said.
+        notes = [cut.as_dict()["reason"]] if cut else []
+        if after is None and next_after is None and total is not None and total > len(rows):
+            notes.append(_reports.cut_note(len(rows)))
         payload: dict[str, Any] = {
             **SealCounts(invalid=invalid).fields(),  # of the rows on this page
             "columns": cols,
             "rows": rows,
             "count": len(rows),
-            "total": total,
+            "total": None if cut else total,  # not known when only some runs were read
             "next_cursor": (
                 _encode_cursor(next_after[0], next_after[1]) if next_after else None
             ),
         }
         if cut:
             payload["truncation"] = cut.as_dict()
-            payload["notes"] = [payload["truncation"]["reason"]]  # the dashboard shows these
+        if notes:
+            payload.update(truncated=True, notes=notes)  # the dashboard shows the notes
         return payload
 
     def _runs_index_refusal() -> Any:
@@ -14808,11 +14813,14 @@ def _evidence_facts(
     than empty.
     """
     import hashlib  # noqa: PLC0415
+    import io  # noqa: PLC0415
 
     from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
     from novafabric._capsule_incomplete import (  # noqa: PLC0415
+        capsule_jsonl_streams,
         incomplete_capsule_kind,
         incomplete_capsule_message,
+        not_json_lines,
     )
     from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits  # noqa: PLC0415
     from novafabric.serve.run_detail_read import read_bounded_file  # noqa: PLC0415
@@ -14847,6 +14855,16 @@ def _evidence_facts(
     for root, _dirs, files in os.walk(cdir / "inputs", followlinks=False):
         inputs += sum(1 for name in files if not os.path.islink(os.path.join(root, name)))
 
+    # None: a stream could not be read, or is over a bound, so nobody looked.
+    not_json = 0
+    all_read = True
+    for stream in capsule_jsonl_streams(cdir):
+        data = _bytes(stream)
+        if data is None:
+            all_read = False
+            break
+        not_json += not_json_lines(io.BytesIO(data), torn_too=True)[0]
+
     kind = incomplete_capsule_kind(cdir)
     return {
         "redaction_proof": {
@@ -14857,7 +14875,8 @@ def _evidence_facts(
             "unsafe_skips": len(skips) if usable else None,
         },
         "recorded_inputs": {"input_files": inputs, "asset_records": assets},
-        "capture_incomplete": None if kind is None else incomplete_capsule_message(kind),
+        "capture_incomplete": None if kind is None else incomplete_capsule_message(kind, cdir),
+        "unreadable_lines": not_json if all_read else None,
     }
 
 

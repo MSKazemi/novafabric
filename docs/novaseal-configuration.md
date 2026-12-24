@@ -1,6 +1,7 @@
 # NovaSeal Configuration Reference
 
-**Status:** Works today (NovaSeal v0.1+, ADR-0041)
+**Status:** Experimental, opt-in (NovaSeal, ADR-0041): implemented and tested, and the interface
+may change before v1.0. "Works today" below marks behaviour that is in the current code.
 
 This document is the single source of truth for configuring NovaSeal: the
 `novaseal.yaml` config file, all environment variables, path resolution order,

@@ -11,12 +11,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
-from novafabric.eval.scores import ScoreSource, ScoreValueType
+from novafabric.eval.annotation_store import annotation_subject_digest
+from novafabric.eval.scores import ScoreSource, ScoreValueType, read_scores
 from novafabric.interop.langfuse_scores import (
     MAX_RECORDS,
     EvaluatorBinding,
     LangfuseScoreImportError,
+    import_langfuse_scores,
     map_langfuse_scores,
     read_langfuse_scores,
 )
@@ -159,3 +162,42 @@ def test_reader_refuses_oversize_and_non_file(tmp_path: Path) -> None:
 def test_bad_binding_is_the_callers_error() -> None:
     with pytest.raises(LangfuseScoreImportError):
         map_langfuse_scores(b"[]", subjects={("trace", "t"): "abc"}, evaluators={})
+
+
+@pytest.fixture
+def capsule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    directory = tmp_path / "capsule"
+    directory.mkdir()
+    (directory / "capsule.yaml").write_text(
+        yaml.safe_dump({"run_id": "01HZY0000000000000000000AA", "status": "success"}),
+        encoding="utf-8",
+    )
+    return directory
+
+
+def test_importing_the_same_file_again_adds_nothing(capsule: Path) -> None:
+    subjects = {("trace", "tr-1"): annotation_subject_digest(capsule)}
+
+    def run(**over: Any) -> list[tuple[str, str]]:
+        record = _score(observationId=..., comment="SECRET-TEXT", **over)
+        result = map_langfuse_scores(
+            json.dumps([record]).encode(), subjects=subjects, evaluators=EVALUATORS
+        )
+        return [(item.status, item.grade) for item in import_langfuse_scores(capsule, result)]
+
+    assert run() == [("imported", "imported_unverified")]
+    before = (capsule / "scores.jsonl").read_bytes()
+    assert run() == [("already_imported", "imported_unverified")]
+    # The file does not say which of two values is the newer one.
+    assert run(value=0.5) == [("conflict", "imported_unverified")]
+    assert (capsule / "scores.jsonl").read_bytes() == before
+    (score,) = read_scores(capsule / "scores.jsonl")
+    assert (score.value, score.external_ref) == (0.25, "langfuse:s1")
+    assert b"SECRET-TEXT" not in before
+
+
+def test_a_score_of_another_capsule_is_skipped(capsule: Path) -> None:
+    (item,) = import_langfuse_scores(capsule, _map(_score()))
+    assert (item.status, item.score_id) == ("subject_not_in_capsule", None)
+    assert not (capsule / "scores.jsonl").exists()

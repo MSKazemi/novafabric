@@ -25,6 +25,7 @@ from novafabric.replay._intervention import InterventionError
 from novafabric.replay._request_compare import TIME_ONLY_NOTE
 from novafabric.replay._result import masked_for_display
 from novafabric.replay._servability import describe_by_system, served_surface_help_items
+from novafabric.replay._undeclared_tools import NOT_KNOWN, RAN_LIVE
 from novafabric.replay._unrecorded_model_call import UNRECORDED_MODEL_CALL
 from novafabric.replay.environment_gate import (
     EXIT_ENVIRONMENT_MISMATCH,
@@ -243,7 +244,8 @@ def replay_cmd(
                 "served, so that function never runs. Exit 2 (error.type "
                 "UndeclaredToolRefused, status aborted), naming the call. Covers model "
                 "calls over the OpenAI Chat Completions, OpenAI Responses and Anthropic "
-                "Messages SDKs. Default off: such a function runs live, as before."
+                "Messages SDKs. Default off: such a function runs live, is named in the "
+                "output, and the fidelity verdict is not `faithful`."
             ),
         ),
     ] = False,
@@ -273,7 +275,9 @@ def replay_cmd(
                      (experimental). Other tools (HTTP, shell, files, other
                      framework-native tools, undeclared functions) are NOT
                      intercepted: they run live; the connections replay can
-                     observe are reported, not blocked
+                     observe are reported, not blocked. One that a served
+                     model reply asked for is named ([LIVE]), and the
+                     fidelity verdict is then not `faithful`
       forensic     — read-only: inspects the capsule, runs nothing
       semantic     — does not re-run: scores how similar the recorded LLM
                      responses are to each other (0.0-1.0)
@@ -606,6 +610,28 @@ def replay_cmd(
                 markup=False,
                 highlight=False,
             )
+        for entry in contract.get("tool_calls_undeclared") or []:
+            if not isinstance(entry, dict) or entry.get("outcome") not in _UNDECLARED_SAID:
+                continue
+            count = int(entry.get("count") or 0)
+            console.print(
+                printable(
+                    ("  [LIVE]" if entry["outcome"] == RAN_LIVE else "  [LIVE?]")
+                    + f" tool call (undeclared: {entry.get('tool_name')})"
+                    + (f" x{count}" if count > 1 else "")
+                    + f" — {_UNDECLARED_SAID[entry['outcome']]}"
+                ),
+                style="yellow", markup=False, highlight=False,
+            )
+        rerun = contract.get("tool_calls_not_interceptable_tools") or []
+        if rerun:
+            console.print(
+                printable(
+                    f"  [LIVE] recorded tool(s) replay does not intercept: {', '.join(rerun)} "
+                    "— each ran live if the workload called it again"
+                ),
+                style="yellow", markup=False, highlight=False,
+            )
         not_listed = int(contract.get("tool_calls_live_by_tool_not_listed") or 0)
         if not_listed:
             console.print(
@@ -920,6 +946,13 @@ FIDELITY_SCOPE = (
 )
 
 
+#: What is said of an undeclared tool call, by its recorded outcome; the others ran nothing.
+_UNDECLARED_SAID = {
+    RAN_LIVE: "the capsule holds no result for it, and the workload sent one to the model",
+    NOT_KNOWN: "the capsule holds no result for it; whether the workload ran it is not known",
+}
+
+
 def _print_fidelity(fidelity: dict[str, Any]) -> None:
     """One line: the verdict, the checks that differ and those not compared."""
     verdict = str(fidelity.get("verdict"))
@@ -933,7 +966,10 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
         if c.get("equal") is None
         and (
             c.get("name") in REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
-            or (c.get("name") == "model_request_content" and not c.get("advisory"))
+            or (
+                c.get("name") in ("model_request_content", "undeclared_tool_calls")
+                and not c.get("advisory")
+            )
         )
     ]
     line = f"  fidelity: {verdict}"
@@ -955,10 +991,10 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             "checked (coverage note, not a safety claim)",
             markup=False, highlight=False,
         )
-    for check in checks:  # work that may have run live, said even beside `faithful`
-        if check.get("name") == "undeclared_tool_calls":
+    for check in checks:  # a tool call that ran no function replay knows of
+        if check.get("name") == "undeclared_tool_calls" and check.get("advisory"):
             console.print(
-                f"    warning: {printable(check.get('note'))}",
+                f"    note: {printable(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     for check in checks:  # why a required check could not be computed

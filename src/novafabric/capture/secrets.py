@@ -13,7 +13,7 @@ import os
 import re
 import shlex
 import stat
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -22,6 +22,7 @@ from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace
 from novafabric.capture._control_sequences import (
     SEQUENCE_PATTERN,
     View,
+    has_sequence,
     sequence_limit,
     strip_sequences,
 )
@@ -64,7 +65,12 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.12.4: no new rule; `aws-secret-access-key` reads any mix of the characters that can
 #        stand between the key name and the value (`${NAME:-value}`, `name,value`), and a
 #        line break or tab between them in a JSON line.
-PACK_VERSION = "0.12.4"
+# 0.12.5: no new rule; `aws-secret-access-key` also reads `>`, `|`, a backtick and `*` there
+#        (XML, `=>`, Markdown), and `\u003e`, `\u003d` and the like in a JSON line.
+#        In a binary file it and `private-key` also read several lines. `private-key`
+#        reads a body with an escaped `/` in its first 16 characters.
+# 0.13.0: `together-prefixed-key` (`tgp_v1_`, `tgo_v1_`), the keys Together issues now.
+PACK_VERSION = "0.13.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -111,24 +117,31 @@ def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
 # token, or ``body``, the pattern without the boundary.
 _AWS_KEY_ID = r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}"
 # The gap between the key name and the value is bounded and possessive: a longer one
-# is not matched here but refused (``_AWS_LONG_GAP``), and a quantifier that cannot
+# is not matched here but refused (``_aws_long_gap``), and a quantifier that cannot
 # give characters back is linear however many whitespace characters follow a name.
 _GAP_MAX = 4096
+#: One character that can stand between a key name and its value: `name=value`,
+#: `name => value`, `<name>value`, and a Markdown table, code span or bold name.
+_GAP_CHAR = r"[\s\\\"'`:=,\-|>*]"
+#: The same written as an escape. JSON encoders of some languages write `>`, `=` and the
+#: quotes this way.
+_GAP_UNICODE = r"\\u00(?:0[9aAdD]|2[27]|3[dDeE])"
 _AWS_NAME = r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
 # A look-ahead first, as in :func:`_guarded`: every name starts with one of the two.
 _AWS_SECRET = (
     r"(?=(?i:[as]))" + _AWS_NAME
-    # Any mix of the characters below, so that no order of them hides the value:
-    # `name=value`, `name value`, `name,value`, `${NAME:-value}`, `"name", "value"` (JSON)
-    # and `- name` / `- value` (YAML). Hyphens alone are no gap: they join the words of
-    # one identifier (`aws-secret-access-key-<commit>`). In a JSON line a line break is
-    # written `\n`; its letter is the value's own when just 39 characters follow it.
+    # Any mix of them, so that no order hides the value: also `${NAME:-value}`,
+    # `"name", "value"` (JSON) and `- name` / `- value` (YAML). Hyphens alone are no
+    # gap: they join the words of one identifier (`aws-secret-access-key-<commit>`). In a
+    # JSON line a line break is written `\n`; its letter is the value's own when just 39
+    # characters follow it.
     + r"(?!-++[A-Za-z0-9/+])"
-    + rf"(?:\\[nrtf](?![A-Za-z0-9/+]{{39}}(?![A-Za-z0-9/+=]))|[\s\\\"':=,\-]){{1,{_GAP_MAX}}}+"
+    + r"(?:\\[nrtf](?![A-Za-z0-9/+]{39}(?![A-Za-z0-9/+=]))"
+    + rf"|{_GAP_UNICODE}|{_GAP_CHAR}){{1,{_GAP_MAX}}}+"
     r"([A-Za-z0-9/+]{40})"
 )
 # A name followed by more than ``_GAP_MAX`` characters that could only be the gap
-# (whitespace, also escaped, quotes, ``: = , -``, control sequences): the value after it is not
+# (``_GAP_CHAR``, also escaped, and control sequences): the value after it is not
 # looked for, it is refused with the gap and the word after it. The two patterns
 # together leave no gap of these characters that keeps a value in clear, other than up
 # to ``_GAP_MAX`` hyphens and nothing else. It reads the name and the word
@@ -148,13 +161,34 @@ _AWS_NAME_RAW = (
     rf"(?:(?:{_word('aws')}{_SEP})?{_word('secret')}{_SEP}{_word('access')}{_SEP}{_word('key')}"
     rf"|{_word('aws')}{_SEP}{_word('secret')}{_SEP}{_word('key')})"
 )
-_AWS_LONG_GAP = re.compile(
-    r"(?=[aAsS])" + _AWS_NAME_RAW
-    + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)"
-    # The word after the gap, up to the next key name: that name, with its own gap
-    # and value, is what the next match (or the pattern) reads.
-    + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"
-)
+# The look-ahead makes it four times faster: this search reads every long text.
+_AWS_NAME_PLAIN = re.compile(r"(?=[aAsS][wWeE])" + _AWS_NAME)
+
+
+@functools.cache
+def _aws_long_gap() -> re.Pattern[str]:
+    """The pattern above. Compiling its 80,000 characters takes longer than importing
+    the rest of the package's capture code, and few processes meet a text that needs it."""
+    return re.compile(
+        r"(?=[aAsS])" + _AWS_NAME_RAW
+        + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|{_GAP_UNICODE}|{_GAP_CHAR}){{{_GAP_MAX + 1},}}+)"
+        # The word after the gap, up to the next key name: that name, with its own gap
+        # and value, is what the next match (or the pattern) reads.
+        + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"
+    )
+
+
+def _long_gaps(text: str) -> Iterator[re.Match[str]]:
+    """Every match of :func:`_aws_long_gap` in *text*.
+
+    None is possible in a text no longer than the gap alone, nor in one that has
+    neither the key name as it is written nor a sequence that could split it.
+    """
+    if len(text) <= _GAP_MAX or not (has_sequence(text) or _AWS_NAME_PLAIN.search(text)):
+        return iter(())
+    return _aws_long_gap().finditer(text)
+
+
 _AWS_SECRET_END = r"(?![A-Za-z0-9/+=])"
 _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
 _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
@@ -191,7 +225,7 @@ _PEM_GAP = r"(?:" + _PEM_BREAK + r"|" + _PEM_PREFIX + r")*+"
 _PRIVATE_KEY = (
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" + _PEM_GAP +
     r"((?:[A-Za-z][A-Za-z\-]{0,30}:[^\\\r\n\"]{0,200}+" + _PEM_BREAK + _PEM_GAP + r"){0,8}+"
-    r"[A-Za-z0-9+/]{16}+" + _PEM_CHAR + r"*+"
+    r"(?:[A-Za-z0-9+/]|\\++/){16}+" + _PEM_CHAR + r"*+"  # some JSON writers escape a `/`
     # A further line of the body; or, for a key joined onto one line, a long run or the
     # last one before the END line -- so words after a cut-off key are not taken.
     r"(?:(?:[ \t]|\\++t)*+(?:\r?\n|\\++[rn])" + _PEM_GAP + _PEM_CHAR + r"++"
@@ -199,6 +233,26 @@ _PRIVATE_KEY = (
     r"(?:" + _PEM_CHAR + r"{16,}+|" + _PEM_CHAR + r"++(?=(?:[ \t]|\\++t)*+-----END ))"
     r")*+)"
 )
+# Programs that read keys (libcrypto, ssh-keygen) hold the BEGIN and END lines as plain
+# strings, and a match drops a binary file. So a key on several lines of one counts only
+# with a real body: one line of 40 base64 characters, and either the END line after 60 of
+# them (an Ed25519 key, the shortest, has 64) or, for a key that was cut off, 300.
+_PEM_END = re.compile(_PEM_GAP + r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY")
+_PEM_RUN = re.compile(r"[A-Za-z0-9+/]{16,}")
+_PEM_LINE_MIN = 40
+_PEM_MIN = 60
+_PEM_MIN_WITHOUT_END = 300
+
+
+def _is_key_body(body: str, text: str, end: int) -> bool:
+    """Whether *body*, which ends at *end* of *text*, is long enough to be a private key."""
+    runs = [len(run) for run in _PEM_RUN.findall(re.sub(r"\\+/", "/", body))]
+    if max(runs, default=0) < _PEM_LINE_MIN:
+        return False
+    need = _PEM_MIN if _PEM_END.match(text, end) else _PEM_MIN_WITHOUT_END
+    return sum(runs) >= need
+
+
 _JWT = r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
 _SLACK = r"(?:xox[abeoprs]|xapp)-(?=[A-Za-z\-]{0,64}+[0-9])[A-Za-z0-9\-]{10,}"
 _GOOGLE = r"AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])"
@@ -311,6 +365,9 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(r"gsk_[A-Za-z0-9]{40,}")},
     {"id": "perplexity-api-key", "severity": "high",
      "pattern": re.compile(r"pplx-[A-Za-z0-9]{40,}")},
+    # Project and organization keys. The vendor documents these prefixes and no length.
+    {"id": "together-prefixed-key", "severity": "high",
+     "pattern": re.compile(r"tg[po]_v1_[A-Za-z0-9_\-]{40,}")},
     {"id": "langfuse-key", "severity": "medium",
      "pattern": re.compile(r"[ps]k-lf-[A-Za-z0-9\-]{30,50}")},
     {"id": "langsmith-key", "severity": "medium",
@@ -379,6 +436,10 @@ _RULES: list[dict[str, Any]] = [
     # a capsule content address — prefixed "sha256:" (Artifact/MediaPart
     # content_hash) or "outputs/" (content-addressed blob ref) — is NOT a
     # Together API key. Real keys never carry those prefixes.
+    # Kept for a bare value although current Together keys have a prefix (their own rule
+    # above): `openssl rand -hex 32`, which our deployment guides use for passwords, prints
+    # exactly this shape with no name beside it, and no other rule reads that. The cost is
+    # that a bare SHA-256 is masked; write it as `sha256:<hex>`.
     {"id": "together-api-key", "severity": "high",
      "token": ("[0-9a-f]", 64), "body": re.compile(_TOGETHER), "shape_only": True,
      "pattern": _guarded("[0-9a-f]{64}", "[0-9a-f]", _TOGETHER + r"(?![0-9a-f])")},
@@ -497,6 +558,10 @@ MAX_ARTIFACT_SCAN_BYTES = 64 * 1024 * 1024
 # ADR-0009: binaries are scanned via string extraction (ASCII runs >= 8 chars).
 # ESC, BEL and the two shift bytes do not end a run, so a sequence stays in it.
 _BINARY_STRING_RE = re.compile(rb"[\x07\x0e\x0f\x1b\x20-\x7e]{8,}")
+# The same with line breaks and tabs in it, for the two rules that read several lines: a
+# key name with its value, and a private key (see ``_is_key_body``).
+_BINARY_BLOCK_RE = re.compile(rb"[\x07\x09-\x0f\x1b\x20-\x7e]{8,}")
+_BINARY_BLOCK_RULES = [r for r in _RULES if r["id"] in ("aws-secret-access-key", "private-key")]
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # A binary with a match is DROPPED, so only rules with a distinctive key prefix may
 # decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
@@ -898,7 +963,7 @@ _SCAN_SMALL_CHARS = _SCAN_SEQUENCE_HARD
 _SCAN_RUN_CHARS = 4 << 20
 #: How far from a cut a match can reach: a match that crosses a cut holds whitespace,
 #: and only a key name and its value are apart by more than a few characters.
-_SCAN_OVERLAP_CHARS = 16 * 1024
+_SCAN_OVERLAP_CHARS = 32 * 1024
 _SCAN_LIMIT_ID = "scan-limit"
 #: What a replaced piece is reported as. Not a pack rule: it has no pattern.
 _SCAN_LIMIT_RULE: dict[str, Any] = {"id": _SCAN_LIMIT_ID, "severity": "high"}
@@ -924,7 +989,12 @@ def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
     follows a key name after a gap too long to match is a piece of its own, refused.
     """
     pos = 0
-    for gap in _AWS_LONG_GAP.finditer(text):
+    try:
+        gaps = _long_gaps(text)
+    except RecursionError:  # too deep in the caller's stack to compile the pattern
+        yield 0, len(text), True  # not searched, so refused whole; the next call may compile it
+        return
+    for gap in gaps:
         yield from _cut(text, pos, gap.start(1))
         yield gap.start(1), gap.end(), True
         pos = gap.end()
@@ -1714,13 +1784,26 @@ class SecretScannerV0:
         base: int = 0,
         strategy: str | None = None,
     ) -> list[dict[str, Any]]:
+        return self._match_findings(
+            content, _matches(content, rules), kind, ref, base, strategy
+        )
+
+    def _match_findings(
+        self,
+        content: str,
+        matches: Iterable[_Match],
+        kind: str,
+        ref: str,
+        base: int,
+        strategy: str | None,
+    ) -> list[dict[str, Any]]:
         return [
             self._finding(
                 rule, kind, ref, base + start, secret,
                 strategy or self._strategy_for(str(rule["id"])),
                 _utf8_length(content, start, end),
             )
-            for start, end, rule, secret in _matches(content, rules)
+            for start, end, rule, secret in matches
         ]
 
     def _text_findings(self, content: str, kind: str, ref: str) -> list[dict[str, Any]]:
@@ -1944,12 +2027,7 @@ class SecretScannerV0:
 
         # Binary: scan extracted strings; a binary cannot be redacted in place,
         # so one that carries a secret is dropped from the capsule (ADR-0009).
-        findings: list[dict[str, Any]] = []
-        for run in _BINARY_STRING_RE.finditer(original):
-            text = run.group().decode("ascii")
-            findings.extend(
-                self._span_findings(text, _DROP_RULES, kind, ref, run.start(), "drop")
-            )
+        findings = self._binary_findings(original, len(original), kind, ref, 0)
         hash_before = _sha256(original)
         if not findings:
             return (
@@ -2041,6 +2119,40 @@ class SecretScannerV0:
             max(0, size - written),
         )
 
+    def _binary_findings(
+        self, data: bytes, safe: int, kind: str, ref: str, base: int
+    ) -> list[dict[str, Any]]:
+        """Findings in the printable runs of *data* that start before *safe*.
+
+        A run that starts later is seen whole in the next window.
+        """
+        findings: list[dict[str, Any]] = []
+        for run in _BINARY_STRING_RE.finditer(data):
+            if run.start() >= safe:
+                break
+            text = run.group().decode("ascii")
+            findings += self._span_findings(
+                text, _DROP_RULES, kind, ref, base + run.start(), "drop"
+            )
+        seen = {(f["rule_id"], f["byte_offset"]) for f in findings}
+        for run in _BINARY_BLOCK_RE.finditer(data):
+            if run.start() >= safe:
+                break
+            text = run.group().decode("ascii")
+            matches = (
+                m
+                for m in _matches(text, _BINARY_BLOCK_RULES)
+                if m[2]["id"] != "private-key" or _is_key_body(m[3], text, m[1])
+            )
+            findings += (
+                f
+                for f in self._match_findings(
+                    text, matches, kind, ref, base + run.start(), "drop"
+                )
+                if (f["rule_id"], f["byte_offset"]) not in seen
+            )
+        return findings
+
     def _scan_large_binary(
         self, path: Path, fh: BinaryIO, ref: str, kind: str, size: int
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
@@ -2049,13 +2161,7 @@ class SecretScannerV0:
         findings: list[dict[str, Any]] = []
         for base, window, final in _byte_windows(fh, before):
             safe = len(window) if final else max(0, len(window) - _STREAM_OVERLAP_BYTES)
-            for run in _BINARY_STRING_RE.finditer(window):
-                if run.start() >= safe:
-                    continue  # seen whole in the next window
-                text = run.group().decode("ascii")
-                findings.extend(self._span_findings(
-                    text, _DROP_RULES, kind, ref, base + run.start(), "drop"
-                ))
+            findings.extend(self._binary_findings(window, safe, kind, ref, base))
         hash_before = "sha256:" + before.hexdigest()
         if not findings:
             return (

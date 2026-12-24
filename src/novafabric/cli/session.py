@@ -498,6 +498,8 @@ def show_cmd(
         stats.tokens_reported_members,
         stats.turns,
     )
+    if stats.total_tokens is not None and stats.calls_without_total_tokens:
+        tokens += f" (partial: {stats.calls_without_total_tokens} model call(s) state no total)"
     cost = _fmt_total(
         _fmt_cost(stats.cost_by_currency), stats.cost_reported_members, stats.turns
     )

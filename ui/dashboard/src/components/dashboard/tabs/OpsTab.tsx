@@ -14,6 +14,7 @@ import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import SupportHandoff from '../SupportHandoff';
 import {
   classifySupportFailure,
+  doctorResultText,
   doctorSupportContext,
   missingOptionalExtras,
   type MissingExtra,
@@ -98,6 +99,8 @@ export default function OpsTab() {
         <p className="text-[11px] text-[var(--color-text-faint)]">
           No drill-down: each row is all the server returns for a check. Daemon status is read now, with no history.
         </p>
+        {/* Always mounted, so the result of a Refresh is announced. */}
+        <p className="sr-only" aria-live="polite">{doctorLoading || doctorError ? '' : doctorResultText(checks)}</p>
         {doctorOk === false && (
           <p role="alert" className="text-xs text-[var(--color-status-failure)]">
             The overall diagnostic check reported a failure
@@ -113,10 +116,14 @@ export default function OpsTab() {
         ) : (
           <div className="rounded border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
             {checks.map((c) => (
-              <div key={c.name} className="flex items-center gap-3 px-3 py-2 text-xs">
-                <span style={{ color: c.ok ? 'var(--color-status-success)' : 'var(--color-status-failure)' }}>{c.ok ? '✓' : '✗'}</span>
-                <span className="font-mono w-48 truncate">{c.name}</span>
-                <span className="text-[var(--color-text-muted)] truncate flex-1">{c.detail}</span>
+              // The detail wraps under the name on a narrow screen: cut off, it hid why a check failed.
+              <div key={c.name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2 text-xs">
+                <span style={{ color: c.ok ? 'var(--color-status-success)' : 'var(--color-status-failure)' }}>
+                  <span aria-hidden="true">{c.ok ? '✓' : '✗'}</span>
+                  <span className="sr-only">{c.ok ? 'ok' : 'failed'}</span>
+                </span>
+                <span className="font-mono sm:w-48 break-all">{c.name}</span>
+                <span className="text-[var(--color-text-muted)] min-w-0 flex-1 basis-48 break-words">{c.detail}</span>
               </div>
             ))}
           </div>

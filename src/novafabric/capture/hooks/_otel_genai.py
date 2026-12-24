@@ -176,6 +176,8 @@ def extract_request_attributes(
       - ``gen_ai.response.choices``  (defaults to ``[]``)
       - ``gen_ai.usage.input_tokens``  (defaults to 0)
       - ``gen_ai.usage.output_tokens``  (defaults to 0)
+      - ``nova.usage``  (``{}``: no count reported, so both 0s are filler; the
+        hook that reads the reply's usage replaces it)
       - ``endpoint``  (the request URL)
     """
     if not isinstance(body, dict):
@@ -203,6 +205,7 @@ def extract_request_attributes(
         "gen_ai.response.choices": [],
         "gen_ai.usage.input_tokens": 0,
         "gen_ai.usage.output_tokens": 0,
+        "nova.usage": {},
         "endpoint": _url_for_record(url),
     }
 

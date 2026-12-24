@@ -620,6 +620,7 @@ line following the [OpenTelemetry GenAI semantic conventions](https://openteleme
   "gen_ai.response.finish_reasons": ["stop"],
   "gen_ai.usage.input_tokens": 42,
   "gen_ai.usage.output_tokens": 18,
+  "nova.usage": {"input_tokens": 42, "output_tokens": 18, "total_tokens": 60},
   "endpoint": "https://api.openai.com/v1/chat/completions"
 }
 ```
@@ -678,7 +679,7 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (31 rules in pack 0.12.4). Detected
+more vendor tokens (32 rules in pack 0.13.0). Detected
 values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (passwords
 outside a URL, keys without a known shape, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
@@ -810,7 +811,9 @@ Inside the re-spawned process:
 - **Every other tool runs live**: HTTP requests, shell commands, file writes,
   other framework-native tools, undeclared functions and other providers' SDKs are not
   intercepted. The
-  result reports them as `tool_calls_not_interceptable`, and the outbound
+  result reports recorded ones as `tool_calls_not_interceptable`; one that a served model reply
+  asked for and the capsule does not hold is named in `tool_calls_undeclared`, and the replay is then
+  never `faithful` (experimental). It reports the outbound
   IPv4/IPv6 `connect` attempts the replayed process made on Python sockets as `network_connections_live`
   (observed, not blocked). A strict replay fails when one of them goes past
   loopback (divergence `unserved_network`; works today, new in v0.109.0) — after the
@@ -1509,7 +1512,7 @@ not a data migration ([Deployment topologies](architecture/deployment-topologies
 |---|---|---|
 | **Local mode** | The `nova` CLI on one machine: capsules under `$NOVAFABRIC_HOME/capsules/`, the SQLite registry and lineage index in `registry.db`. No server, account, database server or network. | works today |
 | **`nova serve`** | A single-user web dashboard over the local capsule directory. Binds to `127.0.0.1`, needs `--experimental` and the `serve` extra. Not read-only: mutations are confirm-gated and audit-logged. | experimental |
-| **`nova server start`** (server mode) | The multi-user REST API (`/v0/...`): SQLite by default or Postgres, bearer-token auth (OIDC, offline tokens, API keys), RBAC. Capsules reach it through `POST /v0/capsules` or directory indexing. Organizations and workspaces scope the registry tier, not capsule bytes. | experimental |
+| **`nova server start`** (server mode) | The multi-user REST API (`/v0/...`): its data is in SQLite and a capsule directory, also with the opt-in Postgres backend ([what is stored where](ops/server-deployment.md#what-is-stored-where)); bearer-token auth (OIDC, offline tokens, API keys), RBAC. Capsules reach it through `POST /v0/capsules` or directory indexing. Organizations and workspaces scope the registry tier, not capsule bytes. | experimental |
 | **Cluster scale** | Compute nodes append to a local spool; a Go forwarder drains it to NATS JetStream; consumers build indexes off-node. It does not feed the server today. | experimental, partial |
 
 Local mode never requires server mode, Postgres or the cluster components.

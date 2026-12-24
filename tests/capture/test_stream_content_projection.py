@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,9 @@ from novafabric.capture._content_projection import (
 )
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.content_digest import load_or_create_digest_key
+from novafabric.capture.event_recorder import get_current_writer
+from novafabric.capture.hooks import install_all, uninstall_all
+from novafabric.capture.hooks._lifecycle import CaptureWriter, LayerWriter
 
 TEXT = "the user asked about order 4471"
 ENTRY = {"direction": "request", "agent": "card", "input": {"text": TEXT}}
@@ -107,3 +111,37 @@ def test_the_writer_projects_only_what_the_caller_calls_content(
     first, second = (writer.capsule_dir / "vendor.jsonl").read_text().splitlines()
     assert TEXT not in first and "input_digest" in first
     assert json.loads(second) == {"count": 1}
+
+
+def test_a_field_the_adapter_did_not_name_is_kept_only_when_it_is_flat(key_dir: Path) -> None:
+    """A nested value can hold content the adapter did not think of."""
+    entry = {**ENTRY, "meta": {"note": TEXT}, "tags": ["a", "b"], "at": datetime(2027, 1, 2)}
+    stored, _ = apply_stream_content_policy(entry, ("input",), _policy(key_dir, "standard"))
+    block = stored["extensions"][CONTENT_EXT]
+    assert "meta" not in stored and "meta_digest" in block
+    assert (stored["tags"], stored["at"]) == (["a", "b"], datetime(2027, 1, 2))
+
+
+def test_a_cut_list_of_withheld_names_says_how_many_there_were(key_dir: Path) -> None:
+    entry = {f"f{i}": {"text": TEXT} for i in range(70)}
+    block = _projected(entry, _policy(key_dir, "standard"))[0]["extensions"][CONTENT_EXT]
+    assert (len(block["withheld"]), block["withheld_total"]) == (64, 70)
+    assert "f69_digest" in block
+
+
+@pytest.mark.parametrize("through", ["capture", "layer"])
+def test_the_writers_of_the_hooks_pass_on_which_fields_are_content(
+    tmp_path: Path, key_dir: Path, through: str
+) -> None:
+    writer = CapsuleWriter("r1", tmp_path, content_policy=_policy(key_dir, "standard"))
+    writer.open()
+    token = install_all(writer=writer, parent_span_id="0" * 16)
+    try:
+        bound = get_current_writer()
+        assert isinstance(bound, CaptureWriter)
+        sink: Any = bound if through == "capture" else LayerWriter()
+        sink.append_jsonl("vendor.jsonl", dict(ENTRY), content=("input",))
+    finally:
+        uninstall_all(token)
+    stored = (writer.capsule_dir / "vendor.jsonl").read_text()
+    assert TEXT not in stored and "input_digest" in stored

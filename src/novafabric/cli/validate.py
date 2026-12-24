@@ -26,7 +26,7 @@ from novafabric._capsule_incomplete import (
     torn_final_line,
     torn_jsonl_streams,
     torn_stream_message,
-    unparseable_whole_lines,
+    unparseable_line_numbers,
 )
 from novafabric._oneline import visible
 from novafabric.cli._capsule_ref import (
@@ -342,19 +342,24 @@ def _validate_capsule(capsule_dir: Path) -> None:
     # per-line check above. Bounded by capsule_jsonl_streams (at most 64).
     errors.extend(_strict_stream_errors(capsule_dir))
     stream_warnings: list[str] = []
+    lost_lines = 0
     for name in capsule_jsonl_streams(capsule_dir):
         if name in STRICT_STREAM_FILES:
             continue
-        count, first = unparseable_whole_lines(capsule_dir, name)
+        count, numbers = unparseable_line_numbers(capsule_dir, name)
         if count:
+            lost_lines += count
+            more = f" and {count - len(numbers)} more" if count > len(numbers) else ""
             stream_warnings.append(
-                f"{name}: {count} line(s) are not valid JSON (first at line {first})"
+                f"{name}: {count} line(s) are not valid JSON (first at line {numbers[0]}). "
+                f"Not read: line(s) {', '.join(map(str, numbers))}{more}. "
+                "The record of this run is not complete"
             )
 
     _emit_capsule_validated(capsule_dir, errors)
 
     for stream_warning in stream_warnings:
-        console.print(f"[yellow]⚠[/yellow] {safe(stream_warning)}")
+        console.print(f"[yellow]⚠[/yellow] {safe(stream_warning)}", soft_wrap=True)
 
     if errors:
         for err in errors:
@@ -379,6 +384,8 @@ def _validate_capsule(capsule_dir: Path) -> None:
     console.print(
         f"[green]✓[/green] Valid capsule: {safe(manifest.get('run_id'))}  "
         f"status={safe(manifest.get('status'))}"
+        + (f"  not complete: {lost_lines} line(s) not read" if lost_lines else ""),
+        soft_wrap=True,
     )
 
 

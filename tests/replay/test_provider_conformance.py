@@ -157,7 +157,7 @@ def _replay(
     )
 
 
-def _assert_faithful(run: Run, replay: Replay, *, model_calls: int) -> None:
+def _assert_served(run: Run, replay: Replay, *, model_calls: int) -> None:
     assert replay.live == [], "the provider was reached during mocked replay"
     assert replay.exit_code == 0, (replay.output, replay.result)
     assert replay.observed == run.observed
@@ -166,12 +166,28 @@ def _assert_faithful(run: Run, replay: Replay, *, model_calls: int) -> None:
     assert replay.result["model_calls_available"] == model_calls
     assert replay.result["replay_contract"]["model_calls_live"] == 0
     assert replay.result["replay_contract"]["network_connections_live"] == 0
-    assert replay.result["fidelity"]["verdict"] == "faithful"
     assert not Path(run.env["AGENT_OUTSIDE"]).exists(), "the workload tried an external host"
 
 
 def _divergences(replay: Replay) -> list[str]:
     return [d["kind"] for d in replay.result["replay_contract"]["divergences"]]
+
+
+def _assert_faithful(run: Run, replay: Replay, *, model_calls: int) -> None:
+    _assert_served(run, replay, model_calls=model_calls)
+    assert replay.result["fidelity"]["verdict"] == "faithful"
+
+
+def _assert_only_the_unanswered_tool_is_open(replay: Replay, tool: str) -> None:
+    """The workload was asked for *tool* and never answered: replay cannot tell whether it
+    ran, and nothing else keeps this replay from being ``faithful``."""
+    assert replay.result["replay_contract"]["tool_calls_undeclared"] == [
+        {"tool_name": tool, "outcome": "not_known", "count": 1}
+    ]
+    fidelity = replay.result["fidelity"]
+    assert fidelity["verdict"] == "not_compared"
+    assert repr(tool) in fidelity["reason"]
+    assert [c["name"] for c in fidelity["checks"] if c["equal"] is False] == []
 
 
 def _assert_no_key_in(key: str, *roots: Path) -> None:
@@ -253,7 +269,8 @@ def test_openai_compatible_replay_serves_every_call_without_reaching_the_provide
         ["call_fx_1", "get_weather", {"city": "Paris"}]
     ]
     replay = _replay(openai_run, tmp_path / "replays")
-    _assert_faithful(openai_run, replay, model_calls=len(OPENAI_PLAN))
+    _assert_served(openai_run, replay, model_calls=len(OPENAI_PLAN))
+    _assert_only_the_unanswered_tool_is_open(replay, "get_weather")
     _assert_no_key_in(OPENAI_KEY, openai_run.capsule, tmp_path / "replays")
 
 
@@ -458,7 +475,8 @@ def test_gemini_replay_serves_every_call_without_reaching_the_provider(
     assert retried["text"] == "Second try."
     assert failed == {"error": "ServerError", "status": 500}
     replay = _replay(gemini_run, tmp_path / "replays")
-    _assert_faithful(gemini_run, replay, model_calls=6)
+    _assert_served(gemini_run, replay, model_calls=6)
+    _assert_only_the_unanswered_tool_is_open(replay, "get_weather")
     _assert_no_key_in(GEMINI_KEY, gemini_run.capsule, tmp_path / "replays")
 
 
@@ -530,7 +548,7 @@ def test_gemini_records_name_the_model_and_usage(gemini_run: Run) -> None:
         assert record["nova.usage"] == {
             "input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
     # The 429 and the 500 reported no usage.
-    assert "nova.usage" not in records[3] and "nova.usage" not in records[5]
+    assert records[3]["nova.usage"] == records[5]["nova.usage"] == {}
 
 
 def test_gemini_on_an_unregistered_base_url_is_never_reported_faithful(
