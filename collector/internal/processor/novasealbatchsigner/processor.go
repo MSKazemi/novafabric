@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -69,6 +70,13 @@ func (p *novaSealBatchSignerProcessor) Capabilities() consumer.Capabilities {
 func (p *novaSealBatchSignerProcessor) Start(ctx context.Context, _ component.Host) error {
 	if p.signer == nil && p.keystore != nil {
 		s, err := p.keystore.GetActiveSigner(ctx)
+		if errors.Is(err, novaseal.ErrDevKeyInProduction) {
+			// Not even with fail_open: the config asks for signatures, and passing
+			// production batches on unsigned must be a stated choice (local_wal: false).
+			return fmt.Errorf("novaseal_batch_signer: %w: this build has no production signer; "+
+				"set local_wal: false and fail_open: true to forward unsigned, or set "+
+				"NOVAFABRIC_ENV to another name on a development host", err)
+		}
 		if err != nil {
 			if !p.cfg.FailOpen {
 				return fmt.Errorf("novaseal_batch_signer: cannot get a signer: %w", err)

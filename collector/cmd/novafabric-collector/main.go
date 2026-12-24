@@ -69,8 +69,8 @@ and then exit 1 because a pipeline needs a receiver and an exporter.
 "print-config", --help, --version and "components" work.
 
 novaseal_batch_signer options (processors: section): local_wal (dev key in
-$HOME/.novafabric/dev-keys/, refused when NOVAFABRIC_ENV=production), fail_open
-(default false: refuse to start without a signer), keystore_endpoint (refused: not
+$HOME/.novafabric/dev-keys/, refused when NOVAFABRIC_ENV is production or prod),
+fail_open (default false: refuse to start without a signer), keystore_endpoint (refused: not
 usable yet), timeout (per-batch signing deadline, default 5s). send_batch_size,
 cache_ttl and key_rotation_interval are accepted but have no effect yet.
 

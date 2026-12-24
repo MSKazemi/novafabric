@@ -36,6 +36,10 @@ type LocalWALKeystore struct {
 	keyID  string
 }
 
+// ErrDevKeyInProduction is returned when the development key is asked for while
+// NOVAFABRIC_ENV names production.
+var ErrDevKeyInProduction = errors.New("novaseal: the local development key must not be used in production")
+
 // LocalWALConfig configures a [LocalWALKeystore].
 type LocalWALConfig struct {
 	// DevKeysDir overrides the directory used to store the PEM file.
@@ -64,11 +68,10 @@ func NewLocalWALKeystore(cfg LocalWALConfig) *LocalWALKeystore {
 // to DevKeysDir/dev-key.pem (mode 0400), and caches the signer. Subsequent
 // calls return the same signer without re-reading the file.
 //
-// Returns an error if NOVAFABRIC_ENV is set to "production", in any letter case and with
-// surrounding whitespace ignored.
+// Returns [ErrDevKeyInProduction] if NOVAFABRIC_ENV names production (see [IsProductionEnv]).
 func (lw *LocalWALKeystore) GetActiveSigner(_ context.Context) (Signer, error) {
 	if IsProductionEnv(os.Getenv("NOVAFABRIC_ENV")) {
-		return nil, errors.New("novaseal: LocalWALKeystore must not be used in production (NOVAFABRIC_ENV=production)")
+		return nil, fmt.Errorf("%w (NOVAFABRIC_ENV=%q)", ErrDevKeyInProduction, os.Getenv("NOVAFABRIC_ENV"))
 	}
 
 	slog.Warn("novaseal: USING LOCAL DEV KEY — NOT FOR PRODUCTION")
@@ -100,13 +103,14 @@ func (lw *LocalWALKeystore) GetActiveSigner(_ context.Context) (Signer, error) {
 	return lw.generateAndPersist(dir)
 }
 
-// IsProductionEnv reports whether a NOVAFABRIC_ENV value names production. The comparison
-// ignores letter case and surrounding whitespace: the guard used to match only the exact
-// string "production", so NOVAFABRIC_ENV=Production (or "PRODUCTION", or a value with a
+// IsProductionEnv reports whether a NOVAFABRIC_ENV value names production: "production" or
+// "prod", ignoring letter case and surrounding whitespace. The guard used to match only the
+// exact string "production", so NOVAFABRIC_ENV=prod (or "Production", or a value with a
 // trailing newline from a templated env file) let the dev key sign in production with
 // nothing but a WARN.
 func IsProductionEnv(value string) bool {
-	return strings.EqualFold(strings.TrimSpace(value), "production")
+	name := strings.TrimSpace(value)
+	return strings.EqualFold(name, "production") || strings.EqualFold(name, "prod")
 }
 
 // Close is a no-op for LocalWALKeystore. It satisfies the same surface as
