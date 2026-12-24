@@ -392,7 +392,8 @@ Off by default. When on, a request authenticated by an API key **with** a
 workspace binding gets `403`:
 
 - `workspace_binding_invalid` — the bound workspace does not exist (or the
-  workspace store cannot be read: fail closed), or the key manages keys,
+  workspace store cannot be read: fail closed), its name is empty (only a key
+  created without a workspace is unbound), or the key manages keys,
   webhooks or usage and its slug names a workspace in more than one
   organization;
 - `workspace_binding_mismatch` — the request declares another workspace via
