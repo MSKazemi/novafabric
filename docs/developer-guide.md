@@ -2278,13 +2278,14 @@ does not cover (ingested by an earlier version), reported as `inferred_call_coun
 
 ### KG auto-ingest configuration
 
-The `nova serve` background loop polls for new capsules.  Two environment variables
+The `nova serve` background loop polls for new capsules.  Three environment variables
 control its behaviour:
 
 | Variable | Default | Description |
 |---|---|---|
 | `NOVA_KG_INGEST_INTERVAL` | `60` | Poll interval in seconds |
 | `NOVA_KG_PATH` | `<capsule_dir>/.nova/kg/nova_kg.kuzu` (under the `nova serve` capsule directory) | KuzuDB file path. The `nova kg` CLI reads the same variable for `--path`, but its own default is `.nova/kg/nova_kg.kuzu` relative to the **working directory** — set `NOVA_KG_PATH` so both open one graph. |
+| `NOVAFABRIC_KG_WORKER_MAX_MB` | `4096` | Most resident memory (MiB) of one worker process; one over it is stopped. An ingest over a quarter of it goes on in a new worker |
 
 The set of already-ingested capsule directories is persisted in a SQLite sidecar
 (`ingest_tracker.db`) so restarts don't re-process the entire history.  The tracker
