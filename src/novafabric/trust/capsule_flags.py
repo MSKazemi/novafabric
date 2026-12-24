@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -72,8 +73,9 @@ def _seal_flags(capsule_dir: Path) -> dict[str, Any]:
     it even though the signature itself verifies.
     """
     seal_dir = capsule_dir / ".seal"
-    if not seal_dir.is_dir():
-        # unsealed → the three seal axes stay n/a, not fail
+    if not os.path.lexists(seal_dir):
+        # unsealed → the three seal axes stay n/a, not fail. A ``.seal`` that is no
+        # directory is not "unsealed": it is verified, and fails.
         return _removed_seal_flags(capsule_dir)
 
     # Verification is self-contained (ADR-0297 S2), as in `nova verify`: the

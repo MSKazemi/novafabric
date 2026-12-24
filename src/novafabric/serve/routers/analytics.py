@@ -54,13 +54,6 @@ _FAILED_STATUSES_SQL = "status IS NOT NULL AND status != 'success'"
 #: sample. It is still the exact percentile of what was measured.
 MIN_PERCENTILE_SAMPLES = 20
 
-#: SQLite page cache of the connections that read the window, in KiB. The queries walk
-#: a date index and fetch one row per entry. When the rows were not stored in date order
-#: (an import, a reindex) neighbouring entries lie on different pages, and with SQLite's
-#: 2 MB default a table larger than that is read from disk about once per row. An upper
-#: bound, not a reservation: a small index uses only the pages it has.
-PAGE_CACHE_KIB = 16 * 1024
-
 
 def _percentile(sorted_values: list[float], q: float) -> float | None:
     """Linear-interpolation percentile on an already-sorted list; None when empty."""
@@ -210,11 +203,12 @@ def build_analytics_router(
             aggregate_runs_daily,
             capsule_paths_in_window,
             durations_by_bucket,
+            widen_page_cache,
         )
 
         def _connect() -> sqlite3.Connection:
             conn = get_connection(db_path)
-            conn.execute(f"PRAGMA cache_size = -{PAGE_CACHE_KIB}")
+            widen_page_cache(conn)
             return conn
 
         # Outside the watermark cache: a seal can break while no index row changes.

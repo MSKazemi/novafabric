@@ -77,6 +77,8 @@ from novafabric.capsule._manifest_write import (
 from novafabric.query.cache import RunDateStore
 from novafabric.registry.runs_cache import (
     count_cached_runs,
+    has_cached_runs,
+    widen_page_cache,
 )
 from novafabric.registry.runs_cache import (
     query_runs as _query_runs_cache,
@@ -960,7 +962,7 @@ def _list_evidence_bundles(
     regular = [
         p for p in evidence_dir.glob("*.zip") if is_capsule_regular_file(evidence_dir, p.name)
     ]
-    all_paths = sorted(regular, key=lambda p: p.lstat().st_mtime, reverse=True)
+    all_paths = sorted(regular, key=lambda p: (p.lstat().st_mtime, p.name), reverse=True)
     total = len(all_paths)
     paths = all_paths if limit is None else all_paths[:limit]
 
@@ -2444,8 +2446,9 @@ def create_app(
             next_cursor: str | None = None
             _conn = get_connection(db_path)
             init_schema(_conn)
+            widen_page_cache(_conn)
             try:
-                if count_cached_runs(_conn) > 0:
+                if has_cached_runs(_conn):
                     page, total = _query_runs_cache(
                         _conn, limit=limit, offset=offset,
                         since=since, until=until, status=status, q=q,
@@ -2911,8 +2914,9 @@ def create_app(
             # Whole sqlite lifecycle inside the worker thread (B4).
             _conn = get_connection(db_path)
             init_schema(_conn)
+            widen_page_cache(_conn)
             try:
-                if count_cached_runs(_conn) > 0:
+                if has_cached_runs(_conn):
                     # Fast path: true keyset — the decoded (created_at, run_id)
                     # cursor seeks directly in the index (O(page)); no
                     # cursor→OFFSET COUNT(*) conversion (ADR-0199).
@@ -3461,21 +3465,19 @@ def create_app(
         from novafabric.trust.novaseal.capsule_verify import verify_capsule
         from novafabric.trust.novaseal.manifest_digest import report_digest_fields
 
-        log_file = seal_dir / "log-entry.json"
         capsule_id = ""
-        if log_file.exists():
-            try:
-                entry = _json.loads(
-                    read_capsule_text(
-                        cdir,
-                        ".seal/log-entry.json",
-                        operation="nova serve",
-                        max_bytes=_SEAL_LOG_ENTRY_MAX_BYTES,
-                    )
+        try:
+            entry = _json.loads(
+                read_capsule_text(
+                    cdir,
+                    ".seal/log-entry.json",
+                    operation="nova serve",
+                    max_bytes=_SEAL_LOG_ENTRY_MAX_BYTES,
                 )
-                capsule_id = entry.get("entry", {}).get("capsule_id", "")
-            except Exception:
-                pass
+            )
+            capsule_id = entry.get("entry", {}).get("capsule_id", "")
+        except Exception:  # noqa: BLE001 — absent or unusable: the check below says which
+            pass
 
         try:
             # The same function `nova verify <capsule-dir>` reports from (audit
@@ -4324,7 +4326,7 @@ def create_app(
             if exc.status_code == 403:
                 raise  # present but refused: not the same as absent
             return None
-        if not (cdir / ".seal").is_dir():
+        if not os.path.lexists(cdir / ".seal"):
             return None
         # verify_capsule opens the configured log only if it already exists.
         # NovaSeal(...) opened it for writing and so created merkle_db on a
@@ -4618,12 +4620,13 @@ def create_app(
 
         # A read answer that sends nothing, so it says so beside the events.
         seal = await asyncio.to_thread(broken_seal, cdir)
+        skipped: dict[str, int] = {}
         try:
             from novafabric.lineage._openlineage import (  # noqa: PLC0415
                 build_events_from_capsule,
                 unexportable_reason,
             )
-            events = build_events_from_capsule(cdir)
+            events = build_events_from_capsule(cdir, skipped=skipped)
             reason = None if events else unexportable_reason(cdir)
         except Exception as exc:  # noqa: BLE001
             return {
@@ -4648,6 +4651,7 @@ def create_app(
             "run_id": run_id,
             "event_count": len(events),
             "events": events,
+            "skipped_lines": sum(skipped.values()),
             **seal.fields(),
         }
 
@@ -5244,6 +5248,7 @@ def create_app(
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
+        warnings: list[str] = []
         # Write the YAML to a tmp file so the existing validator (which expects a Path) can read it.
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tmp:
             tmp.write(body.spec_yaml)
@@ -5266,7 +5271,11 @@ def create_app(
 
             try:
                 result = register_asset(
-                    spec, tmp_path, db_path=db_path, actor=f"serve:{actor_fp}"
+                    spec,
+                    tmp_path,
+                    db_path=db_path,
+                    actor=f"serve:{actor_fp}",
+                    warn=warnings.append,
                 )
             except (DuplicateAssetError, RegistrationStatusError) as e:
                 # A declared non-development status is refused, never downgraded
@@ -5297,7 +5306,8 @@ def create_app(
             actor_token_fp=actor_fp,
             extra={"asset_id": result.get("id")},
         )
-        return {"ok": True, "asset": _strip_spec(result)}
+        registered: dict[str, Any] = {"ok": True, "asset": _strip_spec(result)}
+        return {**registered, "warnings": warnings} if warnings else registered
 
     @app.post("/api/assets/register-from-yaml")
     async def register_asset_from_yaml_endpoint(
@@ -5340,6 +5350,7 @@ def create_app(
             return result
 
         args: dict[str, Any] = {"spec_yaml_len": len(spec_yaml)}
+        warnings: list[str] = []
         try:
             with _tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
                 f.write(spec_yaml)
@@ -5348,9 +5359,16 @@ def create_app(
                 spec = validate_spec(tmp)
                 args = {"name": spec.name, "version": spec.version}
                 register_asset(
-                    spec, spec_path=tmp, db_path=db_path, actor=f"serve:{actor_fp}"
+                    spec,
+                    spec_path=tmp,
+                    db_path=db_path,
+                    actor=f"serve:{actor_fp}",
+                    warn=warnings.append,
                 )
-                return _audited({"ok": True, "name": spec.name}, args)
+                registered: dict[str, Any] = {"ok": True, "name": spec.name}
+                if warnings:
+                    registered["warnings"] = warnings
+                return _audited(registered, args)
             finally:
                 tmp.unlink(missing_ok=True)
         except SpecValidationError as exc:
@@ -5945,6 +5963,7 @@ def create_app(
             raise refused(404, f"Asset '{asset_id}' not found.", asset_id)
 
         name, version = row["name"], row["version"]
+        warnings: list[str] = []
 
         try:
             result = approve_asset(
@@ -5956,6 +5975,7 @@ def create_app(
                 # body.actor is a label anyone with the token can choose; the
                 # evidence entry names the credential (review serve-07).
                 authenticated_as=f"serve:{actor_fp}",
+                warn=warnings.append,
             )
         except AssetNotFoundError as e:
             raise refused(404, str(e), f"{name}@{version}") from e
@@ -5968,7 +5988,8 @@ def create_app(
             cli_equivalent=f"nova approve {name}@{version} --role {body.role}",
             actor_token_fp=actor_fp,
         )
-        return {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
+        approved = {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
+        return {**approved, "warnings": warnings} if warnings else approved
 
     # ---------- Layer B: Forensic replay ----------
 
@@ -6308,6 +6329,37 @@ def create_app(
                 error="refused: capsule is sealed",
             )
             raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
+
+        # Holds and WORM locks keep the bytes as they are, as in the delete routes.
+        from novafabric.server.capsule_delete import (  # noqa: PLC0415
+            DeleteBlockedError,
+            check_rewritable,
+        )
+
+        try:
+            await asyncio.to_thread(check_rewritable, cdir, locations=hold_locations)
+        except DeleteBlockedError as e:
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=f"refused: {e.code}",
+            )
+            # A WORM database is a server path, so its message stays in the log.
+            text = (
+                client_error_text(
+                    e,
+                    where="POST /api/runs/{run_id}/redact",
+                    message="Change blocked: a WORM database cannot be read.",
+                )
+                if e.code == "worm_state_unavailable"
+                else str(e)
+            )
+            raise HTTPException(
+                status_code=409, detail=f"{text} Nothing was changed."
+            ) from e
 
         # Digests of the sealed bytes are still in capsule.yaml; only the CLI
         # finishes that, so nothing is redacted over them here.
@@ -8421,7 +8473,8 @@ def create_app(
         not a NovaSeal log.
 
         ``capsule_included`` (with ``capsule_id``): whether a seal entry's
-        ``capsule_id`` equals the given value exactly — never a pattern match.
+        ``capsule_id`` equals the given value exactly — never a pattern match. ``null``
+        when no entry that can be read does and one cannot be read: it may be that one.
         """
         return await asyncio.to_thread(_verify_seal_log_read_only, capsule_id)
 
@@ -8438,6 +8491,7 @@ def create_app(
         )
         from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
             MerkleError,
+            UnreadableEntryError,
             open_existing_merkle_log,
         )
 
@@ -8482,7 +8536,12 @@ def create_app(
             )
         try:
             result = log.verify_consistency()
-            included = log.has_entry_for_capsule_id(capsule_id) if capsule_id else None
+            included: bool | None = None
+            if capsule_id:
+                try:
+                    included = log.has_entry_for_capsule_id(capsule_id)
+                except UnreadableEntryError as exc:
+                    logger.warning("seal_log_verify_unreadable_entry", extra={"reason": str(exc)})
         except sqlite3.DatabaseError as exc:
             raise HTTPException(
                 status_code=422, detail=withheld_text(
@@ -8576,8 +8635,9 @@ def create_app(
         A batch is marked in *tracker* only after its worker closed the store
         cleanly. A failed batch raises with the earlier outcomes kept.
         """
-        for start in range(0, max(len(dirs), 1), _KG_INGEST_BATCH):
-            batch = {str(d): d for d in dirs[start:start + _KG_INGEST_BATCH]}
+        pending = dirs
+        while True:
+            batch = {str(d): d for d in pending[:_KG_INGEST_BATCH]}
             reply = await _kg_call("ingest", {"dirs": list(batch)})
             for item in reply["items"]:
                 cdir = batch[item["dir"]]
@@ -8598,7 +8658,10 @@ def create_app(
                 outcomes.append((cdir, item))
             if reply["stopped"]:
                 return False
-        return True
+            # A worker can answer for fewer capsules, to free its memory: a new one goes on.
+            pending = pending[len(reply["items"]) or len(batch):]
+            if not pending:
+                return True
 
     def _log_kg_outcomes(outcomes: list[tuple[Path, dict[str, Any]]]) -> None:
         for cdir, item in outcomes:

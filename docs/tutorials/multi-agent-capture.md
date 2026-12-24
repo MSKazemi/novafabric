@@ -91,7 +91,9 @@ OLLAMA_HOST=http://localhost:9900 nova capture python agent_a.py
 Both agents' LLM calls flow through the same proxy, which records them into **its
 own** capsule (`--capsule-dir`, else `$NOVAFABRIC_CAPSULE_DIR`, else an
 auto-allocated `./.novafabric/runs/<ulid>`). Each `nova capture` also writes its
-own capsule for its process — so you get three capsules in all.
+own capsule for its process — so you get three directories in all. The proxy's holds only
+the recorded calls: it has no `capsule.yaml`, so `nova validate` calls it an incomplete
+capsule.
 
 ---
 
@@ -124,7 +126,8 @@ subprocess.run(
 )
 ```
 
-Agent B's capsule records its parent run ID. The lineage graph shows the full tree:
+Once this is wired, Agent B's capsule will record its parent run ID and the lineage graph
+will show the full tree (**planned**; today neither happens for a plain `nova capture`):
 
 ```
 orchestrator run (A)
@@ -133,7 +136,7 @@ orchestrator run (A)
     └── reviewer run (D)      triggered by A
 ```
 
-And you can query: "show me everything that ran as part of orchestrator run A" —
+You will then be able to query: "show me everything that ran as part of orchestrator run A" —
 across all processes, all machines, all timing.
 
 The schema fields and env-var contract are shipped (ADR-0039); wiring them into the

@@ -66,8 +66,6 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Final, Sequence
 
-import httpx
-
 from novafabric.proxy._url import redacted_url
 
 logger = logging.getLogger(__name__)
@@ -373,6 +371,9 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
             status, returns a PKIStatus other than granted/grantedWithMods,
             or returns a nonce that does not match the request nonce.
     """
+    # Only a request needs it, and every sealed run imports this module.
+    import httpx  # noqa: PLC0415
+
     # Imported here: rekor_client imports the novaseal package, which imports this module.
     from novafabric.promote.rekor_client import tsa_refusal  # noqa: PLC0415
     from novafabric.trust.novaseal.sigstore_signer import air_gapped  # noqa: PLC0415

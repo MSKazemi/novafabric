@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_KG_PATH = ".nova/kg/nova_kg.kuzu"
 _DEFAULT_ALIAS_DB_PATH = ".nova/kg/alias.db"
 _DEFAULT_QUEUE_DB_PATH = ".nova/kg/review_queue.db"
+_ENTITY_TYPES = ("model", "agent", "tool", "endpoint", "mcp_server")
 
 _KgPathArg = Annotated[
     str,
@@ -749,6 +750,13 @@ def kg_alias_list_cmd(
 # ---------------------------------------------------------------------------
 
 
+def _check_entity_type(value: str) -> str:
+    """Refuse a type no lookup asks for: the alias would be stored and never found."""
+    if value not in _ENTITY_TYPES:
+        raise typer.BadParameter(f"{value!r} is not one of {', '.join(_ENTITY_TYPES)}")
+    return value
+
+
 @alias_app.command("register")
 def kg_alias_register_cmd(
     alias: Annotated[
@@ -761,11 +769,18 @@ def kg_alias_register_cmd(
     ],
     entity_type: Annotated[
         str,
-        typer.Option("--type", "-t", help="Entity type: model|agent|tool|endpoint|mcp_server"),
+        typer.Option(
+            "--type",
+            "-t",
+            callback=_check_entity_type,
+            help="Entity type: model|agent|tool|endpoint|mcp_server",
+        ),
     ] = "model",
     confidence: Annotated[
         float,
-        typer.Option("--confidence", "-c", help="Confidence score (0.0–1.0)."),
+        typer.Option(
+            "--confidence", "-c", min=0.0, max=1.0, help="Confidence score (0.0–1.0)."
+        ),
     ] = 1.0,
     alias_db: _AliasDBAr = _DEFAULT_ALIAS_DB_PATH,
 ) -> None:
@@ -779,6 +794,8 @@ def kg_alias_register_cmd(
       nova kg alias register "my-agent" "my-company/my-agent-v2" --type agent
     """
     require_local_path(alias_db, "--alias-db")
+    if not alias.strip() or not canonical.strip():
+        raise typer.BadParameter("the alias and the canonical name must not be empty")
     from datetime import datetime, timezone
 
     from novafabric.kg.alias_resolver import AliasEntry, AliasTableResolver

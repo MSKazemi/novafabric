@@ -117,15 +117,21 @@ python examples/typescript-ai-sdk/run.py /tmp/typescript-ai-sdk
 ```
 
 NovaFabric's own tests do not run Node: they run that script with recorded exports in place of the
-agent.
+agent. The script was run with real Node on 2026-12-24 (Node 22.24.0, npm 10.9.9, NovaFabric
+commit `9ed729c35bb`), and all nine steps passed.
 
 ## Cost measured
 
 The same two-request tool turn took a median of 3.78 ms with telemetry off and 5.70 ms with
 telemetry on **and flushed after every turn**, over 40 pairs, on one machine with a loopback
 model and collector. The collector replied at once, so ingest time is not included. Only the
-medians were kept, not the single timings or their spread. This is not a benchmark. One turn exported 4 to 10 KB. For ingest time and the 16 MiB body limit, see the
+medians were kept, not the single timings or their spread. This is not a benchmark. One turn
+exported 4 to 10 KB. For ingest time and the 16 MiB body limit, see the
 [user guide](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
+
+In the example's run with real Node, the agent process peaked at 121 MiB of memory with telemetry
+off and 122 MiB with it on. That is one run of each, so the difference is not a measured cost. The
+memory of `nova serve` was not measured.
 
 ## The fixture
 

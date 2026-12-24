@@ -24,6 +24,7 @@ from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
 from novafabric._safe_path import capsule_ref_path
+from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
 from novafabric.cli._sealed_output import refuse_chosen_directory
@@ -288,7 +289,7 @@ def _register_from_file(spec_path: Path, db_path: Path | None) -> Outcome:
 
     try:
         spec = validate_spec(spec_path)
-        register_asset(spec, spec_path=spec_path, db_path=db_path)
+        register_asset(spec, spec_path=spec_path, db_path=db_path, warn=print_warning)
     except SpecValidationError as exc:
         console.print(f"  [red]Validation error:[/red] {escape(str(exc))}")
         return "failed"

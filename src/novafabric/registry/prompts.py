@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric.capture.key_notice import Warn, credential_warning, log_warning
 from novafabric.registry.store import (
     get_connection,
     get_read_connection,
@@ -301,6 +302,7 @@ def register_prompt_version(
     db_path: Path | None = None,
     *,
     actor: str = "",
+    warn: Warn = log_warning,
 ) -> tuple[dict[str, Any], bool]:
     """Register a new immutable prompt version (or return the existing one).
 
@@ -321,6 +323,9 @@ def register_prompt_version(
     :class:`~novafabric.registry.service.VersionReuseError`, and the insert writes
     a ``register`` history row bound to the new row id and spec digest, with
     *actor* as ``changed_by``, in the same transaction.
+
+    The text is stored as written: the content hash covers it. When a new version
+    looks like it holds a credential, *warn* gets a message naming the field.
     """
     from novafabric.registry.service import (  # noqa: PLC0415 — service is heavy
         REGISTRATION_STATUS,
@@ -419,7 +424,12 @@ def register_prompt_version(
                 spec_sha256=spec_digest(spec_json),
             )
             conn.commit()
-            return asset.model_dump(mode="json", exclude=dump_exclude), True
+            stored = asset.model_dump(mode="json", exclude=dump_exclude)
+            if notice := credential_warning(
+                stored, kept_in="the registry and every export of the prompt"
+            ):
+                warn(notice)
+            return stored, True
         raise PromptRegistrationError(
             f"Could not register prompt '{prompt_id}' after "
             f"{_REGISTER_RETRIES} attempts (concurrent writers)."

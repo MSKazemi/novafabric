@@ -127,15 +127,20 @@ def _cache_conn(db_path: Path) -> Any | None:
     """
     import sqlite3
 
-    from novafabric.registry.runs_cache import count_cached_runs, ensure_runs_cache
+    from novafabric.registry.runs_cache import (
+        ensure_runs_cache,
+        has_cached_runs,
+        widen_page_cache,
+    )
 
     if sealed_capsule_containing(db_path) is not None:
         return None  # building the cache writes: the caller reads the capsules instead
     try:
         con = sqlite3.connect(str(db_path))
         con.row_factory = sqlite3.Row
+        widen_page_cache(con)
         ensure_runs_cache(con)
-        if count_cached_runs(con) == 0:
+        if not has_cached_runs(con):
             con.close()
             return None
         return con
@@ -159,22 +164,20 @@ def _summaries_from_cache(
     ``limit`` newest rows (ADR-0199) — aggregate reports must not use this
     helper; they call the SQL aggregate functions in ``runs_cache`` instead.
     """
-    from novafabric.registry.runs_cache import query_runs
+    from novafabric.registry.runs_cache import query_runs_page
 
     con = _cache_conn(db_path)
     if con is None:
         return None
     try:
-        rows, _ = query_runs(
+        return query_runs_page(
             con,
             limit=limit,
-            offset=0,
             since=from_ts,
             until=to_ts,
             status=status,
             agent=agent,
         )
-        return rows
     except Exception:  # noqa: BLE001
         return None
     finally:
@@ -346,12 +349,15 @@ def report_run_history_page(
     limit: int = 1000,
     after: tuple[str | None, str] | None = None,
     seals: SealListing | None = None,
+    *,
+    with_total: bool = True,
 ) -> tuple[list[str], list[dict[str, Any]], tuple[str | None, str] | None, int | None]:
     """Keyset-paged run history (ADR-0199 rule 2).
 
     Returns ``(columns, rows, next_after, total)``. ``next_after`` is the
     ``(created_at, run_id)`` position of the last returned row when a further
-    page may exist, else ``None``. Falls back to the (bounded) filesystem path
+    page may exist, else ``None``. ``with_total=False`` leaves the total ``None``
+    and saves the count, which reads every match again. Falls back to the (bounded) filesystem path
     when the cache is unavailable: offset-free, one page, so ``next_after`` is
     ``None`` there even when ``total``, of the runs read, is larger than the page.
     """
@@ -361,17 +367,19 @@ def report_run_history_page(
         cols, rows = _run_history_table(found[:limit], seals)
         return cols, rows, None, len(found)
     try:
-        from novafabric.registry.runs_cache import query_runs
+        from novafabric.registry.runs_cache import query_runs, query_runs_page
 
-        raw, total = query_runs(
-            con,
-            limit=limit,
-            since=from_ts,
-            until=to_ts,
-            status=status,
-            agent=agent,
-            after=after,
-        )
+        total: int | None = None
+        if with_total:
+            raw, total = query_runs(
+                con, limit=limit, since=from_ts, until=to_ts, status=status, agent=agent,
+                after=after,
+            )
+        else:
+            raw = query_runs_page(
+                con, limit=limit, since=from_ts, until=to_ts, status=status, agent=agent,
+                after=after,
+            )
     finally:
         con.close()
     cols, rows = _run_history_table(raw, seals)
@@ -436,6 +444,7 @@ def iter_run_history_csv(
             limit=page_size,
             after=after,
             seals=seals,
+            with_total=False,
         )
         if previous and after and _keyset_order(after) >= _keyset_order(previous):
             # Raise, so the download fails: going on could stream for ever, and

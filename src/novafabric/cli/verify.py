@@ -17,7 +17,12 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
-from novafabric.cli._capsule_ref import CapsuleRefError, capsule_path_field, resolve_capsule_ref
+from novafabric.cli._capsule_ref import (
+    CapsuleRefError,
+    UnfinishedCapsuleRefError,
+    capsule_path_field,
+    resolve_capsule_ref,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -452,6 +457,8 @@ def verify_cmd(
         if not os.path.lexists(target):
             try:
                 found = resolve_capsule_ref(capsule_dir)
+            except UnfinishedCapsuleRefError as exc:
+                found = exc.path  # reported below, as the same run named by its path is
             except CapsuleRefError as exc:
                 detail = str(exc)
         if found is None:

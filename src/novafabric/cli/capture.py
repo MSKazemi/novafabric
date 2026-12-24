@@ -662,8 +662,9 @@ def capture_cmd(
             )
             if skipped := result.otel_genai_skipped_lines:
                 console.print(
-                    f"[yellow]![/yellow] {skipped} record line{'' if skipped == 1 else 's'} "
-                    f"could not be read and ha{'s' if skipped == 1 else 've'} no span",
+                    f"[yellow]![/yellow] {escape(skipped)} record "
+                    f"line{'' if skipped == 1 else 's'} could not be read "
+                    f"and ha{'s' if skipped == 1 else 've'} no span",
                     soft_wrap=True,
                 )
 
@@ -676,8 +677,8 @@ def capture_cmd(
     if require_replayable and not fully_replayable:
         console.print(
             "[red]✗[/red] --require-replayable: the capsule is not fully replayable "
-            f"(exit {REQUIRE_REPLAYABLE_EXIT}); the workload ran and the capsule was "
-            "written",
+            f"(exit {escape(REQUIRE_REPLAYABLE_EXIT)}); the workload ran and the capsule "
+            "was written",
             soft_wrap=True,
         )
         raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)

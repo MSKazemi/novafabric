@@ -69,6 +69,11 @@ def test_binding_fails_when_entries_cannot_be_read(added: tuple[Path, Path]) -> 
     directory.chmod(0o444)
 
     binding = capsule_binding(capsule, dsse)
+    code, report = _verify(capsule)
 
     assert binding.ok is False
     assert any("cannot list the directory 'extra'" in e for e in binding.errors)
+    assert code == 1 and report["valid"] is False
+    assert report["binding_errors"] == list(binding.errors)
+    # The search for links could not look there either, and says so.
+    assert any("not looked for" in e for e in report["errors"]), report["errors"]

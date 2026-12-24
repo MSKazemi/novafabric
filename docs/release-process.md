@@ -66,6 +66,7 @@ first requires `ci.yml` and the other mandatory release checks on the tagged com
   < 2.0 s over 30 rounds).
 - **`golden-capsule`** — builds the wheel, installs it into a clean venv and runs from it
   the EvidenceLab walkthrough (zero-key, then `--profile signed-offline --require-verified`),
+  which also plants made-up keys in a run's inputs and fails if any file it writes holds one,
   the replay-fidelity oracles in `tests/replay/fidelity`, and one test that mocked replay of
   a default-level capsule never reports success. It adds up the replay-fidelity tests' own
   durations (`scripts/check_corpus_budget.py`): a warning at five minutes, a failure at seven
@@ -183,8 +184,8 @@ not stamped yet (**planned**).
 
 ### The image gate: scan the candidate before any production tag exists (experimental)
 
-*Status: experimental. The ordering below is implemented and covered by tests, but no tag run has
-executed it yet; the first tag run after it lands is its first real execution.*
+*Status: experimental. Covered by tests, and executed by tag runs: the v0.122.0 run
+([51460417548](https://github.com/MSKazemi/novafabric/actions/runs/51460417548)) passed every step in the order below.*
 
 The gated workflow is `.github/workflows/release-image.yml`. It replaces `publish-image.yml`, which
 published every release up to and including v0.109.0 and pushed the image before scanning it. The
@@ -303,17 +304,10 @@ The scanner is pinned by hand to trivy `v0.76.2` in `.github/actions/scan-candid
 (an action input that Dependabot does not bump); before the gate the action's default, `v0.70.0`,
 ran. A bump is a manual change that the `image-gate` job must pass.
 
-What is **not** yet proven (it executes for the first time in a real tag run): the copy to GHCR and
-to Docker Hub (including a tagless copy and the first push of a never-seen package), the
-classification of a missing tag as "not found" (the script reads imagetools' `: not found` message
-suffix; real GHCR and Docker Hub wording is unverified, and a mismatch would fail the release
-closed rather than pass it), `cosign sign` and the attestation on the promoted digest, the run time
-of the copy for the real image, the
-automatic `scanned-…` stage-tag retry against a real registry, and the `release` environment: the
-expression that gives a scan-only run no environment (it evaluates
-to an empty name; GitHub's documentation does not state how an empty name is treated, so the first
-branch dispatch shows it; the production steps are skipped on such a run by their own conditions
-either way).
+The v0.122.0 tag run ([51460417548](https://github.com/MSKazemi/novafabric/actions/runs/51460417548)) copied the scanned
+digest to GHCR and to Docker Hub, signed and attested it, and moved the tags. What no run is
+recorded to have shown: the first push of a never-seen package, the automatic `scanned-…` stage-tag
+retry against a real registry, and a moving tag left in place because it points at a newer version.
 The `image-gate` job in `release-toolchain.yml` exercises the gate, the evidence check and the
 promotion on every pull request that touches the publish path, but only against fixtures and local
 registries. Its run on a GitHub-hosted runner
@@ -506,7 +500,9 @@ comes from runs on `main`. A release of an older line, off `main`, is refused by
 
 ### What the release gate requires (experimental)
 
-*Status: experimental. Covered by offline tests; no tag run has executed it yet.*
+*Status: experimental. Covered by offline tests, and executed by tag runs: the v0.122.0 gate
+([run 51460417548](https://github.com/MSKazemi/novafabric/actions/runs/51460417548)) found all nine checks below passed on the tagged commit. The wheel
+smoke that three of the workflows also wait for is newer, and no tag run has executed it yet.*
 
 The `ci-green` job of `release.yml`, `publish-pypi.yml`, `release-image.yml` and
 `publish-chart.yml` (`.github/workflows/require-green-ci.yml`, `scripts/require_green_ci.py`)
@@ -654,15 +650,15 @@ them; the hash file is not signed
 clean runner, and needs no manual step. Its daily run takes the latest GitHub Release: it downloads
 the wheel and sdist from PyPI, the image digest from GHCR and the chart from the OCI registry, checks
 their hashes, signatures and attestations against the tag and its commit, compares the chart with the
-tagged source and checks that it deploys that image. From v0.116.0 (**experimental**: v0.116.0 is the first tag to run it, and no check of its chart signature is recorded yet) the chart must also carry the signature and attestation `publish-chart.yml` makes for its
+tagged source and checks that it deploys that image. From v0.116.0 (**experimental**; [recorded result](release-manifest.md#signed-helm-chart-experimental)) the chart must also carry the signature and attestation `publish-chart.yml` makes for its
 OCI digest; a chart of an earlier release is checked against the source only. A separate job with no token installs the wheel
 and runs `nova --version` in the image. When everything passes and the Release has no manifest
 yet, it signs `release-manifest.json` keyless and attaches it with its Sigstore bundle
 ([Release manifest](release-manifest.md#signed-manifest-on-the-github-release-experimental)).
 It also builds the Compose bundle from the tag, pinned to the checked image digest, deploys it
 on the runner with Docker Compose (`scripts/compose_bundle_smoke.py`: start, auth, a sealed
-capture, restart and persistence), upgrades to it from the previous release's signed bundle and
-rolls back (`--upgrade-from`, the bundle README's steps), and only then signs and attaches
+capture, restart and persistence), upgrades to it from the previous release's signed bundle,
+rolls back and restores the pre-upgrade backup (`--upgrade-from`, the bundle README's steps), and only then signs and attaches
 `novafabric-compose-<version>.tar.gz` the same way
 ([Installation](installation.md#compose-release-bundle-experimental)).
 

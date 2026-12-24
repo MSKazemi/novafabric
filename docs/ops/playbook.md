@@ -186,10 +186,10 @@ configured. The signature and attestation above are made for the GHCR reference.
 
 The chart of v0.115.0 and earlier is not signed and has no attestation of its own. Pin its OCI
 digest, and check the file against the signed release manifest (**experimental**). From v0.116.0,
-`publish-chart.yml` also signs the digest and attests its provenance (**experimental**: no release
-has run it yet, so the commands are in
-[Release manifest](../release-manifest.md#signed-helm-chart-experimental), not recorded as run
-here). Steps 1 to 3 were run for this page with Helm v3.22.1; step 4 was not.
+`publish-chart.yml` also signs the digest and attests its provenance (**experimental**;
+the commands and a recorded result are in
+[Release manifest](../release-manifest.md#signed-helm-chart-experimental)).
+Steps 1 to 3 were run for this page with Helm v3.22.1; step 4 was not.
 
 1. `helm pull oci://ghcr.io/mskazemi/charts/novafabric --version 0.110.0` prints a `Digest:` line.
    Compare it with the expected chart digest.

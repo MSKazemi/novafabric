@@ -347,6 +347,9 @@ is checked against the allowed roots keeps its **400**.
 `POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
 
+It also answers **409** and writes nothing while a legal hold is active in any registry, a WORM lock is
+on the run, or one of the two cannot be read (experimental).
+
 `POST /api/runs/{run_id}/redact` rewrites the capsule in place, so its body takes `confirmed` and nothing
 else: a field it does not know (`dry_run`, say) is refused with **422** and nothing is redacted. The scan
 runs off the event loop, one at a time per run: a second request for a run whose redaction is still
@@ -1131,7 +1134,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/lineage/provenance/{ref:path}` | What a ref was derived from. Bare refs and `known` as for blast radius. |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | The runs a run was replayed from. `known` is `false` when the run is not in the graph. |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |
-| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. |
+| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. `skipped_lines` counts the lines of `lineage.jsonl` that could not be read and are not in the events. |
 
 ## Evidence & audit  (9)
 

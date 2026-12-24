@@ -21,12 +21,13 @@ from typing import Any
 
 import pytest
 
-from novafabric.cli.introspect import command_paths
+from novafabric.cli.introspect import command_paths, root_command, subcommands
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GENERATED_TS = (
     REPO_ROOT / "ui/dashboard/src/components/dashboard/commands/generatedCommands.ts"
 )
+CURATED_TS = GENERATED_TS.with_name("commandRegistry.ts")
 GENERATOR = REPO_ROOT / "ui/dashboard/scripts/gen-command-registry.py"
 
 
@@ -116,6 +117,73 @@ def test_a_command_the_short_form_cannot_hold_is_refused() -> None:
     command = gen.build_commands()[0]
     with pytest.raises(ValueError, match="does not survive the short form"):
         gen.compact_command({**command, "nativeTabNote": "a key the short form has no place for"})
+
+
+def _curated_offenders(text: str) -> tuple[int, list[str]]:
+    """How many curated entries *text* holds, and what they name that the CLI lacks.
+
+    The dashboard drops such an option before it shows the command, so nobody sees it
+    there; the description beside it is shown, and was wrong in the same entries.
+    """
+    gen = _generator()
+    root = root_command()  # slow: built once, not per entry
+    table = text.split("const CURATED_COMMANDS", 1)[1].split("\n];\n", 1)[0]
+    blocks = re.split(r"\n  \{\n    id: ", table)[1:]
+    offenders: list[str] = []
+    for block in blocks:
+        name = re.search(r"\n    name: '([^']+)'", block)
+        assert name, block[:80]
+        node: Any = root
+        for word in name[1].split()[1:]:
+            node = (subcommands(node) or {}).get(word)
+        if node is None:
+            offenders.append(f"{name[1]}: no such command")
+            continue
+        real = [f for f in map(gen.make_field, node.params) if f]
+        options = {f["flag"]: f for f in real if not f.get("positional")}
+        arguments: list[str] = []
+        for field in re.split(r"\{\s*key: ", block)[1:]:
+            key = field.split("'")[1]
+            if "positional: true" in field:
+                arguments.append(key)
+                continue
+            own_flag = re.search(r"\bflag: '([^']+)'", field)
+            flag = own_flag[1] if own_flag else f"--{key}"
+            if "runnerOption: true" in field:
+                flag = "--runner-option"
+            option = options.get(flag)
+            if option is None:
+                offenders.append(f"{name[1]}: no option {flag}")
+                continue
+            choices = re.search(r"\boptions: \[([^\]]*)\]", field)
+            if choices and "options" in option:
+                wrong = set(re.findall(r"'([^']*)'", choices[1])) - set(option["options"])
+                offenders += [f"{name[1]}: {flag} does not accept {w}" for w in sorted(wrong)]
+        taken = [f["key"] for f in real if f.get("positional")]
+        if arguments != taken:
+            offenders.append(f"{name[1]}: arguments {arguments}, the CLI takes {taken}")
+    return len(blocks), offenders
+
+
+def test_curated_entries_name_only_what_the_command_has() -> None:
+    text = CURATED_TS.read_text(encoding="utf-8")
+    count, offenders = _curated_offenders(text)
+    assert count == len(re.findall(r"\n    name: 'nova ", text)) > 0, "the guard is inert"
+    assert offenders == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        ("name: 'nova diff', fields: [{ key: 'format', type: 'text' }]", "no option --format"),
+        ("name: 'nova diff', fields: [{ key: 'run-a', positional: true }]", "arguments ['run-a']"),
+        ("name: 'nova replay', fields: [{ key: 'mode', options: ['x'] }]", "does not accept x"),
+        ("name: 'nova no-such-command'", "no such command"),
+    ],
+)
+def test_a_wrong_curated_entry_is_found(entry: str, reason: str) -> None:
+    text = f"const CURATED_COMMANDS = [\n  {{\n    id: 'x',\n    {entry}\n  }},\n];\n"
+    assert any(reason in offender for offender in _curated_offenders(text)[1])
 
 
 def test_the_checked_in_options_match_the_cli() -> None:

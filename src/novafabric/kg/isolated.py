@@ -5,7 +5,8 @@ ends the process with a segmentation fault that Python cannot catch. A long-live
 server therefore never opens the store: :class:`IsolatedKG` starts one
 :mod:`novafabric.kg.worker` process per operation and runs them one at a time.
 
-A worker that cannot be started, dies, hangs, or cannot open the store pauses the
+A worker that cannot be started, dies, hangs, uses more memory than
+:mod:`novafabric.kg.worker_memory` allows, or cannot open the store pauses the
 graph: calls are refused for a time that doubles with each failure in a row, up to
 a cap, and the first call after the pause tries again. After
 :data:`CRASH_LOOP_LIMIT` failures in a row the graph stays off until the server
@@ -14,9 +15,9 @@ process is only busy, and an operation that raises inside the worker fails only
 that call; neither counts as a failure.
 
 One death is not a failure: a write that had finished when closing the store
-crashed. A store damaged by two ``Database`` objects in one process (as before
-0.115.0) can crash there on every write, in the checkpoint Kuzu runs on close,
-with every commit already synced to its log. New workers, at most
+crashed, or took too much memory. A store damaged by two ``Database`` objects in
+one process (as before 0.115.0) can do that on every write, in the checkpoint Kuzu
+runs on close, with every commit already synced to its log. New workers, at most
 :data:`CLOSE_CHECK_ATTEMPTS`, then read the store; if one can, the write's result
 stands and the graph stays on. The crash is logged and counted for ``nova doctor``.
 
@@ -37,6 +38,12 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from novafabric.kg.close_crashes import record_close_crash
+from novafabric.kg.worker_memory import (
+    BATCH_SHARE,
+    MAX_MEMORY_ENV,
+    resident_mb,
+    resolve_max_memory_mb,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +56,9 @@ WORKER_COMMAND: tuple[str, ...] = (
 
 #: A worker silent for this long (no capsule finished, no reply) is stopped.
 IDLE_TIMEOUT_S = 300.0
+#: The wait between two looks at a worker's memory. A runaway close took over 400 MB
+#: a second, so this lets it pass the limit by some tens of MB.
+MEMORY_CHECK_S = 0.1
 #: How long a caller waits for the operation ahead of it.
 WAIT_TIMEOUT_S = 30.0
 #: How long :meth:`IsolatedKG.stop` lets a worker finish before killing it.
@@ -119,6 +129,16 @@ class _Exchange:
     during: str
     code: int
     timed_out: bool
+    over_memory_mb: int | None  # the limit it was stopped for, if it was
+
+    @property
+    def died(self) -> str:
+        if self.over_memory_mb is not None:
+            return (
+                f"the worker used more than {self.over_memory_mb} MiB of memory "
+                f"({MAX_MEMORY_ENV}){self.during} and was stopped"
+            )
+        return f"the worker {_describe_exit(self.code)}{self.during}"
 
 
 class IsolatedKG:
@@ -134,10 +154,15 @@ class IsolatedKG:
         close_crash_retry_s: float | None = None,
         close_crash_retry_max_s: float | None = None,
         crash_loop_limit: int | None = None,
+        max_memory_mb: int | None = None,
     ) -> None:
+        """Raises KGWorkerMemoryConfigError for an unusable ``NOVAFABRIC_KG_WORKER_MAX_MB``."""
         self._command = command or WORKER_COMMAND
         self._crash_loop_limit = (
             CRASH_LOOP_LIMIT if crash_loop_limit is None else crash_loop_limit
+        )
+        self._max_memory_mb = (
+            resolve_max_memory_mb() if max_memory_mb is None else max_memory_mb
         )
         self._idle_timeout = idle_timeout
         self._wait_timeout = wait_timeout
@@ -192,7 +217,8 @@ class IsolatedKG:
     def call(self, db_path: str | Path, op: str, args: dict[str, Any] | None = None) -> Any:
         """Run *op* on the store at *db_path* in a worker and return its result.
 
-        Blocking: call it off an event loop.
+        Blocking: call it off an event loop. An ``ingest`` can answer for only the
+        first of its ``dirs``, to free its memory: ask again for the rest.
 
         Raises:
             KGUnavailableError: the knowledge graph is disabled, now or before.
@@ -205,7 +231,12 @@ class IsolatedKG:
             raise KGBusyError("another knowledge-graph operation is still running")
         try:
             self._check_available()  # the operation ahead may have disabled it
-            request = {"op": op, "path": str(db_path), "args": args or {}}
+            request = {
+                "op": op,
+                "path": str(db_path),
+                "args": args or {},
+                "batch_memory_mb": self._max_memory_mb // BATCH_SHARE,
+            }
             return self._run(Path(db_path), request)
         finally:
             self._proc = None
@@ -233,11 +264,18 @@ class IsolatedKG:
         last_output = time.monotonic()
         finished = threading.Event()
         timed_out = threading.Event()
+        over_memory = threading.Event()
 
         def _watchdog() -> None:
-            while not finished.wait(min(1.0, self._idle_timeout)):
+            while not finished.wait(min(MEMORY_CHECK_S, self._idle_timeout)):
                 if time.monotonic() - last_output > self._idle_timeout:
                     timed_out.set()
+                    proc.kill()
+                    return
+                used = resident_mb(proc.pid)
+                # poll(): the id of a process that is gone may belong to another one.
+                if used is not None and used > self._max_memory_mb and proc.poll() is None:
+                    over_memory.set()
                     proc.kill()
                     return
 
@@ -279,7 +317,10 @@ class IsolatedKG:
                     pipe.close()
                 except OSError:
                     pass
-        return _Exchange(reply, closing, during, code, timed_out.is_set())
+        return _Exchange(
+            reply, closing, during, code, timed_out.is_set(),
+            self._max_memory_mb if over_memory.is_set() else None,
+        )
 
     def _run(self, db_path: Path, request: dict[str, Any]) -> Any:
         try:
@@ -305,13 +346,12 @@ class IsolatedKG:
                 f"the worker did not respond for {self._idle_timeout:g}s{done.during} "
                 "and was stopped",
             )
-        died = f"the worker {_describe_exit(done.code)}{done.during}"
         crashed = done.code < 0 and not self._stopping  # stop() kills a slow worker itself
         if crashed and done.closing is not None and "value" in done.closing:
-            self._check_after_close_crash(db_path, died)
+            self._check_after_close_crash(db_path, done.died)
             self._reason, self._retry_at, self._failures = None, None, 0
             return done.closing["value"]
-        self._pause(db_path, died)
+        self._pause(db_path, done.died)
 
     def _check_after_close_crash(self, db_path: Path, died: str) -> None:
         """Return if a new worker can read the store; raise if none can.
@@ -349,7 +389,7 @@ class IsolatedKG:
             problem = str(
                 reply.get("message")
                 or (isinstance(value, dict) and value.get("error"))
-                or f"the worker {_describe_exit(check.code)}{check.during}"
+                or check.died
             )
         if busy:  # the answer is unknown, not bad
             raise KGBusyError("the store is locked by another process")

@@ -303,7 +303,7 @@ TOOLS: Final[list[dict[str, Any]]] = [
             + VERIFICATION_LEVEL
             + ". valid is true only when every check passed. sealed_manifest_digest names "
             "the sealed manifest that was checked; quote it together with valid. Its status "
-            "removal_not_checked means there is no seal and the NovaSeal log was not read, so "
+            "removal_not_checked means there is no seal and the NovaSeal log was not searched, so "
             "a removed seal is not ruled out."
         ),
         "inputSchema": {

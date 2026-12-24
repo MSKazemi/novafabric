@@ -100,7 +100,9 @@ From the published OCI chart, `helm pull oci://ghcr.io/mskazemi/charts/novafabri
 gives you the same file at `novafabric/values-production.yaml`.
 
 What it sets (each item **works today** at render time; CI renders the file with real Helm in
-the `release-toolchain` workflow, but no cluster install is exercised by this repository's CI):
+the `release-toolchain` workflow, but no CI job installs the chart with this file. The
+[Kind job](#ci-kind-install-upgrade-rollback-and-reinstall) installs the chart in server mode with
+an external database and a Secret, set by its own values):
 
 | Concern | Setting |
 |---|---|

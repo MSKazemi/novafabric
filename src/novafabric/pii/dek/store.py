@@ -406,7 +406,7 @@ class DEKStore:
         self,
         subject_id: str,
         capsule_ids: list[str],
-        retention_months: int = 6,
+        retention_months: int | None = None,
         *,
         hold_roots: Iterable[Path] = (),
     ) -> ErasureReceipt | ErasureDeferredReceipt | ErasureHeldReceipt:
@@ -428,8 +428,9 @@ class DEKStore:
             subject_id: Data subject identifier.
             capsule_ids: List of capsule IDs associated with this subject
                          (recorded in the receipt; no capsule data is touched).
-            retention_months: Minimum retention window in months per
-                              ``NOVA_AI_ACT_RETENTION_MONTHS`` (default 6).
+            retention_months: Minimum retention window in months. ``None`` means
+                              ``NOVA_AI_ACT_RETENTION_MONTHS``, else 6, as in
+                              ``nova pii erase``.
 
         Returns:
             :class:`ErasureReceipt` on success, :class:`ErasureHeldReceipt` under a
@@ -438,7 +439,18 @@ class DEKStore:
 
         Raises:
             KeyError: If no DEK exists for *subject_id*.
+            ValueError: the window, given or from the variable, is not a whole number
+                of months from 0 to 1200. The DEK is kept.
         """
+        from novafabric.pii.erasure_queue import (  # noqa: PLC0415 - it imports this module
+            parse_retention_months,
+            retention_months_from_env,
+        )
+
+        if retention_months is None:
+            retention_months = retention_months_from_env()
+        else:
+            retention_months = parse_retention_months(retention_months, default=0)
         now = datetime.now(timezone.utc)
 
         with self._lock, self._conn:

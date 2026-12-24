@@ -5,6 +5,7 @@ import getpass
 import typer
 from rich.console import Console
 
+from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.registry.service import (
     AssetNotFoundError,
@@ -45,7 +46,7 @@ def approve_cmd(
         raise typer.Exit(code=1)
     name, version = asset_ref.rsplit("@", 1)
     try:
-        result = approve_asset(name, version, approver=approver, note=note)
+        result = approve_asset(name, version, approver=approver, note=note, warn=print_warning)
     except AssetNotFoundError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1)

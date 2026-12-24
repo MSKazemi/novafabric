@@ -14,18 +14,23 @@
 
 """NovaFabric capsule — Phase 3 parent/child capsule hierarchy (cap-001 through cap-007)."""
 
-from novafabric.capsule.schema import (
-    CapsuleRole,
-    ChildCapsule,
-    ChildStatus,
-    DistributionRole,
-    EdgeType,
-    FailMode,
-    LineageEdgeV2,
-    OrphanPlaceholder,
-    ParentCapsule,
-    ParentStatus,
-)
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from novafabric.capsule.schema import (
+        CapsuleRole,
+        ChildCapsule,
+        ChildStatus,
+        DistributionRole,
+        EdgeType,
+        FailMode,
+        LineageEdgeV2,
+        OrphanPlaceholder,
+        ParentCapsule,
+        ParentStatus,
+    )
 
 __all__ = [
     "CapsuleRole",
@@ -39,3 +44,13 @@ __all__ = [
     "ParentCapsule",
     "ParentStatus",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    # On first use: every ``nova`` command imports this package for its manifest writer,
+    # and building the parent and child models is work that few of them need.
+    if name in __all__:
+        from novafabric.capsule import schema
+
+        return getattr(schema, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

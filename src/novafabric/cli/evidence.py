@@ -24,7 +24,11 @@ from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import require_readable_capsule
-from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._capsule_ref import (
+    CapsuleRefError,
+    UnfinishedCapsuleRefError,
+    resolve_capsule_ref,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import check_chosen_output
@@ -105,6 +109,9 @@ def _resolve_capsule(ref: str) -> Path:
     """Resolve a run_id or a capsule path to a valid capsule directory."""
     try:
         return resolve_capsule_ref(ref, capsule_dir=default_capsule_dir())
+    except UnfinishedCapsuleRefError as exc:
+        console.print(str(exc), style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(code=1) from None
     except CapsuleRefError:
         console.print(f"[red]Not a valid capsule (path or run_id): {safe(ref)}[/red]")
         raise typer.Exit(code=1) from None

@@ -196,11 +196,14 @@ def _uncovered_holds_notice(manifest: BackupManifest, home: Path) -> Optional[st
     ):
         return None
     return (
-        "This backup does not cover legal holds, WORM locks, retention policies or "
-        "sessions, and did not say so when it was made (backups of v0.122.0 and earlier). "
+        "This backup does not cover legal holds, WORM locks, retention policies, sessions, "
+        "replays, Evidence Bundles (evidence/, the signed bundles exported from the "
+        "dashboard) or signed promotion bundles (promote/), and did not say so when it was "
+        "made (backups of v0.122.0 and earlier). "
         "A capsule that was on hold in the old home is not on hold here, unless "
-        f"{home / REGISTRIES_DIR} already has that hold. Copy {REGISTRIES_DIR}/ and "
-        "sessions/ from the old home before you delete anything."
+        f"{home / REGISTRIES_DIR} already has that hold. Copy {REGISTRIES_DIR}/, "
+        "sessions/, replays/, evidence/ and promote/ from the old home before you delete "
+        "anything."
     )
 
 

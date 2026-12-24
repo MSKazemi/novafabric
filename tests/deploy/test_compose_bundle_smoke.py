@@ -90,6 +90,7 @@ class FakeHost:
         self.captured_ids: list[str] = []
         self.verify_out = "signature_ok=True, timestamp_ok=None, log_integrity_ok=True\n"
         self.marker: str | None = None
+        self.later_table = False  # the table the smoke creates after the backup
         self.lose_marker_on_down = False
         self.fail_on: tuple[str, ...] | None = None
         self.unauth_status = 401
@@ -139,7 +140,7 @@ class FakeHost:
             return smoke.Result(0, "", "")  # a replaced command (``true``) in a test
         if args[:3] == ("docker", "volume", "rm"):
             self.removed_volumes.append(args[3])
-            self.marker = None  # the database goes with its volume
+            self.marker, self.later_table = None, False  # the database goes with its volume
             return smoke.Result(0, "", "")
         if "compose_preflight.py" in args:
             self.env_text = (cwd / ".env").read_text(encoding="utf-8")
@@ -200,6 +201,12 @@ class FakeHost:
             return smoke.Result(0, self.verify_out, "")
         if args[:4] == ("exec", "-T", "postgres", "psql"):
             sql = args[-1]
+            if smoke._LATER_TABLE in sql:
+                if sql.startswith("CREATE TABLE"):
+                    self.later_table = True
+                    return ok
+                assert sql.startswith("SELECT to_regclass(") and sql.endswith("IS NULL")
+                return smoke.Result(0, "f\n" if self.later_table else "t\n", "")
             if sql.startswith("CREATE TABLE"):
                 self.marker = sql.rsplit("'", 2)[1]
                 return ok
@@ -656,17 +663,50 @@ def test_an_upgrade_and_roll_back_follow_the_readme(
         ("pull", old_dir), ("up", old_dir),  # install the old release
         ("down", old_dir), ("pull", new_dir), ("up", new_dir),  # upgrade
         ("down", new_dir), ("up", old_dir),  # roll back
+        ("down", old_dir), ("up", old_dir), ("up", old_dir),  # restore: PostgreSQL, then all
         ("down", old_dir),  # teardown
     ]
     downs = [c for c in host.compose_calls() if c[0] == "down"]
-    assert downs[:2] == [("down",), ("down",)]  # neither keeps-data stop deletes volumes
+    assert downs[:3] == [("down",)] * 3  # no keeps-data stop deletes volumes
     for name in ("backup", "upgrade-preflight", "upgrade", "upgrade-verify", "rollback",
-                 "upgrade-startup", "rollback-capsule"):
+                 "upgrade-startup", "rollback", "rollback-capsule", "restored"):
         assert f"PASS  {name} " in out
     assert "the port check fails while the old stack runs" in out
     dump = tmp_path / "work" / old_dir / "pre-upgrade.dump"  # where the README's command puts it
     assert dump.read_bytes().startswith(b"PGDMP")
-    assert not host.restored  # the old release started: no restore needed
+
+
+def test_the_restore_runs_even_when_the_old_release_starts_without_it(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    """An old release that starts on the newer schema must not leave the restore untested."""
+    host = FakeHost()
+    rc, out, _ = _upgrade(bundle, old_bundle, host, tmp_path)
+    assert rc == 0, out
+    assert "PASS  rollback-up " in out  # it did start
+    assert host.restored and host.removed_volumes == ["novafabric_pg-data"]
+    for name in ("restore-save", "restore-volume", "restore-db", "restore-up", "restore-state",
+                 "restored", "restored-capsule", "rollback-verify"):
+        assert f"PASS  {name} " in out
+
+
+def test_a_database_the_restore_did_not_replace_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    """The volume survives and ``pg_restore`` still says 0: the row from before the backup is
+    there either way, so only the table written after it can tell."""
+    host = FakeHost()
+    real = host.run
+
+    def run(cmd: Sequence[str], cwd: Path, timeout: int) -> Any:
+        if tuple(cmd[:3]) == ("docker", "volume", "rm"):
+            return smoke.Result(0, "", "")
+        return real(cmd, cwd, timeout)
+
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=run)
+    assert rc == 1
+    assert "PASS  restore-db " in out
+    assert _failed(out) == ["restore-state"]
 
 
 @pytest.mark.parametrize(
@@ -798,8 +838,8 @@ def test_a_roll_back_that_needs_the_backup_restores_it(
     roles = next(i for i, c in enumerate(host.calls) if c[:2] == ("sh", "-c") and "CREATE ROLE" in c[2])
     # a fresh volume, only PostgreSQL started, ready over TCP, the roles, then the restore
     assert rm < pg_up < wait < roles < restore
-    for name in ("restore-save", "restore-volume", "restore-db", "restore-up", "rollback",
-                 "rollback-capsule", "rollback-verify"):
+    for name in ("restore-save", "restore-volume", "restore-db", "restore-up", "restore-state",
+                 "restored", "restored-capsule", "rollback-verify"):
         assert f"PASS  {name} " in out
     assert host.roles_created
     assert (tmp_path / "work" / f"novafabric-compose-{OLD}" / "post-upgrade.dump").is_file()
@@ -887,7 +927,8 @@ def test_a_clean_old_release_that_logs_an_error_after_the_roll_back_fails(
     rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=run)
     assert rc == 1
     assert "PASS  startup " in out
-    assert _failed(out) == ["rollback-startup"]
+    # the fake keeps the line in its logs, so the start after the restore reports it too
+    assert _failed(out) == ["rollback-startup", "restored-startup"]
 
 
 def test_bundles_passed_the_wrong_way_round_are_refused(
