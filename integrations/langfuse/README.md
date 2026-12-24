@@ -65,7 +65,8 @@ It starts the same Langfuse and prints two tables, also written to `overhead.md`
 Each number is the median of 9 runs with the lowest and highest, and the machine is named above the
 tables. `--runs`, `--sizes` and `--calls` change the amounts.
 
-Measured on 2026-12-24, on one machine: NovaFabric 0.123.0, Langfuse 4.104.0 on the same machine, its
+Measured on 2026-12-24, on one machine: NovaFabric from source, before the release of v0.124.0 (the build
+names itself 0.123.0, a version that was never published); Langfuse 4.104.0 on the same machine, its
 Python SDK 5.3.0, openai 3.76.1; Intel Xeon Platinum 8488C, 32 CPUs, 62 GiB, Linux 7.0.0, Python 3.12.3.
 
 | Workload of 50 calls | Wall time, s | CPU time, s | One call, ms |
