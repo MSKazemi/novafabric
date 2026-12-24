@@ -817,6 +817,7 @@ class ReplayEngine:
             withheld=_withheld_refusal(
                 recorded_model_records, interceptable_tool_calls(tool_calls), coverage
             ),
+            unreadable=unreadable,
         )
 
     def _load_maskers(self, run_id: str, env_warnings: list[Any]) -> ReplayResult | None:
@@ -1401,6 +1402,7 @@ class ReplayEngine:
         refused_sdk: dict[str, int] | None = None,
         content_withheld: int = 0,
         withheld: ReplayContentWithheldError | None = None,
+        unreadable: dict[str, int] | None = None,
     ) -> ReplayResult:
         start = _now()
         t0 = time.monotonic()
@@ -1733,6 +1735,7 @@ class ReplayEngine:
                 files_before=files_before,
                 enforce_requests=not self._flags.allow_request_changes,
                 reach=reach,
+                unreadable=unreadable,
             )
             result = ReplayResult(
                 replay_id=replay_id,

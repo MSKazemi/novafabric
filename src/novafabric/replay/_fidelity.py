@@ -164,8 +164,11 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 
 #: Checks reported only when they apply, and then required like the ones above:
 #: ``stream_bytes``, when a streamed call was served from the capsule;
-#: ``network_coverage``, when the replay cannot say that it saw every connection attempt.
-REQUIRED_WHEN_PRESENT: tuple[str, ...] = ("stream_bytes", "network_coverage")
+#: ``network_coverage``, when the replay cannot say that it saw every connection attempt;
+#: ``recorded_calls_read``, when lines of a recorded call stream could not be read.
+REQUIRED_WHEN_PRESENT: tuple[str, ...] = (
+    "stream_bytes", "network_coverage", "recorded_calls_read",
+)
 
 #: ``finding`` of the ``file_effects`` check: every recorded file effect was compared
 #: and matched; the complete record lists none; one differs; or the observation of
@@ -1337,6 +1340,24 @@ def _coverage_check(report: ReplayContractReport) -> FidelityCheck | None:
     )
 
 
+def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck | None:
+    """``None`` when every line of the recorded call streams was read.
+
+    A skipped line may have been a call. The replay did not know of it, so nothing here
+    compared it: the check is ``null``, never unequal.
+    """
+    if not unreadable:
+        return None
+    lines = ", ".join(
+        f"{n} line{'' if n == 1 else 's'} of {name}" for name, n in unreadable.items()
+    )
+    return FidelityCheck(
+        "recorded_calls_read", None,
+        note=f"{lines} could not be read and had no part in this replay, so a recorded "
+        "call may be missing from it and from this comparison",
+    )
+
+
 def served_recorded_call(events: list[dict[str, Any]]) -> bool:
     """Was at least one recorded model or tool call served from the capsule?"""
     return any(ev.get("event") in SERVED_EVENTS for ev in events)
@@ -1516,21 +1537,25 @@ def compute_fidelity(
     files_before: Mapping[str, tuple[int, int, int, int]] | None = None,
     enforce_requests: bool = False,
     reach: Reach | None = None,
+    unreadable: Mapping[str, int] | None = None,
 ) -> Fidelity:
     """The fidelity verdict of one mocked replay (ADR-0321).
 
     ``failed``: the replayed command did not run to completion (timeout, launch
     error, dispatcher not installed). ``diverged``: any computed check is
     unequal. ``not_compared``: a required check (exit code, normalised stdout,
-    file effects, observation, outcome evidence) could not be computed, or the network
-    observation coverage is not ``complete``, whatever the reason: unknown is never
-    "not applicable". ``faithful``: none of these -- which needs positive evidence that
-    every required comparison succeeded, that the launched process was observed and that
-    something beyond the exit code was compared, never merely that no live call was counted.
+    file effects, observation, outcome evidence) could not be computed, the network
+    observation coverage is not ``complete``, or a line of a recorded call stream could
+    not be read, whatever the reason: unknown is never "not applicable".
+    ``faithful``: none of these -- which needs positive evidence that every required
+    comparison succeeded, that the launched process was observed and that something beyond
+    the exit code was compared, never merely that no live call was counted.
 
     *cwd* / *home*: the directories the replayed process ran in, against which
     recorded file paths resolve (default: this process's). *reach*: the only
-    directory the file checks of a confined replay may read.
+    directory the file checks of a confined replay may read. *unreadable*: per call
+    stream, the lines that are in neither *model_calls* nor *tool_calls* because they
+    could not be read.
     """
     completed = run_error is None or run_error.get("type") not in _NOT_COMPLETED_ERRORS
     recorded_exit = manifest.get("exit_code")
@@ -1608,6 +1633,9 @@ def compute_fidelity(
     coverage = _coverage_check(report)
     if coverage is not None:
         checks.append(coverage)
+    records_read = _records_read_check(unreadable)
+    if records_read is not None:
+        checks.append(records_read)
     checks.append(_evidence_check(checks, events))
 
     not_run_kinds = {str(d.get("kind")) for d in report.divergences} & _NOT_RUN_DIVERGENCES
@@ -1626,7 +1654,9 @@ def compute_fidelity(
         fidelity.verdict = VERDICT_DIVERGED
     elif fidelity.uncompared_checks:
         fidelity.verdict = VERDICT_NOT_COMPARED
-        if stream_bytes is not None and stream_bytes.equal is None:
+        if records_read is not None:
+            fidelity.reason = records_read.note
+        elif stream_bytes is not None and stream_bytes.equal is None:
             fidelity.reason = stream_bytes.note
         elif requests.enforced and requests.equal is None:
             fidelity.reason = requests.note

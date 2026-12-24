@@ -101,7 +101,9 @@ class DeliveryResult:
     ``status`` is the last attempt's answer, or ``refused`` when the capsule was
     not sent at all. ``possibly_delivered`` is true when the receiver may hold
     the spans after any attempt: a clear refusal does not undo an earlier
-    attempt that got no answer.
+    attempt that got no answer. ``skipped_lines`` counts the lines of the capsule's
+    record streams that could not be read, for which no span was sent; ``None`` when
+    ``error`` is set.
     """
 
     capsule_dir: Path
@@ -110,6 +112,7 @@ class DeliveryResult:
     possibly_delivered: bool
     receipt_path: Path | None
     error: str | None = None
+    skipped_lines: int | None = None
 
 
 def _sleep(seconds: float) -> None:
@@ -259,6 +262,7 @@ def _deliver(capsule_dir: Path, to: _Destination) -> DeliveryResult:
         attempts=len(attempts),
         possibly_delivered=arrived,
         receipt_path=path,
+        skipped_lines=prepared.skipped_lines,
     )
 
 

@@ -97,7 +97,7 @@ def _unix_nano(ts: Any) -> int:
     return (since.days * 86_400 + since.seconds) * 1_000_000_000 + since.microseconds * 1000
 
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+def _read_jsonl(path: Path, skipped: dict[str, int] | None = None) -> list[dict[str, Any]]:
     """The JSON-object records of capsule stream *path* (``<capsule>/<name>``).
 
     Opened without following a link and refused if it is not a regular file, the same
@@ -106,12 +106,14 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     process the workload left running would otherwise be read into the sealed span
     file (or block the capture forever). A refused stream reads as no records and is
     logged by :func:`read_capsule_member_or_none`. A line that is not a JSON object
-    is skipped like a malformed one: it is not a call record.
+    is skipped like a malformed one: it is not a call record. *skipped* gets the number
+    of those lines under the stream's name, when there are any.
     """
     text = read_capsule_member_or_none(path, operation="GenAI emitter")
     if text is None:
         return []
     out: list[dict[str, Any]] = []
+    unread = 0
     for line in split_lines(text):
         line = line.strip()
         if not line:
@@ -119,9 +121,13 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
         try:
             record = json.loads(line)
         except ValueError:
-            continue
+            record = None
         if isinstance(record, dict):
             out.append(record)
+        else:
+            unread += 1
+    if unread and skipped is not None:
+        skipped[path.name] = unread
     return out
 
 
@@ -254,7 +260,10 @@ class _ParentSpans:
 
 
 def emit_spans(
-    capsule_dir: str | Path, *, capture_content: bool = False
+    capsule_dir: str | Path,
+    *,
+    capture_content: bool = False,
+    skipped: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Emit OTLP-shaped OTel GenAI spans for a stored capsule (NF-032).
 
@@ -267,6 +276,9 @@ def emit_spans(
     Model/tool spans whose record carries a ``log_level`` also get the OTel severity
     projection (:data:`SEVERITY_NUMBER_ATTR`, :data:`SEVERITY_TEXT_ATTR`); absent level →
     neither attribute.
+
+    *skipped*, when given, gets per record stream the number of lines that are not a JSON
+    object and so have no span (a stream read completely is not listed).
     """
     capsule_dir = Path(capsule_dir)
     manifest: dict[str, Any] = {}
@@ -309,7 +321,7 @@ def emit_spans(
     spans[0]["attributes"].update(_outcome_attributes(manifest.get("status")))
 
     parents = _ParentSpans(
-        _read_jsonl(capsule_dir / "trace.jsonl"),
+        _read_jsonl(capsule_dir / "trace.jsonl", skipped),
         run_id=run_id,
         root=manifest.get("trace_root_span_id"),
         trace_id=trace_id,
@@ -318,7 +330,7 @@ def emit_spans(
 
     # LLM client spans (Stable semconv) from model-calls.jsonl -- one span per
     # logical call (ADR-0305: transport records are wire attempts, not calls).
-    model_calls = logical_model_calls(_read_jsonl(capsule_dir / "model-calls.jsonl"))
+    model_calls = logical_model_calls(_read_jsonl(capsule_dir / "model-calls.jsonl", skipped))
     for i, rec in enumerate(model_calls):
         attrs: dict[str, Any] = {
             key: rec[key]
@@ -357,7 +369,7 @@ def emit_spans(
         spans[-1].update(_status_fields(rec.get("status"), _CALL_FAILURES))
 
     # Tool/framework spans (Development semconv) from tool-calls.jsonl.
-    for i, rec in enumerate(_read_jsonl(capsule_dir / "tool-calls.jsonl")):
+    for i, rec in enumerate(_read_jsonl(capsule_dir / "tool-calls.jsonl", skipped)):
         tool_name = str(rec.get("tool_name", "tool"))
         spans.append(
             _span(

@@ -1195,6 +1195,7 @@ what the capsule recorded:
 | `observation` (required) | — | `equal: true` when the launched program is a Python interpreter or script the replay can hook **and** that process itself reported its dispatcher, network observer and child-process observer installed; otherwise `null`, with the reason in `note` (see [what `faithful` covers](#what-faithful-covers-the-supported-scope)) |
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
 | `network_coverage` (only when `network_observation_coverage` is not `complete`) | — | always `null`: a live call may have been made without being counted, so the verdict is not `faithful`; the note names the gap (**experimental**) |
+| `recorded_calls_read` (only when a line of `model-calls.jsonl` or `tool-calls.jsonl` could not be read) | — | always `null`: the replay ran without that line, which may have been a recorded call, so the verdict is not `faithful`; the note names the file and the number of lines (**experimental**) |
 | `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
 | `model_request_content` (required when a call was served, experimental; advisory under `--allow-request-changes`) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched, including requests that differ in [time values only](#changed-model-requests-experimental); `equal: false` when one differs, `null` when one could not be compared and none differs; `note` names the differing calls and fields, never a message value |
 
@@ -1324,7 +1325,7 @@ The verdict, in this order:
 |---|---|
 | `failed` | the replayed command did not run to completion: refused before it ran (`status: aborted`, no checks), timed out, could not be launched, or the replay dispatcher could not be installed |
 | `diverged` | any computed check is unequal (the failing ones are named), except the advisory `stdout_sha256`, `stderr_sha256` and `file_writes_not_recorded`: reported with `advisory: true`, never in the verdict |
-| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence`, `stream_bytes` when a streamed call was served, `network_coverage` when the network observation coverage is not `complete`, `undeclared_tool_calls` when a tool the capsule holds no result for ran live or may have, and `model_request_content` when a model call was served (without `--allow-request-changes`) — could not be computed: the capsule did not record the exit code, stdout, the pieces of a served stream or a comparable request; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
+| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence`, `stream_bytes` when a streamed call was served, `network_coverage` when the network observation coverage is not `complete`, `recorded_calls_read` when a line of a recorded call stream could not be read, `undeclared_tool_calls` when a tool the capsule holds no result for ran live or may have, and `model_request_content` when a model call was served (without `--allow-request-changes`) — could not be computed: the capsule did not record the exit code, stdout, the pieces of a served stream or a comparable request; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
 | `faithful` | every required comparison was made and passed within [the supported scope](#what-faithful-covers-the-supported-scope): every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched process replay observed, with something compared |
 
 #### What `faithful` covers (the supported scope)
@@ -1355,6 +1356,11 @@ what it launched, and that it compared something:
 
 - **No tool the model asked for ran live** (`undeclared_tool_calls`, experimental):
   see [undeclared functions](#undeclared-functions-experimental), with its limits.
+- **Every line of the recorded call streams was read** (`recorded_calls_read`,
+  experimental). A mocked replay leaves out a line it cannot read and runs. That line
+  may have been a call, so the verdict is then `not_compared`, or `diverged` when
+  something differs. Forensic, semantic, exact and intervention replays have no
+  fidelity verdict and only log such lines.
 - **The network observation coverage is `complete`** (`network_coverage`,
   experimental). When a process of the tree did not report in, or used a
   transport the replay cannot see (`network_observation_gaps`), "no live call

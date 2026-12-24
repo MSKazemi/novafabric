@@ -115,6 +115,8 @@ class OtlpExportResult:
     rejected_spans: int
     capsule_run_id: str
     seal_status: Literal["absent", "valid"]
+    #: Lines of the capsule's record streams that could not be read: no span was sent for them.
+    skipped_lines: int = 0
 
 
 def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"]]:
@@ -210,8 +212,8 @@ def _wire_span(span: Mapping[str, Any]) -> dict[str, Any]:
     return wire
 
 
-def _request_for(capsule_dir: Path) -> dict[str, Any]:
-    spans = emit_spans(capsule_dir, capture_content=False)
+def _request_for(capsule_dir: Path, skipped: dict[str, int] | None = None) -> dict[str, Any]:
+    spans = emit_spans(capsule_dir, capture_content=False, skipped=skipped)
     if len(spans) > MAX_SPANS:
         raise OtlpExportError(f"{len(spans)} spans is over the limit of {MAX_SPANS}")
     return {
@@ -394,13 +396,15 @@ class _Prepared(NamedTuple):
     seal_status: Literal["absent", "valid"]
     body: bytes
     spans: int
+    skipped_lines: int
 
 
 def _prepare(capsule_dir: Path) -> _Prepared:
     """The checked, size-bounded request for one capsule. Reads only; sends nothing."""
+    skipped: dict[str, int] = {}
     try:
         run_id, seal = _capsule_identity(capsule_dir)
-        request = _request_for(capsule_dir)
+        request = _request_for(capsule_dir, skipped)
         body = json.dumps(request, separators=(",", ":")).encode("utf-8")
     except (ValueError, OverflowError, RecursionError) as exc:
         # The type only, and not as the cause: the message can quote a record.
@@ -412,7 +416,7 @@ def _prepare(capsule_dir: Path) -> _Prepared:
             f"the request is {len(body)} bytes, over the limit of {MAX_REQUEST_BYTES}"
         )
     spans = len(request["resourceSpans"][0]["scopeSpans"][0]["spans"])
-    return _Prepared(run_id, seal, body, spans)
+    return _Prepared(run_id, seal, body, spans, sum(skipped.values()))
 
 
 def export_capsule(
@@ -444,4 +448,5 @@ def export_capsule(
         rejected_spans=reply.rejected_spans,
         capsule_run_id=_label(prepared.run_id),
         seal_status=prepared.seal_status,
+        skipped_lines=prepared.skipped_lines,
     )

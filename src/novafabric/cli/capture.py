@@ -660,6 +660,12 @@ def capture_cmd(
                 f"({result.otel_genai_span_count} spans, {content_note})",
                 soft_wrap=True,
             )
+            if skipped := result.otel_genai_skipped_lines:
+                console.print(
+                    f"[yellow]![/yellow] {skipped} record line{'' if skipped == 1 else 's'} "
+                    f"could not be read and ha{'s' if skipped == 1 else 've'} no span",
+                    soft_wrap=True,
+                )
 
     if result.exit_code == 0 and os.environ.get("NOVAFABRIC_SUGGEST", "1") != "0":
         _print_suggestion_hint(result.capsule_dir, registry_db_path)
