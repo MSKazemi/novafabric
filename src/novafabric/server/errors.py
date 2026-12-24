@@ -193,13 +193,12 @@ async def unsupported_with_object_store_handler(
     return error_response(501, exc.code, str(exc))
 
 
+#: A fixed text: the cause can name hosts and buckets, and is logged where it is raised.
+STORE_UNAVAILABLE = "The capsule store did not answer or did not confirm the operation; retry."
+
+
 async def capsule_store_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
-    # A fixed text: the cause can name hosts and buckets, and is logged where it is raised.
-    answer = error_response(
-        503,
-        "capsule_store_unavailable",
-        "The capsule store did not answer or did not confirm the operation; retry.",
-    )
+    answer = error_response(503, "capsule_store_unavailable", STORE_UNAVAILABLE)
     answer.headers["Retry-After"] = "5"
     return answer
 
@@ -231,15 +230,18 @@ async def capsule_store_busy_handler(request: Request, exc: Exception) -> JSONRe
     return answer
 
 
-async def capsule_unreadable_handler(
-    request: Request, exc: CapsuleUnreadableError
-) -> JSONResponse:
-    """The same answer as for a ``capsule.yaml`` that is there and cannot be read."""
+def capsule_unreadable_text(exc: CapsuleUnreadableError) -> str:
+    """The same text as for a ``capsule.yaml`` that is there and cannot be read."""
     from novafabric.serve.safe_errors import client_error_text  # noqa: PLC0415
 
     message = f"capsule.yaml of {exc.run_id} is present but cannot be used"
-    text = client_error_text(exc, where="reading capsule.yaml", message=message)
-    return error_response(409, "capsule_file_unusable", text)
+    return client_error_text(exc, where="reading capsule.yaml", message=message)
+
+
+async def capsule_unreadable_handler(
+    request: Request, exc: CapsuleUnreadableError
+) -> JSONResponse:
+    return error_response(409, "capsule_file_unusable", capsule_unreadable_text(exc))
 
 
 async def capsule_integrity_handler(request: Request, exc: Exception) -> JSONResponse:

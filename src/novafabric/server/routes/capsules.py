@@ -74,6 +74,9 @@ from novafabric.server.capsule_store import (
     CapsuleNotStoredError,
     CapsuleRejectedError,
     CapsuleStore,
+    CapsuleStoreError,
+    CapsuleStoreUnavailableError,
+    CapsuleUnreadableError,
     FilesystemCapsuleStore,
     capsule_is_there,
 )
@@ -88,12 +91,14 @@ from novafabric.server.deps import (
     require_local_capsules,
 )
 from novafabric.server.errors import (
+    STORE_UNAVAILABLE,
     BadRequestError,
     ConflictError,
     NotFoundError,
     PayloadTooLargeError,
     StorageWriteError,
     ValidationError,
+    capsule_unreadable_text,
     error_response,
 )
 from novafabric.server.pagination import (
@@ -808,7 +813,7 @@ def _delete_one(
         _nothing_deleted_yet(run_id),
         capsule_delete.interrupted_delete_restored(capsule_dir, run_id),
     ):
-        if not capsule_delete.capsule_exists(capsule_dir, run_id):
+        if not capsule_is_there(capsule_dir / run_id, run_id):
             raise NotFoundError(f"Capsule '{run_id}' not found.")
         try:
             capsule_delete.check_deletable(
@@ -957,13 +962,13 @@ def _deletable_now(
         if not capsule_delete.is_valid_run_id(run_id):
             continue
         try:
-            if not capsule_delete.capsule_exists(capsule_dir, run_id):
+            if not capsule_is_there(capsule_dir / run_id, run_id):
                 continue
             if capsule_delete.inconsistent_tombstones(capsule_dir, run_id):
                 continue  # its delete is refused
             capsule_delete.check_deletable(capsule_dir, run_id, locations=locations)
             ready[run_id] = graph_entry(capsule_dir / run_id)
-        except (OSError, capsule_delete.DeleteBlockedError):
+        except (OSError, CapsuleStoreError, capsule_delete.DeleteBlockedError):
             continue
     return ready
 
@@ -1091,30 +1096,44 @@ def _bulk_delete(
                 results.append({"run_id": run_id, "outcome": "invalid_id"})
                 counts["invalid_id"] += 1
                 continue
-            if not capsule_delete.capsule_exists(capsule_dir, run_id):
-                stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
-                if stranded:
-                    logger.error(
-                        "capsule %r: the only copy is stranded at %s", run_id, stranded[0]
-                    )
-                    results.append({
-                        "run_id": run_id, "outcome": "error",
-                        "code": "delete_inconsistent_pending",
-                        "message": f"only copy stranded as {stranded[0].name}",
-                    })
-                    counts["errors"] += 1
-                    continue
             try:
+                if not capsule_is_there(capsule_dir / run_id, run_id):
+                    stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
+                    if stranded:
+                        logger.error(
+                            "capsule %r: the only copy is stranded at %s", run_id, stranded[0]
+                        )
+                        results.append({
+                            "run_id": run_id, "outcome": "error",
+                            "code": "delete_inconsistent_pending",
+                            "message": f"only copy stranded as {stranded[0].name}",
+                        })
+                        counts["errors"] += 1
+                        continue
                 # As DELETE /{run_id}: a killed delete's capsule is put back for
                 # the checks; a refusal (or a dry run) moves it aside again.
                 with capsule_delete.interrupted_delete_restored(
                     capsule_dir, run_id, keep=not body.dry_run
                 ):
-                    found = capsule_delete.capsule_exists(capsule_dir, run_id)
+                    found = capsule_is_there(capsule_dir / run_id, run_id)
                     if found:
                         capsule_delete.check_deletable(
                             capsule_dir, run_id, locations=locations
                         )
+            except CapsuleUnreadableError as exc:
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "capsule_file_unusable",
+                    "message": capsule_unreadable_text(exc),
+                })
+                counts["errors"] += 1
+                continue
+            except CapsuleStoreUnavailableError:  # logged where it is raised
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "capsule_store_unavailable",
+                    "message": STORE_UNAVAILABLE,
+                })
+                counts["errors"] += 1
+                continue
             except OSError as exc:
                 results.append({
                     "run_id": run_id, "outcome": "error", "code": "delete_failed",
