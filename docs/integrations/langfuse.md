@@ -46,7 +46,8 @@ it sends the headers you pass.
 `langfuse-project-id` (read in its source code): with the wrong key, the export is accepted into the
 other project. To have Langfuse refuse a key of another project with 403, send the project id as the
 user name of HTTP basic authentication instead of the first two headers; the exporter reports
-`rejected` and does not retry. The live check for this has not run yet.
+`rejected` and does not retry. The [live check](../../integrations/langfuse/README.md) passed for
+this on 2026-12-24, on a self-hosted Langfuse 4.104.0.
 
 ```python
 import base64
@@ -176,7 +177,7 @@ import does with repeated spans, missing parents and mixed traces.
 
 ## Which Langfuse prompt a run used
 
-**Status: experimental; ships in the next release.** Tested with spans recorded from Langfuse's
+**Status: experimental; first ships in v0.124.0.** Tested with spans recorded from Langfuse's
 Python SDK 5.3.0. [The live check](../../integrations/langfuse/README.md) passed for it on
 2026-12-24, with that SDK and a self-hosted Langfuse 4.104.0. Langfuse Cloud was not tried.
 
