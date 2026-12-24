@@ -30,7 +30,7 @@ UNKNOWN = "UNKNOWN"
 _UNKNOWN_REASONS = frozenset({
     "scheduler_unavailable", "receipt_store_unavailable", "unreadable_receipt",
     "check_unavailable", "not_finished", "try_number_out_of_range", "deployment_unknown",
-    "may_have_reattached",
+    "may_have_reattached", "tries_out_of_order",
 })
 #: A task instance asks for one capsule per try; this bounds that work.
 _MAX_TRIES = 1000
@@ -190,6 +190,9 @@ def evaluate(
     ``policy.may_reattach`` it is ``may_have_reattached`` if another try of the same
     instance has a capsule that passed: nothing here tells a job that outlived its
     try from a capsule that was lost.
+
+    ``tries_out_of_order`` means that a later try's capsule did not start later than an
+    earlier one's: they were exchanged, or a worker's clock is wrong.
     """
     findings: list[Finding] = []
     passed: list[Reference] = []
@@ -267,6 +270,7 @@ def evaluate(
         else:
             findings.append(Finding("not_finished", *key))
         reasons: dict[int, str | None] = {}
+        good: list[receipts.Receipt] = []
         for number in sorted(tries.keys() | set(required)):
             if (*key, number) in unclear_tries:
                 continue  # its capsule, or a second one: it cannot be told
@@ -286,9 +290,12 @@ def evaluate(
             reasons[number] = reason
             if reason is None:
                 receipt = candidates[0]
+                good.append(receipt)
                 passed.append(Reference(
                     *key, number, receipt.capsule_run_id, receipt.capsule_digest
                 ))
+        if not receipts.tries_in_order(good, capsule_root):
+            findings.append(Finding("tries_out_of_order", *key))
         reattachable = key[0] in policy.may_reattach and None in reasons.values()
         for number, reason in reasons.items():
             if reason == "missing_capsule" and reattachable:

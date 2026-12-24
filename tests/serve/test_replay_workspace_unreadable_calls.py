@@ -8,8 +8,8 @@ by a crash), or JSON that was not an object, was skipped silently: ``calls_state
 said ``present``, ``calls_not_listed`` said 0, and the listing looked complete while
 calls were missing from it. Such a line is now counted in ``calls_not_listed``.
 
-The ``current`` classification still skips bad lines exactly as ``nova replay`` does,
-so the two cannot disagree.
+The ``current`` classification leaves bad lines out as ``nova replay`` does, and says so:
+``tests/replay/test_unreadable_record_lines.py``.
 """
 
 from __future__ import annotations
@@ -20,11 +20,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from novafabric.replay._replayability_summary import parse_jsonl
 from novafabric.serve.routers import replay_workspace
 from novafabric.serve.routers.replay_workspace import (
     RecordedReplay,
-    _jsonl,
-    _jsonl_counted,
     recorded_replays,
 )
 
@@ -102,14 +101,9 @@ def test_a_clean_stream_still_reports_nothing_unlisted(tmp_path: Path) -> None:
     assert replay.calls_not_listed == 0
 
 
-def test_jsonl_counted_separates_records_from_unreadable_lines() -> None:
+def test_parse_jsonl_separates_records_from_unreadable_lines() -> None:
     text = '{"a": 1}\n\nnot json\n[1]\n{"b": 2\n'
-    records, unreadable = _jsonl_counted(text)
+    records, unreadable = parse_jsonl(text)
     assert records == [{"a": 1}, [1]]
     assert unreadable == 2
-    assert _jsonl_counted(None) == ([], 0)
-
-
-def test_classification_reader_is_unchanged() -> None:
-    """``_jsonl`` (used for ``current``) still skips bad lines, as ``nova replay`` does."""
-    assert _jsonl('{"a": 1}\nnot json\n{"b": 2}\n') == [{"a": 1}, {"b": 2}]
+    assert parse_jsonl(None) == ([], 0)

@@ -122,8 +122,8 @@ def measure(
     for arm in ("nova capture", "capture operator"):
         added = [a - b for a, b in zip(samples[arm], samples["command"], strict=True)]
         result[arm]["added_median_ms"] = summary(added)["median_ms"]
-    return {"rounds": rounds, "archived_rounds": archived, "times": result,
-            "samples_s": samples}
+    return {"rounds": rounds, "warmup_rounds": warmup, "archived_rounds": archived,
+            "times": result, "samples_s": samples}
 
 
 def _version(name: str) -> str | None:
@@ -131,6 +131,30 @@ def _version(name: str) -> str | None:
         return metadata.version(name)
     except metadata.PackageNotFoundError:
         return None
+
+
+def _field(path: str, name: str) -> str | None:
+    """The value of the first ``name : value`` line of a file such as ``/proc/cpuinfo``."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    return next((value.strip() for key, _, value in (line.partition(":") for line in lines)
+                 if key.strip() == name), None)
+
+
+def machine() -> dict[str, Any]:
+    """What the times depend on; ``None`` where the system does not say."""
+    try:  # on a cloud machine, its type
+        product = Path("/sys/devices/virtual/dmi/id/product_name").read_text("utf-8").strip()
+    except OSError:
+        product = None
+    return {
+        "product": product, "cpu": _field("/proc/cpuinfo", "model name"),
+        "architecture": platform.machine(), "cpu_count": os.cpu_count(),
+        "memory": _field("/proc/meminfo", "MemTotal"), "platform": platform.platform(),
+        "load_average_at_start": list(os.getloadavg()),
+    }
 
 
 def main() -> int:
@@ -160,18 +184,20 @@ def main() -> int:
     })
     subprocess.run([nova, "seal", "init"], capture_output=True, check=True)
     ca = work / "nova-home" / "keys" / "novaseal" / "ca.crt.pem"
+    where = machine()
     report = measure(nova, sys.executable, str(ca), work, args.rounds)
     nova_version = subprocess.run([nova, "--version"], capture_output=True, text=True, check=True)
     report["environment"] = {
         "nova": nova_version.stdout.strip(), "airflow": _version("apache-airflow"),
         "novafabric-airflow": _version("novafabric-airflow"),
-        "python": platform.python_version(), "platform": platform.platform(),
-        "cpu_count": os.cpu_count(),
+        "python": platform.python_version(),
     }
+    report["machine"] = where
     if args.out:
         args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     print(json.dumps(report["environment"]))
+    print(json.dumps(where))
     print(f"{args.rounds} rounds, ms   {'median':>9} {'p95':>9} {'added':>9}")
     for arm, row in report["times"].items():
         print(f"{arm:<18} {row['median_ms']:>9} {row['p95_ms']:>9} "

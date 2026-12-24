@@ -693,7 +693,7 @@ must be a volume that outlives the pod. The capsule then says which hooks were a
 | `capsule.yaml` | meaning |
 |---|---|
 | `metadata.wire_capture_hooks` | the hooks that at least one Python process of the workload had in place, for example `openai, mcp, httpx`. An SDK that is not in the list was not hooked |
-| `metadata.wire_capture: not-reported` | no process reported its hooks: the workload is not Python, was started with `python -I`, `-E` or `-S`, has no usable NovaFabric, or its report was not readable. A call count of `0` does not mean that no call was made |
+| `metadata.wire_capture: not-reported` | no process reported its hooks: the workload is not Python, was started with `python -I`, `-E` or `-S`, has no usable NovaFabric, or its report was not readable. A call count of `0` does not mean that no call was made. Calls can still be recorded, by `nova api-proxy` or an older NovaFabric in the image; others may then be missing |
 | `metadata.wire_capture: none-active` | NovaFabric was loaded, but no hook was in place. With `--fast-emit` this is normal when the workload imported no SDK |
 
 `nova evidence completeness <capsule> --coverage` repeats the last two under `not_captured`.
@@ -706,9 +706,10 @@ Not covered:
 - The capsule does not name the pod, namespace, node or image.
 - With `--fast-emit`, a process that is killed or ends with `os._exit` lists no hook that was
   installed after it started.
-- This was tested with local processes, and is not yet run on a cluster. The example
-  [`k8s-in-pod-capture`](../examples/k8s-in-pod-capture/README.md) has the Jobs, a script for a
-  throwaway kind cluster and an offline check.
+- Any cluster other than the one it ran on: once, on 2026-12-24, on a kind cluster with one node on one
+  virtual machine, with stand-ins for the model and the MCP server. The example
+  [`k8s-in-pod-capture`](../examples/k8s-in-pod-capture/README.md) has the Jobs, the script, an offline
+  check and the list of what that run does not cover.
 - A pod that is killed half way leaves a capsule directory without a `capsule.yaml`. The next
   run on the same volume writes its own capsule and does not repair the first one;
   `nova doctor --recover` redacts what was left.

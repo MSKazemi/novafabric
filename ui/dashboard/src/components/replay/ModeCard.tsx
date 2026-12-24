@@ -51,6 +51,9 @@ export function servabilityLine(mode: ReplayModeContract, summary: Replayability
     const type = summary.refusal?.type ? ` (${String(summary.refusal.type)})` : '';
     return `Would be refused before anything runs${type} — see the report above.`;
   }
+  if (summary.nothing_recorded) {
+    return 'Would start. Nothing was recorded, so there is no call to serve.';
+  }
   return summary.reasons.length > 0
     ? 'Would start, but not every recorded call is served — see the report above.'
     : 'Would start and serve every recorded call.';

@@ -5,7 +5,7 @@ the dashboard's Replay workspace needs before anyone replays anything:
 
 - ``current`` -- what a **strict** ``mocked`` replay would do with the capsule,
   classified now by this server's ``novafabric`` with
-  :func:`novafabric.replay._replayability_summary.assess` over the same members
+  :func:`novafabric.replay._replayability_summary.assess_streams` over the same members
   ``assess_capsule`` reads: the same predicates ``nova replay`` and
   ``nova replay --dry-run`` use (except that no entry file a capsule names is read
   here, so such an adapter capsule is ``entry_not_verifiable``). Nothing is executed
@@ -49,7 +49,6 @@ FastAPI runs it in its threadpool, so the file reads never block the event loop.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -98,7 +97,6 @@ MAX_MEMBER_BYTES: Final[int] = 16 * 1024 * 1024
 
 _MODEL_CALLS: Final[str] = "model-calls.jsonl"
 _TOOL_CALLS: Final[str] = "tool-calls.jsonl"
-_REPLAY_POLICY: Final[str] = "replay.yaml"
 _OPERATION: Final[str] = "nova serve replayability"
 
 
@@ -487,6 +485,8 @@ def _calls(replay_dir: Path) -> tuple[list[CallProvenance], CallsState, int, str
             # An intervention's counterfactual capsule holds substituted streams,
             # not what the replay served: no per-call provenance to show.
             return [], "absent", 0, None
+        from novafabric.replay._replayability_summary import parse_jsonl  # noqa: PLC0415
+
         rows: list[CallProvenance] = []
         # A line that is not JSON, or JSON that is not a record, is still a line of
         # the stream: it is counted as not listed, never dropped, so the listing
@@ -498,7 +498,7 @@ def _calls(replay_dir: Path) -> tuple[list[CallProvenance], CallsState, int, str
         )
         for stream, member in streams:
             text = _read_bounded(replay_dir / member, MAX_REPLAY_STREAM_BYTES)
-            records, bad_lines = _jsonl_counted(text)
+            records, bad_lines = parse_jsonl(text)
             unreadable += bad_lines
             for record in records:
                 row = _call_row(stream, record)
@@ -690,49 +690,19 @@ def _read_member(cdir: Path, name: str) -> str | None:
     )
 
 
-def _jsonl_counted(text: str | None) -> tuple[list[Any], int]:
-    """``(records, unreadable_lines)`` of a JSONL stream; blank lines are neither."""
-    records: list[Any] = []
-    unreadable = 0
-    for line in (text or "").split("\n"):
-        if line.strip():
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                unreadable += 1
-    return records, unreadable
-
-
-def _jsonl(text: str | None) -> list[Any]:
-    """Records of a JSONL stream as the replay engine reads them (bad lines skipped).
-
-    For the ``current`` classification, which must agree with ``nova replay``. The
-    per-call listing uses :func:`_jsonl_counted` so a skipped line is counted.
-    """
-    return _jsonl_counted(text)[0]
-
-
 def _current(cdir: Path) -> tuple[dict[str, Any] | None, str | None, OverLimit | None]:
-    """:func:`assess` over the capsule exactly as ``assess_capsule`` runs it, bounded."""
+    """The capsule classified exactly as ``assess_capsule`` does, over bounded reads."""
 
-    from novafabric import _bounded_yaml  # noqa: PLC0415
     from novafabric.replay._replayability import entry_files_unread  # noqa: PLC0415
-    from novafabric.replay._replayability_summary import assess  # noqa: PLC0415
+    from novafabric.replay._replayability_summary import assess_streams  # noqa: PLC0415
 
     try:
         manifest = load_capsule_manifest(cdir)
         if not isinstance(manifest, dict):
             return None, "capsule.yaml is not a mapping", None
-        policy_text = _read_member(cdir, _REPLAY_POLICY)
-        policy = _bounded_yaml.safe_load(policy_text) if policy_text else None
         # A request learns nothing about host files from the capsule's claims.
         with entry_files_unread():
-            summary = assess(
-                manifest,
-                _jsonl(_read_member(cdir, _MODEL_CALLS)),
-                _jsonl(_read_member(cdir, _TOOL_CALLS)),
-                replay_policy=policy if isinstance(policy, dict) else None,
-            )
+            summary = assess_streams(manifest, lambda name: _read_member(cdir, name))
     except _OverLimitError as over:
         info = over.info
         return (

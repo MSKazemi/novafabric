@@ -526,15 +526,25 @@ class PolicyEvaluator:
         coverage = self.coverage(tool_calls)
         return [self.check_tool(tc, coverage) for tc in tool_calls]
 
-    def dry_run_report(self, tool_calls: list[dict[str, Any]]) -> str:
+    def dry_run_report(
+        self, tool_calls: list[dict[str, Any]], *, unreadable: dict[str, int] | None = None
+    ) -> str:
+        """*unreadable*: per call stream, the lines that are not in *tool_calls* or the
+        model calls because they could not be read."""
         decisions = self.check_all(tool_calls)
         not_loaded = (
             f"replay.yaml tool_overrides not loaded: {self.overrides_error}; "
             "--mode mocked refuses this capsule until it is fixed\n"
             if self.overrides_error else ""
         )
+        for name, n in (unreadable or {}).items():
+            not_loaded += (
+                f"{name}: {n} line{'' if n == 1 else 's'} could not be read; not part of "
+                "this report or of a replay\n"
+            )
         if not decisions:
-            return "[dry-run] No tool calls in this capsule.\n" + not_loaded
+            which = "tool calls could be read from" if unreadable else "tool calls in"
+            return f"[dry-run] No {which} this capsule.\n" + not_loaded
 
         lines = ["[dry-run: no execution]\n", "Tool call policy report:\n", not_loaded]
         for d in decisions:

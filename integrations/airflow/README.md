@@ -207,7 +207,7 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 | Verdict | Reasons in `report.findings` |
 |---|---|
 | `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
-| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached` (see below) |
+| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached` and `tries_out_of_order` (see below) |
 
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
   complete. Use Airflow trigger rules for task success.
@@ -222,6 +222,11 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   without one is `may_have_reattached` and the verdict `UNKNOWN`. It is never `PASS`, because the
   gate cannot tell this from a lost capsule. Checked with made receipts, not with a real pod.
   The operators in this package do not reconnect.
+- **Exchanged tries.** A sealed capsule does not name its try, but it holds its start time. If a
+  later try's capsule did not start later than an earlier one's, or a start cannot be read, the
+  task instance is `tries_out_of_order` and the verdict `UNKNOWN`: the capsules were exchanged,
+  or the clock of a worker is wrong. A capsule of another task or map index is not noticed this
+  way. `receipts.tries_in_order` answers the same question for receipts you loaded yourself.
 - **Source trust.** The expected set and task states are only as good as where you
   got them. Receipts are unsigned, and a seal does not name the task: without
   `ca_bundle` a self-made key passes. A forged receipt cannot claim a capsule where
@@ -387,10 +392,12 @@ $W/airflow-venv/bin/python integrations/airflow/live/overhead.py \
 ```
 
 It calls the operators directly, so Airflow's scheduling and its XCom requests are not in the
-numbers. `--work` must be a new or empty folder on a disk.
+numbers. `--work` must be a new or empty folder on a disk. The file from `--out` holds every sample,
+the versions and the machine. Measure on a machine that does nothing else.
 
-A comparison with Airflow alone and with OpenLineage is prepared but has not been run:
-[method and harness](compare/README.md).
+A [comparison with Airflow alone and with OpenLineage](compare/README.md) was run once.
+OpenLineage with a few lines of code answered as many cases as NovaFabric beside Airflow, for
+less; only NovaFabric could tell that a record was changed later.
 
 ## What it touches
 

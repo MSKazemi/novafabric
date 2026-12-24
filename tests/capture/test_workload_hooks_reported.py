@@ -23,6 +23,7 @@ from novafabric.capture import workload_hooks as wh
 from novafabric.capture.hooks import _BUILT_IN_HOOKS
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.evidence.completeness import compute_completeness, compute_coverage
+from novafabric.runners._sitecustomize import HOOK_LOADER
 
 _SCHEMA = Path(__file__).parents[2] / "src/novafabric/schemas/run-capsule.schema.json"
 
@@ -236,6 +237,77 @@ def test_an_update_never_creates_a_file_in_a_finished_capsule(tmp_path: Path) ->
 def test_a_directory_that_cannot_be_written_does_not_stop_the_workload(tmp_path: Path) -> None:
     assert wh.report_active_hooks(tmp_path / "gone", {"mcp"}) is None
     assert wh.collect_active_hooks(tmp_path / "gone") is None
+
+
+# ── host and workload with different NovaFabric versions ─────────────────────
+
+
+def test_the_loader_of_an_older_host_leaves_no_report_behind(tmp_path: Path) -> None:
+    # That host calls only `register_workload_flush`, and seals what is in the directory.
+    program = (
+        "import sys; from pathlib import Path\n"
+        "from novafabric.capture.workload_health import register_workload_flush\n"
+        "register_workload_flush(Path(sys.argv[1]))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NOVAFABRIC_")}
+    subprocess.run([sys.executable, "-c", program, str(tmp_path)], env=env, check=True)  # noqa: S603
+
+    assert not list(tmp_path.iterdir())
+
+
+def test_an_older_workload_that_cannot_report_still_has_its_hooks(tmp_path: Path) -> None:
+    # An image whose NovaFabric has no `start_hooks_report`: the rest of the loader runs.
+    program = (
+        "import os, sys\n"
+        "import novafabric.capture.workload_hooks as wh\n"
+        "vars(wh).pop('start_hooks_report', None)\n"
+        "os.environ['NOVAFABRIC_CAPSULE_DIR'] = sys.argv[1]\n"
+        "exec(sys.argv[2])\n"
+        "from novafabric.capture.hooks import active_hooks\n"
+        "print(','.join(active_hooks()))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NOVAFABRIC_")}
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", program, str(tmp_path), HOOK_LOADER],
+        env=env, check=True, capture_output=True, text=True,
+    )
+
+    assert "httpx" in done.stdout
+    assert "hook install failed" not in done.stderr
+    assert not list(tmp_path.glob(".capture-hooks*"))
+
+
+# ── calls that something recorded although no process reported its hooks ─────
+
+_RECORDS = """
+import os
+open(os.environ["NOVAFABRIC_CAPSULE_DIR"] + "/tool-calls.jsonl", "a").write("{}\\n")
+"""
+
+
+def test_recorded_calls_without_a_known_hook_do_not_read_as_an_empty_stream(
+    tmp_path: Path,
+) -> None:
+    # What `nova api-proxy` or an older NovaFabric in the image leaves.
+    capsule, manifest = _capture(tmp_path, [sys.executable, "-I", "-c", _RECORDS])
+
+    assert manifest["tool_call_count"] == 1
+    assert manifest["metadata"]["wire_capture"] == "not-reported"
+    reason = manifest["metadata"]["wire_capture_reason"]
+    assert "calls were recorded" in reason and "may be missing" in reason
+    assert "count of 0" not in reason
+    [stated] = compute_coverage(capsule, "r").not_captured
+    assert "calls were recorded" in stated and "others may be missing" in stated
+    assert "empty stream" not in stated and "not-reported" in stated
+
+
+@pytest.mark.parametrize("hooks", [None, ()], ids=["not-reported", "none-active"])
+def test_the_reason_depends_on_whether_calls_were_recorded(hooks: tuple[str, ...] | None) -> None:
+    none, some = (wh.wire_capture_metadata(hooks, calls_recorded=r) for r in (False, True))
+    assert none["wire_capture"] == some["wire_capture"]
+    assert "does not mean that no call was made" in none["wire_capture_reason"]
+    assert "does not mean that no call was made" not in some["wire_capture_reason"]
+    assert "calls were recorded" in some["wire_capture_reason"]
 
 
 def test_every_built_in_hook_has_its_name() -> None:

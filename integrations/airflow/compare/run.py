@@ -5,8 +5,8 @@ Run it on a throwaway machine: it installs a real Airflow and starts ``airflow s
 open to anyone who can reach this machine's loopback. The network is needed for the
 installation only. Synthetic data, no key, no model. ``README.md`` holds the method.
 
-Writes ``result.json`` and ``table.md`` to the work folder. Exits 0 when every round was
-measured, whoever does better, and 1 when one was not. Standard library only.
+Writes ``result.json``, ``table.md`` and ``stores.tar.gz`` to the work folder. Exits 0 when
+every round was measured, whoever does better, and 1 when one was not. Standard library only.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import traceback
 from collections import defaultdict
@@ -274,11 +275,13 @@ class Verifier:
         if not found:
             raise RuntimeError("no receipt to check")
         changed = False
+        tries: dict[tuple[str, int], list[receipts.Receipt]] = defaultdict(list)
         for path, raw in found:
             loaded = receipts.load(
                 str(root / "receipts"), dag_id=raw["dag_id"], dag_run_id=raw["dag_run_id"],
                 task_id=raw["task_id"], map_index=raw["map_index"])
             mine = [r for r in loaded.receipts if r.try_number == raw["try_number"]]
+            tries[raw["task_id"], raw["map_index"]] += mine
             if len(mine) != 1 or receipts.check_receipt(
                     mine[0], str(root / "capsules")) != receipts.VERIFIED:
                 changed = True
@@ -292,7 +295,9 @@ class Verifier:
                 raise RuntimeError(f"nova verify of {path.name} exited {done.returncode}: "
                                    f"{done.stderr[-500:]}")
             changed |= done.returncode == 1
-        return changed
+        # Added after the run of 2026-12-24, which took two swapped tries for unaltered.
+        return changed or not all(
+            receipts.tries_in_order(group, str(root / "capsules")) for group in tries.values())
 
     # Each change is made by someone who can write to the store and knows its format: the
     # receipts are written again by NovaFabric's own function, so that they fit.
@@ -418,10 +423,14 @@ def summary(rounds: list[dict[str, Any]], installed: dict[str, Any]) -> tuple[di
     seconds: dict[str, list[float]] = defaultdict(list)
     own: dict[str, int] = defaultdict(int)
     logs: dict[str, int] = defaultdict(int)
+    medians: dict[str, list[float]] = defaultdict(list)
+    checks: dict[str, list[float]] = defaultdict(list)
     source = (HERE / "compare_dags.py").read_text(encoding="utf-8")
     for r in rounds:
+        checks[r["arm"]] += r["verify_seconds"]
         for label, cost in r["cost"].items():
             seconds[label] += cost["seconds"]
+            medians[label].append(score.percentile(cost["seconds"], 50) or 0.0)
             own[label] += cost["own_store_bytes"]
             logs[label] += cost["task_log_bytes"]
     steps = installed["steps"]
@@ -440,6 +449,11 @@ def summary(rounds: list[dict[str, Any]], installed: dict[str, Any]) -> tuple[di
             costs[label] = {
                 "samples": count, "task_p50_s": score.percentile(seconds[label], 50),
                 "task_p95_s": score.percentile(seconds[label], 95),
+                # How far the rounds differ: too few of them for an interval.
+                "task_p50_s_lowest_round": min(medians[label]),
+                "task_p50_s_highest_round": max(medians[label]),
+                "offline_checks": len(checks[arm]),
+                "offline_check_p50_s": score.percentile(checks[arm], 50),
                 "own_bytes_per_attempt": round(own[label] / count),
                 "task_log_bytes_per_attempt": round(logs[label] / count),
                 "extra_packages": sum(steps[p]["packages"] for p in parts),
@@ -450,9 +464,39 @@ def summary(rounds: list[dict[str, Any]], installed: dict[str, Any]) -> tuple[di
     rows = ["| Cost | " + " | ".join(costs) + " |", "|---" * (len(costs) + 1) + "|"]
     if costs:
         rows += [f"| {key} | " + " | ".join(
-            f"{c[key]:.3f}" if key.startswith("task_p") else str(c[key]) for c in costs.values())
+            "none" if c[key] is None
+            else f"{c[key]:.3f}" if "_p50_s" in key or "_p95_s" in key
+            else str(c[key]) for c in costs.values())
             + " |" for key in next(iter(costs.values()))]
     return costs, score.table(cells, [*STORES, *BESIDE]) + "\n" + "\n".join(rows) + "\n"
+
+
+def _source() -> dict[str, Any]:
+    """The commit this runs from. With ``--nova-wheel`` it says nothing about the wheel."""
+    def git(*what: str) -> str | None:
+        try:
+            done = subprocess.run(["git", "-C", str(check.REPO), *what],
+                                  capture_output=True, text=True, check=False, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    changes = git("status", "--porcelain", "--untracked-files=no")
+    return {"commit": git("rev-parse", "HEAD"),
+            "modified": None if changes is None else changes != ""}
+
+
+def keep_stores(work: Path) -> Path:
+    """``stores.tar.gz``: what every arm stored and what really happened, for a later check.
+
+    The exported stores hold NovaFabric's CA certificate, and no key.
+    """
+    target = work / "stores.tar.gz"
+    with tarfile.open(target, "w:gz") as archive:
+        for path in sorted([*work.glob("round-*/stores"),
+                            *work.glob("round-*/root/incident_*/truth.ndjson")]):
+            archive.add(path, path.relative_to(work))
+    return target
 
 
 def _machine() -> dict[str, Any]:
@@ -479,6 +523,7 @@ def main() -> int:
         parser.error(f"{work} is not empty; choose another --work")
     work.mkdir(parents=True, exist_ok=True)
 
+    source = _source()
     began = time.monotonic()
     print("... install", flush=True)
     installed = install(work, args.nova_wheel)
@@ -500,15 +545,18 @@ def main() -> int:
     costs, text = summary(rounds, installed)
     result = {
         "schema": SCHEMA, "complete": not problems, "problems": problems,
+        "source": {**source, "nova_wheel": "given" if args.nova_wheel else "built here"},
         "machine": _machine(), "install": installed, "setup": SETUP,
         "parameters": {"rounds": args.rounds, "samples": args.samples,
                        "retry_delay_s": args.retry_delay},
         "costs": costs, "rounds": rounds}
     (work / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     (work / "table.md").write_text(text, encoding="utf-8")
+    keep_stores(work)
     print(text)
     print(f"{'INCOMPLETE' if problems else 'COMPLETE'}: {len(problems)} problems, "
-          f"{time.monotonic() - began:.0f} s; result.json and table.md are in {work}")
+          f"{time.monotonic() - began:.0f} s; result.json, table.md and stores.tar.gz are in "
+          f"{work}")
     for problem in problems:
         print(f"  {problem}")
     return 1 if problems else 0

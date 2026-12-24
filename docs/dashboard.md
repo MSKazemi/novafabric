@@ -544,7 +544,9 @@ URL (`view=replay-modes`), so a link opens on the same report.
   apply: *full*, *partial* or *none*; whether it would start or refuse (and the refusal,
   e.g. `ModelSurfaceNotServable`, `CapsuleNotReplayable` with its guard); model and tool
   call counts (recorded, servable, not servable, covered, would run live, not intercepted);
-  and each reason with the provider and host where one applies. Below it, the capsule's
+  and each reason with the provider and host where one applies, lines of the call records that
+  cannot be read included. For an empty recording it says that nothing was recorded, not that
+  every call is served. Below it, the capsule's
   own `replayability.json` — the prediction the capturing version wrote — or *unknown at
   capture* for a capsule written without one. When the report cannot be loaded (a timeout,
   an expired session, or a `200` body of `{"ok": false}`) or the capsule cannot be
