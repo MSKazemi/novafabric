@@ -47,7 +47,8 @@ def test_a_url_is_refused_without_being_shown(
     assert result.exit_code == 2, result.output
     # Typer draws the message in a box and wraps it at the terminal's width.
     shown = " ".join(result.output.replace("│", " ").split())
-    assert f"{option} must be a local path, not a URL" in shown
+    assert option in shown
+    assert "must be a local path, not a URL" in shown
     assert _PASSWORD not in "".join(shown.split())
     assert not [p for p in tmp_path.rglob("*") if _PASSWORD in str(p)]
 

@@ -84,6 +84,8 @@ export interface QueryPanelResult {
   rows: Array<Record<string, unknown>>;
   row_count: number;
   truncated: boolean;
+  /** Why rows are missing, and what to do about it. Sent only when they are. */
+  truncated_reasons?: string[];
   index: { engine: string; built_at: string; capsule_count: number };
   unusable_capsules?: UnusableCapsules;
   cli_equivalent: string;
@@ -610,12 +612,14 @@ async function request<T>(
   if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    let refusal: unknown;
     try {
-      message = bodyMessage(await res.json(), message);
+      refusal = await res.json();
+      message = bodyMessage(refusal, message);
     } catch {
       /* ignore */
     }
-    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers));
+    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers), refusal);
   }
   return res.json() as Promise<T>;
 }
@@ -637,7 +641,7 @@ async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): P
       refusal = await res.json();
       message = bodyMessage(refusal, message);
     } catch { /* ignore */ }
-    throw new ServeApiError(res.status, message, undefined, refusal);
+    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers), refusal);
   }
   return res.json() as Promise<T>;
 }
@@ -2037,7 +2041,7 @@ export const api = {
 
   // ADR-0232 D4 saved views (nova view files).
   listSavedViews: () =>
-    request<{ views_dir: string; views: ServerSavedView[]; warnings: string[] }>('/api/views'),
+    request<{ views_dir: string; views: ServerSavedView[]; warnings: string[]; truncated?: boolean }>('/api/views'),
   saveView: (name: string, state: RunsViewState, overwrite = false) =>
     postJson<{ ok: boolean; path: string; view: ServerSavedView }>('/api/views', { name, ...state, overwrite }),
   deleteView: (viewId: string) =>

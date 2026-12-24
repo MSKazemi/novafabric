@@ -27,9 +27,9 @@ from novafabric.viz.svg import (
 ChartKind = Literal["line", "bar", "stacked-bar", "multi-line"]
 
 Rows = list[dict[str, Any]]
-#: A builder that cuts its own rows returns the note that says so as a third value.
-Built = tuple[list[str], Rows] | tuple[list[str], Rows, list[str]]
-Builder = Callable[[Path, Path | None, dict[str, str]], Built]
+Builder = Callable[[Path, Path | None, dict[str, str]], tuple[list[str], Rows]]
+#: A builder that reads part of a log appends to the list why its rows are not all of them.
+CutBuilder = Callable[[dict[str, str], list[str]], tuple[list[str], Rows]]
 
 
 @dataclass(frozen=True)
@@ -116,16 +116,24 @@ class ReportSpec:
     notes: Callable[[], list[str]] | None = None
     # Rows listed at most; ``run`` asks for one more to know whether any was left out.
     max_rows: int | None = None
+    # Used instead of ``run`` by a report over the end of a log.
+    run_noting_cuts: CutBuilder | None = None
 
     def rows_and_notes(
         self, capsule_dir: Path, db_path: Path | None, filters: dict[str, str]
     ) -> tuple[list[str], Rows, list[str], bool]:
-        """The report's columns, rows and caveats, and whether a caveat says rows are cut."""
-        built = self.run(capsule_dir, db_path, filters)
-        rows, cut = _reports.cut_rows(built[1], self.max_rows)
-        if len(built) == 3:
-            cut = [*built[2], *cut]
-        return built[0], rows, [*(self.notes() if self.notes else []), *cut], bool(cut)
+        """The report's columns, rows and caveats, and whether rows are missing.
+
+        The caveats then say why.
+        """
+        cuts: list[str] = []
+        if self.run_noting_cuts is not None:
+            columns, rows = self.run_noting_cuts(filters, cuts)
+        else:
+            columns, rows = self.run(capsule_dir, db_path, filters)
+        rows, cut = _reports.cut_rows(rows, self.max_rows)
+        cuts += cut
+        return columns, rows, [*(self.notes() if self.notes else []), *cuts], bool(cuts)
 
     def catalog_entry(self) -> dict[str, Any]:
         return {
@@ -172,9 +180,7 @@ REPORTS: dict[str, ReportSpec] = {
                 _f(f, "status"),
                 _f(f, "agent"),
                 db_path=db,
-                limit=_reports.MAX_REPORT_ROWS + 1,
             ),
-            max_rows=_reports.MAX_REPORT_ROWS,
         ),
         ReportSpec(
             report_id="cost-burn",
@@ -298,8 +304,11 @@ REPORTS: dict[str, ReportSpec] = {
             title="Alert Digest",
             audience="Ops",
             filter_keys=("from", "to"),
-            run=lambda cd, db, f: _reports.read_alert_digest(
+            run=lambda cd, db, f: _reports.report_alert_digest(
                 _f(f, "from"), _f(f, "to")
+            ),
+            run_noting_cuts=lambda f, cuts: _reports.report_alert_digest(
+                _f(f, "from"), _f(f, "to"), cuts=cuts
             ),
             notes=_reports.alert_digest_notes,
             # Delivered vs failed are genuine values of severity_or_outcome
@@ -330,9 +339,11 @@ REPORTS: dict[str, ReportSpec] = {
             audience="Compliance",
             filter_keys=("action",),
             run=lambda cd, db, f: _reports.report_dashboard_audit(
-                _f(f, "action"), limit=_reports.DASHBOARD_AUDIT_LIMIT + 1
+                _f(f, "action")
             ),
-            max_rows=_reports.DASHBOARD_AUDIT_LIMIT,
+            run_noting_cuts=lambda f, cuts: _reports.report_dashboard_audit(
+                _f(f, "action"), cuts=cuts
+            ),
             chart=ReportChartSpec(
                 kind="bar",
                 x="ts",

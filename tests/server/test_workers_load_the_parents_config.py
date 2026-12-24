@@ -78,3 +78,19 @@ def test_explicit_config_is_handed_to_workers(
     _default, stale = two_configs
     parent = load_config(stale)
     assert _worker_db_path(monkeypatch, parent, stale) == parent.db_path
+
+
+def test_a_slow_start_does_not_get_a_worker_killed(
+    two_configs: tuple[Path, Path],
+) -> None:
+    """uvicorn's 5 s covers the import of the app too: on a busy host no worker survived it."""
+    import inspect
+
+    import uvicorn
+
+    seen: dict[str, Any] = {}
+    server_cli._launch_workers(
+        SimpleNamespace(run=lambda *_a, **k: seen.update(k)), load_config(None), None, 2
+    )
+    assert seen["timeout_worker_healthcheck"] >= 30
+    assert set(seen) <= set(inspect.signature(uvicorn.run).parameters)

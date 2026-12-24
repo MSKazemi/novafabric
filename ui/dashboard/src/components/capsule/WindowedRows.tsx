@@ -45,11 +45,13 @@ export interface WindowedRowsProps {
   renderRow: (index: number, tabIndex: 0 | -1) => ReactNode;
   /** Rows inside collapsed spans: not listed, so not searched. */
   hiddenCount?: number;
+  /** What `textOf` leaves out of a row, said beside the search result. */
+  searchNote?: string;
 }
 
 export default function WindowedRows({
   label, count, rowHeight, measured = false, selectedKey, selectedIndex,
-  textOf, nameOf, hasControl, renderRow, hiddenCount = 0,
+  textOf, nameOf, hasControl, renderRow, hiddenCount = 0, searchNote,
 }: WindowedRowsProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [activeRow, setActiveRow] = useState(Math.max(0, selectedIndex));
@@ -177,6 +179,7 @@ export default function WindowedRows({
             <span className="sr-only">{`: ${nameOf(foundRow)}, row ${foundRow + 1} of ${count}`}</span>
           )}
           {searching && hiddenCount > 0 && ` (${hiddenCount} rows in collapsed spans not searched)`}
+          {searching && searchNote && ` ${searchNote}`}
         </p>
         <span className="ml-auto text-2xs text-[var(--color-text-muted)]">{count} rows</span>
       </div>

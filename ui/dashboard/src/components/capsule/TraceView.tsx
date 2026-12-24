@@ -4,40 +4,48 @@ import TraceWaterfall, { type TraceSync } from './TraceWaterfall';
 import ConversationThread from './ConversationThread';
 import AgentSwimlane from './AgentSwimlane';
 import Button from '../ui/primitives/Button';
+import { recordedDuration } from './callFacts';
 
 type TraceTab = 'waterfall' | 'thread' | 'swimlane';
 
 interface ToolStat {
   toolName: string;
   count: number;
-  avgMs: number;
+  /** Over the calls with a recorded duration; null when none has one. */
+  avgMs: number | null;
+  timed: number;
 }
 
 function ToolAnalyticsStrip({ toolCalls }: { toolCalls: unknown[] }) {
   const stats = useMemo<ToolStat[]>(() => {
-    const groups = new Map<string, { total: number; count: number }>();
+    const groups = new Map<string, { total: number; count: number; timed: number }>();
     for (const raw of toolCalls) {
       const rec = raw as Record<string, unknown>;
       const name = (rec['tool_name'] as string) ?? 'unknown';
-      const dur = (rec['duration_ms'] as number) ?? 0;
-      const existing = groups.get(name);
-      if (existing) {
-        existing.total += dur;
-        existing.count += 1;
-      } else {
-        groups.set(name, { total: dur, count: 1 });
+      const dur = recordedDuration(rec);
+      const group = groups.get(name) ?? { total: 0, count: 0, timed: 0 };
+      group.count += 1;
+      if (dur !== null) {
+        group.total += dur;
+        group.timed += 1;
       }
+      groups.set(name, group);
     }
     return [...groups.entries()]
-      .map(([toolName, { total, count }]) => ({
+      .map(([toolName, { total, count, timed }]) => ({
         toolName,
         count,
-        avgMs: Math.round(total / count),
+        timed,
+        avgMs: timed > 0 ? Math.round(total / timed) : null,
       }))
       .sort((a, b) => b.count - a.count);
   }, [toolCalls]);
 
   if (stats.length === 0) return null;
+
+  const average = (s: ToolStat) => (s.avgMs === null
+    ? 'no duration recorded'
+    : `avg ${s.avgMs}ms${s.timed < s.count ? ` over ${s.timed}` : ''}`);
 
   return (
     <div className="flex flex-wrap gap-1.5 px-3 py-2 border-t border-[var(--color-border)]">
@@ -45,9 +53,9 @@ function ToolAnalyticsStrip({ toolCalls }: { toolCalls: unknown[] }) {
         <span
           key={s.toolName}
           className="bg-[var(--color-bg-sunken)] border border-[var(--color-border)] rounded px-2 py-1 text-[10px] font-mono text-[var(--color-text-muted)]"
-          title={`${s.toolName}: ${s.count} call${s.count !== 1 ? 's' : ''}, avg ${s.avgMs}ms`}
+          title={`${s.toolName}: ${s.count} call${s.count !== 1 ? 's' : ''}, ${average(s)}`}
         >
-          {s.toolName} ({s.count}× · avg {s.avgMs}ms)
+          {s.toolName} ({s.count}× · {average(s)})
         </span>
       ))}
     </div>

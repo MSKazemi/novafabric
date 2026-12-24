@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections import Counter
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -41,7 +40,7 @@ from novafabric.server import usage
 from novafabric.server.auth import AuthContext, registry_check, verify_token
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import get_capsule_dir, get_config, get_db_path
-from novafabric.server.errors import BadRequestError, error_response
+from novafabric.server.errors import BadRequestError, PayloadTooLargeError, error_response
 from novafabric.server.key_binding import bound_workspace
 from novafabric.server.pagination import (
     InvalidCursorError,
@@ -51,11 +50,13 @@ from novafabric.server.pagination import (
 )
 from novafabric.server.quotas import measure_capsule_store
 from novafabric.server.rbac import Role, check_role
+from novafabric.server.read_limits import MAX_LIST_ROWS
 from novafabric.server.resource_schemas import UsageResponse
 from novafabric.server.schemas import ATTACHMENT_HEADERS, ErrorEnvelope, answers
 from novafabric.server.usage_export import (
     ExportFormat,
     InvalidPeriodRangeError,
+    TooManyUsageRowsError,
     UsageStoreUnavailableError,
     chargeback_rows,
     iter_render,
@@ -82,10 +83,20 @@ _EXPORT_MEDIA_TYPES: dict[str, str] = {
 }
 
 
-def _membership_rows_read_only(
-    subject: str, db_path: Path | None
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """``(workspaces, memberships of *subject*)`` read from the registry ``mode=ro``.
+#: The most rows of one export; one row is one metric of a workspace in a period.
+MAX_EXPORT_ROWS = 100_000
+
+
+def _too_many_workspaces() -> PayloadTooLargeError:
+    return PayloadTooLargeError(
+        f"more than {MAX_LIST_ROWS:,} workspaces have usage in this answer, and no part of "
+        "them is returned; ask for one with `workspace`",
+        code="usage_too_large",
+    )
+
+
+def _membership_rows_read_only(subject: str, db_path: Path | None) -> set[str]:
+    """The workspace slugs of *subject*'s memberships, read from the registry ``mode=ro``.
 
     Unlike ``workspace_store``'s accessors this never runs DDL, so a GET can
     neither create the registry file nor add tables to it. A missing registry
@@ -97,24 +108,30 @@ def _membership_rows_read_only(
     """
     conn = open_usage_db_read_only(db_path)
     if conn is None:
-        return [], []
+        return set()
     try:
-        try:
-            ws_rows = [dict(r) for r in conn.execute("SELECT id, org_id, slug FROM workspaces")]
-            memberships = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT scope_type, scope_id FROM memberships WHERE principal = ?",
-                    (subject,),
-                )
-            ]
-        except sqlite3.Error as exc:
-            if "no such table" not in str(exc):
-                raise
-            return [], []
+        # Any scope type but "workspace" is an organization: all of its workspaces.
+        return {
+            row["slug"]
+            for row in conn.execute(
+                """
+                SELECT slug FROM workspaces
+                 WHERE (id IN (SELECT scope_id FROM memberships
+                                WHERE principal = ? AND scope_type = 'workspace')
+                        OR org_id IN (SELECT scope_id FROM memberships
+                                       WHERE principal = ? AND scope_type <> 'workspace'))
+                   AND slug IN (SELECT slug FROM workspaces GROUP BY slug HAVING COUNT(*) = 1)
+                 LIMIT ?
+                """,
+                (subject, subject, MAX_LIST_ROWS + 1),
+            )
+        }
+    except sqlite3.Error as exc:
+        if "no such table" not in str(exc):
+            raise
+        return set()
     finally:
         conn.close()
-    return ws_rows, memberships
 
 
 def _member_workspace_slugs(subject: str, db_path: Path | None) -> set[str]:
@@ -130,20 +147,32 @@ def _member_workspace_slugs(subject: str, db_path: Path | None) -> set[str]:
     Raises:
         RegistryUnavailableError: the lookup failed. An empty set would read as
             "no usage", so the request is refused instead (503).
+        PayloadTooLargeError: more than ``MAX_LIST_ROWS`` workspaces.
     """
     with registry_check("Usage membership lookup"):
-        ws_rows, memberships = _membership_rows_read_only(subject, db_path)
-        by_id = {w["id"]: w for w in ws_rows}
-        slugs: set[str] = set()
-        for m in memberships:
-            if m["scope_type"] == "workspace":
-                w = by_id.get(m["scope_id"])
-                if w is not None:
-                    slugs.add(w["slug"])
-            else:  # org scope — every workspace of the org
-                slugs.update(w["slug"] for w in ws_rows if w["org_id"] == m["scope_id"])
-        named = Counter(w["slug"] for w in ws_rows)
-    return {slug for slug in slugs if named[slug] == 1}
+        slugs = _membership_rows_read_only(subject, db_path)
+    if len(slugs) > MAX_LIST_ROWS:
+        raise _too_many_workspaces()
+    return slugs
+
+
+def _shown_workspaces(
+    request: Request, auth: AuthContext, workspace: str | None, db_path: Path | None
+) -> set[str] | None:
+    """The workspaces whose usage this request may show, ``None`` for all of them.
+
+    A bound key sees its own workspace only, never the org-wide figures.
+    """
+    binding = bound_workspace(request, auth)
+    if binding is not None:
+        visible: set[str] | None = {binding}
+    elif _PRIVILEGED_ROLES & set(auth.roles):
+        visible = None
+    else:
+        visible = _member_workspace_slugs(auth.subject, db_path)
+    if workspace is None:
+        return visible
+    return {workspace} if visible is None or workspace in visible else set()
 
 
 def _export_filename(start: str, end: str, fmt: ExportFormat) -> str:
@@ -170,7 +199,14 @@ async def _require_usage_viewer(
     return check_role(request, auth, Role.reader)
 
 
-@router.get("", response_model=None, responses=answers(200, UsageResponse, 400))
+@router.get(
+    "",
+    response_model=None,
+    responses={
+        **answers(200, UsageResponse, 400),
+        413: {"model": ErrorEnvelope, "description": "More workspaces than one answer holds."},
+    },
+)
 async def get_usage(
     request: Request,
     period: str | None = Query(default=None),
@@ -202,17 +238,20 @@ async def get_usage(
             code="invalid_cursor",
         )
 
-    rows = usage.usage_for_period(period, db_path=db_path)
-    # A bound key sees its own workspace only, never the org-wide figures.
-    binding = bound_workspace(request, auth)
-    privileged = bool(_PRIVILEGED_ROLES & set(auth.roles)) and binding is None
-    if binding is not None:
-        rows = [r for r in rows if r["workspace"] == binding]
-    elif not privileged:
-        visible = _member_workspace_slugs(auth.subject, db_path)
-        rows = [r for r in rows if r["workspace"] in visible]
-    if workspace is not None:
-        rows = [r for r in rows if r["workspace"] == workspace]
+    privileged = (
+        bool(_PRIVILEGED_ROLES & set(auth.roles)) and bound_workspace(request, auth) is None
+    )
+    try:
+        rows = usage.usage_for_period(
+            period,
+            db_path=db_path,
+            only=_shown_workspaces(request, auth, workspace, db_path),
+            most=MAX_LIST_ROWS,
+        )
+    except usage.TooManyWorkspacesError as exc:
+        raise _too_many_workspaces() from exc
+    limit = clamp_limit(limit)
+    page, next_cursor = paginate(rows, limit, parsed_cursor.offset)
 
     # Quota blocks — only for workspaces with a configured ADR-0208 budget,
     # only while the master switch is on; usage shown is the all-time
@@ -222,8 +261,10 @@ async def get_usage(
         rl.quota.workspaces if (rl.enabled and rl.quota is not None) else {}
     )
     if budgets:
-        all_time = usage.all_time_totals(db_path=db_path)
-        for r in rows:
+        all_time = usage.all_time_totals(
+            db_path=db_path, only={r["workspace"] for r in page} & set(budgets)
+        )
+        for r in page:
             budget = budgets.get(r["workspace"])
             if budget is None or not budget.any_limit:
                 continue
@@ -249,9 +290,6 @@ async def get_usage(
         for metric, value in r["metrics"].items():
             agg[metric] += value
 
-    limit = clamp_limit(limit)
-    page, next_cursor = paginate(rows, limit, parsed_cursor.offset)
-
     body: dict[str, Any] = {
         "period": period,
         "workspaces": page,
@@ -266,13 +304,9 @@ async def get_usage(
         # Lifetime (pruned-carry included), not the rolling enforcement window:
         # the store side counts every capsule ever kept, so the metered side
         # must too, or each rollup prune would surface as spurious drift.
-        all_time = usage.lifetime_totals(db_path=db_path)
-        metered_capsules = sum(
-            t.get(usage.METRIC_CAPSULES, 0) for t in all_time.values()
-        )
-        metered_bytes = sum(
-            t.get(usage.METRIC_BYTES, 0) for t in all_time.values()
-        )
+        metered = usage.lifetime_sums(db_path=db_path)
+        metered_capsules = metered.get(usage.METRIC_CAPSULES, 0)
+        metered_bytes = metered.get(usage.METRIC_BYTES, 0)
         body["global"] = {
             "capsules": derived.capsules,
             "total_bytes": derived.total_bytes,
@@ -305,6 +339,7 @@ async def get_usage(
             "headers": ATTACHMENT_HEADERS,
         },
         400: {"model": ErrorEnvelope, "description": "Invalid period, period range or format."},
+        413: {"model": ErrorEnvelope, "description": "More rows than one export holds."},
         503: {
             "model": ErrorEnvelope,
             "description": "Registry exists but could not be read, e.g. locked.",
@@ -350,8 +385,21 @@ async def export_usage(
     end = period_to or start
     try:
         rows = chargeback_rows(
-            start, end, db_path=db_path, workspace=workspace, org=org, read_only=True
+            start,
+            end,
+            db_path=db_path,
+            org=org,
+            read_only=True,
+            only=_shown_workspaces(request, auth, workspace, db_path),
+            most=MAX_EXPORT_ROWS,
         )
+    except TooManyUsageRowsError as exc:
+        raise PayloadTooLargeError(
+            f"more than {MAX_EXPORT_ROWS:,} rows, and no part of them is exported; choose "
+            "fewer periods, one `workspace` or one `org`, or run `nova server usage export` "
+            "on the server's machine, which has no such limit",
+            code="usage_too_large",
+        ) from exc
     except InvalidPeriodRangeError as exc:  # inverted or over-wide range
         raise BadRequestError(str(exc), code="invalid_period_range") from exc
     except UsageStoreUnavailableError:
@@ -361,14 +409,6 @@ async def export_usage(
             "usage_store_unavailable",
             "the usage registry could not be read; retry later",
         )
-
-    # A bound key exports its own workspace only.
-    binding = bound_workspace(request, auth)
-    if binding is not None:
-        rows = [r for r in rows if r.workspace == binding]
-    elif not (_PRIVILEGED_ROLES & set(auth.roles)):
-        visible = _member_workspace_slugs(auth.subject, db_path)
-        rows = [r for r in rows if r.workspace in visible]
 
     export_fmt: ExportFormat = "csv" if fmt == "csv" else "ndjson"
     # Periods are validated above; the filename is still reduced to [0-9_-]

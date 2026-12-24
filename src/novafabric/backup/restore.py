@@ -63,6 +63,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import tarfile
 import tempfile
 from dataclasses import dataclass
@@ -1842,7 +1843,6 @@ def _run_pg_restore(
     database.
     """
     import shutil as _shutil
-    import subprocess
     import tempfile
 
     name = "pg-restore"
@@ -1902,6 +1902,13 @@ def _run_pg_restore(
             text=True,
             env={**os.environ, **pg_env},
         )
+        if proc.returncode != 0 and _TRANSACTION_TIMEOUT_UNKNOWN in (proc.stderr or ""):
+            retried = _restore_without_transaction_timeout(pg_restore, dump_path, dbname, pg_env)
+            if isinstance(retried, str):
+                skew += f" [not retried without that setting: {retried}]"
+            else:
+                proc = retried
+                skew += _TRANSACTION_TIMEOUT_LEFT_OUT
     if proc.returncode != 0:
         detail = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
         return RestoreStepResult(
@@ -1918,6 +1925,83 @@ def _run_pg_restore(
         ok=True,
         detail=f"dump restored into {_redact_dsn(dsn)} (single transaction){skew}",
     )
+
+
+# pg_restore 17 and later start every restore with this statement, also for a server
+# before 17, which does not know the setting and ends the transaction (#207). It turns
+# off a limit such a server does not have, so nothing is lost without it.
+_SET_TRANSACTION_TIMEOUT = "SET transaction_timeout = 0;"
+_TRANSACTION_TIMEOUT_UNKNOWN = 'unrecognized configuration parameter "transaction_timeout"'
+_TRANSACTION_TIMEOUT_LEFT_OUT = (
+    " [the server does not know pg_restore's transaction_timeout setting; restored without it]"
+)
+
+
+def _without_transaction_timeout(script: str) -> str:
+    """*script* without that statement, looked for only among its opening ``SET`` lines."""
+    lines = script.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        text = line.strip()
+        if text == _SET_TRANSACTION_TIMEOUT:
+            return "".join(lines[:index] + lines[index + 1 :])
+        if text and not text.startswith(("--", "SET ", "\\restrict ")):
+            break
+    return script
+
+
+def _run_psql_script(
+    psql: str, script_path: Path, dbname: str, pg_env: dict[str, str]
+) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(  # noqa: S603 — fixed binary, no shell
+        [
+            psql,
+            "--no-psqlrc",
+            "--quiet",
+            "--single-transaction",
+            "--set",
+            "ON_ERROR_STOP=1",
+            "--dbname",
+            dbname,
+            "--file",
+            str(script_path),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, **pg_env},
+    )
+
+
+def _restore_without_transaction_timeout(
+    pg_restore: str, dump_path: Path, dbname: str, pg_env: dict[str, str]
+) -> "subprocess.CompletedProcess[str] | str":
+    """What ``pg_restore`` did, as a checked script through psql; or why that cannot be done."""
+    psql = shutil.which("psql")
+    if psql is None:
+        return "psql not found on PATH"
+    script_path = dump_path.with_name("restore-empty.sql")
+    converted = subprocess.run(  # noqa: S603 — fixed binary, no shell
+        [
+            pg_restore,
+            "--clean",
+            "--if-exists",
+            "--no-owner",
+            "--no-privileges",
+            "--file",
+            str(script_path),
+            str(dump_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if converted.returncode != 0:
+        return f"pg_restore exited {converted.returncode} when it wrote the script"
+    script = script_path.read_text(encoding="utf-8")
+    try:
+        _check_dump_script(script)
+    except RestoreError as exc:
+        return str(exc)
+    script_path.write_text(_without_transaction_timeout(script), encoding="utf-8")
+    return _run_psql_script(psql, script_path, dbname, pg_env)
 
 
 # `pg_restore --list` lines: "<id>; <catalog oid> <oid> <TYPE> <namespace> <name> <owner>".
@@ -2151,7 +2235,6 @@ def _prepare_replace(pg_restore: str, dump_path: Path, dsn: str) -> _ReplacePlan
     holds an extension (dropping the schema would drop it, and the dump may not
     recreate it), or the dump's SQL script could run a psql meta-command.
     """
-    import subprocess
 
     def tool_error(what: str, proc: "subprocess.CompletedProcess[str]") -> RestoreError:
         text = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
@@ -2232,7 +2315,6 @@ def _replace_schemas_and_restore(
     that can refuse ran in :func:`_preflight_replace` already; it is checked
     again here on the exact script that runs.
     """
-    import subprocess
 
     name = "pg-restore"
     psql = _require_psql()
@@ -2258,32 +2340,22 @@ def _replace_schemas_and_restore(
     # to warnings and errors (for this transaction only) so the error that
     # stopped psql shows.
     # Placed after the script's \restrict, so psql refuses a meta-command in it.
+    prelude = "SET LOCAL client_min_messages = warning;\n" + _schema_reset_sql(
+        plan.schemas, created, plan.state
+    )
     try:
-        full_script = _inside_restrict(
-            plan.script,
-            "SET LOCAL client_min_messages = warning;\n"
-            + _schema_reset_sql(plan.schemas, created, plan.state),
-        )
+        full_script = _inside_restrict(plan.script, prelude)
     except RestoreError as exc:
         return failed(f"{exc} (nothing was changed — target unchanged)")
     full_path.write_text(full_script, encoding="utf-8")
-    proc = subprocess.run(  # noqa: S603 — fixed binary, no shell
-        [
-            psql,
-            "--no-psqlrc",
-            "--quiet",
-            "--single-transaction",
-            "--set",
-            "ON_ERROR_STOP=1",
-            "--dbname",
-            dbname,
-            "--file",
-            str(full_path),
-        ],
-        capture_output=True,
-        text=True,
-        env={**os.environ, **pg_env},
-    )
+    proc = _run_psql_script(psql, full_path, dbname, pg_env)
+    if proc.returncode != 0 and _TRANSACTION_TIMEOUT_UNKNOWN in (proc.stderr or ""):
+        # The reset SQL stands before the dump's own SET lines, so take it out of those first.
+        full_path.write_text(
+            _inside_restrict(_without_transaction_timeout(plan.script), prelude), encoding="utf-8"
+        )
+        proc = _run_psql_script(psql, full_path, dbname, pg_env)
+        skew += _TRANSACTION_TIMEOUT_LEFT_OUT
     if proc.returncode != 0:
         stderr = proc.stderr or ""
         errors = [line for line in stderr.splitlines() if "ERROR:" in line or "FATAL:" in line]
@@ -2710,6 +2782,25 @@ def _verify_storage(home: Path, *, is_pg: bool = False) -> RestoreStepResult:
     )
 
 
+def _holds_only_promotion_policy(db_path: Path) -> bool:
+    """Whether *db_path* has the promotion policy's table and no other.
+
+    ``PolicyStore`` keeps its table in the seal log's file and creates that file, so
+    a server that never sealed a capsule has one with no log in it. Any other
+    content without the log's tables is a damaged log and must fail.
+    """
+    from novafabric._sqlite_snapshot import read_without_writing
+
+    names = read_without_writing(
+        db_path,
+        lambda conn: {
+            str(row[0])
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        },
+    )
+    return names - {"sqlite_sequence"} == {"promote_policy"}
+
+
 def _verify_seal_log(home: Path) -> RestoreStepResult:
     """`nova seal log verify` equivalent, when a Merkle log exists under home."""
     merkle_db = home / "novaseal-merkle.db"
@@ -2722,6 +2813,15 @@ def _verify_seal_log(home: Path) -> RestoreStepResult:
     from novafabric.trust.novaseal.merkle import MerkleLog
 
     try:
+        if _holds_only_promotion_policy(merkle_db):
+            return RestoreStepResult(
+                name="verify-seal-log",
+                ok=True,
+                detail=(
+                    f"{merkle_db.name} holds only the promotion policy, no Merkle log "
+                    "— seal log verify skipped"
+                ),
+            )
         log = MerkleLog(merkle_db, read_only=True)
         try:
             result = log.verify_consistency()

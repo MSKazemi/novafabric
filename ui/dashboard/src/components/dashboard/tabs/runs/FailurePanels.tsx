@@ -203,7 +203,7 @@ export function FailedRunsStrip({
       )}
       {!state.loading && !state.error && total > state.items.length && (
         <p className="text-[10px] text-[var(--color-text-faint)]" data-testid="failed-strip-more">
-          The newest {state.items.length} shown; pick the <strong>failure</strong> or <strong>error</strong> status chip to list them all.
+          The newest {state.items.length} shown; pick the <strong>failure</strong>, <strong>error</strong> or <strong>aborted</strong> status chip to list them all.
         </p>
       )}
       <p className="text-[10px] text-[var(--color-text-faint)]">Runs with status partial are not counted here.</p>

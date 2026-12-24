@@ -40,13 +40,15 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
+import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file, read_capsule_text
 from novafabric._capsule_manifest import (
     MANIFEST_NAMES,
     SEALED_ENVELOPE,
@@ -217,6 +219,67 @@ def _to_epoch(value: Any, *, source: Path) -> float:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.timestamp()
+
+
+#: A manifest above this size is not looked into for its date alone.
+_MAX_DATED_MANIFEST_BYTES = 1024 * 1024
+#: The ``created_at`` line as the capsule writers write it.
+_CREATED_LINE = re.compile(rb"created_at: (['\"])([0-9T:.+Z-]{10,40})\1 *")
+#: A line that starts in the first column and is not a plain ``key:``, a list item, a comment
+#: or empty, or a line break other than ``\n``: another way to write a key may be in it.
+_UNUSUAL_YAML = re.compile(
+    rb"^(?![\w.-]+:(?: |$)|[ #]|- |-$|$)|[\r\t]|\xc2\x85|\xe2\x80[\xa8\xa9]", re.MULTILINE
+)
+
+
+class ManifestStamp(NamedTuple):
+    """The manifest that applies to a capsule, and what changes when it does."""
+
+    name: str
+    mtime_ns: int
+    ctime_ns: int
+    size: int
+
+
+def manifest_stamp(capsule_dir: str) -> ManifestStamp | None:
+    """The manifest :func:`scan_capsule` reads, or ``None``: not a capsule.
+
+    Raises:
+        OSError: the directory cannot be looked into.
+    """
+    for name in (SEALED_ENVELOPE, *_MANIFEST_NAMES):
+        try:
+            st = os.lstat(f"{capsule_dir}/{name}")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        return ManifestStamp(name, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    return None
+
+
+def created_at_of(capsule_dir: Path, stamp: ManifestStamp) -> float | None:
+    """The ``created_at`` its rows would have, without parsing a YAML manifest.
+
+    A parse takes milliseconds, which is too long for each run of a large store. ``None``
+    when the date is not certain: the capsule then has to be read to know it.
+    """
+    if stamp.size > _MAX_DATED_MANIFEST_BYTES:
+        return None
+    try:
+        if not stamp.name.endswith(".yaml"):  # JSON, or the signed payload of a sealed one
+            manifest = _load_manifest(capsule_dir)
+            value = None if manifest is None else manifest.get("created_at")
+        else:
+            raw = read_capsule_file(
+                capsule_dir, stamp.name, max_bytes=_MAX_DATED_MANIFEST_BYTES
+            )
+            lines = re.findall(rb"^created_at:.*$", raw, re.MULTILINE)
+            line = _CREATED_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
+            if line is None or _UNUSUAL_YAML.search(raw):
+                return None
+            value = line[2].decode("ascii")
+        return _to_epoch(value, source=capsule_dir)
+    except UNUSABLE_CAPSULE_ERRORS:
+        return None
 
 
 def _opt_str(value: Any) -> str | None:

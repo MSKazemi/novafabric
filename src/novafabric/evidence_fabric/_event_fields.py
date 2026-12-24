@@ -15,10 +15,12 @@ Both now read through :func:`analytic_fields`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+from novafabric.cost.pricing_catalog import usage_incomplete
 
 #: Fields both accumulators index directly (``event[key]``) and store in a NOT NULL
 #: text column, per kind. An event without one of them as a string fails the whole
@@ -198,8 +200,15 @@ def analytic_fields(event: Mapping[str, Any]) -> AnalyticFields:
         # An envelope says null for a count it does not have, so its 0 is a measured 0.
         usage_reported = tokens_in is not None and tokens_out is not None
     else:
-        # A flat 0/0 alone is how "no usage" is written, not a measured free call.
-        usage_reported = bool(tokens_in or tokens_out)
+        # The rule of a capsule record: a flat 0/0 is how "no usage" is written, and one
+        # count without the other is only part of what the call used.
+        usage_reported = not usage_incomplete(
+            {
+                "gen_ai.usage.input_tokens": tokens_in,
+                "gen_ai.usage.output_tokens": tokens_out,
+                "nova.usage": event.get("nova.usage"),
+            }
+        )
     if total is None and not (tokens_in is None and tokens_out is None):
         total = (tokens_in or 0) + (tokens_out or 0)
     when = event.get("ts")
@@ -221,7 +230,7 @@ def analytic_fields(event: Mapping[str, Any]) -> AnalyticFields:
     )
 
 
-def unknown_tenant_warning(store: str, tenants: list[str], what: str) -> str | None:
+def unknown_tenant_warning(store: str, tenants: Sequence[object], what: str) -> str | None:
     """The warning for the rows of one batch kept apart as unknown, ``None`` when none is."""
     count = tenants.count(UNKNOWN_TENANT)
     if not count:

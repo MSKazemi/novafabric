@@ -2582,6 +2582,7 @@ get figures (works today). A cost with no currency is read as USD.
 re-parsed only when it has actually changed, which is worth roughly **5×** on the
 scan (measured: 1841 ms → 375 ms at 10,000 capsules). Two things follow:
 
+- On a terminal, `nova query` shows "indexing N of M runs" on stderr while it adds new runs to its index.
 - `nova query` **writes to `$NOVAFABRIC_HOME/query-index.db`**. It is a command
   that previously wrote nothing at all, so this is called out rather than left to
   be discovered. **Your capsules are still never written to** — they are signed
@@ -11586,8 +11587,10 @@ refused without `--force`. With `--force`, a pre-flight first refuses a schema
 that holds an extension or a dump script psql could run a command from, a safety
 dump is taken into the `.pre-restore-…/` directory, and the dump's schemas are
 replaced and the dump replayed in one `psql` transaction (needs `psql`); an empty
-target is restored with `pg_restore` in one transaction. Failure leaves the DB
-unchanged. Then alembic migrations, manifest-anchored
+target is restored with `pg_restore` in one transaction. Against a server older than 17,
+which does not know the `transaction_timeout` setting that `pg_restore` 17 and later send, the
+restore runs again through `psql` without it. Failure leaves the DB
+unchanged. The home in the set is restored by the same command, into `--home`. Then alembic migrations, manifest-anchored
 row counts, and RLS enforcement are verified. `manifest`-only sets verify
 every pinned chain head against the live bucket and rebuild the metadata DB
 from the chain.
@@ -11848,7 +11851,10 @@ create`, for example) also exit `1`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `NOVAFABRIC_HOME` | `~/.novafabric` | Root directory for all NovaFabric data. Controls the default locations of the capsule spool, registry DB, audit log, and token file. Set this for Docker (`/data/nova`), multi-user, or non-default-home deployments. |
+| `NOVAFABRIC_HOME` | `~/.novafabric` | Root directory for NovaFabric data. Controls the default locations of the capsules, event spool, registry DB, signing keys, dashboard audit log and token file. Set this for multi-user or non-default-home deployments; the container image sets it to `/data/nova`. It does **not** move the three paths in the next rows. |
+| `NOVAFABRIC_AUDIT_LOG_PATH` | `$XDG_DATA_HOME/novafabric/audit.jsonl`, else `~/.local/share/novafabric/audit.jsonl` | The hash-chained audit log. The container image sets it to `/data/nova/audit/audit.jsonl` |
+| `NOVAFABRIC_KEYRING_DIR` | `~/.config/novafabric/keyring` | The trust keyring (promotion and approval keys). The container image sets it to `/data/nova/keyring` |
+| `NOVAFABRIC_VIEWS_DIR` | `./.novafabric/views` | Saved views. The container image sets it to `/data/nova/views` |
 | `NOVAFABRIC_DB_PATH` | `~/.novafabric/registry.db` | Path to the SQLite registry database (registry and lineage index only) |
 | `NOVAFABRIC_METADATA_DB_PATH` | `$NOVAFABRIC_HOME/metadata.db` | Path to the SQLite MetadataStore database — the runtime store and `nova db upgrade` (metadata track) |
 | `OPENLINEAGE_URL` | — | HTTP endpoint for `nova lineage emit-openlineage` (and auto-emit at capture) |
@@ -13750,7 +13756,7 @@ amount in another currency, or one that is negative or not finite, is stored as
 unpriced: nothing is converted and no estimate takes its place. A call with no
 recorded amount is priced as `nova cost estimate` prices it, from the merged
 price catalog of the process that ingests it (cache reads included, cache writes
-not priced); one with no token usage or no USD price is stored as unpriced. Rows
+not priced); one with no or incomplete token usage or no USD price is stored as unpriced. Rows
 already in ClickHouse are not rewritten.
 
 **Partial sums (works today).** `--format json` rows carry `unpriced_calls` and
@@ -13802,8 +13808,8 @@ recorded cost are priced from the merged local pricing catalog and labeled
 (cost 0.0, exactly the pre-catalog behavior). Row amounts and totals are summed
 at full precision and rounded to 6 decimal places only when printed.
 A `0`/`0` token pair with no `nova.usage` count means the provider sent no usage, so
-the call is `unpriced`. So is a cut stream, or `input_tokens` with no output count:
-its counts are only part of the call. `unpriced_calls` (JSON) counts the calls in no total; when it
+the call is `unpriced`. So is a cut stream, or a call with only one of the two counts:
+its counts are only part of the call (an embeddings call has no output tokens and is priced). `unpriced_calls` (JSON) counts the calls in no total; when it
 is not zero the totals are lower bounds, and the table adds a `partial:` line.
 
 ```bash
@@ -13822,13 +13828,13 @@ outside `input_tokens`. Cache writes are never priced.
 `nova serve` prices calls the same way when `/api/cost/report` answers from the
 capsules (no ClickHouse): a recorded `nova.cost` wins, else the merged catalog of
 the server process, with `./.novafabric/` read from its working directory. A call
-with a non-USD price, no price or no token usage is counted in `unpriced_calls`.
+with a non-USD price, no price, or no or incomplete token usage is counted in `unpriced_calls`.
 Its rows name the response model, falling back to the request model.
 
 The DuckDB accumulator, when it holds data, applies the same prices and the same
 unpriced rule. It reads cache reads from an event's `nova.usage.cached_tokens` and
 a recorded amount from its `nova.cost`; input and output counts come from
-`tokens_in` / `tokens_out`. Events ingested by an earlier version have no cache
+`tokens_in` / `tokens_out`, and an event with only one of them is unpriced. Events ingested by an earlier version have no cache
 reads or recorded amount.
 
 `GET /api/cost/pricing` lists the same merged catalog: one row per USD-priced
@@ -15420,7 +15426,8 @@ nova replay <run-id>                 # tool bodies do not run; results come from
   (`transport: python`, `io.novafabric.tool_surface: langchain.tool`, the model's
   `io.novafabric.langchain_tool_call_id`). Arguments are the ones the model sent:
   values `ToolNode` injects (state, store, runtime, call id) are left out and named in
-  `io.novafabric.ignored_arguments`, so a served call is matched on its arguments alone,
+  `io.novafabric.ignored_arguments` (an input key the tool does not declare is written there as
+  `(undeclared)`), so a served call is matched on its arguments alone,
   not on the state it would have seen. Arguments and the body's result are kept only at
   the `forensic` / `air_gapped` capture level; otherwise only after-redaction digests
   are kept and replay refuses the call with a re-capture hint.

@@ -1,8 +1,8 @@
 /**
  * TableView — the anti-hairball. Exact, sortable, searchable cluster list.
  *
- * Reads /topology/cluster-list (plain JSON). Clicking a row asks the parent to
- * expand that cluster (and typically switch to the cluster graph view).
+ * Reads /topology/cluster-list (plain JSON). Clicking a row, or its button, asks the
+ * parent to expand that cluster (and typically switch to the cluster graph view).
  */
 
 import { useMemo, useState } from "react";
@@ -18,7 +18,8 @@ import { clusterListProblem, useClusterList } from "./useClusterList.js";
 
 interface Props {
   token: string;
-  onSelectCluster: (clusterId: number) => void;
+  /** Omitted when there is no graph to open a cluster in: the rows are then plain text. */
+  onSelectCluster?: (clusterId: number) => void;
   /** A new value reads the list again (the server's clusters changed). */
   version?: number;
 }
@@ -28,6 +29,16 @@ const COLUMNS: Array<{ key: SortKey; label: string }> = [
   { key: "agent_count", label: "agents" },
   { key: "inter_cluster_edges", label: "inter-cluster edges" },
 ];
+
+/** A button that looks like the text it stands in, with the browser's focus ring kept. */
+const PLAIN_BUTTON: React.CSSProperties = {
+  padding: 0,
+  border: "none",
+  background: "none",
+  font: "inherit",
+  color: "inherit",
+  cursor: "pointer",
+};
 
 export function TableView({ token, onSelectCluster, version }: Props): React.ReactElement {
   const list = useClusterList(token, version);
@@ -55,8 +66,6 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
     textAlign: "left",
     padding: "6px 12px",
     borderBottom: "2px solid #e5e7eb",
-    cursor: "pointer",
-    userSelect: "none",
   };
   const td: React.CSSProperties = { padding: "5px 12px", borderBottom: "1px solid #f1f5f9" };
 
@@ -66,6 +75,7 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
         <input
           type="search"
           placeholder="filter clusters…"
+          aria-label="Filter clusters"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           style={{ padding: "4px 8px", fontFamily: "monospace", fontSize: 12, width: 220, border: "1px solid #e5e7eb", borderRadius: 4 }}
@@ -95,9 +105,15 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
         <thead>
           <tr>
             {COLUMNS.map((c) => (
-              <th key={c.key} style={th} onClick={() => toggleSort(c.key)}>
-                {c.label}
-                {sortKey === c.key ? (sortDir === "asc" ? " ▲" : " ▼") : ""}
+              <th
+                key={c.key}
+                style={th}
+                aria-sort={sortKey !== c.key ? undefined : sortDir === "asc" ? "ascending" : "descending"}
+              >
+                <button type="button" style={PLAIN_BUTTON} onClick={() => toggleSort(c.key)}>
+                  {c.label}
+                  {sortKey === c.key && <span aria-hidden="true">{sortDir === "asc" ? " ▲" : " ▼"}</span>}
+                </button>
               </th>
             ))}
           </tr>
@@ -106,10 +122,19 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
           {view.slice(0, MAX_DRAWN_CLUSTERS).map((r) => (
             <tr
               key={r.cluster_id}
-              style={{ cursor: "pointer" }}
-              onClick={() => onSelectCluster(r.cluster_id)}
+              style={onSelectCluster && { cursor: "pointer" }}
+              onClick={onSelectCluster && (() => onSelectCluster(r.cluster_id))}
             >
-              <td style={td}>cluster {r.cluster_id}</td>
+              <td style={td}>
+                {onSelectCluster ? (
+                  // The row's own handler answers the click: this is for the keyboard.
+                  <button type="button" style={PLAIN_BUTTON} title="Open in the cluster graph">
+                    cluster {r.cluster_id}
+                  </button>
+                ) : (
+                  `cluster ${r.cluster_id}`
+                )}
+              </td>
               <td style={td}>{r.agent_count}</td>
               <td style={td}>{r.inter_cluster_edges}</td>
             </tr>

@@ -76,6 +76,9 @@ export interface DashboardListResponse {
   dashboards: DashboardSummary[];
   widgets: WidgetSummary[];
   invalid_files: InvalidDashboardFile[];
+  /** Not every file is listed; `truncated_reasons` says why. */
+  truncated?: boolean;
+  truncated_reasons?: string[];
   cli_equivalent: string;
 }
 
@@ -145,6 +148,8 @@ export interface WidgetDataResponse {
   rows: Array<Record<string, unknown>>;
   row_count: number;
   truncated: boolean;
+  /** Why rows are missing, and what to do about it. Sent only when they are. */
+  truncated_reasons?: string[];
   index: { engine: string; built_at: string; capsule_count: number };
   tree_scope?: {
     scope: string;

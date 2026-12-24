@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ import jsonschema
 import pytest
 import yaml
 
+from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric.adapters import ray_core
 from novafabric.adapters.ray_core import (
     EXTENSION_KEY,
@@ -26,6 +28,7 @@ from novafabric.adapters.ray_core import (
     child_invocation,
     new_invocation,
 )
+from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 
 _SCHEMA = (
     Path(__file__).resolve().parents[2]
@@ -41,6 +44,13 @@ def _capsules(store: Path) -> dict[str, dict[str, Any]]:
         manifest = yaml.safe_load(path.read_text())
         jsonschema.validate(manifest, schema)
         found[manifest["metadata"]["run_name"]] = manifest
+    return found
+
+
+def _the_unfinished_capsule(store: Path) -> Path:
+    """The one capsule in *store* that NovaFabric reports as not finished."""
+    (found,) = [d for d in store.iterdir() if d.is_dir() and incomplete_capsule_kind(d)]
+    assert not (found / "capsule.yaml").exists()
     return found
 
 
@@ -324,6 +334,57 @@ def test_importing_the_adapter_does_not_import_ray(tmp_path: Path) -> None:
     assert done.returncode == 0
 
 
+def test_overlapping_async_calls_keep_their_own_context(tmp_path: Path) -> None:
+    async def main() -> tuple[list[str | None], str | None]:
+        both_in = asyncio.Event()
+        inside = 0
+
+        @capture_task("overlap", data_dir=tmp_path)
+        async def overlap() -> str | None:
+            nonlocal inside
+            inside += 1
+            if inside == 2:
+                both_in.set()
+            await asyncio.wait_for(both_in.wait(), 30)
+            return child_invocation().parent_run_id
+
+        seen = await asyncio.gather(overlap(), overlap())
+        return list(seen), child_invocation().parent_run_id
+
+    seen, afterwards = asyncio.run(main())
+    manifests = [yaml.safe_load(p.read_text()) for p in tmp_path.glob("*/capsule.yaml")]
+    assert len(manifests) == 2
+    assert {m["run_id"] for m in manifests} == set(seen)
+    assert not any("parent_run_id" in m["extensions"][EXTENSION_KEY] for m in manifests)
+    assert afterwards is None
+
+
+def test_a_process_that_dies_in_a_call_leaves_an_unfinished_capsule(tmp_path: Path) -> None:
+    """What a dead actor process leaves, and what the next process on the store records."""
+    code = (
+        "import os, sys\n"
+        "from novafabric.adapters.ray_core import capture_task\n"
+        "@capture_task('call', data_dir=sys.argv[1])\n"
+        "def call():\n"
+        "    if sys.argv[2] == 'die':\n"
+        "        os._exit(7)\n"
+        "call()\n"
+    )
+    for argument, exit_code in (("die", 7), ("live", 0)):
+        done = subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path), argument],
+            capture_output=True, text=True, timeout=120,
+        )
+        assert done.returncode == exit_code, done.stderr
+    unfinished = _the_unfinished_capsule(tmp_path)
+    (manifest,) = _capsules(tmp_path).values()
+    assert manifest["status"] == "success"
+    assert manifest["run_id"] != unfinished.name
+    facet = manifest["extensions"][EXTENSION_KEY]
+    assert facet["logical_id_source"] == "generated_in_worker"
+    assert "parent_run_id" not in facet
+
+
 # ── live Ray ─────────────────────────────────────────────────────────────
 
 
@@ -489,3 +550,208 @@ def test_live_worker_crash_leaves_no_finished_capsule(ray_cluster: Any, tmp_path
     with pytest.raises(ray.exceptions.WorkerCrashedError):
         ray.get(crash.remote())
     assert list(tmp_path.glob("*/capsule.yaml")) == []
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_live_restarted_actor_starts_without_the_dead_ones_context(
+    ray_cluster: Any, tmp_path: Path, kind: str
+) -> None:
+    ray = ray_cluster
+
+    class Sync:
+        def seen(self) -> tuple[int, str | None]:  # not captured
+            return os.getpid(), child_invocation().parent_run_id
+
+        @capture_task("work", data_dir=tmp_path)
+        def work(self) -> int:
+            return os.getpid()
+
+        @capture_task("die", data_dir=tmp_path)
+        def die(self) -> None:
+            os._exit(1)
+
+    class Async:
+        async def seen(self) -> tuple[int, str | None]:  # not captured
+            return os.getpid(), child_invocation().parent_run_id
+
+        @capture_task("work", data_dir=tmp_path)
+        async def work(self) -> int:
+            await asyncio.sleep(0)
+            return os.getpid()
+
+        @capture_task("die", data_dir=tmp_path)
+        async def die(self) -> None:
+            await asyncio.sleep(0)
+            os._exit(1)
+
+    cls = Sync if kind == "sync" else Async
+    actor = ray.remote(max_restarts=1, max_task_retries=0)(cls).remote()
+    before, fatal, after = new_invocation(), new_invocation(), new_invocation()
+    first_pid = ray.get(actor.work.remote(nova_context=before), timeout=60)
+    with pytest.raises(ray.exceptions.RayActorError):
+        ray.get(actor.die.remote(nova_context=fatal), timeout=60)
+
+    # Calls sent while Ray restarts the actor may be refused; the wait is bounded.
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            second_pid, inherited = ray.get(actor.seen.remote(), timeout=60)
+            break
+        except ray.exceptions.ActorUnavailableError:
+            assert time.monotonic() < deadline, "the actor did not come back"
+            time.sleep(0.2)
+    assert second_pid != first_pid
+    assert inherited is None
+    assert ray.get(actor.work.remote(), timeout=60) == second_pid
+    assert ray.get(actor.work.remote(nova_context=after), timeout=60) == second_pid
+
+    dead = _the_unfinished_capsule(tmp_path)
+    manifests = [yaml.safe_load(p.read_text()) for p in tmp_path.glob("*/capsule.yaml")]
+    assert [(m["metadata"]["run_name"], m["status"]) for m in manifests] == [
+        ("work", "success")
+    ] * 3
+    assert dead.name not in {m["run_id"] for m in manifests}
+    facets = [m["extensions"][EXTENSION_KEY] for m in manifests]
+    assert not any("parent_run_id" in f for f in facets)
+    (generated,) = [f for f in facets if f["logical_id_source"] == "generated_in_worker"]
+    sent = {f["logical_id"]: f for f in facets if f["logical_id_source"] == "caller"}
+    assert set(sent) == {before.logical_id, after.logical_id}
+    assert generated["logical_id"] not in {
+        before.logical_id, fatal.logical_id, after.logical_id
+    }
+    # The same actor, in another worker process.
+    assert len({f["ray"]["actor_id"] for f in facets}) == 1
+    old, new = sent[before.logical_id]["ray"], sent[after.logical_id]["ray"]
+    assert old["worker_id"] != new["worker_id"] == generated["ray"]["worker_id"]
+
+
+def test_live_call_rerun_after_an_actor_restart_keeps_the_logical_id(
+    ray_cluster: Any, tmp_path: Path
+) -> None:
+    ray = ray_cluster
+    marker = tmp_path / "attempted"
+    store = tmp_path / "store"
+
+    @ray.remote(max_restarts=1, max_task_retries=1)
+    class Fragile:
+        @capture_task("fragile", data_dir=store)
+        def run(self) -> str:
+            if not marker.exists():
+                marker.write_text("x")
+                os._exit(1)
+            return "ok"
+
+    context = new_invocation()
+    assert ray.get(Fragile.remote().run.remote(nova_context=context), timeout=120) == "ok"
+    dead = _the_unfinished_capsule(store)
+    (manifest,) = _capsules(store).values()
+    assert manifest["status"] == "success"
+    assert manifest["run_id"] != dead.name
+    facet = manifest["extensions"][EXTENSION_KEY]
+    assert facet["logical_id"] == context.logical_id
+    assert "parent_run_id" not in facet
+    # The dead attempt is reported, not counted as an attempt that finished.
+    report = aggregate_ray_attempts(
+        [d for d in store.iterdir() if d.is_dir()],  # a dead capture also leaves a lock file
+        expected_logical_ids=[context.logical_id],
+    )
+    assert report.completeness == "partial"
+    assert [(r.name, r.reason) for r in report.rejected] == [(dead.name, "incomplete_capture")]
+    assert [len(o.attempts) for o in report.operations] == [1]
+
+
+def test_live_reused_async_actor_keeps_calls_apart(ray_cluster: Any, tmp_path: Path) -> None:
+    ray = ray_cluster
+
+    @ray.remote
+    class Overlapping:
+        def __init__(self) -> None:
+            self.inside = 0
+
+        @capture_task("overlap", data_dir=tmp_path)
+        async def overlap(self) -> str | None:
+            self.inside += 1
+            for _ in range(3000):  # until both calls are inside, at most 30 s
+                if self.inside == 2:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                raise TimeoutError("the two calls did not overlap")
+            return child_invocation().parent_run_id
+
+        async def seen(self) -> str | None:  # not captured
+            return child_invocation().parent_run_id
+
+    actor = Overlapping.remote()
+    contexts = [new_invocation(), new_invocation()]
+    seen = ray.get([actor.overlap.remote(nova_context=c) for c in contexts], timeout=120)
+    assert ray.get(actor.seen.remote(), timeout=60) is None
+    manifests = [yaml.safe_load(p.read_text()) for p in tmp_path.glob("*/capsule.yaml")]
+    # Each call saw its own run, whichever of the two finished first.
+    assert {
+        m["extensions"][EXTENSION_KEY]["logical_id"]: m["run_id"] for m in manifests
+    } == {c.logical_id: run_id for c, run_id in zip(contexts, seen, strict=True)}
+    assert not any("parent_run_id" in m["extensions"][EXTENSION_KEY] for m in manifests)
+
+
+def test_live_reused_task_worker_carries_no_context(ray_cluster: Any, tmp_path: Path) -> None:
+    ray = ray_cluster
+
+    @ray.remote
+    @capture_task("reused", data_dir=tmp_path)
+    def reused() -> int:
+        return os.getpid()
+
+    context = new_invocation()
+    pids = [ray.get(reused.remote(nova_context=context), timeout=60)]
+    # Ray picks the worker, so call until it gives the first one again (bounded).
+    while len(pids) < 20 and pids.count(pids[0]) < 2:
+        pids.append(ray.get(reused.remote(), timeout=60))
+    assert pids.count(pids[0]) == 2, "Ray never reused the worker"
+    manifests = [yaml.safe_load(p.read_text()) for p in tmp_path.glob("*/capsule.yaml")]
+    facets = [m["extensions"][EXTENSION_KEY] for m in manifests]
+    assert len(facets) == len({f["logical_id"] for f in facets}) == len(pids)
+    assert [f["logical_id"] for f in facets if f["logical_id_source"] == "caller"] == [
+        context.logical_id
+    ]
+    assert not any("parent_run_id" in f for f in facets)
+
+
+def test_live_retried_parent_is_one_operation_and_its_lost_attempt_is_named(
+    ray_cluster: Any, tmp_path: Path
+) -> None:
+    ray = ray_cluster
+    marker = tmp_path / "attempted"
+    store = tmp_path / "store"
+
+    @ray.remote
+    @capture_task("leaf", data_dir=store)
+    def leaf() -> int:
+        return 1
+
+    @ray.remote(max_retries=1)
+    @capture_task("root", data_dir=store)
+    def root() -> str | None:
+        context = child_invocation()
+        ray.get(leaf.remote(nova_context=context))
+        if not marker.exists():
+            marker.write_text("x")
+            os._exit(1)  # after its child has finished
+        return context.parent_run_id
+
+    context = new_invocation()
+    finished_root = ray.get(root.remote(nova_context=context), timeout=180)
+    lost = _the_unfinished_capsule(store)
+    capsules = [d for d in store.iterdir() if d.is_dir()]
+    report = aggregate_ray_attempts(capsules, expected_logical_ids=[context.logical_id])
+    attempts = {o.logical_id: [a.run_id for a in o.attempts] for o in report.operations}
+    assert attempts.pop(context.logical_id) == [finished_root]
+    assert [len(runs) for runs in attempts.values()] == [1, 1]  # one leaf call per root attempt
+    assert [(r.name, r.reason) for r in report.rejected] == [(lost.name, "incomplete_capture")]
+    assert report.missing_parent_run_ids == [lost.name]
+    assert report.completeness == "partial"
+    # The first leaf still names the lost attempt when its directory was never collected.
+    collected = [d for d in capsules if d != lost]
+    report = aggregate_ray_attempts(collected, expected_logical_ids=[context.logical_id])
+    assert (report.rejected, report.completeness) == ([], "partial")
+    assert report.missing_parent_run_ids == [lost.name]

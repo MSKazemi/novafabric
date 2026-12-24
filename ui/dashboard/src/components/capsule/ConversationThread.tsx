@@ -10,24 +10,16 @@ import {
   type NormalizedToolCall,
 } from '../../lib/traceUtils';
 import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
+import { callOutcome, cutLabel, durationText } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
 import { WINDOW_ABOVE } from './rowFind';
 import WindowedRows from './WindowedRows';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function fmtDuration(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
-  return `${ms}ms`;
-}
-
 /** The part of a message the expanded call shows. */
 function messageText(content: unknown): string {
   return (typeof content === 'string' ? content : JSON.stringify(content) ?? '').slice(0, 800);
-}
-
-function outcomeOk(status: string): boolean {
-  return status === 'success' || status === 'ok';
 }
 
 // ─── Agent avatar ─────────────────────────────────────────────────────────────
@@ -35,12 +27,12 @@ function outcomeOk(status: string): boolean {
 function AgentAvatar({
   agent,
   color,
-  ok,
+  outcome,
   letter,
 }: {
   agent: string | undefined;
   color: string;
-  ok: boolean;
+  outcome: TraceRowEvent['outcome'];
   letter: string;
 }) {
   return (
@@ -49,7 +41,7 @@ function AgentAvatar({
       style={{
         background: `${color}22`,
         color,
-        borderColor: ok ? color : 'var(--color-status-failure)',
+        borderColor: outcome === 'ok' ? color : outcome === 'failed' ? 'var(--color-status-failure)' : 'var(--color-text-faint)',
       }}
       title={agent ?? 'unknown agent'}
     >
@@ -86,13 +78,13 @@ function ModelBubble({
   onToggle: () => void;
   tabIndex?: 0 | -1;
 }) {
-  const ok = outcomeOk(data.status);
+  const outcome = callOutcome(data.raw);
   const letter = data.agent ? agentInitial(data.agent) : 'M';
   const hasDetail = !!(data.completionPreview || data.messages.length > 0);
 
   return (
     <div className="flex gap-3">
-      <AgentAvatar agent={data.agent} color={color} ok={ok} letter={letter} />
+      <AgentAvatar agent={data.agent} color={color} outcome={outcome} letter={letter} />
       <div className="flex-1 min-w-0">
         {/* Header row */}
         <button
@@ -114,7 +106,7 @@ function ModelBubble({
             <span className="text-xs font-medium text-[var(--color-text)]">{data.model}</span>
             {data.system && <span className="text-[10px] text-[var(--color-text-faint)]">{data.system}</span>}
             <span className="text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums">
-              {fmtDuration(data.durationMs)}
+              {durationText(data.raw)}
             </span>
             {/* Token counts */}
             {(data.inputTokens != null || data.outputTokens != null) && (
@@ -147,9 +139,14 @@ function ModelBubble({
               </span>
             )}
             {/* Status badge (when not success) */}
-            {!ok && (
-              <span className="text-[9px] uppercase tracking-wider px-1 py-px rounded bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)] font-medium">
-                {data.status}
+            {outcome !== 'ok' && (
+              <span className={clsx(
+                'text-[9px] uppercase tracking-wider px-1 py-px rounded font-medium',
+                outcome === 'failed'
+                  ? 'bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)]'
+                  : 'bg-[var(--color-bg-sunken)] text-[var(--color-text-muted)]',
+              )}>
+                {outcome === 'failed' ? data.status : 'outcome unknown'}
               </span>
             )}
             {/* Expand chevron */}
@@ -186,7 +183,10 @@ function ModelBubble({
         {expanded && (
           <div className="mt-2 space-y-2">
             {data.completionPreview && (
-              <ExpandSection label="completion" content={data.completionPreview} />
+              <ExpandSection
+                label={cutLabel('completion', data.completionPreview.length, data.completionChars)}
+                content={data.completionPreview}
+              />
             )}
             {data.messages.length > 0 && (() => {
               const last = data.messages[data.messages.length - 1];
@@ -220,7 +220,7 @@ function ToolBubble({
   onToggle: () => void;
   tabIndex?: 0 | -1;
 }) {
-  const ok = outcomeOk(data.status) && !data.resultError;
+  const outcome = callOutcome(data.raw, data.resultError);
   const letter = data.agent ? agentInitial(data.agent) : 'T';
 
   const argsStr = data.arguments
@@ -229,7 +229,7 @@ function ToolBubble({
 
   return (
     <div className="flex gap-3">
-      <AgentAvatar agent={data.agent} color={color} ok={ok} letter={letter} />
+      <AgentAvatar agent={data.agent} color={color} outcome={outcome} letter={letter} />
       <div className="flex-1 min-w-0">
         <button tabIndex={tabIndex} className="w-full text-left" onClick={onToggle}>
           <div className="flex items-baseline gap-2 flex-wrap mb-0.5">
@@ -249,7 +249,7 @@ function ToolBubble({
               <span className="text-[10px] text-[var(--color-text-faint)]">{data.transport}</span>
             )}
             <span className="text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums">
-              {fmtDuration(data.durationMs)}
+              {durationText(data.raw)}
             </span>
             {data.mutates && (
               <span className="text-[9px] uppercase tracking-wider px-1 py-px rounded bg-[color-mix(in_oklab,var(--color-status-pending)_15%,transparent)] text-[var(--color-status-pending)]">
@@ -258,11 +258,13 @@ function ToolBubble({
             )}
             <span className={clsx(
               'text-[9px] uppercase tracking-wider px-1 py-px rounded font-medium',
-              ok
+              outcome === 'ok'
                 ? 'bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)] text-[var(--color-status-success)]'
-                : 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] text-[var(--color-status-failure)]',
+                : outcome === 'failed'
+                ? 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] text-[var(--color-status-failure)]'
+                : 'bg-[var(--color-bg-sunken)] text-[var(--color-text-muted)]',
             )}>
-              {data.status}
+              {outcome === 'unknown' ? 'outcome unknown' : data.status}
             </span>
             <span className="text-[10px] text-[var(--color-text-faint)] ml-auto">{expanded ? '▲' : '▼'}</span>
           </div>
@@ -290,7 +292,12 @@ function ToolBubble({
         {expanded && (
           <div className="mt-2 space-y-2">
             {argsStr && <ExpandSection label="arguments" content={argsStr} />}
-            {data.resultText && <ExpandSection label="result" content={data.resultText} />}
+            {data.resultText && (
+              <ExpandSection
+                label={cutLabel('result', data.resultText.length, data.resultChars, data.resultParts)}
+                content={data.resultText}
+              />
+            )}
           </div>
         )}
       </div>
@@ -532,6 +539,7 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
             return rows?.get(data.raw)?.label ?? (kind === 'model' ? data.model : data.toolName);
           }}
           hasControl={() => true}
+          searchNote="Of a long text, only the part shown here is searched."
           renderRow={(i, tabIndex) => <div className="px-1 pt-1 pb-2">{drawCall(i, tabIndex)}</div>}
         />
       ) : events.map((_, i) => drawCall(i))}

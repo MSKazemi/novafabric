@@ -552,28 +552,38 @@ deploy-local:
 	git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null || REV="$$REV-dirty"; \
 	echo "[nova] deploy-local complete — novafabric-serve now running working tree @ $$REV"
 
-# Print the dashboard URL with the live token from the running container
+# Print the URL and the token of the running container. Each mode has its own token file,
+# and the other mode's file stays behind after a switch.
 docker-token:
-	@TOKEN=$$($(COMPOSE) exec nova sh -c 'cat "$${NOVAFABRIC_HOME:-/root/.novafabric}/.serve-token"' 2>/dev/null | tr -d '[:space:]'); \
+	@MODE=$$($(COMPOSE) exec -T nova sh -c 'echo "$${NOVA_MODE:-dashboard}"' 2>/dev/null | tr -d '[:space:]'); \
+	FILE=.serve-token; [ "$$MODE" != server ] || FILE=.server-token; \
+	TOKEN=$$($(COMPOSE) exec -T nova sh -c 'cat "$${NOVAFABRIC_HOME:-/root/.novafabric}/$$1"' sh "$$FILE" 2>/dev/null | tr -d '[:space:]'); \
 	if [ -z "$$TOKEN" ]; then \
-		echo "novafabric-serve is not running or the token file is missing."; \
+		echo "novafabric-serve is not running or the token file ($$FILE) is missing."; \
 		echo "Start the stack with: make dev-up  (or make prod-up for the full stack)"; \
 		exit 1; \
 	fi; \
 	echo ""; \
-	echo "  Dashboard : http://localhost:4321/dashboard"; \
-	echo "  Token     : $$TOKEN  (paste it into the connect form, not into a URL)"; \
-	echo "  API docs  : http://localhost:4321/api/docs"; \
+	if [ "$$MODE" = server ]; then \
+		echo "  Server    : http://localhost:4321  (REST API, NOVA_MODE=server)"; \
+		echo "  Token     : $$TOKEN  (send it as: Authorization: Bearer <token>)"; \
+	else \
+		echo "  Dashboard : http://localhost:4321/dashboard"; \
+		echo "  Token     : $$TOKEN  (paste it into the connect form, not into a URL)"; \
+		echo "  API docs  : http://localhost:4321/api/docs"; \
+	fi; \
 	echo ""
 
-# Poll until novafabric-serve writes its token file (waits for Postgres + migrations)
+# Wait until nova answers. The token file alone says nothing: it outlives the container, so
+# it was there while a container kept failing at start. The first start waits for Postgres
+# and the migrations, close to a minute on a busy host.
+WAIT_SECONDS ?= 180
 _wait-token:
 	@echo "[nova] waiting for novafabric-serve to be ready..."; \
-	i=0; \
-	while ! $(COMPOSE) exec nova sh -c 'cat "$${NOVAFABRIC_HOME:-/root/.novafabric}/.serve-token"' 2>/dev/null | grep -q .; do \
-		i=$$((i+1)); \
-		if [ $$i -ge 60 ]; then \
-			echo "[nova] timed out waiting for novafabric-serve (60s). Check: make dev-logs"; \
+	end=$$(( $$(date +%s) + $(WAIT_SECONDS) )); \
+	until $(COMPOSE) exec -T nova python -c 'import os, urllib.request as r; r.urlopen("http://localhost:%s/livez" % os.environ.get("NOVA_PORT", "4321"), timeout=3)' >/dev/null 2>&1; do \
+		if [ $$(date +%s) -ge $$end ]; then \
+			echo "[nova] novafabric-serve does not answer after $(WAIT_SECONDS)s. Its log: make dev-logs"; \
 			exit 1; \
 		fi; \
 		sleep 1; \

@@ -687,7 +687,7 @@ and counts the records as rejected (`partialSuccess`).
 | Method | Path | Summary |
 |---|---|---|
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
-| `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written. A request sent again gets the capsules it already made, with `received_again` (experimental): see "One capsule per trace" and "A request that is sent again" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
+| `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written. A request sent again gets the capsules it already made, with `received_again` (experimental). The route has no rate limit; [what bounds it](operator-guide.md#request-bodies-in-hand-nova-serve). See "One capsule per trace" and "A request that is sent again" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
 | `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. Both OTLP routes take `Content-Encoding: gzip` (one member; experimental): the cap applies to the decompressed bytes too, and another encoding is a 415 that names it. A resource, scope or log record entry that is not an object is a 400, and nothing is stored (works today). |
 | `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
@@ -749,7 +749,7 @@ One request reads at most 2,000 of them.
 |---|---|
 | `/api/runs`, `/api/runs/search` | the 2,000 last by directory name (for run ids, the newest) are read. The response adds `truncation: {read, on_disk, reason, remedy}`; `total` and `total_approx` count only what was read, and filters and search do not see the other runs |
 | `/api/stats` | no manifest is read; the run counts are `null` and `aggregate.condition` is `truncated_source` |
-| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncated: true`, `truncation` and `notes`, and the CSV is named `run-history-partial.csv`, with the headers below |
+| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncation` and `notes`, and the CSV is named `run-history-partial.csv`, with the headers below |
 | `/api/reports/{cost-burn,throughput,executive-summary}` and their exports | no total is computed: `aggregate.condition` is `truncated_source` in JSON, and an export answers `409` |
 | `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
 
@@ -913,10 +913,15 @@ means the depth limit). `/api/lineage/replay-chain/{run_id}` and `GET /api/admin
 `--max-diff-*` limit set, one request reads at most 10,000 runs and 200,000 model calls and scores,
 and adds at most 2,000 new or changed runs, or the byte limit, to the index:
 
-- a query or widget over the runs or rows limit is answered **422** with the limit in `detail`, and no
-  total over part of the runs. Narrow `since`, or use `nova query`, which has no limit;
-- while the index is still being filled, a query or widget is answered **503** with `Retry-After: 1`.
-  Each request adds the next runs, so asking again gets there: a new store of 5,000 runs takes three;
+- a query or widget over the runs or rows limit is answered **422** with the limit and how to narrow
+  the query in `detail`, and no total over part of the runs. Set a later `since`, or use `nova query`,
+  which has no limit;
+- while the index is still being filled, a query or widget is answered **503** with `Retry-After`
+  (1 to 15 seconds) and `indexing: {"done": N, "total": M}` beside `detail`. The first such answer
+  starts one background job that indexes the rest, so a client only has to ask again; the dashboard does
+  so up to 24 times and shows "Indexing N of M runs, retrying…". A 503 *without* `Retry-After` means
+  that the index could not be saved: check the disk and the permissions of the NovaFabric home;
+- a query or widget whose rows are cut has `truncated: true` and the reasons in `truncated_reasons`;
 - `runs` and `suggest` answer from the newest runs, with `truncated: true` and the reason in
   `incomplete_reasons` (`suggest` sends that field only then);
 - a run with a capsule file over a read limit is left out and named in `unusable_capsules`.
@@ -924,16 +929,14 @@ and adds at most 2,000 new or changed runs, or the byte limit, to the index:
 **Other lists with a row limit** *(works today)*, on every server. `/api/reports/eval-regression`,
 `/policy-audit` and `/seal-verification` list the newest 500 rows, and `/evidence-inventory` opens the
 newest 10,000 bundles: when that leaves any out, the JSON has `truncated: true` and the reason in
-`notes`, the export shows the note and the CSV is named `…-partial.csv`. The same holds for
-`/dashboard-audit`, which lists the newest 5,000 entries that match, and for `/alert-digest`, which
-reads the newest 1,000 entries of each alert log before it applies the dates: a digest of an older
-period can be short or empty for that reason, and then says so. The run-history export lists the
-newest 10,000 matching runs and shows the note when there are more. `/api/reports/run-history` in
-JSON has a `next_cursor` when the runs index answers; without the index there is no next page, so it
-says `truncated: true` when `limit` left runs out.
+`notes`, the export shows the note and the CSV is named `…-partial.csv`. `/alert-digest` (1,000 rows from the
+last 8 MiB of each log) and `/dashboard-audit` (5,000 entries from the last 8 MiB) say it the same way.
 The answer that carries a cut CSV also has the headers `X-Nova-Report-Truncated: true` and
 `X-Nova-Report-Rows: <number of rows in the file>`. The file holds the column line and rows only, so
 every CSV reader can open it. A complete CSV has neither header.
+`GET /api/views` and `GET /api/dashboards` list the first 500 files of a kind, with `truncated`, and
+`GET /api/holds` answers **413** when the hold ledgers are over 16 MiB together. All limits are in one
+table in the [server admin guide](ops/server-admin-guide.md#6b-limits-of-one-answer).
 `GET /api/compliance/subject-proof`, `/api/policy/list`, `/api/kg/agents/{agent_id}/edges` and
 `/v1/kg/query` return at most 10,000 rows per list and send `truncated: true` only when one is cut.
 `GET /api/seal/{capsule_id}/proposals`, `/topology/{clusters,cluster-edges,cluster-list}` and
@@ -1129,7 +1132,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/audit` | list audit |
+| `GET` | `/api/audit` | list audit; one page reads at most 8 MiB of the log, so with a rare `action` it can be short or empty while `next_cursor` goes on |
 | `GET` | `/api/evidence` | List Evidence Bundles (`*.zip` in the evidence directory), newest first. Only regular files are listed: a symlink or other special file named `*.zip` is skipped and not counted in `total`. `verified` is the verdict of the same verifier as `POST …/verify` under the operator trust list, cached per archive SHA-256 (a file-identity key reused a stale verdict on filesystems with 1 s timestamps; review r8); `run_ids` are the runs its verified run statements sign, `run_id` the signed run when exactly one verifies (else the bundle id), `signer_trust` as in `…/verify`, `members_signed` as in `…/verify`. `timestamp` comes from the bytes that were verified. `manifest.json` is read with a 64 MiB bound. Before 2026-10-23 `verified` compared a bare hash with the prefixed `manifest_hash` and was always false, and `run_id` was the unsigned manifest label. |
 | `GET` | `/api/evidence/completeness/{run_id}` | Compute the completeness assertion for a capsule. |
 | `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. A run envelope that is not a JSON object gives `verified: false` with an empty `dsse_envelope`; a damaged archive member returns 422. |
@@ -1317,7 +1320,7 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/holds` | list holds |
+| `GET` | `/api/holds` | list holds; 413 when the ledgers are over 16 MiB together |
 | `POST` | `/api/holds` | create hold; audited as `hold.create` with actor `serve-api:<credential fingerprint>` |
 | `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>` |
 
@@ -1408,7 +1411,7 @@ The route indexes without opening a file watcher. Before 2026-10-23 each request
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure or, on a shared server, a query over more runs than one request reads; a 503 with `Retry-After` while a shared server is still indexing new runs; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. A single capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`. |
+| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure or, on a shared server, a query over more runs than one request reads; a 503 with `Retry-After` and `indexing: {done, total}` while a shared server is still indexing new runs; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. A single capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`. |
 
 ## readyz  (1)
 
@@ -1651,7 +1654,7 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   organization is shown to admin/auditor only, on this route and on `GET /v0/usage`, because
   usage is metered by slug. Bad period/format or a range wider than 120
   periods → `400` error envelope (`invalid_period` / `invalid_period_range` /
-  `invalid_format`). Read-only (registry opened `mode=ro`, membership lookup included); a
+  `invalid_format`). Over 100,000 rows → `413` (`usage_too_large`), and nothing is exported. Read-only (registry opened `mode=ro`, membership lookup included); a
   locked/unreadable registry → `503` (`usage_store_unavailable`), never an empty 200; not
   audited.
 - Requests to `/api/*` require the **session token** as an `Authorization: Bearer <token>`

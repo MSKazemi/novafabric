@@ -163,6 +163,51 @@ def test_round_trip_restore_into_empty_home(backup_set: Path, tmp_path: Path) ->
     assert "skipped" in by_name["verify-seal-log"].detail  # no Merkle log
 
 
+def _with_seal_log_file(home: Path, table: str | None) -> None:
+    """Put a ``novaseal-merkle.db`` with no seal log into *home*."""
+    if table == "promote_policy":
+        from novafabric.promote.policy_store import PolicyStore
+
+        PolicyStore(home / "novaseal-merkle.db").close()
+        return
+    conn = sqlite3.connect(home / "novaseal-merkle.db")
+    conn.execute("CREATE TABLE promote_policy (id INTEGER)")
+    if table is not None:
+        conn.execute(f"CREATE TABLE {table} (id INTEGER)")
+    else:
+        conn.execute("DROP TABLE promote_policy")
+    conn.commit()
+    conn.close()
+
+
+def test_a_home_with_only_a_promotion_policy_restores(
+    source_home: Path, tmp_path: Path, _no_signing: None
+) -> None:
+    """The policy store creates the seal log's file, so a server that never sealed has one."""
+    _with_seal_log_file(source_home, "promote_policy")
+    archive = create_backup(tmp_path / "set.tar.gz", home=source_home).archive_path
+
+    result = restore_backup(archive, home=tmp_path / "restored-home")
+
+    step = next(s for s in result.steps if s.name == "verify-seal-log")
+    assert step.ok is True and result.ok is True, step.detail
+    assert "only the promotion policy" in step.detail
+    assert "consistent" not in step.detail  # nothing was verified, so nothing is claimed
+
+
+@pytest.mark.parametrize("table", ["tree_heads", "leaves", "other", None])
+def test_a_damaged_seal_log_still_fails_the_restore(
+    source_home: Path, tmp_path: Path, _no_signing: None, table: str | None
+) -> None:
+    _with_seal_log_file(source_home, table)
+    archive = create_backup(tmp_path / "set.tar.gz", home=source_home).archive_path
+
+    result = restore_backup(archive, home=tmp_path / "restored-home")
+
+    assert next(s for s in result.steps if s.name == "verify-seal-log").ok is False
+    assert result.ok is False
+
+
 def test_restore_runs_migrations_to_head(backup_set: Path, tmp_path: Path) -> None:
     target = tmp_path / "restored-home"
     result = restore_backup(backup_set, home=target)

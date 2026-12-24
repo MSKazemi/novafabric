@@ -98,7 +98,8 @@ from novafabric.query import (
 from novafabric.query.cache import ScanLimits
 from novafabric.serve.body_limits import declared_over
 from novafabric.serve.query_reads import QueryReads
-from novafabric.serve.routers.query_panel import ROW_CAP, _cli_equivalent
+from novafabric.serve.reports import MAX_LISTED_ROWS
+from novafabric.serve.routers.query_panel import _cli_equivalent, capped_answer
 from novafabric.serve.safe_errors import client_error_text
 
 #: Same constraint the schemas put on ``id`` (the one field that reaches a
@@ -148,6 +149,9 @@ class DashboardListResponse(BaseModel):
     dashboards: list[DashboardSummary]
     widgets: list[WidgetSummary]
     invalid_files: list[InvalidFile]
+    #: True when there are more files than one answer lists, in the order of their names.
+    truncated: bool
+    truncated_reasons: list[str] | None = None
     cli_equivalent: str
 
 
@@ -192,6 +196,8 @@ class WidgetDataResponse(BaseModel):
     rows: list[dict[str, Any]]
     row_count: int
     truncated: bool
+    #: Why rows are missing, and what to do about it. Sent only when they are.
+    truncated_reasons: list[str] | None = None
     index: dict[str, Any]
     derived: list[DerivedColumn]
     cli_equivalent: str
@@ -513,8 +519,26 @@ def build_dashboards_router(
             invalid: list[dict[str, str]] = []
             widgets: list[dict[str, Any]] = []
             dashboards: list[dict[str, Any]] = []
+            cut: list[str] = []
+
+            def files(suffix: str, kind: str) -> list[FsPath]:
+                found = sorted(store.root.glob(f"*{suffix}"))
+                if len(found) > MAX_LISTED_ROWS:
+                    cut.append(
+                        f"only the first {MAX_LISTED_ROWS:,} of {len(found):,} {kind} files are "
+                        "listed; `nova dashboard list` lists all of them"
+                    )
+                return found[:MAX_LISTED_ROWS]
+
+            seen: dict[str, tuple[str, str | None]] = {}  # many dashboards share a widget
+
+            def status(widget_id: str) -> tuple[str, str | None]:
+                if widget_id not in seen:
+                    seen[widget_id] = _widget_status(store, widget_id)[:2]
+                return seen[widget_id]
+
             if store.root.is_dir():
-                for path in sorted(store.root.glob(f"*{WIDGET_SUFFIX}")):
+                for path in files(WIDGET_SUFFIX, "widget"):
                     try:
                         widget = load_widget(_read_json(path))
                     except DashboardError as exc:
@@ -523,21 +547,21 @@ def build_dashboards_router(
                         continue
                     definition = _widget_definition(widget)
                     widgets.append({k: definition[k] for k in WidgetSummary.model_fields})
-                for path in sorted(store.root.glob(f"*{DASHBOARD_SUFFIX}")):
+                for path in files(DASHBOARD_SUFFIX, "dashboard"):
                     try:
                         dash = load_dashboard(_read_json(path))
                     except DashboardError as exc:
                         error = _file_error(exc, path)
                         invalid.append({"file": path.name, "kind": "dashboard", "error": error})
                         continue
-                    statuses = {
-                        w: _widget_status(store, w)[:2] for w in dash.widget_ids
-                    }
+                    statuses = {w: status(w) for w in dash.widget_ids}
                     dashboards.append(_dashboard_summary(dash, statuses))
             return {
                 "dashboards": dashboards,
                 "widgets": widgets,
                 "invalid_files": invalid,
+                "truncated": bool(cut),
+                **({"truncated_reasons": cut} if cut else {}),
                 "cli_equivalent": "nova dashboard list",
             }
 
@@ -626,13 +650,8 @@ def build_dashboards_router(
                     status_code=500,
                     detail=client_error_text(exc, where="indexing the capsule store"),
                 ) from exc
-            rows = result["rows"]
-            capped = rows[:ROW_CAP]
             return {
-                **result,
-                "rows": capped,
-                "row_count": len(capped),
-                "truncated": bool(result["truncated"]) or len(rows) > ROW_CAP,
+                **capped_answer(result, plan.limit),
                 "widget": _widget_definition(widget),
                 # ADR-0236: operands are named so a ratio is never shown
                 # without the numerator and denominator it was computed from.

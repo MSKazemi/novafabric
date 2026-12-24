@@ -522,6 +522,16 @@ components:
             $ref: '#/components/schemas/InvalidFile'
           title: Invalid Files
           type: array
+        truncated:
+          title: Truncated
+          type: boolean
+        truncated_reasons:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Truncated Reasons
         widgets:
           items:
             $ref: '#/components/schemas/WidgetSummary'
@@ -531,6 +541,7 @@ components:
       - dashboards
       - widgets
       - invalid_files
+      - truncated
       - cli_equivalent
       title: DashboardListResponse
       type: object
@@ -1837,6 +1848,9 @@ components:
       type: object
     ViewsListResponse:
       properties:
+        truncated:
+          title: Truncated
+          type: boolean
         views:
           items:
             additionalProperties: true
@@ -1855,6 +1869,7 @@ components:
       - views_dir
       - views
       - warnings
+      - truncated
       title: ViewsListResponse
       type: object
     WidgetDataResponse:
@@ -1902,6 +1917,13 @@ components:
         truncated:
           title: Truncated
           type: boolean
+        truncated_reasons:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Truncated Reasons
         widget:
           $ref: '#/components/schemas/WidgetDefinition'
       required:
@@ -6607,6 +6629,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/HoldsListResponse'
           description: Successful Response
+        '413':
+          description: The ledgers are too large for one list; no part is returned.
         '422':
           content:
             application/json:
@@ -8514,6 +8538,15 @@ paths:
         a capsule that was not written. Its spans are counted in
 
         ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
+
+
+        The same request sent again with the same credential writes no second capsule
+
+        (experimental): the answer names the ones it already made, and
+
+        ``received_again`` says how often it came before. A capsule deleted since is
+
+        not written again; its entry is ``{"capsule_id": null, "deleted": true}``.
 
 
         By default, OTLP ingest keeps span structure and keyed digests and

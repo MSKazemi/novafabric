@@ -12,6 +12,7 @@ The commands are found by walking the CLI's own tree, so a new one fails
 from __future__ import annotations
 
 import builtins
+import gc
 import inspect
 import io
 import json
@@ -252,6 +253,8 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
         signer = ["--key", str(_KEYS / "admin.pem"), "--cert", str(_KEYS / "admin_cert.pem")]
         result = runner.invoke(app, ["policy", "sign", *signer, *policy])
         assert result.exit_code == 0, result.output
+    # A connection still waiting for the collector would delete its -wal file while a test copies.
+    gc.collect()
     return home
 
 

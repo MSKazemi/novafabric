@@ -52,6 +52,7 @@ Legal holds (no own override)
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 from pathlib import Path
@@ -105,6 +106,23 @@ def nova_home() -> Path:
     """
     env = os.environ.get("NOVAFABRIC_HOME")
     return Path(env) if env else Path.home() / ".novafabric"
+
+
+def unwritable_home_hint(exc: OSError | None, path: str | Path | None = None) -> str:
+    """What to do about *exc* when NovaFabric's own directory cannot be written, else ``""``.
+
+    *path* defaults to the path *exc* names. A path outside ``nova_home()`` was the
+    user's choice, so moving the home directory would not help.
+    """
+    if exc is None or exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return ""
+    named = path if path is not None else exc.filename
+    if not isinstance(named, (str, Path)):
+        return ""
+    target, home = Path(os.path.abspath(named)), Path(os.path.abspath(nova_home()))
+    if target != home and home not in target.parents:
+        return ""
+    return "Set NOVAFABRIC_HOME to a directory you can write to."
 
 
 def seal_data_dir() -> Path:

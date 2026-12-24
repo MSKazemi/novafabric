@@ -13,7 +13,7 @@ from typer.core import TyperGroup
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError
-from novafabric._paths import looks_like_url, nova_home
+from novafabric._paths import looks_like_url, nova_home, unwritable_home_hint
 from novafabric._sqlite_util import DatabaseUnusableError, is_unusable_database
 from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
@@ -333,7 +333,8 @@ class _NovaGroup(TyperGroup):
             except (OSError, RuntimeError) as exc:
                 if not _is_path_error(exc):
                     raise
-                typer.echo(f"error: {_input_error(exc)}", err=True)
+                hint = unwritable_home_hint(exc) if isinstance(exc, OSError) else ""
+                typer.echo(f"error: {_input_error(exc)}{hint and f'. {hint}'}", err=True)
                 raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
             finally:
                 # stderr: stdout may carry the exported document.

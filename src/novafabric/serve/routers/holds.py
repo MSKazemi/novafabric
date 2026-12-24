@@ -20,6 +20,7 @@ still be released, and every deletion gate keeps honouring them.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -30,6 +31,7 @@ from novafabric.retention.holds import (
     HoldLocations,
     HoldNotFoundError,
     InvalidRegistryNameError,
+    ledger_bytes,
     place_hold,
     read_holds,
 )
@@ -43,6 +45,10 @@ from novafabric.retention.holds import (
 #: names the credential that made it. With issued tokens (ADR-0252) more than one
 #: credential can place and release holds; a bare ``serve-api`` named none of them.
 _API_ACTOR = "serve-api"
+
+#: The most ledger bytes one list reads, about 60,000 holds. A released hold stays in its
+#: ledger. Only this list has the limit: what a hold protects does not depend on it.
+MAX_LEDGER_BYTES = 16 * 1024 * 1024
 
 
 def _actor(credential_fp: str) -> str:
@@ -109,12 +115,22 @@ def build_holds_router(
     @router.get(
         "/api/holds",
         operation_id="dashboardListHolds",
-        responses={200: {"model": HoldsListResponse}},
+        responses={
+            200: {"model": HoldsListResponse},
+            413: {"description": "The ledgers are too large for one list; no part is returned."},
+        },
         response_model=None,
     )
     async def list_holds() -> dict[str, Any]:
         by_registry: dict[str, list[dict[str, Any]]] = {}
-        for hold in read_holds(extra_roots=locations):
+        if await asyncio.to_thread(ledger_bytes, locations) > MAX_LEDGER_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="the legal-hold ledgers are over the size limit of one list "
+                f"({MAX_LEDGER_BYTES // 2**20} MiB), and no part of them is returned. Every hold "
+                "stays in force; `nova hold list REGISTRY` on the server lists them",
+            )
+        for hold in await asyncio.to_thread(lambda: read_holds(extra_roots=locations)):
             bucket = by_registry.setdefault(hold.registry, [])
             if hold.active:
                 bucket.append(hold.as_dict())

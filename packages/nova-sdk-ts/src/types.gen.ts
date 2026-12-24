@@ -945,7 +945,8 @@ export interface paths {
          *
          *     ``capsule_id`` names a directory of the promote bundle store, so it must be
          *     one safe path segment (no ``..``, separator or NUL): 400 otherwise, before
-         *     the store is read.
+         *     the store is read. More than ``MAX_LIST_ROWS`` of them are a 413: the answer is a
+         *     bare array, which cannot say that it is cut.
          */
         get: operations["list_seal_proposals_v0_seal__capsule_id__proposals_get"];
         put?: never;
@@ -6260,6 +6261,15 @@ export interface operations {
             };
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            /** @description The request body, or a capsule file the route reads, exceeds a size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {

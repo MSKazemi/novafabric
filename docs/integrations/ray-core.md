@@ -4,8 +4,8 @@ An opt-in decorator that writes one Run Capsule for each execution of a Ray task
 Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
 
 **Tested with Ray 2.61.0** on Python 3.12, one local node: tasks, nested tasks, retries, a worker
-crash, and plain, `async def` and inherited actor methods. No other Ray version was tested. In
-NovaFabric 0.123.0 and earlier, passing `nova_context` to an **actor method** fails with a
+crash, actor restarts, reused workers, and plain, `async def` and inherited actor methods. No other Ray version was tested. In
+NovaFabric 0.122.0 and earlier, passing `nova_context` to an **actor method** fails with a
 `TypeError`; tasks are not affected.
 
 ```python
@@ -80,6 +80,22 @@ The capsule's own `run_id` identifies this one execution attempt.
 | | The outcome when the worker process dies: a directory without `capsule.yaml` is left |
 | | Arguments and return values (not recorded by this adapter) |
 
+## Actor restarts and reused workers
+
+When an actor process dies and Ray starts it again (`max_restarts`), or a worker runs one call
+after another:
+
+- The call that was running when the process died leaves a directory without `capsule.yaml`.
+  NovaFabric reports it as an incomplete capsule, never as finished; `aggregate_ray_attempts`
+  rejects it as `incomplete_capture`.
+- The restarted actor is a new process, so it holds no context from the old one. If Ray runs the
+  call again (`max_task_retries`), the new capsule has the same `logical_id` only when you passed
+  `nova_context`.
+- `actor_id` stays the same across a restart and `worker_id` changes. No field says that a restart
+  happened.
+- A call gets its context only from its own `nova_context`, not from an earlier or overlapping
+  call in the same worker.
+
 ## Grouping attempts (experimental)
 
 `aggregate_ray_attempts` reads capsule directories you collected and groups them by `logical_id`.
@@ -93,16 +109,25 @@ from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 context = new_invocation()  # keep the ids you send: they are the expected set
 ray.get(score.remote("a", nova_context=context))
 
-report = aggregate_ray_attempts(
-    Path("capsules").iterdir(), expected_logical_ids=[context.logical_id]
-)
+# Directories only: a process that died also leaves a hidden lock file next to its capsule.
+capsules = [d for d in Path("capsules").iterdir() if d.is_dir()]
+report = aggregate_ray_attempts(capsules, expected_logical_ids=[context.logical_id])
 print(report.completeness)
 ```
 
 - The same capsule `run_id` and digest twice counts once. One `run_id` with two digests is a
   conflict and none of its copies is used.
-- `unknown`: no expected set was given. `complete`: every expected operation has at least one
-  usable capsule, and nothing was rejected or in conflict. `partial`: anything else.
+- `partial`: something is known to be absent or unusable. The report names it: `rejected` (by
+  directory name, which is the run id), `conflicts`, `missing_logical_ids`, or
+  `missing_parent_run_ids`. `unknown`: nothing is known to be absent, but you gave no expected
+  set. `complete`: nothing is known to be absent and every expected operation has a usable capsule.
+- `missing_parent_run_ids` lists each parent that a capsule names and that has no usable capsule in
+  the set. A parent can be another kind of capsule, such as the driver's: pass its directory too.
+- An attempt that did not finish is listed in `rejected` next to the attempt that succeeded. Its
+  directory does not say which operation it belonged to. If it was never collected and no child
+  names it, nothing shows that it existed.
+- A retried task that makes nested calls with `child_invocation()` makes new ones on each attempt,
+  so each attempt's children are separate operations.
 - A capsule whose capture records `metadata.finalization_error` is rejected as
   `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.125.0.
 - `complete` does **not** mean that every attempt was observed or that any attempt succeeded.

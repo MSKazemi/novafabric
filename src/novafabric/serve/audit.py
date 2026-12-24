@@ -46,6 +46,12 @@ class TailBudget:
 
     max_bytes: int
     cut: bool = False
+    #: The byte offset the read may not go below, set when it starts.
+    floor: int = 0
+
+
+#: How far back one read of the audit log goes, for a page or a report.
+MAX_AUDIT_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 
 _lock = threading.Lock()
 
@@ -248,6 +254,8 @@ def tail_lines(
         size = f.seek(0, os.SEEK_END)
         pos = size if before_offset is None else max(0, min(before_offset, size))
         floor = 0 if budget is None else max(0, pos - max(0, budget.max_bytes))
+        if budget is not None:
+            budget.floor = floor
         buf = b""
         while pos > floor:
             read_size = min(block_size, pos - floor)
@@ -283,6 +291,7 @@ def read_recent_tail(
     limit: int = 200,
     before_offset: int | None = None,
     action: str | None = None,
+    budget: TailBudget | None = None,
 ) -> tuple[list[dict[str, Any]], int | None]:
     """Return up to *limit* recent audit entries, newest first, with a cursor.
 
@@ -291,12 +300,17 @@ def read_recent_tail(
     only entries whose ``action`` field matches exactly. Malformed lines are
     skipped. Returns ``(entries, next_before_offset)`` where the cursor is
     ``None`` once the file is exhausted.
+
+    With a *budget* the read also ends after that many bytes, which a sparse *action*
+    needs. The cursor then says where to go on, even when no entry matched so far.
     """
     p = _path()
     entries: list[dict[str, Any]] = []
     next_cursor: int | None = None
+    oldest: int | None = None
     with _lock:
-        for off, raw in tail_lines(p, before_offset=before_offset):
+        for off, raw in tail_lines(p, before_offset=before_offset, budget=budget):
+            oldest = off
             try:
                 rec = json.loads(raw.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -310,6 +324,9 @@ def read_recent_tail(
                 if off > 0:
                     next_cursor = off
                 break
+    if budget is not None and budget.cut:
+        # A line longer than the whole window is passed over.
+        next_cursor = budget.floor if oldest is None else oldest
     return entries, next_cursor
 
 

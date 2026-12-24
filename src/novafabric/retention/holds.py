@@ -611,6 +611,18 @@ def _ledgers(
             yield name, path, f"{path} {LOST_LOCATION_REASON}"
 
 
+def ledger_bytes(extra_roots: Iterable[Path] = ()) -> int:
+    """The size of every ledger :func:`read_holds` reads whole, for a caller with a limit."""
+    size = 0
+    for _registry, path, error in _ledgers(None, extra_roots):
+        if error is None:
+            try:
+                size += path.stat().st_size
+            except OSError:
+                continue  # read_holds reports it as an active hold
+    return size
+
+
 def read_holds(
     registry: str | None = None, *, extra_roots: Iterable[Path] = ()
 ) -> list[HoldRecord]:
