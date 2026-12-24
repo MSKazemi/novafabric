@@ -205,6 +205,10 @@ for row in result.rows:
   DAG run or DAG) is `AMBIGUOUS` for both. Only receipts in the same
   `receipt_root` are compared, and since they are unsigned, anyone who can write
   there can turn a match into `AMBIGUOUS`.
+- An Airflow run id is free text. If the DAG, run or task id looks like it holds a
+  credential (common key shapes, `token=...`, a password in a URL), the facet
+  carries `[REDACTED]` instead of it. This is a small pattern list, not a full
+  secret scan, and receipts and XCom keep the id as Airflow gave it.
 - Nothing is sent. No OpenLineage backend is needed to correlate.
 - **Not covered:** no `ParentRunFacet` links the capsule run to the Airflow run,
   and this has not been run with the Airflow OpenLineage provider or an

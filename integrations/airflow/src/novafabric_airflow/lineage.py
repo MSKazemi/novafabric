@@ -15,6 +15,7 @@ The join rests on receipts, which are unsigned and self-reported.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -34,6 +35,20 @@ FACET_KEY = "novafabric_airflow"
 _PRODUCER = "https://novafabric.io"
 _SCHEMA_URL = "https://novafabric.dev/schemas/ol/NovaFabricAirflowRunFacet.json"
 _EXPORT_TIMEOUT_S = 120
+_REDACTED = "[REDACTED]"
+#: A DAG run id is free text chosen by whoever triggers the run, and the facet leaves
+#: this machine. Common shapes only; this is not NovaFabric's full secret scan.
+_SECRET_LIKE = re.compile(
+    r"(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization|credential)s?\s*[=:]"
+    r"|bearer\s+\S"
+    r"|://[^/\s:@]*:[^/\s@]+@"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY"
+    r"|\beyJ[\w-]{8,}\.[\w-]{8,}\."
+    r"|(?<![a-z0-9])(?:sk-|glpat-|xox[abeprs]-|AIza)(?=[\w-]*\d)[\w-]{16,}"
+    r"|(?<![a-z0-9])(?:gh[pousr]_|github_pat_|hf_)[a-z0-9]{20,}"
+    r"|(?<![a-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![a-z0-9])",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -135,14 +150,19 @@ def _export(capsule: Path, nova: str | None) -> list[Any]:
         return []
 
 
+def _public(identifier: str) -> str:
+    """*identifier*, or a marker for the whole of it if part looks like a secret."""
+    return _REDACTED if _SECRET_LIKE.search(identifier) else identifier
+
+
 def _facet(receipt: receipts.Receipt) -> dict[str, object]:
     """Identifiers and the digest only: no command, argument, output or path."""
     return {
         "_producer": _PRODUCER,
         "_schemaURL": _SCHEMA_URL,
-        "dagId": receipt.dag_id,
-        "dagRunId": receipt.dag_run_id,
-        "taskId": receipt.task_id,
+        "dagId": _public(receipt.dag_id),
+        "dagRunId": _public(receipt.dag_run_id),
+        "taskId": _public(receipt.task_id),
         "mapIndex": receipt.map_index,
         "tryNumber": receipt.try_number,
         "capsuleDigest": receipt.capsule_digest,
