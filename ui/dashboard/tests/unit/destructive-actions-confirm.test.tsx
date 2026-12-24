@@ -82,6 +82,26 @@ describe('PiiErasePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Erase DEK' }));
     await waitFor(() => expect(piiErase).toHaveBeenCalledTimes(1));
   });
+
+  it('sends a retention window only when one was typed, and shows the one applied', async () => {
+    piiErase.mockResolvedValue({
+      ok: true, erased: false, receipt: {},
+      retention_window: { months: 24, source: 'NOVA_AI_ACT_RETENTION_MONTHS' },
+    });
+    render(<PiiErasePanel runIds={[]} />);
+    const erase = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Erase DEK…' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Erase DEK' }));
+    };
+    fireEvent.change(screen.getByPlaceholderText('data subject identifier'), { target: { value: 'subj-1' } });
+    erase();
+    await waitFor(() => expect(piiErase).toHaveBeenLastCalledWith('subj-1', [], undefined));
+    expect(await screen.findByText(/24 months, from NOVA_AI_ACT_RETENTION_MONTHS/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/Retention window/), { target: { value: '12' } });
+    erase();
+    await waitFor(() => expect(piiErase).toHaveBeenLastCalledWith('subj-1', [], 12));
+  });
 });
 
 describe('partial erasure', () => {
