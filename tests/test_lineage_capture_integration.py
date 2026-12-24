@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 
@@ -65,3 +68,26 @@ def test_capture_succeeds_when_openlineage_url_unreachable(tmp_path: Path) -> No
         assert result.exit_code == 0
     finally:
         del os.environ["OPENLINEAGE_URL"]
+
+
+def test_capture_says_how_many_lineage_lines_were_not_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from novafabric.lineage import _openlineage
+
+    build = _openlineage.build_complete_event
+
+    def torn(
+        run_id: str, command: list[str], capsule_dir: Path, *args: Any, **kwargs: Any
+    ) -> dict[str, Any]:
+        with (capsule_dir / "lineage.jsonl").open("a") as f:
+            f.write("\n{torn\n")
+        return build(run_id, command, capsule_dir, *args, **kwargs)
+
+    monkeypatch.setattr(_openlineage, "build_complete_event", torn)
+    monkeypatch.setenv("OPENLINEAGE_FILE", str(tmp_path / "ol.ndjson"))
+    result = CaptureOrchestrator(base_dir=tmp_path / "runs").run(
+        command=[sys.executable, "-c", "pass"]
+    )
+    assert result.exit_code == 0
+    assert "1 line of lineage.jsonl could not be read" in capsys.readouterr().err

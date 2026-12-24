@@ -1131,7 +1131,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/lineage/provenance/{ref:path}` | What a ref was derived from. Bare refs and `known` as for blast radius. |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | The runs a run was replayed from. `known` is `false` when the run is not in the graph. |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |
-| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. |
+| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. `skipped_lines` counts the lines of `lineage.jsonl` that could not be read and are not in the events. |
 
 ## Evidence & audit  (9)
 

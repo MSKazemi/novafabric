@@ -4021,6 +4021,11 @@ command exits `1`.
 
 If `--output` is omitted, the target is resolved from `OPENLINEAGE_URL` → `OPENLINEAGE_FILE` → stdout.
 
+A line of `lineage.jsonl` that cannot be read is not in the events. The command says on stderr how
+many lines it left out of which capsule, sends the rest, and exits `0`. A consumed asset recorded as
+`name@version` also carries its version in the standard OpenLineage `version` dataset facet
+(`datasetVersion`).
+
 ```bash
 # Stdout
 nova lineage emit-openlineage ~/.novafabric/capsules/01HX.../  --output -
@@ -13323,7 +13328,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 | `POST /api/runs/{run_id}/replay/semantic` | Semantic similarity analysis: computes pairwise difflib similarity across model call responses. Returns `{similarity_score, matched_run_id, …}`. Read-only. |
 | `POST /api/runs/{run_id}/replay/exact` | Exact replay eligibility check: validates `env.lock.lock_mode=deterministic` and `seed` on all model calls. Returns `{exact_eligible, exact_reasons[], exact_hash_count, …}`. Read-only. |
 | `POST /api/runs/{run_id}/verify` | Full NovaSeal check on a capsule: DSSE signature + RFC 3161 timestamp + Merkle log inclusion (mirrors `nova verify`). Returns `{sealed, configured, signature_ok, timestamp_ok, log_integrity_ok, valid, errors[]}`. Returns `sealed=false` if capsule was not sealed. `configured=false` means no `novaseal.yaml` on this host: the capsule is then verified from its own files (no local log, no operator anchors), exactly as `nova verify` does, and every check is returned. An unusable `novaseal.yaml` returns `valid=false`. |
-| `GET /api/lineage/{run_id}/emit-openlineage` | Emit OpenLineage events for a capsule run to the configured transport (mirrors `nova lineage emit-openlineage`). Returns `{ok, run_id, event_count, events[]}`. |
+| `GET /api/lineage/{run_id}/emit-openlineage` | Return the OpenLineage events of a capsule run as JSON; nothing is sent (mirrors `nova lineage emit-openlineage`). Returns `{ok, run_id, event_count, events[], skipped_lines}`; `skipped_lines` counts the lines of `lineage.jsonl` that could not be read and are not in the events. |
 | `POST /api/assets/register-from-yaml` | Register an asset directly from a YAML spec string (mirrors `nova register`). Body: `{spec_yaml: "<yaml string>"}`. Returns `{ok, name?, error?}`. |
 | `GET /api/reports/run-history` | Run history report; query params: `from`, `to` (ISO dates), `status` (`all\|ok\|error\|failed`), `agent` (name filter), `format` (`json\|csv`). Returns `{rows[], columns[], generated_at, report_type}`. In CSV from any report, a text cell that a spreadsheet would read as a formula gets a leading `'`. |
 | `GET /api/reports/eval-regression` | Eval regression report; params: `from`, `to`, `suite`. |

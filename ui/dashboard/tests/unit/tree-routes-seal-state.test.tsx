@@ -121,6 +121,15 @@ describe('lineage tab', () => {
     expect(await screen.findByText(BROKEN)).toBeInTheDocument();
   });
 
+  it('says how many lineage lines are not in the OpenLineage events', async () => {
+    vi.spyOn(api, 'lineageEmitOpenLineage').mockResolvedValue({
+      ok: true, run_id: 'R1', event_count: 2, events: [{}, {}], skipped_lines: 3,
+    });
+    render(<OpenLineageExportPanel runIds={['R1']} />);
+    await ask('Export events');
+    expect(await screen.findByText(/3 lines of lineage\.jsonl could not be read/)).toBeInTheDocument();
+  });
+
   it('names the imported runs whose seal is invalid', async () => {
     vi.spyOn(api, 'lineageImport').mockResolvedValue({
       ok: true, capsule_path: 'R1', imported: 2, skipped: 0, file_count: 2, note: 'done',

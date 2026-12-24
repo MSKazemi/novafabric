@@ -1718,6 +1718,9 @@ nova lineage emit-openlineage ~/.novafabric/capsules/ --output events.jsonl
 If `--output` is omitted, the target is resolved from `OPENLINEAGE_URL` →
 `OPENLINEAGE_FILE` → stdout.
 
+If lines of a capsule's `lineage.jsonl` cannot be read, the command warns on stderr with their
+number and sends the rest. See [what the events hold](concepts.md#openlineage-integration).
+
 You can also trigger automatic emission at capture time by setting
 `OPENLINEAGE_URL` before running `nova capture` — the orchestrator will post
 events without an explicit `emit-openlineage` call.

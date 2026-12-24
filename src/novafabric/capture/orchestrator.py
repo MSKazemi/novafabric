@@ -1067,11 +1067,17 @@ class CaptureOrchestrator:
                 is_configured,
             )
             if is_configured():
-                from novafabric.lineage._openlineage import build_complete_event
+                from novafabric.lineage._openlineage import (
+                    build_complete_event,
+                    skipped_lines_note,
+                )
+                _ol_skipped: dict[str, int] = {}
                 emit_if_configured([build_complete_event(
                     run_id, manifest["command"], capsule_dir, exit_code, finished_at,
-                    created_at,
+                    created_at, skipped=_ol_skipped,
                 )])
+                if _ol_note := skipped_lines_note(_ol_skipped):
+                    print(f"[novafabric] ⚠ {_ol_note}", file=sys.stderr)
         except Exception as _ol_exc:
             import sys as _sys
             print(f"[novafabric] ⚠ OpenLineage COMPLETE failed: {_ol_exc}", file=_sys.stderr)
