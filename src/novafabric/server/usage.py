@@ -238,6 +238,18 @@ def _months_before(period: str, months: int) -> str:
     return f"{index // 12:04d}-{index % 12 + 1:02d}"
 
 
+def _booking_period(conn: sqlite3.Connection, now: datetime) -> str:
+    """The period a write at *now* is booked in: its month, or the first open one.
+
+    A finalized month is frozen, so a count added to it would be in no total. A
+    write gets there late when it waited for the lock across midnight, or came
+    from a server whose clock is behind. Call it with the write lock held.
+    """
+    period = period_for(now)
+    closed = conn.execute("SELECT MAX(period) FROM usage_rollups").fetchone()[0]
+    return period if closed is None or closed < period else _months_before(closed, -1)
+
+
 def dir_size_bytes(path: Path) -> int:
     """Total bytes of every file under *path* (unpacked capsule size)."""
     total = 0
@@ -447,7 +459,8 @@ def record_entries(
     normative). Returns the number of entries actually recorded.
 
     The first write of a new period lazily finalizes the previous period's
-    counters into ``usage_rollups`` and prunes retention (spec D4).
+    counters into ``usage_rollups`` and prunes retention (spec D4). A late
+    write for a finalized period is booked in the first open one.
     """
     if not entries:
         return 0
@@ -483,14 +496,14 @@ def record_entries_in_transaction(
         return 0
     now_dt = now or _utcnow()
     now_iso = now_dt.isoformat()
-    period = period_for(now_dt)
     _finalize_and_prune(
         conn,
-        period,
+        period_for(now_dt),
         rollup_retention_months=rollup_retention_months,
         ledger_retention_months=ledger_retention_months,
         now_iso=now_iso,
     )
+    period = _booking_period(conn, now_dt)  # after the finalize, which took the lock
     recorded = 0
     for e in entries:
         cur = conn.execute(

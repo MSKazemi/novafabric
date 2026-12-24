@@ -316,6 +316,25 @@ class TestRollups:
         assert len(rollups) == 1
         assert rollups[0]["total"] == 3
 
+    def test_late_write_for_a_finalized_period_is_booked_in_the_open_one(
+        self, db_path: Path
+    ) -> None:
+        for amount, when in ((3, _dt(2026, 6)), (1, _dt(2026, 7)), (2, _dt(2026, 6, 30))):
+            usage.record_entries(
+                [_entry(METRIC_CAPSULES, amount, None)], db_path=db_path, now=when
+            )
+        # The late 2 is counted, and the frozen June total did not move.
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_CAPSULES] == 6
+        for period, total in (("2026-06", 3), ("2026-07", 3)):
+            (row,) = usage.usage_for_period(period, db_path=db_path)
+            assert row["metrics"][METRIC_CAPSULES] == total
+        assert [r["amount"] for r in _ledger_rows(db_path, period="2026-07")] == [1, 2]
+
+    def test_late_write_after_december_goes_to_january(self, db_path: Path) -> None:
+        for when in (_dt(2026, 12), _dt(2027, 1), _dt(2026, 12, 31)):
+            usage.record_entries([_entry(METRIC_CAPSULES, 1, None)], db_path=db_path, now=when)
+        assert _counter(db_path, "default", METRIC_CAPSULES, period="2027-01") == 2
+
     def test_retention_prunes_rollups_ledger_and_counters(self, db_path: Path) -> None:
         usage.record_entries(
             [_entry(METRIC_CAPSULES, 2, "old-run")], db_path=db_path, now=_dt(2026, 6)
