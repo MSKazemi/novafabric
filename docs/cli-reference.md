@@ -8132,6 +8132,8 @@ policy action returns an explicit allow. Today exactly one stage is protected:
   authenticated identity, so do not key an allow on it.
 - A refusal exits `1` and is recorded as a `policy.deny` audit event with
   `action: promote_direct`.
+- When the policy allows and the evaluation or significance gate then refuses, a `promote.refused`
+  event follows the `policy.allow` one and names the `gate`, `to_status`, `reason` and `decision_id`.
 - The intended route into `production` is `nova promote propose` + `nova promote approve`.
 
 #### nova promote keygen --identity NAME
@@ -8256,7 +8258,7 @@ Options:
 - `--cert PATH` — path to X.509 PEM certificate matching `--key`
 - `--proposer-subjects TEXT` — comma-separated list of certificate CN values allowed to propose
 - `--approver-subjects TEXT` — comma-separated list of CN values allowed to approve
-- `--bypass-valid-hours N` — longest bypass window that counts, in hours (default: 24; range: 1–168). `nova seal verify` ignores a longer bypass
+- `--bypass-valid-hours N` — longest bypass window that counts, in hours (default: 24; range: 1–168). `nova seal verify` ignores a longer bypass. A stored policy whose limit is not a usable number (`NaN`, `Infinity`, too large) honours no bypass
 - `--db PATH` — promotion-policy SQLite DB (default: the NovaSeal Merkle log file — `NOVAFABRIC_SEAL_DB_PATH`, then `merkle_db` in `novaseal.yaml`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`; see [NovaSeal Configuration Reference](novaseal-configuration.md#31-path-resolution-order)). This is the store the dashboard SealTab reads. **Default changed:** up to v0.106.0 the code defaulted to `~/.local/share/novafabric/merkle.db` although this reference already named the resolved log; pass that path with `--db` to use a policy signed there.
 
 Prints `Policy signed and stored: version N` on success.
@@ -8431,7 +8433,8 @@ Additional exit codes:
 - `10` — the capsule does not exist (including a path that names no capsule), or is not the one that was proposed: the proposal's (or a
   bypass's) signed `capsule_digest` is not the SHA-256 of its `capsule.yaml` now — the capsule
   changed after approval, or the proposal predates content binding (it signed a hash of the id;
-  the message says to re-propose). A bypass signed for other content is ignored.
+  the message says to re-propose), or the proposal names another capsule id. A bypass signed for
+  other content is ignored.
 - `11` — the proposal or approval bundle file is damaged: it cannot be read, is not a JSON
   object, or holds no `envelope` string (the message names the bundle). Releases before this fix
   ended in a traceback. A damaged bypass file is ignored. With more than one stored proposal, one
@@ -8446,6 +8449,10 @@ Additional exit codes:
 for content changed since approval and for a capsule the server does not hold. A caller of the
 library `verify_sod()` without a `capsule_dir` gets `content_checked: false`: nothing bound the
 approval to the content.
+
+On a pass the command prints `signed for environment: <name>`, the `--target-env` of the proposal or
+bypass, and both routes return it as `target_environment` (`null` otherwise). It is reported, not
+checked: compare it with the environment you deploy to (works today).
 
 When a bypass is active, `/v0` answers `passed: true` with a `message` that starts
 `bypass active until` and an empty `check_results`: the five checks did not run.
@@ -9454,7 +9461,8 @@ missing ref also exited `1`.
 
 **`latest` (works today).** `name@latest` here, and in `nova diff` and `nova inspect`, is the
 newest registration. The deployment label `latest` is the highest version. When the two differ
-(a hotfix of an older line was registered last), stderr names both.
+(a hotfix of an older line was registered last), stderr names both. When the version is
+archived, stderr says so.
 
 **Declared asset dependencies (C-1.3).** An asset spec may declare its
 dependencies in the `dependencies:` field:
@@ -9665,6 +9673,11 @@ of `triage`.
 Point a label at an existing immutable version, appending an audit row. Fail-closed: the target
 version must exist (no row is written otherwise); setting `latest` errors; mixed-case label
 names are rejected, never lowercased. Re-pointing a label at its current target is a no-op.
+
+A label, `latest` included, may point at an archived version. `set`, `get`, `list`, `status`,
+`propose-move` and an applied `approve-move` then print `(archived)` after the version. In
+`--json`, the records of `get` and `list`, and `pointers` in `status`, carry
+`target_status`, the target's lifecycle status (`null` when it is unregistered) (works today).
 
 ```bash
 nova label set prompt:triage production 4
@@ -9943,7 +9956,10 @@ Steps performed in one DB transaction:
    is the one rolled back.
 2. Find the most recent prior `production` version (auto, or use `--to`).
    Without `--to`, a version an earlier rollback withdrew is skipped, so a second rollback goes
-   further back and does not restore the version you just withdrew. `--to` still restores it.
+   further back and does not restore the version you just withdrew. `--to` still restores it,
+   and the version that rollback had put in its place can still be chosen later (works today).
+   When the history does not say whether a version was withdrawn, the command writes nothing
+   and asks for `--to`.
 3. Archive the current production version.
 4. Promote the prior version back to `production`.
 5. Write an audit log entry with a `rollback_reason` and a `gate` field.

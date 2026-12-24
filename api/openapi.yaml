@@ -612,6 +612,11 @@ components:
         capsule_id:
           title: Capsule Id
           type: string
+        decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Decision
         has_approval:
           title: Has Approval
           type: boolean
@@ -781,6 +786,11 @@ components:
         passed:
           title: Passed
           type: boolean
+        target_environment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Target Environment
       required:
       - capsule_id
       - passed

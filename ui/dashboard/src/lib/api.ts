@@ -937,6 +937,8 @@ export interface SealProposalSummary {
   has_approval: boolean;
   approver_subject: string | null;
   approval_timestamp: string | null;
+  /** Null when no approval is stored; absent from servers that predate the field. */
+  decision?: 'approved' | 'rejected' | 'unreadable' | null;
 }
 
 export interface SealCheckResult {
@@ -953,6 +955,8 @@ export interface SealVerifyResponse {
   message: string;
   /** An active bypass decided `passed`; the checks did not run. */
   bypass_used?: boolean;
+  /** On a pass, the environment that was signed for; the verifier does not check it. */
+  target_environment?: string | null;
   check_results: SealCheckResult[];
 }
 

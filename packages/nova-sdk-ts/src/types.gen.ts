@@ -1636,6 +1636,8 @@ export interface components {
             approver_subject?: string | null;
             /** Capsule Id */
             capsule_id: string;
+            /** Decision */
+            decision?: string | null;
             /** Has Approval */
             has_approval: boolean;
             /** Justification */
@@ -1734,6 +1736,8 @@ export interface components {
             message: string;
             /** Passed */
             passed: boolean;
+            /** Target Environment */
+            target_environment?: string | null;
         };
     };
     responses: never;

@@ -5656,6 +5656,17 @@ def create_app(
         )
         from novafabric.registry.store import get_connection, init_schema
 
+        def refused(status_code: int, reason: str, target: str) -> HTTPException:
+            audit.append(
+                action="approve_asset",
+                args={"asset_id": asset_id, "role": body.role, "actor": body.actor},
+                cli_equivalent=f"nova approve {target} --role {body.role}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=reason,
+            )
+            return HTTPException(status_code=status_code, detail=reason)
+
         # Resolve UUID to name+version
         conn = get_connection(db_path)
         init_schema(conn)
@@ -5667,7 +5678,7 @@ def create_app(
             conn.close()
 
         if not row:
-            raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
+            raise refused(404, f"Asset '{asset_id}' not found.", asset_id)
 
         name, version = row["name"], row["version"]
 
@@ -5683,9 +5694,9 @@ def create_app(
                 authenticated_as=f"serve:{actor_fp}",
             )
         except AssetNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise refused(404, str(e), f"{name}@{version}") from e
         except InvalidLifecycleTransitionError as e:
-            raise HTTPException(status_code=409, detail=str(e))
+            raise refused(409, str(e), f"{name}@{version}") from e
 
         audit.append(
             action="approve_asset",
@@ -7395,12 +7406,12 @@ def create_app(
         from novafabric.promote.bundle_store import PromoteBundleStore
         from novafabric.promote.exceptions import BundleNotFoundError
         from novafabric.promote.predicates import (
-            APPROVAL_PAYLOAD_TYPE,
             PROPOSAL_PAYLOAD_TYPE,
             EnvelopeError,
             verify_promote_envelope,
         )
         from novafabric.promote.service_data_dir import service_seal_data_dir
+        from novafabric.promote.verifier import stored_decision
 
         data_dir = service_seal_data_dir()
         bundle_store = PromoteBundleStore(
@@ -7410,9 +7421,6 @@ def create_app(
 
         for proposal_uuid in bundle_store.list_proposals(capsule_id):
             proposer_subject = justification = timestamp = policy_version = ""
-            has_approval = False
-            approver_subject: str | None = None
-            approval_timestamp: str | None = None
 
             try:
                 payload_bytes, ps = verify_promote_envelope(
@@ -7426,18 +7434,8 @@ def create_app(
             except (BundleNotFoundError, EnvelopeError, ValueError):  # pragma: no cover
                 pass
 
-            try:
-                apayload_bytes, as_ = verify_promote_envelope(
-                    bundle_store.get_approval(capsule_id, proposal_uuid), APPROVAL_PAYLOAD_TYPE
-                )
-                apred = _json.loads(apayload_bytes)
-                # A signed "rejected" is stored in the same place and is not an approval.
-                if apred.get("decision") == "approved":
-                    has_approval = True
-                    approver_subject = as_
-                    approval_timestamp = apred.get("timestamp")
-            except (BundleNotFoundError, EnvelopeError, ValueError):
-                pass
+            # A signed "rejected" is stored in the same place and is not an approval.
+            stored = stored_decision(capsule_id, proposal_uuid, bundle_store)
 
             summaries.append({
                 "uuid": proposal_uuid,
@@ -7446,9 +7444,11 @@ def create_app(
                 "justification": justification,
                 "timestamp": timestamp,
                 "policy_version": policy_version,
-                "has_approval": has_approval,
-                "approver_subject": approver_subject,
-                "approval_timestamp": approval_timestamp,
+                "has_approval": stored.decision == "approved",
+                "approver_subject": stored.approver_subject,
+                "approval_timestamp": stored.timestamp,
+                # approved, rejected, unreadable, or null when no approval is stored
+                "decision": stored.decision,
             })
 
         return summaries
@@ -7843,6 +7843,8 @@ def create_app(
             "check_results": check_results,
             # cli-b-01: whether the signed capsule digest was recomputed from the capsule.
             "content_checked": result.content_checked,
+            # The environment that was signed for (null unless it passed); not checked.
+            "target_environment": result.target_environment,
         }
 
     def _seal_capsule_dir(capsule_id: str) -> Path:
@@ -10211,21 +10213,31 @@ def create_app(
             UnregisterBlockedError,
             unregister_asset,
         )
+        args = {"name": name, "version": version, "force": force}
+        cli_equivalent = f"nova unregister {name}@{version}" + (" --force" if force else "")
         try:
             snapshot = unregister_asset(name, version, actor=actor_fp, force=force, db_path=db_path)
-        except AssetNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except UnregisterBlockedError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
+            audit.append(
+                action="unregister_asset",
+                args=args,
+                cli_equivalent=cli_equivalent,
+                actor_token_fp=actor_fp,
+                result="error",
+                error=str(exc),
+            )
+            if isinstance(exc, AssetNotFoundError):
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            if isinstance(exc, UnregisterBlockedError):
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             raise HTTPException(
                 status_code=500,
                 detail=client_error_text(exc, where="DELETE /api/assets/{name}/{version}"),
             ) from exc
         audit.append(
             action="unregister_asset",
-            args={"name": name, "version": version, "force": force},
-            cli_equivalent=f"nova unregister {name}@{version}" + (" --force" if force else ""),
+            args=args,
+            cli_equivalent=cli_equivalent,
             actor_token_fp=actor_fp,
         )
         return {"ok": True, "name": name, "version": version, "snapshot": snapshot}

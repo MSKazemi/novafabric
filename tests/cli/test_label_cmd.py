@@ -340,6 +340,29 @@ def test_propose_and_approve_by_two_identities_moves_label() -> None:
     assert rows[0]["moved_by"] == "alice"
 
 
+def test_a_protected_move_onto_an_archived_version_says_so() -> None:
+    from novafabric.registry import service
+    from novafabric.spec.models import AssetStatus
+
+    _protect_production()
+    service.promote_asset("triage", "2", AssetStatus.archived, "ci")
+    proposed = runner.invoke(
+        app,
+        ["label", "propose-move", "prompt:triage", "production", "--to", "2",
+         "--reason", "drill", "--identity", "alice"],
+    )
+    assert proposed.exit_code == 0, proposed.output
+    assert "2 (archived)" in proposed.output
+    move_id = proposed.output.split("proposed move ")[1].split(":")[0]
+    approved = runner.invoke(
+        app,
+        ["label", "approve-move", "prompt:triage", "production", move_id,
+         "--identity", "bob"],
+    )
+    assert approved.exit_code == 0, approved.output
+    assert "2 (archived)" in approved.output
+
+
 def test_same_identity_approve_refused_sod() -> None:
     _protect_production()
     proposed = runner.invoke(

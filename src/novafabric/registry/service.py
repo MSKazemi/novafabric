@@ -593,25 +593,43 @@ def latest_selector_note(
     resolved_version: str,
     db_path: Path | None = None,
 ) -> str | None:
-    """What to tell a caller whose ``latest`` is not the ``latest`` label's version.
+    """What to tell a caller whose ``latest`` may not be the version they expect.
 
     :func:`get_asset` takes ``latest`` (or no version) as the newest
     registration; the label is the highest version. They differ after a hotfix
-    of an older line. ``None`` when *version* is exact or the two agree.
+    of an older line. Either may also be archived, which the note says. ``None``
+    when *version* is exact, or the two agree on a version that is not archived.
     """
     if version and version != "latest":
         return None
     # Lazy import: most callers of this module never touch labels.
-    from novafabric.registry.labels import LabelError, get_label  # noqa: PLC0415
+    from novafabric.registry.labels import (  # noqa: PLC0415
+        LabelError,
+        get_label,
+        version_status,
+    )
 
     try:
-        labelled = get_label(name, "latest", db_path=db_path)["target_version"]
+        label = get_label(name, "latest", db_path=db_path)
     except (LabelError, ValueError):
         return None
+    labelled = label["target_version"]
+    archived = AssetStatus.archived.value
+    resolved_archived = (
+        version_status(name, resolved_version, db_path=db_path) == archived
+    )
     if labelled == resolved_version:
-        return None
+        if not resolved_archived:
+            return None
+        return (
+            f"'{name}@latest' is {resolved_version}, which is archived. "
+            "Name a version to be exact."
+        )
+    here = f"{resolved_version} (archived)" if resolved_archived else resolved_version
+    if label["target_status"] == archived:
+        labelled = f"{labelled} (archived)"
     return (
-        f"'{name}@latest' here is the newest registration, {resolved_version}; "
+        f"'{name}@latest' here is the newest registration, {here}; "
         f"the 'latest' label is {labelled}, the highest version. "
         "Name a version to be exact."
     )
@@ -1094,6 +1112,22 @@ def _check_promote_gates(
             ),
         )
 
+    def refused(gate: str, reason: str) -> PromotionBlockedError:
+        # The policy entry above may be an allow: without this one the audit log
+        # would show an allowed promotion and no refusal.
+        AuditLog(resolve_audit_log_path()).append(
+            event_type=AuditEventType.PROMOTE_REFUSED,
+            actor=actor,
+            resource_id=f"{name}@{version}",
+            details={
+                "decision_id": decision.decision_id,
+                "gate": gate,
+                "to_status": to_status.value,
+                "reason": reason,
+            },
+        )
+        return PromotionBlockedError(reason)
+
     if (
         row["asset_type"] == AssetType.agent.value
         and to_status in _AGENT_GATE_STATUSES
@@ -1102,14 +1136,15 @@ def _check_promote_gates(
         # without it, each suite's latest result is the evidence and every one must pass.
         and not _has_passing_eval(conn, row["id"], latest_only=not significance_gate)
     ):
-        raise PromotionBlockedError(
+        raise refused(
+            "eval",
             f"Agent '{name}@{version}' has no passing evaluation"
             + (
                 ""
                 if significance_gate
                 else " (its most recent evaluation must pass, in every suite)"
             )
-            + f". Run `nova eval agent {name}@{version}` first, or use --force to override."
+            + f". Run `nova eval agent {name}@{version}` first, or use --force to override.",
         )
 
     # Opt-in statistical-significance gate (ADR-0080, gap-004). Only blocks on
@@ -1145,16 +1180,18 @@ def _check_promote_gates(
             observations=observations,
         )
         if blocked:
-            raise PromotionBlockedError(
+            raise refused(
+                "significance",
                 f"Agent '{name}@{version}' blocked by significance gate: "
-                f"{sig_reason}. Use --force to override."
+                f"{sig_reason}. Use --force to override.",
             )
         if failing:
-            raise PromotionBlockedError(
+            raise refused(
+                "significance",
                 f"Agent '{name}@{version}' blocked by significance gate: a newer "
                 f"evaluation failed (suite {', '.join(failing)}) and there are too few "
                 "passing results on the same dataset version to call it noise. Evaluate "
-                "it again, or use --force to override."
+                "it again, or use --force to override.",
             )
     return not decision.allow
 
@@ -1455,20 +1492,140 @@ def _production_history(conn: sqlite3.Connection, name: str) -> list[str]:
     return versions
 
 
-def _withdrawn_by_rollback(conn: sqlite3.Connection, name: str) -> set[str]:
-    """Versions of *name* whose latest status change is a rollback archiving them."""
-    latest: dict[str, sqlite3.Row] = {}
+def _withdrawn_by_rollback(
+    conn: sqlite3.Connection, name: str
+) -> tuple[set[str], set[str]]:
+    """``(withdrawn, unclear)``: versions of *name* a rollback must not pick by itself.
+
+    A rollback withdraws the version it archives, until that version enters
+    production again. The exception is an undo: a rollback to a version that is
+    itself withdrawn says the earlier rollback was the mistake, so the version
+    that rollback had put in its place is archived but not withdrawn. Only that
+    stand-in is excused (directly, or as the last of several rollbacks in a row).
+    A version promoted since the earlier rollback is withdrawn like any other,
+    even when the rollback that archives it restores a withdrawn version.
+
+    *unclear* holds archived versions whose history does not say how they left
+    production: a rollback row without the restore row written with it, or no
+    row at all because another release or tool changed the status.
+    """
+    stand_in: dict[str, str] = {}  # withdrawn version -> the version restored instead
+    entered_via: dict[str, str] = {}
+    last_status: dict[str, str] = {}
+    unclear: set[str] = set()
+    archiving: sqlite3.Row | None = None  # a rollback's first row, until its second
     for h in conn.execute(
-        "SELECT version, to_status, via FROM asset_status_history "
+        "SELECT version, to_status, via, changed_at FROM asset_status_history "
         "WHERE asset_name = ? ORDER BY id",
         (name,),
     ):
-        latest[str(h["version"])] = h
-    return {
-        version
-        for version, h in latest.items()
-        if h["via"] == "rollback" and h["to_status"] == AssetStatus.archived.value
+        version, via = str(h["version"]), str(h["via"])
+        last_status[version] = str(h["to_status"])
+        restoring = h["to_status"] == AssetStatus.production.value
+        if archiving is not None:
+            left = str(archiving["version"])
+            if (
+                restoring
+                and via.startswith("rollback")
+                and h["changed_at"] == archiving["changed_at"]
+            ):
+                undone = stand_in.get(version)
+                while undone is not None and undone != left:
+                    undone = stand_in.get(undone)
+                if undone is None or not entered_via.get(left, "").startswith("rollback"):
+                    stand_in[left] = version
+            else:
+                unclear.add(left)
+            archiving = None
+        if restoring:
+            stand_in.pop(version, None)
+            unclear.discard(version)
+            entered_via[version] = via
+        elif via == "rollback" and h["to_status"] == AssetStatus.archived.value:
+            archiving = h
+    if archiving is not None:
+        unclear.add(str(archiving["version"]))
+    for a in conn.execute(
+        "SELECT version FROM assets WHERE name = ? AND status = ?",
+        (name, AssetStatus.archived.value),
+    ):
+        if last_status.get(str(a["version"])) != AssetStatus.archived.value:
+            unclear.add(str(a["version"]))
+    return set(stand_in), unclear
+
+
+def _choose_rollback(
+    conn: sqlite3.Connection, name: str, target_version: str | None
+) -> tuple[sqlite3.Row, sqlite3.Row, bool]:
+    """What :func:`rollback_asset` would do now: ``(withdraw, restore, was_in_production)``.
+
+    Raises:
+        AssetNotFoundError, RollbackError: as :func:`rollback_asset` documents.
+    """
+    in_production = {
+        str(r["version"]): r
+        for r in conn.execute(
+            "SELECT * FROM assets WHERE name = ? AND status = ?",
+            (name, AssetStatus.production.value),
+        )
     }
+    if not in_production:
+        raise RollbackError(
+            f"No current production version found for asset '{name}'. "
+            "Use 'nova list --status production' to check the registry."
+        )
+    previously_production = _production_history(conn, name)
+    # `promote` does not archive the version already in production, so there
+    # can be several: the one to withdraw is the latest to enter it.
+    current_version = next(
+        (v for v in previously_production if v in in_production),
+        next(iter(in_production)),
+    )
+
+    if target_version:
+        target_row = conn.execute(
+            "SELECT * FROM assets WHERE name = ? AND version = ?",
+            (name, target_version),
+        ).fetchone()
+        if not target_row:
+            raise AssetNotFoundError(
+                f"Asset '{name}@{target_version}' not found in the registry."
+            )
+        if target_version == current_version:
+            raise RollbackError(
+                f"'{name}@{target_version}' is already the current production version."
+            )
+    else:
+        target_row = None
+        withdrawn, unclear = _withdrawn_by_rollback(conn, name)
+        for v in previously_production:
+            if v == current_version or v in withdrawn:
+                continue
+            if v in unclear:
+                raise RollbackError(
+                    f"The status history of '{name}@{v}' does not say whether it was "
+                    "withdrawn, so it is not chosen automatically; nothing was written. "
+                    "Name the version to restore with --to <version>."
+                )
+            target_row = conn.execute(
+                "SELECT * FROM assets WHERE name = ? AND version = ?",
+                (name, v),
+            ).fetchone()
+            if target_row is not None:
+                break
+        if target_row is None:
+            raise RollbackError(
+                f"No previous production version found for asset '{name}' in the "
+                "registry's status history (a version an earlier rollback withdrew "
+                "is not chosen automatically). Specify an explicit target with "
+                "--to <version>; a version that was never in production needs a "
+                "'promote_direct' policy allow (ADR-0312) or maker-checker."
+            )
+    return (
+        in_production[current_version],
+        target_row,
+        str(target_row["version"]) in previously_production,
+    )
 
 
 def rollback_asset(
@@ -1498,7 +1655,9 @@ def rollback_asset(
         target_version: Explicit version to restore. If ``None``, the most recent
             version with production history, other than the current one, is used;
             no other version is ever chosen automatically. A version an earlier
-            rollback withdrew is skipped: only naming it restores it.
+            rollback withdrew is skipped: only naming it restores it, and the
+            version that rollback had restored stays eligible. A version whose
+            history does not say whether it was withdrawn is refused.
         actor: Operator identity written to the audit trail and ``promoted_by``.
         db_path: Override the registry DB path.
         policy_subject: The authenticated identity the policy sees for a gated
@@ -1511,7 +1670,8 @@ def rollback_asset(
     Raises:
         AssetNotFoundError: *target_version* doesn't exist.
         RollbackError: No current production version; no previous production
-            version; or the target is already the current production version.
+            version; the target is already the current production version; or the
+            versions changed while the rollback ran (nothing is written).
         DirectPromotionDeniedError: a target with no production history lacks an
             explicit ``promote_direct`` allow.
         InvalidLifecycleTransitionError / PromotionBlockedError: a target with no
@@ -1524,73 +1684,19 @@ def rollback_asset(
     init_schema(conn)
     try:
         # ------------------------------------------------------------------ #
-        # 1. Find the current production version.                             #
+        # 1. Choose the version to withdraw and the one to restore.          #
         # ------------------------------------------------------------------ #
-        in_production = {
-            str(r["version"]): r
-            for r in conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND status = ?",
-                (name, AssetStatus.production.value),
-            )
-        }
-        if not in_production:
-            raise RollbackError(
-                f"No current production version found for asset '{name}'. "
-                "Use 'nova list --status production' to check the registry."
-            )
-        previously_production = _production_history(conn, name)
-        # `promote` does not archive the version already in production, so there
-        # can be several: the one to withdraw is the latest to enter it.
-        current_version = next(
-            (v for v in previously_production if v in in_production),
-            next(iter(in_production)),
-        )
-        prod_row = in_production[current_version]
-
-        # ------------------------------------------------------------------ #
-        # 2. Resolve the target version.                                      #
-        # ------------------------------------------------------------------ #
-        if target_version:
-            target_row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND version = ?",
-                (name, target_version),
-            ).fetchone()
-            if not target_row:
-                raise AssetNotFoundError(
-                    f"Asset '{name}@{target_version}' not found in the registry."
-                )
-            if target_version == current_version:
-                raise RollbackError(
-                    f"'{name}@{target_version}' is already the current production version."
-                )
-        else:
-            target_row = None
-            withdrawn = _withdrawn_by_rollback(conn, name)
-            for v in previously_production:
-                if v == current_version or v in withdrawn:
-                    continue
-                target_row = conn.execute(
-                    "SELECT * FROM assets WHERE name = ? AND version = ?",
-                    (name, v),
-                ).fetchone()
-                if target_row is not None:
-                    break
-            if target_row is None:
-                raise RollbackError(
-                    f"No previous production version found for asset '{name}' in the "
-                    "registry's status history (a version an earlier rollback withdrew "
-                    "is not chosen automatically). Specify an explicit target with "
-                    "--to <version>; a version that was never in production needs a "
-                    "'promote_direct' policy allow (ADR-0312) or maker-checker."
-                )
-            target_version = str(target_row["version"])
+        requested = target_version
+        prod_row, target_row, was_in_production = _choose_rollback(conn, name, requested)
+        current_version = str(prod_row["version"])
+        target_version = str(target_row["version"])
 
         skipped_archived = target_row["status"] == AssetStatus.archived.value
 
         # ------------------------------------------------------------------ #
-        # 3. Gate: restore ungated only with production history (ADR-0312). #
+        # 2. Gate: restore ungated only with production history (ADR-0312). #
         # ------------------------------------------------------------------ #
-        if target_version in previously_production:
+        if was_in_production:
             gate = "previously_production"
             if skipped_archived:
                 _log.info(
@@ -1621,7 +1727,7 @@ def rollback_asset(
             )
 
         # ------------------------------------------------------------------ #
-        # 4. Atomic transaction: archive current, promote target.             #
+        # 3. Atomic transaction: archive current, promote target.             #
         # ------------------------------------------------------------------ #
         rollback_id = str(uuid.uuid4())
         rolled_back_at = _now()
@@ -1632,6 +1738,22 @@ def rollback_asset(
                 raise RollbackError(
                     f"The evaluations of '{name}@{target_version}' changed during the "
                     "rollback; nothing was written. Retry."
+                )
+            # The versions were chosen before the lock, because the gates call the policy
+            # engine. A version promoted since is now the current one: archiving the
+            # older one would leave the newest in production and report a rollback.
+            try:
+                prod_now, target_now, _ = _choose_rollback(conn, name, requested)
+                changed = (tuple(prod_now), tuple(target_now)) != (
+                    tuple(prod_row),
+                    tuple(target_row),
+                )
+            except (AssetNotFoundError, RollbackError):
+                changed = True
+            if changed:
+                raise RollbackError(
+                    f"The versions of '{name}' changed during the rollback; nothing was "
+                    "written. Check their status and retry."
                 )
             # Both rows were read before the transaction. If either has changed,
             # archiving one without restoring the other would leave no production
@@ -1707,7 +1829,7 @@ def rollback_asset(
         conn.close()
 
     # ------------------------------------------------------------------ #
-    # 5. Audit entry (outside the DB transaction; DB row is authoritative).#
+    # 4. Audit entry (outside the DB transaction; DB row is authoritative).#
     # ------------------------------------------------------------------ #
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.ROLLBACK,

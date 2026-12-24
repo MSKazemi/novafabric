@@ -33,6 +33,7 @@ from novafabric.promote.predicates import (
     PROPOSAL_PAYLOAD_TYPE,
     EnvelopeError,
     PromoteTrust,
+    bypass_limit,
     envelope_signer_key,
     verify_promote_envelope,
 )
@@ -60,6 +61,9 @@ class VerifyResult:
     #: The approver identity the five checks accepted. None on any failure and on
     #: a bypass, where nobody approved.
     approver_subject: str | None = None
+    #: On a pass, the ``target_environment`` the proposal (or the bypass) was signed
+    #: for. It is reported, not checked: the caller knows where it promotes to.
+    target_environment: str | None = None
 
 
 def verify_sod(
@@ -98,7 +102,9 @@ def verify_sod(
     ``capsule_digest`` must equal the SHA-256 of that capsule's ``capsule.yaml``
     now; an absent capsule, a changed one, or a digest of the id string (what
     releases up to v0.107.0 signed) exits 10. Without it the result carries
-    ``content_checked=False``.
+    ``content_checked=False``, and the signed ``capsule_id`` is all that ties the
+    proposal to this capsule. That id must always match (exit 10): the directory a
+    bundle is stored under is not signed.
     """
     # ------------------------------------------------------------------
     # Trust root (ADR-0315): every envelope below is signed by a certificate the
@@ -125,14 +131,15 @@ def verify_sod(
 
     if require_bypass_audit is None:
         require_bypass_audit = os.environ.get(PROMOTE_BYPASS_AUDIT_OPTIONAL_ENV) != "1"
-    bypass_msg = _active_bypass(
+    bypass = _active_bypass(
         capsule_id, policy_store, bundle_store, trust, require_audit=require_bypass_audit,
         content_digest=content_digest,
     )
-    if bypass_msg is not None:
+    if bypass is not None:
+        bypass_msg, bypass_environment = bypass
         return VerifyResult(
             passed=True, exit_code=0, message=bypass_msg, bypass_used=True,
-            content_checked=checked,
+            content_checked=checked, target_environment=bypass_environment,
         )
 
     # ------------------------------------------------------------------
@@ -174,6 +181,14 @@ def verify_sod(
         if problem is not None:
             log.warning("proposal for %s: %s", capsule_id, problem)
             return VerifyResult(passed=False, exit_code=10, message=problem)
+    signed_id = proposal_predicate.get("capsule_id")
+    if signed_id != capsule_id:
+        msg = (
+            f"the proposal stored for capsule {capsule_id!r} was signed for capsule "
+            f"{signed_id!r}"
+        )
+        log.warning(msg)
+        return VerifyResult(passed=False, exit_code=10, message=msg)
     policy_version_str = proposal_predicate.get("policy_version", "")
 
     try:
@@ -323,7 +338,13 @@ def verify_sod(
         message="SoD verification passed",
         content_checked=checked,
         approver_subject=approver_subject,
+        target_environment=_signed_environment(proposal_predicate),
     )
+
+
+def _signed_environment(predicate: dict[str, Any]) -> str | None:
+    environment = predicate.get("target_environment")
+    return environment if isinstance(environment, str) else None
 
 
 def governing_proposal(
@@ -370,6 +391,54 @@ def governing_proposal(
         return damaged, verified, signed_at or oldest, proposal_uuid
 
     return max(proposal_uuids, key=rank)
+
+
+@dataclass(frozen=True)
+class StoredDecision:
+    """What the approver decided about a proposal, for a listing (see :func:`stored_decision`)."""
+
+    #: ``approved``, ``rejected``, ``unreadable``, or None when nothing is stored.
+    decision: str | None
+    #: Set for ``approved`` only.
+    approver_subject: str | None = None
+    timestamp: str | None = None
+
+
+def stored_decision(
+    capsule_id: str,
+    proposal_uuid: str,
+    bundle_store: PromoteBundleStore,
+    *,
+    trust: PromoteTrust | None = None,
+) -> StoredDecision:
+    """The decision stored for a proposal; it does not run the checks of :func:`verify_sod`.
+
+    ``unreadable`` means that an approval file exists and no decision can be taken from
+    it: the file is damaged, its signature or signer is not accepted, or it holds no
+    known decision. Reporting that as "no approval" would hide a damaged record.
+    """
+    try:
+        payload, subject = verify_promote_envelope(
+            bundle_store.get_approval(capsule_id, proposal_uuid),
+            APPROVAL_PAYLOAD_TYPE,
+            trust=trust,
+        )
+        predicate = json.loads(payload)
+    except DamagedBundleError as exc:
+        log.warning("%s", exc)
+        return StoredDecision("unreadable")
+    except BundleNotFoundError:
+        return StoredDecision(None)
+    except (EnvelopeError, ValueError, RecursionError) as exc:
+        log.warning("approval of %s for %s is unreadable: %s", proposal_uuid, capsule_id, exc)
+        return StoredDecision("unreadable")
+    decision = predicate.get("decision") if isinstance(predicate, dict) else None
+    if decision == "approved":
+        signed_at = predicate.get("timestamp")
+        return StoredDecision(
+            "approved", subject, signed_at if isinstance(signed_at, str) else None
+        )
+    return StoredDecision("rejected" if decision == "rejected" else "unreadable")
 
 
 class _PolicyShapeError(ValueError):
@@ -527,8 +596,8 @@ def _active_bypass(
     *,
     require_audit: bool = True,
     content_digest: str | None = None,
-) -> str | None:
-    """Return a message for the first bypass that may skip SoD, else ``None``.
+) -> tuple[str, str | None] | None:
+    """Message and signed environment of the first bypass that may skip SoD, else ``None``.
 
     With *content_digest*, a bypass counts only if it signed that capsule digest.
 
@@ -603,15 +672,16 @@ def _active_bypass(
                 continue
         max_hours = policy.get("bypass_valid_duration_hours")
         # No limit to hold the window to is no permission to bypass for ever.
-        if isinstance(max_hours, bool) or not isinstance(max_hours, int | float):
+        limit = bypass_limit(max_hours)
+        if limit is None:
             log.warning(
-                "bypass %s for %s ignored: the latest policy has no numeric "
+                "bypass %s for %s ignored: the latest policy has no usable "
                 "bypass_valid_duration_hours",
                 bypass_uuid, capsule_id,
             )
             continue
         starts = issued_at or created_at or now
-        if signed_until - starts > timedelta(hours=max_hours):
+        if signed_until - starts > limit:
             log.warning(
                 "bypass %s for %s ignored: its window is longer than the %sh the "
                 "latest policy allows",
@@ -627,5 +697,6 @@ def _active_bypass(
                 bypass_uuid, capsule_id, refused_from,
             )
             note += f"; no signed issued_at, refused from {refused_from}: create a new one"
-        return f"bypass active until {until} (authorized by {subject}{note})"
+        message = f"bypass active until {until} (authorized by {subject}{note})"
+        return message, _signed_environment(predicate)
     return None
