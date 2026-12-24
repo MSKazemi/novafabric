@@ -170,12 +170,22 @@ def _is_leaf_hash(value: object) -> bool:
     return isinstance(value, str) and _LEAF_HASH.fullmatch(value) is not None
 
 
+def _all_readable(leaf_hashes: list[str]) -> bool:
+    """:func:`_is_leaf_hash` of every one, in about half the time: a log can hold millions."""
+    try:
+        return all(map(_LEAF_HASH.fullmatch, leaf_hashes))
+    except TypeError:  # not text
+        return False
+
+
 def _readable(leaf_hashes: list[str]) -> list[str]:
     """*leaf_hashes* as given.
 
     Raises:
         UnreadableLeafError: when one of them is not a SHA-256 digest.
     """
+    if _all_readable(leaf_hashes):
+        return leaf_hashes
     for position, value in enumerate(leaf_hashes):
         if not _is_leaf_hash(value):
             raise UnreadableLeafError(
@@ -2051,7 +2061,7 @@ class PostgresMerkleLog:
             all_leaf_hashes: list[str] = [row[0] for row in cur.fetchall()]
 
         # An append after stored_indices was read adds leaves at the end, never before one.
-        unreadable = [
+        unreadable = [] if _all_readable(all_leaf_hashes) else [
             (position, stored_indices[position] if position < len(stored_indices) else position)
             for position, value in enumerate(all_leaf_hashes)
             if not _is_leaf_hash(value)
