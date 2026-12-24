@@ -50,8 +50,8 @@ from novafabric.capsule._manifest_write import (
     MANIFEST_NAME,
     ManifestWriteError,
     is_sealed,
-    write_capsule_manifest,
 )
+from novafabric.capsule._recorded_manifest import write_recorded_manifest
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.content_digest import keyed_digest
 from novafabric.otel.content_gate import resolve_content_mode, resolve_digester
@@ -356,12 +356,16 @@ def stored_manifest(capsule: Path) -> dict[str, Any] | None:
     return manifest
 
 
-def count_in_capsule(capsule: Path) -> bool:
+def count_in_capsule(capsule: Path, *, actor: str) -> bool:
     """Count one more delivery in the manifest of *capsule*; ``False`` when not written.
 
-    A sealed capsule is never touched: for it the index and the server log hold the
-    count. The change is an atomic replacement of ``capsule.yaml`` alone.
+    A capsule that is sealed, or that a legal hold or WORM lock covers, is never touched:
+    for it the index and the server log hold the count. The change is an atomic
+    replacement of ``capsule.yaml`` alone, with one ``capsule.rewrite`` audit entry in the
+    name of *actor*; when the audit log cannot take that entry, nothing is counted.
     """
+    from novafabric.audit._rewrite import RewriteUnrecordedError  # noqa: PLC0415
+
     if is_sealed(capsule):
         return False
     manifest = stored_manifest(capsule)
@@ -371,14 +375,19 @@ def count_in_capsule(capsule: Path) -> bool:
     count = int(before) if before.isascii() and before.isdigit() and len(before) < 10 else 0
     manifest["metadata"][RECEIVED_AGAIN_KEY] = str(count + 1)
     try:
-        write_capsule_manifest(
-            capsule, yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True)
+        write_recorded_manifest(
+            capsule,
+            yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True),
+            command="POST /api/otlp/v1/traces",
+            actor=actor,
         )
+    except RewriteUnrecordedError as exc:
+        _log.error("OTLP trace ingest: %s", exc)
     except _INDEX_ERRORS as exc:
         _log.warning(
             "OTLP trace ingest: capsule %s does not say it was received again: %s",
             capsule.name,
-            type(exc).__name__,
+            exc if isinstance(exc, ManifestWriteError) else type(exc).__name__,
         )
         return False
     return True

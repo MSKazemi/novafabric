@@ -76,6 +76,12 @@ again under the same number is another entry. It refuses, by raising `MlflowLink
 that is unfinished, sealed, or whose facet it cannot read. It changes `capsule.yaml`, and so the
 capsule digest: record models **before** you seal, link or publish the capsule.
 
+A capsule that a legal hold or a WORM lock covers is refused too (experimental), as
+[the commands that rewrite `capsule.yaml`](../cli-reference.md#commands-that-rewrite-capsuleyaml)
+refuse it. Each record is one `capsule.rewrite` entry in the audit log. When the log cannot take the
+entry, nothing is changed. When it fails after the change, the error says that the model was recorded
+and holds the entry: keep it.
+
 ## Checking later
 
 `check_registered_model(model, registry_uri=...)` asks the registry again and changes nothing.

@@ -4802,7 +4802,9 @@ def create_app(
                             earlier,
                         )
                         cdir = capsule_dir / earlier
-                        await asyncio.to_thread(otlp_resend.count_in_capsule, cdir)
+                        await asyncio.to_thread(
+                            otlp_resend.count_in_capsule, cdir, actor=f"serve:{actor_fp}"
+                        )
                         manifest = (
                             await asyncio.to_thread(otlp_resend.stored_manifest, cdir) or {}
                         )
