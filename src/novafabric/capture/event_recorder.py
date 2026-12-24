@@ -783,6 +783,7 @@ class EventRecorder:
         # Bounded: one key per source, one per stream within it.
         self._merged: dict[str, dict[str, int]] = {}
         self._warned: set[str] = set()
+        self._late_streams: set[str] = set()  # those a late event was reported for
         # Capsule paths the workload replaced with a link or special file
         # (capture.tamper); written to capture-health.json as evidence.
         self._tampered: list[dict[str, str]] = []
@@ -823,6 +824,20 @@ class EventRecorder:
         except Exception:  # pragma: no cover — last-resort guard
             pass
 
+    def _note_late(self, stream: str) -> None:
+        """Say, once per stream, that an event came after the capsule was finished.
+
+        capture-health.json is written by then, so the log is the only place left.
+        """
+        if stream not in self._late_streams:
+            self._late_streams.add(stream)
+            logger.warning(
+                "capture: an event for %s arrived after run %s was finished; it is not in the "
+                "capsule, and further ones are dropped without a message",
+                stream,
+                self._run_id,
+            )
+
     def _refuse_ambiguous(self, stream: str) -> bool:
         """True when this write comes through a thread scope that was only inherited while
         another capture is live: it is discarded, and the capture layer has counted it.
@@ -851,15 +866,17 @@ class EventRecorder:
             with self._lock as held:
                 if not held:
                     raise CaptureBusy("the event recorder was busy")
-                if self._closed:
-                    return
-                # O_NOFOLLOW | O_NONBLOCK: a link or FIFO planted at the stream
-                # is refused (counted as a drop), never written through.
-                with open_capsule_file_for_write(
-                    self._capsule_dir, filename, mode="a", operation="the event recorder"
-                ) as f:
-                    # A failed write (disk full) leaves no partial line behind.
-                    append_line(f, line.encode("utf-8"))
+                late = self._closed
+                if not late:
+                    # O_NOFOLLOW | O_NONBLOCK: a link or FIFO planted at the stream
+                    # is refused (counted as a drop), never written through.
+                    with open_capsule_file_for_write(
+                        self._capsule_dir, filename, mode="a", operation="the event recorder"
+                    ) as f:
+                        # A failed write (disk full) leaves no partial line behind.
+                        append_line(f, line.encode("utf-8"))
+            if late:
+                self._note_late(filename)
         except Exception:
             # fail-open: never block the agent workflow — but never lose
             # the fact that an event was lost, either.

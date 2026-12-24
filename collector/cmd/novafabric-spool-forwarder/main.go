@@ -75,6 +75,9 @@ One forwarder drains a spool directory at a time: it holds a lock on DIR/forward
 or on DIR alone if the disk has no room for that file, and a second one
 exits 4. Where the filesystem has no flock it warns and runs unlocked.
 
+An event over the server's or the stream's size limit can never be sent. It is kept as
+DIR/refused-<digest>.unreadable with a warning, and the events behind it are sent.
+
 The server must be a tls:// URL, verified against --nats-ca or else the system's CA
 certificates. Put a password in NOVA_NATS_URL: every user of the node can read a
 command line, so --nats refuses one.
@@ -102,7 +105,8 @@ Environment (a flag given on the command line wins):
 
 Exit codes:
   3  --drain-until-empty only: events are left unsent, because a pass or time limit
-     stopped the drain, or the spool holds *.unreadable segments or an event whose writer
+     stopped the drain, or the spool holds *.unreadable files (unreadable segments, events
+     refused for their size) or an event whose writer
      was killed before committing it (*.jsonl.staged); they stay in the spool
   4  another forwarder is draining the spool; nothing was sent
   0  stopped cleanly on SIGINT/SIGTERM (also for -h)
@@ -347,7 +351,7 @@ func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, p
 		return exitFailure
 	}
 	if drained && setAside > 0 {
-		slog.Warn("job-end drain left unreadable segments that were not sent; the spool is kept",
+		slog.Warn("job-end drain left unreadable segments or refused events that were not sent; the spool is kept",
 			"forwarded", forwarded, "unreadable_segments", setAside)
 		return exitIncomplete
 	}

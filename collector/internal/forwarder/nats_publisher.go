@@ -15,6 +15,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/MSKazemi/novafabric/collector/internal/spool"
 )
 
 // DefaultHubDomain is the JetStream domain the hub reference config
@@ -248,6 +250,9 @@ func connectError(rawURL string, err error) error {
 // (JetStream default: 2 minutes), and two events that differ are never
 // collapsed, even if they share an event_id. A redelivery after the window is
 // stored again; a reader tells the copies apart by event_id.
+//
+// An event over the server's or the stream's size limit fails with an error that wraps
+// [spool.ErrEventRefused]: no later attempt can succeed while the limit stands.
 func (p *NATSPublisher) Publish(subject string, eventJSON []byte) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -259,6 +264,10 @@ func (p *NATSPublisher) Publish(subject string, eventJSON []byte) error {
 	msg.Header.Set(jetstream.MsgIDHeader, hex.EncodeToString(digest[:]))
 	msg.Header.Set(jetstream.ExpectedStreamHeader, p.stream)
 	ack, err := p.publish(ctx, msg)
+	if tooLargeForDestination(err) {
+		return fmt.Errorf("%w: publish %q: over a size limit (the server's max_payload or stream %q's "+
+			"max_msg_size): %w", spool.ErrEventRefused, subject, p.stream, err)
+	}
 	if err != nil {
 		return fmt.Errorf("forwarder: jetstream publish %q: %w (no acknowledgement from stream %q: "+
 			"is the destination reachable, does the stream exist and have room, and is the subject allowed?)",
@@ -272,6 +281,14 @@ func (p *NATSPublisher) Publish(subject string, eventJSON []byte) error {
 			"or a destination without that domain: see --hub-domain)", ErrNotFromHub, ack.Domain, p.domain)
 	}
 	return nil
+}
+
+// tooLargeForDestination reports whether err says the event is over the limit of
+// the connected server (checked by nats.go before it sends) or of the stream.
+func tooLargeForDestination(err error) bool {
+	var api *jetstream.APIError
+	return errors.Is(err, nats.ErrMaxPayload) ||
+		errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamMessageExceedsMaximum
 }
 
 // publish sends msg and returns the acknowledgement that arrives on the reply

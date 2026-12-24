@@ -113,6 +113,9 @@ class RebuildReport(BaseModel):
     runs: list[RunDigest] = Field(default_factory=list)
     order_preserved: bool
     target_dir: str
+    #: Event ids that name more than one event: every copy is in the partitions, and the
+    #: bytes differ. A redelivered event (the same bytes) is not listed. Optional.
+    conflicting_event_ids: list[str] = Field(default_factory=list)
 
     @property
     def digest_map(self) -> dict[str, str]:
@@ -174,7 +177,8 @@ def rebuild_from_events(
     ``_unattributed`` partition rather than dropped (an auditor must see
     them); so are payloads that cannot be decoded (bad encoding, nesting too
     deep) and a ``run_id`` that is not valid Unicode text. ``seq`` fields, when
-    present, must be strictly increasing per run.
+    present, must be strictly increasing per run. An ``event_id`` that two different
+    events carry is reported in ``conflicting_event_ids``; both events are kept.
 
     Each run's file name comes from :func:`partition_file_name`, and every file
     is created exclusively: a target that already holds one raises
@@ -190,6 +194,8 @@ def rebuild_from_events(
     last_seq: dict[str, int] = {}
     handles: dict[str, IO[bytes]] = {}
     files: dict[str, str] = {}
+    first_digest: dict[str, bytes] = {}
+    conflicting: set[str] = set()
 
     try:
         for payload in events:
@@ -204,6 +210,14 @@ def rebuild_from_events(
                     run_id.encode("utf-8")
                     raw_seq = record.get("seq")
                     seq = int(raw_seq) if isinstance(raw_seq, int) else None
+                    event_id = record.get("event_id")
+                    if isinstance(event_id, str):
+                        digest = hashlib.sha256(payload.rstrip(b"\n")).digest()
+                        if first_digest.setdefault(event_id, digest) != digest:
+                            # ascii(): a lone surrogate cannot be written into the report.
+                            conflicting.add(
+                                event_id if event_id.isascii() else ascii(event_id)
+                            )
             except UnicodeEncodeError:
                 run_id = UNATTRIBUTED
             except (ValueError, RecursionError):
@@ -249,6 +263,7 @@ def rebuild_from_events(
         runs=runs,
         order_preserved=all(ordered.values()) if ordered else True,
         target_dir=str(target_dir),
+        conflicting_event_ids=sorted(conflicting),
     )
 
 

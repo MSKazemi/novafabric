@@ -25,7 +25,6 @@ import json
 import logging
 import math
 import os
-import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +32,7 @@ from typing import Any, Union
 
 from novafabric._capsule_fs import read_capsule_text_or_none
 from novafabric._lines import split_lines
+from novafabric._rfc3339 import is_rfc3339
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.event_recorder import get_current_recorder
@@ -78,12 +78,6 @@ _FULL_RECHECK_INTERVAL_S = 1.0
 _FULL_WARNING_INTERVAL_S = 60.0
 
 
-#: The RFC 3339 form of a time, the one the schema's ``date-time`` and Go's reader take.
-_RFC3339_RE = re.compile(
-    r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", re.ASCII
-)
-
-
 def _recorded_time(value: Any) -> str | None:
     """*value* as an RFC 3339 time when it is an ISO 8601 time with a zone, else ``None``.
 
@@ -96,7 +90,7 @@ def _recorded_time(value: Any) -> str | None:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             return None
-        if _RFC3339_RE.fullmatch(value):
+        if is_rfc3339(value):
             return value
         return parsed.astimezone(timezone.utc).isoformat()
     except (ValueError, OverflowError):  # Overflow: year 1 or 9999, moved to UTC

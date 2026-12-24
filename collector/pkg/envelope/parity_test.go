@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
@@ -36,6 +37,7 @@ type parityCases struct {
 		Text     string `json:"text"`
 		UnixNano string `json:"unix_nano"`
 	} `json:"started_at"`
+	StartedAtRefused []string `json:"started_at_refused"`
 }
 
 func readParityCases(t *testing.T) parityCases {
@@ -48,6 +50,7 @@ func readParityCases(t *testing.T) parityCases {
 	require.NotEmpty(t, cases.StashCannotSet.Written)
 	require.NotEmpty(t, cases.UnknownFields)
 	require.NotEmpty(t, cases.StartedAt)
+	require.NotEmpty(t, cases.StartedAtRefused)
 	return cases
 }
 
@@ -244,5 +247,16 @@ func TestParity_StartedAtKeepsTheInstant(t *testing.T) {
 				assert.Equal(t, want, got.StartedAt.UnixNano())
 			}
 		})
+	}
+}
+
+// Python accepted any text as started_at. Neither language reads these as a time.
+func TestParity_ATextThatIsNoTimeIsRefused(t *testing.T) {
+	for _, text := range readParityCases(t).StartedAtRefused {
+		quoted, err := json.Marshal(text)
+		require.NoError(t, err)
+		received := strings.Replace(envelopeText("X", ""), `"X"`, string(quoted), 1)
+		var e envelope.EventEnvelope
+		assert.Error(t, json.Unmarshal([]byte(received), &e), text)
 	}
 }

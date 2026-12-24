@@ -89,6 +89,7 @@ class CapsuleWriter:
         # Set as an in-process capsule is finalised; a late callback writes nothing.
         self._appends_sealed = False
         self._sealed = False
+        self._late_streams: set[str] = set()  # those a late record was reported for
         # Internal and experimental (capture/_content_policy.py): fixed for the life
         # of this writer. ``None`` is the legacy policy: records are written as the
         # hooks built them, and nothing below is imported or run.
@@ -169,6 +170,22 @@ class CapsuleWriter:
         """Take no more records; finalisation may still rewrite whole files."""
         with self._lock:
             self._appends_sealed = True
+
+    def _note_late(self, stream: str) -> None:
+        """Say, once per stream, that a record came too late for the finished capsule.
+
+        The capsule cannot say it: its digests, and its seal if it has one, are made.
+        """
+        if stream in self._late_streams:
+            return
+        self._late_streams.add(stream)
+        _log.warning(
+            "capture: a record for %s arrived after run %s was finished; it is not in the "
+            "capsule, and further ones are dropped without a message",
+            stream,
+            self._run_id,
+            extra={"nova_event": "capture.record_dropped", "stream": stream, "reason": "late"},
+        )
 
     def _seal_writes(self) -> None:
         """The capsule is finished: write nothing more through this writer."""
@@ -300,18 +317,25 @@ class CapsuleWriter:
         with self._lock as held:
             if not held:
                 raise CaptureBusy("the capsule was busy; the record was not written")
-            if self._appends_sealed:
-                return
-            with open_capsule_file_for_write(
-                self.capsule_dir, filename, mode="a", operation="the capsule writer"
-            ) as f:
-                # A failed write leaves no partial line (capture/_line_append.py).
-                append_line(f, (line + "\n").encode("utf-8"))
+            late = self._appends_sealed
+            if not late:
+                self._write_line(filename, line)
+        if late:
+            self._note_late(filename)
+
+    def _write_line(self, filename: str, line: str) -> None:
+        """Append *line*; the caller holds the lock."""
+        with open_capsule_file_for_write(
+            self.capsule_dir, filename, mode="a", operation="the capsule writer"
+        ) as f:
+            # A failed write leaves no partial line (capture/_line_append.py).
+            append_line(f, (line + "\n").encode("utf-8"))
 
     def append_model_call(self, record: dict) -> None:  # type: ignore[type-arg]
         # ADR-0127: reject an out-of-domain severity at write; absent fields
         # pass through untouched (absence is preserved, never back-filled).
         if self._appends_sealed:
+            self._note_late("model-calls.jsonl")
             return  # before the media pass below, which writes files of its own
         validate_severity_fields(record)
         if self._content_policy is not None:
@@ -333,6 +357,7 @@ class CapsuleWriter:
 
     def append_tool_call(self, record: dict) -> None:  # type: ignore[type-arg]
         if self._content_policy is not None and self._appends_sealed:
+            self._note_late("tool-calls.jsonl")
             return  # as for a model call: a finished capsule projects nothing
         validate_severity_fields(record)  # ADR-0127 write-time gate
         if self._content_policy is not None:

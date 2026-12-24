@@ -128,6 +128,13 @@ def collector_rebuild_cmd(
         console.print(
             f"  {safe(run.run_id)}: {run.events} events  sha256={safe(run.sha256[:16])}…{flag}"
         )
+    if report.conflicting_event_ids:
+        shown = ", ".join(event_id[:80] for event_id in report.conflicting_event_ids[:5])
+        console.print(
+            f"[yellow]Warning:[/yellow] {len(report.conflicting_event_ids)} event id(s) name "
+            f"more than one event; every copy was kept: {safe(shown)}",
+            soft_wrap=True,
+        )
     if report_path is not None:
         report_path.write_text(report.model_dump_json(indent=2) + "\n")
         console.print(f"Report written to {safe(report_path)}")
