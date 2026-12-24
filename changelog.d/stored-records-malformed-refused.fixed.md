@@ -24,3 +24,7 @@ section: Fixed
   affected. `POST /api/admin/tokens` refuses a label with a lone surrogate, which made the list of tokens a 500. On `nova server`, `PUT
   /v0/assets/{asset_id}/promote` answers 422, `PATCH /v0/webhooks/{hook_id}` no longer stores a change that it then
   refuses, and an API key whose stored digest is damaged gets 401, not a 503 that says to retry.
+- **Commands print one line for a damaged stored record, not a traceback** (works today). `nova promote direct`,
+  `nova unregister`, `nova rollback` and `nova eval agent` ended in a Python traceback when the stored status or spec of
+  the asset could not be read. They now print an `error:` line that names the asset, change nothing and exit 1, as before.
+  `nova hold release` names the hold ledger that cannot be read.

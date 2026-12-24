@@ -4,7 +4,6 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from novafabric._stored_record import StoredRecordError
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.retention.holds import (
@@ -118,7 +117,7 @@ def hold_release(
     """
     try:
         release_hold(hold_id, actor="cli-user")
-    except (InvalidRegistryNameError, HoldNotFoundError, StoredRecordError) as exc:
+    except (InvalidRegistryNameError, HoldNotFoundError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     console.print(f"[green]Released hold:[/green] {escape(hold_id)}")
