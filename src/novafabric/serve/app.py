@@ -4982,6 +4982,7 @@ def create_app(
         from novafabric.registry.service import (
             DuplicateAssetError,
             RegistrationStatusError,
+            VersionReuseError,
             register_asset,
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
@@ -5015,6 +5016,9 @@ def create_app(
             finally:
                 tmp.unlink(missing_ok=True)
         except SpecValidationError as exc:
+            return _audited({"ok": False, "error": str(exc)}, args)
+        except VersionReuseError as exc:
+            # Refused, not registered: say why (it subclasses DuplicateAssetError).
             return _audited({"ok": False, "error": str(exc)}, args)
         except DuplicateAssetError:
             return _audited({"ok": False, "error": "already registered"}, args)

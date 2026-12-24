@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -839,6 +840,16 @@ def _recorded_unsafe_skips(
         return None, str(exc)
 
 
+def _eval_evidence(conn: sqlite3.Connection, asset_id: str) -> list[tuple[Any, ...]]:
+    """The stored evaluations the promotion gates judge, to compare before writing."""
+    return [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT * FROM eval_results WHERE asset_id = ? ORDER BY rowid", (asset_id,)
+        )
+    ]
+
+
 def promote_asset(
     name: str,
     version: str,
@@ -885,6 +896,7 @@ def promote_asset(
                 "written. Propose the new content for promotion."
             )
 
+        evidence = _eval_evidence(conn, row["id"])
         policy_overridden = _check_promote_gates(
             conn,
             row,
@@ -905,8 +917,16 @@ def promote_asset(
             force and (policy_overridden or row["asset_type"] == AssetType.agent.value)
         )
         promoted_at = _now()
-        # The gates judged the row read above; write only if it is still that row
-        # in that status, or a concurrent change would be silently overwritten.
+        # The gates ran unlocked (they call the policy engine). Lock, then write only
+        # if what they judged still holds: an evaluation recorded meanwhile, or a
+        # concurrent status change, would otherwise be silently overridden.
+        conn.execute("BEGIN IMMEDIATE")
+        if _eval_evidence(conn, row["id"]) != evidence:
+            conn.rollback()
+            raise InvalidLifecycleTransitionError(
+                f"The evaluations of '{name}@{version}' changed while it was being "
+                "promoted; nothing was written. Retry."
+            )
         cur = conn.execute(
             """
             UPDATE assets
@@ -1154,7 +1174,7 @@ def promote_asset_direct(
         init_schema(conn)
         try:
             row = conn.execute(
-                "SELECT asset_type, status FROM assets WHERE name = ? AND version = ?",
+                "SELECT id, asset_type, status FROM assets WHERE name = ? AND version = ?",
                 (name, version),
             ).fetchone()
         finally:
@@ -1177,6 +1197,8 @@ def promote_asset_direct(
             force=force,
             policy_subject=policy_subject,
         )
+        # The allow above was for this registration, not for one that replaces it.
+        gate_kwargs.setdefault("expected_asset_id", row["id"])
     return promote_asset(
         name, version, to_status, actor=actor, force=force, db_path=db_path, **gate_kwargs
     )
@@ -1535,6 +1557,7 @@ def rollback_asset(
                 )
         else:
             gate = "promote_direct"
+            evidence = _eval_evidence(conn, target_row["id"])
             _require_direct_allow(
                 name,
                 target_version,
@@ -1562,6 +1585,11 @@ def rollback_asset(
 
         conn.execute("BEGIN EXCLUSIVE")
         try:
+            if gate == "promote_direct" and _eval_evidence(conn, target_row["id"]) != evidence:
+                raise RollbackError(
+                    f"The evaluations of '{name}@{target_version}' changed during the "
+                    "rollback; nothing was written. Retry."
+                )
             # Both rows were read before the transaction. If either has changed,
             # archiving one without restoring the other would leave no production
             # version, so both writes must land or neither.
@@ -2158,6 +2186,51 @@ def _revert_approval(db_path: Path | None, proposal_id: str, asset_id: str) -> N
         conn.close()
 
 
+def _reopen_unexecuted_approval(
+    db_path: Path | None,
+    proposal_id: str,
+    asset_id: str,
+    *,
+    to_status: str,
+    actor: str,
+    resource_id: str,
+    cause: BaseException,
+) -> None:
+    """After a failed execution, reopen the proposal unless the asset did move.
+
+    Never raises: the caller is already propagating *cause*.
+    """
+    try:
+        conn = get_connection(db_path)
+        try:
+            row = conn.execute(
+                "SELECT status FROM assets WHERE id = ?", (asset_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is not None and row["status"] == to_status:
+            return  # the failure came after the write: the approval took effect
+        _revert_approval(db_path, proposal_id, asset_id)
+        AuditLog(resolve_audit_log_path()).append(
+            event_type=AuditEventType.PROMOTE_APPROVE_REVERTED,
+            actor=actor,
+            resource_id=resource_id,
+            details={
+                "proposal_id": proposal_id,
+                "to_status": to_status,
+                "reason": f"{type(cause).__name__}: {cause}"[:500],
+            },
+        )
+    except Exception:
+        logging.getLogger(__name__).error(
+            "could not reopen or record proposal %s after a failed promotion of %s; "
+            "it may still read 'approved'",
+            proposal_id,
+            resource_id,
+            exc_info=True,
+        )
+
+
 def approve_promotion(
     name: str,
     version: str,
@@ -2272,21 +2345,20 @@ def approve_promotion(
     finally:
         conn.close()
 
-    AuditLog(resolve_audit_log_path()).append(
-        event_type=AuditEventType.PROMOTE_APPROVE,
-        actor=checker.identity,
-        resource_id=f"{name}@{version}",
-        details={
-            "proposal_id": proposal_id,
-            "to_status": to_status,
-            "approver_key_fp": checker.fingerprint,
-            "proposer": maker.identity,
-            "proposer_key_fp": maker.fingerprint,
-            "signoff_scheme": SIGNOFF_SCHEME,
-        },
-    )
-
     try:
+        AuditLog(resolve_audit_log_path()).append(
+            event_type=AuditEventType.PROMOTE_APPROVE,
+            actor=checker.identity,
+            resource_id=f"{name}@{version}",
+            details={
+                "proposal_id": proposal_id,
+                "to_status": to_status,
+                "approver_key_fp": checker.fingerprint,
+                "proposer": maker.identity,
+                "proposer_key_fp": maker.fingerprint,
+                "signoff_scheme": SIGNOFF_SCHEME,
+            },
+        )
         result = promote_asset(
             name,
             version,
@@ -2295,22 +2367,19 @@ def approve_promotion(
             db_path=db_path,
             expected_asset_id=asset_row["id"],
         )
-    except (PromotionBlockedError, InvalidLifecycleTransitionError, AssetNotFoundError) as exc:
-        # The promote gates (policy, agent eval, lifecycle) refused after the
-        # approval was recorded: the asset did not move, so the proposal returns
-        # to open (it can be approved again once the gate clears) and the log
-        # records that the approval took no effect (review
-        # replay-lineage-registry-17).
-        _revert_approval(db_path, proposal_id, asset_row["id"])
-        AuditLog(resolve_audit_log_path()).append(
-            event_type=AuditEventType.PROMOTE_APPROVE_REVERTED,
+    except BaseException as exc:
+        # A gate refusal, or anything unexpected (policy engine, disk, lock,
+        # interrupt), after the approval was recorded: unless the asset moved, the
+        # proposal returns to open so it can be approved again, and the log records
+        # that the approval took no effect (review replay-lineage-registry-17).
+        _reopen_unexecuted_approval(
+            db_path,
+            proposal_id,
+            asset_row["id"],
+            to_status=to_status,
             actor=checker.identity,
             resource_id=f"{name}@{version}",
-            details={
-                "proposal_id": proposal_id,
-                "to_status": to_status,
-                "reason": f"{type(exc).__name__}: {exc}"[:500],
-            },
+            cause=exc,
         )
         raise
     result["proposal_id"] = proposal_id

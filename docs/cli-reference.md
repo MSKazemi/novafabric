@@ -7896,7 +7896,7 @@ capture first, then let NovaFabric propose what to register from observed eviden
 | Flag | Description |
 |---|---|
 | `<capsule-ref>` | Run ID or path. Omit to scan 10 most recent capsules. |
-| `--output-dir / -o` | Directory for draft YAML files (default `.novafabric/drafts`). Files are named `<type>-<name>.yaml`; when one name is suggested in several versions (two dated releases of a model), `<type>-<name>-<version>.yaml`. |
+| `--output-dir / -o` | Directory for draft YAML files (default `.novafabric/drafts`). Files are named `<type>-<name>.yaml`; when one name is suggested in several versions (two dated releases of a model), `<type>-<name>-<version>.yaml`. A draft you have edited is kept, not overwritten; delete it to generate it again. |
 | `--draft-only` | Write drafts without registering. |
 | `--auto` | Auto-register all suggestions above `--min-confidence`. |
 | `--min-confidence` | Confidence threshold for `--auto` mode (default `0.8`). |
