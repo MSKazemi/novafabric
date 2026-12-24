@@ -3,8 +3,8 @@
 What NovaFabric does with MLflow today, and what it does not do.
 
 **Checked against one real MLflow server.** On 2026-12-24 the functions marked "3.19.0" below ran
-against an MLflow 3.19.0 tracking server (SQLite store, one Linux machine, NovaFabric from the
-source tree) with synthetic runs, and the results were read back through MLflow's REST API. The
+against an MLflow 3.19.0 tracking server (SQLite store, one Linux machine, NovaFabric from a
+built wheel) with synthetic runs, and the results were read back through MLflow's REST API. The
 [live check](../../integrations/mlflow/README.md) repeats that run. No other MLflow version has
 been checked, so there is no version matrix. The other tests use stand-in clients; a few use
 a local SQLite store and are skipped where `mlflow` is not installed, including the main CI. A
@@ -168,7 +168,7 @@ No prompts, responses, environment, command line, file paths, host names, partit
 names, metrics or timings are sent. A value that does not look like an identifier is left out. The
 capsule is not modified, and the receipt is returned to you rather than written anywhere.
 
-*Since v0.125.0.* MLflow 3.19.0 reports usage to the MLflow project when a run is created, and
+*Since v0.124.0.* MLflow 3.19.0 reports usage to the MLflow project when a run is created, and
 prints the run's address, with the login if the `tracking_uri` holds one, when a run ends.
 `publish_run` turns both off while it writes the run, for the whole process, and then puts your
 settings back. To turn MLflow's usage reporting off everywhere, set

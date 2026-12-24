@@ -1,7 +1,7 @@
 # Check the MLflow functions on a real MLflow
 
 **Status: experimental.** Run on 2026-12-24 against MLflow 3.19.0 on one Linux machine, with
-NovaFabric from the source tree: all 17 checks passed.
+NovaFabric installed from a built wheel: all 17 checks passed.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To use the functions, read the [MLflow guide](../../docs/integrations/mlflow.md).
