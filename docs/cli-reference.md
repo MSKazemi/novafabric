@@ -12358,7 +12358,7 @@ Options:
 - `--sample INT` — manifest-only sets: spot-check this many capsule payload hashes against the live bucket (default: `0`; a negative number exits 2)
 - `--signer-key VALUE` — **experimental** (ADR-0331). Pin the set's signer, as for `nova backup verify --signer-key` (PEM public key or certificate file, or a `sha256:` SPKI fingerprint). A set not signed with that key fails the first step, verify-set, and nothing is written
 
-Exit codes: `0` (restore + verification chain passed), `1` (any failed step, including a signer that does not match `--signer-key`), `2` (manifest-only set: the listed bucket is unreachable; or the `--signer-key` value is unusable, checked before the set is read).
+Exit codes: `0` (restore + verification chain passed), `1` (any failed step, including a signer that does not match `--signer-key`), `2` (manifest-only set: the listed bucket is unreachable at the first check, before anything is written; a store lost later is a failed step, exit `1`; or the `--signer-key` value is unusable, checked before the set is read).
 
 ---
 

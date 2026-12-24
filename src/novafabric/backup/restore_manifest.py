@@ -270,6 +270,15 @@ def _probe_bucket(adapter: WormAdapter, listing: ObjectStoreListing) -> RestoreS
     )
 
 
+def _store_lost(exc: Exception) -> str:
+    """For a step after the probe. It fails and the restore goes on.
+
+    The home is already changed by then, and the steps that need no store, the replay of
+    the crypto shreds first of all, must still run.
+    """
+    return f"the object store failed: {type(exc).__name__}: {store_failure_text(exc)}"
+
+
 def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> RestoreStepResult:
     """Every recorded head must verify as an ANCESTOR of the live chain."""
     from novafabric.object_capsule_store.exceptions import ChainIntegrityError
@@ -280,32 +289,38 @@ def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> Restore
     verified = 0
     advanced = 0
     failures: list[str] = []
-    for tenant in listing.tenants:
-        for run in tenant.runs:
-            label = f"{tenant.tenant}/{run.run_id}"
-            try:
-                commits = writer.read_chain(
-                    tenant.tenant, run.run_id, verify_integrity=True
-                )
-            except ChainIntegrityError as exc:
-                failures.append(f"{label}: chain integrity broken ({exc})")
-                continue
-            by_version = {c.version: c for c in commits}
-            head = by_version.get(run.head_version)
-            if head is None:
-                failures.append(
-                    f"{label}: recorded head v{run.head_version} missing from live chain"
-                )
-                continue
-            if commit_sha256(head) != run.head_commit_sha256:
-                failures.append(
-                    f"{label}: head v{run.head_version} hash mismatch — "
-                    "live chain history differs from the signed listing"
-                )
-                continue
-            verified += 1
-            if max(by_version) > run.head_version:
-                advanced += 1
+    chains = [(tenant.tenant, run) for tenant in listing.tenants for run in tenant.runs]
+    for number, (tenant_id, run) in enumerate(chains):
+        label = f"{tenant_id}/{run.run_id}"
+        try:
+            commits = writer.read_chain(tenant_id, run.run_id, verify_integrity=True)
+        except ChainIntegrityError as exc:
+            failures.append(f"{label}: chain integrity broken ({exc})")
+            continue
+        except ValueError as exc:  # its text can repeat what is stored
+            failures.append(f"{label}: a commit cannot be read ({type(exc).__name__})")
+            continue
+        except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
+            # Not tried again for each chain: a store that is gone takes a timeout every time.
+            left = len(chains) - number
+            failures.insert(0, f"{label}: {_store_lost(exc)}; {left} chain(s) not checked")
+            break
+        by_version = {c.version: c for c in commits}
+        head = by_version.get(run.head_version)
+        if head is None:
+            failures.append(
+                f"{label}: recorded head v{run.head_version} missing from live chain"
+            )
+            continue
+        if commit_sha256(head) != run.head_commit_sha256:
+            failures.append(
+                f"{label}: head v{run.head_version} hash mismatch — "
+                "live chain history differs from the signed listing"
+            )
+            continue
+        verified += 1
+        if max(by_version) > run.head_version:
+            advanced += 1
     if failures:
         return RestoreStepResult(
             name=name, ok=False, detail="; ".join(failures[:5])
@@ -319,14 +334,19 @@ def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> Restore
 def _rebuild_metadata(
     adapter: WormAdapter, listing: ObjectStoreListing, home: Path
 ) -> RestoreStepResult:
-    from novafabric.object_capsule_store.rebuild import rebuild_metadata_db
+    from novafabric.object_capsule_store.rebuild import RebuildListingError, rebuild_metadata_db
 
     name = "rebuild-metadata"
     target = home / "nova-metadata-rebuild.db"
     total = 0
     warnings: list[str] = []
     for tenant in listing.tenants:
-        report = rebuild_metadata_db(adapter, tenant.tenant, target_db=str(target))
+        try:
+            report = rebuild_metadata_db(adapter, tenant.tenant, target_db=str(target))
+        except RebuildListingError as exc:
+            return RestoreStepResult(
+                name=name, ok=False, detail=f"{exc}; {total} capsule(s) rebuilt before that"
+            )
         total += report.capsules_found
         warnings.extend(report.integrity_warnings)
     if warnings:
@@ -357,7 +377,20 @@ def _sample_capsules(
         for run in tenant.runs:
             if checked >= sample:
                 break
-            commits = writer.read_chain(tenant.tenant, run.run_id, verify_integrity=False)
+            try:
+                commits = writer.read_chain(tenant.tenant, run.run_id, verify_integrity=False)
+            except ValueError as exc:
+                failures.append(
+                    f"{tenant.tenant}/{run.run_id}: a commit cannot be read "
+                    f"({type(exc).__name__})"
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
+                return RestoreStepResult(
+                    name=name,
+                    ok=False,
+                    detail=f"{_store_lost(exc)}; {checked} capsule payload(s) checked before that",
+                )
             for commit in commits:
                 if checked >= sample:
                     break
