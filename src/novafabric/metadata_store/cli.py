@@ -30,6 +30,7 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
+from novafabric.metadata_store._keyset import utc_if_naive
 
 console = Console()
 
@@ -722,7 +723,13 @@ def _migrate_table(
     total_written = 0
     # Batch insert
     for i in range(0, sqlite_count, batch_size):
-        batch = [tuple(row) for row in rows[i : i + batch_size]]
+        batch = [
+            tuple(
+                utc_if_naive(value) if col == "started_at" else value
+                for col, value in zip(columns, row, strict=True)
+            )
+            for row in rows[i : i + batch_size]
+        ]
         with pg_conn.transaction():
             for row_vals in batch:
                 # 0 when the row was already there and was skipped.
