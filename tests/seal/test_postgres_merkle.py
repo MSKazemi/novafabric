@@ -395,8 +395,9 @@ class TestPostgresMerkleLogBenchmark:
           entries, reading the leaves and recomputing the newest root. The 5 s
           ceiling has always been for this work, and applies to it alone.
         - **every head**: reading the stored heads and comparing the one of
-          every earlier size, O(N log N). It is printed and has **no limit yet**;
-          one is to be set from measured runs.
+          every earlier size, O(N log N). Measured on 2026-12-24 (32-CPU VM,
+          Postgres 16): at most 7.94 s for v1 and 4.60 s for v2. Its own ceiling
+          is about 2.5 times that, as a GitHub-hosted runner is slower.
         """
         from novafabric.trust.novaseal.merkle import PostgresMerkleLog, _leaf_hash, _prefix_roots
 
@@ -435,6 +436,7 @@ class TestPostgresMerkleLogBenchmark:
         # code change, not a number change.
         ROUNDS = 5
         REGRESSION_CEILING_MS = 5_000
+        EVERY_HEAD_CEILING_MS = {1: 20_000, 2: 12_000}[root_version]
 
         whole = []
         for _ in range(ROUNDS):
@@ -453,7 +455,7 @@ class TestPostgresMerkleLogBenchmark:
         with capsys.disabled():  # shown in the nightly log of a passing run too
             print(f"\nverify_consistency() v{root_version}, {TOTAL:,} entries, {ROUNDS} runs")
             print(f"  newest root (limit {REGRESSION_CEILING_MS}ms): {ms(newest_root)}")
-            print(f"  every head (no limit yet): {ms(every_head)}")
+            print(f"  every head (limit {EVERY_HEAD_CEILING_MS}ms): {ms(every_head)}")
             print(f"  whole call: {ms(whole)}")
         assert result.leaf_count == TOTAL
         assert result.consistent is True, result.errors
@@ -464,4 +466,10 @@ class TestPostgresMerkleLogBenchmark:
             f"{REGRESSION_CEILING_MS}ms regression ceiling (all runs: "
             f"{ms(newest_root)}). This guards against a slowdown of the newest-root "
             f"work, not against the withdrawn 200ms target."
+        )
+        worst_heads_ms = max(every_head) * 1000
+        assert worst_heads_ms < EVERY_HEAD_CEILING_MS, (
+            f"worst of {ROUNDS} every-head passes at {TOTAL:,} entries was "
+            f"{worst_heads_ms:.1f}ms, past its {EVERY_HEAD_CEILING_MS}ms ceiling "
+            f"(all runs: {ms(every_head)})."
         )
