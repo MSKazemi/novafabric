@@ -42,11 +42,15 @@ missing log under `previous_merkle_dbs`, these refuse **every capsule without a 
 - the OTLP export and the MLflow link.
 
 `nova eval run` and `POST /api/eval/run` do not pass such a capsule. The evidence gate, a Ray report and the
-promotion of a failure to a regression case do not accept it.
+promotion of a failure to a regression case do not accept it. A `mocked` or `intervention` replay refuses it, and
+it takes no new score. `nova energy verify` (exit `3`), `nova eval contamination-check` (exit `4`) and
+`nova provenance verify --strict` (exit `1`) fail it.
 
-The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipaa-proof`, `nova euaiact export`
-and `nova evidence completeness` are written. A mocked replay, a new score, `nova diff` and run lists take the
-capsule as not sealed unless the log shows that its seal was removed. None of these is a statement that the
+The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipaa-proof`, `nova euaiact export`,
+`nova evidence completeness`, `nova audit map`, `nova diff` and the other
+[reports that name a broken seal](cli-reference.md#empty-or-damaged-capsules-works-today) are written, and
+a `note:` on stderr says that it cannot be ruled out that a seal was removed. Run lists and pages show the capsule as
+not sealed unless the log shows that its seal was removed, and do not say it. None of these is a statement that the
 capsule was never sealed: ask `nova verify`, which says what was not checked.
 
 Both the refusals and the failure of `nova assure` include capsules that were never sealed: nothing

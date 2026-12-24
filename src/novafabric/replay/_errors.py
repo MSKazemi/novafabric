@@ -146,7 +146,7 @@ class ReplayRecordedToolError(Exception):
 
 
 class CapsuleSealError(Exception):
-    """The capsule carries a seal that does not verify (ADR-0332).
+    """The capsule's seal does not verify, or a removed one cannot be ruled out (ADR-0332).
 
     Raised before anything is spawned or served. The engine records it as
     ``status: aborted`` with ``error.type: CapsuleSealInvalid``.
@@ -156,8 +156,13 @@ class CapsuleSealError(Exception):
     error_type = "CapsuleSealInvalid"
 
     def __init__(self, capsule_dir: object, reason: str, detail: str = "") -> None:
+        problem = (
+            "it could not be checked whether the capsule's seal was removed"
+            if reason == "seal_config_unusable"
+            else "the capsule's seal does not verify"
+        )
         super().__init__(
-            f"the capsule's seal does not verify (reason: {reason}"
+            f"{problem} (reason: {reason}"
             + (f"; {detail}" if detail else "")
             + "); nothing was replayed -- run "
             + f"`nova verify {shlex.quote(str(capsule_dir))}` for the details"

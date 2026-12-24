@@ -214,6 +214,18 @@ def _seal_findings(capsule_dirs: Sequence[Path]) -> list[AuditFinding]:
     return _findings_from_verdicts([(cd, seal_verdict_of_evidence(cd)) for cd in capsule_dirs])
 
 
+def _note_removed_seals_not_checked(unsealed: Sequence[Path]) -> None:
+    """Say once, on the CLI, that a removed seal could not be looked for."""
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        note_removed_seal_not_checked,
+    )
+    from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
+
+    log = ConfiguredLog()
+    for capsule_dir in unsealed:
+        note_removed_seal_not_checked(capsule_dir, log)
+
+
 def _findings_from_verdicts(verdicts: Sequence[tuple[Path, SealVerdict]]) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
     for cd, verdict in verdicts:
@@ -397,6 +409,7 @@ class AuditEngine:
         verdicts = [(cd, seal_verdict_of_evidence(cd)) for cd in capsule_dirs]
         self._unsealed = frozenset(cd for cd, v in verdicts if v.coverage == "absent")
         self._broken = frozenset(cd for cd, v in verdicts if v.coverage == "invalid")
+        _note_removed_seals_not_checked(sorted(self._unsealed))
         # Where seals are expected, a capsule without one cannot be told from a capsule
         # whose seal was removed, so deleting a seal must not leave its files scored.
         self._seal_required = self._require_seal or sealing_configured()

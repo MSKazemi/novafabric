@@ -49,10 +49,18 @@ def _load_profile() -> Any:
     return load_signing_profile()
 
 
-def read_capsule_seal(capsule_dir: Path) -> CapsuleSeal:
-    """Verify the seal of *capsule_dir*. Never raises."""
+def read_capsule_seal(capsule_dir: Path, *, serving: bool = False) -> CapsuleSeal:
+    """Verify the seal of *capsule_dir*. Never raises.
+
+    *serving* is for a replay that serves the recorded responses (:data:`SERVING_MODES`).
+    A capsule without a seal is then ``invalid`` while the NovaSeal configuration cannot be
+    used: nothing tells it from one whose seal was removed.
+    """
     # Lazy: the export package is large, and a replay needs only its seal gate.
-    from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        seal_verdict,
+        seal_verdict_for_reading,
+    )
 
     failed: list[str] = []
 
@@ -65,6 +73,11 @@ def read_capsule_seal(capsule_dir: Path) -> CapsuleSeal:
 
     verdict = seal_verdict_for_reading(capsule_dir, _FILES_REPLAY_READS, profile_loader=load)
     if verdict.coverage == "absent":
+        if serving and (strict := seal_verdict(capsule_dir)).coverage == "invalid":
+            unusable = strict.reason == "seal_config_unusable"
+            return CapsuleSeal(
+                "invalid", strict.reason, _CONFIG_DETAIL if unusable else strict.detail
+            )
         return CapsuleSeal("unsealed")
     if verdict.coverage == "invalid":
         return CapsuleSeal("invalid", verdict.reason, failed[0] if failed else verdict.detail)

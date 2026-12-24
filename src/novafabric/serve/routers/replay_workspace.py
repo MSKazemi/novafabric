@@ -791,6 +791,8 @@ def replayability_view(
         if recorded_state == "present":
             recorded, recorded_state = None, "invalid"
             recorded_error = "not shown: the capsule's seal does not verify"
+    elif current is not None:
+        current |= _serving_refusal(cdir)
     roots = replay_roots if replay_roots is not None else [replays_root(), cdir.parent]
     replays = recorded_replays(_capsule_run_id(run_id, cdir), roots, opens)
     body = ReplayabilityResponse(
@@ -820,17 +822,21 @@ def _over_broken_seal(cdir: Path, current: dict[str, Any] | None) -> dict[str, A
 
     ``strict_mocked`` and ``refusal`` change only where ``nova replay`` itself refuses.
     """
+    if current is None:
+        return None
+    return {**current, "replayable": "none"} | _serving_refusal(cdir)
+
+
+def _serving_refusal(cdir: Path) -> dict[str, Any]:
+    """The fields that say ``nova replay --mode mocked`` refuses *cdir* for its seal, or none."""
     from novafabric.replay._capsule_seal import read_capsule_seal  # noqa: PLC0415
     from novafabric.replay._errors import CapsuleSealError  # noqa: PLC0415
 
-    if current is None:
-        return None
-    current = {**current, "replayable": "none"}
-    seal = read_capsule_seal(cdir)
-    if seal.state == "invalid":
-        refusal = CapsuleSealError(cdir.name, str(seal.reason))
-        current |= {"strict_mocked": "refuse", "refusal": refusal.as_error()}
-    return current
+    seal = read_capsule_seal(cdir, serving=True)
+    if seal.state != "invalid":
+        return {}
+    refusal = CapsuleSealError(cdir.name, str(seal.reason))
+    return {"strict_mocked": "refuse", "refusal": refusal.as_error()}
 
 
 def build_replay_workspace_router(
