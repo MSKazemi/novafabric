@@ -410,3 +410,31 @@ def revoke_label(label: str) -> int:
 def legacy_plaintext_count() -> int:
     """How many records still store the secret itself. For `nova doctor`."""
     return sum(1 for record in load() if isinstance(record.get("token"), str))
+
+
+def unreadable_lines() -> list[int]:
+    """Numbers of the lines :func:`load` skips. For `nova doctor`.
+
+    Such a line authenticates nothing, but a torn one can still hold the secret an old
+    record stored. Raises ``OSError`` for a store that is there and cannot be read, a
+    link loop and a link to nothing included.
+    """
+    path = tokens_path()
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return []
+    damaged: list[int] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            damaged.append(number)
+            continue
+        if not isinstance(record, dict):
+            damaged.append(number)
+    return damaged

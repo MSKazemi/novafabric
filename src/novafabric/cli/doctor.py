@@ -375,14 +375,33 @@ def _print_troubleshooting() -> bool:
 def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
     """Run ``--recover``; False if any capsule could not be recovered."""
     from novafabric._paths import default_capsule_dir
-    from novafabric.capture.recover import recover_capsules
+    from novafabric.capture.recover import recover_capsules, unreadable_capsules
 
     store = capsules if capsules is not None else default_capsule_dir()
+    try:
+        unreadable = unreadable_capsules(store)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not store.is_symlink():
+            console.print(
+                f"recover: there is no capsule store at {store}, so nothing needs recovery.",
+                markup=False, soft_wrap=True,
+            )
+            return True
+        console.print(
+            f"recover failed: the capsule store {store} cannot be read "
+            f"({exc.strerror or type(exc).__name__}); nothing was checked.",
+            style="red", markup=False, soft_wrap=True,
+        )
+        return False
+    for name in unreadable:
+        console.print(
+            f"recover failed {name}: its directory cannot be read, so it was not checked",
+            style="red", markup=False, soft_wrap=True,
+        )
+    ok = not unreadable
     outcomes = recover_capsules(store, legacy=legacy)
-    if not outcomes:
+    if not outcomes and ok:
         console.print("recover: no unfinished capsule needs recovery.", style="green", markup=False)
-        return True
-    ok = True
     for outcome in outcomes:
         detail = f": {outcome.detail}" if outcome.detail else ""
         if outcome.status == "failed":
@@ -718,13 +737,20 @@ def _print_extras_report() -> None:
 def _legacy_token_count() -> tuple[int | None, str]:
     """Count cleartext serve-token records, as ``(count, "")``.
 
-    Returns ``(None, reason)`` when the store cannot be read, which is not the
-    same as zero records. Never raises: a diagnostic must not break the command.
+    Returns ``(None, reason)`` when the store, or a line of it, cannot be read, which
+    is not the same as zero records. Never raises: a diagnostic must not break the command.
     """
     try:
-        from novafabric.serve.token_store import legacy_plaintext_count
+        from novafabric.serve.token_store import legacy_plaintext_count, unreadable_lines
 
-        return legacy_plaintext_count(), ""
+        damaged = unreadable_lines()  # raises for a store that load() takes for absent
+        count = legacy_plaintext_count()
+        if damaged:
+            return None, (
+                f"{len(damaged)} damaged record(s) (first at line {damaged[0]}), each of which "
+                f"may hold a secret in cleartext; {count} other record(s) do"
+            )
+        return count, ""
     except Exception as exc:  # noqa: BLE001 — a diagnostic must not break the command
         return None, str(exc) or type(exc).__name__
 

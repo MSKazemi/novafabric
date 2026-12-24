@@ -366,7 +366,10 @@ self-initialising via its entrypoint).
 
 Creates the directory structure under `NOVAFABRIC_HOME` and generates an Ed25519 signing
 keypair (used to sign Evidence Bundle exports, `nova export-evidence --key`). Safe to run
-multiple times — existing keys are never overwritten unless `--force` is passed.
+multiple times — existing keys are never overwritten unless `--force` is passed. A second run checks
+the pair: a private key that cannot be read or is not Ed25519, or a public key that is damaged or
+belongs to another key, exits `1`; a missing public key is written again. A public key without its
+private half is archived, not overwritten.
 
 `nova init` does **not** turn on capsule sealing. It prints `nova seal init` as an optional
 next step and reports whether sealing is configured; sealing stays opt-in (ADR-0301).
@@ -942,7 +945,7 @@ Options:
 - `--upstream-url URL` (required) — upstream LLM API base URL (e.g. `https://api.openai.com`)
 - `--listen host:port` — listener address (default: `127.0.0.1:8765`)
 - `--capsule-dir PATH` — active capsule directory. Without it: inside a `nova capture` child (where the runner sets `NOVAFABRIC_SPAN_ID`) the capture's capsule `$NOVAFABRIC_CAPSULE_DIR`; otherwise `$NOVAFABRIC_CAPSULE_DIR` is the capsule store root and a fresh ULID capsule is created under it; with neither, under `$PWD/.novafabric/runs/`. A sealed capsule takes no more records, so naming one (with the flag, or as the capture's capsule) exits `2` and writes nothing. Same rules as `nova mcp-proxy`
-- `--span-id HEX` — parent OTel span id (16 hex chars); falls back to `$NOVAFABRIC_SPAN_ID`
+- `--span-id HEX` — parent OTel span id (16 hex chars); falls back to `$NOVAFABRIC_SPAN_ID`. Any other value, from either, exits `2` before a capsule is created
 - `--upstream-timeout FLOAT` — timeout in seconds for each upstream read, not for the whole call (default: `60.0`); connecting gives up after at most 5 s per upstream address
 
 The proxy performs base-URL-override only — no TLS MITM, no local CA. Both
@@ -3902,8 +3905,8 @@ Requires the `scale` extra (nats-py) and the `scale-kg` extra (kuzu):
 `pip install 'novafabric[scale,scale-kg]'`.
 
 - `--nats-url` — defaults to `$NOVA_NATS_URL`
-- `--kuzu-path` — defaults to `$NOVA_KUZU_PATH` or `.nova/kg/lineage.kuzu`
-- `--subject` — NATS subject pattern (default `novafabric.lineage.>`)
+- `--kuzu-path` — defaults to `$NOVA_KUZU_PATH` or `.nova/kg/lineage.kuzu`; missing parent directories are created
+- `--subject` — NATS subject pattern (default `novafabric.lineage.>`). When no stream carries it, the command creates the stream `novafabric-lineage`
 - `--batch-size` — max messages pulled per NATS fetch (default 500)
 - `--fetch-timeout` — seconds per NATS fetch (default 1.0)
 - `--flush-batch-size` — edges accumulated before a KuzuDB COPY flush (default
@@ -9407,7 +9410,8 @@ Further `run` options: `--target-kind asset|prompt|agent` (default `agent`) and 
 LABEL` (the deployment label the ref was resolved through) are recorded on the experiment;
 `--dataset-name` (default: the file stem) and `--dataset-version` (default: the first 12 hex of the
 content hash) label the pinned dataset; `--timeout SECONDS` bounds each item; `--out, -o PATH`
-also writes the finalized record to a file.
+also writes the finalized record to a file. The `--out` path and the experiment store are checked
+before the first item runs: one that cannot be written, or an `--out` that names the dataset, exits `2`.
 
 **Maskers (experimental, ADR-0135).** Each item capsule is masked by `.novafabric/masking.yaml`
 from the directory you run the command in, as `nova capture` there would mask it. An item with an
@@ -10121,7 +10125,9 @@ nova doctor --recover --legacy
   and `redaction-proof.json` what was masked.
 - POSIX only: on Windows there is no lock, so a capsule is recovered only with `--legacy`.
 
-`--capsules` names the capsule store (default: the configured capsule directory).
+`--capsules` names the capsule store (default: the configured capsule directory). A store, or a
+capsule directory in it, that cannot be read exits **1** and says so: what is in it was not checked.
+A store that does not exist yet has nothing to recover (exit `0`).
 
 ### nova doctor [--check-extras] [--check-storage] [--check-scheduler] [--check-tokens] [--check-server] [--check-cves]
 
@@ -10162,7 +10168,7 @@ old ones in the clear.
 operator who does not already know such records exist is exactly the operator who will not
 think to ask about them. Only the explicit `--check-tokens` makes it affect the exit code
 (**1** when any are found, or when the token store cannot be read), so no existing invocation
-changes its result. An unreadable store is reported as `cannot read token store: <reason>`,
+changes its result. An unreadable store, or one with a damaged record, is reported as `cannot read token store: <reason>`,
 never as OK. The report counts
 the affected records and never prints a secret.
 

@@ -34,7 +34,12 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_directory, require_local_path
+from novafabric.cli._path_arg import (
+    non_empty_path,
+    require_directory,
+    require_writable_directory,
+    require_writable_file,
+)
 from novafabric.eval.experiment import TargetKind
 
 if TYPE_CHECKING:
@@ -51,12 +56,15 @@ experiment_app = typer.Typer(
 
 _EXPERIMENTS_DIR_OPTION = typer.Option(
     "--experiments-dir",
+    parser=non_empty_path,
+    metavar="PATH",
     help="Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments).",
 )
 
 
 def _fail(message: str, *, code: int = 2) -> NoReturn:
-    console.print(f"[red]Experiment error:[/red] {message}")
+    # Escaped here: *message* quotes paths and refs, where "[/x]" is not markup.
+    console.print(f"[red]Experiment error:[/red] {escape(message)}")
     raise typer.Exit(code=code)
 
 
@@ -68,7 +76,7 @@ def _print_summary(experiment: Experiment) -> None:
         f"[green]✓[/green] Experiment [bold]{experiment.experiment_id}[/bold] finalized"
     )
     console.print(
-        f"  dataset: {experiment.dataset_ref.name}@{experiment.dataset_ref.version} "
+        f"  dataset: {safe(experiment.dataset_ref.name)}@{safe(experiment.dataset_ref.version)} "
         f"({experiment.dataset_ref.dataset_hash[:19]}…)"
     )
     console.print(f"  items: {ok}/{len(experiment.runs)} ok")
@@ -89,7 +97,7 @@ def _print_summary(experiment: Experiment) -> None:
         if agg.wilson is not None:
             band = f"  wilson=[{agg.wilson[0]:.3f}, {agg.wilson[1]:.3f}]"
         console.print(
-            f"  {agg.metric}: {agg.reducer}={agg.value:.3f}  n={agg.n}{band}"
+            f"  {safe(agg.metric)}: {agg.reducer}={agg.value:.3f}  n={agg.n}{band}"
         )
     counts = count_items(experiment.runs)  # from the runs, so older records show them too
     console.print(
@@ -140,7 +148,7 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
         1 for item in comparison.per_item if item.baseline is None or item.candidate is None
     )
     console.print(
-        f"metric: {comparison.metric}  items: {len(comparison.per_item)} "
+        f"metric: {safe(comparison.metric)}  items: {len(comparison.per_item)} "
         f"(changed={changed}, unmatched={unmatched})"
     )
     if comparison.significance.get("candidate", {}).get("n"):
@@ -219,7 +227,12 @@ def experiment_run_cmd(
     ] = None,
     runs_dir: Annotated[
         Optional[Path],
-        typer.Option("--runs-dir", help="Base directory for the per-item Run Capsules."),
+        typer.Option(
+            "--runs-dir",
+            parser=non_empty_path,
+            metavar="PATH",
+            help="Base directory for the per-item Run Capsules.",
+        ),
     ] = None,
     experiments_dir: Annotated[Optional[Path], _EXPERIMENTS_DIR_OPTION] = None,
     out: Annotated[
@@ -273,8 +286,6 @@ def experiment_run_cmd(
       nova experiment run --dataset items.jsonl --target my-agent@1.3.0 \\
           --score-config exact_match@1 -- python agent.py "{input}"
     """
-    require_local_path(experiments_dir, "--experiments-dir")
-    require_local_path(runs_dir, "--runs-dir")
     from novafabric.capsule._manifest_write import (
         SealedCapsuleError,
         check_export_directory,
@@ -296,6 +307,8 @@ def experiment_run_cmd(
     full_command = list(command) + list(ctx.args)
     if not target.strip():
         _fail("--target must not be empty")
+    if not metric.strip():
+        _fail("--metric must not be empty")
     try:
         loaded = load_dataset(dataset, name=dataset_name, version=dataset_version)
     except DatasetError as exc:
@@ -308,14 +321,21 @@ def experiment_run_cmd(
         except ExperimentError as exc:
             _fail(str(exc))
 
-    # Before the first item: save_experiment refuses a store inside a sealed capsule too,
+    # Before the first item: both are written after the last one, so a mistake in them
+    # used to lose the record of a whole run.
+    require_writable_directory(
+        experiments_dir if experiments_dir is not None else default_experiments_dir(),
+        "--experiments-dir" if experiments_dir is not None else "NOVAFABRIC_EXPERIMENTS_DIR",
+    )
+    require_writable_file(out, "--out", source=dataset, creates_parents=True)
+    # Also before the first item: save_experiment refuses a store inside a sealed capsule too,
     # but only after the target command has run once per dataset item.
     try:
         check_export_directory(
             experiments_dir if experiments_dir is not None else default_experiments_dir()
         )
     except SealedCapsuleError as exc:
-        _fail(escape(str(exc)))
+        _fail(str(exc))
 
     refused: list[tuple[str, str]] = []
     try:
@@ -333,14 +353,14 @@ def experiment_run_cmd(
     except ScoreConfigPinError as exc:
         _fail(str(exc))
     except CapsuleDirectoryError as exc:
-        _fail(escape(str(exc)))
+        _fail(str(exc))
     except (MaskingConfigError, MaskerRegistrationError) as exc:
         console.print(f"[red]Masking pipeline error (fail-closed):[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
     try:
         path = save_experiment(experiment, experiments_dir)
     except SealedCapsuleError as exc:  # the store became a sealed capsule while the items ran
-        _fail(escape(str(exc)))
+        _fail(str(exc))
     except ExperimentError as exc:
         _fail(str(exc))
     if out is not None:
@@ -350,7 +370,7 @@ def experiment_run_cmd(
             encoding="utf-8",
         )
     _print_summary(experiment)
-    console.print(f"  stored: {path}")
+    console.print(f"  stored: {safe(path)}")
     if refused:  # after the result: only the score store entries are missing
         for item_id, why in refused:
             typer.echo(f"Experiment error: item {item_id}: score not stored: {why}", err=True)
@@ -430,7 +450,6 @@ def experiment_show_cmd(
     as_json: Annotated[bool, typer.Option("--json", help="Emit the raw JSON record.")] = False,
 ) -> None:
     """Show one experiment record (per-item runs + aggregate)."""
-    require_local_path(experiments_dir, "--experiments-dir")
     from novafabric.eval.experiment import ExperimentError, load_experiment
 
     try:
@@ -494,7 +513,6 @@ def experiment_compare_cmd(
       nova experiment compare 01JX… 01JY… --metric exact_match
       nova experiment compare 01JX… 01JY… --require-comparable
     """
-    require_local_path(experiments_dir, "--experiments-dir")
     from novafabric.eval.experiment import ExperimentError, load_experiment
     from novafabric.eval.experiment_compare import compare_experiments
 
