@@ -117,8 +117,8 @@ def _parse_edge_types(edge_type: str | None) -> set[str] | None:
     invalid = [t for t in raw if t not in _VALID_EDGE_TYPES]
     if invalid:
         console.print(
-            f"[red]x[/red] Unknown edge types: {', '.join(invalid)}. "
-            f"Valid: {', '.join(sorted(_VALID_EDGE_TYPES))}"
+            f"[red]x[/red] Unknown edge types: {safe(', '.join(invalid))}. "
+            f"Valid: {safe(', '.join(sorted(_VALID_EDGE_TYPES)))}"
         )
         raise typer.Exit(code=1)
     return set(raw)
@@ -381,7 +381,7 @@ def import_cmd(
       nova lineage import ~/novafabric-data/capsules/
     """
     if not path.exists():
-        console.print(f"[red]x[/red] Path not found: {path}")
+        console.print(f"[red]x[/red] Path not found: {safe(path)}")
         raise typer.Exit(code=1)
 
     # Single capsule dir?
@@ -424,7 +424,7 @@ def _refuse_capsule_without_manifest(path: Path, command: str) -> None:
 def _print_import_result(r: ImportResult) -> None:
     if r.skipped:
         msg = r.warning or "no lineage.jsonl"
-        console.print(f"[yellow]![/yellow] skipped {r.capsule_run_id} ({escape(msg)})")
+        console.print(f"[yellow]![/yellow] skipped {safe(r.capsule_run_id)} ({escape(msg)})")
     else:
         console.print(
             f"[green]ok[/green] indexed {r.capsule_run_id} "
@@ -467,7 +467,7 @@ def export_prov_cmd(
     fmt_norm = fmt.strip().lower()
     if fmt_norm not in {"prov-json", "prov-n"}:
         console.print(
-            f"[red]x[/red] Unknown --format {fmt!r}; choose 'prov-json' or 'prov-n'."
+            f"[red]x[/red] Unknown --format {safe(repr(fmt))}; choose 'prov-json' or 'prov-n'."
         )
         raise typer.Exit(code=2)
 
@@ -487,7 +487,7 @@ def export_prov_cmd(
             rendered = json.dumps(export_prov_json(capsule_dir), indent=2)
             default_name = "prov.json"
     except FileNotFoundError as exc:
-        console.print(f"[red]x[/red] {exc}")
+        console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     out_path = Path(output) if output else capsule_dir / default_name
@@ -546,7 +546,7 @@ def emit_openlineage_cmd(
       nova lineage emit-openlineage path/to/my-capsule/ --with-facets --otel-correlation
     """
     if not path.exists():
-        console.print(f"[red]x[/red] Path not found: {path}")
+        console.print(f"[red]x[/red] Path not found: {safe(path)}")
         raise typer.Exit(code=1)
 
     # Collect capsule dirs

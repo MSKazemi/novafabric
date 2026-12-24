@@ -1040,7 +1040,8 @@ def kg_build_provenance_cmd(
         )
     except ImportError as exc:
         console.print(
-            f"[red]Error:[/red] {exc} — install the SPKG extra: {rich_install_command('spkg')}",
+            f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
+            f"{rich_install_command('spkg')}",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -1125,7 +1126,8 @@ def kg_build_cmd(
         from novafabric.kg.spkg.graph_store import SpkgGraphStore
     except ImportError as exc:
         console.print(
-            f"[red]Error:[/red] {exc} — install the SPKG extra: {rich_install_command('spkg')}",
+            f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
+            f"{rich_install_command('spkg')}",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -1310,7 +1312,8 @@ def _spkg_store(edges: list[dict[str, Any]]) -> SpkgGraphStore:
         from novafabric.kg.spkg.graph_store import SpkgGraphStore
     except ImportError as exc:
         console.print(
-            f"[red]Error:[/red] {exc} — install the SPKG extra: {rich_install_command('spkg')}",
+            f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
+            f"{rich_install_command('spkg')}",
             highlight=False,
         )
         raise typer.Exit(1)

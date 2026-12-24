@@ -214,3 +214,23 @@ def test_cli_emit_with_facets(tmp_path: Path) -> None:
     facets = complete["run"]["facets"]
     assert facets[CAPSULE_FACET_KEY]["run_id"] == "run-036"
     assert facets[OTEL_CORRELATION_FACET_KEY]["trace_id"] == "c" * 32
+
+
+def test_otel_correlation_names_the_span_emit_otel_genai_sends(tmp_path: Path) -> None:
+    """`nova capture` writes no trace_id or span_id, so the facet was never attached."""
+    from novafabric.otel.genai_emitter import emit_spans
+
+    cap = _capsule(tmp_path, {})
+    manifest = yaml.safe_load((cap / "capsule.yaml").read_text())
+    assert "trace_id" not in manifest and "span_id" not in manifest
+    events = build_events_from_capsule(cap, with_facets=True, with_otel_correlation=True)
+    facet = events[-1]["run"]["facets"][OTEL_CORRELATION_FACET_KEY]
+    root = emit_spans(cap)[0]
+    assert root["name"].startswith("invoke_agent")
+    assert (facet["trace_id"], facet["span_id"]) == (root["traceId"], root["spanId"])
+
+
+def test_otel_correlation_is_opt_in(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, {})
+    events = build_events_from_capsule(cap, with_facets=True)
+    assert OTEL_CORRELATION_FACET_KEY not in events[-1]["run"]["facets"]

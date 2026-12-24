@@ -40,7 +40,8 @@ are selected fixtures, not independently reasoned model outcomes.
 
 ### Prerequisites
 
-Install NovaFabric (dev install includes `openai`):
+Install NovaFabric and `openai`, which the demo agent uses to call the local mock server
+(the script stops at step 1 without it, and says so):
 
 ```sh
 pip install novafabric openai

@@ -352,7 +352,7 @@ def conformance(
         calls = read_trajectory(capsule)
         seal = seal_conformance([c["schema_validation"] for c in calls])
     except (CollectError, ConformanceSealError) as exc:
-        err_console.print(f"[red]Could not seal conformance:[/red] {exc}")
+        err_console.print(f"[red]Could not seal conformance:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
 
     if verify is not None:

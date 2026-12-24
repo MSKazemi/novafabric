@@ -109,10 +109,10 @@ def _load_engine(
         ctrl_profile = load_profile(profile)
     except ProfileValidationError as exc:
         # L25: a malformed custom profile is a usage error (exit 2), not a traceback.
-        console.print(f"[red]x[/red] {exc}", markup=True, highlight=False)
+        console.print(f"[red]x[/red] {safe(exc)}", markup=True, highlight=False)
         raise typer.Exit(code=2) from exc
     except ValueError as exc:
-        console.print(f"[red]x[/red] {exc}")
+        console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     root, capsules_dir = _resolve_dirs(data_dir)
     if capsule_id is None:
@@ -123,7 +123,7 @@ def _load_engine(
     try:
         capsule = safe_child(capsules_dir, capsule_id, field="capsule id")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
-        console.print(f"[red]x[/red] {exc}", markup=True, highlight=False)
+        console.print(f"[red]x[/red] {safe(exc)}", markup=True, highlight=False)
         raise typer.Exit(code=2) from exc
     if not capsule.is_dir():
         console.print(
@@ -407,7 +407,7 @@ def audit_verify(
         data = json.loads(report_path.read_text(encoding="utf-8"))
         report = AuditReport.model_validate(data)
     except Exception as exc:
-        console.print(f"[red]x[/red] Failed to parse audit report: {exc}")
+        console.print(f"[red]x[/red] Failed to parse audit report: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     console.print(
@@ -474,7 +474,7 @@ def audit_bundle(
     try:
         evidence = collect_evidence(engine.capsules_dir, report)
     except CapsuleEntryError as exc:
-        console.print(f"[red]Error:[/red] {exc}")
+        console.print(f"[red]Error:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as zf:
