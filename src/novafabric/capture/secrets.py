@@ -77,7 +77,9 @@ PACK_NAME = "gitleaks-core-v0"
 #        (`redis://:123/…@h`) and an unescaped `/`, `?` or `#` in a web URL, where what
 #        follows the `@` shows a login. It leaves `name:tag/path@ref` references and the
 #        placeholder of a port (`$PORT`, `{{port}}`, `%(port)s`) readable.
-PACK_VERSION = "0.13.2"
+# 0.14.0: `named-secret-value`, a value of unknown shape directly after a name such as
+#        `api_key=`, `password:` or `client_secret=` in plain text.
+PACK_VERSION = "0.14.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -396,6 +398,40 @@ _LONG_WEB_PASSWORD = (
 # A rule may set ``secret_group``: only that capture group is the secret -- it is
 # what ``match_hash`` hashes and what is replaced; the rest of the match is the
 # context that anchors it and stays in the capsule. Absent means the whole match.
+# `named-secret-value`: only the name says that the value is a secret, so what is masked
+# is kept narrow. The value has 8 characters or more, a digit and a letter; the exclusions
+# are what a count over source code, logs and API answers found to be no secret.
+#
+# A quoted name (`"password": "x"`) is no match: in a stored JSON line it is a key, whose
+# value a structure redacted string by string would keep, and digests are taken over both.
+_NAMED_CHAR = r"[A-Za-z0-9_+/=~!@#%^*?.:\-]"
+#: `next_token`, `PageToken` and the like mark a place in a list; a replay needs them.
+_PAGING_WORDS = ("next", "page", "pagination", "continuation", "cursor", "update", "sequence")
+_NOT_PAGING = "".join(rf"(?<!{word})(?<!{word}[ _-])" for word in _PAGING_WORDS)
+_NAMED_SECRET = (
+    # Not a part of a path or an ARN (`...:secret:aws/x`).
+    r"(?=[pPsStTaA])(?=(?i:pas|sec|tok|api|acc))(?<![:/])"
+    # `existingSecret=name` in a Helm chart names a Kubernetes object.
+    r"(?i:pass(?:word|wd|phrase)|(?<!existing)secret(?:[_-]?key)?|(?:api|access)[_ -]?key"
+    rf"|(?=t){_NOT_PAGING}token)"
+    r"(?:[ \t]{0,4}[:=][ \t]{0,4}\\{0,3}[\"']"
+    r"|=|:[ \t]{0,4}"
+    # `x = some_name.attr` without quotes is code.
+    rf"|[ \t]{{1,4}}=[ \t]{{0,4}}(?![a-z0-9]{{0,64}}[_.][a-z0-9_.]{{0,128}}+(?!{_NAMED_CHAR})))"
+    r"(?![:=]|\*\*"
+    r"|[A-Za-z0-9_.]{1,128}+[(\[{]"  # a call or a subscript
+    r"|[A-Za-z][A-Za-z0-9+.\-]{0,30}+://"  # a URL: its own rules read it
+    r"|[.~]{0,2}/[A-Za-z0-9_.\-]{1,64}+/"  # a path
+    r"|(?i:(?:sha|md|blake)[0-9][0-9a-z]{0,5}[:\-]"  # a digest that names its algorithm
+    r"|(?:env|file|vault|arn|ref|op):"  # where the secret is, not the secret
+    r"|your[_-]|x{4}))"  # a placeholder
+    # Looked for before the value is read: once it is, the match cannot fail, so no text is
+    # read twice and the scan stays linear.
+    rf"(?={_NAMED_CHAR}{{8}})(?={_NAMED_CHAR}{{0,64}}?[0-9])"
+    rf"(?={_NAMED_CHAR}{{0,64}}?[A-Za-z])"
+    rf"({_NAMED_CHAR}++)"
+)
+
 _RULES: list[dict[str, Any]] = [
     # ADR-0193: our own credential format (`nvfk_<key_id>_<secret>`) — detect a
     # leaked NovaFabric API key in a capsule before anyone else does.
@@ -559,6 +595,10 @@ _RULES: list[dict[str, Any]] = [
          r"(?=[A-Za-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[A-Za-z])"
          r"([A-Za-z0-9_\-]{20,512})(?=@)"
      )},
+    # Last: it reads a name only, so any rule that knows the value names it better.
+    {"id": "named-secret-value", "severity": "medium",
+     "secret_group": 1, "yields": True,
+     "pattern": re.compile(_NAMED_SECRET)},
 ]
 
 _PACK_RULES_HASH = "sha256:" + hashlib.sha256(
@@ -628,8 +668,10 @@ _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
 # PDF's uppercase-hex /ID -- and would delete ordinary binaries (media blobs that
 # model-calls.jsonl references by hash). They still apply to text artifacts, where
-# a false positive only masks a string.
-_BINARY_EXCLUDED_RULES = frozenset({"cohere-api-key", "together-api-key", "mistral-api-key"})
+# a false positive only masks a string. The fourth knows a name, not a key.
+_BINARY_EXCLUDED_RULES = frozenset(
+    {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value"}
+)
 # The rules allowed to DROP a file: on binary content, and on a file *name*. A path
 # like `outputs/media/<64-hex>` must never be dropped by the bare-hex Together rule.
 _DROP_RULES: list[dict[str, Any]] = [
@@ -669,7 +711,8 @@ def _sha256(data: bytes) -> str:
 #: Rules whose match a person chose, so it can be guessed: a plain digest of it,
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
 _GUESSABLE_RULES = frozenset(
-    {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value"}
+    {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
+     "named-secret-value"}
 )
 
 
@@ -1124,12 +1167,39 @@ def _piece_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     starts = [match[0] for match in out]
     ends = [match[1] for match in out]
     for rule in rules:
-        for m in rule["pattern"].finditer(text):
+        found: Iterable[re.Match[str]] = rule["pattern"].finditer(text)
+        if rule.get("yields"):
+            found = _left_by_others(rule["pattern"], found, out)
+        for m in found:
             at, secret = _secret_span(rule, m)
             before = bisect.bisect_left(starts, at + len(secret))
             if not before or ends[before - 1] <= at:
                 out.append((at, at + len(secret), rule, secret))
     return out
+
+
+def _left_by_others(
+    pattern: re.Pattern[str], found: Iterable[re.Match[str]], others: list[_Match]
+) -> Iterator[re.Match[str]]:
+    """*found* without what *others* already cover, as :func:`_redact_piece` sees it.
+
+    There the other rules have replaced their matches first, so a value ends where the
+    first of them starts, and is none if too little is left.
+    """
+    spans = sorted((start, end) for start, end, _rule, _secret in others)
+    starts = [start for start, _end in spans]
+    reach = list(itertools.accumulate((end for _start, end in spans), max))
+    for m in found:
+        at, end = m.span(1)
+        before = bisect.bisect_right(starts, at)
+        if before and reach[before - 1] > at:
+            continue
+        if before < len(starts) and starts[before] < end:
+            cut = pattern.match(m.string, m.start(), starts[before])
+            if cut is None:
+                continue
+            m = cut
+        yield m
 
 
 def _redact_piece(
@@ -1810,6 +1880,9 @@ def scan_text_rule_ids(text: str) -> list[str]:
             if str(rule["id"]) not in found and (
                 rule["pattern"].search(piece)
                 or (view.seams and next(_view_spans(rule, view), None) is not None)
+            ) and not (
+                rule.get("yields")
+                and all(match[2] is not rule for match in _piece_matches(piece, _RULES))
             ):
                 found.add(str(rule["id"]))
     ids = [str(rule["id"]) for rule in _RULES if str(rule["id"]) in found]

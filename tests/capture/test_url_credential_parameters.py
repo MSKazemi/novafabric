@@ -67,11 +67,15 @@ def test_stderr_of_a_capsule_is_scanned(tmp_path: Path) -> None:
         "https://h.example/p?key={api_key}",
         "https://h.example/p?token=$NOVA_API_TOKEN",
         "https://h.example/p?key=short",
-        "password=" + _VALUE,  # not in a URL
     ],
 )
 def test_what_is_no_url_credential_stays_in_text(text: str) -> None:
     assert redact_secrets_in_text(text) == text
+
+
+def test_a_named_value_outside_a_url_is_no_url_credential() -> None:
+    out = redact_secrets_in_text("password=" + _VALUE)
+    assert out == "password=[REDACTED:named-secret-value]"
 
 
 @pytest.mark.parametrize(

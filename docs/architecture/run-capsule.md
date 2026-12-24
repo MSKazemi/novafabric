@@ -475,7 +475,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.13.2 (32 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.14.0 (33 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -512,9 +512,23 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
 more), in any text such as an exception message, and from pack 0.12.2 (works today) the value
 of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`), and from
 pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
-`session_token`, `secret_key` and `x-goog-credential`. Colour,
+`session_token`, `secret_key` and `x-goog-credential`; from pack 0.14.0 (works today) a value directly after
+a name (rule `named-secret-value`, below). Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
+
+**A value after a name** (works today, rule `named-secret-value`). In plain text the value directly after
+`password`, `passwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key` or `secret_key` is masked
+whatever its shape: `api_key=…`, `API_KEY: …`, `client_secret="…"`, `host=… password=…`. The name may be the
+end of a longer one (`DB_PASSWORD`) and in any letter case. The value needs 8 characters or more, with a digit
+and a letter among the first 64. It is read up to a space, a quote, a backslash or one of `, ; & $ ( ) [ ] { } < > |`,
+so the rest of a password that holds one of these is kept, and all of it when only letters, digits, `_` and `.` come
+before a `(`, `[` or `{`, which reads as code. When another rule knows the value, that rule names
+it. Kept, because they are usually no secret: `token=None`, `max_tokens: 100`, a call or an attribute
+(`token=make_token2(x)`), a URL or a path, a digest (`sha256:…`), a reference (`vault:…`, `env:…`), a
+placeholder (`your-…`, `xxxx…`, `${VAR}`, `<token>`), and a Helm `existingSecret`. Something else in this form is masked
+although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`. A recorded command
+argument such as `API_KEY=…` is masked too, and a replay that would re-run that command is refused.
 
 **Masked although it is no password:** when a URL can be read both ways, the `url-password`
 rule masks. This happens when the text after `host:` holds an `@` further on and is not only a
@@ -523,7 +537,7 @@ port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`
 stays readable. The text directly before an `@`, up to the colon, is always masked, also when
 it is a placeholder (`https://user:$PASSWORD@host`).
 
-**Not detected** by the default pack (checked against pack 0.13.2):
+**Not detected** by the default pack (checked against pack 0.14.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -540,8 +554,12 @@ it is a placeholder (`https://user:$PASSWORD@host`).
 - a PEM private key whose lines carry any other prefix, such as a log level, a host or
   process name, a month name, a context line of `grep -C` (`key.pem-3-…`) or a file name
   with spaces;
-- passwords outside a URL, such as `password=…` assignments, keyword connection
-  strings (`host=… password=…`) and a user name given as the only credential
+- a value after a name (`password=…`) that is shorter than 8 characters, has only letters or only digits, or
+  starts with any other character than a letter, a digit or one of `_ + / ~ ! @ # % ^ * -`; one after
+  ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
+  as in JSON (`"password": "…"`); one after a name of a place in a list (`next_token`, `page_token`,
+  `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+- any other password outside a URL, and a user name given as the only credential
   (`https://token@host`); also a nested name with plain brackets and no `?`, `&` or `#`
   before it (`user[password]=…`), which reads as an assignment in code;
 - a nested `key` or `code` parameter (`filter[key]=…`), which usually holds a plain name;
