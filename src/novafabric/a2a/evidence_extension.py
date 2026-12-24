@@ -55,7 +55,12 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # A dotted DNS name. The last label starts with a letter, so no spelling of an
 # IPv4 address (``127.0.0.1``, ``127.1``, ``127.0x1``) matches.
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
-_LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa")
+# Names for private networks: reserved, or listed in RFC 6762 (appendix G), or withheld
+# from the public DNS. Any other name may still resolve to a private address.
+_LOCAL_SUFFIXES = (
+    ".local", ".localhost", ".localdomain", ".internal", ".intranet", ".private",
+    ".corp", ".home", ".home.arpa", ".lan",
+)
 _URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/\[\]@!$&'()*+,;=%]+")
 
 
@@ -190,6 +195,7 @@ def verify_evidence_claim(
     Raises:
         EvidenceExtensionError: on any failed check.
     """
+    trusted_public_pems = tuple(trusted_public_pems)  # an empty generator is true
     if not trusted_public_pems:
         raise EvidenceExtensionError("at least one trusted public key is required")
     try:

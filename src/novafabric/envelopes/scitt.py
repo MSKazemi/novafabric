@@ -79,9 +79,11 @@ def _open_bundle(path: Path) -> Iterator[BinaryIO]:
     # ValueError: a name the system cannot express (embedded NUL, lone surrogate).
     except (OSError, ValueError) as exc:
         raise ScittError(f"cannot open the Evidence Bundle {path}: {exc}") from exc
+    # Before fdopen, which raises its own error for a directory and leaves *fd* open.
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ScittError(f"{path} is not a regular file")
     with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ScittError(f"{path} is not a regular file")
         yield handle
 
 

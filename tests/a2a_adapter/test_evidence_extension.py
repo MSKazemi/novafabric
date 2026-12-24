@@ -92,6 +92,8 @@ def test_build_refuses_a_bundle_that_does_not_verify(
         build_evidence_extension(damaged)
     with pytest.raises(EvidenceExtensionError):
         build_evidence_extension(tmp_path / "absent.zip")
+    with pytest.raises(EvidenceExtensionError, match="not a regular file"):
+        build_evidence_extension(tmp_path)
 
 
 def test_verify_refuses_another_bundle(built: tuple[Path, LocalSigner]) -> None:
@@ -110,6 +112,10 @@ def test_verify_needs_a_key_the_reader_trusts(
     assert claim is not None
     with pytest.raises(EvidenceExtensionError, match="trusted"):
         verify_evidence_claim(claim, bundle, trusted_public_pems=[])
+    # An empty generator or map is true, and must not count as a trust list either.
+    for none in ((k for k in ()), map(bytes, [])):
+        with pytest.raises(EvidenceExtensionError, match="trusted"):
+            verify_evidence_claim(claim, bundle, trusted_public_pems=none)  # type: ignore[arg-type]
     other = LocalSigner(generate_keypair(tmp_path / "other")[0])
     with pytest.raises(EvidenceExtensionError, match="not a trusted key"):
         verify_evidence_claim(claim, bundle, trusted_public_pems=[other.public_pem])
@@ -128,6 +134,11 @@ def test_verify_needs_a_key_the_reader_trusts(
         "https://localhost/b.zip",
         "https://build-host/b.zip",
         "https://nas.local/b.zip",
+        "https://localhost.localdomain/b.zip",
+        "https://files.corp/b.zip",
+        "https://NAS.Home/b.zip",
+        "https://files.intranet/b.zip",
+        "https://files.private/b.zip",
         "https://127.0.0.1/b.zip",
         "https://127.1/b.zip",
         "https://127.0x1/b.zip",
