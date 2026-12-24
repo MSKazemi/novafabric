@@ -1834,8 +1834,6 @@ Options:
 
 **A `replay.yaml` override whose `allow` is not a boolean is refused.** `allow: "false"`, `allow: 0` or `allow: "no"` (quoted) used to be skipped silently, which dropped the deny its author meant. `--mode mocked`, the only mode that enforces overrides, now stops before anything runs with one `error: replay.yaml is present but cannot be used: tool_overrides[N] (tool '…'): allow is not a boolean …` line and exit `2`, and nothing from the file is loaded. The other modes run no tool dispatcher, so a capsule check of a stored capsule stays readable: they load no override and `--dry-run` names why (`replay.yaml tool_overrides not loaded: …`). The message names the entry and its tool, never the value. `allow: null` still counts as unset. The same refusal (`… action is neither replay nor refuse …`) applies to a legacy `action` other than `replay` or `refuse`, such as `action: mock`, when no boolean `allow` is set, to a `tool_overrides` that is not a list, and to an entry that states a decision but has no `tool_name` string. An entry with neither `allow` nor `action` states no decision and denies nothing, so it is still ignored. A tool named twice keeps its deny: a later `allow: true` never lifts an earlier `allow: false`.
 
-**Environment warnings.** Every mode compares the capsule's `env.lock` (Python version and interpreter, host OS) with this host and lists each difference in the result's `env_warnings` (`field`, `recorded`, `current`, `severity`, `message`); they warn and never refuse. A field that is absent or null is not compared. A field that is present but malformed (a section that is not a mapping, or a value that is not a string, such as an unquoted `version: 3.12`, which YAML reads as a number) is a `major` warning naming the field and its type, never a match. Until this release such a field crashed `nova replay` with a traceback. `forensic`, `semantic` and `intervention` also list here, as a `major` warning, each call stream with lines they could not read (`field` is the file name).
-
 **Mode contracts.** Replay modes: `mocked`, `intervention`. Capsule checks: `forensic`, `exact`, `semantic`.
 
 | Mode | Re-executes command? | Re-executes models? | Re-executes tools? | Output |
@@ -7671,7 +7669,7 @@ DEK was destroyed and left neither a receipt nor an audit event.
 `capsule_ids_affected` (and a held receipt's `held_capsules`) lists the capsules whose redaction
 manifest references the subject, matched by the subject's HMAC under `NOVA_PII_PEPPER`. Without the
 pepper the subject's capsules cannot be identified and the list is empty (a warning says so); the
-erasure itself is unaffected. Before this release every capsule with a redaction manifest was listed,
+erasure itself is unaffected. Before v0.108.0 every capsule with a redaction manifest was listed,
 other subjects' included.
 
 A completed erasure's receipt and its `erasure.request` audit entry carry `dek_fingerprint`:
@@ -8970,7 +8968,7 @@ If the operator types anything other than `y` at the prompt → exits 0 with "Pr
 counts. The one it replaces is kept unchanged as
 `<data-dir>/promote/<capsule-id>/approval-replaced/<proposal-uuid>.<approval-uuid>.json`, and
 `nova seal verify` names it. When it cannot be kept, for example because the disk is full, nothing
-is approved. Up to v0.124.0 a second approval overwrote the first; those are not recoverable.
+is approved. Up to v0.122.0 a second approval overwrote the first; those are not recoverable.
 
 Exit codes: `0` (approval recorded or cancelled), `1` (proposal not found or damaged, the signed
 proposal is not a JSON object, its envelope has no canonical JSON, signing error, or the approval
@@ -9315,7 +9313,7 @@ Options:
 Results are stored in `eval_results` table and checked against the Rego gate for promotion eligibility.
 
 Exit codes: `0` when every suite passes; `1` on FAIL — including a suite named in `spec.evals`
-that is not installed — or when the asset is not found. Before this release a FAIL printed `FAIL`
+that is not installed — or when the asset is not found. Before v0.107.0 a FAIL printed `FAIL`
 but exited `0`, so the command could not gate a CI step; it now matches `nova eval run`.
 
 ### nova eval run
@@ -10762,7 +10760,7 @@ explicitly allows it, exactly like `nova promote direct`, and it must also pass 
 `promote` policy and eval gates (`gate: promote_direct`). Auto-discovery considers only
 versions with production history; it never falls back to "some other version". A registry
 created before the history table records its current production versions when first opened
-by this release; versions archived before that have no history and take the gated path.
+by v0.107.0 or later; versions archived before that have no history and take the gated path.
 
 History is evidence only for the registration it was written for. Each history row
 records the asset's row id and the SHA-256 of its stored spec, and counts only if both
@@ -13251,7 +13249,7 @@ dev/test-only (ADR-0031): this guards against a damaged or misplaced file, not a
 administrator who edits it. Before this change an unreadable `worm.db` was skipped with a
 warning, and a truncated one was silently recreated empty, so the delete went ahead.
 
-Before this release the command printed "Deleted capsule", exited 0 and audited
+Before v0.107.0 the command printed "Deleted capsule", exited 0 and audited
 `capsule.delete` without removing anything, and `--force` also skipped the hold check.
 
 ### nova capsule import-temporal \<source\> (experimental)
@@ -16921,7 +16919,7 @@ has nothing vouching for it and is recorded as `operator_declared` (releases up 
 on the operator's word). `hash_at_acquisition` is the capsule's Merkle root when the block is
 bound. `hash_verified_against_acquisition` is `true` only when the capsule's capture-time NovaSeal
 seal verifies against its content, because the seal is what shows the content as acquired. An
-unsealed or edited capsule therefore binds as `requires-foundation`. Before this release the field
+unsealed or edited capsule therefore binds as `requires-foundation`. Before v0.111.0 the field
 was always `true`, and the block said NovaSeal had signed the record whether or not it had.
 
 The custody events are the audit entries filed under the capsule's `run_id`, and those filed under a
@@ -17000,7 +16998,7 @@ missing/unreadable capsule or a malformed facet.
 (RSP/ASL, Preparedness, FSF) that fired on a run, each bound by `commitment_ref` to the NF-353
 commitment it implicates, with the digest of the observing event/eval. `--framework
 anthropic_rsp|openai_preparedness|deepmind_fsf|other` filters (exact, case-sensitive; any other
-value exits `2` — before this release a misspelt framework silently filtered every trigger away and
+value exits `2` — before v0.107.0 a misspelt framework silently filtered every trigger away and
 exited `0`, which read as "nothing fired"); `--json` emits machine-readable output. There is no `--fired` filter: a trigger object only exists when an indicator fired
 (`fired: false` is unrepresentable by design), so the filter would be a no-op.
 
