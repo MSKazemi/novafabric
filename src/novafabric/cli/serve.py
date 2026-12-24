@@ -368,7 +368,7 @@ def serve_cmd(
     # Gate: --experimental is mandatory until graduation per ADR-0027.
     if not experimental:
         console.print(Panel(
-            _EXPERIMENTAL_BANNER + "\n\n"
+            _EXPERIMENTAL_BANNER.format(reach=_reach(host)) + "\n\n"
             "[bold]To start the dashboard:[/bold] "
             "`nova serve --experimental`",
             title="nova serve",
