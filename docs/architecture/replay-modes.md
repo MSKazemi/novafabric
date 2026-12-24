@@ -296,9 +296,9 @@ The same policy applies to A2A task entries, Bedrock AgentCore traces, the event
 file, memory, guardrail, evaluator, retrieval and the like) and the run's error message. Replay serves
 none of them, so they refuse nothing. `nova diff` names the task entries, traces and error message that
 were withheld, unless equal digests show that they are the same, and `--assert-no-regressions` then
-exits `2`. It does so without a content policy too, for what a run below `forensic` leaves out: two
-runs whose A2A or AgentCore digests differ, or two failed runs without a recorded message, are not
-shown to agree.
+exits `2`. Without a content policy, what a run below `forensic` leaves out of them is a note that does
+not change the exit code: an A2A digest covers the message and task ids, so it differs between any two
+runs that use new ids.
 
 ## Replayability at capture time (experimental)
 

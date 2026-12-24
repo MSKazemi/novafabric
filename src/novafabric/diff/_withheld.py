@@ -1,9 +1,12 @@
-"""Content a run's content policy withheld outside the model and tool calls.
+"""Content a run left out outside the model and tool calls.
 
 ``nova diff`` does not compare an adapter's own streams or the run's error message. When
-one side withheld them it says so: "no differences" would otherwise read as "the same
-content". Equal digests of one kind (keyed under one key, or the plain ones a run without a
-content policy keeps below ``forensic``) do establish that, and are not reported.
+one side's content policy withheld them it says so: "no differences" would otherwise read
+as "the same content". Equal digests of one kind do establish that, and are not reported.
+
+What a run without a content policy leaves out below ``forensic`` is a note only and never
+decides the gate. An A2A digest covers the message and task ids, which are new in each run,
+so "digests differ" is no regression there.
 """
 
 from __future__ import annotations
@@ -21,6 +24,9 @@ NOT_COMPARABLE_OTHER_KEY = "digest from another installation"
 NOT_COMPARABLE_UNAVAILABLE = "digest unavailable"
 NOT_COMPARABLE_ONE_SIDE = "content digests on one side only"
 NOT_COMPARABLE_DIFFERENT = "digests differ"
+NOT_RECORDED = "not recorded at this capture level"
+
+ERROR_MESSAGE = "the run's error message"
 
 Records = list[dict[str, Any]]
 
@@ -59,9 +65,11 @@ def _plain_digests(record: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in record.items() if k == "digest" or k.endswith("_digest")}
 
 
-def _plain_not_compared(a: Records, b: Records, skipped: int) -> str | None:
+def stream_note(a: Records, b: Records, skipped: int = 0) -> str | None:
     """:func:`stream_not_compared` for entries without a content block: below ``forensic``
     they hold a digest instead of the content. Stored content is not looked at."""
+    if any(_block(record) for record in (*a, *b)):
+        return None
     stored = [_stores_content(record) for record in (*a, *b)]
     if all(stored):
         return None
@@ -84,7 +92,7 @@ def stream_not_compared(a: Records, b: Records, skipped: int = 0) -> str | None:
     """
     blocks_a, blocks_b = [_block(r) for r in a], [_block(r) for r in b]
     if not any((*blocks_a, *blocks_b)):
-        return _plain_not_compared(a, b, skipped)
+        return None
     withheld = [block for block in (*blocks_a, *blocks_b) if block is not None]
     if len(withheld) != len(a) + len(b) or not a or not b:
         return NOT_COMPARABLE_ONE_SIDE
@@ -98,10 +106,19 @@ def stream_not_compared(a: Records, b: Records, skipped: int = 0) -> str | None:
 
 
 def error_not_compared(manifest_a: dict[str, Any], manifest_b: dict[str, Any]) -> bool:
-    """Whether both runs failed and a message that was not kept leaves open if they failed
-    alike."""
-    errors = [manifest_a.get("error"), manifest_b.get("error")]
-    messages = [e.get("message") for e in errors if isinstance(e, dict)]
-    return len(messages) == 2 and any(
-        text in messages for text in (WITHHELD_TEXT, NOT_RECORDED_TEXT)
+    """Whether both runs failed and a withheld message leaves open if they failed alike."""
+    messages = _error_messages(manifest_a, manifest_b)
+    return len(messages) == 2 and WITHHELD_TEXT in messages
+
+
+def error_note(manifest_a: dict[str, Any], manifest_b: dict[str, Any]) -> bool:
+    """Whether both runs failed and a message is missing without a content policy."""
+    messages = _error_messages(manifest_a, manifest_b)
+    return (
+        len(messages) == 2 and NOT_RECORDED_TEXT in messages and WITHHELD_TEXT not in messages
     )
+
+
+def _error_messages(*manifests: dict[str, Any]) -> list[Any]:
+    errors = [manifest.get("error") for manifest in manifests]
+    return [error.get("message") for error in errors if isinstance(error, dict)]

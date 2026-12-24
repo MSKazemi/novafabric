@@ -32,11 +32,15 @@ from novafabric.diff._shape import (
 from novafabric.diff._wire import is_generic_wire, wire_request_view, wire_response_view
 from novafabric.diff._withheld import (
     ADAPTER_STREAMS,
+    ERROR_MESSAGE,
     NOT_COMPARABLE_ONE_SIDE,
     NOT_COMPARABLE_OTHER_KEY,
     NOT_COMPARABLE_UNAVAILABLE,
+    NOT_RECORDED,
     error_not_compared,
+    error_note,
     stream_not_compared,
+    stream_note,
 )
 
 
@@ -759,7 +763,9 @@ class DiffEngine:
         self._diff_assets(capsule_a, capsule_b, report, budget)
         self._note_withheld(capsule_a, capsule_b, report, budget)
         if error_not_compared(manifest_a, manifest_b):
-            report.withheld_not_compared["the run's error message"] = NOT_COMPARABLE_UNAVAILABLE
+            report.withheld_not_compared[ERROR_MESSAGE] = NOT_COMPARABLE_UNAVAILABLE
+        elif error_note(manifest_a, manifest_b):
+            report.not_recorded[ERROR_MESSAGE] = NOT_RECORDED
         # Issue #74: the earliest call where the two runs stop agreeing.
         report.first_divergence = first_divergence((model_calls, tool_calls))
         if report.approximate_alignment and report.first_divergence is not None:
@@ -1026,13 +1032,15 @@ class DiffEngine:
     def _note_withheld(
         self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
     ) -> None:
-        """Name each adapter stream whose content was withheld and may differ."""
+        """Name each adapter stream whose content was left out and may differ."""
         for name in ADAPTER_STREAMS:
             records_a, skipped_a = _read_jsonl(capsule_a / name, budget)
             records_b, skipped_b = _read_jsonl(capsule_b / name, budget)
             reason = stream_not_compared(records_a, records_b, skipped_a + skipped_b)
             if reason is not None:
                 report.withheld_not_compared[name] = reason
+            elif note := stream_note(records_a, records_b, skipped_a + skipped_b):
+                report.not_recorded[name] = note
 
     def _diff_outputs(
         self, capsule_a: Path, capsule_b: Path, report: DiffReport

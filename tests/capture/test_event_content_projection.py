@@ -19,6 +19,7 @@ from novafabric.capture._content_projection import CONTENT_EXT, WITHHELD_TEXT
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.content_digest import load_or_create_digest_key
 from novafabric.capture.event_recorder import EventRecorder, bind_capture, unbind_capture
+from novafabric.capture.hooks import install_all, uninstall_all
 
 TEXT = "ZQ-4471"
 
@@ -130,9 +131,23 @@ def test_an_error_is_kept_only_as_an_exception_type(
 ) -> None:
     writer = CapsuleWriter("r", tmp_path / "runs", content_policy=_policy(tmp_path, "standard"))
     writer.open()
-    recorder = EventRecorder(
-        writer.capsule_dir, "r", "r", content_policy=writer.content_policy
-    )
-    recorder.record_file_event("read", "/etc/x", success=False, error=error)
+    recorder = EventRecorder(writer.capsule_dir, "r", "r")
+    handle = bind_capture(recorder, writer)
+    try:
+        recorder.record_file_event("read", "/etc/x", success=False, error=error)
+    finally:
+        unbind_capture(handle)
     [event] = (writer.capsule_dir / "file_events.jsonl").read_text().splitlines()
     assert json.loads(event)["error"] == kept
+
+
+def test_the_recorder_the_hooks_make_follows_the_policy_of_their_writer(tmp_path: Path) -> None:
+    writer = CapsuleWriter("r", tmp_path / "runs", content_policy=_policy(tmp_path, "standard"))
+    writer.open()
+    token = install_all(writer=writer, parent_span_id="0" * 16)
+    try:
+        record.memory_operation("write", "key-1", value=TEXT)
+    finally:
+        uninstall_all(token)
+    [line] = (writer.capsule_dir / "memory_operations.jsonl").read_text().splitlines()
+    assert TEXT not in line and "value_digest" in line

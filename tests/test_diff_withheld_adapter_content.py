@@ -141,18 +141,26 @@ def _plain(directory: Path, *entries: dict[str, Any], error: str | None = None) 
         ({"input_digest": "sha256:1"}, {"input": "x"}, "content digests on one side only"),
     ],
 )
-def test_content_the_default_level_leaves_out_is_not_shown_to_agree(
+def test_content_the_default_level_leaves_out_is_noted_and_passes_the_gate(
     tmp_path: Path, a: dict[str, Any], b: dict[str, Any], reason: str | None
 ) -> None:
     left, right = _plain(tmp_path / "a", a), _plain(tmp_path / "b", b)
-    expected = {} if reason is None else {STREAM: reason}
-    assert DiffEngine().compare(left, right).withheld_not_compared == expected
-    assert _gate(left, right)[0] == (0 if reason is None else 2)
+    document = DiffEngine().compare(left, right).as_dict()
+    assert document.get("not_recorded") == (None if reason is None else {STREAM: reason})
+    assert document["complete"] is True and "withheld_not_compared" not in document
+    code, output = _gate(left, right)
+    assert code == 0 and "No differences found.\n" in output
+    assert (STREAM in output) is (reason is not None)
 
 
-def test_two_failures_without_a_recorded_message_are_not_shown_to_agree(tmp_path: Path) -> None:
+def test_two_failures_without_a_recorded_message_are_noted_and_pass_the_gate(
+    tmp_path: Path,
+) -> None:
     a = _plain(tmp_path / "a", {"input": "x"}, error=NOT_RECORDED_TEXT)
     b = _plain(tmp_path / "b", {"input": "x"}, error=NOT_RECORDED_TEXT)
     code, output = _gate(a, b)
-    assert code == 2 and "the run's error message" in output
+    assert code == 0, output
+    assert "the run's error message: not recorded at this capture level" in output
+    withheld = _plain(tmp_path / "c", {"input": "x"}, error=WITHHELD_TEXT)
+    assert _gate(a, withheld)[0] == 2
 
