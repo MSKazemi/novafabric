@@ -127,13 +127,18 @@ def _cache_conn(db_path: Path) -> Any | None:
     """
     import sqlite3
 
-    from novafabric.registry.runs_cache import count_cached_runs, ensure_runs_cache
+    from novafabric.registry.runs_cache import (
+        count_cached_runs,
+        ensure_runs_cache,
+        widen_page_cache,
+    )
 
     if sealed_capsule_containing(db_path) is not None:
         return None  # building the cache writes: the caller reads the capsules instead
     try:
         con = sqlite3.connect(str(db_path))
         con.row_factory = sqlite3.Row
+        widen_page_cache(con)
         ensure_runs_cache(con)
         if count_cached_runs(con) == 0:
             con.close()

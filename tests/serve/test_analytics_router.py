@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from novafabric.registry import runs_cache
 from novafabric.registry import store as registry_store
 from novafabric.registry.runs_cache import ensure_runs_cache, upsert_run
 from novafabric.registry.store import get_connection, init_schema
@@ -286,11 +287,11 @@ def _seed_scattered(db: Path) -> list[tuple[str, str, float | None, int, int]]:
     return rows
 
 
-@pytest.mark.parametrize("cache_kib", [8, analytics.PAGE_CACHE_KIB])
+@pytest.mark.parametrize("cache_kib", [8, runs_cache.PAGE_CACHE_KIB])
 def test_the_page_cache_size_changes_no_number(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache_kib: int
 ) -> None:
-    monkeypatch.setattr(analytics, "PAGE_CACHE_KIB", cache_kib)
+    monkeypatch.setattr(runs_cache, "PAGE_CACHE_KIB", cache_kib)
     (tmp_path / "capsules").mkdir()
     db = tmp_path / "registry.db"
     rows = [r for r in _seed_scattered(db) if "2026-07-03" <= r[0][:10] <= "2026-07-15"]
@@ -341,4 +342,4 @@ def test_every_read_of_the_runs_has_the_larger_page_cache(
     monkeypatch.setattr(registry_store, "get_connection", _open)
     _get(client)
     assert any("capsule_path" in sql for _, sql in seen)
-    assert {size for size, _ in seen} == {-analytics.PAGE_CACHE_KIB}
+    assert {size for size, _ in seen} == {-runs_cache.PAGE_CACHE_KIB}

@@ -45,6 +45,13 @@ CREATE INDEX IF NOT EXISTS idx_runs_cache_created_day
     ON runs_cache(substr(created_at, 1, 10));
 """
 
+#: SQLite page cache of a connection that reads many runs, in KiB. Those queries walk
+#: a date index and fetch one row per entry. When the rows were not stored in date order
+#: (an import, a reindex) neighbouring entries lie on different pages, and with SQLite's
+#: 2 MB default a table larger than that is read from disk about once per row. An upper
+#: bound, not a reservation: a small index uses only the pages it has.
+PAGE_CACHE_KIB = 16 * 1024
+
 # Success semantics used by the report builders since v0.30: a run counts as a
 # success when the process exited 0 or the capsule recorded status "ok".
 # An adapter run can exit 0 and still not have finished ('partial').
@@ -57,6 +64,11 @@ _SUCCESS_SQL = (
 def ensure_runs_cache(conn: sqlite3.Connection) -> None:
     """Create runs_cache table + indexes if they do not exist. Idempotent."""
     conn.executescript(_DDL)
+
+
+def widen_page_cache(conn: sqlite3.Connection) -> None:
+    """Let *conn* hold :data:`PAGE_CACHE_KIB` of pages. It changes no answer."""
+    conn.execute(f"PRAGMA cache_size = -{PAGE_CACHE_KIB}")
 
 
 def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:

@@ -76,6 +76,7 @@ from novafabric.capsule._manifest_write import (
 from novafabric.query.cache import RunDateStore
 from novafabric.registry.runs_cache import (
     count_cached_runs,
+    widen_page_cache,
 )
 from novafabric.registry.runs_cache import (
     query_runs as _query_runs_cache,
@@ -2432,6 +2433,7 @@ def create_app(
             next_cursor: str | None = None
             _conn = get_connection(db_path)
             init_schema(_conn)
+            widen_page_cache(_conn)
             try:
                 if count_cached_runs(_conn) > 0:
                     page, total = _query_runs_cache(
@@ -2899,6 +2901,7 @@ def create_app(
             # Whole sqlite lifecycle inside the worker thread (B4).
             _conn = get_connection(db_path)
             init_schema(_conn)
+            widen_page_cache(_conn)
             try:
                 if count_cached_runs(_conn) > 0:
                     # Fast path: true keyset — the decoded (created_at, run_id)
