@@ -67,6 +67,27 @@ def test_a_run_known_only_from_its_trace_is_not_replayed(report: dict[str, Any])
     assert report["imported_trace"] == {"replay_exit_code": 1, "not_replayable": True}
 
 
+def test_a_recorded_tool_error_comes_back_and_its_fix_holds(report: dict[str, Any]) -> None:
+    case = report["tool_error"]
+    assert case["fix"]["fix_holds_on_the_recording"] is True
+    assert len(case["fix"]["checks"]) == 8 and all(case["fix"]["checks"].values())
+    for name, refund in (("recorded", 4200), ("before", 4200), ("after", 0)):
+        capsule = Path(case["capsules"][name])
+        (call,) = (capsule / "tool-calls.jsonl").read_text("utf-8").splitlines()
+        assert json.loads(call)["error"]["type"] == "ValueError"
+        said = json.loads((capsule / "outputs" / "stdout.txt").read_text("utf-8"))
+        assert said["output"] == {"refund_cents": refund}
+
+
+def test_the_code_that_ignores_the_tool_error_is_no_fix(report: dict[str, Any]) -> None:
+    capsules = {name: Path(path) for name, path in report["tool_error"]["capsules"].items()}
+    schema = json.loads((EXAMPLE / "no-refund-without-order.schema.json").read_text("utf-8"))
+    old = EXAMPLE / "agent_error.py"
+    capsules["after"] = capsules["before"]
+    failed = _failed(report, **capsules, before_source=old, after_source=old, schema=schema)
+    assert failed == {"after_is_the_new_code", "after_passes"}
+
+
 def test_replaying_the_old_code_again_is_not_a_fix(report: dict[str, Any]) -> None:
     failed = _failed(
         report,

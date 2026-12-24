@@ -73,7 +73,8 @@ def post(request: pytest.FixtureRequest, base: Path, tmp_path: Path) -> Post:
         *spans: dict[str, Any], token: str = TOKEN, resource: list[dict[str, Any]] | None = None
     ) -> Any:
         payload = {"resourceSpans": [{
-            "resource": {"attributes": resource or []}, "scopeSpans": [{"spans": list(spans)}],
+            "resource": {"attributes": resource or []},
+            "scopeSpans": [{"scope": {"name": "test"}, "spans": list(spans)}],
         }]}
         response = client.post(
             "/api/otlp/v1/traces",

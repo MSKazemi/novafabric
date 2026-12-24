@@ -79,7 +79,9 @@ def relay(allowed: Any, rejected: Any) -> dict[str, Any]:
 
 def ingest(guard: dict[str, Any]) -> GenAIIngestResult:
     spans = [agent_span(), guard]
-    return ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]})
+    return ingest_otlp_json({
+        "resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": spans}]}]
+    })
 
 
 def capsule_of(result: GenAIIngestResult, tmp_path: Path) -> tuple[Path, dict[str, Any]]:
@@ -143,7 +145,9 @@ def test_a_toolkit_guardrail_that_passed_leaves_the_run_a_success(tmp_path: Path
 def test_a_block_with_nothing_else_is_still_written(tmp_path: Path) -> None:
     guard = guard_span(toolkit('{"status": "blocked"}'))
     del guard["parentSpanId"]
-    result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": [guard]}]}]})
+    result = ingest_otlp_json({
+        "resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": [guard]}]}]
+    })
 
     assert result.genai_spans == 1
     assert capsule_of(result, tmp_path)[1]["status"] == "partial"

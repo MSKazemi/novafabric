@@ -53,9 +53,9 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   status is ``partial`` (model) or ``error`` (tool, whose schema has no
   ``partial``) with ``error.type: OTLPOutcomeUnknown``. The run is ``partial``,
   with fixed codes in ``metadata.otlp.status_reasons``, when any span in the
-  export failed, or the export shows that something is missing, repeated or
-  mixed (see :class:`_TraceCheck`). A span the exporter left out without a trace
-  of it cannot be noticed.
+  export failed, the export shows that something is missing, repeated or mixed, or
+  nothing in it says who sent a span (see :class:`_TraceCheck`). A span the exporter
+  left out without a trace of it cannot be noticed.
 - A span delivered again unchanged in one request is one call, and the copies are
   counted. Spans that share an id and differ are all kept and marked: ingest has
   no ground to choose one (:func:`_drop_repeats`).
@@ -63,7 +63,7 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   each call's ``parent_span_id`` names it, so the runs can be told apart.
 - The manifest names the instrumentation scopes that sent the spans and whether
   their versions were tested against this mapping (:func:`_producers`). The label
-  never changes the run's status.
+  never changes the run's status; only a span with no source at all does.
 - Span, tool and agent names are kept, cut to ``content_gate.MAX_NAME_CHARS``.
 - Every event is stamped with the same ``novafabric.mapping_version`` the
   emitter uses, so consumers can tell which capsule↔OTLP mapping produced it.
@@ -379,6 +379,23 @@ _AIRFLOW_NUMBERS = {
 _MAX_AIRFLOW_ID_CHARS = 250
 #: Where a call record keeps the identity. The sender stated it; nothing checked it.
 AIRFLOW_EXTENSION_KEY = "io.novafabric.airflow"
+
+#: What MLflow writes about itself on a span, as JSON text, and the name it is kept under.
+#: MLflow 3.19.0 takes both out of an export with GenAI attributes. The experiment is on a
+#: root span only, and only if the traced program named one.
+_MLFLOW_NAMES = {
+    "trace_id": "mlflow.traceRequestId",
+    "experiment_id": "mlflow.experimentId",
+}
+#: The form of each: what an MLflow tracking server gives out, with or without JSON quotes.
+_MLFLOW_IDS = {
+    "trace_id": re.compile(r'(")?(?P<id>tr-(?!0{32})[0-9a-f]{32})(?(1)")'),
+    "experiment_id": re.compile(r'(")?(?P<id>[0-9]{1,32})(?(1)")'),
+}
+#: The instrumentation scopes of MLflow's own tracer start with this.
+_MLFLOW_SCOPE = "mlflow."
+#: Where a call record keeps the MLflow trace. The sender stated it; nothing checked it.
+MLFLOW_EXTENSION_KEY = "io.novafabric.mlflow"
 
 _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_KEYS
 
@@ -702,7 +719,7 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     ``spans``).
     """
     return [
-        {key: value for key, value in span.items() if key not in ("raw", "scope")}
+        {key: value for key, value in span.items() if key not in ("raw", "scope", "service")}
         for span in _parse_export(payload)
     ]
 
@@ -719,8 +736,19 @@ def _scope_of(scope_block: dict[str, Any]) -> tuple[str, str]:
     )
 
 
+def _names_a_service(resource: Any) -> bool:
+    """Whether an OTLP ``resource`` carries a ``service.name`` with text in it."""
+    attributes = resource.get("attributes") if isinstance(resource, dict) else None
+    name = _decode_attributes(attributes).get("service.name")
+    return isinstance(name, str) and bool(name.strip())
+
+
 def _parse_export(payload: Any) -> list[dict[str, Any]]:
-    """:func:`parse_otlp_json`, with each span's ``scope`` and the span as sent (``raw``)."""
+    """:func:`parse_otlp_json`, with what says who sent each span, and the span as sent.
+
+    ``scope`` is the instrumentation scope, ``service`` whether the resource names a
+    service, and ``raw`` the span as sent.
+    """
     if not isinstance(payload, dict):
         raise OTLPIngestError("OTLP payload must be a JSON object")
     resource_spans = payload.get("resourceSpans")
@@ -731,6 +759,7 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
     for block in resource_spans:
         if not isinstance(block, dict):
             raise OTLPIngestError("each resourceSpans entry must be an object")
+        service = _names_a_service(block.get("resource"))
         for scope_block in _span_list(block, "scopeSpans"):
             if not isinstance(scope_block, dict):
                 raise OTLPIngestError("each scopeSpans entry must be an object")
@@ -769,6 +798,7 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
                     "attributes": attributes,
                     "events": _parse_events(raw.get("events")),
                     "scope": scope,
+                    "service": service,
                     "raw": raw,
                 })
     return spans
@@ -780,7 +810,8 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
 class CallOrigin(NamedTuple):
     """Which spans of the export a call record came from; 0 means nothing to tell.
 
-    Numbers, not ids: a capsule holds no id of the exporting system.
+    Numbers, not ids: of the exporter's ids a capsule holds only an MLflow trace's
+    (:data:`MLFLOW_EXTENSION_KEY`).
     """
 
     #: 1-based number of the call's trace, when the capsule holds several.
@@ -982,8 +1013,9 @@ class _TraceCheck:
     Every span counts, recorded or not. The reason codes: a span failed or has an
     unknown outcome; a span names a parent the export does not hold; different spans
     share a span id (an exact repeat was dropped before); the export mixes traces or
-    sessions; a model requested a tool call that no tool span reports; or a span
-    reports a tool call in attributes ingest does not map.
+    sessions; a model requested a tool call that no tool span reports; a span
+    reports a tool call in attributes ingest does not map; or nothing says who sent a
+    span, neither a service, nor an instrumentation scope, nor our own emitter's mark.
     """
 
     reasons: set[str] = field(default_factory=set)
@@ -1000,6 +1032,10 @@ class _TraceCheck:
         self.reasons.update(span["unknown"])
         if span["start_malformed"]:
             self.reasons.add("span_start_invalid")
+        if not (
+            span["service"] or span["scope"][0].strip() or attrs.get("novafabric.mapping_version")
+        ):
+            self.reasons.add("source_missing")
         if _classify(attrs) != "tool" and any(
             key.startswith(_UNMAPPED_TOOL_CALL_PREFIXES) for key in attrs
         ):
@@ -1190,6 +1226,41 @@ def _airflow_identity(attrs: dict[str, Any], names: NameScan) -> dict[str, str |
     return found
 
 
+def _is_mlflow_span(span: dict[str, Any]) -> bool:
+    return (
+        span["scope"][0].startswith(_MLFLOW_SCOPE)
+        or _MLFLOW_NAMES["trace_id"] in span["attributes"]
+    )
+
+
+def _mlflow_traces(spans: list[dict[str, Any]], names: NameScan) -> dict[str, dict[str, str]]:
+    """The MLflow trace and experiment of each trace id of *spans* that MLflow sent.
+
+    MLflow makes its trace id from the OTLP one, so that is used where a span does not
+    state it. An id of another form, one that the search for secrets changes, and two
+    different ids for one trace are left out, never cut. Without a trace id there is
+    nothing to look up, so the experiment is left out too.
+    """
+    said: dict[str, dict[str, set[str | None]]] = {}
+    for span in filter(_is_mlflow_span, spans):
+        attrs = {_MLFLOW_NAMES["trace_id"]: f"tr-{span['trace_id']}", **span["attributes"]}
+        ids = said.setdefault(span["trace_id"], {name: set() for name in _MLFLOW_NAMES})
+        for name, key in _MLFLOW_NAMES.items():
+            if key in attrs:
+                value = attrs[key]
+                match = _MLFLOW_IDS[name].fullmatch(value) if isinstance(value, str) else None
+                found = match["id"] if match else None
+                ids[name].add(found if found and names.redact(found) == found else None)
+    traces: dict[str, dict[str, str]] = {}
+    for trace, ids in said.items():
+        # One id, and the same on every span that states it.
+        single = {name: next(iter(found)) for name, found in ids.items() if len(found) == 1}
+        kept = {name: value for name, value in single.items() if value is not None}
+        if "trace_id" in kept:
+            traces[trace] = kept
+    return traces
+
+
 def _split_unknown(
     attrs: dict[str, Any],
     result: GenAIIngestResult,
@@ -1372,7 +1443,7 @@ def _fold_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     OTLP/JSON writes an id's bytes as hex, so ``AB`` and ``ab`` are one id.
     Compared as sent, one trace split in two, a parent looked missing and a
-    repeated span went unreported. Ingest only compares ids and stores none;
+    repeated span went unreported. Ingest compares ids and stores only an MLflow trace's;
     :func:`parse_otlp_json` keeps them as sent for readers that record them.
     """
 
@@ -1550,6 +1621,7 @@ def _map_spans(
     origins, result.trace_count = _origins(spans)
     check = _TraceCheck()
     framework_tools = _framework_tool_spans(spans)
+    mlflow_traces = _mlflow_traces(spans, names)
     for span, origin in zip(spans, origins, strict=True):
         attrs = span["attributes"]
         # ADR-0098: translate the OpenInference vocabulary (LangChain,
@@ -1616,7 +1688,9 @@ def _map_spans(
                 if k not in (SEVERITY_NUMBER_ATTR, SEVERITY_TEXT_ATTR)
             }
         airflow = _airflow_identity(attrs, names)
-        attrs = {k: v for k, v in attrs.items() if k not in airflow}
+        mlflow = mlflow_traces.get(span["trace_id"], {}) if _is_mlflow_span(span) else {}
+        kept = airflow.keys() | {_MLFLOW_NAMES[field] for field in mlflow}
+        attrs = {k: v for k, v in attrs.items() if k not in kept}
         tool_name = attrs.get("gen_ai.tool.name")
         tool_name = str(tool_name) if tool_name else span["name"]
         check.call(kind, attrs, tool_name)
@@ -1667,6 +1741,8 @@ def _map_spans(
             event.setdefault("extensions", {})[AIRFLOW_EXTENSION_KEY] = {
                 fields[key]: airflow[key] for key in sorted(airflow)
             }
+        if mlflow:
+            event.setdefault("extensions", {})[MLFLOW_EXTENSION_KEY] = dict(mlflow)
         if unmapped:
             event["otlp.unmapped"] = unmapped
         gate.attach(event)

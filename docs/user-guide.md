@@ -428,10 +428,12 @@ the checked target's name are recorded.
 
 - The export file itself is neither stored nor hashed, so the capsule cannot show which
   file it came from.
-- Trace ids, span ids, parent links, resource and scope attributes.
+- Trace ids (except that of an MLflow trace, below), span ids, parent links, resource and scope
+  attributes.
 - OpenInference's flattened messages (`llm.input_messages.0.message.content` and the like).
 - Values of other attributes outside `gen_ai.*`/`novafabric.*`, except the Langfuse prompt
-  name and version of a model span and the Airflow task identity (below). Their keys appear in
+  name and version of a model span, the Airflow task identity and the MLflow trace (both below).
+  Their keys appear in
   `result.dropped_keys` in Python (which also lists some keys whose values were mapped,
   such as `llm.model_name`); the HTTP response and the capsule do not list them.
 - Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the
@@ -484,6 +486,10 @@ says something about the importing step, not about the agent.
   search for secrets. A value that is empty, too long or of another type is dropped, and so are the
   task instance's own id and the identity on an agent span. Tested with spans made by hand, not with
   an export from Airflow
+- the MLflow trace of a model or tool span that MLflow sent (experimental), in the call's
+  `extensions["io.novafabric.mlflow"]`: `trace_id`, and `experiment_id` if a span of that trace states
+  one. An id of another form is dropped, not cut. See
+  [which trace a capsule came from](integrations/mlflow.md#which-trace-a-capsule-came-from)
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
 call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
@@ -544,6 +550,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A span with no usable end time, an end before its start, or a status code OTLP does not define (including `true`, `2.0` and `null`) | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. Run: `span_end_missing`, `span_end_before_start`, `span_status_unrecognised` |
 | A `startTimeUnixNano` or `endTimeUnixNano` that is not a whole number of nanoseconds a date can hold (text, a fraction, `true`, negative, out of range). Absent, `null` and `0` mean unset, not malformed | That time is not recorded. Run: `span_start_invalid`, `span_end_invalid`. A malformed end also makes the call `partial` or `error`, as above |
 | A span with `novafabric.outcome: partial` (written by `--emit-otel-genai`) | A model call is `partial`, a tool call `error`. Run: `span_partial`. The attribute never makes a span successful |
+| A span nobody is named for: its resource has no `service.name`, its instrumentation scope has no name, and it does not carry NovaFabric's own `novafabric.mapping_version`. The OpenTelemetry SDKs set at least a scope name, so this is an export written or rewritten by hand | Run: `source_missing`, and `metadata.otlp.producers` does not list it |
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
@@ -553,7 +560,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 | More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. With several trace ids, `metadata.otlp.trace_count` says how many, and `trace.jsonl` has one `novafabric.otlp_ingest.trace` span per trace that has a call, with that trace's own times; each call's `parent_span_id` names its trace's span. The manifest's `duration_ms`, the token totals and `otlp.agent_name` do not separate them, and a guardrail record does not say which trace it is from. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
-| One trace sent in several requests | One capsule per request, never joined. A part whose parent span is in another request says `parent_span_missing`; a part that names no absent parent, such as the first one, can read `success`, and nothing in it says that more of the trace exists |
+| One trace sent in several requests | One capsule per request, never joined; for MLflow, [its trace id](integrations/mlflow.md#which-trace-a-capsule-came-from) shows which belong together. A part whose parent span is in another request says `parent_span_missing`; a part that names no absent parent, such as the first one, can read `success`, and nothing in it says that more of the trace exists |
 | A span link (`links`) | Not followed, not kept and not reported, whether it names a span of this export, of another capsule or of nothing |
 | An attribute that names a run or a capsule (`novafabric.run_id`, …) | Not used: the capsule gets its own new `run_id` and no parent run. The attribute is kept like any other unknown one, as something the sender said |
 | A NeMo Guardrails rail span with `rail.stop` true: the rail blocked the request | A `GuardrailEvaluated` record in `guardrail_events.jsonl`, outcome `blocked`. Run: `guardrail_blocked` |
@@ -568,7 +575,8 @@ lists the codes, comma separated; the codes hold no value from the export.
 
 **Which producer versions the mapping was tested with (experimental).** Producers rename
 attributes between versions, so reading a version nobody tested is a guess. Two manifest fields
-say so; neither changes the run's `status`:
+say so; neither changes the run's `status` (a span that names no source at all does, see
+`source_missing` above):
 
 - `metadata.otlp.producers`: a JSON list of the instrumentation scopes that sent the spans, as
   `name@version` (at most 16 entries; the last then says how many more).

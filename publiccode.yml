@@ -1,5 +1,6 @@
 # Metadata for public-sector software catalogues.
-# Specification: https://publiccodeyml.github.io/v0/
+# Specification: https://publiccodeyml.github.io/v0/ (the specification's own licence: CC0-1.0,
+# https://github.com/publiccodeyml/publiccode.yml/blob/main/LICENSE)
 publiccodeYmlVersion: "0"
 
 name: NovaFabric

@@ -115,7 +115,7 @@ def _http_span(trace_id: str, span_id: int) -> dict[str, Any]:
 
 
 def _export(*spans: dict[str, Any]) -> dict[str, Any]:
-    return {"resourceSpans": [{"scopeSpans": [{"spans": list(spans)}]}]}
+    return {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": list(spans)}]}]}
 
 
 def _two_traces() -> dict[str, Any]:

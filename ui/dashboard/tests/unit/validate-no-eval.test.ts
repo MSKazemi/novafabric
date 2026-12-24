@@ -1,6 +1,6 @@
 // The dashboard is served without 'unsafe-eval', so the schema validators must
 // be compiled at build time and must give the same verdicts as Ajv itself.
-import Ajv2020 from 'ajv/dist/2020.js';
+import Ajv2020, { type ValidateFunction } from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { capsules, diffReport, schemas } from '../../src/lib/fixtures';
@@ -40,11 +40,17 @@ function withoutEval<T>(fn: () => T): T {
   }
 }
 
+const compiled = new Map<object, ValidateFunction>();
+
 /** What Ajv, compiling at run time, says about `data`. */
 function reference(schema: object, data: unknown) {
-  const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: true });
-  addFormats(ajv);
-  const validate = ajv.compile(schema);
+  let validate = compiled.get(schema);
+  if (!validate) {
+    const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: true });
+    addFormats(ajv);
+    validate = ajv.compile(schema);
+    compiled.set(schema, validate);
+  }
   const ok = validate(data);
   const errors = ok
     ? undefined
@@ -82,5 +88,21 @@ describe('schema validation without eval', () => {
     const got = withoutEval(() => validateDiff(data));
     const want = reference(schemas.diffReport, data);
     expect({ ok: got.ok, errors: got.errors }).toEqual(want);
+  });
+
+  it.each([
+    ['capsule', schemas.runCapsule, validateCapsule, valid],
+    ['diff report', schemas.diffReport, validateDiff, diffReport as unknown as Record<string, unknown>],
+  ])('matches Ajv on a %s with any field missing or of another type', (_name, schema, validate, good) => {
+    const wrong: unknown[] = [];
+    for (const key of Object.keys((schema as { properties: object }).properties)) {
+      const { [key]: _dropped, ...rest } = good;
+      wrong.push(rest, ...[7, '', null, [{}], { surprise: 1 }].map((v) => ({ ...rest, [key]: v })));
+    }
+    expect(wrong.length).toBeGreaterThan(20);
+    for (const data of wrong) {
+      const got = validate(data);
+      expect({ ok: got.ok, errors: got.errors }).toEqual(reference(schema, data));
+    }
   });
 });

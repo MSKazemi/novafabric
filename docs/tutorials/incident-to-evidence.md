@@ -62,7 +62,10 @@ accepts OTLP traces over HTTP; see the [user guide](../user-guide.md).)
 
 ```bash
 cat > trace.json <<'JSON'
-{"resourceSpans": [{"scopeSpans": [{"spans": [{
+{"resourceSpans": [{
+  "resource": {"attributes": [
+    {"key": "service.name", "value": {"stringValue": "demo-agent"}}]},
+  "scopeSpans": [{"spans": [{
   "traceId": "0af7651916cd43dd8448eb211c80319c", "spanId": "b7ad6b7169203331",
   "name": "chat synthetic-model",
   "startTimeUnixNano": "1767225600000000000", "endTimeUnixNano": "1767225601000000000",

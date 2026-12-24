@@ -277,7 +277,10 @@ not copied from that file, and from the same read whose signature was checked.
 | `not_sealed` | the capsule has no seal | `null` |
 | `seal_removed` | no seal, and no record explains its absence | `null` |
 | `seal_invalid` | there is a `.seal`, but no signed manifest whose signature verifies | `null` |
-| `changed_during_check` | the seal was replaced while `verify_capsule` was checking it; `valid` is `false`, so call it again | `null` |
+| `changed_during_check` | the seal was replaced while it was being checked; `valid` is `false`, so check again | `null` |
+
+[`nova verify --json`](../cli-reference.md#nova-verify-capsule) gives the same two fields for a capsule
+directory, so an answer from this server and one from the command line can be matched.
 
 - **Quote it together with `valid`.** The digest names what was signed. With `"valid": false` the files
   in the directory may be different ones. The summary checks no evidence file at all.

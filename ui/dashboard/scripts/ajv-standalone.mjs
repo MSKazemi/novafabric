@@ -1,5 +1,6 @@
-// Compiles the dashboard's JSON Schemas with Ajv at build time and serves the
-// generated code as the module `virtual:capsule-validators`.
+// Compiles the dashboard's JSON Schemas with Ajv at build time and serves each
+// validator as its own module, `virtual:schema-validator/<schema>`, so a page
+// carries only the validators it calls.
 //
 // Ajv at run time builds each validator with `Function(…)`, which the dashboard's
 // Content-Security-Policy refuses (no 'unsafe-eval'). The standalone code is
@@ -12,19 +13,57 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import standaloneCode from 'ajv/dist/standalone/index.js';
 import addFormats from 'ajv-formats';
 
-const MODULE_ID = 'virtual:capsule-validators';
-const RESOLVED_ID = `\0${MODULE_ID}`;
+const MODULE_PREFIX = 'virtual:schema-validator/';
 
-/** Export name of each validator, and the schema it is compiled from. */
+/** Module name after the prefix, and the schema its validator is compiled from. */
 const SCHEMAS = {
-  validateCapsule: 'run-capsule.schema.json',
-  validateDiff: 'diff-report.schema.json',
+  'run-capsule': 'run-capsule.schema.json',
+  'diff-report': 'diff-report.schema.json',
 };
 
 /** The modules Ajv's standalone code may load at run time. None of them evaluates code. */
 const RUNTIME_MODULES = ['ajv/dist/runtime/ucs2length', 'ajv-formats/dist/formats'];
 
 const schemaPath = (file) => fileURLToPath(new URL(`../src/data/schemas/${file}`, import.meta.url));
+
+/** Keywords that only describe; and the keywords whose keys are names, not keywords. */
+const ANNOTATIONS = new Set(['$comment', 'title', 'description', 'examples', 'default', 'deprecated']);
+const NAME_MAPS = new Set(['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions']);
+const VALUES = new Set(['const', 'enum']);
+
+/** The schema without its annotations: Ajv copies it into the generated code, prose included. */
+export function withoutAnnotations(schema) {
+  if (Array.isArray(schema)) return schema.map(withoutAnnotations);
+  if (schema === null || typeof schema !== 'object') return schema;
+  const out = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (ANNOTATIONS.has(key)) continue;
+    if (VALUES.has(key)) out[key] = value;
+    else if (NAME_MAPS.has(key)) {
+      out[key] = Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, withoutAnnotations(sub)]));
+    } else out[key] = withoutAnnotations(value);
+  }
+  return out;
+}
+
+/** A JavaScript string literal, as Ajv writes them. */
+const STRING = String.raw`"(?:[^"\\]|\\.)*"`;
+
+/**
+ * Leaves `schemaPath` and `params` out of the error objects. The dashboard shows an
+ * error's path, message and keyword (src/lib/validate.ts); the other two were most of
+ * the generated code. Throws when Ajv's output no longer has the expected shape.
+ */
+function dropUnreadErrorFields(code) {
+  const out = code.replace(
+    new RegExp(`schemaPath:${STRING},keyword:(${STRING}),params:\\{(?:${STRING}|[^"{}])*\\},message:`, 'g'),
+    'keyword:$1,message:',
+  );
+  if (/\b(?:schemaPath|params):/.test(out.replace(new RegExp(STRING, 'g'), '""'))) {
+    throw new Error('ajv standalone code has an error object of an unexpected shape');
+  }
+  return out;
+}
 
 /**
  * Ajv writes `require("m").name` even in ES module output; turn each into an
@@ -53,8 +92,9 @@ function requiresToImports(code) {
   return `${head.join('\n')}\n${body}`;
 }
 
-/** The source of `virtual:capsule-validators`. */
-export function generateValidators() {
+/** The source of `virtual:schema-validator/<name>`. */
+export function generateValidator(name) {
+  const schema = JSON.parse(readFileSync(schemaPath(SCHEMAS[name]), 'utf8'));
   const ajv = new Ajv2020({
     allErrors: true,
     strict: false,
@@ -62,24 +102,27 @@ export function generateValidators() {
     code: { source: true, esm: true, formats: _`require("ajv-formats/dist/formats").fullFormats` },
   });
   addFormats(ajv);
-  const exported = {};
-  for (const [name, file] of Object.entries(SCHEMAS)) {
-    ajv.addSchema(JSON.parse(readFileSync(schemaPath(file), 'utf8')), name);
-    exported[name] = name;
-  }
-  return requiresToImports(standaloneCode(ajv, exported));
+  ajv.addSchema(withoutAnnotations(schema), name);
+  const code = requiresToImports(dropUnreadErrorFields(standaloneCode(ajv, { validate: name })));
+  return `${code}\nexport const schemaId = ${JSON.stringify(schema.$id)};\n`;
 }
 
 export function ajvStandalone() {
+  const nameOf = (id) => {
+    const name = id.startsWith(MODULE_PREFIX) ? id.slice(MODULE_PREFIX.length) : '';
+    return Object.hasOwn(SCHEMAS, name) ? name : null;
+  };
   return {
     name: 'nova-ajv-standalone',
     // The dev server must pre-bundle the CommonJS modules it cannot see in a virtual module.
     config: () => ({ optimizeDeps: { include: RUNTIME_MODULES } }),
-    resolveId: (id) => (id === MODULE_ID ? RESOLVED_ID : null),
+    // No side effects: a page that calls only one validator does not carry the other.
+    resolveId: (id) => (nameOf(id) ? { id: `\0${id}`, moduleSideEffects: false } : null),
     load(id) {
-      if (id !== RESOLVED_ID) return null;
-      for (const file of Object.values(SCHEMAS)) this.addWatchFile(schemaPath(file));
-      return generateValidators();
+      const name = id.startsWith('\0') ? nameOf(id.slice(1)) : null;
+      if (!name) return null;
+      this.addWatchFile(schemaPath(SCHEMAS[name]));
+      return generateValidator(name);
     },
   };
 }

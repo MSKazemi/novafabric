@@ -55,7 +55,9 @@ def nat_span(
 
 
 def ingest(*spans: dict[str, Any]) -> GenAIIngestResult:
-    return ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": list(spans)}]}]})
+    return ingest_otlp_json({
+        "resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": list(spans)}]}]
+    })
 
 
 def tools(result: GenAIIngestResult) -> list[tuple[str, str]]:

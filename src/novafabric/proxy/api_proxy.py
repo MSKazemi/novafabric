@@ -85,6 +85,7 @@ from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
     openai_tool_call_refs_with_dropped,
     parse_tool_arguments,
+    tool_delta_position,
 )
 from novafabric.capture.hooks._unlisted_host import PROXY_ACCOUNT_HEADER
 from novafabric.capture.hooks._url_registry import load_url_registry
@@ -287,19 +288,6 @@ def _stream_error(body: bytes) -> dict[str, Any] | None:
     return None
 
 
-def _tool_slot(calls: dict[int, Any], delta: dict[str, Any]) -> int:
-    """The position of the tool call *delta* belongs to. Some gateways send no index:
-    then an id not seen before starts a call, and anything else continues the last one."""
-    index = delta.get("index")
-    if isinstance(index, int):
-        return index
-    last = max(calls, default=0)
-    call_id = delta.get("id")
-    if not isinstance(call_id, str) or not call_id or not calls:
-        return last
-    return next((i for i, call in calls.items() if call["id"] == call_id), last + 1)
-
-
 def _iter_stream(response: httpx.Response) -> Iterator[bytes]:
     """The decoded pieces of a streamed answer. Raises when the upstream closed the
     connection inside a gzip stream: httpx ends such a stream as if it were whole."""
@@ -422,7 +410,8 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                 for tc in tc_deltas:
                     if not isinstance(tc, dict):
                         continue
-                    target = tc_acc.setdefault(_tool_slot(tc_acc, tc), {
+                    position = tool_delta_position(tc_acc, tc.get("index"), tc.get("id"))
+                    target = tc_acc.setdefault(position, {
                         "id": "",
                         "type": "function",
                         "function": {"name": "", "arguments": ""},

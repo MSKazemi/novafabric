@@ -73,6 +73,9 @@ tools verify a whole bundle?" is **no, only parts of it**.
 | No file outside the manifest's list | custom comparison |
 | Capsule root (Merkle tree) | **custom code; no stock tool computes it** |
 
+[Check an Evidence Bundle without NovaFabric](verify-a-bundle-with-stock-tools.md) gives a
+recipient the same checks as copyable commands; the test file runs them as printed.
+
 What the result does and does not show:
 
 - **Stock checks alone accept some altered bundles.** A file added to the archive, or a manifest
@@ -84,6 +87,9 @@ What the result does and does not show:
   writes non-ASCII text as `\uXXXX` (use `jq -a`; raw UTF-8 gives a different
   `manifest_hash`), and every certificate, not one, must match your pin. The recipe now says both;
   a bundle already exported keeps its old text.
+- **Nothing signs the members statement's own entries in `manifest.json`.** Its `signer_identity`
+  and `signed_at` can be edited, with `manifest_hash` recomputed, and the bundle still verifies,
+  here and in `nova verify`. The key comparison is not affected.
 - **Not checked:** capsule `.seal/` signatures and transparency-log proofs, RFC 3161
   timestamps, capsule-set bundles, energy receipts, bundles from earlier releases, unknown
   schema versions, archive-layout tricks that `nova verify` refuses (only duplicate names and

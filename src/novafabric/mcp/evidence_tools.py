@@ -669,18 +669,10 @@ def _lineage_page(
 
 
 def _removed_seal(directory: Path) -> str | None:
-    """Why this capsule, with no ``.seal``, is tampered with; None when it is not.
+    """Why this capsule, with no ``.seal``, is tampered with; None when it is not."""
+    from novafabric.trust.novaseal.manifest_digest import removed_seal_detail  # noqa: PLC0415
 
-    The export guard's verdict, so the tools and the exports agree: a seal that was
-    renamed away with no record naming it, or one the host's NovaSeal log holds for
-    this run, was removed, not "never made". The log is only read.
-    """
-    if os.path.lexists(directory / ".seal"):
-        return None
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
-
-    verdict = seal_verdict(directory)
-    return verdict.detail if verdict.reason == "seal_removed" else None
+    return removed_seal_detail(directory)
 
 
 def _unsigned_seal(directory: Path) -> bool:
@@ -729,17 +721,18 @@ def _digest_fields(
 ) -> dict[str, Any]:
     """The seal's digest of the signed manifest, or why there is none.
 
-    *payload_sha256* must come from the read whose signature verified. The algorithm
-    prefix is needed: the redaction rules read a bare 64-character hex string as a key.
+    *payload_sha256* must come from the read whose signature verified.
     """
-    digest: str | None = None
+    from novafabric.trust.novaseal.manifest_digest import (  # noqa: PLC0415
+        digest_fields,
+        no_seal_digest_fields,
+    )
+
     if payload_sha256:
-        digest, status = f"sha256:{payload_sha256}", "signed"
-    elif os.path.lexists(directory / ".seal"):
-        status = "seal_invalid"
-    else:
-        status = "seal_removed" if removed else "not_sealed"
-    return {"sealed_manifest_digest": digest, "sealed_manifest_digest_status": status}
+        return digest_fields("signed", payload_sha256)
+    if os.path.lexists(directory / ".seal"):
+        return digest_fields("seal_invalid")
+    return no_seal_digest_fields(removed=removed)
 
 
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
@@ -1643,9 +1636,9 @@ class EvidenceScope:
                     "errors": [".seal is a link or not a directory; it is not followed"],
                 }
             )
-        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-            SEAL_CHANGED_ERROR,
-            verify_capsule,
+        from novafabric.trust.novaseal.capsule_verify import verify_capsule  # noqa: PLC0415
+        from novafabric.trust.novaseal.manifest_digest import (  # noqa: PLC0415
+            report_digest_fields,
         )
 
         report = verify_capsule(directory, None)
@@ -1653,13 +1646,6 @@ class EvidenceScope:
         errors = list(report.all_errors())
         errors.extend(line for line in incomplete if line not in errors)
         flags["capture_tampered"] = report.capture_tampered is not None
-        # Taken from the report, not read again: the payload whose signature was checked.
-        digest = _digest_fields(directory, result.signed_payload_sha256)
-        if SEAL_CHANGED_ERROR in report.errors:
-            digest = {
-                "sealed_manifest_digest": None,
-                "sealed_manifest_digest_status": "changed_during_check",
-            }
         uncovered = (
             _name_list(list(report.binding.unlisted)) if report.binding.digests_present else None
         )
@@ -1670,7 +1656,7 @@ class EvidenceScope:
                 **_tampered_flag(directory),
                 "not_covered_by_seal": uncovered,
                 "sealed": True,
-                **digest,
+                **report_digest_fields(report),
                 "valid": bool(report.valid) and not incomplete,
                 "signature_ok": bool(result.signature_ok),
                 "capsule_binding_ok": bool(report.binding.ok),

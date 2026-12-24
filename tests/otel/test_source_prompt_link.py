@@ -40,7 +40,7 @@ def _export(attributes: dict[str, Any]) -> dict[str, Any]:
         "endTimeUnixNano": "2000000000",
         "attributes": attributes,
     }
-    return {"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}
+    return {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": [span]}]}]}
 
 
 @pytest.mark.parametrize("prefix", ["langfuse.observation.prompt", "langfuse.prompt"])

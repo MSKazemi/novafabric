@@ -5,7 +5,8 @@
 Captures ``agent.py``, links the capsule to a run of a **simulated** MLflow, starts from
 a trace of that run which a reviewer marked wrong, finds the capsule, replays it with the
 old and with the fixed code, and runs ``check.py``. After the link it writes nothing to
-MLflow, and it closes, merges and deploys nothing.
+MLflow, and it closes, merges and deploys nothing. Then it replays a second kind of bug,
+``agent_error.py``, which ignores the error of a failed tool.
 
 Writes ``OUTPUT_DIR/report.json``. All data is invented.
 """
@@ -23,6 +24,7 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE / "no-second-refund.schema.json"
+ERROR_SCHEMA = HERE / "no-refund-without-order.schema.json"
 #: Where MLflow keeps the run that a trace belongs to.
 SOURCE_RUN = "mlflow.sourceRun"
 #: What a tracing tool might export about a run nobody captured. Invented.
@@ -37,7 +39,9 @@ SPAN = {
         {"key": "gen_ai.tool.name", "value": {"stringValue": "read_order"}},
     ],
 }
-OTLP_TRACE: dict[str, Any] = {"resourceSpans": [{"scopeSpans": [{"spans": [SPAN]}]}]}
+OTLP_TRACE: dict[str, Any] = {
+    "resourceSpans": [{"scopeSpans": [{"scope": {"name": "invented-tool"}, "spans": [SPAN]}]}]
+}
 
 
 def _nova(*args: object, level: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -91,10 +95,44 @@ def find_capsule(client: Any, trace_id: str, store: Path) -> Path | None:
     return next((p for p in store.iterdir() if p.name == wanted), None)
 
 
+def _replayed(
+    recorded: Path, program: Path, sources: tuple[str, str], schema: Path, out: Path
+) -> tuple[dict[str, Path], dict[str, Any]]:
+    """Replay with the old, then with the fixed code at the same path, and check the three."""
+    from check import check
+
+    replays = {}
+    for name, source in zip(("before", "after"), sources, strict=True):
+        shutil.copy(HERE / source, program)
+        done = _nova("replay", recorded, "--mode", "mocked", "--output-dir", out / name)
+        replays[name] = _made(out / name, done)
+    old, new = (HERE / source for source in sources)
+    result: dict[str, Any] = check(
+        recorded,
+        replays["before"],
+        replays["after"],
+        before_source=old,
+        after_source=new,
+        schema=json.loads(schema.read_text(encoding="utf-8")),
+    )
+    return {"recorded": recorded, **replays}, result
+
+
+def _tool_error(out: Path) -> dict[str, Any]:
+    """The second kind of bug: the tool failed, and the agent carried on."""
+    out.mkdir()
+    program = out / "agent.py"
+    shutil.copy(HERE / "agent_error.py", program)
+    command = ("capture", "--output-dir", out / "capsules", "--", sys.executable, program)
+    recorded = _made(out / "capsules", _nova(*command, level="forensic"))
+    sources = ("agent_error.py", "agent_error_fixed.py")
+    capsules, fix = _replayed(recorded, program, sources, ERROR_SCHEMA, out)
+    return {"capsules": {k: str(v) for k, v in capsules.items()}, "fix": fix}
+
+
 def _flow(out: Path) -> dict[str, Any]:
     """The example itself. Runs in the isolated child process that ``run`` starts."""
     sys.path.insert(0, str(HERE.parent / "mlflow-demo"))
-    from check import check
     from simulated_mlflow import SimulatedMlflow
 
     from novafabric.interop.mlflow_link import check_link, link_run
@@ -123,12 +161,7 @@ def _flow(out: Path) -> dict[str, Any]:
     receipt = score_receipt(recorded, "tr-wrong", client=client)
     (out / "score-receipt.json").write_text(receipt.model_dump_json(indent=2), encoding="utf-8")
 
-    # Replay with the old code, then with the fixed code at the same path.
-    replays = {}
-    for name, source in (("before", "agent.py"), ("after", "agent_fixed.py")):
-        shutil.copy(HERE / source, program)
-        done = _nova("replay", recorded, "--mode", "mocked", "--output-dir", out / name)
-        replays[name] = _made(out / name, done)
+    capsules, fix = _replayed(recorded, program, ("agent.py", "agent_fixed.py"), SCHEMA, out)
 
     # A run known only from its trace has no program to start: replay refuses it.
     imported = write_ingest_capsule(ingest_otlp_json(OTLP_TRACE), out / "imported")
@@ -142,19 +175,13 @@ def _flow(out: Path) -> dict[str, Any]:
             "tag": linked.tag_state,
             "capsule_of_a_run_nobody_captured": find_capsule(client, "tr-not-captured", store),
         },
-        "capsules": {"recorded": str(recorded), **{k: str(v) for k, v in replays.items()}},
+        "capsules": {k: str(v) for k, v in capsules.items()},
         "imported_trace": {
             "replay_exit_code": refused.returncode,
             "not_replayable": "CapsuleNotReplayable" in refused.stdout + refused.stderr,
         },
-        "fix": check(
-            recorded,
-            replays["before"],
-            replays["after"],
-            before_source=HERE / "agent.py",
-            after_source=HERE / "agent_fixed.py",
-            schema=json.loads(SCHEMA.read_text(encoding="utf-8")),
-        ),
+        "fix": fix,
+        "tool_error": _tool_error(out / "tool-error"),
     }
 
 
@@ -198,7 +225,8 @@ def main(argv: list[str]) -> int:
         return 2
     report = run(Path(argv[0]))
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
-    return 0 if report["fix"]["fix_holds_on_the_recording"] else 1
+    fixes = (report["fix"], report["tool_error"]["fix"])
+    return 0 if all(fix["fix_holds_on_the_recording"] for fix in fixes) else 1
 
 
 if __name__ == "__main__":
