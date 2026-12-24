@@ -3,6 +3,9 @@
 A capsule's run is indexed in three local SQLite files: the registry database
 (runs cache, content search, lineage graph), the metadata store and the query
 row cache; also in the local knowledge graph and its ingest tracker, if present.
+The server's replay jobs of the capsule go from the jobs database, with the report
+files a job wrote. Replay capsules, other replay output, Evidence Bundles and seal
+proposals are kept and named: some are signed.
 A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
 anything also scrubs those files (:func:`scrub`).
@@ -22,8 +25,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import time
+import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -33,8 +38,18 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import read_capsule_member_or_none
-from novafabric._paths import metadata_db_path, nova_home, registry_db_path, spool_dir
+from novafabric._paths import (
+    default_replays_dir,
+    evidence_dir,
+    metadata_db_path,
+    nova_home,
+    registry_db_path,
+    seal_data_dir,
+    seal_fallback_data_dirs,
+    spool_dir,
+)
 from novafabric._sqlite_util import connect_sqlite
+from novafabric.jobs.store import default_jobs_db_path, remove_replay_jobs
 from novafabric.kg.capsule_ingest import manifest_run_id, recorded_run_id
 from novafabric.kg.isolated import IsolatedKG, KGBusyError
 from novafabric.lineage._store import remove_run_lineage
@@ -56,6 +71,10 @@ _MAY_BE_A_SCALAR = re.compile(r"[-+]?[0-9][0-9.:+-]*(e[-+]?[0-9]+)?|True|False|-
 #: A whole top-level ``run_id`` line of a manifest that does not parse. One cut off at
 #: the end of the file, or continued on the next line, does not match.
 _RUN_ID_LINE = re.compile(r"^run_id:[ \t][^\r\n]*\r?\n(?![ \t])", re.MULTILINE)
+#: The run a ``replay_result.yaml`` is a replay of.
+_REPLAY_OF_LINE = re.compile(r"^replay_of_run_id:[ \t]+['\"]?([^'\"\r\n]+)", re.MULTILINE)
+#: The files of a replay output that is not a replay capsule.
+_REPORT_FILES = {"replay_result.yaml", "dry_run_report.txt"}
 
 
 @dataclass(frozen=True)
@@ -240,6 +259,7 @@ class RunIdDirs:
         self._dirs: dict[str, set[str]] = {}  # run id -> resolved capsule directories
         self._maybe: dict[str, set[str]] = {}  # the same, where the manifest does not say
         self._unreadable: set[str] = set()
+        self._replays: dict[Path, str] | None = None  # replay output -> the run it replayed
         # Lets most manifests be skipped unparsed.
         literal = all(
             _LITERAL_RUN_ID.fullmatch(i) and not _MAY_BE_A_SCALAR.fullmatch(i)
@@ -287,6 +307,18 @@ class RunIdDirs:
         found = self._dirs if certain else self._maybe
         for run_id in run_ids:
             found.setdefault(run_id, set()).add(str(path.resolve()))
+
+    def has_replay_output(self, run_ids: set[str]) -> bool:
+        """Whether a replay of one of *run_ids* is in a store or the replays directory."""
+        if self._replays is None:
+            self._replays = {}
+            for root in {*self._stores, default_replays_dir()}:
+                for result in root.glob("*/replay_result.yaml"):
+                    text = read_capsule_member_or_none(result, operation="capsule delete")
+                    found = _REPLAY_OF_LINE.search(text or "")
+                    if found:
+                        self._replays[result.parent] = found.group(1).strip()
+        return any(i in run_ids and d.is_dir() for d, i in self._replays.items())
 
     def covers(self, entries: Sequence[GraphEntry]) -> bool:
         """Whether this was read for every store and run id of *entries*."""
@@ -432,6 +464,57 @@ def _would_remove(
         conn.execute("RELEASE would_remove")
 
 
+def _remove_replay_report(store: Path, replay_id: object) -> None:
+    """Remove the report a replay job wrote into *store*.
+
+    Only a directory that holds nothing else: a replay capsule may be sealed.
+    """
+    if not isinstance(replay_id, str) or Path(replay_id).name != replay_id or replay_id == "..":
+        return
+    out = store / replay_id
+    if out.is_symlink() or not out.is_dir():
+        return
+    names = set(os.listdir(out))
+    if names and names <= _REPORT_FILES:
+        shutil.rmtree(out)
+
+
+def _in_evidence_bundle(run_ids: set[str]) -> bool:
+    """Whether an Evidence Bundle in an evidence directory holds one of *run_ids*.
+
+    A run's own bundle is named after it; a cart's names its runs inside.
+    """
+    prefixes = tuple(f"run-capsule/{i}/" for i in run_ids)
+    for folder in {evidence_dir(), nova_home() / "evidence"}:
+        if any(os.path.lexists(folder / f"{i}.zip") for i in run_ids):
+            return True
+        for cart in folder.glob("cart-*.zip"):
+            try:
+                if not cart.is_file():
+                    continue
+                with zipfile.ZipFile(cart) as bundle:
+                    if any(n.startswith(prefixes) for n in bundle.namelist()):
+                        return True
+            except (OSError, zipfile.BadZipFile):
+                return True  # it cannot be read: it may hold the run
+    return False
+
+
+def _kept_records(run_ids: Iterable[str], known: RunIdDirs) -> list[str]:
+    """What is kept of a deleted run outside the indexes: named, never removed."""
+    ids = {i for i in run_ids if Path(i).name == i and i != ".."}
+    base = seal_data_dir()
+    left: list[str] = []
+    if known.has_replay_output(ids):
+        left.append("replay-outputs")
+    if _in_evidence_bundle(ids):
+        left.append("evidence-bundles")
+    bases = (base, *seal_fallback_data_dirs(base))
+    if any(os.path.lexists(b / "promote" / i) for b in bases for i in ids):
+        left.append("seal-proposals")
+    return left
+
+
 def drop_derived_rows(
     run_id: str,
     capsule_path: Path,
@@ -443,6 +526,9 @@ def drop_derived_rows(
     left: list[str] | None = None,
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
+
+    The capsule's replay jobs go too. *left* also gets the names of the records of
+    the run that are kept (replay output, Evidence Bundles, seal proposals).
 
     *registry_path* is the registry database of a server started on another one.
     *graph* is :func:`graph_entry` of the capsule, read before it was moved: the
@@ -496,6 +582,13 @@ def drop_derived_rows(
             set_ingest_tracked([graph], False)
         if has_graph and graph.run_id in doubt:
             remains.append("knowledge-graph")
+        jobs = _existing(default_jobs_db_path())
+        running = False
+        if jobs is not None:
+            # Before any commit: a report that cannot be removed keeps the job rows.
+            for state, replay_id in remove_replay_jobs(jobs, graph.resolved):
+                _remove_replay_report(graph.capsule_path.parent, replay_id)
+                running = running or state == "running"  # it may still write its output
         if registry is not None:
             ensure_runs_cache(registry)
             for i in ids:
@@ -513,6 +606,12 @@ def drop_derived_rows(
                 remains.append("local-metadata-store")
         if cache is not None:
             forget_capsule(cache, capsule_path)
+        records: list[str] = []
+        if left is not None:  # before any commit: a store that cannot be listed removes nothing
+            known = _read_for([graph], known)
+            records = _kept_records({run_id, graph.run_id, graph.capsule_path.name}, known)
+            if running and "replay-outputs" not in records:
+                records.insert(0, "replay-outputs")
         for conn in opened.values():
             conn.commit()
         if remains:
@@ -523,8 +622,8 @@ def drop_derived_rows(
                 ", ".join(remains),
                 ", ".join(sorted({name for names in doubt.values() for name in names})[:5]),
             )
-            if left is not None:
-                left.extend(remains)
+        if left is not None:
+            left.extend(remains + records)
     finally:
         for conn in opened.values():
             conn.close()  # discards whatever was not committed
@@ -619,7 +718,7 @@ def scrub() -> list[str]:
     database that could not be scrubbed; never raises.
     """
     failures: list[str] = []
-    for path in (registry_db_path(), metadata_db_path(), cache_db_path()):
+    for path in (registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path()):
         if not path.exists():
             continue
         try:
