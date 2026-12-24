@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-__all__ = ["RECOVERY_DOC", "guard_sql", "refuse_partial_copy"]
+__all__ = ["RECOVERY_DOC", "guard_sql", "lock_against_writes", "refuse_partial_copy"]
 
 #: Where an operator reads which role a migration needs.
 RECOVERY_DOC = "docs/ops/upgrade-guide.md section 4c"
@@ -67,3 +67,15 @@ def refuse_partial_copy(op: Any, table: str) -> None:
     are none. Raises (a database error, rolling the migration back) otherwise.
     """
     op.execute(guard_sql(table))
+
+
+def lock_against_writes(op: Any, table: str) -> None:
+    """Block writers of *table* until the migration ends; readers continue.
+
+    The copy sees only rows committed before it starts. Without this lock a run
+    committed between the copy and the ``DROP TABLE`` went with the old table, and
+    the migration reported success. Writers that waited then use the new table.
+    """
+    if not _TABLE_NAME.match(table):
+        raise ValueError(f"not a plain table name: {table!r}")
+    op.execute(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE")

@@ -22,7 +22,7 @@ run_id]}`` naming the last row served, under the total order
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -132,3 +132,21 @@ def timestamp_key(value: Any) -> str | None:
     if isinstance(value, datetime):
         return value.isoformat()
     return str(value)
+
+
+def utc_if_naive(value: Any) -> Any:
+    """*value* for a ``TIMESTAMPTZ`` column: a time without an offset is UTC.
+
+    Postgres would read it in the session's time zone, so the same run got another
+    start time, and place in the listing, on a server that is not set to UTC. A value
+    with an offset, and one that is not an ISO-8601 time, is returned unchanged.
+    """
+    parsed = value
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    if isinstance(parsed, datetime) and parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return value

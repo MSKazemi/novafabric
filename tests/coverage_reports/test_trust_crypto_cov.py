@@ -784,6 +784,9 @@ class _FakeConn:
     def commit(self):
         pass
 
+    def rollback(self):
+        pass
+
     def close(self):
         self.closed = True
 

@@ -1572,6 +1572,10 @@ class PostgresMerkleLog:
         leaf_hash = _leaf_hash(entry_bytes)
         entry_json = entry_bytes.decode("utf-8")
 
+        # A read leaves psycopg's implicit transaction open. Inside it, transaction() is
+        # only a savepoint: the leaf was returned as logged but never committed, and it
+        # was gone when the connection closed. Only reads can be pending here.
+        self._conn.rollback()
         with self._conn.transaction():
             with self._conn.cursor() as cur:
                 # Serialise appends, and number the leaf from what is stored rather than from

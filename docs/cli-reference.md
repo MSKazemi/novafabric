@@ -10700,11 +10700,11 @@ Options:
 `written` counts the rows this run inserted; rows already in Postgres are not counted, so a re-run
 reports 0.
 
-Exit codes: `0` = success (row counts verified), `1` = count mismatch or a sampled row missing in Postgres, `2` = connection/import error, or a
+Exit codes: `0` = success (row counts verified), `1` = count mismatch, a sampled row missing in Postgres, or a row Postgres refused, `2` = connection/import error, or a
 source that is not a MetadataStore database (not SQLite, or none of the four tables) — Postgres is not
 contacted and nothing is reported as passed.
 
-All inserts use `ON CONFLICT DO NOTHING` — safe to re-run after a partial failure. The source SQLite file is never modified.
+A row that Postgres already holds is skipped, so the command is safe to re-run after a partial failure. A run without a start time gets the time of the migration, and a start time without a UTC offset is read as UTC. The source SQLite file is never modified.
 
 Requires `pip install novafabric[server]` (psycopg3).
 

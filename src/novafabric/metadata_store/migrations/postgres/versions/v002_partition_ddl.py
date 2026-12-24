@@ -233,12 +233,14 @@ def upgrade() -> None:
     from alembic import op  # noqa: PLC0415
 
     from novafabric.metadata_store.migrations._copy_guard import (  # noqa: PLC0415
+        lock_against_writes,
         refuse_partial_copy,
     )
 
     # Step 0: a copy that row-level security narrows to one tenant would drop
     # every other tenant's rows with the old table; refuse before changing anything.
     refuse_partial_copy(op, "runs")
+    lock_against_writes(op, "runs")
 
     # Step 1: Create the new partitioned table (with child partitions).
     _create_partitioned_runs(op, "runs_partitioned")
@@ -277,11 +279,13 @@ def downgrade() -> None:
     from alembic import op  # noqa: PLC0415
 
     from novafabric.metadata_store.migrations._copy_guard import (  # noqa: PLC0415
+        lock_against_writes,
         refuse_partial_copy,
     )
 
     # Step 0: as in upgrade(), never copy one tenant's rows and drop the rest.
     refuse_partial_copy(op, "runs")
+    lock_against_writes(op, "runs")
 
     # Step 1: Create the new un-partitioned table.
     _create_unpartitioned_runs(op, "runs_unpartitioned")
