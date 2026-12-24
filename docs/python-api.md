@@ -1531,8 +1531,10 @@ Contract points (the normative spec is in the maintainers' internal design notes
   the envelope `code` verbatim, with an `unknown_error` fallback for
   non-envelope bodies. Redirects are not followed: a 3xx raises
   `NovaFabricAPIError`, and so does a 2xx body that is not the expected JSON
-  (`code="invalid_response"`). Transport failures raise `NovaFabricTransportError`
-  (`NovaFabricTimeout` for timeouts) — never an API error.
+  (`code="invalid_response"`). Transport failures, and a body that cannot be
+  decoded, raise `NovaFabricTransportError` (`NovaFabricTimeout` for timeouts) —
+  never an API error. A URL `httpx` cannot parse, and a `run_id` or `asset_id` of
+  `""`, `"."` or `".."`, raise `NovaFabricConfigError` and send nothing.
 - **Retries** — bounded. A `GET` is retried on connect errors and
   429/502/503/504, honoring `Retry-After` (capped 30 s; a
   value that cannot be parsed falls back to the computed backoff, which is

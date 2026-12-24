@@ -54,6 +54,7 @@ Errors a client can act on raise :class:`EvidenceToolError` with one of the
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import hashlib
 import itertools
 import json
@@ -999,6 +1000,16 @@ def _marker_unreadable(directory: Path) -> bool:
     return False
 
 
+def _is_unexaminable(exc: OSError) -> bool:
+    """True when *exc* leaves it open whether the entry exists (a permission, I/O).
+
+    A name too long for the file system cannot exist, so it is plainly absent.
+    """
+    return not isinstance(exc, FileNotFoundError | NotADirectoryError) and (
+        exc.errno != errno.ENAMETOOLONG
+    )
+
+
 def _int_arg(name: str, value: object, *, default: int, low: int, high: int) -> int:
     if value is None:
         return default
@@ -1067,6 +1078,7 @@ class EvidenceScope:
         if not isinstance(capsule, str):
             raise EvidenceToolError(INVALID_ARGUMENT, "capsule must be a string")
         found: list[tuple[int, Path]] = []
+        unreadable: list[int] = []
         for index in self._root_indices(root):
             try:
                 child = safe_child(self.roots[index], capsule, field="capsule")
@@ -1080,10 +1092,22 @@ class EvidenceScope:
                 ) from None
             try:
                 mode = child.lstat().st_mode
-            except OSError:
+            except OSError as exc:
+                if _is_unexaminable(exc):
+                    unreadable.append(index)
                 continue
-            if stat.S_ISDIR(mode) and self._is_capsule(child):
+            if not stat.S_ISDIR(mode):
+                continue
+            if self._is_capsule(child):
                 found.append((index, child))
+            elif _marker_unreadable(child):
+                unreadable.append(index)
+        if not found and unreadable:
+            # "Not found" would say there is no such run, which was never established.
+            raise EvidenceToolError(
+                CAPSULE_UNREADABLE,
+                f"capsule {capsule!r} in scopes {unreadable} cannot be examined",
+            )
         if not found:
             raise EvidenceToolError(CAPSULE_NOT_FOUND, f"no capsule named {capsule!r} in scope")
         if len(found) > 1:
@@ -1604,7 +1628,20 @@ class EvidenceScope:
             raise EvidenceToolError(
                 INVALID_ARGUMENT, "bundle must be the name of a .zip file directly in scope"
             )
-        found = [i for i in self._root_indices(root) if os.path.lexists(self.roots[i] / bundle)]
+        found: list[int] = []
+        unreadable: list[int] = []
+        for index in self._root_indices(root):
+            try:
+                (self.roots[index] / bundle).lstat()
+            except OSError as exc:
+                if _is_unexaminable(exc):
+                    unreadable.append(index)
+                continue
+            found.append(index)
+        if not found and unreadable:
+            raise EvidenceToolError(
+                BUNDLE_UNREADABLE, f"bundle {bundle!r} in scopes {unreadable} cannot be examined"
+            )
         if not found:
             raise EvidenceToolError(BUNDLE_NOT_FOUND, f"no bundle named {bundle!r} in scope")
         if len(found) > 1:

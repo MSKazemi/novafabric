@@ -141,6 +141,18 @@ def _surface_deprecation(endpoint: str, meta: ResponseMeta) -> None:
     warnings.warn(" — ".join(parts), DeprecationWarning, stacklevel=4)
 
 
+def _segment(value: str, name: str) -> str:
+    """*value* percent-encoded as exactly one URL path segment.
+
+    ``""``, ``"."`` and ``".."`` cannot be one: they are not encoded, and are
+    then collapsed out of the path, so the request reached the collection or the
+    API root and its answer read as the record that was asked for.
+    """
+    if value in ("", ".", ".."):
+        raise NovaFabricConfigError(f"{name} {value!r} does not name a record; no request made")
+    return quote(value, safe="")
+
+
 def _zip_directory(directory: Path) -> bytes:
     """Pack *directory* into a deterministic in-memory ZIP.
 
@@ -154,10 +166,14 @@ def _zip_directory(directory: Path) -> bytes:
             target (e.g. ``~/.ssh/id_rsa``) to the server as capsule content.
     """
     listing = list_capsule(directory, operation="a capsule upload")
+    # "." has no name and ".." is one the server refuses in a member path.
+    root_name = directory.name
+    if root_name in ("", ".."):
+        root_name = directory.resolve().name
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for rel in listing.files:
-            arcname = f"{directory.name}/{rel}"
+            arcname = f"{root_name}/{rel}"
             info = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
@@ -245,7 +261,7 @@ class NovaFabricClient:
         """``GET /capsules/{run_id}`` — capsule detail by run ID."""
         response, meta = self._send(
             "GET",
-            f"/capsules/{quote(run_id, safe='')}",
+            f"/capsules/{_segment(run_id, 'run_id')}",
             "GET /capsules/{run_id}",
         )
         return ApiResult(_decode(CapsuleDetail, response, meta), meta)
@@ -314,7 +330,7 @@ class NovaFabricClient:
         """``GET /assets/{id}`` — asset detail by registry UUID."""
         response, meta = self._send(
             "GET",
-            f"/assets/{quote(asset_id, safe='')}",
+            f"/assets/{_segment(asset_id, 'asset_id')}",
             "GET /assets/{id}",
         )
         return ApiResult(_decode(AssetDetail, response, meta), meta)
@@ -382,7 +398,7 @@ class NovaFabricClient:
         )
         response, meta = self._send(
             "POST",
-            f"/capsules/{quote(run_id, safe='')}/scores",
+            f"/capsules/{_segment(run_id, 'run_id')}/scores",
             "POST /capsules/{run_id}/scores",
             json_body=body,
         )
@@ -462,7 +478,9 @@ class NovaFabricClient:
                     files=files,
                     headers=headers,
                 )
-            except httpx.TransportError as exc:
+            except httpx.InvalidURL as exc:
+                raise NovaFabricConfigError(f"base_url is not a usable URL: {exc}") from exc
+            except httpx.RequestError as exc:  # transport, decoding and redirect errors
                 # Only connect-phase failures are retryable (the request never
                 # reached the server, so a GET retry is always safe).
                 connect_phase = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
