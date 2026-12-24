@@ -35,7 +35,7 @@ This guidance works locally and needs no additional server endpoint, cloud accou
 
 | Surface | When it asks the server | What it holds | What it can do |
 |---|---|---|---|
-| Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel. It runs no health check |
+| Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel, and offers the sample mode and the capture commands without a connection. It runs no health check |
 | Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel | shows the checks and, on a failure or a missing extra, the handoff panel |
 | Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open | the same, plus a separate **Flush JWKS cache** action |
 | "Not available here" notices (`lib/capabilities.ts`) | `GET /api/doctor`, shared by every panel that needs it | only the `extras` list, in memory, re-read after 30 seconds when the window regains focus | names the extra to install. It reads no check result |
@@ -96,10 +96,21 @@ capsule directory as sensitive. The panel never includes the session token in a 
 
 After you run the command, **Check for runs** reads the run count again. When runs are found, the panel
 disappears. If none are found, the panel names the directory it looked in. If your capsules are in another directory,
-restart with `nova serve --experimental --capsule-dir <dir>`. The panel also lists the next steps and
-their CLI equivalents: inspect (Runs tab, or `nova replay --mode forensic <run-id>`, which is read-only),
-compare (Diff tab, or `nova diff <run-a> <run-b>`) and verify (`nova verify <capsule-dir>`, which applies
-only to capsules sealed by a configured NovaSeal).
+restart with `nova serve --experimental --capsule-dir <dir>`. The panel also lists the next steps, each
+with a command to copy: inspect (Runs tab, or `nova replay <run> --mode forensic`, which reads the recording
+back and does not run your agent again), compare (Diff tab, or `nova diff <run-a> <run-b>`) and verify
+(`nova verify <run>`, which applies only to capsules sealed by a configured NovaSeal). When the server reports
+its full capsule directory, the commands name the capsules there; otherwise they take a bare run id. They are
+built from the same command registry as the capture command. `RUN_ID`, `RUN_A` and `RUN_B` in them are for you
+to replace. A last section says what access each step needs: capturing needs no server and no token, and
+`nova serve --new-link --scope read` prints a link for someone who only looks.
+
+**Without a connection (experimental).** The connect form offers the same two routes under the form, for when
+no server is running or you have no token. **Explore sample data** opens the sample mode described below, and
+leaving it returns to the form with what you typed. **Capture a run** shows the plain `nova capture` command, the
+next steps and the access each step needs. Neither sends a request to the API, and neither is given the token or the
+server address. Both are files of the dashboard, loaded when you press the button; if they cannot be loaded, the
+form stays and says so.
 
 The capture guide itself shows no sample data. Keyboard and screen-reader behaviour: every control has a
 visible label, the capture levels form a radio group (arrow keys move between them), copy and re-check

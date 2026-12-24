@@ -10,6 +10,7 @@ import {
   buildCaptureCommand,
   type CaptureLevelId,
 } from './captureCommand';
+import { LeastPrivilege, NextSteps } from './FirstSteps';
 
 // Sample mode and its synthetic records load only when the user asks for them.
 const SampleExplorer = lazy(() => import('./sample/SampleExplorer'));
@@ -341,22 +342,19 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
 
       <div className="border-t border-[var(--color-border)] pt-3">
         <h3 className="text-sm font-medium text-[var(--color-text)]">After your first run</h3>
-        <ul className="mt-2 space-y-2 text-xs leading-relaxed text-[var(--color-text-muted)]">
-          <li>
-            <strong className="text-[var(--color-text)]">Inspect</strong> it in the{' '}
-            <button type="button" onClick={() => onNavigate('runs')} className={`text-[var(--color-accent)] underline ${FOCUS_RING}`}>Runs tab</button>,
-            or read-only from the terminal: <code className="font-mono">nova replay --mode forensic &lt;run-id&gt;</code>
-          </li>
-          <li>
-            <strong className="text-[var(--color-text)]">Compare</strong> two runs in the{' '}
-            <button type="button" onClick={() => onNavigate('diff')} className={`text-[var(--color-accent)] underline ${FOCUS_RING}`}>Diff tab</button>,
-            or <code className="font-mono">nova diff &lt;run-a&gt; &lt;run-b&gt;</code>
-          </li>
-          <li>
-            <strong className="text-[var(--color-text)]">Verify</strong> a sealed capsule offline with{' '}
-            <code className="font-mono">nova verify &lt;capsule-dir&gt;</code>. A capsule is sealed only when NovaSeal is configured; an unsealed capsule has no seal to verify.
-          </li>
-        </ul>
+        <NextSteps
+          capsuleDir={argumentDir}
+          runsTab={<button type="button" onClick={() => onNavigate('runs')} className={`text-[var(--color-accent)] underline ${FOCUS_RING}`}>Runs tab</button>}
+          diffTab={<button type="button" onClick={() => onNavigate('diff')} className={`text-[var(--color-accent)] underline ${FOCUS_RING}`}>Diff tab</button>}
+        />
+        <p className="mt-2 text-xs text-[var(--color-text-faint)]">
+          RUN_ID, RUN_A and RUN_B stand for the run ids that nova capture prints.
+        </p>
+      </div>
+
+      <div className="border-t border-[var(--color-border)] pt-3">
+        <h3 className="text-sm font-medium text-[var(--color-text)]">Give each step only the access it needs</h3>
+        <LeastPrivilege />
       </div>
     </section>
   );
