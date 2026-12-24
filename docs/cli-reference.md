@@ -5037,7 +5037,10 @@ nova evidence attest-replay <capsule> --key ed25519.pem --mode exact --certify -
 **What the completeness assertion does and does not say.** `capture_level` is
 the level `capsule.yaml` records (an import records it under `metadata`), and
 `unknown` when it records none. `dropped_counts`
-comes from the capsule's `capture-health.json`. An empty map means no drop was
+comes from the capsule's `capture-health.json`. `active_hooks` is the manifest's
+`metadata.wire_capture_hooks` (experimental): the hooks that the processes of a `nova capture`
+workload reported, not verified. It is empty when none was reported and for capsules that do not
+record it (older ones, `@agent` and adapters). An empty `dropped_counts` means no drop was
 *counted*, not that nothing was lost. It stays empty when:
 
 - the workload process was killed before it handed its counts to `nova capture`;
@@ -5069,7 +5072,9 @@ one request, and not counted again) as the importer recorded them;
 spans that never reached the importer are not in `seen`. `not_captured` lists what
 an import cannot show however many spans arrived: calls the agent did not export,
 its process, its machine and environment (`env.lock` describes the importing
-machine), files and network connections. It is empty for every other capture mode,
+machine), files and network connections. For any other capture it names model and tool calls
+when `metadata.wire_capture` says that no capture hook was active (`unavailable`,
+`not-reported`, `none-active` or `skipped-concurrent`). Otherwise it is empty,
 which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it queries no other platform unless you
 add `--mlflow-run`.

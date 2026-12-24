@@ -67,6 +67,7 @@ from novafabric.capture.tamper import (
     tamper_message,
 )
 from novafabric.capture.variant import resolve_variant_attribution
+from novafabric.capture.workload_hooks import collect_active_hooks, wire_capture_metadata
 from novafabric.cost.usage_types import usage_totals_from_model_calls
 from novafabric.mcp.exchanges import count_tool_call_lines
 from novafabric.runners import LocalRunner, RunnerJobSpec, RunnerSpec
@@ -132,8 +133,11 @@ def _host_block(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, Any]:
     return host
 
 
-def _capture_gaps(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, str]:
-    """``metadata`` entries for what this run is known not to have captured.
+def _capture_surface(
+    runner: RunnerSpec, metadata: dict[str, Any], hooks: tuple[str, ...] | None, started: bool
+) -> dict[str, str]:
+    """``metadata`` entries for which hooks were active (*hooks*, as the workload's
+    processes reported them) and what this run is known not to have captured.
 
     Without them a runner that cannot capture leaves a capsule whose zero call
     counts read as "no calls" (ADR-0272). Only fixed strings cross into the
@@ -144,6 +148,8 @@ def _capture_gaps(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, str
     if isinstance(reason, str):
         gaps["wire_capture"] = "unavailable"
         gaps["wire_capture_reason"] = reason
+    elif started:  # a workload that never ran made no call: nothing to explain
+        gaps.update(wire_capture_metadata(hooks))
     if metadata.get("capsule_sync") == "failed":
         gaps["in_pod_capsule_sync"] = "failed"
     if metadata.get("output_capture") == "incomplete":
@@ -731,6 +737,7 @@ class CaptureOrchestrator:
             capsule_dir, run_id, exit_code, masked=self._masking_pipeline is not None
         )
         _event_recorder.record_tampered(tamper.health_entries())
+        active_hooks = collect_active_hooks(capsule_dir)
 
         if stdout_bytes:
             writer.write_bytes("outputs/stdout.txt", stdout_bytes)
@@ -848,9 +855,12 @@ class CaptureOrchestrator:
             "mutating_tool_count": 0,
             "exit_code": exit_code,
         }
-        gaps = _capture_gaps(self._runner, runner_result.runner_metadata)
-        if gaps:
-            manifest["metadata"] = gaps
+        surface = _capture_surface(
+            self._runner, runner_result.runner_metadata, active_hooks,
+            started=runner_result.runner_status != "failed_setup",
+        )
+        if surface:
+            manifest["metadata"] = surface
         # ADR-0126: additive optional deployment-context tag. Absent when no
         # explicit source supplied it — the manifest is byte-compatible with
         # pre-ADR-0126 capsules in that case.
@@ -1009,6 +1019,7 @@ class CaptureOrchestrator:
             from novafabric.capture.workload_health import merge_workload_drops
 
             merge_workload_drops(capsule_dir, _event_recorder)
+            collect_active_hooks(capsule_dir)  # a late report is evidence of nothing here
             _health_seen.append(_event_recorder.drop_counts)
             _event_recorder.finalize_health()
 

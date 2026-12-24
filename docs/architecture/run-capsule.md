@@ -312,6 +312,24 @@ so every key a writer adds must be registered in all three schema copies
 `tests/capture/test_event_stream_refs_schema.py` checks the event-stream refs
 against the orchestrator and validates a real capture end to end.
 
+### Which hooks were active (experimental)
+
+`nova capture` cannot see into the workload's interpreter, so each Python process that loads the
+hooks writes their names to a hidden `.capture-hooks.workload.<pid>-<random>.json`.
+`nova capture` merges and deletes these files before it writes the manifest
+(`capture/workload_hooks.py`). The result is a string in the free-form `metadata`, so the schema
+is unchanged:
+
+- `wire_capture_hooks`: the hooks at least one process had in place. An SDK hook is listed only
+  when the SDK's method is really patched. A third-party hook is listed as `plugin`.
+- `wire_capture: not-reported` or `none-active`, with `wire_capture_reason`, when there is none.
+  A call count of `0` then does not mean that no call was made.
+
+A runner that knows it loads no hooks (Kubernetes) writes `wire_capture: unavailable` instead. A
+workload that never started gets no entry. The reports come from the recorded process, so they
+are untrusted: only the known names are accepted, and nothing shows that a listed hook saw every
+call.
+
 ### The `host` block
 
 **Works today (since v0.105.0; v0.104.0 adapter and decorator capsules still carry
