@@ -1,9 +1,11 @@
 """Tests for examples/ray-serve-capture (experimental). Loopback only; Ray is optional."""
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -11,7 +13,7 @@ import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -34,17 +36,22 @@ client = _load("client")
 class _Handler(BaseHTTPRequestHandler):
     """The synthetic behaviour of server.py on a standard-library server."""
 
+    served = 0
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
 
     def do_POST(self) -> None:  # noqa: N802
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).served += 1
+        request_id = f"id-{self.served}"
         if payload["model"] == synthetic.MODEL_SLOW:
             time.sleep(synthetic.SLOW_SECONDS)
         try:
             if payload.get("stream"):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
+                self.send_header("X-Request-ID", request_id)
                 self.end_headers()
                 for chunk in synthetic.sse_chunks(payload):
                     self.wfile.write(chunk)
@@ -56,6 +63,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Request-ID", request_id)
             self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -64,6 +72,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def base_url() -> Iterator[str]:
+    _Handler.served = 0
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -89,11 +98,13 @@ def test_registry_keeps_default_patterns_and_matches_only_the_local_port() -> No
     assert registry.gen_ai_system("http://127.0.0.1:8100/v1/chat/completions") == (
         registry_module.SYSTEM
     )
+    assert registry.is_known("http://127.0.0.1:8100/receipts/v1/chat/completions")
     assert registry.is_known("https://api.openai.com/v1/chat/completions")
     for other in (
         "http://127.0.0.1:81000/v1/chat/completions",
         "http://example.invalid/?u=http://127.0.0.1:8100/v1/",
         "http://127.0.0.1:8100/-/healthz",
+        "http://127.0.0.1:8100/other/v1/chat/completions",
     ):
         assert not registry.is_known(other), other
 
@@ -147,6 +158,141 @@ def test_capture_records_one_call_per_scenario(tmp_path: Path, base_url: str) ->
     ]
     assert len(calls) == len(client.SCENARIOS)
     assert sorted(c["status"] for c in calls) == ["error", "error", "success", "success", "success"]
+    # What demo.py joins to the receipts: the id each answer carried, none for the timeout.
+    assert sorted(_load("demo").response_ids(capsule)) == ["id-1", "id-2", "id-4", "id-5"]
+
+
+def test_the_demo_reads_only_finished_receipts(tmp_path: Path) -> None:
+    demo = _load("demo")
+
+    def manifest(name: str, text: str) -> None:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "capsule.yaml").write_text(text, encoding="utf-8")
+
+    def receipt(request_id: str) -> str:
+        return json.dumps({
+            "status": "partial", "metadata": {"partial_reason": "cancelled"},
+            "extensions": {demo.FACET: {"request_id": request_id, "replica_id": "r1"}},
+        })
+
+    manifest("a", receipt("one"))
+    manifest("b", receipt(demo.START_ID))
+    manifest("c", '{"status": "succ')
+    manifest("d", json.dumps({"status": "success", "extensions": {}}))
+    (tmp_path / "e").mkdir()
+    one = {"status": "partial", "reason": "cancelled", "request_id": "one", "replica_id": "r1"}
+    seen: dict[Path, Any] = {}
+    assert demo.read_receipts(tmp_path, seen) == [one]
+    (tmp_path / "c" / "capsule.yaml").write_text(receipt("two"), encoding="utf-8")
+    assert demo.read_receipts(tmp_path, seen) == [one, one | {"request_id": "two"}]
+
+
+def test_the_latency_table_compares_medians_of_the_repeats() -> None:
+    demo = _load("demo")
+    p50 = dict(zip(demo.MODES, ([1.0, 9.0, 2.0], [3.0, 4.0, 3.0], [1.0, 1.0, 1.0]), strict=True))
+    table = demo.compare(
+        {mode: [{"p50_ms": v, "p95_ms": v * 2} for v in values] for mode, values in p50.items()}
+    ).splitlines()
+    assert table[2:] == [
+        "| no capture | 3 | 2.00 (1.00 to 9.00) | 4.00 (2.00 to 18.00) |  |",
+        "| nova capture on the client | 3 | 3.00 (3.00 to 4.00) | 6.00 (6.00 to 8.00) "
+        "| +1.00 ms (+50%) |",
+        "| receipts in the replica | 3 | 1.00 (1.00 to 1.00) | 2.00 (2.00 to 2.00) "
+        "| -1.00 ms (-50%) |",
+    ]
+
+
+def test_a_failed_check_fails_the_demo() -> None:
+    check = _load("demo").Checks()
+    assert not check.passed  # nothing was checked
+    check("one", True)
+    assert check.passed
+    check("two", False)
+    check("three", True)
+    assert not check.passed
+
+
+def test_the_demo_says_that_ray_is_missing(tmp_path: Path) -> None:
+    code = (
+        "import sys, runpy; sys.modules['ray'] = None; "
+        f"sys.argv = ['demo.py', '--out', {str(tmp_path / 'out')!r}]; "
+        f"runpy.run_path({str(EXAMPLE / 'demo.py')!r}, run_name='__main__')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path, timeout=60
+    )
+    assert result.returncode == 77, result.stdout + result.stderr
+    assert "Ray Serve is not installed" in result.stdout
+    assert not (tmp_path / "out").exists()
+
+
+def _ray_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The three calls that build_app makes; the deployment's class is handed back."""
+    def deployment(**_: Any) -> Any:
+        return lambda cls: SimpleNamespace(bind=lambda: cls)
+
+    serve = SimpleNamespace(deployment=deployment)
+    monkeypatch.setitem(sys.modules, "ray", SimpleNamespace(serve=serve))
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+
+
+def _status(app: Any, path: str) -> int:
+    from starlette.requests import Request
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": json.dumps(client.request_body("synthetic-ok"))
+                .encode()}
+
+    scope = {
+        "type": "http", "method": "POST", "path": path, "headers": [], "query_string": b"",
+        "server": ("127.0.0.1", 8100), "scheme": "http",
+    }
+    return int(asyncio.run(app()(Request(scope, receive))).status_code)
+
+
+def test_only_the_application_with_receipts_answers_under_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ray Serve sends /receipts/... to "/" until its proxy knows the route: a 200 from
+    there told the demo that the receipts were ready, and its first requests had none."""
+    pytest.importorskip("starlette")
+    _ray_stub(monkeypatch)
+    server = _load("server")
+    path = "/v1/chat/completions"
+    plain, receipts = server.build_app(), server.build_app(tmp_path / "receipts")
+    assert (_status(plain, path), _status(plain, f"/receipts{path}")) == (200, 404)
+    assert _status(receipts, f"/receipts{path}") == 200
+    from novafabric.adapters.ray_serve import flush
+
+    assert flush(60)
+    assert len(list((tmp_path / "receipts").glob("*/capsule.yaml"))) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_the_server_stops_on_sigint_when_it_was_started_with_it_ignored(tmp_path: Path) -> None:
+    """As a background shell starts it."""
+    code = (
+        "import runpy, signal, sys, types; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+        "done = lambda **k: None; "
+        "serve = types.SimpleNamespace(start=done, run=lambda app, **k: None, "
+        "shutdown=lambda: print('serve shut down', flush=True), "
+        "deployment=lambda **k: lambda cls: types.SimpleNamespace(bind=lambda: cls)); "
+        "sys.modules['ray'] = types.SimpleNamespace(init=done, shutdown=done, serve=serve); "
+        f"sys.argv = ['server.py']; runpy.run_path({str(EXAMPLE / 'server.py')!r}, "
+        "run_name='__main__')"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, cwd=tmp_path
+    )
+    try:
+        assert process.stdout is not None
+        assert "synthetic endpoint on" in process.stdout.readline()
+        process.send_signal(signal.SIGINT)
+        output, _ = process.communicate(timeout=60)
+    finally:
+        process.kill()
+        process.wait()
+    assert (process.returncode, output) == (0, "serve shut down\n")
 
 
 def test_server_skips_cleanly_without_ray(tmp_path: Path) -> None:

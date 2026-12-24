@@ -4,7 +4,8 @@
     export NOVAFABRIC_URL_REGISTRY="$PWD/OUT.yaml"
 
 A registry override REPLACES the active registry, so this copies every active pattern and adds
-one in front of them: ``http://127.0.0.1:<port>/v1/``, scheme, host, port and path pinned.
+one in front of them: ``http://127.0.0.1:<port>/v1/`` (also under ``/receipts``, see
+``server.py --receipts``), scheme, host, port and path pinned.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ SYSTEM = "ray.serve.synthetic"
 def demo_registry(port: int) -> UrlRegistry:
     base = load_url_registry()
     entry = UrlRegistryEntry(
-        match=rf"^http://127\.0\.0\.1:{int(port)}/v1/",
+        match=rf"^http://127\.0\.0\.1:{int(port)}/(?:receipts/)?v1/",
         match_kind="regex",
         gen_ai_system=SYSTEM,
         notes="Local synthetic Ray Serve demo endpoint.",
