@@ -10,6 +10,7 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from novafabric._bounded_yaml import BoundedSafeLoader
+from novafabric._decode_error import without_document
 from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetSpec, AssetStatus, AssetType, BaseAssetSpec
 
@@ -142,7 +143,7 @@ def validate_spec(yaml_path: Path) -> BaseAssetSpec:
             + str(exc).replace(str(yaml_path), yaml_path.name),
             hint="Check for repeated keys, unbalanced quotes, bad indentation, or invalid "
             "characters.",
-        ) from exc
+        ) from without_document(exc)
 
     if not isinstance(data, dict):
         raise SpecValidationError(

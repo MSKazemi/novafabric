@@ -49,6 +49,7 @@ from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from novafabric._decode_error import without_document
 from novafabric.capture._ulid import new_ulid
 
 EXPERIMENT_SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
@@ -395,7 +396,7 @@ def _parse_experiment_file(path: Path) -> Experiment:
         # `nova experiment show/list/compare` instead of a named error.
         raise ExperimentError(
             f"invalid experiment record {path}: not UTF-8 text ({exc.reason} at byte {exc.start})"
-        ) from exc
+        ) from without_document(exc)
     try:
         return Experiment.model_validate_json(text)
     except ValueError as exc:

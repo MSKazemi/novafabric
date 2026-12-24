@@ -45,6 +45,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from novafabric import _paths as _nf_paths
+from novafabric._decode_error import without_document
 from novafabric._safe_path import capsule_ref_path, in_store_tombstones, is_safe_path_segment
 from novafabric.compliance.pii.manifest import RedactionManifest
 from novafabric.pii.dek import DEKStore, DEKSubjectRecord
@@ -181,7 +182,7 @@ def _load_manifest(manifest_path: Path) -> RedactionManifest:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
         raise ManifestInvalidError(
             f"Cannot parse redaction manifest at {manifest_path}: {exc}"
-        ) from exc
+        ) from without_document(exc)
 
 
 def _resolve_capsule(

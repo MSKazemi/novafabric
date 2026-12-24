@@ -58,6 +58,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric._decode_error import without_document
 from novafabric.capture._ulid import new_ulid
 from novafabric.registry import labels as _labels
 from novafabric.registry.labels import (
@@ -1264,7 +1265,7 @@ def _read_policy_source(path: Path) -> str:
     try:
         return b"".join(chunks).decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise ValueError(f"not UTF-8 text (byte {exc.start})") from exc
+        raise ValueError(f"not UTF-8 text (byte {exc.start})") from without_document(exc)
 
 
 def _policy_gate(record: dict[str, Any], approver: str) -> tuple[bool, str]:

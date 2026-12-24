@@ -22,6 +22,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from novafabric import _bounded_yaml
+from novafabric._decode_error import without_document
 
 DEFAULT_TIMEOUT_MS = 50
 DEFAULT_MAX_INPUT_BYTES = 65536
@@ -136,7 +137,7 @@ def load_masking_config(path: Path) -> MaskingConfig:
         # as a traceback instead of the fail-closed configuration error.
         raise MaskingConfigError(
             f"masking config {path} is not valid UTF-8 (byte offset {exc.start})"
-        ) from exc
+        ) from without_document(exc)
     try:
         data = _bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:

@@ -54,6 +54,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.errors import QueryError
@@ -398,7 +399,7 @@ def read_trajectory(capsule: Path) -> list[dict[str, Any]]:
             "capsule"
         ) from exc
     except UnicodeDecodeError as exc:
-        raise CollectError(f"{path}: not UTF-8 text ({exc})") from exc
+        raise CollectError(f"{path}: not UTF-8 text ({exc})") from without_document(exc)
     except OSError as exc:
         raise CollectError(f"{path}: unreadable ({type(exc).__name__}: {exc})") from exc
     calls: list[dict[str, Any]] = []

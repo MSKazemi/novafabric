@@ -45,6 +45,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from novafabric import _bounded_yaml
+from novafabric._decode_error import without_document
 
 log = logging.getLogger(__name__)
 
@@ -181,7 +182,9 @@ def load_catalog_file(path: Path) -> PricingCatalog:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        raise PricingCatalogError(f"cannot read pricing catalog {path}: {exc}") from exc
+        raise PricingCatalogError(
+            f"cannot read pricing catalog {path}: {exc}"
+        ) from without_document(exc)
     suffix = path.suffix.lower()
     try:
         if suffix == ".json":

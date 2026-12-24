@@ -66,6 +66,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._decode_error import without_document
 from novafabric._hashutil import sha256_prefixed
 from novafabric._safe_path import (
     PathEscapeError,
@@ -692,7 +693,7 @@ def export_science_rocrate(
     try:
         carrier_doc = json.loads(members[_METADATA_NAME])
     except ValueError as exc:
-        raise CrateCarrierError(f"carrier metadata is not JSON: {exc}") from exc
+        raise CrateCarrierError(f"carrier metadata is not JSON: {exc}") from without_document(exc)
 
     doc = build_science_metadata(
         carrier_doc,

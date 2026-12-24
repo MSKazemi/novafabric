@@ -37,6 +37,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509 import load_der_x509_certificate, load_pem_x509_certificate
 
+from novafabric._decode_error import without_document
+
 if TYPE_CHECKING:
     from novafabric.trust.novaseal.signing_backend import SigningBackend
 
@@ -583,7 +585,7 @@ def _verify_envelope(
     except (ValueError, RecursionError) as exc:
         # ValueError: JSONDecodeError, non-UTF-8 bytes, or an integer longer than
         # Python converts; RecursionError: nested deeper than the decoder allows.
-        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from exc
+        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from without_document(exc)
 
     # A malformed envelope is a failed verification, never a crash of every
     # verifier (review trust-evidence-03).
@@ -680,5 +682,5 @@ def extract_payload(envelope_bytes: bytes) -> bytes:
     try:
         env = json.loads(envelope_bytes)
     except (ValueError, RecursionError) as exc:
-        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from exc
+        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from without_document(exc)
     return _b64_decode(env.get("payload", ""))

@@ -46,6 +46,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, utils
 from pydantic import BaseModel, Field
 
+from novafabric._decode_error import without_document
 from novafabric.trust.delegation import (
     DelegationChain,
     DelegationError,
@@ -136,7 +137,7 @@ def _json_object(segment: str, what: str) -> dict[str, Any]:
         # A lone surrogate escape parses but cannot be written out again.
         json.dumps(value, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError) as exc:
-        raise DelegationTokenError(f"token {what} is not valid JSON") from exc
+        raise DelegationTokenError(f"token {what} is not valid JSON") from without_document(exc)
     if not isinstance(value, dict):
         raise DelegationTokenError(f"token {what} is not a JSON object")
     return value

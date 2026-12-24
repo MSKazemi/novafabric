@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
+from novafabric._decode_error import without_document
 from novafabric.capture._ulid import new_ulid
 from novafabric.events.hygiene import redact_url, sanitize_stored_error
 from novafabric.events.model import EventType
@@ -425,7 +426,7 @@ def resolve_delivery_target(
     except (OSError, UnicodeError) as exc:
         raise InvalidWebhookUrlError(
             f"webhook host {host!r} could not be resolved; nothing was sent"
-        ) from exc
+        ) from without_document(exc)
     addresses: list[str] = []
     for info in infos:
         addr = str(info[4][0])

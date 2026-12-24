@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._decode_error import without_document
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._seal_guard import (
     CapsuleSealInvalidError,
@@ -161,7 +162,9 @@ def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
         data = _bounded_yaml.safe_load(raw.decode("utf-8"))
     # RecursionError: nesting deeper than the YAML composer follows.
     except (UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
-        raise CorruptCapsuleError(f"unparseable capsule.yaml in {capsule_dir}: {exc}") from exc
+        raise CorruptCapsuleError(
+            f"unparseable capsule.yaml in {capsule_dir}: {exc}"
+        ) from without_document(exc)
     if not isinstance(data, dict):
         raise CorruptCapsuleError(f"capsule.yaml in {capsule_dir} is not a mapping")
     return data
@@ -302,7 +305,9 @@ def _read_stream(
             record = json.loads(line)
         # RecursionError: nesting deeper than the JSON parser follows.
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-            raise CorruptCapsuleError(f"{spec.name} line {lineno} is not JSON") from exc
+            raise CorruptCapsuleError(
+                f"{spec.name} line {lineno} is not JSON"
+            ) from without_document(exc)
         if not isinstance(record, dict):
             raise CorruptCapsuleError(f"{spec.name} line {lineno} is not a JSON object")
         parsed.append((lineno, line, record))

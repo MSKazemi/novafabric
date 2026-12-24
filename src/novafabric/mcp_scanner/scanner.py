@@ -7,6 +7,7 @@ from typing import Any
 import yaml
 
 from novafabric import _bounded_yaml
+from novafabric._decode_error import without_document
 from novafabric.mcp_scanner.models import RiskFinding, ScanReport, ToolRiskSummary
 from novafabric.mcp_scanner.risk_rules import (
     ALL_RULES,
@@ -164,7 +165,8 @@ class RiskScanner:
         """
         try:
             text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
+        except UnicodeDecodeError as exc:
+            without_document(exc)  # it stays behind as the context
             raise ManifestError(f"{path.name} is not UTF-8 text") from None
         except OSError as exc:
             raise ManifestError(f"{path.name} cannot be read: {exc.strerror}") from None

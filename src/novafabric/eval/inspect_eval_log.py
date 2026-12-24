@@ -54,6 +54,7 @@ from novafabric._capsule_fs import (
     refuse_capsule_links,
     replace_capsule_file,
 )
+from novafabric._decode_error import without_document
 from novafabric._json_depth import NestingTooDeepError, check_nesting
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capsule._manifest_write import is_sealed
@@ -203,7 +204,7 @@ def _json(data: bytes, name: str) -> Any:
     except NestingTooDeepError as exc:
         raise InspectLogError(f"{name}: {exc}") from exc
     except (ValueError, RecursionError) as exc:
-        raise InspectLogError(f"{name} is not valid JSON") from exc
+        raise InspectLogError(f"{name} is not valid JSON") from without_document(exc)
 
 
 def _scan(name: str, data: bytes) -> list[str]:

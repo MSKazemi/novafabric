@@ -64,6 +64,7 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     read_required_capsule_text,
 )
+from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
@@ -4234,7 +4235,7 @@ def create_app(
                     where="evidence bundle verify",
                     message=f"Bundle '{bundle_id}' is not a valid ZIP",
                 )
-            ) from exc
+            ) from without_document(exc)
 
         errors = check.outcome.problems() + check.timestamp_errors
         # Only runs a verified run statement signs are reported or looked up
@@ -11755,7 +11756,7 @@ def create_app(
             raise HTTPException(
                 status_code=500,
                 detail=client_error_text(exc, where="POST /api/compliance/export/c2pa"),
-            ) from exc
+            ) from without_document(exc)
 
     # ---------- GDPR RoPA export (nova export-ropa — cap-007) ----------
 
@@ -14978,7 +14979,9 @@ def _proof_document(
             ).decode("utf-8")
         proof = json.loads(text)
     except (ValueError, RecursionError, CapsuleEntryError) as exc:
-        raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL) from exc
+        raise HTTPException(
+            status_code=422, detail=_UNUSABLE_PROOF_DETAIL
+        ) from without_document(exc)
     if not isinstance(proof, dict):
         raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL)
     return proof

@@ -19,6 +19,7 @@ import json
 import re
 from typing import Any
 
+from novafabric._decode_error import without_document
 from novafabric.envelope.models import EventEnvelope
 
 _SPEC_VERSION = "1.0"
@@ -147,7 +148,9 @@ def _payload_from_base64(encoded: Any) -> dict[str, Any]:
     try:
         payload = json.loads(base64.b64decode(encoded, validate=True))
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"data_base64 does not hold base64-encoded JSON: {exc}") from exc
+        raise ValueError(
+            f"data_base64 does not hold base64-encoded JSON: {exc}"
+        ) from without_document(exc)
     if not isinstance(payload, dict):
         raise ValueError("data_base64 must hold a JSON object")
     return payload
