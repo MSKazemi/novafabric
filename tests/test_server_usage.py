@@ -283,6 +283,25 @@ class TestLedgerStore:
         assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 0
         assert self._delete(db_path, "r-old", _dt(2026, 9)) is None
 
+    def test_replay_that_prunes_its_own_ledger_row_is_not_counted_again(
+        self, db_path: Path
+    ) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        assert self._upload(db_path, "r-old", 100, _dt(2026, 6)) == 0  # first write of June
+        for totals in (usage.all_time_totals, usage.lifetime_totals):
+            assert totals(db_path=db_path)["default"] == {METRIC_CAPSULES: 1, METRIC_BYTES: 100}
+        self._delete(db_path, "r-old", _dt(2026, 6))
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 0
+
+    def test_re_upload_that_prunes_the_deleted_lifetime_is_counted(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        self._delete(db_path, "r-old", _dt(2026, 2))
+        assert self._upload(db_path, "r-old", 40, _dt(2026, 9)) == 2  # prunes both rows first
+        assert self._upload(db_path, "r-old", 40, _dt(2027, 3)) == 0  # its replay, pruned too
+        assert usage.all_time_totals(db_path=db_path)["default"] == {
+            METRIC_CAPSULES: 1, METRIC_BYTES: 40,
+        }
+
     def test_old_capsule_deleted_and_re_uploaded_is_metered_again(self, db_path: Path) -> None:
         self._upload(db_path, "r-old", 100, _dt(2026, 1))
         self._upload(db_path, "r-new", 7, _dt(2026, 6))

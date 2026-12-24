@@ -489,7 +489,8 @@ def record_entries(
     Idempotency: an entry whose ``(metric, ref)`` already exists inserts zero
     rows (``INSERT OR IGNORE`` against the partial unique index) and its
     counter update is skipped — a replayed increment is a no-op (spec,
-    normative). Returns the number of entries actually recorded.
+    normative), also after retention moved the first row to
+    ``usage_pruned_uploads``. Returns the number of entries actually recorded.
 
     The first write of a new period lazily finalizes the previous period's
     counters into ``usage_rollups`` and prunes retention (spec D4). A late
@@ -539,6 +540,12 @@ def record_entries_in_transaction(
     period = _booking_period(conn, now_dt)  # after the finalize, which took the lock
     recorded = 0
     for e in entries:
+        # A replay whose ledger row is pruned, perhaps by the prune just above. A
+        # re-upload after a metered delete has a ref of its own, so it is not one.
+        if e.amount > 0 and conn.execute(
+            "SELECT 1 FROM usage_pruned_uploads WHERE metric = ? AND ref = ?", (e.metric, e.ref)
+        ).fetchone():
+            continue
         cur = conn.execute(
             "INSERT OR IGNORE INTO usage_ledger"
             " (ledger_id, org, workspace, metric, amount, ref, period,"
@@ -643,8 +650,6 @@ def record_capsule_upload(
     try:
         latest, reversed_ = _latest_lifetime(conn, run_id)
         ref = _lifetime_ref(run_id, latest + 1 if reversed_ or latest == 0 else latest)
-        if conn.execute("SELECT 1 FROM usage_pruned_uploads WHERE ref = ?", (ref,)).fetchone():
-            return 0  # a replay, though the ledger row that would absorb it is pruned
     finally:
         conn.close()
     entries = [
