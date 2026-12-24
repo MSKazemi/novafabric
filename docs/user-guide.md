@@ -2564,7 +2564,8 @@ unchanged.)
   [opted in](api-reference.md#cross-origin-dashboards-development-cors) with `NOVAFABRIC_SERVE_DEV_CORS=1`
 - Every write action is confirm-gated and audit-logged
 
-Stop the server with `Ctrl+C`. The session token is invalidated on stop.
+Stop the server with `Ctrl+C`. The session token is kept: a server started again with the
+same `NOVAFABRIC_HOME` accepts it.
 
 **Status: experimental.** The dashboard API (endpoint shapes, field names)
 may change between minor versions.
