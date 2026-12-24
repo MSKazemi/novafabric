@@ -49,7 +49,7 @@ from novafabric.backup.verify import read_manifest
 from novafabric.object_capsule_store._failure import (
     NO_ANSWERS_TO_STOP,
     store_failure_text,
-    store_gave_no_answer,
+    store_is_failing,
 )
 from novafabric.object_capsule_store.worm.base import WormAdapter
 
@@ -320,7 +320,7 @@ def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> Restore
             failures.append(f"{label}: a commit cannot be read ({type(exc).__name__})")
             continue
         except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
-            unanswered = unanswered + 1 if store_gave_no_answer(exc) else 0
+            unanswered = unanswered + 1 if store_is_failing(exc) else 0
             if unanswered < NO_ANSWERS_TO_STOP:
                 failures.append(f"{label}: {_not_read(exc)}")
                 continue
@@ -364,7 +364,7 @@ def _rebuild_metadata(
     target = home / _REBUILT_DB
     total = 0
     warnings: list[str] = []
-    for tenant in listing.tenants:
+    for number, tenant in enumerate(listing.tenants, start=1):
         try:
             report = rebuild_metadata_db(adapter, tenant.tenant, target_db=str(target))
         except RebuildListingError as exc:
@@ -382,7 +382,11 @@ def _rebuild_metadata(
             )
         total += report.capsules_found
         if report.store_lost:  # the next tenant is in the same store
-            warnings = [*report.integrity_warnings, *warnings]
+            lost, *others = report.integrity_warnings
+            if later := listing.tenants[number:]:
+                runs = sum(len(t.runs) for t in later)
+                lost += f", nor {runs} run(s) of {len(later)} later tenant(s)"
+            warnings = [lost, *others, *warnings]
             break
         warnings.extend(report.integrity_warnings)
     if warnings:
@@ -399,13 +403,19 @@ def _rebuild_metadata(
     )
 
 
+_SAMPLE_STEP = "verify-capsule-sample"
+
+
+def _sample_failed(failures: list[str]) -> RestoreStepResult:
+    return RestoreStepResult(name=_SAMPLE_STEP, ok=False, detail="; ".join(failures[:3]))
+
+
 def _sample_capsules(
     adapter: WormAdapter, listing: ObjectStoreListing, sample: int
 ) -> RestoreStepResult:
     from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
     from novafabric.object_capsule_store.rebuild import verify_capsule
 
-    name = "verify-capsule-sample"
     writer = ManifestChainWriter(adapter)
     checked = 0
     unanswered = 0  # reads in a row
@@ -418,16 +428,18 @@ def _sample_capsules(
                 commits = writer.read_chain(tenant.tenant, run.run_id, verify_integrity=False)
             except ValueError as exc:
                 unanswered = 0
+                checked += 1
                 failures.append(
                     f"{tenant.tenant}/{run.run_id}: a commit cannot be read "
                     f"({type(exc).__name__})"
                 )
                 continue
             except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
-                unanswered = unanswered + 1 if store_gave_no_answer(exc) else 0
+                unanswered = unanswered + 1 if store_is_failing(exc) else 0
                 if unanswered == NO_ANSWERS_TO_STOP:
-                    detail = f"{_store_lost(exc)}; {checked} capsule payload(s) tried before that"
-                    return RestoreStepResult(name=name, ok=False, detail=detail)
+                    lost = f"{_store_lost(exc)}; {checked} read(s) tried before that"
+                    return _sample_failed([lost, *failures])
+                checked += 1  # or a sample of one would go through all runs
                 failures.append(f"{tenant.tenant}/{run.run_id}: {_not_read(exc)}")
                 continue
             unanswered = 0
@@ -439,18 +451,18 @@ def _sample_capsules(
                 result = verify_capsule(adapter, commit.capsule_uri, commit.capsule_sha256)
                 unanswered = unanswered + 1 if result.no_answer else 0
                 if unanswered == NO_ANSWERS_TO_STOP:
-                    detail = (
+                    lost = (
                         f"the object store failed: {commit.capsule_uri}: {result.error}; "
-                        f"{checked} capsule payload(s) tried before that"
+                        f"{checked} read(s) tried before that"
                     )
-                    return RestoreStepResult(name=name, ok=False, detail=detail)
+                    return _sample_failed([lost, *failures])
                 checked += 1
                 if not result.ok:
                     failures.append(f"{commit.capsule_uri}: {result.error}")
         if checked >= sample:
             break
     if failures:
-        return RestoreStepResult(name=name, ok=False, detail="; ".join(failures[:3]))
+        return _sample_failed(failures)
     return RestoreStepResult(
-        name=name, ok=True, detail=f"{checked} capsule payload(s) spot-checked ok"
+        name=_SAMPLE_STEP, ok=True, detail=f"{checked} capsule payload(s) spot-checked ok"
     )
