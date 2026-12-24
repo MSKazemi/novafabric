@@ -93,6 +93,12 @@ REVIEWED: dict[str, str] = {
     "serve/app.py::register_asset_endpoint::SpecValidationError": (
         "the validator's sentence about the submitted spec"
     ),
+    "serve/app.py::register_asset_from_yaml_endpoint::SpecValidationError": (
+        "the validator's sentence about the submitted spec"
+    ),
+    "serve/app.py::register_asset_from_yaml_endpoint::VersionReuseError": (
+        "the registry's own refusal: the submitted name and version, and a label's name"
+    ),
     "serve/app.py::rollback_asset_endpoint::PromotionBlockedError": (
         "its public_message is answered"
     ),
@@ -184,6 +190,12 @@ REVIEWED: dict[str, str] = {
     "serve/safe_errors.py::_refuse_broken_seal::BaseException": (
         "compared with the known seal reasons"
     ),
+    "serve/safe_errors.py::redacted_exception_text::BaseException": (
+        "makes the redacted text for the server log"
+    ),
+    "serve/validation_errors.py::_handler::RequestValidationError": (
+        "what is wrong in the submitted request, bounded"
+    ),
     "serve/topology/ads_encoder.py::validate::Exception": (
         "checks a batch this server made; no route calls it"
     ),
@@ -228,6 +240,9 @@ REVIEWED: dict[str, str] = {
     "server/config.py::_require_readable_file::OSError": (
         "read at start-up, before anything is answered"
     ),
+    "server/config.py::_revalidate_after_overrides::PydanticValidationError": (
+        "read at start-up, before anything is answered"
+    ),
     "server/deprecation.py::deprecated::DeprecationWindowError": (
         "raised while the routes are built; not answered"
     ),
@@ -236,10 +251,10 @@ REVIEWED: dict[str, str] = {
     ),
     "server/errors.py::validation_error_handler::ValidationError": "the route's own sentence",
     "server/ingest.py::_open_member::_CORRUPT_MEMBER_ERRORS": (
-        "zipfile's sentence about the caller's own archive"
+        "the text of zipfile, zlib or lzma about the caller's own archive"
     ),
     "server/ingest.py::_read_member_chunk::_CORRUPT_MEMBER_ERRORS": (
-        "zipfile's sentence about the caller's own archive"
+        "the text of zipfile, zlib or lzma about the caller's own archive"
     ),
     "server/observability.py::check::OSError": "kept to log a change of state; not answered",
     "server/routes/assets.py::create_asset::SpecValidationError": (
@@ -283,36 +298,91 @@ REVIEWED: dict[str, str] = {
 SAFE_CALLS = frozenset({"client_error_text", "withheld_text", "redacted_exception_text"})
 LOGGERS = frozenset({"logger", "_logger", "log", "_log", "logging"})
 #: Attributes that hold an error's text or a part of it.
-TEXT_ATTRIBUTES = frozenset({"args", "message", "msg", "strerror", "filename", "reason"})
-TEXT_CALLS = frozenset({"str", "repr", "format"})
+TEXT_ATTRIBUTES = frozenset(
+    {"args", "message", "msg", "strerror", "filename", "filename2", "reason"}
+    | {"errors", "json", "doc", "object", "stderr", "output", "problem"}
+)
+#: Functions, by their last name, that make a text of the error given to them.
+TEXT_CALLS = frozenset(
+    {"str", "repr", "ascii", "format", "format_map"}
+    | {"format_exception", "format_exception_only", "print_exception"}
+)
+#: Functions with ``audit`` in the name that hand back what they are given.
+ANSWERING_AUDITS = frozenset({"_audited"})
 
 
 def _not_an_answer(call: ast.Call) -> bool:
     """True for a call that logs, audits or withholds what it is given."""
     name = ast.unparse(call.func)
     last = name.rpartition(".")[2]
+    if last in ANSWERING_AUDITS:
+        return False
     return last in SAFE_CALLS or name.partition(".")[0] in LOGGERS or "audit" in name.lower()
 
 
-def _raw_uses(node: ast.AST, var: str) -> Iterator[ast.AST]:
-    """Each place under *node* that takes the text of the error *var*."""
+def _aliases(body: list[ast.stmt], var: str) -> set[str]:
+    """*var* and every name that *body* gives to the same error (``problem = exc``)."""
+    names = {var}
+    nodes = [node for statement in body for node in ast.walk(statement)]
+    while True:
+        found = set(names)
+        for node in nodes:
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr):
+                targets, value = [node.target], node.value
+            else:
+                continue
+            if value is not None and _is_one_of(value, names):
+                found |= {t.id for t in targets if isinstance(t, ast.Name)}
+        if found == names:
+            return names
+        names = found
+
+
+def _is_one_of(node: ast.AST, names: set[str]) -> bool:
+    """True when *node* is the error itself, also as ``exc.__cause__`` or ``x or exc``."""
+    if isinstance(node, ast.Name):
+        return node.id in names
+    if isinstance(node, ast.Attribute):
+        return node.attr in {"__cause__", "__context__"} and _is_one_of(node.value, names)
+    if isinstance(node, ast.BoolOp):
+        return any(_is_one_of(value, names) for value in node.values)
+    if isinstance(node, ast.IfExp):
+        return _is_one_of(node.body, names) or _is_one_of(node.orelse, names)
+    if isinstance(node, ast.NamedExpr):
+        return _is_one_of(node.value, names)
+    return False
+
+
+def _formatted(node: ast.expr) -> list[ast.expr]:
+    """The values on the right of ``"..." % values``."""
+    if isinstance(node, ast.Tuple):
+        return node.elts
+    return list(node.values) if isinstance(node, ast.Dict) else [node]
+
+
+def _raw_uses(node: ast.AST, names: set[str]) -> Iterator[ast.AST]:
+    """Each place under *node* that takes the text of the error called one of *names*."""
     if isinstance(node, ast.Call):
         if _not_an_answer(node):
             return
-        if ast.unparse(node.func) in TEXT_CALLS and any(
-            isinstance(a, ast.Name) and a.id == var for a in node.args
-        ):
+        called = ast.unparse(node.func).rpartition(".")[2]
+        given = [*node.args, *(keyword.value for keyword in node.keywords)]
+        if called in TEXT_CALLS and any(_is_one_of(value, names) for value in given):
             yield node
-    if isinstance(node, ast.FormattedValue):
-        if isinstance(node.value, ast.Name) and node.value.id == var:
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        if any(_is_one_of(value, names) for value in _formatted(node.right)):
             yield node
+    if isinstance(node, ast.FormattedValue) and _is_one_of(node.value, names):
+        yield node
     if isinstance(node, ast.Attribute) and node.attr in TEXT_ATTRIBUTES:
-        if isinstance(node.value, ast.Name) and node.value.id == var:
+        if _is_one_of(node.value, names):
             yield node
-    if isinstance(node, ast.ExceptHandler) and node.name == var:
+    if isinstance(node, ast.ExceptHandler) and node.name in names:
         return  # another error of the same name; it has its own turn
     for child in ast.iter_child_nodes(node):
-        yield from _raw_uses(child, var)
+        yield from _raw_uses(child, names)
 
 
 def _error_classes(annotation: ast.expr | None) -> list[str]:
@@ -346,7 +416,8 @@ def exception_text_uses(source: str, filename: str) -> list[tuple[str, str, int]
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             function = node.name
         for var, classes, body in _sources(node):
-            lines = [use.lineno for s in body for use in _raw_uses(s, var)]  # type: ignore[attr-defined]
+            names = _aliases(body, var)
+            lines = [use.lineno for s in body for use in _raw_uses(s, names)]  # type: ignore[attr-defined]
             for name in classes:
                 last = name.rpartition(".")[2]
                 found.extend((f"{filename}::{function}::{last}", last, line) for line in lines)
@@ -387,6 +458,17 @@ def test_a_new_raw_answer_is_found() -> None:
         "return {'ok': False, 'error': f'failed: {exc!r}'}",
         "problem = exc.args[0]",
         "raise BadRequestError(repr(exc)) from exc",
+        "return {'error': 'failed: %s' % exc}",
+        "return {'error': '%s failed: %s' % (name, exc)}",
+        "return {'error': '%(why)s' % {'why': exc}}",
+        "return {'error': 'failed: {}'.format(exc)}",
+        "return {'error': 'failed: {why}'.format(why=exc)}",
+        "problem = exc\n        return {'error': f'failed: {problem}'}",
+        "first = exc\n        second = first\n        return {'error': str(second)}",
+        "cause = exc.__cause__ or exc\n        return {'error': str(cause)}",
+        "return {'error': exc.errors()}",
+        "return {'error': traceback.format_exception(exc)}",
+        "return _audited({'ok': False, 'error': str(exc)}, args)",
     ):
         for caught in ("ValueError", "(LookupError, zipfile.BadZipFile)", "SomeNewError"):
             source = f"def route():\n    try:\n        f()\n    except {caught} as exc:\n"

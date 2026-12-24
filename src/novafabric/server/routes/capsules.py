@@ -75,6 +75,7 @@ from novafabric.server.capsule_store import (
     CapsuleRejectedError,
     CapsuleStore,
     FilesystemCapsuleStore,
+    capsule_is_there,
 )
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import (
@@ -790,7 +791,7 @@ def _delete_one(
     """The work of :func:`delete_capsule`."""
     if not capsule_delete.is_valid_run_id(run_id):
         raise BadRequestError("invalid run_id")
-    if not capsule_delete.capsule_exists(capsule_dir, run_id):
+    if not capsule_is_there(capsule_dir / run_id, run_id):
         stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
         if stranded:
             logger.error("capsule %r: the only copy is stranded at %s", run_id, stranded[0])
@@ -1456,8 +1457,17 @@ def _load_manifest(cdir: Path) -> dict[str, Any]:
         raise ConflictError(text, code="capsule_file_unusable") from exc
     if text is None:
         raise NotFoundError(f"capsule.yaml not found in capsule {cdir.name}")
-    raw = _bounded_yaml.safe_load(text)
-    return dict(raw) if raw else {}
+    unusable = f"capsule.yaml of {cdir.name} is present but cannot be used"
+    try:
+        raw = _bounded_yaml.safe_load(text)
+        if not isinstance(raw, dict):
+            raise TypeError(f"capsule.yaml holds a {type(raw).__name__}, not a mapping")
+    except _bounded_yaml.YamlLimitError:
+        raise  # 422 yaml_document_refused, a text of its own
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError) as exc:
+        answer = client_error_text(exc, where="reading capsule.yaml", message=unusable)
+        raise ConflictError(answer, code="capsule_file_unusable") from exc
+    return dict(raw)
 
 
 def _capsule_summary(manifest: dict[str, Any]) -> dict[str, Any]:

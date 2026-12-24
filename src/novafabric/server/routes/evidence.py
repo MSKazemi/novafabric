@@ -40,6 +40,7 @@ from novafabric.server.capsule_store import (
     CapsuleNotStoredError,
     CapsuleStore,
     FilesystemCapsuleStore,
+    capsule_is_there,
 )
 from novafabric.server.deps import get_capsule_dir, get_capsule_store, get_db_path
 from novafabric.server.errors import (
@@ -416,7 +417,7 @@ def _export_paths(body: dict[str, Any], capsule_dir: Path) -> tuple[str, Path, P
         out_path = safe_child(_evidence_dir(), run_id, field="run_id", suffix=".zip")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
         raise BadRequestError(path_refusal(exc, field="run_id")) from exc
-    if not capsule_path.is_dir() or not (capsule_path / "capsule.yaml").is_file():
+    if not capsule_is_there(capsule_path, run_id) or not (capsule_path / "capsule.yaml").is_file():
         raise NotFoundError(f"Capsule '{run_id}' not found.")
     return run_id, capsule_path, out_path
 
