@@ -11,6 +11,7 @@ import importlib
 import logging
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from novafabric.capture.hooks._fail_open import exception_text
@@ -64,6 +65,14 @@ class RunLookup:
         return False if self.status == "not_found" else None
 
 
+def names_missing_sqlite_file(uri: str) -> bool:
+    """Whether *uri* is a SQLite store whose file is absent: MLflow would create it."""
+    scheme, _, rest = uri.strip().partition("://")
+    if scheme.lower().partition("+")[0] != "sqlite":
+        return False
+    return not Path(rest.partition("?")[0].removeprefix("/")).is_file()
+
+
 def validate_run_id(run_id: str) -> bool | None:
     """Whether *run_id* names an MLflow run: always ``None`` (not checked).
 
@@ -92,6 +101,10 @@ def lookup_run(
         return RunLookup("invalid_run_id")
     try:
         if client is None:
+            assert tracking_uri is not None
+            if names_missing_sqlite_file(tracking_uri):
+                # An empty new store would answer "no such run" for a mistyped path.
+                return RunLookup("unavailable")
             try:
                 tracking = importlib.import_module("mlflow.tracking")
             except ImportError:

@@ -55,6 +55,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
+from novafabric.adapters.mlflow import names_missing_sqlite_file
 from novafabric.events.hygiene import redact_url
 from novafabric.evidence.merkle import capsule_root
 
@@ -175,10 +176,8 @@ def _describe_source(tracking_uri: str | None) -> str | None:
 
 
 def _default_client(tracking_uri: str, **options: str) -> TrackingClient:
-    scheme, _, rest = tracking_uri.strip().partition("://")
-    if scheme.lower().partition("+")[0] == "sqlite":
-        if not Path(rest.partition("?")[0].removeprefix("/")).is_file():
-            raise MlflowLinkError("the SQLite file does not exist, and MLflow would create it")
+    if names_missing_sqlite_file(tracking_uri):
+        raise MlflowLinkError("the SQLite file does not exist, and MLflow would create it")
     try:
         tracking = importlib.import_module("mlflow.tracking")
     except ImportError as exc:

@@ -371,7 +371,7 @@ is `None`. Without a `tracking_uri` (or a `client`) nothing is looked up, and
 | `client_missing` | `None` | `mlflow` is not installed. |
 | `unauthorized`, `forbidden` | `None` | Refused with 401 or 403. |
 | `timeout`, `unreachable` | `None` | No answer in time, or the host could not be resolved or connected to. |
-| `unavailable` | `None` | Any other failure, including a 404 for the endpoint itself. |
+| `unavailable` | `None` | Any other failure, including a 404 for the endpoint itself and a SQLite file that does not exist. |
 | `identity_mismatch` | `None` | The server returned a different run. |
 
 The result and the log line hold no tracking URI, credential or error text. MLflow decides how
