@@ -274,6 +274,8 @@ def doctor_cmd(
     # Always reported, before the hint below returns: a proposal stranded in the other
     # state location is exactly what a plain `nova doctor` should surface.
     _print_other_state_root_report()
+    if not troubleshoot:  # that report has the same finding
+        _print_knowledge_graph_report()
     if not any(
         (
             check_storage, check_scheduler, check_extras, check_tokens, check_server,
@@ -752,6 +754,19 @@ def _print_other_state_root_report() -> None:
             console.print(f"  ... and {len(capsules) - 20} more", markup=False)
         console.print("To see what would be copied (nothing is written without --apply):")
         console.print("  nova seal migrate-bundles", markup=False)
+
+
+def _print_knowledge_graph_report() -> None:
+    """Say that a server worker crashed closing the graph store; else print nothing."""
+    from novafabric.cli._troubleshoot import State, check_knowledge_graph
+
+    finding = check_knowledge_graph()
+    if finding.state is not State.UNKNOWN:
+        return
+    console.print()
+    console.print("[bold]Knowledge graph[/bold]")
+    for line in (finding.known, f"next: {finding.next_step}"):
+        console.print(line, markup=False, highlight=False, soft_wrap=True)
 
 
 def _print_legacy_token_report(*, explicit: bool) -> int | None:

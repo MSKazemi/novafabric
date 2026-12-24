@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from novafabric.cli import _troubleshoot
 from novafabric.cli._troubleshoot import State
 from novafabric.cli.main import app
+from novafabric.kg.close_crashes import record_close_crash
 
 runner = CliRunner()
 
@@ -23,7 +24,8 @@ runner = CliRunner()
 def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / ".nf"))
-    for name in ("NOVAFABRIC_BACKEND", "NOVAFABRIC_POSTGRES_DSN", "NOVAFABRIC_SEAL_CONFIG"):
+    for name in ("NOVAFABRIC_BACKEND", "NOVAFABRIC_POSTGRES_DSN", "NOVAFABRIC_SEAL_CONFIG",
+                 "NOVA_KG_PATH", "NOVAFABRIC_CAPSULE_DIR"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -105,3 +107,35 @@ def test_anything_but_yes_writes_nothing(tmp_path: Path, answer: str) -> None:
     assert result.exit_code == 1, result.output
     assert "Nothing was written." in result.output
     assert not out.exists()
+
+
+@pytest.fixture
+def graph_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    store = tmp_path / "private-name" / "g.kuzu"
+    store.parent.mkdir()
+    store.write_bytes(b"x")
+    monkeypatch.setenv("NOVA_KG_PATH", str(store))
+    return store
+
+
+def test_doctor_says_that_a_worker_crashed_closing_the_graph_store(graph_store: Path) -> None:
+    assert _troubleshoot.check_knowledge_graph().state is State.OK
+    assert "Knowledge graph" not in runner.invoke(app, ["doctor"]).output
+
+    for _ in range(2):
+        record_close_crash(graph_store)
+
+    for args in (["doctor"], ["doctor", "--troubleshoot"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert result.output.count("crashed 2 time(s) while closing the store") == 1
+        assert "private-name" not in result.output
+
+
+def test_a_damaged_crash_record_is_unknown_not_ok(graph_store: Path) -> None:
+    graph_store.with_name("g.kuzu.close-crashes.json").write_text('{"count": "many"}')
+    assert _troubleshoot.check_knowledge_graph().state is State.UNKNOWN
+
+
+def test_no_graph_store_is_absent() -> None:
+    assert _troubleshoot.check_knowledge_graph().state is State.ABSENT

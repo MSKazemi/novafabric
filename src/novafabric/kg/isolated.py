@@ -13,6 +13,13 @@ restarts. A call that returns a result ends the streak. A store locked by anothe
 process is only busy, and an operation that raises inside the worker fails only
 that call; neither counts as a failure.
 
+One death is not a failure: a write that had finished when closing the store
+crashed. A store damaged by two ``Database`` objects in one process (as before
+0.115.0) can crash there on every write, in the checkpoint Kuzu runs on close,
+with every commit already synced to its log. New workers, at most
+:data:`CLOSE_CHECK_ATTEMPTS`, then read the store; if one can, the write's result
+stands and the graph stays on. The crash is logged and counted for ``nova doctor``.
+
 :class:`IsolatedGraphQuery` runs the same workers on temporary graphs, where a
 failure fails only its own call.
 """
@@ -25,8 +32,11 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
+
+from novafabric.kg.close_crashes import record_close_crash
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +59,18 @@ CLOSE_CRASH_RETRY_S = 60.0
 CLOSE_CRASH_RETRY_MAX_S = 3600.0
 #: Failures in a row before the graph stays off until the server restarts.
 CRASH_LOOP_LIMIT = 5
+#: Workers started, one after the other, to read a store whose close crashed.
+CLOSE_CHECK_ATTEMPTS = 3
+#: The wait between two of them.
+CLOSE_CHECK_PAUSE_S = 0.5
+
+#: Logged with the store's path four times: never part of a caller-safe text.
+_RECOVERY = (
+    "If this keeps happening, stop the server, move (do not delete) %s, %s.wal, "
+    "%s.shadow and ingest_tracker.db* from the same folder somewhere safe, then run "
+    "`nova kg init --path %s` and start the server again to rebuild the graph from "
+    "your capsules."
+)
 
 
 class KGWorkerError(RuntimeError):
@@ -86,6 +108,17 @@ def _describe_store(db_path: Path) -> str:
         except OSError:
             continue  # absent, or not readable: leave it out, never fail the report
     return ", ".join(sizes) or "none"
+
+
+@dataclass(frozen=True)
+class _Exchange:
+    """What one worker process said, and how it ended."""
+
+    reply: dict[str, Any] | None  # its ``result`` or ``error``
+    closing: dict[str, Any] | None  # its ``closing`` message
+    during: str
+    code: int
+    timed_out: bool
 
 
 class IsolatedKG:
@@ -185,18 +218,16 @@ class IsolatedKG:
         if self._stopping:
             raise KGBusyError("the server is shutting down")
 
-    def _run(self, db_path: Path, request: dict[str, Any]) -> Any:
-        try:
-            # Its own session, so Ctrl-C at the terminal does not interrupt a
-            # write: the server stops it through stdin instead.
-            proc = subprocess.Popen(
-                self._command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                start_new_session=True,
-            )
-        except OSError as exc:
-            self._pause(db_path, "the worker process could not be started", str(exc))
+    def _exchange(self, request: dict[str, Any]) -> _Exchange:
+        """Run one worker to its end. Raises OSError if it cannot be started."""
+        # Its own session, so Ctrl-C at the terminal does not interrupt a
+        # write: the server stops it through stdin instead.
+        proc = subprocess.Popen(
+            self._command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
         assert proc.stdin is not None and proc.stdout is not None
         self._proc = proc
         last_output = time.monotonic()
@@ -212,6 +243,7 @@ class IsolatedKG:
 
         threading.Thread(target=_watchdog, daemon=True, name="nova-kg-watchdog").start()
         reply: dict[str, Any] | None = None
+        closing: dict[str, Any] | None = None
         during = ""
         try:
             try:
@@ -233,7 +265,7 @@ class IsolatedKG:
                 elif kind == "progress":
                     during = f" while ingesting capsule {message['item']}"
                 elif kind == "closing":
-                    during = " while closing the store"
+                    closing, during = message, " while closing the store"
                 else:
                     reply = message
             code = proc.wait()
@@ -247,7 +279,14 @@ class IsolatedKG:
                     pipe.close()
                 except OSError:
                     pass
+        return _Exchange(reply, closing, during, code, timed_out.is_set())
 
+    def _run(self, db_path: Path, request: dict[str, Any]) -> Any:
+        try:
+            done = self._exchange(request)
+        except OSError as exc:
+            self._pause(db_path, "the worker process could not be started", str(exc))
+        reply = done.reply
         if reply is not None and reply["type"] == "result":
             self._reason, self._retry_at, self._failures = None, None, 0
             return reply["value"]
@@ -260,13 +299,65 @@ class IsolatedKG:
             if error == "open":
                 self._pause(db_path, "the store could not be opened", detail)
             raise KGOpError(detail)
-        if timed_out.is_set():
+        if done.timed_out:
             self._pause(
                 db_path,
-                f"the worker did not respond for {self._idle_timeout:g}s{during} "
+                f"the worker did not respond for {self._idle_timeout:g}s{done.during} "
                 "and was stopped",
             )
-        self._pause(db_path, f"the worker {_describe_exit(code)}{during}")
+        died = f"the worker {_describe_exit(done.code)}{done.during}"
+        crashed = done.code < 0 and not self._stopping  # stop() kills a slow worker itself
+        if crashed and done.closing is not None and "value" in done.closing:
+            self._check_after_close_crash(db_path, died)
+            self._reason, self._retry_at, self._failures = None, None, 0
+            return done.closing["value"]
+        self._pause(db_path, died)
+
+    def _check_after_close_crash(self, db_path: Path, died: str) -> None:
+        """Return if a new worker can read the store; raise if none can.
+
+        The write had committed, but a damaged store can also crash or refuse to
+        open while its log is replayed: then the graph is paused as for any failure.
+        """
+        count = record_close_crash(db_path)
+        sizes = _describe_store(db_path)
+        problem, busy = "", False
+        for attempt in range(1, CLOSE_CHECK_ATTEMPTS + 1):
+            if attempt > 1:
+                time.sleep(CLOSE_CHECK_PAUSE_S)
+            if self._stopping:
+                raise KGBusyError("the server is shutting down")
+            try:
+                check = self._exchange({"op": "status", "path": str(db_path), "args": {}})
+            except OSError as exc:
+                problem, busy = str(exc), False
+                continue
+            reply = check.reply or {}
+            value = reply.get("value")
+            if isinstance(value, dict) and value.get("store_health") == "ok":
+                logger.error(
+                    "Knowledge graph: %s, after its work was committed. A new worker read "
+                    "the store (try %d of %d), so the work is kept and the graph stays on. "
+                    "Crashes while closing this store so far: %s. The store may be damaged. "
+                    "Store files after the crash: %s. " + _RECOVERY,
+                    died, attempt, CLOSE_CHECK_ATTEMPTS,
+                    "unknown" if count is None else count, sizes,
+                    db_path, db_path, db_path, db_path,
+                )
+                return
+            busy = reply.get("kind") == "busy"
+            problem = str(
+                reply.get("message")
+                or (isinstance(value, dict) and value.get("error"))
+                or f"the worker {_describe_exit(check.code)}{check.during}"
+            )
+        if busy:  # the answer is unknown, not bad
+            raise KGBusyError("the store is locked by another process")
+        self._pause(
+            db_path,
+            f"{died}, and {CLOSE_CHECK_ATTEMPTS} new workers could not read the store",
+            problem,
+        )
 
     def _pause(self, db_path: Path, why: str, detail: str = "") -> NoReturn:
         """A failed worker: pause the graph for a growing time, or latch it off.
@@ -279,12 +370,6 @@ class IsolatedKG:
         self._failures += 1
         logger.error("Knowledge graph store files after the failure: %s.",
                      _describe_store(db_path))
-        recovery = (
-            "If this keeps happening, stop the server, move (do not delete) %s, %s.wal, "
-            "%s.shadow and ingest_tracker.db* from the same folder somewhere safe, then run "
-            "`nova kg init --path %s` and start the server again to rebuild the graph from "
-            "your capsules."
-        )
         if self._failures >= self._crash_loop_limit:
             self._retry_at = None
             self._reason = (
@@ -292,7 +377,7 @@ class IsolatedKG:
                 f"{self._failures} failures in a row."
             )
             logger.error(
-                "%s%s The server keeps running. " + recovery,
+                "%s%s The server keeps running. " + _RECOVERY,
                 self._reason, f" Detail: {detail}." if detail else "",
                 db_path, db_path, db_path, db_path,
             )
@@ -304,7 +389,7 @@ class IsolatedKG:
         )
         logger.error(
             "%s%s Failure %d in a row; the pause grows with each one. The server keeps "
-            "running. " + recovery,
+            "running. " + _RECOVERY,
             self._reason, f" Detail: {detail}." if detail else "", self._failures,
             db_path, db_path, db_path, db_path,
         )
