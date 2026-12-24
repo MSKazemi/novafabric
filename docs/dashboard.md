@@ -1825,6 +1825,9 @@ Chronological sequence of every model call and tool call, styled as a conversati
 - **LLM call detail** — model name, system (openai / anthropic / ollama / …),
   separate input↑ / output↓ token counts, cache-hit indicator, finish reason badge
   (stop / tool_calls / length / …).
+- **Langfuse prompt** *(experimental)* — on an imported call that carries one, the prompt name
+  and version, marked *stated by the source, not checked*
+  ([details](integrations/langfuse.md#which-langfuse-prompt-a-run-used)).
 - **Expandable rows** — click any event to expand its full arguments (tool) or last
   message + completion text (model). Collapsed: shows first 200 chars inline.
 - **Timestamp** — ISO wall-clock time shown above each event (HH:MM:SS.mmm).

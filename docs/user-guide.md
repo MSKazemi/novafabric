@@ -340,6 +340,11 @@ timestamp the ingest time is only the importing machine's clock.
 | content (stored only at `forensic`/`air_gapped`; otherwise its shape and keyed digest under `otlp.content_withheld`) | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
 | tool | `gen_ai.tool.name`, `.call.id`, `.description`, `.type` | `tool.name`, `tool.description`, `tool_call.id` |
 | agent name | `gen_ai.agent.name` | `graph.node.name` |
+| Langfuse prompt name and version (on a model call, under `otlp.unmapped`; see [the Langfuse guide](integrations/langfuse.md#which-langfuse-prompt-a-run-used)) | `langfuse.observation.prompt.name`, `.version`, or `langfuse.prompt.name`, `.version` | same keys |
+
+A `generation`, `embedding` or `tool` span of the Langfuse SDK, which has only `langfuse.*`
+attributes, is imported too *(experimental)*; see
+[what is taken from it](integrations/langfuse.md#which-langfuse-prompt-a-run-used).
 
 An OpenInference `CHAIN` span is an agent span: it names the agent if it is the first one, and
 records no call.
@@ -418,7 +423,8 @@ the checked target's name are recorded.
   file it came from.
 - Trace ids, span ids, parent links, resource and scope attributes.
 - OpenInference's flattened messages (`llm.input_messages.0.message.content` and the like).
-- Values of other attributes outside `gen_ai.*`/`novafabric.*`. Their keys appear in
+- Values of other attributes outside `gen_ai.*`/`novafabric.*`, except the Langfuse prompt
+  name and version of a model span. Their keys appear in
   `result.dropped_keys` in Python (which also lists some keys whose values were mapped,
   such as `llm.model_name`); the HTTP response and the capsule do not list them.
 - Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the
@@ -546,7 +552,7 @@ say so; neither changes the run's `status`:
 
 | Value | Meaning |
 |---|---|
-| `tested` | Every scope is one whose real output is a fixture in this repository: `@mastra/otel-exporter` 1.6.5, `nemo-guardrails` and `nemo_guardrails` 0.25.0, or NovaFabric's own exporter at the current mapping version |
+| `tested` | Every scope is one whose real output is a fixture in this repository: `@mastra/otel-exporter` 1.6.5, `langfuse-sdk` 5.3.0 (Python), `nemo-guardrails` and `nemo_guardrails` 0.25.0, or NovaFabric's own exporter at the current mapping version |
 | `untested` | At least one scope has another name or version. **The mapping is a guess for its spans**: a call may be missing or a field misread |
 | `unidentified` | At least one span does not say which version produced it (no scope, no version, or a version that is not the producer's), so nothing can be said. NeMo Relay, NeMo Agent Toolkit and the Vercel AI SDK give this, although releases of them were tested |
 
