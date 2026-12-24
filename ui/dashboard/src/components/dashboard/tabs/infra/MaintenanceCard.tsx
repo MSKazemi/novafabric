@@ -16,6 +16,7 @@ export default function MaintenanceCard() {
     successMessage: (r) => `Reindexed ${r.reindexed ?? 0} run(s) — ${r.total ?? 0} total`,
   });
   const reseed = useMutation(() => api.topologySeed(), {
+    failureOf: (r) => (r.errors?.length ? `Topology seed had errors: ${r.errors.join('; ')}` : null),
     successMessage: (r) => `Topology seeded — +${r.agents_added ?? 0} agents, +${r.edges_added ?? 0} edges`,
   });
   // #283: /api/topology/seed is mounted only with `nova serve --topology`; when
@@ -23,7 +24,8 @@ export default function MaintenanceCard() {
   // (and it stays disabled while the first read is outstanding).
   const topology = useCapabilityState(FEATURE_CAPABILITY.liveTopology.capability);
   const kgRebuild = useMutation(() => api.kgIngestAll(), {
-    successMessage: (r) => (r.ok ? 'Knowledge graph re-ingested' : `KG error: ${r.error ?? 'unknown'}`),
+    successMessage: 'Knowledge graph re-ingested',
+    failureOf: (r) => (r.failed > 0 ? `KG rebuild: ${r.failed} of ${r.total} capsule(s) failed` : null),
   });
 
   return (

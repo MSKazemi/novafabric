@@ -63,6 +63,7 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
   const [active, setActive] = useState(0);
   const [dynamic, setDynamic] = useState<Command[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   // Traps Tab inside the panel, closes on Escape, restores focus on unmount.
@@ -72,13 +73,18 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
 
   // Live entity search: debounced, min 2 chars. Stale responses are dropped.
   useEffect(() => {
-    if (!search || query.trim().length < 2) { setDynamic([]); setSearching(false); return; }
+    if (!search || query.trim().length < 2) { setDynamic([]); setSearching(false); setSearchFailed(false); return; }
     let cancelled = false;
     setSearching(true);
+    setSearchFailed(false);
     const handle = setTimeout(() => {
       search(query.trim())
         .then((cmds) => { if (!cancelled) setDynamic(cmds); })
-        .catch(() => { if (!cancelled) setDynamic([]); })
+        .catch((e: unknown) => {
+          if (cancelled) return;
+          setDynamic((e as { partial?: Command[] }).partial ?? []);
+          setSearchFailed(true);
+        })
         .finally(() => { if (!cancelled) setSearching(false); });
     }, 220);
     return () => { cancelled = true; clearTimeout(handle); };
@@ -97,11 +103,15 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
   useEffect(() => { inputRef.current?.focus(); }, []);
 
   const activeId = results.length > 0 && active < results.length ? optionId(active) : undefined;
+  const failureText = 'Search failed: some results may be missing.';
+  const count = `${results.length} result${results.length === 1 ? '' : 's'}`;
   const statusText = searching && results.length === 0
     ? 'Searching…'
-    : results.length === 0
-      ? 'No matches.'
-      : `${results.length} result${results.length === 1 ? '' : 's'}${searching ? ', searching for more…' : ''}`;
+    : searchFailed
+      ? (results.length === 0 ? failureText : `${count}. ${failureText}`)
+      : results.length === 0
+        ? 'No matches.'
+        : `${count}${searching ? ', searching for more…' : ''}`;
 
   // Keep the active row in view.
   useEffect(() => {
@@ -148,8 +158,11 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
         />
         <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{statusText}</p>
         <div ref={listRef} id={listboxId} role="listbox" aria-label="Commands" className="max-h-80 overflow-y-auto py-1">
+          {searchFailed && (
+            <p aria-hidden="true" className="px-4 py-2 text-center text-xs text-[var(--color-status-failure)]">{failureText}</p>
+          )}
           {results.length === 0 ? (
-            <p aria-hidden="true" className="px-4 py-6 text-center text-xs text-[var(--color-text-faint)]">{searching ? 'Searching…' : 'No matches.'}</p>
+            !searchFailed && <p aria-hidden="true" className="px-4 py-6 text-center text-xs text-[var(--color-text-faint)]">{searching ? 'Searching…' : 'No matches.'}</p>
           ) : (
             results.map((c, i) => (
               <button

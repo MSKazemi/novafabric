@@ -20,6 +20,11 @@ export interface UseMutationOptions<TResult> {
   successMessage?: string | ((result: TResult) => string);
   /** Toast shown on error. Defaults to the thrown error's message. */
   errorMessage?: string | ((error: Error) => string);
+  /**
+   * The reason a body that resolved is still not a success (a refusal, or an action that
+   * only partly ran), or null. Reported like `ok: false`.
+   */
+  failureOf?: (result: TResult) => string | null;
   /** Suppress the automatic success toast (errors still toast unless silenced). */
   silentSuccess?: boolean;
   /** Suppress the automatic error toast. */
@@ -92,7 +97,7 @@ export function useMutation<TArgs extends unknown[], TResult>(
         const r = await fn(...args);
         if (ticket !== inflight.current) return r; // superseded — drop state update
         setResult(r);
-        const failure = inBandFailure(r);
+        const failure = inBandFailure(r) ?? opts.failureOf?.(r) ?? null;
         if (failure !== null) {
           // Kept as the result (the body often explains the refusal), reported as an error.
           const err = new Error(failure);
@@ -126,7 +131,7 @@ export function useMutation<TArgs extends unknown[], TResult>(
     // opts is intentionally spread by value below to avoid stale closures while
     // keeping the callback stable across renders for typical usage.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fn, toast, opts.successMessage, opts.errorMessage, opts.silentSuccess, opts.silentError, opts.onSuccess, opts.onError],
+    [fn, toast, opts.successMessage, opts.errorMessage, opts.silentSuccess, opts.silentError, opts.failureOf, opts.onSuccess, opts.onError],
   );
 
   const reset = useCallback(() => {

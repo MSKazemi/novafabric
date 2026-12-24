@@ -58,14 +58,14 @@ export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
       {result && (
         <div className={clsx(
           'rounded px-3 py-2 text-xs font-mono space-y-0.5',
-          result.ok
+          result.ok && !result.failed
             ? 'bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-success)_25%,transparent)]'
             : 'bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)]',
         )}>
           {result.ok ? (
             <>
-              <div className="text-[var(--color-status-success)]">
-                ✓ {result.total} capsule(s) scanned · {result.newly_ingested} newly ingested
+              <div className={result.failed ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-status-success)]'}>
+                {result.failed ? '✗' : '✓'} {result.total} capsule(s) scanned · {result.newly_ingested} newly ingested
               </div>
               <div className="text-[var(--color-text-faint)] text-[10px]">
                 skipped (already tracked): {result.skipped ?? 0} · failed: {result.failed ?? 0}

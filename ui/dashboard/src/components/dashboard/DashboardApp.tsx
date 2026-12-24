@@ -271,7 +271,8 @@ function DashboardInner() {
         runs: stats?.run_count ?? undefined,
         registry: stats?.asset_count,
         holds: holds?.total_active ?? undefined,
-        incidents: incidents?.incidents?.filter(i => i.status !== 'closed').length,
+        // `ok: false` carries an empty list: no badge, not a count of zero.
+        incidents: incidents?.ok === false ? undefined : incidents?.incidents?.filter(i => i.status !== 'closed').length,
       }));
     });
   }, [connected]);

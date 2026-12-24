@@ -223,7 +223,7 @@ export default function CostTab() {
     // Default load: empty report (no run_id, last 7 days)
     api.costReport()
       .then(setReport)
-      .catch(() => {});
+      .catch((e) => setErr((e as Error).message));
   }, []);
 
   const refresh = useCallback(async () => {
