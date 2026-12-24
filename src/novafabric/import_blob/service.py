@@ -28,10 +28,12 @@ Everything cryptographic or format-defining is reused from ``export_blob``:
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import shutil
 import sqlite3
+import sys
 import tarfile
 import tempfile
 from dataclasses import dataclass
@@ -96,6 +98,14 @@ def _locate_export_manifest_schema() -> Path:
 
 
 _EXPORT_MANIFEST_SCHEMA_PATH = _locate_export_manifest_schema()
+
+#: What the manifest may hold, counted before it is parsed: a parsed value costs far more
+#: than its two or three bytes. A member is some 20, so this is about 400,000 members.
+MAX_MANIFEST_VALUES = 8_000_000
+#: Schema violations listed in the receipt, and the length of each: an untrusted manifest
+#: can hold one per member, and each repeats the value it is about.
+MAX_SCHEMA_PROBLEMS = 20
+_MAX_PROBLEM_CHARS = 500
 
 #: Spec batch-import-v0 §Exit codes.
 EXIT_OK = 0
@@ -518,9 +528,14 @@ def import_batch(
             _staging.sweep(resolved_root)
 
         # Step 1 — source layout: manifest present and parses.
+        from novafabric.evidence.bundle_verify import check_json_size  # noqa: PLC0415
+
         manifest_path = src_dir / MANIFEST_FILENAME
         try:
-            raw = json.loads(read_bounded(manifest_path, MAX_MANIFEST_BYTES))
+            manifest_bytes = read_bounded(manifest_path, MAX_MANIFEST_BYTES)
+            check_json_size(manifest_bytes, MAX_MANIFEST_VALUES, sys.maxsize)
+            raw = json.loads(manifest_bytes)
+            del manifest_bytes
         except FileTooLargeError as exc:
             return _refuse("INVALID", [str(exc)], EXIT_INVALID)
         except (OSError, ValueError, RecursionError) as exc:
@@ -532,9 +547,12 @@ def import_batch(
 
         validator = offline_validator(json.loads(_EXPORT_MANIFEST_SCHEMA_PATH.read_text()))
         schema_errors = [
-            f"manifest schema violation at /{'/'.join(str(p) for p in error.path)}: {error.message}"
-            for error in validator.iter_errors(raw)
+            f"manifest schema violation at /{'/'.join(str(p) for p in error.path)}: "
+            f"{error.message}"[:_MAX_PROBLEM_CHARS]
+            for error in itertools.islice(validator.iter_errors(raw), MAX_SCHEMA_PROBLEMS + 1)
         ]
+        if len(schema_errors) > MAX_SCHEMA_PROBLEMS:
+            schema_errors[MAX_SCHEMA_PROBLEMS:] = ["more schema violations are not listed"]
         if schema_errors:
             return _refuse("INVALID", schema_errors, EXIT_INVALID)
         manifest = ExportManifest.model_validate(raw)

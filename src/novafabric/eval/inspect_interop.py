@@ -56,6 +56,7 @@ import json
 import math
 import os
 import stat
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -92,6 +93,9 @@ INSPECT_EXTENSION_NS = "org.inspect"
 
 #: Largest JSON log that is read; it is held in memory and parsed whole.
 MAX_JSON_LOG_BYTES = 256 * 1024 * 1024
+#: What one JSON document of a log may hold, counted before it is parsed (a list or object
+#: two, a comma or colon one): a parsed value costs far more than its two or three bytes.
+MAX_LOG_VALUES = 16_000_000
 
 #: Capsule-relative path of the import record written by ``nova eval import-inspect``.
 IMPORT_RECORD_PATH = Path("extensions") / INSPECT_EXTENSION_NS / "import.json"
@@ -287,13 +291,27 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
     if not p.exists():
         raise FileNotFoundError(f"Inspect log not found: {p}")
     try:
-        data = json.loads(read_log_bytes(p, MAX_JSON_LOG_BYTES).decode("utf-8"))
+        raw = read_log_bytes(p, MAX_JSON_LOG_BYTES)
+        count_log_values(raw, str(p))
+        data = json.loads(raw.decode("utf-8"))
+        del raw
         check_nesting(data)
     except NestingTooDeepError as exc:
         raise InspectLogError(f"{p}: {exc}") from exc
     except (ValueError, RecursionError) as exc:
         raise InspectLogError(f"{p}: not valid JSON: {exc}") from without_document(exc)
     return import_inspect_data(data, str(p))
+
+
+def count_log_values(data: bytes, name: str) -> int:
+    """The values *data* would parse into; :class:`InspectLogError` over the limit."""
+    from novafabric.diff._shape import TooManyValuesError, scan_json_line  # noqa: PLC0415
+
+    try:
+        # The depth is judged on the parsed value.
+        return scan_json_line(data, MAX_LOG_VALUES, sys.maxsize)
+    except TooManyValuesError:
+        raise InspectLogError(f"{name}: holds more than {MAX_LOG_VALUES} JSON values") from None
 
 
 def read_log_bytes(path: Path, limit: int) -> bytes:

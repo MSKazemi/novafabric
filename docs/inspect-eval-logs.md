@@ -96,7 +96,9 @@ no cache count is given.
 ## Versions and limits
 
 Log format version 2 only; mapping version `1.0.0`. Archives are bounded (512 MiB on disk, 1 GiB
-uncompressed, 256 MiB per member), and a member nested more than 512 levels is refused. Zstandard-compressed members need Python 3.14, or
+uncompressed, 256 MiB per member), and a member nested more than 512 levels is refused, as is
+one of more than 16,000,000 JSON values (a list or object counts two, a comma or colon one).
+Members must be stored, deflated or Zstandard-compressed; Zstandard needs Python 3.14, or
 `pip install 'novafabric[ocs-compress]'`.
 
 Foreign scores are not NovaFabric evaluations: importing and signing a log shows what the file

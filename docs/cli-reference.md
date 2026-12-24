@@ -8337,13 +8337,17 @@ directory containing `export-manifest.json` + `objects/`, or a single
 streamed, never read whole into memory, and bounded with the server-ingest defaults: at
 most 10 000 entries, 2 GiB uncompressed, and a 100:1 compression ratio (past 1 MiB) — a
 larger one fails to extract (`INVALID`) before its bytes are written. A pax or GNU
-long-name header over 1 MiB is refused before it is read; so is a chain of extended
-headers too deep to parse. Releases up to
+long-name header over 1 MiB is refused before it is read; so are extended headers of over
+16 MiB together, global ones of over 1 MiB together, a sparse entry, and a chain of
+extended headers too deep to parse. Releases up to
 v0.107.0 had no bounds, so a small compression bomb filled the disk or killed the CLI.
 
 `export-manifest.json` is read up to 64 MiB and each member blob up to 2 GiB (works today).
 A larger one, in a directory or an archive source, makes the import `INVALID` (exit 3):
 nothing enters the capsule store, and the receipt names the limit. The limits are fixed.
+So does a manifest that holds more than 8,000,000 JSON values (a list or object counts
+two, a comma or colon one), counted before it is parsed. The receipt lists at most 20
+schema violations.
 A blob is still held in memory while it is checked, so importing needs memory for the
 largest member.
 
@@ -9865,7 +9869,8 @@ imported log. The import record keeps them (`samples`), with any secret in an id
 it does not name, such as those of a capsule imported by an earlier version, are numbered from 1.
 
 **Input bounds** (works today): the log must be a regular file of at most 256 MiB, nested no more
-than 512 levels; otherwise the command exits 2 and writes nothing.
+than 512 levels, with at most 16,000,000 JSON values (a list or object counts two, a comma or
+colon one; for a `.eval` archive, in each member and in all scores together); otherwise the command exits 2 and writes nothing.
 
 **Import** maps each sample scorer result (and each aggregate `results` metric) to a typed `Score`:
 Inspect `"C"`/`"I"` verdict strings stay `categorical` (no lossy coercion), numbers become `numeric`,
