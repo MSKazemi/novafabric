@@ -141,8 +141,8 @@ def rollback_cmd(
 
     if result.get("skipped_archived"):
         console.print(
-            "[yellow]Warning:[/yellow] one or more intermediate production versions "
-            "were already archived and were skipped."
+            f"Note: {safe(result['restored_version'])} was archived before this rollback.",
+            soft_wrap=True,
         )
     console.print(
         f"\n[green]✓ Rollback complete.[/green] "
