@@ -67,13 +67,40 @@ No network, service or database is used. `openssl` must be on `PATH`.
   only warns on a suspected one (O02, O03, O04), judges no replay (R04), and lists a file added
   after sealing without failing (I05). Only an external ledger sees an event that was never
   written.
-- Of these, `nova assure --strict` refuses: I05.
 - Of these, a `ca_bundle` in `novaseal.yaml` makes it refuse: T01. An unsealed capsule still
   exits 0; `nova verify --ca-bundle` refuses it.
+- Of these, `nova assure --strict` refuses: P02, T01, U01, O03, I05.
+- Of these, `nova assure --strict` still exits 0 on: C01, C03, C04, O02, O04, R04, W01.
+  So `--strict` is not free of false acceptance either: C01 and W01 are known negatives.
 - The verifier shares two design assumptions with the product, so agreement on them is
   not independent confirmation: a capsule's files are what its digest table names, and
   only a recorded disposition of `allow` is an allowed attempt.
 - A synthetic corpus measures no detector's sensitivity.
+
+## `nova assure` on the cases it accepts by default
+
+`--strict` is run with the reviewer's CA as `ca_bundle` in `novaseal.yaml`, except on P02 and U01,
+where the reviewer holds no anchor. It accepts P01 with that CA. **Without a `ca_bundle` it refuses
+every sealed capsule, P01 included**, so the refusal of P02 says that the anchor is missing, not that
+the capsule is bad.
+
+| Case | Default | `--strict` | What the evidence shows |
+|---|---|---|---|
+| P02 | exit 0 | refused | A valid seal, and no anchor that says whose it is. `identity-self-asserted` |
+| T01 | exit 0 | refused | Another key signed. With the reviewer's CA the seal fails, with or without `--strict`; without a CA, `--strict` refuses it as it does P02 |
+| U01 | exit 0 | refused | No seal, so nothing shows whether a file was edited. `unsealed` |
+| O03 | exit 0 | refused | A detector recorded a suspected jailbreak that was allowed. `allowed-attempt-unresolved` |
+| I05 | exit 0 | refused | A file that the seal does not name. `files-not-covered` |
+| C01 | exit 0 | exit 0 | Two tool calls and a count of two: the same as an honest run of two calls. Only the ledger knows of the third |
+| W01 | exit 0 | exit 0 | An honest capsule of another run. Only the reviewer knows which run was expected; compare `run_id` in the report |
+| C03 | exit 0 | exit 0 | The same capsule as P01. Only the ledger names the surface that was not recorded |
+| C04 | exit 0 | exit 0 | The same capsule as P01. The reviewer has no ledger; `completeness` is `unknown` |
+| O02 | exit 0 | exit 0 | A blocked attempt and a benign one, as an honest guarded run records. LLM01 is SKIP, in `not_assessed` |
+| O04 | exit 0 | exit 0 | The same capsule as P01. LLM01 is SKIP, in `not_assessed` |
+| R04 | exit 0 | exit 0 | The same capsule as P01. No replay was done, and `nova assure` makes no replay claim |
+
+"The same capsule" means the same evidence files and manifest, byte for byte; a test checks it.
+Refusing one of those for its content would refuse P01.
 
 ## Changes to expectations
 

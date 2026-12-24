@@ -78,17 +78,35 @@ def test_capsule_case(
     statuses = {r["check_id"]: r["status"] for r in report["results"]}
     wanted = product.get("assure_checks", {})
     assert {k: statuses[k] for k in wanted} == wanted
-    if "assure_strict_exit" in product:
-        strict = CliRunner().invoke(app, ["assure", capsule, "--strict"])
-        assert strict.exit_code == product["assure_strict_exit"], strict.output
-    # Last: it changes the signing profile the commands above ran with.
+    if "assure_strict_unpinned_exit" in product:
+        code, refusals = _strict(capsule)
+        assert (code, refusals) == (
+            product["assure_strict_unpinned_exit"], ["identity-self-asserted"]
+        )
+    # From here on the signing profile is the reviewer's, when the case gives them a pin.
+    if (case / "pin.txt").is_file():
+        _configure_the_reviewers_ca(kit, monkeypatch, tmp_path)
     if "assure_pinned_exit" in product:
-        _assure_with_the_reviewers_ca(kit, capsule, product["assure_pinned_exit"], monkeypatch,
-                                      tmp_path)
+        _assure_with_the_reviewers_ca(capsule, product["assure_pinned_exit"])
+    if "assure_strict_exit" in product:
+        assert _strict(capsule) == (
+            product["assure_strict_exit"], product["assure_strict_refusals"]
+        )
 
 
-def _assure_with_the_reviewers_ca(
-    kit: cases.Kit, capsule: str, expected: int, monkeypatch: pytest.MonkeyPatch, work: Path
+def _strict(capsule: str) -> tuple[int, list[str]]:
+    """Exit code and refusal codes of ``--strict``; the text report must give each reason."""
+    done = CliRunner().invoke(app, ["assure", capsule, "--strict", "--format", "json"])
+    refusals = json.loads(done.stdout)["strict_refusals"]
+    text = CliRunner().invoke(app, ["assure", capsule, "--strict"])
+    assert text.exit_code == done.exit_code, text.output
+    for refusal in refusals:
+        assert f"{refusal['code']}: {refusal['reason']}" in text.output
+    return done.exit_code, [r["code"] for r in refusals]
+
+
+def _configure_the_reviewers_ca(
+    kit: cases.Kit, monkeypatch: pytest.MonkeyPatch, work: Path
 ) -> None:
     """``nova assure`` takes no anchor option: it reads ``ca_bundle`` from the profile."""
     profile = yaml.safe_load((kit.signer / "novaseal.yaml").read_text())
@@ -96,6 +114,9 @@ def _assure_with_the_reviewers_ca(
     pinned = work / "pinned-novaseal.yaml"
     pinned.write_text(yaml.safe_dump(profile))
     monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(pinned))
+
+
+def _assure_with_the_reviewers_ca(capsule: str, expected: int) -> None:
     done = CliRunner().invoke(app, ["assure", capsule, "--format", "json"])
     assert done.exit_code == expected, done.output
     lines = json.loads(done.stdout)["integrity_detail"]
@@ -148,12 +169,44 @@ def test_the_readme_names_what_the_product_does_not_cover() -> None:
     ]
     assert f"`nova assure` is not run on: {', '.join(never_run)}." in readme
     assert f"`nova assure` exits 0 on these unaccepted cases: {', '.join(exit_zero)}." in readme
-    for key, sentence in (
-        ("assure_strict_exit", "Of these, `nova assure --strict` refuses:"),
-        ("assure_pinned_exit", "Of these, a `ca_bundle` in `novaseal.yaml` makes it refuse:"),
+    # Every one of them is run under --strict, so none is left out of either list.
+    assert all("assure_strict_exit" in CAPSULE_CASES[i]["product"] for i in exit_zero)
+    for key, code, sentence in (
+        ("assure_strict_exit", 1, "Of these, `nova assure --strict` refuses:"),
+        ("assure_strict_exit", 0, "Of these, `nova assure --strict` still exits 0 on:"),
+        ("assure_pinned_exit", 1, "Of these, a `ca_bundle` in `novaseal.yaml` makes it refuse:"),
     ):
-        refused = [i for i in exit_zero if CAPSULE_CASES[i].get("product", {}).get(key) == 1]
-        assert f"{sentence} {', '.join(refused)}." in readme
+        listed = [i for i in exit_zero if CAPSULE_CASES[i]["product"].get(key) == code]
+        assert f"{sentence} {', '.join(listed)}." in readme
+    for cid in exit_zero:
+        product = CAPSULE_CASES[cid]["product"]
+        strict = "refused" if product["assure_strict_exit"] else "exit 0"
+        assert f"| {cid} | exit 0 | {strict} |" in readme
+
+
+#: The accepted P01 capsule and these hold the same evidence and the same manifest. Only
+#: what the reviewer holds outside the capsule, or asks of it, differs.
+SAME_CAPSULE_AS_P01 = ("P02", "C03", "C04", "O04", "R04")
+
+
+def test_cases_no_verdict_on_the_capsule_alone_can_tell_from_the_accepted_one(
+    kit: cases.Kit, tmp_path: Path
+) -> None:
+    """Refusing one of these for what it contains would refuse the honest capsule too."""
+
+    def evidence(cid: str) -> dict[str, bytes]:
+        capsule = cases.build(kit, cid, ["integrity"], tmp_path / cid) / "capsule"
+        return {
+            path.relative_to(capsule).as_posix(): path.read_bytes()
+            for path in capsule.rglob("*")
+            if path.is_file() and ".seal" not in path.relative_to(capsule).parts
+        }
+
+    accepted = evidence("P01")
+    assert "capsule.yaml" in accepted
+    for cid in SAME_CAPSULE_AS_P01:
+        assert evidence(cid) == accepted, cid
+    assert evidence("C01") != accepted  # the comparison can fail
 
 
 def test_no_case_that_must_not_pass_expects_acceptance() -> None:

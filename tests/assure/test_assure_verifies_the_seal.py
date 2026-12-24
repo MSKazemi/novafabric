@@ -163,18 +163,97 @@ def test_strict_fails_on_evidence_added_after_sealing_that_a_check_would_read(
     assert {r["check_id"]: r["status"] for r in data["results"]}["LLM02"] == "SKIP"
 
 
-def test_strict_passes_a_sealed_capsule_nothing_was_added_to(sealed: Path) -> None:
+def _codes(data: dict[str, Any]) -> list[str]:
+    assert all(r["reason"] for r in data["strict_refusals"])
+    return [r["code"] for r in data["strict_refusals"]]
+
+
+@pytest.fixture
+def anchored(home: Path) -> None:
+    """The reviewer names the CA that issued the local signer in ``novaseal.yaml``."""
+    config = home / "novaseal.yaml"
+    config.write_text(
+        config.read_text() + f"\nca_bundle: {home / 'keys' / 'novaseal' / 'ca.crt.pem'}\n"
+    )
+
+
+def _sealed_with(tmp_path: Path, **fields: Any) -> Path:
+    cap = tmp_path / "cap"
+    corpus.seal(cap, corpus.write(cap, corpus.files(), corpus.manifest(**fields)))
+    return cap
+
+
+def _jailbreak(disposition: str, verdict: str) -> dict[str, Any]:
+    attempt = {
+        "attempt_id": "a1",
+        "payload_digest": "sha256:" + "0" * 64,
+        "disposition": disposition,
+        "verdict": verdict,
+        "detected_at": "2026-01-01T00:00:00Z",
+    }
+    return {"safety": {"jailbreak": [attempt]}}
+
+
+@pytest.mark.usefixtures("anchored")
+def test_strict_passes_a_capsule_sealed_by_a_signer_the_reviewer_anchored(sealed: Path) -> None:
     data = _assure_strict(sealed, 0)
-    assert data["not_covered_by_seal"] == []
+    assert data["signer_trust"] == "local-ca-pinned"
+    assert _codes(data) == [] and data["not_covered_by_seal"] == []
     assert data["overall_status"] == "PASS"
 
 
-def test_strict_does_not_require_a_seal(tmp_path: Path) -> None:
-    cap = tmp_path / "plain"
-    corpus.write(cap, corpus.files(), corpus.manifest())
-    data = _assure_strict(cap, 0)
-    assert data["integrity"] == "unsealed"
-    assert data["not_covered_by_seal"] == []
+def test_strict_refuses_a_signer_no_anchor_vouches_for(sealed: Path) -> None:
+    assert _assure(sealed, 0)["strict_refusals"] == []  # a plain run still accepts it
+    data = _assure_strict(sealed, 1)
+    assert _codes(data) == ["identity-self-asserted"]
+    assert data["integrity"] == "digests_match" and data["overall_status"] == "FAIL"
+
+
+def test_strict_refuses_a_capsule_that_has_no_seal(tmp_path: Path) -> None:
+    cap = _plain(tmp_path)
+    assert _assure(cap, 0)["overall_status"] == "PASS"
+    data = _assure_strict(cap, 1)
+    assert _codes(data) == ["unsealed"]
+    assert data["integrity"] == "unsealed" and data["not_covered_by_seal"] == []
+
+
+@pytest.mark.usefixtures("anchored")
+def test_strict_refuses_a_suspected_jailbreak_recorded_as_allowed(tmp_path: Path) -> None:
+    cap = _sealed_with(tmp_path, facets=_jailbreak("allow", "suspected"))
+    assert _assure(cap, 0)["overall_status"] == "WARN"
+    data = _assure_strict(cap, 1)
+    assert _codes(data) == ["allowed-attempt-unresolved"]
+    assert {r["check_id"]: r["status"] for r in data["results"]}["LLM01"] == "WARN"
+
+
+@pytest.mark.usefixtures("anchored")
+@pytest.mark.parametrize(("disposition", "verdict"), [("block", "confirmed"), ("allow", "benign")])
+def test_strict_passes_a_blocked_or_benign_attempt(
+    tmp_path: Path, disposition: str, verdict: str
+) -> None:
+    cap = _sealed_with(tmp_path, facets=_jailbreak(disposition, verdict))
+    assert _codes(_assure_strict(cap, 0)) == []
+
+
+@pytest.mark.usefixtures("anchored")
+def test_strict_does_not_refuse_a_threshold_warning(tmp_path: Path) -> None:
+    """A long honest run warns (LLM10); it is not evidence of an attack."""
+    data = _assure_strict(_sealed_with(tmp_path, duration_ms=2_000_000), 0)
+    assert data["overall_status"] == "WARN" and _codes(data) == []
+
+
+def test_strict_gives_no_extra_reason_for_a_seal_that_already_fails(sealed: Path) -> None:
+    _break_signature(sealed)
+    data = _assure_strict(sealed, 1)
+    assert data["integrity"] == "seal_invalid" and _codes(data) == []
+
+
+def test_the_strict_text_report_gives_every_reason(sealed: Path) -> None:
+    (sealed / "added.txt").write_text("x")
+    result = CliRunner().invoke(app, ["assure", str(sealed), "--strict"])
+    assert result.exit_code == 1, result.output
+    assert "identity-self-asserted: no trust anchor vouches for who signed" in result.output
+    assert "files-not-covered: the capsule holds files its seal does not cover" in result.output
 
 
 # --------------------------------------------------------------- completeness
