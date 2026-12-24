@@ -963,8 +963,16 @@ exit code.
 
 Stdio mode handles SIGINT, SIGTERM and SIGHUP: it stops the upstream server (killing it
 after one second), records every `tools/call` still open as `NoResponse`, and exits with
-128 plus the signal number. HTTP mode does not handle them yet: a call in flight when it is
-stopped is not recorded.
+128 plus the signal number. HTTP mode handles the same signals: it stops listening, records
+every `tools/call` in flight (from its response if that had already arrived, else as
+`NoResponse`), and exits with 128 plus the signal number.
+
+Every message is forwarded whole, but a record keeps at most 16 MiB of a stdio line, a JSON
+answer or an SSE event (experimental). A larger one is recorded without that content:
+`extensions."io.novafabric.record_truncated"` is `request`, `response` or
+`request,response`, `arguments` is empty or `result` is null, and a mocked replay refuses the
+call instead of serving an empty result. A JSON answer over the limit is relayed to the
+client as it arrives, chunked when the upstream declared no usable length.
 
 In HTTP mode an SSE answer (`text/event-stream`) is relayed to the client as it
 arrives, so progress notifications and the response are not held back until the

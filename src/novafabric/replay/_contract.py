@@ -428,8 +428,9 @@ def not_servable_reason(record: dict[str, Any]) -> str | None:
     OpenAI Agents record is servable only when capture marked its codec ``json-v1``
     (ADR-0306 D3).
     """
-    if _tool_codec.is_withheld_tool_record(record):
-        return _tool_codec.WITHHELD_TOOL_REASON
+    unservable = _tool_codec.unservable_tool_record_reason(record)
+    if unservable is not None:
+        return unservable
     if tool_surface(record) not in CODEC_TOOL_SURFACES:
         return None
     ext = record.get("extensions")

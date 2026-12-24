@@ -98,6 +98,7 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.capture_method",
     "io.novafabric.mcp_protocol_version",
     "io.novafabric.transport_kind",
+    codec.RECORD_TRUNCATED_EXT,
     "io.novafabric.replay_placeholder",
 })
 
