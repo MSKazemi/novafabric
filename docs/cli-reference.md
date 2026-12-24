@@ -11057,6 +11057,10 @@ writes one new copy.
 
 Batch-migrates capsule directories from schema v0 to v1.0.0. Walks every capsule sub-directory under `--capsule-dir`, inspects the manifest, and applies any needed upgrades. Safe to re-run — already-migrated capsules are skipped, except that a leftover `event_log.jsonl` is still renamed (never over an existing `model-calls.jsonl`, and not in a sealed capsule). A sealed capsule is never changed in place: one that needs migrating is reported as failed (a dry run lists it as skipped); for a capsule with a `capsule.yaml`, `nova migrate` writes a migrated copy instead.
 
+The same holds for a capsule under a legal hold (any registry) or a WORM lock, and when one of the two
+cannot be read (experimental): it is not changed, with or without `--backup`. Release the hold, or use
+`nova migrate`.
+
 ```bash
 # Preview changes without writing (recommended first pass)
 nova migrate-schema --capsule-dir ~/.novafabric/capsules --dry-run
