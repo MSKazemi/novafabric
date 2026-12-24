@@ -203,6 +203,15 @@ def test_importing_the_same_file_again_adds_nothing(capsule: Path) -> None:
     assert b"SECRET-TEXT" not in before
 
 
+def test_the_same_score_id_in_two_projects_is_two_scores() -> None:
+    def imported(project: Any) -> str:
+        (mapped,) = _map(_score(projectId=project)).mapped
+        return mapped.score.score_id
+
+    assert imported("proj-a") == imported("proj-a")
+    assert len({imported("proj-a"), imported("proj-b"), imported(...)}) == 3
+
+
 def test_a_score_of_another_capsule_is_skipped(capsule: Path) -> None:
     (item,) = import_langfuse_scores(capsule, _map(_score()))
     assert (item.status, item.score_id) == ("subject_not_in_capsule", None)

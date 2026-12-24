@@ -207,7 +207,7 @@ def map_langfuse_scores(
             mapped.append(_map_one(record, safe_id, subjects, evaluators))
         except _Unmappable as exc:
             unmapped.append(UnmappedScore(index, safe_id, str(exc)))
-    # A project id is only ever compared above; the file's own is quoted if it is safe to.
+    # A project id is only compared and hashed above; the file's own is quoted if it is safe to.
     named = project_id or next((p for p in stated if _is_token(p) and _is_no_secret(p)), None)
     return LangfuseScoreResult(tuple(mapped), tuple(unmapped), more_pages, named)
 
@@ -438,7 +438,10 @@ def _map_one(
 
     value, value_type = _value(record, binding)
     score = Score(
-        score_id=_stable_id("langfuse", subject, langfuse_id),
+        # Hashed, never quoted: score ids are unique within one project only.
+        score_id=_stable_id(
+            "langfuse", json.dumps(record.get("projectId")), subject, langfuse_id
+        ),
         external_ref=f"langfuse:{langfuse_id}",
         subject=subject,
         subject_kind="span" if kind == "observation" else "capsule",

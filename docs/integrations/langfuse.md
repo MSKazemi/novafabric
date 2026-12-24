@@ -302,8 +302,8 @@ apart by subject.
   random letters and digits, does not.
 - `more_pages` is true when the file is an API page that says more pages exist.
 - The file is limited to 8 MiB and 10,000 records.
-- The `score_id` depends only on the subject and the Langfuse score id, and `external_ref` is
-  `langfuse:<score id>`. Importing the same file again adds nothing: each status is
+- The `score_id` depends only on the subject, the Langfuse score id and the project the record
+  names, and `external_ref` is `langfuse:<score id>`. Importing the same file again adds nothing: each status is
   `already_imported`.
 - A score that has another value or evaluator than at its first import is a `conflict` and is not
   written, because a file does not say which one is newer. To record the change, submit a
