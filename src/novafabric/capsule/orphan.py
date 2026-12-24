@@ -263,7 +263,7 @@ class OrphanManager:
         created_placeholders: list[str] = []
 
         # Collect all child manifests
-        for entry in self._spool.iterdir():
+        for entry in sorted(self._spool.iterdir()):
             if not entry.is_dir():
                 continue
             manifest_path = entry / "capsule.json"

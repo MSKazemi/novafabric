@@ -378,7 +378,7 @@ def lineage_cmd(
     # Scan spool for lineage edges involving this run_id
     edges: list[dict[str, Any]] = []
     if spool_dir.is_dir():
-        for entry in spool_dir.iterdir():
+        for entry in sorted(spool_dir.iterdir()):
             if not entry.is_dir():
                 continue
             lineage_path = entry / "lineage.jsonl"

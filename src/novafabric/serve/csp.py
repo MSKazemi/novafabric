@@ -108,7 +108,8 @@ def inline_script_hashes(static_dir: Path | None) -> tuple[str, ...]:
         return ()
     hashes: set[str] = set()
     seen = 0
-    for root, _dirs, files in os.walk(static_dir, followlinks=False):
+    for root, dirs, files in os.walk(static_dir, followlinks=False):
+        dirs.sort()  # which files the limit leaves out must not depend on the disk
         for name in sorted(files):
             if not name.lower().endswith(".html"):
                 continue

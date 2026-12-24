@@ -12110,7 +12110,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v16`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v17`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12142,6 +12142,10 @@ A host and port look like a user name and password, so an `@` later on the same 
 same web URL, hides what lies between: `redis://cache:6379/0 down, ask ops@example.com` becomes
 `redis://cache:[REDACTED]@example.com`.
 `v16` (works today) also replaces Together keys with a prefix (`tgp_v1_`, `tgo_v1_`).
+From `v17` (works today) the value after `client_assertion` is replaced wherever the name stands. A
+nested name with plain brackets is also read as the first parameter of a form body, when another
+parameter follows (`user[password]=x&a=1`) or when the value looks like a secret (8 characters or
+more, with a digit and a letter). A short one alone, such as `user[password]=x`, is kept, because it may be code.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped

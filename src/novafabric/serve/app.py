@@ -960,7 +960,7 @@ def _list_evidence_bundles(
     regular = [
         p for p in evidence_dir.glob("*.zip") if is_capsule_regular_file(evidence_dir, p.name)
     ]
-    all_paths = sorted(regular, key=lambda p: p.lstat().st_mtime, reverse=True)
+    all_paths = sorted(regular, key=lambda p: (p.lstat().st_mtime, p.name), reverse=True)
     total = len(all_paths)
     paths = all_paths if limit is None else all_paths[:limit]
 

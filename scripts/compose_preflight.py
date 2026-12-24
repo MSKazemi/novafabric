@@ -1412,7 +1412,7 @@ def check_backup_dir(
                 # File names are untrusted text: escaped, they can neither break the
                 # output encoding nor forge a line or a terminal escape.
                 name = ascii(entry.name)[1:-1]
-                if newest is None or info.st_mtime > newest[0]:
+                if newest is None or (info.st_mtime, name) > newest:
                     newest = (info.st_mtime, name)
     except OSError as exc:
         return Check("backup", "WARN", f"{backup_dir} cannot be listed ({type(exc).__name__})")
