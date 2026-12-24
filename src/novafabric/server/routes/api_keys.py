@@ -91,7 +91,7 @@ async def create_api_key(
             expires_in_days=body.expires_in_days,
             db_path=_db_path(request),
         )
-    except api_keys.InvalidRoleError as exc:
+    except (api_keys.InvalidRoleError, api_keys.BlankWorkspaceError) as exc:
         raise BadRequestError(str(exc)) from exc
 
     return {

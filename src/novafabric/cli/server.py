@@ -1324,7 +1324,7 @@ def api_key_create_cmd(
       nova server api-key create --owner svc:ci-bot --roles reader,writer --expires-in 90d
     """
     require_local_path(db_path, "--db-path")
-    from novafabric.server.api_keys import InvalidRoleError, create_key
+    from novafabric.server.api_keys import BlankWorkspaceError, InvalidRoleError, create_key
 
     role_list = [r.strip() for r in roles.split(",") if r.strip()]
     days = _parse_days(expires_in) if expires_in else None
@@ -1338,7 +1338,7 @@ def api_key_create_cmd(
             expires_in_days=days,
             db_path=db_path,
         )
-    except InvalidRoleError as exc:
+    except (InvalidRoleError, BlankWorkspaceError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1)
     except Exception as exc:  # noqa: BLE001

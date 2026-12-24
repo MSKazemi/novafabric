@@ -111,6 +111,10 @@ class InvalidRoleError(ValueError):
     """Raised when a requested role set is empty or outside the RBAC vocabulary."""
 
 
+class BlankWorkspaceError(ValueError):
+    """Raised when a key would be created with a workspace name that is empty."""
+
+
 class UnknownKeyError(KeyError):
     """Raised when a ``key_id`` is not present in the store."""
 
@@ -402,8 +406,16 @@ def create_key(
     The full key string is returned ONCE here and never stored — only the
     sha256 of the secret is persisted. ``record`` is the secret-free metadata
     row (as :func:`list_keys` would return it).
+
+    Raises :class:`BlankWorkspaceError` for a *workspace* with an empty name, as an unset
+    variable gives. One that does not exist is taken: it may be created later.
     """
     role_list = _validate_roles(roles)
+    if workspace is not None and not workspace.strip():
+        raise BlankWorkspaceError(
+            "the workspace name is empty: name a workspace, or leave it out for a key "
+            "without one"
+        )
     now = datetime.now(timezone.utc)
     expires_at: str | None = None
     if expires_in_days is not None:
