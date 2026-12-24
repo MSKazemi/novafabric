@@ -597,3 +597,18 @@ def test_a_key_destruction_names_the_stores_it_leaves(
         assert "janusgraph-lineage" in res.json()["not_erased"]
     else:
         assert "not_erased" not in res.json()
+
+
+@pytest.mark.parametrize("url", ["", "http://lineage.invalid/api"])
+def test_the_status_list_names_the_stores_a_completed_erasure_left(
+    client: TestClient, nova_home: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setenv("OPENLINEAGE_URL", url)
+    monkeypatch.setenv("NOVA_AI_ACT_RETENTION_MONTHS", "0")
+    _seed_dek(nova_home)
+    assert "not_erased" not in _status(client)  # nothing erased yet
+
+    assert _post(client, {"subject_id": SUBJECT, "confirmed": True}).status_code == 200
+
+    left = _status(client).get("not_erased", [])
+    assert ("openlineage-endpoint" in left) is bool(url)

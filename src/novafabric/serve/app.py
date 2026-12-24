@@ -8570,10 +8570,16 @@ def create_app(
             rows = queue.list_requests(subject_id=subject_id, limit=limit)
         finally:
             queue.close()
+        left: list[str] = []
+        if any(r.state == eq.STATE_COMPLETED for r in rows):
+            from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+            left = not_erased()
         return {
             "cap003_enabled": _cap003_enabled(),
             "crypto_shred_available": _crypto_shred_unavailable() is None,
             "requests": [r.api_view() for r in rows],
+            **({"not_erased": left} if left else {}),
         }
 
     # ---------- DB-STG-1: Storage operations routes (v0.18.0) ----------
@@ -10011,7 +10017,7 @@ def create_app(
         graph = graph_entry(cap_dir)  # before the delete moves it
         conn = capsule_index.open_index(_db_path)
         try:
-            capsule_delete.execute_delete(
+            outcome = capsule_delete.execute_delete(
                 capsule_dir,
                 run_id,
                 conn,
@@ -10039,14 +10045,18 @@ def create_app(
         finally:
             conn.close()
         left = not_erased()
-        partly = {"not_erased": left} if left else {}
+        partly: dict[str, Any] = {"not_erased": left} if left else {}
+        note = f"Capsule {run_id} deleted"
+        if outcome.residue:  # name only: the path is the server's
+            partly["residue"] = Path(outcome.residue).name
+            note += "; some of its bytes are still on disk"
         audit.append(
             action="capsule_delete",
             args={"run_id": run_id, "force": force, **partly},
             cli_equivalent=f"nova capsule delete {run_id}" + (" --force" if force else ""),
             actor_token_fp=actor_fp,
         )
-        return {"ok": True, "run_id": run_id, "note": f"Capsule {run_id} deleted", **partly}
+        return {"ok": True, "run_id": run_id, "note": note, **partly}
 
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------
 

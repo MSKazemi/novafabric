@@ -804,7 +804,9 @@ def _delete_one(
     # budgets reflect the reclaimed storage. Fail-safe, never fails the delete.
     _record_usage_capsule_deleted(request, run_id, auth.subject)
     left = not_erased(metadata_rows_removed=outcome.metadata_rows_removed)
-    partly = {"not_erased": left} if left else {}
+    partly: dict[str, Any] = {"not_erased": left} if left else {}
+    if outcome.residue:  # name only: the path is the server's
+        partly["residue"] = Path(outcome.residue).name
     _audit_append(
         action="capsule_delete",
         args={"run_id": run_id, "via": "api", **partly},
@@ -998,7 +1000,8 @@ def _bulk_delete(
                 continue
             kept = not_erased(metadata_rows_removed=outcome.metadata_rows_removed)
             left.update(dict.fromkeys(kept))
-            results.append({"run_id": run_id, "outcome": "deleted"})
+            residue = {"residue": Path(outcome.residue).name} if outcome.residue else {}
+            results.append({"run_id": run_id, "outcome": "deleted", **residue})
             counts["deleted"] += 1
             # ADR-0208 D3: per-item negative usage rows (fail-safe).
             _record_usage_capsule_deleted(request, run_id, auth.subject)
@@ -1007,6 +1010,7 @@ def _bulk_delete(
                 args={
                     "run_id": run_id, "via": "bulk", "bulk_id": bulk_id,
                     **({"not_erased": kept} if kept else {}),
+                    **residue,
                 },
                 cli_equivalent=f"nova capsule delete {run_id}",
                 actor_token_fp=auth.subject,

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 pytest.importorskip("fastapi")
 
 from novafabric.retention.derived import not_erased  # noqa: E402
+from novafabric.server import capsule_delete  # noqa: E402
 from retention.test_delete_routes_clear_rows import _delete, _seed  # noqa: E402
 
 _STORE = "janusgraph-lineage"
@@ -26,7 +28,7 @@ def test_a_delete_names_the_stores_it_does_not_clear(
 
     assert res.status_code == 200, res.text
     assert _STORE in res.json()["not_erased"]
-    assert _STORE in (tmp_path / "audit.jsonl").read_text()
+    assert _STORE in (tmp_path / "home" / "dashboard-audit.jsonl").read_text()
 
 
 @pytest.mark.parametrize("route", _ROUTES)
@@ -42,6 +44,7 @@ def test_a_delete_with_nothing_left_has_no_field(
 
     assert res.status_code == 200, res.text
     assert "not_erased" not in res.json()
+    assert "residue" not in res.text
 
 
 def test_a_postgres_metadata_store_the_delete_cleared_is_not_named(
@@ -51,3 +54,27 @@ def test_a_postgres_metadata_store_the_delete_cleared_is_not_named(
 
     assert "postgresql-metadata-store" in not_erased()
     assert "postgresql-metadata-store" not in not_erased(metadata_rows_removed=1)
+
+
+@pytest.mark.parametrize("route", _ROUTES)
+def test_a_delete_that_leaves_bytes_on_disk_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    capsules = _seed(tmp_path, monkeypatch)
+
+    real = capsule_delete.shutil.rmtree
+
+    def _refuse(path: Path, *args: Any, **kwargs: Any) -> None:
+        if capsule_delete.TOMBSTONE_DIRNAME in str(path):
+            raise OSError("simulated: cannot remove")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(capsule_delete.shutil, "rmtree", _refuse)
+
+    res = _delete(tmp_path, capsules, route)
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    named = body["results"][0] if route == "bulk" else body
+    assert named["residue"]
+    assert str(tmp_path) not in named["residue"]

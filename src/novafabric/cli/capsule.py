@@ -81,8 +81,10 @@ def capsule_delete(
 
     Exit codes: 0 = deleted; 1 = refused, not found, or the delete failed (nothing
     is reported or audited as deleted); 4 = deleted, but the erasure is incomplete:
-    a store that is not cleared is configured (a PostgreSQL metadata store or
-    registry, or a non-SQLite lineage backend); the warning names each one.
+    a store that is not cleared is configured or present (a PostgreSQL metadata
+    store or registry, a non-SQLite lineage backend, NATS JetStream, OpenLineage
+    output, spool segments, or a DuckDB or ClickHouse evidence store); the warning
+    names each one.
 
     Scope: single capsule.
 
