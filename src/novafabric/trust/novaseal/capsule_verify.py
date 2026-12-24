@@ -1150,6 +1150,9 @@ class SealVerdict:
     coverage: SealCoverage
     reason: str
     detail: str = ""
+    #: Subject of the signing certificate of a seal that verifies. The signer's own claim,
+    #: unless the profile it was verified against pins a CA.
+    signer: str | None = field(default=None, compare=False)
 
 
 def _failure_reason(result: CapsuleVerification) -> str:
@@ -1217,12 +1220,13 @@ def capsule_seal_verdict(
         if not result.seal_valid:
             errors = result.all_errors()
             return SealVerdict("invalid", _failure_reason(result), errors[0] if errors else "")
+        signer = result.result.signer_subject
         unlisted = sorted(set(must_cover) & set(result.binding.unlisted))
         if unlisted:
-            return SealVerdict("unbound", "unbound_files", ", ".join(unlisted))
+            return SealVerdict("unbound", "unbound_files", ", ".join(unlisted), signer)
         if must_cover and not result.binding.digests_present:
-            return SealVerdict("unbound", "no_evidence_digests")
-        return SealVerdict("bound", "valid")
+            return SealVerdict("unbound", "no_evidence_digests", signer=signer)
+        return SealVerdict("bound", "valid", signer=signer)
     except Exception:  # noqa: BLE001 — a seal that cannot be verified is not valid
         logger.debug("seal verification failed for %s", capsule_dir, exc_info=True)
         return SealVerdict("invalid", "verification_error")

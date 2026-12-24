@@ -16,7 +16,8 @@ A run that recovered from a failure is therefore ``partial``: a worker of it did
 capsules do not say which attempt of the worker group they belong to, so two halves of different
 attempts must not add up to a whole one.
 
-Rank, size and name are claims recorded by the worker, not proof of execution.
+Rank, size and name are claims recorded by the worker, not proof of execution. ``seal`` says how
+each capsule is sealed, as in :mod:`novafabric.evidence.ray_attempts`.
 """
 from __future__ import annotations
 
@@ -53,6 +54,9 @@ class RayTrainWorker(BaseModel):
     world_rank: int | None = None
     world_size: int | None = None
     experiment_name: str | None = None
+    #: As :class:`~novafabric.evidence.ray_attempts.RayAttempt`.
+    seal: str | None = None
+    signer: str | None = None
 
 
 class RayTrainRunReport(BaseModel):
@@ -125,11 +129,13 @@ def _in_range(value: Any, low: int) -> bool:
     return type(value) is int and low <= value <= _MAX_WORKERS
 
 
-def _read_worker(capsule_dir: Path) -> RayTrainWorker | DamagedCopy | RejectionReason:
+def _read_worker(
+    capsule_dir: Path,
+) -> RayTrainWorker | DamagedCopy | RayRejected | RejectionReason:
     read = read_finished_capsule(capsule_dir)
     if not isinstance(read, tuple):
         return read
-    manifest, digest = read
+    manifest, digest, seal = read
     extensions = manifest.get("extensions")
     facet = extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None
     facts = facet.get("worker") if isinstance(facet, dict) else None
@@ -146,4 +152,6 @@ def _read_worker(capsule_dir: Path) -> RayTrainWorker | DamagedCopy | RejectionR
         world_rank=rank if _in_range(rank, 0) else None,
         world_size=size if _in_range(size, 1) else None,
         experiment_name=name if isinstance(name, str) else None,
+        seal=seal.reason,
+        signer=seal.signer,
     )

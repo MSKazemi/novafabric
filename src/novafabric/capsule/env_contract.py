@@ -30,7 +30,7 @@ FR-22: Per-scheduler world_size mapping:
   K8s Job        → NOVAFABRIC_K8S_JOB_COMPLETIONS (injected by operator)
   torchrun       → WORLD_SIZE
   OpenMPI        → OMPI_COMM_WORLD_SIZE
-  Ray Train      → RAY_WORLD_SIZE (injected by our Ray Train wrapper)
+  Ray Train      → RAY_WORLD_SIZE (set it yourself: neither Ray nor NovaFabric does)
 
 OQ-06: `diagnose_scheduler_env()` is the `nova doctor --check-scheduler`
 self-check (PAR-ADR-003 condition 2). It distinguishes a genuine

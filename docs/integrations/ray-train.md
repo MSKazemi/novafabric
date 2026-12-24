@@ -17,7 +17,9 @@ def train_loop(config):
 ```
 
 Pass `train_loop` to your trainer as usual. Its signature is unchanged. Coroutine and generator
-functions are refused. If capture cannot start, the loop runs without it.
+functions are refused. If capture cannot start, the loop runs without it. With
+`NOVAFABRIC_CAPTURE_STRICT=1`, a capture that would overlap another is refused with an error, as in
+Ray Core. A replay divergence is raised too.
 
 ## What a capsule says
 
@@ -90,6 +92,9 @@ print(report.completeness, report.missing_ranks, report.not_successful)
   changed reads `partial`.
 - A directory you did not collect cannot be noticed if its rank has another, successful capsule.
 - Rank, size and name are what the workers recorded, not proof that they ran.
+- Each worker has a `seal` and a `signer`, with the meaning and the limits they have for
+  [Ray Core](ray-core.md#what-can-be-claimed-falsely): a broken or removed seal is rejected as
+  `invalid_seal`, `absent` means not sealed.
 
 ## Limits
 
