@@ -5499,8 +5499,13 @@ a FIFO cannot hang `nova verify`. A hard link is a regular file and is not repor
 
 **A directory that cannot be listed fails it too** (exit 1, works today): a file added inside
 it could not be checked against the seal. The report names the directory (`cannot list the
-directory …`), and `--json` has it under `binding_errors`. A directory that can be listed but
-not entered (read permission without execute) also stops the run.
+directory …`), and `--json` has it under `binding_errors`. So does a directory that can be listed
+but not entered (read permission without execute).
+
+**A `.seal` that cannot be read is a failed seal, never "not sealed"** (exit 1, works today): a
+file, link, FIFO or socket in its place, or a directory or seal file without read permission.
+`errors` says why, for example `manifest.dsse not read: .seal is not a directory`, and with
+`--json` `sealed` is `true` and `valid` is `false`.
 
 Capsules produced without a NovaSeal config have no `.seal/` directory; `nova verify`
 exits 1 with an informational message pointing at `nova seal init` (not an error —
