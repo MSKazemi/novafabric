@@ -678,6 +678,7 @@ for pkg in ("novafabric.capture", "novafabric.otel", "novafabric.client", "novaf
             importlib.import_module(info.name)
         except Exception as exc:  # an optional extra that is not installed
             skipped.append(info.name + ": " + type(exc).__name__)
+sys.modules["novafabric.cli.main"].app.registered_commands  # loads every command
 obs.sweep()
 from novafabric.replay._child_observer import NATIVE_TRANSPORTS
 print(json.dumps({"loaded": [n for n in NATIVE_TRANSPORTS if n in sys.modules],
