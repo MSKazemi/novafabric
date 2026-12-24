@@ -228,9 +228,9 @@ src/novafabric/cli/seal_propose.py:log_verify_cmd:6
 src/novafabric/cli/seal_propose.py:ratchet_init_cmd:1
 src/novafabric/cli/seal_propose.py:ratchet_rotate_cmd:1
 src/novafabric/cli/seal_propose.py:ratchet_status_cmd:2
-src/novafabric/cli/seal_propose.py:seal_approve_cmd:10
-src/novafabric/cli/seal_propose.py:seal_bypass_cmd:7
-src/novafabric/cli/seal_propose.py:seal_propose_cmd:6
+src/novafabric/cli/seal_propose.py:seal_approve_cmd:4
+src/novafabric/cli/seal_propose.py:seal_bypass_cmd:6
+src/novafabric/cli/seal_propose.py:seal_propose_cmd:5
 src/novafabric/cli/seal_propose.py:seal_sign_cmd:5
 src/novafabric/cli/session.py:add_cmd:1
 src/novafabric/cli/session.py:export_cmd:2

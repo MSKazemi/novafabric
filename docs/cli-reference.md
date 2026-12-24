@@ -8943,6 +8943,10 @@ Options:
   details are shown (default: `$NOVAFABRIC_PROMOTE_CA_BUNDLE`; see *Promote trust root* below)
 - `--insecure-self-signed` — accept any self-signed proposer certificate (development only)
 
+Each signed field is shown on its own line, whatever was signed: a line break and other characters
+that do not print are spelled as escapes (`\n`, `\u2028`), and a long field wraps under its own value.
+`nova seal verify` spells them the same way.
+
 If the operator types anything other than `y` at the prompt → exits 0 with "Promotion approval cancelled." No bundle is written.
 
 **`proposal_digest` computation:** `SHA-256(JCS(proposal_envelope_bytes))` — RFC 8785 JSON Canonicalization Scheme, not `json.dumps`. This makes the approval cryptographically bound to the exact bytes the proposer signed.
