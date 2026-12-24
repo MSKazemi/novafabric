@@ -197,6 +197,16 @@ class ScimUserRequest(BaseModel):
     emails: list[ScimEmail] | None = None
 
 
+class ScimUserReplacement(ScimUserRequest):
+    """A user to put in the place of the stored one."""
+
+    # A factory leaves the default out of the schema: here an absent ``active`` is not true.
+    active: bool = Field(
+        default_factory=lambda: True,
+        description="Without it the user stays active or inactive, as it is.",
+    )
+
+
 class ScimGroupRequest(BaseModel):
     """A group to create, or to put in the place of another."""
 

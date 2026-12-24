@@ -910,7 +910,8 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 | `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). Here and in a `PATCH`, the letter case of attribute names does not count (`Active`); one given in two spellings is a 400, and so is a create without `active` but with an unknown key that ends in it (`isActive`). The full name `urn:ietf:params:scim:schemas:core:2.0:User:active` is the same attribute; an object below that schema name that holds one of them is a 400. |
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
 | `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` paging, at most 200 per page. |
-| `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). There is no `PUT` on a user: see the note on Okta below. |
+| `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
+| `PUT` | `/scim/v2/Users/{id}` | Full-replace update (**experimental**), as an Okta custom app sends every change: `active: false` **de-provisions** as in a `PATCH`. Without `active` the user stays active or inactive; without `externalId`, `displayName` or `emails` that value is cleared. Names of attributes are read as in a create. The `userName` cannot change: another one is a 400 (letter case does not count), but with `active: false` the user is de-provisioned and keeps the stored name. |
 | `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). Leaves a tombstone that keeps the `userName` blocked. |
 | `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). A group has at most 100,000 members: a create or change over that is a 413. |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
@@ -923,13 +924,8 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 Responses use `application/scim+json` and the RFC 7644 error envelope, not
 the NovaFabric `/v0/` error model.
 
-**Okta custom apps cannot deactivate a user here yet.** An Okta integration made with the
-App Integration Wizard sends every change of a user, deactivation included, as
-`PUT /Users/{id}` ([Okta, SCIM 2.0](https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/)).
-The server has no such route and answers `405`: the user stays active and keeps their roles.
-With such an integration, deactivate the user with a `PATCH` or a `DELETE` of your own. Okta
-says that new catalogue (OIN) integrations deactivate with a `PATCH`, which works. A `replace` on a
-group, which Okta uses to rename a group or to send all its members, is refused with a `400`.
+Okta renames a group, or sends all its members, with a `replace` in a group `PATCH`. That is
+refused with a `400`.
 
 ### De-provisioning semantics
 

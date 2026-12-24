@@ -170,7 +170,16 @@ export interface paths {
         };
         /** Get User */
         get: operations["get_user_scim_v2_Users__user_id__get"];
-        put?: never;
+        /**
+         * Put User
+         * @description Replace a user (RFC 7644, section 3.5.1).
+         *
+         *     `externalId`, `displayName` and `emails` are cleared when they are absent. `active: false`
+         *     de-provisions the user as a `PATCH` does; without `active` the user stays as it is. The
+         *     `userName` cannot change: another one is a 400, except with `active: false`, which counts
+         *     and keeps the stored name. Upper and lower case in it are the same.
+         */
+        put: operations["put_user_scim_v2_Users__user_id__put"];
         post?: never;
         /** Delete User */
         delete: operations["delete_user_scim_v2_Users__user_id__delete"];
@@ -3739,6 +3748,126 @@ export interface operations {
                 };
             };
             429: components["responses"]["TooManyRequests"];
+        };
+    };
+    put_user_scim_v2_Users__user_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Active
+                     * @description Without it the user stays active or inactive, as it is.
+                     */
+                    active?: boolean;
+                    /** Displayname */
+                    displayName?: string | null;
+                    /** Emails */
+                    emails?: {
+                        /** Primary */
+                        primary?: boolean | null;
+                        /** Value */
+                        value?: string | null;
+                    }[] | null;
+                    /** Externalid */
+                    externalId?: string | null;
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:schemas:core:2.0:User`.
+                     */
+                    schemas: string[];
+                    /** Username */
+                    userName: string;
+                } & {
+                    [key: string]: unknown;
+                };
+                "application/scim+json": {
+                    /**
+                     * Active
+                     * @description Without it the user stays active or inactive, as it is.
+                     */
+                    active?: boolean;
+                    /** Displayname */
+                    displayName?: string | null;
+                    /** Emails */
+                    emails?: {
+                        /** Primary */
+                        primary?: boolean | null;
+                        /** Value */
+                        value?: string | null;
+                    }[] | null;
+                    /** Externalid */
+                    externalId?: string | null;
+                    /**
+                     * Schemas
+                     * @description Must contain `urn:ietf:params:scim:schemas:core:2.0:User`.
+                     */
+                    schemas: string[];
+                    /** Username */
+                    userName: string;
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimUserResource"];
+                };
+            };
+            /** @description The body, the filter or the page is not valid SCIM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            401: components["responses"]["ScimUnauthenticated"];
+            /** @description No such user or group. Or: SCIM is not enabled on this server. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetailError"];
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            /** @description The `userName` is taken (`uniqueness`), or the change would remove the last admin (`mutability`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["Unavailable"];
         };
     };
     delete_user_scim_v2_Users__user_id__delete: {

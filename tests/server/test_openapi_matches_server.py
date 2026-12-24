@@ -649,15 +649,20 @@ def _walk_scim(api: Api) -> None:
     rename = patch("replace", "displayName", "Ann B.")
     api.call("PATCH", user, 200, caller="scim", user_id=ann_id, json=rename)
     api.call("PATCH", user, 400, caller="scim", user_id=ann_id, json={})
+    api.call("PUT", user, 200, caller="scim", user_id=ann_id, json=ann)
+    api.call("PUT", user, 400, caller="scim", user_id=ann_id, json={})
     for template in (user, group):
         for method in ("GET", "PATCH", "DELETE"):
             api.call(method, template, 404, caller="scim", json=None if method != "PATCH" else {})
     api.call("PUT", group, 404, caller="scim", json={})
+    api.call("PUT", user, 404, caller="scim", json={})
 
     from novafabric.server import rbac_store
 
     rbac_store.assign_role("ann", "admin", assigned_by="test", db_path=api.db_path)
     api.call("DELETE", user, 409, caller="scim", user_id=ann_id)  # the last admin
+    inactive = {**ann, "active": False}
+    api.call("PUT", user, 409, caller="scim", user_id=ann_id, json=inactive)
     leave = patch("replace", "active", False)
     api.call("PATCH", user, 409, caller="scim", user_id=ann_id, json=leave)
     rbac_store.assign_role("bob", "admin", assigned_by="test", db_path=api.db_path)

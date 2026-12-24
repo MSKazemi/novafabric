@@ -4040,6 +4040,191 @@ paths:
       summary: Patch User
       tags:
       - scim
+    put:
+      description: 'Replace a user (RFC 7644, section 3.5.1).
+
+
+        `externalId`, `displayName` and `emails` are cleared when they are absent.
+        `active: false`
+
+        de-provisions the user as a `PATCH` does; without `active` the user stays
+        as it is. The
+
+        `userName` cannot change: another one is a 400, except with `active: false`,
+        which counts
+
+        and keeps the stored name. Upper and lower case in it are the same.'
+      operationId: put_user_scim_v2_Users__user_id__put
+      parameters:
+      - in: path
+        name: user_id
+        required: true
+        schema:
+          title: User Id
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: true
+              description: Other attributes are accepted and not stored, but without
+                `active` one whose name ends in `active` is a 400. Letter case does
+                not count in attribute names.
+              properties:
+                active:
+                  description: Without it the user stays active or inactive, as it
+                    is.
+                  title: Active
+                  type: boolean
+                displayName:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Displayname
+                emails:
+                  anyOf:
+                  - items:
+                      properties:
+                        primary:
+                          anyOf:
+                          - type: boolean
+                          - type: 'null'
+                          title: Primary
+                        value:
+                          anyOf:
+                          - type: string
+                          - type: 'null'
+                          title: Value
+                      title: ScimEmail
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Emails
+                externalId:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Externalid
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:schemas:core:2.0:User`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+                userName:
+                  minLength: 1
+                  title: Username
+                  type: string
+              required:
+              - schemas
+              - userName
+              title: ScimUserReplacement
+              type: object
+          application/scim+json:
+            schema:
+              additionalProperties: true
+              description: Other attributes are accepted and not stored, but without
+                `active` one whose name ends in `active` is a 400. Letter case does
+                not count in attribute names.
+              properties:
+                active:
+                  description: Without it the user stays active or inactive, as it
+                    is.
+                  title: Active
+                  type: boolean
+                displayName:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Displayname
+                emails:
+                  anyOf:
+                  - items:
+                      properties:
+                        primary:
+                          anyOf:
+                          - type: boolean
+                          - type: 'null'
+                          title: Primary
+                        value:
+                          anyOf:
+                          - type: string
+                          - type: 'null'
+                          title: Value
+                      title: ScimEmail
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Emails
+                externalId:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Externalid
+                schemas:
+                  description: Must contain `urn:ietf:params:scim:schemas:core:2.0:User`.
+                  items:
+                    type: string
+                  title: Schemas
+                  type: array
+                userName:
+                  minLength: 1
+                  title: Username
+                  type: string
+              required:
+              - schemas
+              - userName
+              title: ScimUserReplacement
+              type: object
+        required: true
+      responses:
+        '200':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimUserResource'
+          description: Successful Response
+        '400':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The body, the filter or the page is not valid SCIM.
+        '401':
+          $ref: '#/components/responses/ScimUnauthenticated'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: 'No such user or group. Or: SCIM is not enabled on this server.'
+        '409':
+          content:
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The `userName` is taken (`uniqueness`), or the change would
+            remove the last admin (`mutability`).
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      security:
+      - scim: []
+      summary: Put User
+      tags:
+      - scim
   /v0/admin/flush-jwks:
     post:
       description: 'Flush the JWKS cache so the next request re-fetches from the issuer.

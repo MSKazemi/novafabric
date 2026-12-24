@@ -489,6 +489,7 @@ A damaged record does not block the actions that take access away:
   copy the damage. Revoke it and create a new key.
 - SCIM `PATCH` and `DELETE` on a user work when the stored e-mails cannot be read, and so do group changes
   with that user as a member. The `PATCH` answer then has no `emails`, and the server log names the user.
+  A `PUT` on the user works too and repairs the e-mails.
 - A webhook whose event filter cannot be read gets no events. The audit log records each event it may have
   missed (`event not queued for delivery`), and the other webhooks get theirs. Set `event_types` with
   `PATCH /v0/webhooks/{hook_id}` to repair it.
@@ -1708,7 +1709,7 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   a read-first (Layer A) dashboard over capsules on your own machine. The separate
   multi-user `nova server` API is specified in `api/openapi.yaml`.
 - **`api/openapi.yaml` is generated from the `nova server` routes** by
-  `scripts/gen_openapi.py`; do not edit it by hand. It documents all 77 operations that are
+  `scripts/gen_openapi.py`; do not edit it by hand. It documents all 78 operations that are
   always mounted (the resource routers under `/v0` plus the `/scim/v2/*` surface). For each
   `/v0` operation it states the status codes, response bodies, error bodies, headers and
   accepted parameters, and `tests/server/test_openapi_matches_server.py` compares them with

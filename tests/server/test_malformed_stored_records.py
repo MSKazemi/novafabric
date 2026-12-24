@@ -310,6 +310,9 @@ def test_a_damaged_user_can_be_deactivated_and_deleted(
     assert not rbac_store.get_roles("ann", db_path=api.db_path)
 
     api.call("GET", "/scim/v2/Users/{user_id}", 422, **one)
+    whole = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "ann"}
+    api.call("PUT", "/scim/v2/Users/{user_id}", 200, json=whole, **one)  # writes new e-mails
+    api.call("GET", "/scim/v2/Users/{user_id}", 200, **one)
     api.call("DELETE", "/scim/v2/Users/{user_id}", 204, **one)
     api.call("GET", "/scim/v2/Users/{user_id}", 404, **one)
     api.check()

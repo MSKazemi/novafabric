@@ -55,6 +55,7 @@ from novafabric.server.scim_schemas import (
     ScimSchemaList,
     ScimServiceProviderConfig,
     ScimUserList,
+    ScimUserReplacement,
     ScimUserRequest,
     ScimUserResource,
 )
@@ -324,7 +325,7 @@ def _refuse_misspelt(payload: dict[str, Any], name: str, form: str) -> None:
             )
 
 
-def _parse_user_payload(payload: Any) -> dict[str, Any]:
+def _parse_user_payload(payload: Any, *, absent_active: bool | None = True) -> dict[str, Any]:
     """Extract the stored SCIM User subset from an inbound wire payload.
 
     Attributes outside the stored subset (enterprise extension, addresses,
@@ -346,8 +347,8 @@ def _parse_user_payload(payload: Any) -> dict[str, Any]:
     user_name = payload.get("userName")
     if not isinstance(user_name, str) or not user_name:
         raise _ScimError(400, "userName is required", "invalidValue")
-    active = payload.get("active", True)
-    if not isinstance(active, bool):
+    active = payload.get("active", absent_active)
+    if "active" in payload and not isinstance(active, bool):
         raise _ScimError(400, "active must be a boolean", "invalidValue")
 
     external_id = payload.get("externalId")
@@ -750,6 +751,61 @@ async def patch_user(
     payload = await _json_body(request)
     changes = _parse_patch_operations(payload)
 
+    store_changes: dict[str, Any] = {}
+    if "active" in changes:
+        store_changes["active"] = changes["active"]
+    if "displayName" in changes:
+        store_changes["display_name"] = changes["displayName"]
+    if "externalId" in changes:
+        store_changes["external_id"] = changes["externalId"]
+    return _change_user(request, user, store_changes, actor, db_path=db_path)
+
+
+@router.put(
+    "/Users/{user_id}",
+    responses=_answers(200, ScimUserResource, 400, 404, 409),
+    openapi_extra=_takes(ScimUserReplacement),
+)
+async def put_user(
+    user_id: str, request: Request, actor: _Actor, db_path: DbPath
+) -> JSONResponse:
+    """Replace a user (RFC 7644, section 3.5.1).
+
+    `externalId`, `displayName` and `emails` are cleared when they are absent. `active: false`
+    de-provisions the user as a `PATCH` does; without `active` the user stays as it is. The
+    `userName` cannot change: another one is a 400, except with `active: false`, which counts
+    and keeps the stored name. Upper and lower case in it are the same.
+    """
+    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
+    payload = await _json_body(request)
+    # RFC 7644 lets the server choose what an absent attribute becomes. True would give an
+    # inactive user access again. It is not written at all, so that a deactivation that
+    # arrives at the same time stays.
+    fields = _parse_user_payload(payload, absent_active=None)
+    if fields["active"] is None:
+        del fields["active"]
+    named = fields.pop("user_name")
+    # The name is the subject of roles, tokens and keys, so a 200 would say that they moved.
+    # An IdP that renamed the user sends the new name for good: its deactivation must count.
+    renamed = named.casefold() != user.user_name.casefold()
+    if renamed and fields.get("active") is not False:
+        raise _ScimError(
+            400,
+            "userName cannot be changed: deactivate this user and create one with the new name",
+            "mutability",
+        )
+    return _change_user(request, user, fields, actor, db_path=db_path)
+
+
+def _change_user(
+    request: Request,
+    user: ScimUser,
+    changes: dict[str, Any],
+    actor: str,
+    *,
+    db_path: Path | None,
+) -> JSONResponse:
+    """Store *changes* (by column); ``active`` revokes or restores the roles of *user*."""
     deactivating = changes.get("active") is False and user.active
     reactivating = changes.get("active") is True and not user.active
     operation = "user.update"
@@ -765,19 +821,12 @@ async def patch_user(
         roles_before = sorted(rbac_store.get_roles(user.user_name, db_path=db_path))
         roles_after = roles_before
 
-    store_changes: dict[str, Any] = {}
-    if "active" in changes:
-        store_changes["active"] = changes["active"]
-    if "displayName" in changes:
-        store_changes["display_name"] = changes["displayName"]
-    if "externalId" in changes:
-        store_changes["external_id"] = changes["externalId"]
-    updated = scim_store.update_user(user_id, changes=store_changes, db_path=db_path)
+    updated = scim_store.update_user(user.id, changes=changes, db_path=db_path)
     if updated is None:  # pragma: no cover — row deleted between read and write
-        raise _ScimError(404, f"User {user_id} not found", "invalidValue")
+        raise _ScimError(404, f"User {user.id} not found", "invalidValue")
     if reactivating:
         # Group memberships granted nothing while inactive; restore them now.
-        _reconcile_member(request, user_id, actor, db_path=db_path)
+        _reconcile_member(request, user.id, actor, db_path=db_path)
         roles_after = sorted(rbac_store.get_roles(updated.user_name, db_path=db_path))
 
     scim_store.append_audit_event(

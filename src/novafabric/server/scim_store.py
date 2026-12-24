@@ -311,12 +311,12 @@ def update_user(
     changes: dict[str, Any],
     db_path: Path | None = None,
 ) -> ScimUser | None:
-    """Apply *changes* (keys: active, display_name, external_id) to a user.
+    """Apply *changes* (keys: active, display_name, external_id, emails) to a user.
 
     Returns the updated user, or None if *user_id* does not exist. The change is stored by
     then, so emails that cannot be read are left out of the answer and do not fail it.
     """
-    allowed = {"active", "display_name", "external_id"}
+    allowed = {"active", "display_name", "external_id", "emails"}
     unknown = set(changes) - allowed
     if unknown:
         raise ValueError(f"unsupported scim_users columns: {sorted(unknown)}")
@@ -324,7 +324,8 @@ def update_user(
         return get_user(user_id, need_emails=False, db_path=db_path)
     sets = ", ".join(f"{key} = ?" for key in changes)
     params: list[Any] = [
-        int(v) if isinstance(v, bool) else v for v in changes.values()
+        json.dumps(v) if key == "emails" else int(v) if isinstance(v, bool) else v
+        for key, v in changes.items()
     ]
     conn = _get_conn(db_path)
     try:
