@@ -1012,7 +1012,7 @@ value that only the newer reading masks is masked on both sides, and a change of
   with an unescaped `/`, `?` or `#`, and an `access_token` parameter written with an index
   (`access_token[]=`), with percent-encoded letters or after a `;`.
 - For packs 0.12.0 to 0.13.2 it also concerns `?auth=…` and the other credential parameters in such a
-  spelling. No release had these packs: only a capsule from a development build states one.
+  spelling. v0.124.0 has pack 0.13.1; a capsule that states another of them is from a development build.
 - For pack 0.14.0 and older it also concerns a provider key directly after an escape that ends in a letter
   or a digit, such as `%2FAKIA…`. Masked output (stdout) that differs from such a capsule is reported as not
   comparable, not as different.

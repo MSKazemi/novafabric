@@ -34,7 +34,11 @@ from novafabric.trust.novaseal.config import (
     read_seal_config,
     resolve_merkle_db_uri,
 )
-from novafabric.trust.novaseal.removed_seal import CONFIG_NOT_USABLE
+from novafabric.trust.novaseal.removed_seal import (
+    CONFIG_NOT_USABLE,
+    ConfiguredLog,
+    removed_seal_not_checked,
+)
 
 #: Stands for a DSN password in the file; an undefined alias makes PyYAML quote it.
 MARK = "not-a-" + "real-pw"
@@ -155,7 +159,7 @@ def test_a_named_file_that_is_missing_is_not_no_config(
         with pytest.raises(SealConfigUnusableError, match="missing file: .*nowhere.yaml"):
             read()
     found = check_integrity(host.stripped)
-    assert (found.state, found.reasons) == ("unsealed", [CONFIG_NOT_USABLE])
+    assert (found.state, found.reasons) == ("unverifiable", [CONFIG_NOT_USABLE])
     # A log named by the environment needs no config, and an empty variable names no file.
     monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(host.log))
     assert resolve_merkle_db_uri() == str(host.log)
@@ -211,7 +215,7 @@ def test_assure_says_it_could_not_check(host: Host) -> None:
     assert check_integrity(host.stripped).state == "seal_invalid"
     host.config.write_text(BAD["yaml-error"])
     found = check_integrity(host.stripped)
-    assert (found.state, found.reasons) == ("unsealed", [CONFIG_NOT_USABLE])
+    assert (found.state, found.reasons) == ("unverifiable", [CONFIG_NOT_USABLE])
     assert check_integrity(host.signed).state == "unverifiable"
 
 
@@ -334,3 +338,100 @@ def test_doctor_names_an_unknown_key(host: Host) -> None:
     assert finding.state is State.FAILED
     assert "'merkel_db' (did you mean 'merkle_db'?)" in finding.known
     assert str(host.log) not in finding.known
+
+
+def _never_sealed(host: Host) -> Path:
+    """The stripped capsule under a run id that no log names."""
+    capsule = host.stripped.with_name("never")
+    shutil.copytree(host.stripped, capsule)
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest | {"run_id": "never-sealed"}))
+    return capsule
+
+
+def _refusal(capsule: Path) -> str:
+    with pytest.raises(CapsuleSealInvalidError) as caught:
+        seal_is_valid_or_refuse(capsule)
+    if caught.value.reason == "seal_config_unusable":
+        assert "did you mean" in str(caught.value)
+    return caught.value.reason
+
+
+def test_a_misspelt_merkle_db_does_not_let_a_removed_seal_be_exported(host: Host) -> None:
+    never = _never_sealed(host)
+    assert _refusal(host.stripped) == "seal_removed"
+    assert seal_is_valid_or_refuse(never) is False
+    _misspell(host)
+    # Nothing tells the stripped capsule from the never sealed one, so both are refused.
+    for capsule in (host.stripped, never, host.signed):
+        assert _refusal(capsule) == "seal_config_unusable"
+
+
+def test_verify_and_assure_say_not_checked_with_a_misspelt_merkle_db(host: Host) -> None:
+    never = _never_sealed(host)
+    assert removed_seal_not_checked(never) is None
+    _misspell(host)
+    for capsule in (host.stripped, never):
+        done = _nova("verify", str(capsule), "--json")
+        report = json.loads(done.stdout)
+        assert done.exit_code == 1
+        assert report["removed_seal_not_checked"] == CONFIG_NOT_USABLE
+        assert report["sealed_manifest_digest_status"] == "removal_not_checked"
+        text = _nova("verify", str(capsule)).output
+        assert "Not checked" in text and "was not sealed" not in text
+        found = check_integrity(capsule)
+        assert (found.state, found.reasons) == ("unverifiable", [CONFIG_NOT_USABLE])
+        assert removed_seal_not_checked(capsule, ConfiguredLog()) == CONFIG_NOT_USABLE
+
+
+@pytest.mark.parametrize("known_by", ["merkle_db", "environment"])
+def test_a_log_whose_place_is_known_is_searched_despite_an_unknown_key(
+    host: Host, monkeypatch: pytest.MonkeyPatch, known_by: str
+) -> None:
+    never = _never_sealed(host)
+    if known_by == "merkle_db":
+        host.config.write_text(host.config.read_text() + "crl_strct: true\n")
+    else:
+        _misspell(host)
+        monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(host.log))
+    assert check_integrity(host.stripped).state == "seal_invalid"
+    assert _refusal(host.stripped) == "seal_removed"
+    assert removed_seal_not_checked(never) is None
+    # An export still refuses: this configuration cannot be used.
+    assert _refusal(never) == "seal_config_unusable"
+
+
+def test_a_removed_seal_found_in_the_default_log_stays_a_finding(host: Host) -> None:
+    shutil.copy(host.log, host.default_log)
+    _misspell(host)
+    assert _refusal(host.stripped) == "seal_removed"
+    assert check_integrity(host.stripped).state == "seal_invalid"
+
+
+@pytest.mark.parametrize("log", ["default", "configured"])
+def test_assure_fails_a_removed_seal_it_cannot_look_for(
+    unusable_host: Host, log: str
+) -> None:
+    """A CI gate reads the exit code. Before the lookup refused such a config it read the
+    default log, and failed the capsule when that was the log it was sealed into."""
+    if log == "default":
+        shutil.copy(unusable_host.log, unusable_host.default_log)
+    done = _nova("assure", str(unusable_host.stripped), "--format", "json")
+    report = json.loads(done.stdout)
+    assert done.exit_code == 1
+    assert (report["integrity"], report["overall_status"]) == ("unverifiable", "FAIL")
+    assert report["integrity_detail"] == [CONFIG_NOT_USABLE]
+    text = _nova("assure", str(unusable_host.stripped))
+    assert text.exit_code == 1
+    assert "FAIL" in text.output and "a seal is present" not in text.output
+
+
+def test_assure_fails_a_removed_seal_with_a_misspelt_merkle_db(host: Host) -> None:
+    _misspell(host)
+    assert _nova("assure", str(host.stripped)).exit_code == 1
+
+
+def test_assure_does_not_fail_an_unsealed_capsule_without_a_seal_config(host: Host) -> None:
+    host.config.unlink()
+    done = _nova("assure", str(host.stripped), "--format", "json")
+    assert (done.exit_code, json.loads(done.stdout)["integrity"]) == (0, "unsealed")

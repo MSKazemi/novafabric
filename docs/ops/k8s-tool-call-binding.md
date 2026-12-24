@@ -1,7 +1,8 @@
 # Binding MCP tool calls to Kubernetes audit evidence
 
 **Status: experimental.** A Python API only; there is no `nova` command. Tested on synthetic
-data only, not on a real cluster (Kubernetes or OpenShift) or a real MCP server.
+data and on [one kind cluster](#try-it-on-a-real-cluster) with an MCP server written for the test,
+not on OpenShift or with a vendor's MCP server.
 
 This reports, for each MCP `tools/call` in a capsule, which API requests it can be linked to,
 which API user made them and what the API server decided. It uses the signed envelope from
@@ -47,12 +48,35 @@ the trace context is missing or used by two calls, no span below it has an audit
 falls under two calls, an audit ID is also carried by a span outside every recorded call, or an
 audit ID has no record in the authorized namespaces.
 
-A linked call is not `allowed` when the user is missing or differs between requests, differs
-from `expected_user`, a request has no final stage, a request's namespace differs from a
-`namespace` argument of the call (as recorded or as sent), the call states no namespace and the
-envelope covers more than one, the audit log had unusable lines or a truncated end, a span had
-no usable audit ID or two that differ, or `tool-calls.jsonl` has unreadable lines. Tool results are never read
-for IDs or approvals.
+A linked call is not `allowed` when the user is missing or differs between requests, differs from
+`expected_user`, a request has no final stage, a request's namespace differs from a `namespace`
+argument of the call (as recorded or as sent), the call states no namespace and the envelope covers
+more than one, a span below the call has an `http.` attribute but no audit ID, the call's trace has a
+request that cannot be placed, the audit log had
+unusable lines or a truncated end, a span had no usable audit ID or two that differ, or
+`tool-calls.jsonl` has unreadable lines. Tool results are never read for IDs or approvals.
+
+`tool_status` is what the MCP server answered and `authorization` what the API server decided, so
+they can differ: a refused read that the tool reports as a success is `denied`, and an allowed read
+after which the tool failed is `allowed` with `tool_status: error`. A tool that asks another backend,
+such as a tracing store, makes no API request and is `unknown`.
+
+**An HTTP request without an audit ID makes the call `unknown`** (reason
+`request_without_audit_id`), because it may be an API request that the report cannot show. This is
+on purpose also so when the call asks a backend that is not Kubernetes besides the API server, and
+when the HTTP request between the MCP client and server has a span of its own. A refused call stays
+`denied`. To get `allowed`, use an MCP server that asks only the API server and records the
+`Audit-ID` answer header on every request span, and do not trace the HTTP transport of MCP itself.
+
+**A request that cannot be placed makes the calls of its trace `unknown`** (reason `request_not_placed`).
+A request here is a span with an audit ID or an `http.` attribute. It is known to be outside a call only
+when it and the call lead up to the same span, such as the agent's run. That fails when a span between them
+is not in the export, has no parent, has two parents, or is more than 128 levels deep. The request may then
+be one of the call, even one that was refused, so `reasons` names it but `requests` does not. To get
+`allowed`, export every span of the trace, from the agent's first span down.
+
+[`cases.json`](../../tests/fixtures/mcp_k8s_correlation/cases.json) holds 22 made-up cases with the
+calls, audit events, spans and expected result of each.
 
 ## What `allowed` does not mean
 
@@ -100,6 +124,10 @@ To keep tenants apart:
 | A client forges its trace context inside its own tenant | Not detected | no |
 | The ingester's signing key is misused, or one key signs for both tenants | Not detected: use one key per tenant | no |
 | Audit lines removed before the export | Not detected | no |
+| The server makes a request whose HTTP span has no audit ID | `unknown` | yes |
+| A request whose span cannot be placed below or outside the call, because a span of the trace was lost | `unknown`; a refused request is not reported as `denied` | yes |
+| The same, but the request is in another trace than the call | Not detected: the call can be `allowed` on its other requests | no |
+| The server makes a request without a span, or with one that has no audit ID and no `http.` attribute | Not detected: the call can be `allowed` on its other requests | no |
 | A gateway between client and server changes the request | Not detected: only the request the proxy saw is recorded | no |
 
 Outside this check: whether the namespaces, their network and their egress are isolated in the cluster,

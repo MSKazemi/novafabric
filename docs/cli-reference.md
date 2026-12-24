@@ -343,10 +343,29 @@ These commands write or print nothing and exit non-zero, with one `error:` line,
 
 `pii status` exits 1 on a damaged manifest only; with no `capsule.yaml` it reports that it found
 no manifest and exits 0. `evidence completeness --coverage` reports what is missing, so it still
-runs on a damaged capsule. A sealed capsule is judged by the seal check, not by this one. When
-`.seal` itself cannot be read (a file or a link in its place, or no permission), the commands above
-that do not verify the seal refuse with the exit code in the table and name `nova verify`; so does
-`pii status` (`1`), and `kg` commands and `eval inter-rater` (`2`).
+runs on a damaged capsule.
+
+The commands above that do not verify the seal themselves, and `pii status`, the `kg` commands that
+take a capsule, `energy attest`, `eval inter-rater`, `eval contamination-check`, `eval offline`,
+`comment list`, `comment thread` and the reading `provenance` commands, treat a broken seal like this:
+
+- **The signed manifest cannot be read** (a file or a link at `.seal`, no permission, or a damaged
+  `.seal/manifest.dsse`): refused with the exit code in the table and the name of `nova verify`.
+  `pii status` exits `1`; the others that are not in the table exit `2`.
+- **The seal does not verify** (for example a file edited after sealing, or `.seal/` deleted when this
+  host's NovaSeal log holds the seal): stderr says `Finding: the seal of … does not verify` with the
+  reason code. The report is still written and its exit code does not change; the finding is not in
+  the JSON on stdout. Commands whose exit code is a verdict do not pass such a capsule:
+  `energy verify` exits `3`, `eval contamination-check` exits `4` and `provenance verify --strict`
+  exits `1`.
+- **The seal could not be checked**, for example because this host's `novaseal.yaml` has a misspelt
+  key: stderr says `Finding: the seal of … could not be checked` with the problem, and that it is not
+  known whether the capsule was changed. The exit codes are those of a seal that does not verify.
+- **`.seal/` holds no signed manifest**: `capsule.yaml` is read, a warning says that no seal vouches
+  for it, and the finding above follows. `nova query` and the other readers of the manifest log the
+  same warning once for each capsule.
+
+To know this the command reads every sealed file, so it takes longer on a large sealed capsule.
 
 `lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
 `runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
@@ -3701,7 +3720,7 @@ Key options:
 - `--write` changes nothing while a legal hold or WORM lock covers the capsule (exit `1`,
   experimental), and leaves one audit entry; see
   [Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)
-- `--strict` (`verify` only) — exit `1` when any binding is not established
+- `--strict` (`verify` only) — exit `1` when any binding is not established or the capsule's seal does not verify or could not be checked
 - `--json` — emit as JSON, including on the empty path
 
 **`cert_chain_ok` is always `unknown`, and never inferred from a signature.** The signer's
@@ -4452,13 +4471,13 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | `digest_mismatch` | a file or `capsule.yaml` differs from what was sealed; `integrity_detail` names it | FAIL, exit `1` |
 | `seal_invalid` | the files match the envelope and the seal does not verify: signature, certificate, timestamp token, log entry, capsule id, recorded capture tampering, or a link or special file in the capsule. Also a [removed seal](architecture/sealing-and-verification.md#a-removed-seal) | FAIL, exit `1` |
 | `unbound_evidence` | the seal verifies but records no evidence digests at all (as older releases did), so it covers none of the files | FAIL, exit `1` |
-| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or `novaseal.yaml` cannot be used | FAIL, exit `1` |
+| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or the NovaSeal configuration cannot be used. Also a capsule **without a seal**, even one that was never sealed, when it is not known which log to search for a removed one: `novaseal.yaml` cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file, or there is an unknown key and no `merkle_db` | FAIL, exit `1` |
 
 A seal that verifies is **not** proof of who sealed: anyone can seal a capsule with their own key. `signer_trust` (the `Signer:` line) is `self-asserted` unless an anchor configured in `novaseal.yaml` vouches for the signer (`local-ca-pinned`, `ca-anchored`), and `not_checked` when no seal verified. When `novaseal.yaml` sets `ca_bundle`, a seal whose signer that chain does not vouch for is `seal_invalid`; an unsealed capsule is still not failed. Other files derived after sealing (such as a C2PA manifest) do not fail. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
 
 **Completeness.** `completeness` (the `Completeness:` line) is `incomplete`, and the report FAIL with exit `1`, when a top-level `*.jsonl` file has an unreadable line or cannot be read, the capture stopped part way, or `tool-calls.jsonl` holds fewer distinct `tool_call_id`s than `tool_call_count`; `completeness_detail` names each. Otherwise it is `unknown`: nothing in a capsule shows that every event of the run was recorded.
 
-Removing `.seal` can leave an `unsealed` capsule, which can PASS: `nova assure` does not require a seal without `--strict`, and `--require` cannot demand one. Only where the configured NovaSeal log records the run does a removal fail, as in `nova verify`. A PASS on an unsealed capsule says nothing about whether it was edited.
+Removing `.seal` can leave an `unsealed` capsule, which can PASS: `nova assure` does not require a seal without `--strict`, and `--require` cannot demand one. A removal fails only where the configured NovaSeal log records the run, as in `nova verify`, or where the place of that log is unknown (`unverifiable` above). A PASS on an unsealed capsule says nothing about whether it was edited.
 
 **Requiring checks.** `--require` names checks that must be PASS for this run, for a CI gate:
 
@@ -9715,8 +9734,8 @@ facet with a duplicate JSON key, a subdirectory in the namespace (the namespace 
 would never be checked), a facet that is a symlink, a FIFO or a device, a facet over 1 MiB, and a namespace or
 `extensions/` directory that is a symlink. Facet files match `*.json` case-insensitively (`m.JSON` is read).
 
-**Exit codes:** `4` when any dataset is contaminated, superseded, or `invalid` (CI-gateable), `0` when all are
-current/unknown, `2` on a usage error. A `--registry` file with neither a `contaminated` nor a `superseded`
+**Exit codes:** `4` when any dataset is contaminated, superseded, or `invalid`, or when the capsule's seal does
+not verify (CI-gateable), `0` when all are current/unknown, `2` on a usage error or a seal that cannot be read. A `--registry` file with neither a `contaminated` nor a `superseded`
 key is a usage error (experimental): a misspelled key would otherwise load as an empty registry and report
 every dataset clean. One list on its own, empty or not, is enough.
 
@@ -12284,7 +12303,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v19`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v20`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12325,6 +12344,16 @@ From `v18` (works today) the value of an `auth` URL parameter (`?auth=x`) is rep
 From `v19` (works today) a secret parameter inside a percent-encoded URL is replaced too
 (`?next=%2Fcb%3Fa%3D1%26token%3Dx`), also when the URL was encoded more than once. The value is taken to
 run to the next plain `&`, `#`, space or quote, so encoded parameters after it are replaced with it.
+From `v20` (works today) percent-encoded JSON is read by its keys (`?filter=%7B%22password%22%3A%22x%22%7D`), and the
+password of a percent-encoded URL is replaced (`postgresql%3A%2F%2Fnova%3Ax%40db`). A list or an object under a
+secret-like key is replaced together with what follows it in the parameter. In a line of plain text a list
+or an object under a secret-like key is replaced whole (`{"tokens": [REDACTED], "n": 1}`), and JSON inside a
+JSON string is read by its keys (`{\"password\": \"[REDACTED]\"}`). A credential shape right after an escape
+(`%2FAKIA…`) is recognised, and an apostrophe inside an unquoted value does not end it. A quoted parameter after an
+unquoted secret is replaced too (`token=x&password="y"`), and so is a `code` of 16 characters or more with a digit
+that opens a quoted form body (`b'code=…'`). JSON that a log
+prints over several lines is read one line at a time, so a list that starts on one line and holds a secret on the
+next is not recognised.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
@@ -14104,8 +14133,8 @@ public key is not the key the signature verified under), `seal_is_a_link`,
 `seal_not_a_directory`, `seal_unreadable`, `capsule_id_mismatch`, `capture_tampered`, `special_entry`, `log_integrity_failed`,
 `timestamp_invalid`, `signing_intent_mismatch`, `signer_chain_invalid` (the `ca_bundle` in
 `novaseal.yaml` does not vouch for the signer), `timestamp_untrusted` (its `tsa_ca_certs` do not
-vouch for the timestamp, or there is none), `seal_config_unusable` (an export only: the
-NovaSeal configuration on this host cannot be used, so nothing was checked), `verification_error` or `seal_failed` for a seal that
+vouch for the timestamp, or there is none), `seal_config_unusable` (only from an export, an MLflow
+link, the evidence gate, a Ray report or `nova eval run`: the NovaSeal configuration on this host cannot be used, so nothing was checked), `verification_error` or `seal_failed` for a seal that
 fails, and
 `unbound_files` or `no_evidence_digests` for one that verifies but does not bind the evidence
 streams. `nova verify <capsule>` still prints every failed check in full.
@@ -15067,7 +15096,8 @@ digests, leaves the seal itself verifying, so such a capsule appears only in
 a linked `.seal` included. `nova kg ingest` itself takes its verified flag from the
 command line and does not verify the seal. It refuses a capsule whose `.seal` is a file, a link or
 cannot be read (exit `2`, nothing written); `--all` names such a capsule on stderr, counts it as
-failed and ingests the others (exit `0`).
+failed and ingests the others (exit `0`). A capsule whose seal does not verify is ingested and
+[named on stderr](#empty-or-damaged-capsules-works-today).
 
 ```bash
 # Single capsule
@@ -16473,7 +16503,8 @@ as for `nova energy probe`; `--output, -o PATH` — where to write the receipts 
 ### nova energy verify
 
 Re-check receipt integrity (payload-hash) and honesty/forgery consistency, then report the
-energy conservation status. Forgery-guard exit codes: `3` integrity failure, `0` OK.
+energy conservation status. Forgery-guard exit codes: `3` integrity failure, `0` OK. A capsule
+whose seal does not verify is an integrity failure too (works today).
 
 Each receipt must name a counter it could have read. Each of these is a consistency error,
 exit `3`:

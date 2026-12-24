@@ -24,7 +24,7 @@ IntegrityState = Literal[
     # the files match the envelope and the seal does not verify, or the seal was removed
     "seal_invalid",
     "unbound_evidence",  # the seal records no evidence digests: it covers none of the files
-    "unverifiable",  # a seal is present and cannot be read or checked
+    "unverifiable",  # a seal, or whether one was removed, cannot be read or checked
 ]
 FAILING_INTEGRITY: frozenset[str] = frozenset(
     {"digest_mismatch", "seal_invalid", "unbound_evidence", "unverifiable"}

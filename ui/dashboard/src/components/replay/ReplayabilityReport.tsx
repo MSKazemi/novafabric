@@ -111,9 +111,9 @@ export function SummaryBlock({ summary }: { summary: ReplayabilitySummary }) {
       )}
       {summary.reasons.length > 0 ? (
         <div>
-          <h5 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-1">
+          <h4 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-1">
             Why not every call is served
-          </h5>
+          </h4>
           <ul className="space-y-2">
             {summary.reasons.map((r, i) => {
               const systems = bySystem(r);
@@ -155,7 +155,7 @@ export default function ReplayabilityReport({ view, loading, error, onRetry }: R
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
-      <h4 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Replayability report</h4>
+      <h3 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Replayability report</h3>
       {loading && <p role="status" aria-live="polite" className="text-xs text-[var(--color-text-muted)]">Classifying the capsule…</p>}
       {!loading && error && (
         <div role="alert" className="text-xs text-[var(--color-status-failure)] space-y-2">

@@ -320,7 +320,11 @@ key, which is created on first use. Redaction matches known secret formats, not 
 | `reinstated` | Withdrawn or replaced before, valid in MLflow again. Recorded anew. |
 
 An override of an imported feedback is recorded as a correction that supersedes it. Feedback of several
-reviewers that differs is kept as several scores: nothing is averaged or chosen.
+reviewers that differs is kept as several scores: the import averages and chooses nothing.
+
+Commands that compare runs do average. `nova drift collect` takes the mean of all scores of one name in
+a run, and `nova trend --metric score:<name>` the mean over a time bucket. Neither says that the
+reviewers disagreed. `nova eval score list` shows each score.
 
 ### Reviewer role
 

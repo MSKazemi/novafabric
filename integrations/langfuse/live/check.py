@@ -65,6 +65,8 @@ PROJECT = "nova-langfuse-live"
 OPENAI_VERSION = "3.76.1"
 SDK_VERSION = "5.3.0"
 TRACES = "/api/public/otel/v1/traces"
+# What the offline tests take for Langfuse's answers; the "answers" check compares them.
+ANSWERS = REPO / "tests" / "fixtures" / "otlp" / f"langfuse-{LANGFUSE_VERSION}-answers.json"
 MODEL = "nova-live-model-2026"  # what the stand-in model says it is
 TOKENS = (120, 30)
 PRICES = (0.001, 0.002)  # USD per input and output token, made up
@@ -544,6 +546,41 @@ def _(live: Live) -> None:
     expect([(a["status"], a["http_status"]) for a in receipt["attempts"]],
            [("rejected", 401)], "attempts")
     expect((receipt["outcome"], receipt["possibly_delivered"]), ("rejected", False), "receipt")
+
+
+@check("answers", "Langfuse refuses bad requests with the answers the offline tests use")
+def _(live: Live) -> None:
+    compare_answers(live, json.loads(ANSWERS.read_text(encoding="utf-8")))
+
+
+def compare_answers(live: Live, fixture: dict[str, Any]) -> None:
+    """Send every case that has a request. None of them stores anything in Langfuse."""
+    expect((fixture["langfuse_version"], fixture["path"]), (LANGFUSE_VERSION, TRACES), "the file")
+    pairs = {
+        "own": f"{live.project_id}:{live.secret_key}",
+        "wrong-key": f"{live.project_id}:sk-" + "lf-" + "0" * 32,
+        "other-project": f"a-project-of-someone-else:{live.secret_key}",
+    }
+    compared = 0
+    for case in fixture["cases"]:
+        if not (request := case["request"]):
+            continue
+        pair = base64.b64encode(pairs[request["sign_in"]].encode()).decode()
+        connection = http.client.HTTPConnection("127.0.0.1", live.port, timeout=30)
+        try:
+            connection.request(request["method"], TRACES, request["body"].encode(),
+                               {"Authorization": f"Basic {pair}", **request["headers"]})
+            answer = connection.getresponse()
+            text = answer.read().decode("utf-8", "replace")
+        finally:
+            connection.close()
+        expect(answer.status, case["status"], f"status of {case['id']}")
+        expect(json.loads(text), case["body"], f"body of {case['id']}")
+        for name, value in case["headers"].items():
+            expect(answer.getheader(name), value, f"{name} of {case['id']}")
+        compared += 1
+    if not compared:
+        raise AssertionError("no case has a request, so this checks nothing")
 
 
 # -- checks: what arrives ----------------------------------------------------------

@@ -203,14 +203,36 @@ def _verdict(
     return verdict if finding is None else SealVerdict("invalid", "seal_removed", finding)
 
 
-def seal_verdict(
+def seal_verdict(capsule_dir: Path, must_cover: Sequence[str] = ()) -> SealVerdict:
+    """The verdict every export acts on, for a caller that words its own refusal.
+
+    ``invalid`` with reason ``seal_config_unusable`` for a capsule without a seal, or whose
+    seal could not be checked, while this host's NovaSeal configuration cannot be used, also
+    for an unknown key: nothing then tells a removed seal from one that was never made. What
+    only shows a capsule asks :func:`seal_verdict_for_reading`.
+    """
+    from novafabric.trust.novaseal.config import seal_config_problem  # noqa: PLC0415
+
+    verdict = _verdict(capsule_dir, must_cover)
+    if verdict.coverage != "absent" and verdict.reason != "verification_error":
+        return verdict
+    problem = seal_config_problem()
+    return verdict if problem is None else SealVerdict("invalid", "seal_config_unusable", problem)
+
+
+def seal_verdict_for_reading(
     capsule_dir: Path,
     must_cover: Sequence[str] = (),
     *,
     profile_loader: Callable[[], Any] | None = None,
     run_log: ConfiguredLog | None = None,
 ) -> SealVerdict:
-    """The verdict every export acts on, for a caller that words its own refusal."""
+    """The verdict for a list, page or report that shows a capsule and lets nothing out.
+
+    As :func:`seal_verdict`, but ``absent`` stays ``absent`` when the NovaSeal configuration
+    cannot be used: a run that was never sealed would be shown with a broken seal. Never for
+    a decision to export, link, attest or accept.
+    """
     return _verdict(capsule_dir, must_cover, profile_loader, run_log)
 
 
@@ -234,23 +256,12 @@ def seal_is_valid_or_refuse(
     With *require*, a capsule that carries no ``.seal`` raises :class:`CapsuleSealRequiredError`
     instead of answering ``False``. A seal that verifies but does not name every *must_cover*
     file answers ``False``: it exists, so it is not refused. A NovaSeal configuration that
-    is there and cannot be used refuses too: neither a seal nor its removal can be checked.
+    is there and cannot be used, also for an unknown key, refuses every capsule without a
+    valid seal: neither a seal nor its removal can be relied on to have been checked.
     """
     if holds_unredacted_streams(capsule_dir):
         raise CapsuleUnredactedError(capsule_dir)
-    from novafabric.trust.novaseal.config import seal_config_problem  # noqa: PLC0415
-    from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
-        CONFIG_NOT_USABLE,
-        removed_seal_not_checked,
-    )
-
-    verdict = _verdict(capsule_dir, must_cover)
-    if verdict.reason == "verification_error" or (
-        verdict.coverage == "absent" and removed_seal_not_checked(capsule_dir) == CONFIG_NOT_USABLE
-    ):
-        problem = seal_config_problem()
-        if problem is not None:
-            raise CapsuleSealInvalidError(capsule_dir, "seal_config_unusable", problem)
+    verdict = seal_verdict(capsule_dir, must_cover)
     if verdict.coverage == "invalid":
         raise CapsuleSealInvalidError(capsule_dir, verdict.reason, verdict.detail)
     if require and verdict.coverage == "absent":
@@ -507,13 +518,14 @@ def seal_for_log_claims(capsule_dir: Path) -> LogSealState:
       vouches for was changed, so the export is not refused, but it must not claim
       the logs are tamper-evident.
 
-    Raises :class:`CapsuleSealInvalidError` for a seal that fails verification.
+    Raises :class:`CapsuleSealInvalidError` for a seal that fails verification, and as
+    :func:`seal_verdict` when the NovaSeal configuration cannot be used.
 
     The capsule is verified **once** (:func:`capsule_seal_verdict`). Asking twice, bare
     and then with the files to cover, let a capsule edited in between turn a seal that
     had just stopped verifying into ``"unbound"``.
     """
-    verdict = _verdict(capsule_dir, CAPSULE_REF_FILES)
+    verdict = seal_verdict(capsule_dir, CAPSULE_REF_FILES)
     if verdict.coverage == "invalid":
         raise CapsuleSealInvalidError(capsule_dir, verdict.reason, verdict.detail)
     return verdict.coverage

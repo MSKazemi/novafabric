@@ -53,8 +53,8 @@ nova validate <capsule-directory>
 | Agent succeeds, capsule written | succeeds | `VALID` |
 | Agent fails | fails with its exit status | `VALID` (the failure is recorded) |
 | `nova` not found, or capsule root unusable | follows the agent, which runs uncaptured | `MISSING`, fails |
-| Capsule rejected, or outside the capsule root | already finished | `INVALID`, fails |
-| `nova` not available to the check | already finished | `UNAVAILABLE`, fails |
+| Capsule rejected, or not in this attempt's directory under the capsule root | already finished | `INVALID`, fails |
+| `nova` not available to the check, or `NOVA_DEMO_CA_BUNDLE` set but empty | already finished | `UNAVAILABLE`, fails |
 
 Set `NOVA_DEMO_REQUIRE_SEAL=1` to also require `nova verify`, and
 `NOVA_DEMO_CA_BUNDLE` to say which signer you accept. Sealing must already be
@@ -65,8 +65,13 @@ configured on the worker (`nova seal init`).
 - `nova validate` checks structure. It does **not** detect edited content: that
   needs a sealed capsule and `nova verify`.
 - The DAG id, run id and try number are what Airflow reported. Nothing signs them.
-- XCom carries the capsule path and statuses only. The command's output is not
-  copied to the task log.
+- The check accepts only a capsule in the directory made for this DAG run, this
+  capture task and the try number in XCom. That directory is the only link: neither
+  the capsule nor its seal names the task. Whoever can write to the capsule root can
+  copy another capsule into it, and whoever can write the XCom value can name an
+  earlier try of the same task.
+- XCom carries the try number, the capsule path and statuses only. The command's
+  output is not copied to the task log.
 - A task that reaches its `execution_timeout` ends the agent and still leaves its
   capsule. A worker that is killed outright may leave none, or an incomplete one.
 - One capsule describes one command. It says nothing about the rest of the DAG,

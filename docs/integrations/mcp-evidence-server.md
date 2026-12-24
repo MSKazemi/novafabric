@@ -277,7 +277,7 @@ not copied from that file, and from the same read whose signature was checked.
 | `signed` | the signature over this manifest verifies | given |
 | `not_sealed` | the capsule has no seal | `null` |
 | `seal_removed` | no seal, and no record explains its absence | `null` |
-| `removal_not_checked` | no seal, and the NovaSeal log configured on this host, which could show that one was removed, was not read: it is in Postgres, or it cannot be opened or read, or the `novaseal.yaml` that names it cannot be used, or one of its entries cannot be, or `capsule.yaml` names no run to look for | `null` |
+| `removal_not_checked` | no seal, and the NovaSeal log configured on this host, which could show that one was removed, was not read: it is in Postgres, or it cannot be opened or read, or the `novaseal.yaml` that names it cannot be used or may misspell `merkle_db`, or one of its entries cannot be, or `capsule.yaml` names no run to look for | `null` |
 | `seal_invalid` | there is a `.seal`, but no signed manifest whose signature verifies | `null` |
 | `changed_during_check` | the seal was replaced while it was being checked; `valid` is `false`, so check again | `null` |
 
@@ -340,7 +340,7 @@ A tool call the server refuses returns a normal result with `isError: true` and
 | `outside_scope` | The capsule entry or bundle file is a symbolic link or resolves outside its scope directory. |
 | `capsule_not_found` | No capsule directory of that name in scope. |
 | `ambiguous_capsule` | More than one scope directory holds that name. Pass `root`. |
-| `capsule_unreadable` | The signed manifest's signature does not verify, or the manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. Also a capsule that cannot be examined (permissions, I/O error), so that it is not reported as absent. Without `root`, also when one scope holds a readable capsule of that name and another cannot be examined; pass `root`. |
+| `capsule_unreadable` | The signed manifest's signature does not verify, or the manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. Also a seal or manifest this server has no permission to read; the message says so, and `verify_capsule` answers `valid: false` for such a seal. Also a capsule that cannot be examined (permissions, I/O error), so that it is not reported as absent. Without `root`, also when one scope holds a readable capsule of that name and another cannot be examined; pass `root`. |
 | `bundle_not_found` | No file of that bundle name in scope. |
 | `ambiguous_bundle` | More than one scope directory holds that bundle name. Pass `root`. |
 | `bundle_unreadable` | The bundle is not a regular file, not a usable ZIP bundle or too large, or the configured trust list cannot be used, or the file cannot be examined (permissions, I/O error). Without `root`, also when another scope holds a readable bundle of that name; pass `root`. |

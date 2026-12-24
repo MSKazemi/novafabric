@@ -18,8 +18,37 @@ Related documents:
 An unknown key in `novaseal.yaml` is a configuration error that names the key and the closest
 valid one. Capture still runs; the capsule is left unsealed with that message. A command that only
 looks up the log does not stop: it ignores the key, prints a warning on stderr that names it, and
-goes on (works today). A misspelt `merkle_db` therefore means the default log, so correct the key
-before you trust "was not sealed". `nova doctor --troubleshoot` names the key too.
+goes on (works today). `nova doctor --troubleshoot` names the key too.
+
+A misspelt `merkle_db` means that the default log is looked up, not the one you seal into. So with an
+unknown key and no `merkle_db`, `nova verify` does not say that a capsule was never sealed, but that
+a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`).
+
+<a id="when-the-config-does-not-load"></a>
+**When the config does not load**, for an unknown key or another reason such as a missing key file or a
+missing log under `previous_merkle_dbs`, these refuse **every capsule without a seal**, with reason
+`seal_config_unusable` or, when the log still shows that the run was sealed, `seal_removed` (works today):
+
+- evidence and archives: `nova export-evidence`, `export-blob`, `export-cat`, `export --html`, `export-examiner`,
+  `evidence export-selection` and `evidence bind-custody`;
+- standard formats: `nova export-c2pa`, `export-aibom`, `aibom generate`, `export-rocrate`,
+  `export-rocrate-science`, `lineage export-prov` and `eval export-inspect`;
+- compliance: `nova export-nist-rmf`, `export-ropa`, `export-system-card`, `export-adverse-action`,
+  `export-compliance genai-profile`, `export-compliance iso42001 --capsule`, and the Python function
+  `build_art12_report`;
+- the OTLP export and the MLflow link.
+
+`nova eval run` and `POST /api/eval/run` do not pass such a capsule. The evidence gate, a Ray report and the
+promotion of a failure to a regression case do not accept it.
+
+The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipaa-proof`, `nova euaiact export`
+and `nova evidence completeness` are written. `nova lineage emit-openlineage` and `nova energy attest` do not
+check for a removed seal, with any config. A mocked replay, a new score, `nova diff` and run lists take the
+capsule as not sealed unless the log shows that its seal was removed. None of these is a statement that the
+capsule was never sealed: ask `nova verify`, which says what was not checked.
+
+Both the refusals and the failure of `nova assure` include capsules that were never sealed: nothing
+tells them from one whose seal was removed.
 
 ## Table of contents
 
@@ -368,9 +397,10 @@ only a missing file at the default place means "no config".
   that need the log exit `2`; `--db` or `NOVAFABRIC_SEAL_DB_PATH` still names the log;
 - `nova seal init` exits `1` and changes nothing, with `--force` too: a rotation would move the log
   to the default place. Fix the file, or move it away first;
-- exports refuse with reason `seal_config_unusable` where a seal, or a removed seal, would have to
-  be checked;
-- `nova verify`, `nova assure` and the verify routes say what was not checked;
+- the exports [listed above](#when-the-config-does-not-load) refuse with reason `seal_config_unusable`, also a
+  capsule that was never sealed;
+- `nova verify` and the verify routes say what was not checked;
+- `nova assure` exits `1` (`unverifiable`), also for a capsule that was never sealed;
 - a capture goes on. The capsule is not sealed, and `metadata.finalization_error` says why;
 - `nova backup create` writes an unsigned set and gives the reason.
 
@@ -454,6 +484,10 @@ merkle_db: ~/.novafabric/novaseal-merkle-v2.db
 previous_merkle_dbs:
   - ~/.novafabric/novaseal-merkle.db      # the retired v1 log
 ```
+
+The search for [a removed seal](architecture/sealing-and-verification.md#a-removed-seal) reads the previous
+logs too: a capsule whose seal was deleted is reported when any of them holds its run. One that cannot be
+read, or is in Postgres, is reported as not checked by `nova verify` and `nova assure`.
 
 Verification only — nothing is ever appended to a previous log. Entries are SQLite
 paths or Postgres DSNs; a listed SQLite file that does not exist, a non-list value,

@@ -336,7 +336,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open, onCompare }: {
 
           {checks.length > 0 && (
             <div>
-              <h6 className={`${LABEL} mb-1`}>Fidelity checks, as recorded</h6>
+              <h4 className={`${LABEL} mb-1`}>Fidelity checks, as recorded</h4>
               <ul className="space-y-1 text-xs">
                 {checks.map((c, i) => {
                   const outcome = checkOutcome(c.equal);
@@ -361,7 +361,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open, onCompare }: {
           )}
 
           <div>
-            <h6 className={`${LABEL} mb-1`}>Not served or not observed</h6>
+            <h4 className={`${LABEL} mb-1`}>Not served or not observed</h4>
             {notServed.length === 0 ? (
               <p className="text-xs text-[var(--color-text-faint)]">Not reported by this result.</p>
             ) : (
@@ -377,7 +377,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open, onCompare }: {
           </div>
 
           <div>
-            <h6 className={`${LABEL} mb-1`}>Per-call provenance</h6>
+            <h4 className={`${LABEL} mb-1`}>Per-call provenance</h4>
             {runId !== '' && replay.calls_state === 'present' && callsOf(replay).length > 0 && (
               <p className="mb-1 text-xs text-[var(--color-text-muted)] max-w-prose">
                 A call served from the capsule opens the recorded event it was served from in this
@@ -427,7 +427,7 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
   const reopen = returnTo !== null && replays?.some(r => r.replay_dir === returnTo) ? returnTo : null;
   return (
     <section aria-labelledby={headingId} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
-      <h4 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Recorded replays</h4>
+      <h3 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Recorded replays</h3>
       <p className="text-xs text-[var(--color-text-muted)] max-w-prose">
         Replay results already written for this run (in <code className="font-mono">$NOVAFABRIC_HOME/replays</code> or
         beside the capsule), newest first. Each verdict is shown as the replay recorded it, except that one lacking a

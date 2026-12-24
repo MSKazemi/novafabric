@@ -9,6 +9,7 @@ password, or a bare token under a neutral key shipped verbatim in
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -100,7 +101,8 @@ def test_no_part_of_an_unescaped_url_password_is_left(
 
 @pytest.mark.parametrize(("line", "shown"), [
     # Each rule alone would leave what the other one covers.
-    (f"dsn: redis://nova:a'{_PW}@db/0", f"dsn: {REDACTED}@db/0"),
+    (f'dsn: redis://nova:a"{_PW}@db/0', f"dsn: {REDACTED}@db/0"),
+    (f"dsn: redis://nova:a'{_PW}@db/0", f"dsn: {REDACTED}"),
     (f"postgresql://db:5432/x?pwd=a@{_PW}", f"postgresql://db:5432/x?pwd={REDACTED}"),
     (f"redis://db:5432/x?db_pepper=a@{_PW}", f"redis://db:{REDACTED}"),
     # A long password, and a second line that is read on its own.
@@ -135,7 +137,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v19"
+    assert REDACTION_RULESET_VERSION == "v20"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -217,7 +219,7 @@ def test_a_parameter_a_capsule_keeps_is_kept(name: str) -> None:
 def _encoded(text: str, times: int) -> str:
     """*text* with its URL punctuation percent-encoded *times* times."""
     for _ in range(times):
-        text = "".join(f"%{ord(c):02X}" if c in "%?&;#=[]/:" else c for c in text)
+        text = "".join(f"%{ord(c):02X}" if c in "%?&;#=[]/:@{}\"\\, " else c for c in text)
     return text
 
 
@@ -291,6 +293,247 @@ def test_an_encoded_url_without_a_secret_parameter_is_kept(line: str) -> None:
 def test_a_long_run_of_encoded_parameters_is_read_in_linear_time(run: str) -> None:
     started = time.perf_counter()
     assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize("times", [1, 2, 3, 6])
+@pytest.mark.parametrize("name", ["password", "api_key", "Authorization", "client_secret", "DB_PWD"])
+@pytest.mark.parametrize(("before", "value", "after"), [
+    ('{"a":1,"', '"{s}"', ',"b":2}'),
+    ('{"', '"{s}"', "}"),
+    ('{"', '"{s} and, {{more}}: {s}"', ',"b":"c"}'),
+    ('{"', r'"a\"{s}\\"', ',"b":"c"}'),  # an escaped quote does not end it
+    ('{"', "17{s}", ',"b":2}'),
+    ('{"', "17{s}", "}"),
+])
+def test_a_secret_in_encoded_json_is_redacted(
+    before: str, value: str, after: str, name: str, times: int
+) -> None:
+    for colon in ('":', '": ', '" : '):
+        head = f"GET /x?f={_encoded(before + name + colon, times)}"
+        tail = f"{_encoded(after, times)}&page=2 200"
+        line = head + _encoded(value.format(s=_PW * 2), times) + tail
+        assert redact_line(line) == head + REDACTED + tail
+        assert redact_value({"u": line}) == {"u": head + REDACTED + tail}
+        assert redact_line(head + REDACTED + tail) == head + REDACTED + tail
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    # a browser leaves ":" and "," as they are, a form writes a space as "+"
+    ("/x?f={{%22password%22:%22{s}%22,%22a%22:1}}", "/x?f={{%22password%22:{r},%22a%22:1}}"),
+    ("/x?f={{%22pin_token%22:17{s},%22a%22:1}}", "/x?f={{%22pin_token%22:{r},%22a%22:1}}"),
+    ("/x?f=%7B%22password%22%3A+%22{s}%22%7D", "/x?f=%7B%22password%22%3A+{r}%7D"),
+    ("/x?f=%2522password%2522%253A%2B%2522{s}%2522%257D", "/x?f=%2522password%2522%253A%2B{r}%257D"),
+    # encodeURIComponent leaves an apostrophe as it is
+    ("/x?f=%22password%22%3A%22it's{s}%22%7D&b=2", "/x?f=%22password%22%3A{r}%7D&b=2"),
+    # the text of a Python dict, and JSON inside a JSON string
+    ("/x?f=%7B%27password%27%3A%20%27{s}%27%7D", "/x?f=%7B%27password%27%3A%20{r}%7D"),
+    ("/x?f=%22%7B%5C%22password%5C%22%3A%5C%22{s}%5C%22%7D%22&b=2",
+     "/x?f=%22%7B%5C%22password%5C%22%3A{r}&b=2"),
+    # a list or an object, and a string that was cut off, go to the end of the parameter
+    ("/x?f=%7B%22tokens%22%3A%5B%22a%22%2C%22{s}%22%5D%7D&b=2", "/x?f=%7B%22tokens%22%3A{r}&b=2"),
+    ("/x?f=%7B%22secret%22%3A%7B%22a%22%3A%22{s}%22%7D%7D&b=2", "/x?f=%7B%22secret%22%3A{r}&b=2"),
+    ("/x?f=%7B%22password%22%3A%22{s} 200", "/x?f=%7B%22password%22%3A{r} 200"),
+])
+def test_a_secret_in_partly_encoded_json_is_redacted(line: str, expected: str) -> None:
+    shown = expected.format(r=REDACTED)
+    assert redact_line(line.format(s=_PW * 2)) == shown
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("times", [1, 2, 3, 6])
+@pytest.mark.parametrize("url", [
+    "postgresql://nova:{s}@db:5432/nova", "redis://:{s}@h", "mysql+pymysql://u:{s}@h/x",
+    "https://nova:{s}@git.example.org/r.git", "amqps://u:{s}@h/%2F",
+])
+def test_the_password_of_an_encoded_url_is_redacted(url: str, times: int) -> None:
+    dest = _encoded(url.format(s="SLOT"), times).replace("SLOT", "{s}")
+    line = f"GET /x?dest={dest}&page=2 200"
+    expected = line.format(s=REDACTED)
+    assert redact_line(line.format(s=_PW)) == expected
+    assert redact_line(line.format(s=_encoded("p@s/s:" + _PW, 1).replace("%", "%25"))) == expected
+    assert redact_line(expected) == expected
+    assert redact_value({"u": line.format(s=_PW)}) == {"u": expected}
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    # Python's quote() leaves "/" as it is, other encoders leave ":" or "@"
+    ("/x?u=postgresql%3A//u%3A{s}%40h/x", "/x?u=postgresql%3A//u%3A{r}%40h/x"),
+    ("/x?u=postgresql:%2F%2Fu:{s}@h%2Fx", "/x?u=postgresql:%2F%2Fu:{r}@h%2Fx"),
+    ("/x?u=postgresql://u%3a{s}%40h/x", "/x?u=postgresql://u%3a{r}%40h/x"),
+    # as in a plain URL, the last "@" ends the password, which may hold anything
+    ("/x?u=redis%3A%2F%2Fu%3Aa%40{s}%2Fb%40h", "/x?u=redis%3A%2F%2Fu%3A{r}%40h"),
+    ("/x?u=redis%3A%2F%2Fu%3Ait's{s}%40h&b=2", "/x?u=redis%3A%2F%2Fu%3A{r}%40h&b=2"),
+    ("/x?a=redis%3A%2F%2Fu%3A{s}%40h&b=redis%3A%2F%2Fv%3A{s}%40i",
+     "/x?a=redis%3A%2F%2Fu%3A{r}%40h&b=redis%3A%2F%2Fv%3A{r}%40i"),
+])
+def test_the_password_of_a_partly_encoded_url_is_redacted(line: str, expected: str) -> None:
+    shown = expected.format(r=REDACTED)
+    assert redact_line(line.format(s=_PW)) == shown
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("line", [
+    "/x?f=%7B%22author%22%3A%22nova%22%2C%22n%22%3A%5B1%2C2%5D%7D",
+    "/x?f=%7B%22note%22%3A%22password%22%2C%22b%22%3A1%7D",
+    "/x?f=%7B%22password%22%3A",
+    "/x?f=%22token%22%20and%20more&b=%22password%22",
+    "/x?next=https%3A%2F%2Fh%3A8080%2Fcb&mail=a%40b.example",
+    "/x?next=https%3A%2F%2Fnova%40h%2Fcb",
+    "/x?next=https%3A%2F%2Fh%2Fcb and u%3Ax%40h",
+])
+def test_encoded_json_and_urls_without_a_secret_are_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "%22" * 60_000, "%22a%22%3A" * 20_000, "%22a%22" + "+" * 200_000, "%22+++" * 40_000,
+    "%22a%5C" * 30_000, "%5C" * 60_000, "%22%3A" * 30_000, "%3A%2F%2F" * 20_000,
+    "%3A%2F%2Fu%3Ax" * 15_000, "%3A//" * 40_000, "%40" * 60_000, "%3A%2F%2Fu%3A%40" * 12_000,
+    "%22password%22%3A" * 12_000, "%22password%22%3A%22%22" * 9_000,
+])
+def test_a_long_run_of_encoded_json_or_urls_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    redact_line(run)
+    assert time.perf_counter() - started < 5.0
+
+
+_NESTED_VALUES = [
+    [_PW], ["a", _PW, "b"], {"a": _PW}, {"a": [{"b": [_PW]}], "c": _PW}, [["a"], [_PW]],
+    ["a]", _PW], ['a"]', _PW], ["a\\", "]", _PW], ["a\\"], [_PW, "it's]"], ["it's", "]'", _PW], [], {},
+]
+
+
+@pytest.mark.parametrize("value", _NESTED_VALUES)
+@pytest.mark.parametrize("name", ["tokens", "api_keys", "client_secret", "db.passwords"])
+def test_a_list_or_object_under_a_secret_key_is_redacted(name: str, value: object) -> None:
+    record = {"a": 1, name: value, "b": [2]}
+    shown = {"a": 1, name: "SLOT", "b": [2]}
+    for dump in (json.dumps, repr, lambda v: json.dumps(v, indent=2)):
+        expected = dump(shown).replace('"SLOT"', REDACTED).replace("'SLOT'", REDACTED)
+        assert redact_line(dump(record)) == expected
+        assert redact_line(expected) == expected
+        assert redact_value({"m": dump(record)}) == {"m": expected}
+    # the same JSON as the text of a JSON string, once and twice
+    once, shown_once = json.dumps({"m": json.dumps(record)}), json.dumps({"m": json.dumps(shown)})
+    assert redact_line(once) == shown_once.replace(r'\"SLOT\"', REDACTED)
+    twice, shown_twice = json.dumps([once, 3]), json.dumps([shown_once, 3])
+    assert redact_line(twice) == shown_twice.replace(r'\\\"SLOT\\\"', REDACTED)
+
+
+@pytest.mark.parametrize("value", [
+    _PW, "two words " + _PW, 'a"' + _PW, "a\\" + _PW, "it's " + _PW, " " + _PW, ", " + _PW,
+    "'" + _PW, '"' + _PW, ";" + _PW + '"',
+])
+def test_a_secret_in_json_inside_a_json_string_is_redacted(value: str) -> None:
+    text = json.dumps({"a": 1, "password": value, "b": 2})
+    shown = json.dumps({"a": 1, "password": REDACTED, "b": 2})
+    for _ in range(4):
+        assert redact_line(text) == shown
+        assert redact_line(shown) == shown
+        text, shown = json.dumps({"m": text, "n": 3}), json.dumps({"m": shown, "n": 3})
+
+
+@pytest.mark.parametrize("value", ["it's \"" + _PW, "C:\\", '"', "'"])
+def test_a_secret_in_a_python_dict_inside_a_json_string_is_redacted(value: str) -> None:
+    line = json.dumps({"m": repr({"password": value, "tokens": [value, _PW], "a": "b"})})
+    shown = redact_line(line)
+    assert _PW not in shown
+    assert shown.endswith("""], 'a': 'b'}"}""".replace("]", REDACTED, 1))
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("tokens=('{s}', 1) ok", "tokens={r} ok"),
+    ("api_keys: [{s}, b] ok", "api_keys: {r} ok"),
+    ('{{"tokens": ["{s}", "b', '{{"tokens": {r}'),  # cut off
+    ('{{"tokens": ["a", "{s}', '{{"tokens": {r}'),
+    (r'{{"m": "{{\"tokens\": [\"{s}"}}', r'{{"m": "{{\"tokens\": {r}"}}'),
+    (r'{{"m": "{{\"password\": \"{s}"}}', r'{{"m": "{{\"password\": \"{r}"}}'),
+    (r'{{\"pin_token\": 12{s}, \"b\": 1}}', r'{{\"pin_token\": {r}, \"b\": 1}}'),
+])
+def test_a_partial_or_unquoted_structure_under_a_secret_key_is_redacted(
+    line: str, expected: str
+) -> None:
+    shown = expected.format(r=REDACTED)
+    assert redact_line(line.format(s=_PW)) == shown
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("line", [
+    '{"authors": ["nova"], "a": {"b": [1]}}',
+    r'{"m": "{\"note\": \"plain\", \"n\": [1]}"}',
+    "see the token (below) and [this]",
+    '"token": "", "a": "b"',
+    r'{"m": "{\"token\": \"\", \"a\": 1}"}',
+    'print("token=", value)',
+])
+def test_a_structure_under_another_key_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+_BARE_KEYS = [
+    "AKIA" + "ABCDEFGH12345678", "AIza" + "a1B2c" * 7, "glpat-" + "a1B2" * 6,
+    "sk_live_" + "a1B2" * 6, "eyJ" + "hbGciOiJI." + "eyJ" + "zdWIiOiIx." + "c2lnbmF0dXJl",
+]
+
+
+@pytest.mark.parametrize("before", [
+    "%2F", "%3D", "%20", "%22", "%252F", "%25252f", r"\n", r"\t", r"\u0026", r"\u003d",
+])
+@pytest.mark.parametrize("key", _BARE_KEYS)
+def test_a_bare_key_right_after_an_escape_is_redacted(key: str, before: str) -> None:
+    line = f"GET /x?p=a{before}{key}%2Fb"
+    assert redact_line(line) == f"GET /x?p=a{before}{REDACTED}%2Fb"
+    assert redact_line(f"id a{key[:4].lower()}x") == f"id a{key[:4].lower()}x"
+
+
+def test_a_key_shape_inside_a_longer_word_is_kept() -> None:
+    for line in ("x2F" + _BARE_KEYS[0], "%2FA" + _BARE_KEYS[0], "un" + _BARE_KEYS[0]):
+        assert redact_line(line) == line
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("GET /x?token=it's-{s} 200", "GET /x?token={r} 200"),
+    ("GET /x?sig=it's-{s}'t&page=2 200", "GET /x?sig={r}&page=2 200"),
+    ("GET /x?user[password]=it's-{s}&page=2", "GET /x?user[password]={r}&page=2"),
+    ("GET /x?user%5Bpassword%5D=it's-{s}&page=2", "GET /x?user[password]={r}&page=2"),
+    ("GET /x?next=%2Fcb%26auth%3Dit's-{s}&page=2", "GET /x?next=%2Fcb%26auth%3D{r}&page=2"),
+    ("password=it's-{s} ok", "password={r} ok"),
+    ("run --password it's-{s} ok", "run --password {r} ok"),
+    ("curl -u u:it's-{s} ok", "curl -u u:{r} ok"),
+    # a quote around the text ends the value
+    ("'GET /x?token={s}' 200", "'GET /x?token={r}' 200"),
+    ("{{'url': '/x?token={s}', 'n': 1}}", "{{'url': '/x?token={r}', 'n': 1}}"),
+    ("get('/x?sig={s}')", "get('/x?sig={r}')"),
+    ("['password={s}']", "['password={r}']"),
+    ("curl -u 'u:{s}' ok", "curl -u 'u:{r}' ok"),
+])
+def test_an_apostrophe_does_not_end_a_secret(line: str, expected: str) -> None:
+    shown = expected.format(r=REDACTED)
+    assert redact_line(line.format(s=_PW)) == shown
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("second", [
+    "'secret\": Zx9kQ2mNp7Lw", "'(password=\"Zx9kQ2mNp7Lw\"", "'%2Fkey=\"Zx9kQ2mNp7Lw",
+    "'%7B%22tokens = Zx9kQ2mNp7Lw", "'api_key: Zx9kQ2mNp7Lw", "'client_secret: 'Zx9kQ2mNp7Lw'",
+    "'token=b'Zx9kQ2mNp7Lw'", "'db_password\\\": \\\"Zx9kQ2mNp7Lw\\\"",
+])
+@pytest.mark.parametrize("first", ["token=", "#tokens: ", "?auth=", "x[password]=", "--token "])
+def test_a_secret_does_not_run_over_the_name_of_the_next(first: str, second: str) -> None:
+    """With the name gone, nothing would say that the second value is a secret."""
+    out = redact_line(first + _FAKE + second)
+    assert _FAKE not in out and "Zx9kQ2mNp7Lw" not in out
+
+
+@pytest.mark.parametrize("run", [
+    "key:[" * 40_000, "key:[]" * 40_000, "key:" + "[" * 200_000, "key:['" * 30_000,
+    r'key\":\"' * 30_000, "key" + "\\" * 200_000, "key:[" + "\\" * 200_000, "key=a'b" * 30_000,
+    "?sig=a" + "'b" * 100_000, "?sig=a'" * 40_000, "[" * 200_000, "key:[" + '"' * 100_000,
+])
+def test_a_long_run_of_structures_or_apostrophes_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    redact_line(run)
     assert time.perf_counter() - started < 5.0
 
 
@@ -479,3 +722,47 @@ def test_a_bare_provider_key_is_removed_in_full(key: str) -> None:
 @pytest.mark.parametrize("text", ["task-lf-1", "sk-lf-short", "sk-proj-short"])
 def test_text_that_only_looks_like_a_key_prefix_stays(text: str) -> None:
     assert redact_line(text) == text
+
+
+@pytest.mark.parametrize("between", ["", "&b=1", "&b=1&c=it's", "\\u0026b=1", "%26b=1", ";b=1"])
+@pytest.mark.parametrize("separator", ["&", "\\u0026", "%26", "%2526"])
+@pytest.mark.parametrize("first", ["abc123de", "ab'c123de", "it's9k"])
+@pytest.mark.parametrize("quote", ['"', "'", '\\"'])
+def test_a_quoted_parameter_after_a_bare_secret_is_redacted(
+    quote: str, first: str, separator: str, between: str
+) -> None:
+    """The bare value stopped at the quote, with ``password=`` already inside it."""
+    line = f"token={first}{between}{separator}password={quote}Zx9kQ2mNp7Lw{quote} x=1"
+    out = redact_line(line)
+    assert "Zx9k" not in out and first not in out
+    assert out.endswith(" x=1")
+
+
+@pytest.mark.parametrize("line", ['{"m":"secret=YWJjZA==","n":"kept"}', '"token=ab&b=","n":"kept"'])
+def test_a_quote_that_closes_the_text_opens_no_value(line: str) -> None:
+    assert '"n":"kept"' in redact_line(line)
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("b'", "'"), ("'", "&grant_type=x'"), ('"', '"'), ('\\"', '\\"'), ("data='", "'"),
+])
+def test_an_oauth_code_that_opens_a_quoted_form_body_is_redacted(before: str, after: str) -> None:
+    code = "Zx9kQ2mNp7LwZx9kQ2mN"
+    out = redact_line(f"{before}code={code}{after}")
+    assert out.startswith(f"{before}code={REDACTED}") and "Zx9k" not in out
+    # a short one, or one of letters only, is an error or status code
+    for plain in (f"{before}code=E1234{after}", f"{before}code=CONNECTION_REFUSED{after}"):
+        assert redact_line(plain) == plain
+
+
+@pytest.mark.parametrize("unit", [
+    "&a", "&a=", "%26a", "token=a&", "&key='", '&a="', "?a;", "'code=", "'code=a",
+    "%22%3A.", "%22a%22%3A%22b", "%22a%22%3A.", "%22token%22%3A.", "a%22%3A%22%5C%22", "%27%3A",
+    "'key", "'key=", "'token ", "token=a'", "'%22key",
+])
+def test_a_long_run_of_keys_is_read_in_linear_time(unit: str) -> None:
+    """An open string under a key that is no secret was read to the end once per key."""
+    text = "token=x" + unit * (100_000 // len(unit))
+    started = time.process_time()
+    redact_line(text)
+    assert time.process_time() - started < 5.0

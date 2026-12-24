@@ -60,6 +60,8 @@ import redaction_probe as probe  # noqa: E402
 import walkthrough as wt  # noqa: E402
 import yaml  # noqa: E402
 
+from novafabric import _bounded_yaml  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 REPORT_SCHEMA_REVISION = 1
 REPORT_NAME = "evidence-lab-report.json"
@@ -1066,7 +1068,8 @@ def _redaction_probe(
 
     try:
         result = json.loads(_read_bounded(result_path, code="E_AGENT_RESULT_MISSING"))
-        manifest = yaml.safe_load(_read_bounded(capsule / "capsule.yaml", code="E_CAPSULE_INVALID"))
+        text = _read_bounded(capsule / "capsule.yaml", code="E_CAPSULE_INVALID")
+        manifest = _bounded_yaml.safe_load(text)
     except (ValueError, yaml.YAMLError) as exc:
         raise lab.EvidenceLabError(
             "E_REDACTION_PROBE_FAILED", "the agent's result or the capsule manifest is unreadable"

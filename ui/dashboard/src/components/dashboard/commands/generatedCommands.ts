@@ -106,7 +106,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["approve", "govern", "Record a sign-off approval for an asset awaiting promotion.", [
     ["asset-ref", "", {"required": true}],
     ["--approver", "Approver identity (defaults to OS username)"],
-    ["--note", "Approval note", {"defaultValue": ""}],
+    ["--note", "Approval note, at most 4,000 characters", {"defaultValue": ""}],
   ]],
   ["asset diff", "govern", "Show a unified diff of the spec JSON for two registered asset versions.", [
     ["ref-a", "", {"required": true}],
@@ -497,7 +497,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--check-extras", "Report which optional extras are fully installed and name the exact command to install any that are not.", {"type": "toggle"}],
     ["--check-server", "Read-only preflight for a `nova server start` deployment: config, data and capsule dirs, secret-file modes, database reachability and migration head, listen port, TLS, auth token, audit log, seal key. Each check prints PASS/FAIL/WARN/SKIP with a one-line fix; exits 1 on any FAIL. Writes nothing and never binds a port.", {"type": "toggle"}],
     ["--check-cves", "Compare the installed packages with an offline advisory snapshot (ADR-0249 D4) and report any with known advisories, as of the snapshot's date. Never goes online; needs --advisory-snapshot. Exits 1 when an installed package has an advisory.", {"type": "toggle"}],
-    ["--recover", "Redact the streams of a capture that was killed before it finished; where maskers apply, withhold its files instead. A run that is still alive is never touched; a raw file is replaced only by a redacted one already written to disk, and any failure keeps the raw file and is reported. Exits 1 if any capsule could not be recovered.", {"type": "toggle"}],
+    ["--recover", "Redact the streams of a capture that was killed before it finished; where maskers apply, withhold its files instead. A run that is still alive is never touched; a raw file is replaced only by a redacted one already written to disk, and any failure keeps the raw file and is reported. A legal hold or WORM lock keeps the capsule as it is. Exits 1 if any capsule could not be recovered.", {"type": "toggle"}],
     ["--capsules", "Capsule store for --recover (default: the configured capsule directory)."],
     ["--legacy", "With --recover: also recover a capsule whose run cannot be proved dead (no lock file, as an older nova left it; or a workload that ran in a container, pod or batch job). Only when you know nothing is still writing.", {"type": "toggle"}],
     ["--advisory-snapshot", "Advisory snapshot for --check-cves, written on a connected machine by scripts/build_advisory_snapshot.py (in a source checkout, not in the installed package)."],
@@ -1284,7 +1284,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--alias-db", "SQLite path for the Tier-2 alias table.", {"defaultValue": ".nova/kg/alias.db"}],
     ["--output", "Output format: json|text", {"defaultValue": "text"}],
   ]],
-  ["kg alias register", "audit", "Register an alias → canonical entity mapping.", [
+  ["kg alias register", "audit", "Register an alias → canonical entity mapping, replacing the one it had.", [
     ["alias", "", {"required": true}],
     ["canonical", "", {"required": true}],
     ["--type", "Entity type: model|agent|tool|endpoint|mcp_server", {"defaultValue": "model"}],

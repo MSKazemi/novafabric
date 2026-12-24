@@ -18,17 +18,20 @@ ruled out.
 from __future__ import annotations
 
 import os
+import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import Any, Protocol, TypeVar, cast
 
 import yaml
 
 from novafabric._bounded_yaml import safe_load
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._oneline import visible
+from novafabric.trust.novaseal.log_location import normalize_location
+from novafabric.trust.novaseal.merkle import MerkleError, MerkleLog, RunIndex
 
-if TYPE_CHECKING:
-    from novafabric.trust.novaseal.merkle import MerkleLog, RunIndex
+_Answer = TypeVar("_Answer")
 
 _OPERATION = "removed seal check"
 
@@ -87,62 +90,115 @@ class RunLog(Protocol):
     def names_a_run(self) -> bool: ...
 
 
-class ConfiguredLog:
-    """This host's configured log, read once for all the capsules of one answer.
+class _LogInPostgres(MerkleError):
+    """A configured log is in Postgres, which this check does not read."""
 
-    Make one per answer and drop it: a seal appended later is not seen. A read that
-    fails is not kept, so the next capsule tries again, as it would on its own.
+
+class ConfiguredLog:
+    """This host's logs as one: the one it seals into, and its ``previous_merkle_dbs``.
+
+    A capsule sealed before the host moved to a new log verifies against the old one, so a
+    seal removed from it is looked for there too. A log that cannot be read stops no other
+    from answering; where none of them does, the question raises what stopped it.
+
+    Each log is read once for all the capsules of one answer. Make one per answer and drop
+    it: a seal appended later is not seen. A read that fails is not kept, so the next
+    capsule tries again, as it would on its own. With *keep* false nothing is kept, for one
+    capsule of a large log.
     A Postgres log is not opened here: reading it raises, as for a log that is damaged.
     """
 
-    def __init__(self) -> None:
-        self._index: RunIndex | None = None
+    def __init__(self, *, keep: bool = True) -> None:
+        self._keep = keep
+        self._indexes: dict[str, RunIndex] = {}
+        self._places: list[str] | None = None
 
     def run_entries(self, run_id: str) -> list[dict[str, Any]]:
         """As :meth:`RunLog.run_entries`."""
-        return self._read().run_entries(run_id)
+        answers = self._ask(lambda log: log.run_entries(run_id))
+        return [entry for entries in answers for entry in entries]
 
     def names_a_run(self) -> bool:
-        """False when there is no log, or it names no run: no manifest need be read."""
-        return self._read().names_a_run()
+        """False when there is no log, or none names a run: no manifest need be read."""
+        return bool(self._ask(lambda log: log.names_a_run()))
 
-    def _read(self) -> RunIndex:
-        """Raises what opening or reading the log raises."""
-        if self._index is None:
-            from novafabric.trust.novaseal.merkle import RunIndex  # noqa: PLC0415
+    def _ask(self, question: Callable[[RunLog], _Answer]) -> list[_Answer]:
+        """What the logs answer, without the empty answers.
 
-            log = _open_configured_log()
-            if log is None:
-                self._index = RunIndex({})
+        Raises what kept a log from being found or read when no log has an answer.
+        """
+        answers: list[_Answer] = []
+        places, failure = self._known_places()
+        for place in places:
+            try:
+                answer = self._ask_one(place, question)
+            except (MerkleError, sqlite3.DatabaseError, OSError, ValueError) as exc:
+                failure = failure or exc
             else:
-                try:
-                    self._index = log.run_index()
-                finally:
-                    log.close()
-        return self._index
+                if answer:
+                    answers.append(answer)
+        if failure is not None and not answers:
+            raise failure
+        return answers
+
+    def _known_places(self) -> tuple[list[str], Exception | None]:
+        """Where the logs are, and why the previous ones are not known."""
+        from novafabric.trust.novaseal.config import (  # noqa: PLC0415
+            SealConfigError,
+            previous_merkle_db_uris,
+            resolve_merkle_db_uri,
+        )
+
+        if self._places is not None:
+            return self._places, None
+        current = resolve_merkle_db_uri()
+        try:
+            places = list(dict.fromkeys([current, *previous_merkle_db_uris()]))
+        except SealConfigError as exc:
+            return [current], exc
+        if self._keep:
+            self._places = places
+        return places, None
+
+    def _ask_one(self, place: str, question: Callable[[RunLog], _Answer]) -> _Answer:
+        if (index := self._indexes.get(place)) is not None:
+            return question(index)
+        log = _open_log(place)
+        if log is None:
+            index = RunIndex({})
+        else:
+            try:
+                if not self._keep:
+                    return question(log)
+                index = log.run_index()
+            finally:
+                log.close()
+        if self._keep:
+            self._indexes[place] = index
+        return question(index)
 
 
-def _open_configured_log() -> MerkleLog | None:
-    """This host's log, read-only, or None when there is none.
+def _open_log(location: str) -> MerkleLog | None:
+    """The log at *location*, read-only, or None when there is none.
 
     Raises what opening it raises: always for a log in Postgres, and for anything at its
     place that is not a readable file.
     """
-    from novafabric.trust.novaseal.config import resolve_merkle_db_uri  # noqa: PLC0415
-    from novafabric.trust.novaseal.log_location import normalize_location  # noqa: PLC0415
     from novafabric.trust.novaseal.merkle import open_existing_merkle_log  # noqa: PLC0415
 
-    location = resolve_merkle_db_uri()
-    log = open_existing_merkle_log(location, read_only=True)
+    place = normalize_location(location)
+    if isinstance(place, str):
+        raise _LogInPostgres("a log in Postgres is not read here")
+    log = open_existing_merkle_log(place, read_only=True)
     if log is None:
         # "Not a file" is not "no log": a directory is there, or (from Python 3.14, where
         # is_file() hides the error) this user may not look.
         try:
-            os.stat(normalize_location(location))
+            os.stat(place)
         except (FileNotFoundError, NotADirectoryError):
             return None
-        raise OSError("the configured NovaSeal log is not a file")
-    return cast("MerkleLog", log)  # read_only refuses a Postgres log
+        raise OSError("a configured NovaSeal log is not a file")
+    return cast(MerkleLog, log)  # a Postgres log was refused above
 
 
 def capsule_manifest(capsule_dir: Path) -> dict[str, Any] | None:
@@ -243,18 +299,30 @@ def removed_seal_not_checked(
     For a capsule with no ``.seal/`` and no finding: a caller that then says "not sealed"
     says this too. :data:`LOG_NOT_CHECKED` for a log in Postgres; :data:`LOG_NOT_READ` for
     one that cannot be read, or that has an entry that cannot be: that entry may be this
-    run's; :data:`CONFIG_NOT_USABLE` when the log's place is unknown; :data:`RUN_NOT_NAMED`
-    when the capsule names no run to look for. None when the capsule itself explains the
-    removal, or there is no log. *shared* is the one given to
+    run's; :data:`CONFIG_NOT_USABLE` when the log's place is unknown, also because
+    ``merkle_db`` may be misspelt, or when a listed previous log is not there;
+    :data:`RUN_NOT_NAMED` when the capsule names no run to look for. None when the capsule
+    itself explains the removal, or there is no log. *shared* is the one given to
     :func:`removed_seal_finding_here`.
     """
-    return _look_in_log(capsule_dir, shared)[1]
+    from novafabric.trust.novaseal.config import (  # noqa: PLC0415
+        SealConfigError,
+        log_place_is_a_guess,
+    )
+
+    finding, reason = _look_in_log(capsule_dir, shared)
+    if finding is not None or reason is not None or _explained(capsule_dir):
+        return reason
+    try:
+        return CONFIG_NOT_USABLE if log_place_is_a_guess() else None
+    except SealConfigError:  # the file changed since the log was looked up
+        return CONFIG_NOT_USABLE
 
 
 def removed_seal_finding_here(
     capsule_dir: Path, shared: ConfiguredLog | None = None
 ) -> str | None:
-    """The tampering finding against this host's configured log, or None.
+    """The tampering finding against this host's configured logs, or None.
 
     None when a recorded removal (or a kept seal nothing names) explains the missing
     seal, when no log is configured or readable, or when the log names no run. When the log
@@ -271,44 +339,24 @@ def removed_seal_log_not_read(capsule_dir: Path, shared: ConfiguredLog | None = 
     For a capsule with no ``.seal/`` and no finding. Not a finding: it says only what was not
     checked.
     """
-    return _look_in_log(capsule_dir, shared)[1] is not None
+    return removed_seal_not_checked(capsule_dir, shared) is not None
 
 
 def _look_in_log(
     capsule_dir: Path, shared: ConfiguredLog | None = None
 ) -> tuple[str | None, str | None]:
     """``(finding, why not looked)``: the second is None when there is no log to look in."""
-    import sqlite3  # noqa: PLC0415
-
     from novafabric.trust.novaseal.config import SealConfigError  # noqa: PLC0415
-    from novafabric.trust.novaseal.merkle import MerkleError  # noqa: PLC0415
 
     if _explained(capsule_dir):
         return None, None
     try:
-        if shared is not None:
-            return _search(capsule_dir, shared) if shared.names_a_run() else (None, None)
-        log = _open_configured_log()
-        if log is None:
-            return None, None
-        try:
-            return _search(capsule_dir, log)
-        finally:
-            log.close()
+        if shared is None:
+            return _search(capsule_dir, ConfiguredLog(keep=False))
+        return _search(capsule_dir, shared) if shared.names_a_run() else (None, None)
     except SealConfigError:
         return None, CONFIG_NOT_USABLE
+    except _LogInPostgres:
+        return None, LOG_NOT_CHECKED
     except (MerkleError, sqlite3.DatabaseError, OSError, ValueError):
-        return None, LOG_NOT_CHECKED if _log_is_in_postgres() else LOG_NOT_READ
-
-
-def _log_is_in_postgres() -> bool:
-    from novafabric.trust.novaseal.config import (  # noqa: PLC0415
-        SealConfigError,
-        resolve_merkle_db_uri,
-    )
-    from novafabric.trust.novaseal.log_location import normalize_location  # noqa: PLC0415
-
-    try:
-        return isinstance(normalize_location(resolve_merkle_db_uri()), str)
-    except (SealConfigError, OSError, ValueError):
-        return False
+        return None, LOG_NOT_READ

@@ -43,7 +43,7 @@ _INTEGRITY_LINES = {
     "digest_mismatch": "[red bold]FAIL[/red bold] — the capsule differs from what was sealed",
     "seal_invalid": "[red bold]FAIL[/red bold] — the seal does not verify",
     "unbound_evidence": "[red bold]FAIL[/red bold] — the seal does not cover evidence read here",
-    "unverifiable": "[red bold]FAIL[/red bold] — a seal is present and cannot be checked",
+    "unverifiable": "[red bold]FAIL[/red bold] — the seal, or its removal, cannot be checked",
 }
 
 

@@ -252,13 +252,18 @@ def build_runs_index(
     *,
     incremental: bool = True,
     trust_stamps: bool = False,
+    index_content: bool = True,
 ) -> int:
     """Populate runs_cache from the capsule filesystem; return rows inserted.
 
     See :func:`index_runs`, which also reports run_id conflicts.
     """
     return index_runs(
-        capsule_dir, conn, incremental=incremental, trust_stamps=trust_stamps
+        capsule_dir,
+        conn,
+        incremental=incremental,
+        trust_stamps=trust_stamps,
+        index_content=index_content,
     ).inserted
 
 
@@ -268,6 +273,7 @@ def index_runs(
     *,
     incremental: bool = True,
     trust_stamps: bool = False,
+    index_content: bool = True,
 ) -> RunsIndexResult:
     """Populate runs_cache from the capsule filesystem.
 
@@ -290,6 +296,9 @@ def index_runs(
     With ``trust_stamps`` a full pass keeps the row of a capsule whose ``capsule.yaml``
     is, by its stamp, the file the row was made from (:mod:`._index_stamp`), and reads
     all others. Only the start of ``nova serve`` asks for that. A rebuild does not.
+
+    Without ``index_content`` the text of the capsules is not added to the content
+    index: for an index that is only read for its rows and then thrown away.
     """
     import yaml  # noqa: PLC0415
 
@@ -351,7 +360,8 @@ def index_runs(
             # over the limit is listed as unreadable: both are for the full read.
             if unread and owners[unread] == path and stamped_size(now or "") <= max_bytes:
                 inserted += 1
-                maybe_index_capsule(conn, d, unread)
+                if index_content:
+                    maybe_index_capsule(conn, d, unread)
                 continue
         # One unreadable capsule must not stop the index. Every caller (the
         # serve watcher's poll, the maintenance reindex, server startup) used
@@ -459,7 +469,8 @@ def index_runs(
                     run_id,
                     exc,
                 )
-        maybe_index_capsule(conn, d, run_id)
+        if index_content:
+            maybe_index_capsule(conn, d, run_id)
     conn.commit()
     if to_stamp:
         _keep_stamps(conn, to_stamp)

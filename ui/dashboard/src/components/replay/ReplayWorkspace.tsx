@@ -94,7 +94,7 @@ function ReplayWorkspaceBody({ run, capsulePath, onAction, onCompareReplay, load
   return (
     <section aria-labelledby={headingId} className="p-4 space-y-4">
       <div className="space-y-1">
-        <h4 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Replay workspace</h4>
+        <h3 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Replay workspace</h3>
         <p className="text-xs text-[var(--color-text-muted)] max-w-prose">
           What each <code className="font-mono">nova replay</code> mode would do with this run. Opening this view
           only reads the capsule — it starts nothing. The dashboard can start only the modes that execute nothing,
