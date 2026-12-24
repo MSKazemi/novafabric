@@ -170,6 +170,51 @@ def test_the_report_names_what_the_policy_left_out(tmp_path: Path) -> None:
         assert (shown["may_skip"], shown["not_captured"]) == (["plan", "work"], ["gate"])
 
 
+def _lose(run: _Run, *numbers: int) -> None:
+    for number in numbers:
+        attempt = evidence.Attempt("d", "r", "plan", -1, number)
+        shutil.rmtree(run.store / attempt.directory_name())
+        shutil.rmtree(run.capsule("plan", -1, number))
+
+
+@pytest.mark.parametrize("without", [1, 2])
+def test_a_try_that_may_have_reattached_is_unknown_not_missing(
+    tmp_path: Path, without: int
+) -> None:
+    """One job outlived a try, so one capsule covers both; the receipt names one of them."""
+    run = _Run(tmp_path)
+    _lose(run, without)
+    report = run.evaluate(may_reattach=frozenset({"plan"}))
+    assert report.verdict == completeness.UNKNOWN
+    assert report.findings == (
+        completeness.Finding("may_have_reattached", "plan", -1, without),)
+    assert report.to_dict()["may_reattach"] == ("plan",)
+    with pytest.raises(completeness.EvidenceIncompleteError, match="may_have_reattached"):
+        completeness.require_pass(report)
+    # Nobody said so: the same evidence is a lost capsule.
+    assert _reasons(run.evaluate()) == {("plan", -1, "missing_capsule")}
+
+
+def test_reattaching_excuses_nothing_without_a_good_capsule_of_the_same_task(
+    tmp_path: Path,
+) -> None:
+    policy = {"may_reattach": frozenset({"plan"})}
+    run = _Run(tmp_path)
+    assert run.evaluate(**policy).verdict == completeness.PASS  # each try has its own
+    shutil.rmtree(run.capsule("work", 0, 1))
+    shutil.rmtree(run.store / evidence.Attempt("d", "r", "work", 0, 1).directory_name())
+    _lose(run, 2)
+    (run.capsule("plan", -1, 1) / "capsule.yaml").write_text("edited", encoding="utf-8")
+    report = run.evaluate(**policy)
+    assert report.verdict == completeness.FAIL
+    assert _reasons(report) == {
+        ("plan", -1, "capsule_changed"), ("plan", -1, "missing_capsule"),
+        ("work", 0, "missing_capsule"),
+    }
+    _lose(run, 1)
+    assert ("plan", -1, "missing_capsule") in _reasons(run.evaluate(**policy))
+
+
 def test_unexpected_children_and_tries_fail(tmp_path: Path) -> None:
     run = _Run(tmp_path)
     run.add("work", 2, 1)
