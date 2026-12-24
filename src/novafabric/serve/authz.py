@@ -195,8 +195,8 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 231 entries at the time of writing: 154 ``read``,
-# 32 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
+# router prefixes included. 232 entries at the time of writing: 154 ``read``,
+# 33 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
 # rule instead of guessing:
