@@ -550,13 +550,19 @@ def check_deletable(
         check_retention_window(capsule_dir, run_id, policies)
 
 
-def check_rewritable(capsule: Path, *, locations: HoldLocations | None = None) -> None:
+def check_rewritable(
+    capsule: Path, *, locations: HoldLocations | None = None, unfinished: bool = False
+) -> None:
     """Raise :class:`DeleteBlockedError` if a hold or WORM lock keeps *capsule* as it is.
 
     For a command that changes evidence files of a stored capsule in place. Holds and
     locks are read as :func:`check_deletable` reads them; one that cannot be read
     refuses. Retention windows do not apply: the capsule stays. Without *locations*
     the configured store is searched as well as the place *capsule* is in.
+
+    *unfinished* is for a capture that ended before its manifest was written: with no
+    manifest to name the run, every lock would hold the capsule. Capture names the
+    directory after the run, so only a lock on that name counts.
     """
     if locations is None:
         from novafabric._paths import default_capsule_dir
@@ -579,7 +585,7 @@ def check_rewritable(capsule: Path, *, locations: HoldLocations | None = None) -
             code=exc.code,
             details=exc.details,
         ) from exc
-    if lock is not None:
+    if lock is not None and not (unfinished and lock.run_id is None):
         raise _worm_refusal(capsule.name, lock, "Change")
 
 

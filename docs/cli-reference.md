@@ -10697,6 +10697,18 @@ nova doctor --recover --legacy
   older version started the run) are skipped too.
 - Pass `--legacy` once you know nothing is still writing. It overrides `detached`,
   `no-lock` and the process group check (a group id can be reused), never a held lock.
+- `held` (experimental) means that a legal hold is active in any registry, a WORM lock is on the
+  run, or one of the two cannot be read. Nothing is changed and the exit code is **1**, `--legacy`
+  included. Recovery replaces the raw streams, and may withhold whole files, which cannot be undone:
+  a hold forbids that. It adds no note beside them either, because `recovered.json` says that the
+  files were redacted. Until the hold is released the files stay as the workload wrote them, secrets
+  included, in a directory only its owner can enter; then run the command again. An unfinished
+  capsule has no manifest, so only a WORM lock on its directory name, the run id, counts. A hold does
+  not stop a running capture from redacting its own streams when it ends.
+- Each recovery appends one `capsule.rewrite` entry to the hash-chained audit log (experimental), with
+  `completed: false` when it failed part way and `files_withheld` when files were withheld. When the
+  log cannot take the entry, nothing is changed (exit `1`). When the log fails after the change, the
+  record is printed (exit `1`): keep it.
 - `finished` means the run completed while the command was looking; nothing was changed.
 - `unfinished` means a run stopped before it recorded anything, or could write nothing because the
   capsule store was full, and its lock file says which call it was. There is nothing to redact and
