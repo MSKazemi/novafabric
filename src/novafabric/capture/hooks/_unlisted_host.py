@@ -45,7 +45,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlsplit
-from weakref import WeakKeyDictionary
+from weakref import ref
 
 from novafabric.capture._model_request import (
     asks_a_model,
@@ -79,6 +79,8 @@ _TOKENIZER_PATHS = (
 #: Its token counts are in ``usage``.
 _ANSWER_KEYS = ("output", "completion", "response")
 _DURATION_KEYS = ("latency", "latency_ms", "duration_ms")
+#: Answers of a server that asks for credentials first.
+_NOT_LET_IN = (401, 407)
 
 
 def _names_a_model_method(url: str) -> bool:
@@ -191,6 +193,9 @@ class UnlistedCall:
         """What the request got: a response, or the exception that broke it. Never raises."""
         self._attempt = ""
         with suppress(Exception):  # an odd response object
+            if getattr(answer, "status", None) in _NOT_LET_IN:
+                self._attempt = None  # no model saw it, e.g. the first half of digest auth
+                return
             self._attempt = str(_account(answer) or "")
 
     def settle(self) -> None:
@@ -226,17 +231,20 @@ def call_being_sent() -> UnlistedCall | None:
     return _sending.get()
 
 
-#: A request object of the client -> the counted call it belongs to. Kept here and not on
-#: the request, which the workload may pickle or copy.
-_calls: WeakKeyDictionary[Any, UnlistedCall] = WeakKeyDictionary()
+#: ``id`` of a request object of the client -> that object and the counted call it belongs
+#: to. Kept here and not on the request, which the workload may pickle or copy; by identity,
+#: because a request class of the workload may define ``__eq__`` and so have no hash.
+_calls: dict[int, tuple[ref[Any], UnlistedCall]] = {}
 
 
 def remember_call(request: Any, call: UnlistedCall | None) -> None:
     """*request* belongs to *call*, or to no counted call."""
+    key, table = id(request), _calls
     if call is None:
-        _calls.pop(request, None)
+        table.pop(key, None)
     else:
-        _calls[request] = call
+        # The entry goes with the request, before anything else can get its ``id``.
+        table[key] = (ref(request, lambda _: table.pop(key, None)), call)
 
 
 def expect_hop(request: Any, call: UnlistedCall | None) -> None:
@@ -248,13 +256,14 @@ def expect_hop(request: Any, call: UnlistedCall | None) -> None:
 
 def call_of(request: Any) -> UnlistedCall | None:
     """The counted call *request* belongs to."""
-    return _calls.get(request)
+    known = _calls.get(id(request))
+    return known[1] if known is not None and known[0]() is request else None
 
 
 def take_hop(request: Any, url: str) -> UnlistedCall | None:
     """The call *request* continues, when it is the next hop of one that was counted.
     Taken once: the same request sent again is another call."""
-    call = _calls.get(request)
+    call = call_of(request)
     if call is None or not call.hop_expected:
         return None
     call.hop_expected = False
