@@ -71,8 +71,9 @@ type Keystore struct {
 	fetchedAt time.Time
 	rotatedAt time.Time
 
-	stopCh chan struct{}
-	wg     sync.WaitGroup
+	stopCh    chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 }
 
 // NewKeystore creates a Keystore that authenticates to the KMS using the
@@ -203,8 +204,9 @@ func (ks *Keystore) RotateKey(ctx context.Context) error {
 }
 
 // Close stops the background rotation goroutine and waits for it to exit.
+// It is safe to call more than once.
 func (ks *Keystore) Close() {
-	close(ks.stopCh)
+	ks.closeOnce.Do(func() { close(ks.stopCh) })
 	ks.wg.Wait()
 }
 

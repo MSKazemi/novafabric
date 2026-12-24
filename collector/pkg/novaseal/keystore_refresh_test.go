@@ -71,3 +71,21 @@ func TestKeystore_ACacheRefreshKeepsThePreviousKey(t *testing.T) {
 	require.NoError(t, ks.RotateKey(context.Background()))
 	assert.NoError(t, ks.PreviousSigner().Verify(context.Background(), []byte("canonical"), sig, keyID))
 }
+
+// A deferred Close after an explicit one closed a closed channel.
+func TestKeystore_CloseTwiceIsSafe(t *testing.T) {
+	ks, _ := newRotatingKeystore(t)
+	ks.Close()
+	assert.NotPanics(t, ks.Close)
+
+	ks, _ = newRotatingKeystore(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ks.Close()
+		}()
+	}
+	wg.Wait()
+}
