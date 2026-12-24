@@ -50,7 +50,9 @@ def test_an_unexaminable_bundle_is_unreadable(root: Path) -> None:
 def test_an_absent_name_is_still_not_found(root: Path) -> None:
     scope = EvidenceScope.from_paths([root])
     assert _code(scope.get_capsule_summary, "nope") == "capsule_not_found"
-    assert _code(scope.get_capsule_summary, "x" * 300) == "capsule_not_found"
+    assert _code(scope.get_capsule_summary, "x" * 255) == "capsule_not_found"
+    # Longer than any file name: refused as a name, before the file system is asked.
+    assert _code(scope.get_capsule_summary, "x" * 300) == "invalid_argument"
     assert _code(scope.verify_bundle, "nope.zip") == "bundle_not_found"
     assert scope.get_capsule_summary("c")["capsule"] == "c"
 

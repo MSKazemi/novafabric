@@ -3069,15 +3069,19 @@ class MockToolDispatcher:
             )
             return await self._run_live(original, inner_self, name, arguments, *args, **kwargs)
         match = self._matcher.match(None, name, arguments)
-        if match.record is not None and _tool_codec.is_withheld_tool_record(match.record):
+        unservable = (
+            _tool_codec.unservable_tool_record_reason(match.record)
+            if match.record is not None else None
+        )
+        if unservable is not None:
             # No recorded answer to serve, and running the tool is not the answer
             # either: refused under every divergence policy.
             refusal = ReplayToolRecordNotServableError(
                 f"{TOOL_SURFACE_MCP}({name!r}) matched a recorded call that cannot be "
-                f"served: {_tool_codec.WITHHELD_TOOL_REASON}; the call was refused",
+                f"served: {unservable}; the call was refused",
                 tool_name=name,
                 arguments_hash=_tool_codec.redacted_arguments_digest(arguments),
-                reason=_tool_codec.WITHHELD_TOOL_REASON,
+                reason=unservable,
                 surface=TOOL_SURFACE_MCP,
                 mutation_class=gating,
                 consumed=True,

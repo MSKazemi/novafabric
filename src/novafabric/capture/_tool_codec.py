@@ -102,6 +102,22 @@ def is_withheld_tool_record(record: Any) -> bool:
     )
 
 
+#: ``nova mcp-proxy`` omitted an oversized message from this record: ``request``,
+#: ``response`` or ``request,response``.
+RECORD_TRUNCATED_EXT = "io.novafabric.record_truncated"
+TRUNCATED_TOOL_REASON = "the recording omitted a message over the size limit"
+
+
+def unservable_tool_record_reason(record: Any) -> str | None:
+    """Why *record* holds no content a replay could serve, if it was withheld or cut."""
+    if is_withheld_tool_record(record):
+        return WITHHELD_TOOL_REASON
+    extensions = record.get("extensions") if isinstance(record, dict) else None
+    if isinstance(extensions, dict) and extensions.get(RECORD_TRUNCATED_EXT):
+        return TRUNCATED_TOOL_REASON
+    return None
+
+
 class NotJSONRepresentable(ValueError):
     """A value has no faithful JSON form; ``where`` names it for the user."""
 
