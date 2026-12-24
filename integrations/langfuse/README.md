@@ -1,7 +1,7 @@
 # Check the trace export on a real Langfuse
 
-**Status: experimental.** Written against the source of Langfuse v4.104.0 and rehearsed
-against a stand-in. **It has not been run against a real Langfuse yet.**
+**Status: experimental.** Tested once, on 2026-12-24: all 15 checks passed
+against a self-hosted Langfuse 4.104.0 on one Linux machine.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To send your own runs, read the [Langfuse export guide](../../docs/integrations/langfuse.md).
