@@ -489,10 +489,10 @@ def test_the_proposal_list_answers_signed_fields_only_as_text(
 
 @pytest.mark.parametrize("surface", SURFACES)
 @pytest.mark.parametrize("payload", [b"[]", b"\xff", _NESTED])
-def test_a_record_that_is_no_json_object_does_not_decide_for_the_others(
+def test_a_signed_non_object_next_to_an_approved_proposal(
     surface: str, payload: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Next to an approved proposal: a bypass and a second proposal, both signed."""
+    """A signed bypass of that kind is ignored; a signed proposal, maybe the newest, blocks."""
     monkeypatch.setenv(INSECURE_ENV, "1")
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     _store_chain(tmp_path)
@@ -502,6 +502,10 @@ def test_a_record_that_is_no_json_object_does_not_decide_for_the_others(
     bundles.put_bypass(
         RUN, sign_promote_envelope(payload, BYPASS_PAYLOAD_TYPE, *approver), later
     )
-    bundles.put_proposal(RUN, sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, *approver))
     body, text = _verify(tmp_path, surface)
     assert body["passed"] is True and body["message"] == "SoD verification passed", text
+
+    bundles.put_proposal(RUN, sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, *approver))
+    body, text = _verify(tmp_path, surface)
+    assert body["passed"] is False and body["exit_code"] == 3, text
+    assert "the signed proposal is not a JSON object" in body["message"]
