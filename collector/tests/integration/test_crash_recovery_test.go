@@ -21,7 +21,8 @@ import (
 
 // TestCrashRecovery runs 100 kill-9 cycles against the spool, verifying
 // that every renamed .jsonl segment is intact after restart and no .tmp
-// file is ever forwarded (FR-2, FR-4).
+// file is ever forwarded (FR-2, FR-4). Recovery removes a .tmp only once it is
+// older than 5 minutes: a younger one may belong to a live writer.
 func TestCrashRecovery(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping crash recovery integration test in short mode")
@@ -45,14 +46,27 @@ func TestCrashRecovery(t *testing.T) {
 		}
 		require.NoError(t, sp.Close())
 
-		// Open fresh — recovery should discard the .tmp.
+		// Open at once: the .tmp could still be a live writer's, so it stays, unsent.
+		requireCommitted := func(sp *spool.Spool) {
+			events, err := sp.ReadBatch(10 * iterations)
+			require.NoError(t, err)
+			require.Len(t, events, 5*(i+1), "iteration %d: events after recovery", i)
+			for _, ev := range events {
+				require.Equal(t, `{"event":"ok"}`, string(ev))
+			}
+		}
+		young, err := spool.NewSpool(dir, 1024*1024*100, &noopMetrics{})
+		require.NoError(t, err, "iteration %d: re-open failed", i)
+		requireCommitted(young)
+		require.FileExists(t, partial, "iteration %d: a young .tmp was removed", i)
+		require.NoError(t, young.Close())
+
+		// Open after the grace period: recovery discards it.
+		old := time.Now().Add(-6 * time.Minute)
+		require.NoError(t, os.Chtimes(partial, old, old))
 		sp2, err := spool.NewSpool(dir, 1024*1024*100, &noopMetrics{})
 		require.NoError(t, err, "iteration %d: re-open failed", i)
-		events, err := sp2.ReadBatch(100)
-		require.NoError(t, err)
-		require.NotEmpty(t, events, "iteration %d: expected events after recovery", i)
-
-		// No .tmp files should be present.
+		requireCommitted(sp2)
 		tmps, _ := filepath.Glob(filepath.Join(dir, "*.tmp"))
 		require.Empty(t, tmps, "iteration %d: leftover .tmp files found", i)
 

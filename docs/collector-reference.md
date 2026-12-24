@@ -435,7 +435,8 @@ minimum `16`; `NovaPySpool(max_mb=…)` overrides it). The library reads the var
 was when loaded. A write that would cross the bound first evicts acknowledged segments,
 oldest first; if that leaves no room it is refused (`SpoolWrite` returns `-2`,
 `NovaPySpool` raises `SpoolBytesFullError` and counts it in `refused`). An unforwarded
-segment is never removed. The writers keep a running total and recount at most once a
+segment is never removed, nor is one the forwarder has sent only in part or one that cannot
+be read. The writers keep a running total and recount at most once a
 second, so several processes sharing a directory can overshoot by what they write in that
 second, and a full spool notices freed room within a second. `NovaPySpool` uses the
 pure-Python writer if the loaded library predates `SpoolWriteBounded`. The Go
