@@ -8,7 +8,7 @@ import {
   type StreamKey,
 } from './alignedComparison';
 import { WINDOW_ROWS } from './collapseRows';
-import { alignRuns, rowDiffers, sharedIds, type MultiRow, type MultiStream } from './multiAlignment';
+import { addedCount, alignRuns, rowDiffers, sharedIds, type MultiRow, type MultiStream } from './multiAlignment';
 import RecordLink, { type OpenInvestigation } from './RecordLink';
 import { BUTTON, CELL, Cell, FirstMark, HEAD, MUTED, unanswered, type MultiRun } from './runCells';
 
@@ -57,9 +57,9 @@ function StreamRows({ stream, title, data, runs, onlyDifferences, shown, onMore,
 }) {
   const comparisons = runs.map(r => r.comparison);
   const listed: Array<[MultiRow, number]> = data.rows.map((row, i) => [row, i + 1]);
-  const wanted = onlyDifferences ? listed.filter(([row]) => rowDiffers(row, comparisons)) : listed;
+  const wanted = onlyDifferences ? listed.filter(([row]) => rowDiffers(row, comparisons, stream)) : listed;
   const rest = wanted.slice(shown);
-  const restDiffering = rest.filter(([row]) => rowDiffers(row, comparisons)).length;
+  const restDiffering = rest.filter(([row]) => rowDiffers(row, comparisons, stream)).length;
   const noun = stream === 'model_calls' ? 'model call' : 'tool call';
   const columns = runs.length + 1;
   const note = (content: ReactNode) => <tr><td colSpan={columns} className={`${CELL} ${MUTED}`}>{content}</td></tr>;
@@ -75,7 +75,7 @@ function StreamRows({ stream, title, data, runs, onlyDifferences, shown, onMore,
             {row.toolName && <span className="font-mono">{row.toolName} </span>}
             <span className="font-mono break-all">{row.id}</span>
           </th>
-          {runs.map((run, column) => <td key={run.runId} className={CELL}><Cell run={run} row={row.cells[column]} /></td>)}
+          {runs.map((run, column) => <td key={run.runId} className={CELL}><Cell run={run} row={row.cells[column]} stream={stream} /></td>)}
         </tr>
       ))}
       {rest.length > 0 && note(
@@ -92,15 +92,21 @@ function StreamRows({ stream, title, data, runs, onlyDifferences, shown, onMore,
         <th scope="row" className={`${HEAD} ${MUTED}`}>{`Only in this run: ${title.toLowerCase()}`}</th>
         {runs.map((run, column) => {
           const extra = data.added[column];
+          const only = run.comparison ? addedCount(run.comparison, stream, extra) : 0;
           return (
             <td key={run.runId} className={CELL}>
               {!run.comparison ? <span className={MUTED}>{unanswered(run)}</span>
-                : extra.length === 0 ? <span className={MUTED}>none</span>
-                  : <>{extra.length} call{extra.length !== 1 ? 's' : ''}{extra.some(r => r.isFirstDivergence) && <FirstMark />}</>}
+                : only === 0 ? <span className={MUTED}>none</span>
+                  : <>{only} call{only !== 1 ? 's' : ''}{extra.some(r => r.isFirstDivergence) && <FirstMark />}</>}
             </td>
           );
         })}
       </tr>
+      {comparisons.map((c, column) => c?.part != null && c.part[stream].differencesNotLoaded > 0 && (
+        <Fragment key={`part ${runs[column].runId}`}>
+          {note(`${title}, run ${column + 2}: ${c.part[stream].differencesNotLoaded.toLocaleString('en-US')} difference${c.part[stream].differencesNotLoaded === 1 ? ' is' : 's are'} in calls that are not loaded, so not in this table.`)}
+        </Fragment>
+      ))}
       {data.unplaced.map(({ pairs, differing }, column) => pairs > 0 && (
         <Fragment key={runs[column].runId}>
           {note(`${title}, run ${column + 2}: ${pairs} pair${pairs !== 1 ? 's are' : ' is'} not in the table, because no record id names one baseline call (${differing} differ${differing === 1 ? 's' : ''} or ${differing === 1 ? 'was' : 'were'} not compared).`)}

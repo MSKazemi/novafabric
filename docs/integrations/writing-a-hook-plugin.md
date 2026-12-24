@@ -129,6 +129,8 @@ self._writer.append_tool_call({...})   # for tool / RPC calls
 
 The record schemas are the published JSON Schemas [`schemas/tool-call.schema.json`](../../schemas/tool-call.schema.json) and [`schemas/model-call.schema.json`](../../schemas/model-call.schema.json). The capsule writer is thread-safe; multiple hooks (built-in + plugins) writing concurrently is supported.
 
+`gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` are required, so write `0` when the provider reports no count, and write `nova.usage` beside them with only the counts it did report (`{}` when there were none). Without the block, readers cannot tell your filler `0` from a measured one. The [reference plugin](../../examples/plugin-hook-reference/README.md) does this.
+
 **Public surface, in writing.** The two constructor arguments (`writer`, `parent_span_id`) and the three lifecycle methods are the public surface. Anything starting with `_` on the writer or hook objects is internal and may change without notice. Coupling to internals will break.
 
 ---

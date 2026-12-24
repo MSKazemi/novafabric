@@ -14,7 +14,7 @@
 #
 # Environment variables (all optional, with defaults):
 #   NOVAFABRIC_SPOOL_BASE       Base directory for per-job spools (default:
-#                               /var/spool/novafabric-jobs; up to v0.123.0 /tmp/novafabric)
+#                               /var/spool/novafabric-jobs; up to v0.122.0 /tmp/novafabric)
 #   NOVAFABRIC_HPC_STORAGE      Set to "lustre" to use Lustre-based spool path
 #   LUSTRE_SPOOL_PATH           Lustre mount point for spool (required if NOVAFABRIC_HPC_STORAGE=lustre)
 #   NOVAFABRIC_HUB_ADDRESS      The NATS hub's leaf node listener (default: localhost:7422)
@@ -166,7 +166,7 @@ make_dir() {
     mkdir -m "$2" "./${1##*/}" 2>/dev/null || [ -d "$1" ] || { WHY="$1 cannot be created"; return 1; }
 }
 
-# True when root's /tmp/novafabric, the default base up to v0.123.0, is still there and is no
+# True when root's /tmp/novafabric, the default base up to v0.122.0, is still there and is no
 # longer the base. Anything else of that name may be a user's. A subshell: it changes nothing.
 old_base() (
     [ "${BASE}" != /tmp/novafabric ] && cd /tmp 2>/dev/null || exit 1

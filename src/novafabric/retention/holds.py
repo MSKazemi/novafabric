@@ -55,13 +55,13 @@ import stat
 import threading
 import uuid
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from novafabric import _paths
-from novafabric._lines import split_lines
+from novafabric._lines import cut_text, split_lines
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capture._line_append import append_line
 
@@ -505,6 +505,10 @@ def validate_registry_name(registry: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+#: The longest reason that ``POST /api/holds`` takes and that a list shows whole.
+MAX_REASON_CHARS = 4_000
+
+
 def _corrupt(registry: str, path: Path, why: str) -> HoldRecord:
     logger.warning(
         "legal-hold ledger %s: %s — treated as an active hold (fail closed)", path, why
@@ -550,6 +554,18 @@ def read_ledger(path: Path, registry: str) -> list[HoldRecord]:
     except (OSError, UnicodeDecodeError) as exc:
         return [_corrupt(registry, path, f"unreadable: {exc}")]
     return [_parse_line(line, registry, path) for line in split_lines(text) if line.strip()]
+
+
+def _read_ledger_cut(path: Path, registry: str) -> Iterator[HoldRecord]:
+    """:func:`read_ledger` a line at a time, with each reason cut to ``MAX_REASON_CHARS``."""
+    try:
+        with path.open(encoding="utf-8") as lines:  # the line ends of split_lines
+            for line in lines:
+                if line.strip():
+                    record = _parse_line(line, registry, path)
+                    yield replace(record, reason=cut_text(record.reason, MAX_REASON_CHARS))
+    except (OSError, UnicodeDecodeError) as exc:
+        yield _corrupt(registry, path, f"unreadable: {exc}")
 
 
 def _readable_file(path: Path) -> bool:
@@ -611,6 +627,34 @@ def _ledgers(
             yield name, path, f"{path} {LOST_LOCATION_REASON}"
 
 
+class LedgersTooLargeError(HoldStoreError):
+    """The hold ledgers are over the size limit of the caller."""
+
+
+def read_holds_cut(most_bytes: int, extra_roots: Iterable[Path] = ()) -> list[HoldRecord]:
+    """:func:`read_holds` with long reasons cut, for a list; never for a deletion gate.
+
+    Raises:
+        LedgersTooLargeError: the records are over *most_bytes*, their reasons cut.
+    """
+    merged: dict[tuple[str, str], HoldRecord] = {}
+    size = 0
+    for reg, path, error in _ledgers(None, extra_roots):
+        for record in [_corrupt(reg, path, error)] if error else _read_ledger_cut(path, reg):
+            size += len(json.dumps(record.as_dict()))
+            if size > most_bytes:
+                raise LedgersTooLargeError(f"over {most_bytes} bytes")
+            _merge(merged, reg, record)
+    return list(merged.values())
+
+
+def _merge(merged: dict[tuple[str, str], HoldRecord], reg: str, record: HoldRecord) -> None:
+    key = (reg, record.hold_id)
+    previous = merged.get(key)
+    if previous is None or (record.active and not previous.active):
+        merged[key] = record
+
+
 def read_holds(
     registry: str | None = None, *, extra_roots: Iterable[Path] = ()
 ) -> list[HoldRecord]:
@@ -625,10 +669,7 @@ def read_holds(
     for reg, path, error in _ledgers(registry, extra_roots):
         records = [_corrupt(reg, path, error)] if error else read_ledger(path, reg)
         for record in records:
-            key = (reg, record.hold_id)
-            previous = merged.get(key)
-            if previous is None or (record.active and not previous.active):
-                merged[key] = record
+            _merge(merged, reg, record)
     return list(merged.values())
 
 

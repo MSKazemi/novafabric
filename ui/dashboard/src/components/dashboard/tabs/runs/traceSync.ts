@@ -15,8 +15,9 @@
  */
 import type { FullCapsule } from '../../../../lib/api';
 import type { FirstFailureTarget, TraceRowEvent } from '../../../capsule/TraceWaterfall';
+import { unloadedLists } from './runPages';
 import {
-  STREAM_LABEL, firstObservedFailure, runEventsFor, unreadCallsCaveat, type RunEvent, type RunEventsModel,
+  STREAM_LABEL, firstObservedFailure, notHeldReason, runEventsFor, unreadCallsCaveat, type RunEvent, type RunEventsModel,
 } from './eventModel';
 
 const ROWS_CACHE = new WeakMap<RunEventsModel, Map<object, TraceRowEvent>>();
@@ -50,11 +51,13 @@ export const NOT_DRAWN_TRANSPORT =
   'HTTP attempts are not drawn in the trace: they are evidence inside an SDK call, not calls of their own.';
 export const NOT_DRAWN_NO_ROOT =
   'This capsule has no root trace span, so the waterfall draws no calls.';
+export const NOT_DRAWN_ROOT_NOT_LOADED =
+  'The root trace span is not among the spans loaded so far, so the waterfall draws no calls yet.';
 
 /** Why the waterfall cannot show `event`, or null when it draws it. */
-export function notDrawnReason(event: RunEvent, hasRootSpan: boolean): string | null {
+export function notDrawnReason(event: RunEvent, hasRootSpan: boolean, spansNotLoaded = false): string | null {
   if (event.stream === 'transport') return NOT_DRAWN_TRANSPORT;
-  if (!hasRootSpan) return NOT_DRAWN_NO_ROOT;
+  if (!hasRootSpan) return spansNotLoaded ? NOT_DRAWN_ROOT_NOT_LOADED : NOT_DRAWN_NO_ROOT;
   return null;
 }
 
@@ -81,14 +84,16 @@ export function traceSelection(capsule: FullCapsule, selectedKey: string): Trace
   if (!selected) {
     return {
       rows, selected: null, selectedParentSpanId: null,
-      notDrawn: `Event ${selectedKey} is not in this run's capsule.`,
+      notDrawn: `Event ${selectedKey} is ${notHeldReason(capsule)}.`,
     };
   }
   return {
     rows,
     selected,
     selectedParentSpanId: selected.parentSpanId,
-    notDrawn: notDrawnReason(selected, traceHasRootSpan(capsule.trace)),
+    notDrawn: notDrawnReason(
+      selected, traceHasRootSpan(capsule.trace), unloadedLists(capsule).some(l => l.list === 'trace'),
+    ),
   };
 }
 
@@ -98,7 +103,7 @@ export function traceSelection(capsule: FullCapsule, selectedKey: string): Trace
  * in this capsule" and "an HTTP attempt" apply.
  */
 export function callViewsNotDrawn(state: TraceSelectionState): string | null {
-  return state.notDrawn === NOT_DRAWN_NO_ROOT ? null : state.notDrawn;
+  return state.notDrawn === NOT_DRAWN_NO_ROOT || state.notDrawn === NOT_DRAWN_ROOT_NOT_LOADED ? null : state.notDrawn;
 }
 
 /**

@@ -3,6 +3,7 @@ import { api, type AnalyticsBucket, type AnalyticsSummary, type QueryPanelResult
 import CapabilityGate from '../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { readFailureText } from '../../../lib/capabilityState';
+import { askIndexed, queryFailureText } from '../../../lib/queryFailure';
 import AggregateRefusal from '../AggregateRefusal';
 import TabShell from './TabShell';
 import ChartCard from '../../ui/ChartCard';
@@ -15,10 +16,11 @@ import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 // Charts are plain SVG on the dashboard tokens; series colors are
 // palette-validated (dataviz six-checks, dark surface #0a0a0c):
 //   bars  completed #3987e5 / failed #d94f4f   (CVD ΔE 22.7)
-//   lines p50 #3987e5 / p95 #c98500            (CVD ΔE 27.4)
+//   lines p50 #3987e5 / p95 #c98500            (CVD ΔE 27.4, before the mix below)
 const C_PRIMARY = '#3987e5';
 const C_FAILED = '#d94f4f';
-const C_P95 = '#c98500';
+// Mixed toward the text colour: the plain amber is 2.77:1 on the light page, a line needs 3:1.
+const C_P95 = 'color-mix(in srgb, #c98500 80%, var(--color-text))';
 
 const RANGE_DAYS = [7, 30, 90] as const;
 type RangeDays = (typeof RANGE_DAYS)[number];
@@ -307,15 +309,20 @@ function QueryPanelBody() {
   const [result, setResult] = useState<QueryPanelResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const shown = useRef(true);
+  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
   const [copied, setCopied] = useState(false);
 
   const run = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setResult(await api.runQuery(text, engine.trim() || undefined));
+      setResult(await askIndexed(
+        () => api.runQuery(text, engine.trim() || undefined), () => shown.current, setWaiting,
+      ));
     } catch (e) {
-      setError(readFailureText(e));
+      setError(queryFailureText(e));
       setResult(null);
     } finally {
       setLoading(false);
@@ -385,13 +392,19 @@ function QueryPanelBody() {
           </button>
         )}
       </div>
-      {error && <p className="text-[11px] font-mono text-[var(--color-status-failure)]">{error}</p>}
+      {waiting && <p role="status" className="text-[11px] text-[var(--color-text-muted)]">{waiting}</p>}
+      {error && <p role="alert" className="text-[11px] font-mono text-[var(--color-status-failure)]">{error}</p>}
       {result && (
         <>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
             {result.row_count} row(s){result.truncated ? ' (truncated)' : ''} —{' '}
             {result.index.capsule_count} capsule(s) scanned, engine {result.index.engine}
           </p>
+          {result.truncated_reasons?.map((reason) => (
+            <p key={reason} role="note" className="text-[10px] text-[var(--color-status-pending)]">
+              Truncated: {reason}.
+            </p>
+          ))}
           <UnusableCapsulesNotice block={result.unusable_capsules} />
           <DataTable
             columns={columns}

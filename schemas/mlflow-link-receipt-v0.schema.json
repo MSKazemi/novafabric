@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://novafabric.ai/schemas/mlflow-link-receipt-v0.schema.json",
+  "$comment": "schema_version 0.1.0. Experimental, not a frozen format. Describes what novafabric.interop.mlflow_link.link_run and write_receipt write. read_receipt accepts more: it does not check the patterns or the rules in allOf, and it fills in a missing key that has a default.",
+  "title": "MlflowLinkReceipt",
+  "description": "The local, unsigned record of one attempt to link an MLflow run to a Run Capsule. It is kept outside the capsule and can be checked against it without an MLflow server.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "status",
+    "mlflow_run_id",
+    "mlflow_source",
+    "mlflow_run_status",
+    "capsule_run_id",
+    "capsule_digest",
+    "seal_status",
+    "tags_written",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.1.0"
+    },
+    "status": {
+      "description": "local_only: no MLflow run was asked for. dry_run: the run was read and nothing was written. published: the tags were written and read back.",
+      "enum": [
+        "local_only",
+        "dry_run",
+        "published",
+        "already_linked",
+        "conflict",
+        "run_unavailable",
+        "run_deleted",
+        "write_failed",
+        "readback_failed",
+        "readback_mismatch",
+        "link_in_progress",
+        "lock_unavailable"
+      ]
+    },
+    "mlflow_run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "mlflow_source": {
+      "description": "The tracking destination without credentials, query or path. Null if the caller named none, also when the caller passed its own client.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "mlflow_run_status": {
+      "description": "As MLflow reported it. Null if the run was not read.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "capsule_run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "capsule_digest": {
+      "description": "Merkle root over the capsule files, without scores.jsonl and comments.jsonl.",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "seal_status": {
+      "description": "A capsule whose seal does not verify is not linked, so there is no value for it.",
+      "enum": [
+        "absent",
+        "valid"
+      ]
+    },
+    "tags_written": {
+      "description": "The tags this attempt set, in this order. A tag that was already right is not written again.",
+      "enum": [
+        [],
+        [
+          "novafabric.capsule.digest"
+        ],
+        [
+          "novafabric.capsule.run_id"
+        ],
+        [
+          "novafabric.capsule.digest",
+          "novafabric.capsule.run_id"
+        ]
+      ]
+    },
+    "created_at": {
+      "description": "UTC. The fraction is left out when it is zero.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{6})?\\+00:00$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "local_only"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "mlflow_source": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "local_only",
+              "run_unavailable",
+              "link_in_progress",
+              "lock_unavailable"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "mlflow_run_status": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "mlflow_run_status": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "published",
+              "readback_failed",
+              "readback_mismatch"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tags_written": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "write_failed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tags_written": {
+            "maxItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "local_only",
+              "dry_run",
+              "already_linked",
+              "conflict",
+              "run_unavailable",
+              "run_deleted",
+              "link_in_progress",
+              "lock_unavailable"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tags_written": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

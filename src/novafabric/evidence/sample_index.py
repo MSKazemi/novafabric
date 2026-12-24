@@ -1,7 +1,8 @@
 """A signed index of which runs were sampled for review, and their Evidence Bundles.
 
 The index is an in-toto Statement in a DSSE envelope. It names each bundle by digest and
-copies nothing out of it, so it adds no artifact format and no content. A reviewer needs
+repeats four fields of each run's signed ``capsule.yaml`` (when it ran and how it was
+captured), so it adds no artifact format and no prompt, response or tool content. A reviewer needs
 the index, the bundles and a public key obtained from the signer: no server, database or
 network.
 
@@ -21,16 +22,21 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
+import yaml
+
+from novafabric import _bounded_yaml
 from novafabric.evidence.bundle_verify import (
     ARCHIVE_OPEN_ERRORS,
     DEFAULT_MAX_MEMBERS,
     DEFAULT_MAX_UNCOMPRESSED_BYTES,
     BundleArchiveError,
     BundleVerification,
+    read_member,
     verify_bundle_archive,
 )
+from novafabric.evidence.completeness import recorded_capture_level
 from novafabric.evidence.intoto import INTOTO_STATEMENT_TYPE, dsse_sign, dsse_verify
 from novafabric.evidence.signing import verify_with_pem
 
@@ -38,6 +44,13 @@ PREDICATE_SAMPLE_INDEX = "https://novafabric.ai/audit-sample-index/v0"
 #: Order the population by sha256(seed NUL run_id) and take the first N.
 ALGORITHM = "sha256-rank-v1"
 _CONTROL_ID = re.compile(r"[A-F]\d{3}(\.\d+)?")
+#: A capture mode or level is a short name. Other text in the field is not repeated.
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+#: The signed capsule has no such field. Native captures record no capture level today.
+NOT_RECORDED: Final = "not recorded"
+#: It has the field, but not a time or a short name in it.
+NOT_USABLE: Final = "recorded, but not usable"
+_MAX_CAPSULE_YAML_BYTES: Final = 16 * 1024 * 1024
 _UNREADABLE: tuple[type[BaseException], ...] = (*ARCHIVE_OPEN_ERRORS, BundleArchiveError)
 
 #: Signed with the index, so the limits travel with the claim.
@@ -73,6 +86,9 @@ class SampleResult:
     bundle: str | None
     status: SampleStatus
     reason: str
+    #: What the run's signed capsule records, when the index repeats it and the run is VALID;
+    #: otherwise ``None``: for any other status nothing compared it with the capsule.
+    recorded: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -107,14 +123,68 @@ def _digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _verify_bundle(path: Path, keys: Sequence[bytes]) -> BundleVerification:
+def _verify_bundle(
+    path: Path, keys: Sequence[bytes]
+) -> tuple[BundleVerification, dict[str, dict[str, str]]]:
+    """The verdict on a bundle, and each signed run's :func:`_recorded` fields.
+
+    The fields are empty when the bundle does not verify: nothing in it is then signed text.
+    """
     with zipfile.ZipFile(path) as zf:
-        return verify_bundle_archive(
+        outcome = verify_bundle_archive(
             zf,
             trusted_public_pems=keys,
             max_uncompressed_bytes=DEFAULT_MAX_UNCOMPRESSED_BYTES,
             max_members=DEFAULT_MAX_MEMBERS,
         )
+        if not outcome.ok:
+            return outcome, {}
+        signed = outcome.signatures
+        recorded = {}
+        for run_id in signed.signed_run_ids:
+            own = f"run-capsule/{run_id}/"
+            prefix = own if own in signed.capsule_copies else "run-capsule/"
+            recorded[run_id] = _recorded(zf, f"{prefix}capsule.yaml")
+        return outcome, recorded
+
+
+def _recorded(zf: zipfile.ZipFile, member: str) -> dict[str, str]:
+    """When the run was, and how it was captured, as its ``capsule.yaml`` says.
+
+    The run statement signs that file with the rest of the capsule copy. Its other fields can
+    hold anything the workload wrote, so only a time or a short name is repeated.
+    """
+    try:
+        if zf.getinfo(member).file_size > _MAX_CAPSULE_YAML_BYTES:
+            raise ValueError("too large")
+        manifest = _bounded_yaml.safe_load_capsule(read_member(zf, member))
+    except (KeyError, ValueError, RecursionError, yaml.YAMLError):
+        manifest = None
+    if not isinstance(manifest, dict):
+        return dict.fromkeys(
+            ("started_at", "finished_at", "capture_mode", "capture_level"), NOT_USABLE
+        )
+    return {
+        "started_at": _time(manifest.get("created_at")),
+        "finished_at": _time(manifest.get("finished_at")),
+        "capture_mode": _name(manifest.get("capture_mode")),
+        "capture_level": _name(recorded_capture_level(manifest)),
+    }
+
+
+def _time(value: object) -> str:
+    if value is None:
+        return NOT_RECORDED
+    try:
+        return datetime.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        return NOT_USABLE
+
+
+def _name(value: object) -> str:
+    if value is None:
+        return NOT_RECORDED
+    return value if isinstance(value, str) and _NAME.fullmatch(value) else NOT_USABLE
 
 
 def _repeated(values: Sequence[str]) -> list[str]:
@@ -165,10 +235,11 @@ def build_sample_index(
         raise SampleIndexError(f"two bundles are named {dup[0]}")
 
     by_run: dict[str, dict[str, Any]] = {}
+    recorded: dict[str, dict[str, str]] = {}
     for path in bundles:
         try:
             digest = _digest(path)
-            outcome = _verify_bundle(path, ())
+            outcome, fields = _verify_bundle(path, ())
         except _UNREADABLE as exc:
             raise SampleIndexError(f"{path.name} is not a readable Evidence Bundle") from exc
         if not outcome.ok:
@@ -182,8 +253,17 @@ def build_sample_index(
             if run_id in by_run:
                 raise SampleIndexError(f"two bundles hold run {run_id}")
             by_run[run_id] = {"bundle": path.name, "sha256": digest}
+            recorded[run_id] = fields[run_id]
 
-    samples = [{"run_id": r, **by_run.get(r, {"bundle": None, "sha256": None})} for r in chosen]
+    samples = [
+        # Without a bundle no signed capsule was read, so there is nothing to repeat.
+        {
+            "run_id": r,
+            **by_run.get(r, {"bundle": None, "sha256": None}),
+            "recorded": recorded.get(r),
+        }
+        for r in chosen
+    ]
     predicate: dict[str, Any] = {
         "created_at": now.isoformat(),
         "selection": method,
@@ -264,7 +344,7 @@ def _sample_status(
     try:
         if _digest(path) != entry["sha256"]:
             return SampleStatus.INVALID_SEAL, "bundle bytes differ from the indexed digest"
-        outcome = _verify_bundle(path, keys)
+        outcome, fields = _verify_bundle(path, keys)
     except _UNREADABLE:
         return SampleStatus.UNVERIFIABLE, "not a readable Evidence Bundle"
     signatures = outcome.signatures
@@ -280,6 +360,9 @@ def _sample_status(
         return SampleStatus.INCOMPLETE, "the capture stopped part way"
     if not outcome.members_signed:
         return SampleStatus.UNVERIFIABLE, "some bundle files are not signed"
+    claimed = entry.get("recorded")
+    if claimed is not None and claimed != fields[entry["run_id"]]:
+        return SampleStatus.INVALID_SEAL, "the index differs from what the signed capsule records"
     return SampleStatus.VALID, "seal verifies under a pinned key"
 
 
@@ -309,10 +392,12 @@ def verify_sample_index(
         predicate = statement["predicate"]
         problems = _selection_problems(predicate)
         keys = list(bundle_pems) or [public_pem]
-        results = [
-            SampleResult(e["run_id"], e["bundle"], *_sample_status(e, bundle_dir, keys))
-            for e in predicate["samples"]
-        ]
+        results = []
+        for e in predicate["samples"]:
+            status, reason = _sample_status(e, bundle_dir, keys)
+            # Only a VALID run's fields were compared with its signed capsule.
+            recorded = e.get("recorded") if status is SampleStatus.VALID else None
+            results.append(SampleResult(e["run_id"], e["bundle"], status, reason, recorded))
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise SampleIndexError(f"the sample index is not valid: {exc}") from exc
     return SampleReport(index=predicate, results=results, problems=problems)

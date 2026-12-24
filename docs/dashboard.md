@@ -23,6 +23,8 @@ The panel's first paragraph depends on what the request returned:
 
 The limit is 30 seconds for the health check the Admin tab's `nova doctor` button and the Ops tab's diagnostics, and 5 minutes for the token check, which reads the run list and can be slow on a large store. A failed check or request always takes precedence over a missing optional extra, and a server that does not report extras is treated as unknown, never as missing. On the Admin tab the panel takes keyboard focus when it appears, and **Escape** returns focus to the `nova doctor` button.
 
+**With the keyboard and a screen reader** *(works today)*: a failed connection is announced and is also the description of the **Session token** field; **Connect** keeps the focus while it waits and after a failure, so Enter tries again. The result of `nova doctor` is announced in one sentence (`Diagnostics finished: 8 of 9 checks ok. Failed: opa_binary.`); when nothing failed, the focus stays on the button. Each **Copy** is announced, also when the same command is copied twice. This is checked through the roles and live regions the browser exposes, not with a screen reader.
+
 The panel offers two **copy-only** commands: `nova doctor` (run without a flag it runs no check and only prints a hint naming the `--check-*` flags, so add one, for example `nova doctor --check-extras`) and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
 
 The support bundle uses an allowlisted, redacted file set, but **inspect its contents (including optional logs) before choosing to share it**. The dashboard never shares it automatically. A support bundle is troubleshooting material, not a Run Capsule, Evidence Bundle, verification result, or guarantee that every possible secret has been removed.
@@ -143,8 +145,8 @@ search for a recorded run ID. Selecting a returned **Run** result opens that exa
 run's inspector, even when it is outside the currently loaded Runs page. The
 URL stores only the run ID and opens the Inspect view by default; selecting a
 run does **not** execute replay, verify evidence or fetch secret payloads.
-Changing runs within the open Runs tab replaces its selected-run URL state;
-it does not create a browser-history entry for every selection. Results for
+Opening another run this way is a browser-history entry, as it is from the run list,
+so **Back** returns to where you were. Results for
 assets and incidents currently navigate to their sections and do not claim to
 open a specific selected record.
 
@@ -163,8 +165,13 @@ view is in the URL, so a pasted link reproduces exactly what you were looking at
 | `view` | inspector view: `inspect` · `trace` · `events` · `integrity` · `lineage` · `secrets` · `forensics` · `children` · `replay-modes` | `view=integrity` |
 | `event` | the selected recorded event in the Events view (`<stream>:<record id>`) | `event=model:mc-1` |
 
-Applying a filter, changing scope, status or dates adds a browser-history entry, so **Back
-undoes it**; typing and keyboard selection do not. Unknown values fall back to the default
+Applying a filter, changing scope, status or dates, and opening or closing a run or an event
+adds a browser-history entry, so **Back undoes it**. Moving through runs or events with the
+keys, or typing a date, adds one entry for the whole move: Back returns to what was chosen
+before it, not to every step. Search text, sort and the inspector view replace the entry.
+Back and Forward also bring the keyboard focus along: to the row of the run when focus was on
+a row, else into the open run (its event list in the Events view). A search box or another
+control you are using keeps it. Unknown values fall back to the default
 rather than rendering a state the UI cannot show. Switching to another tab drops these keys,
 except that the investigation links below carry `run` and `event` into the Lineage view
 ([Shared investigation context](#shared-investigation-context-the-same-run-in-runs-evidence-and-lineage-experimental--issue-255)).
@@ -328,20 +335,37 @@ or written.
   secret. Related calls are joined on the ids the records carry (`agent_call_id`,
   `tool_choice_call_ids`, the logical call id) and open with one click; a join is not a claim
   that one call caused another. **Show record as stored** shows the raw record (its first
-  65,536 characters). The view also lists evidence gaps it can see: capsule files missing on disk, a
-  manifest `tool_call_count` that differs from `tool-calls.jsonl`, untimed records, calls whose
-  content was not all stored, replay calls that ran live.
+  65,536 characters). The view also lists evidence gaps it can see: capsule files missing on disk,
+  untimed records, calls whose content was not all stored, replay calls that ran live.
 - **Damaged or altered evidence is said above every view of the run** *(experimental)*. When the
   server could not read some record lines (`unparsed_lines` of `GET /api/runs/{id}`), the run says
   how many and in which file, and wherever a view says that no call failed it adds that a failed
   call may be missing. When the run's seal does not verify (`findings`), an alert says so and links to
   **Integrity**; the records are still shown. An older server sends neither field: nothing is shown
   then, which does not mean the evidence was checked.
+- **Call counts that disagree** *(experimental)*. When the manifest's `model_call_count` or
+  `tool_call_count` differs from the calls the server read, the run gives both numbers above every
+  view. It is a disagreement inside the record, never shown as a failure of the run. Nothing is
+  said when the manifest declares no count, or for an older capsule whose count included HTTP
+  attempts.
+- **Long runs are read in parts** *(experimental)*. The first 1,000 records of each kind are shown
+  at once, and the view reads on up to 10,000 by itself. A longer run says how many of its records
+  are loaded and has a button for the next 10,000. The Trace view stops after the first 1,000 (see
+  [Long traces](#long-traces)). A link to an event that is not loaded yet reads on, up to 50,000
+  records of each kind, until the event is there. Until all are loaded, a view that finds no
+  failed call says that one may be missing, and a linked event that is not there may be in the
+  part not loaded. If the run changes meanwhile, the view asks you to read it again instead of
+  joining parts that do not fit. This uses `limit` and `offset` of `GET /api/runs/{id}`; a server
+  without them sends the whole run, as before.
+- **On a narrow screen** *(experimental)*. Below 1024 px the Runs view shows one step at a time: the
+  list, or the open run with **Back to runs** at its top. Focus moves to the run when you open it
+  and to its row when you go back; the browser's Back does the same.
 - **Not verified here.** The Events view reads the capsule as stored and does not check the
   seal; its header links to **Integrity**, which runs `nova verify`.
 - **Links and keys.** The selected event is in the URL (`event=<stream>:<record id>`), so a
   link opens on the same event; selecting another run clears it. A link to an event the
-  capsule does not hold says so and selects nothing. The list is a listbox: `↑`/`↓` (and
+  capsule does not hold says so and selects nothing. Choosing an event is a history entry;
+  a move with the keys below is one entry, however many events it passes. The list is a listbox: `↑`/`↓` (and
   `j`/`k`, unless single-key shortcuts are off) move between events, `Home`/`End` jump to the
   ends, and these keys stay in the list instead of moving the run selection. **Failed events
   only** narrows the list; **Jump to first failure** selects it and announces it to screen
@@ -358,8 +382,8 @@ or written.
   `tool-calls.jsonl`, which hold every record.
 - **Synchronized trace** (second slice). The Events view and the Trace view's **Waterfall**
   share one selection, the same `event=` value in the URL, so a link opens either view on
-  the same event. Changing the event replaces the URL rather than adding a history entry,
-  as in the first slice.
+  the same event. Choosing an event is a history entry in both, as described for the view
+  state in the URL.
   - In the Events detail, *In the trace* has **Show in trace (Waterfall)**: it opens the Trace
     view with that event's row highlighted and scrolled into view. An HTTP attempt has no
     row (attempts are evidence inside an SDK call, not calls of their own), and a capsule
@@ -710,7 +734,8 @@ successful copy through a status message.
 
 Each row's command comes from one table of checks that `nova verify` re-checks; a check the
 CLI does not re-check would read *No CLI equivalent* rather than borrow a generic command
-(today every listed check has one; capture completeness uses `nova validate`). When the capture stopped part way, the list also offers
+(today every listed check has one; capture completeness uses `nova validate`, and is not
+*Passed* when a line of the record is not valid JSON or the server could not check). When the capture stopped part way, the list also offers
 `nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
 the summary and the JSON export carry it too.
 
@@ -885,7 +910,7 @@ is selected.
   `token` key is dropped from it. **Enter** follows a link. **Ctrl/⌘-click** or *Open in new tab*
   opens it in a new tab, which reads the token from this browser's storage. The current view
   is marked as the current page for screen readers. A plain click stays in the app and, like
-  palette navigation, replaces the URL instead of adding a history entry.
+  a tab switch, replaces the URL instead of adding a history entry.
 - **A run ID in a link is a claim, not a fact.** It names which run to open. Only the server
   decides whether that run exists and whether you may see it. The inspector says which case
   you hit:
@@ -1182,8 +1207,9 @@ Notable flags:
 | `--tls-cert` / `--tls-key` | off (or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`) | Serve HTTPS directly (ADR-0241, first-party TLS). Both are required together; the key file must be mode 600. |
 
 Stop with `Ctrl+C`. The session token is **not** rotated per start: it persists in
-`$NOVAFABRIC_HOME/.serve-token` (or is pinned with `NOVAFABRIC_SERVE_TOKEN`) so a token
-pasted into the connect form survives a restart (a cookie session from a link does not). Delete the file to rotate it (`serve/auth.py`).
+`$NOVAFABRIC_HOME/.serve-token` (or is pinned with `NOVAFABRIC_SERVE_TOKEN`) so the same
+token is accepted after a restart. Browser sessions are not kept, from a link or from a pasted token: paste the token
+again, or open a new link (`nova serve --new-link`). Delete the file to rotate it (`serve/auth.py`).
 
 ### Topology view modes
 
@@ -1825,6 +1851,10 @@ Chronological sequence of every model call and tool call, styled as a conversati
 - **LLM call detail** — model name, system (openai / anthropic / ollama / …),
   separate input↑ / output↓ token counts, cache-hit indicator, finish reason badge
   (stop / tool_calls / length / …).
+- **Langfuse prompt** *(experimental)* — on an imported call that carries one, the prompt name
+  and version, marked *stated by the source, not checked*. A name that ingest withheld is
+  said to be withheld
+  ([details](integrations/langfuse.md#which-langfuse-prompt-a-run-used)).
 - **Expandable rows** — click any event to expand its full arguments (tool) or last
   message + completion text (model). Collapsed: shows first 200 chars inline.
 - **Timestamp** — ISO wall-clock time shown above each event (HH:MM:SS.mmm).
@@ -1849,8 +1879,15 @@ drawn whole, as before.
   failure** scroll to the call wherever it is. The selected and the focused row stay in the page
   while they are out of view.
 - **Screen readers** — each row says its place in the whole list, not among the drawn rows.
+- **Loaded in part** — a run opened in the Trace view loads its first 1,000 records of each kind
+  (model calls, tool calls, spans) and no more by itself. The view says how many of how many are
+  shown, and **Load more** reads the next 2,000 of each. The focused row, the selected call and
+  the search text stay as they are. Until all are loaded, counts, the search, **Jump to first
+  failure** and the Swimlane's wall-clock are about the loaded calls and say so, and an empty
+  stretch of the timeline can hold calls that are not loaded. Opening another view of the run,
+  such as Events, reads on as described under *Long runs are read in parts*.
 
-The Swimlane still draws every bar.
+The Swimlane still draws a bar for every loaded call.
 
 ### Swimlane tab
 
@@ -1913,6 +1950,8 @@ The Evidence Tab is a fully operational view over real bundles on disk. It needs
 | `tsr ✓ / ✗ / –` | RFC 3161 TSR in `manifest.dsse.tsr` against the DSSE bytes | When timestamping was not requested at export time |
 | `log ✓ / ✗ / –` | NovaSeal Merkle log inclusion for the capsule with this run id on the server | When `novaseal.yaml` is not configured or the capsule dir is not locally available |
 
+When the bundle says it is a selection of runs, its own words stand under the badges and in the detail pane (*experimental*), for example `PARTIAL hand-over: this bundle holds 2 of the 5 runs its producer listed; 3 left out`. `valid` then means that what is there is unchanged, not that every run is there. No such line does not mean the bundle holds every run.
+
 A bundle is `valid` when all non-null checks pass. `valid` with `signer unanchored` means "unchanged since signed by whoever holds the key in the bundle": anyone can re-sign an edited bundle with their own key and reach that state.
 
 **Pinning the signer.** Put the Ed25519 public keys you trust, in PEM (the format `nova verify --public-key` takes; several blocks may be concatenated), in `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`, or point `NOVAFABRIC_EVIDENCE_TRUSTED_KEYS` (in `nova serve`'s environment) at such a file. A bundle signed by any other key then reads `signer untrusted` and `invalid`. A key sent in the request is never used. A configured trust list that is missing, empty, unreadable or holds a non-Ed25519 key makes the route return 500: a broken anchor never silently becomes "unanchored". The file is read on every request, so editing it takes effect without a restart. A bundle above 1 GiB uncompressed is refused with 413; run `nova verify` on it instead.
@@ -1947,7 +1986,8 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 - **Content that was not compared** *(works today)*. When a capsule keeps keyed digests in place of content and two digests cannot be compared (another installation's key, or no digest), the pair is not known to be equal. It reads `Content not compared` with the engine's reason (a pair that also changed stays `Changed` and names both), is never folded or hidden with the unchanged pairs, and has its own **Next pair not compared** button (↓/↑ move between such pairs from there). A notice states how many calls this affects, also when the runs differ elsewhere; the first divergence is then marked as the first one that could be established, or **Not derivable** when no call was found to differ. The structural diff carries the same notice, and N-run badges add `content not compared`.
 - **To the run and the event** *(works today)*. Under the heading, **Run A** and **Run B** each link to that run and to its verification view. Each record id, in the tables and in the first-divergence panel, opens that event in the run's Events view (the `?run=…&event=…` link; no token). In the app it is a new history entry, so **Back** returns to the comparison, which is asked from the server again. An id that several pairs or records share, or that the loaded run does not hold, stays plain text. Only the selected row's two links are in the Tab order (the other rows' links are for the pointer), so a long table can still be passed with Tab.
 - **Show only differences** hides unchanged pairs; the counts in each table caption stay complete.
-- **Long traces** *(experimental)*. A run of 50 or more unchanged pairs in a row is not drawn as rows: one line says `Show 200 of N hidden unchanged pairs (#a to #b)` and each click opens the next 200. Changed, added and removed pairs are never folded into such a line. Each table draws at most 300 rows: a row above or below says how many are not drawn (and how many of them differ) with a button that draws them, the table declares its full row count, and **Next difference** and the arrow keys reach every differing pair, moving the window to it. Caption counts, the verdict and the `incomplete` mark are the server's and do not depend on what is drawn. Measured in jsdom on a 5,000-pair stream with three differences: 5,001 table rows and about 3.1 s to render before, 6 rows and about 50 ms after; shaping 100,000 pairs takes about 50 ms. Those are jsdom figures. In Chromium against a mocked server, `tests/e2e/diff-scale.spec.ts` bounds what the page mounts for 10,000 model and tool calls (counts, never timings), and [Diff of two long runs](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate) has one-off browser timings, including every pair changed and choosing runs on a 100,000-run store (issue #270).
+- **Long traces** *(experimental)*. A run of 50 or more unchanged pairs in a row is not drawn as rows: one line says `Show 200 of N hidden unchanged pairs (#a to #b)` and each click opens the next 200. Changed, added and removed pairs are never folded into such a line. Each table draws at most 300 rows: a row above or below says how many are not drawn (and how many of them differ) with a button that draws them, the table declares its full row count, and **Next difference** and the arrow keys reach every loaded differing pair, moving the window to it. Caption counts, the verdict and the `incomplete` mark are the server's and do not depend on what is drawn. Measured in jsdom on a 5,000-pair stream with three differences: 5,001 table rows and about 3.1 s to render before, 6 rows and about 50 ms after; shaping 100,000 pairs takes about 50 ms. Those are jsdom figures. In Chromium against a mocked server, `tests/e2e/diff-scale.spec.ts` bounds what the page mounts for 10,000 model and tool calls (counts, never timings), and [Diff of two long runs](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate) has one-off browser timings, including every pair changed and choosing runs on a 100,000-run store (issue #270).
+- **Comparisons read in parts** *(experimental)*. The tab reads the first 2,000 pairs of model calls and of tool calls, and the first 2,000 of each kind of record of the two runs; most runs hold fewer, and then nothing below appears. For a longer pair a notice says `First 2,000 of 10,000 model calls shown.` and **Load more** reads the next 2,000. The server compares the two runs again for each part, so no part is read until you ask. The verdict, the counts and the first divergence are of the whole comparison from the start. **Next difference** stops at the last loaded difference, and the notice says how many differences are in calls that are not loaded; the panel also says when the first divergence is one of them. A call whose record is not loaded says so in place of its fields. **Trace comparison** needs every span: for a longer trace it says how many are loaded and offers **Load all spans and compare**. If a run changed between two parts, they are not put together and the tab asks you to compare again. With several runs, one **Load more** reads the next part of each long comparison, a call whose pair may be in an unread part reads `Not loaded`, a line under each table says how many differences are not in it yet, and the time order says when calls may be missing from it (of the baseline's records at most the first 10,000 of each kind are read). An older server that does not answer in parts sends everything, which is shown as before.
 - **Step through differences.** **Next difference** and **Previous difference** move keyboard focus from one changed, added or removed pair to the next, model calls first and then tool calls, each in alignment order. This is list order, not time order: the time-ordered earliest change is the first divergence above, and after **Go to first divergence** the buttons continue from that row. Once focus is on a differing row, `↓`/`↑` (and `j`/`k`, unless single-key shortcuts are turned off) move between differences and `Home`/`End` go to the first and last. Each step is announced to screen readers (`Difference 2 of 4: Model calls pair #2 — Added in B.`). Differing rows stay out of the Tab order, so a long diff does not trap the Tab key; unchanged pairs are skipped, and **Show only differences** does not change which pairs you can reach.
 - **Long runs in the structural diff** *(works today)*. A model-call or tool-call list of more than 200 pairs names the differing pairs only, 200 at a time with a **Show more** button, and says how many unchanged pairs it leaves out; a shorter list is shown in full. Measured sizes and their limits: [Diff of two long runs](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate).
 - **Fields of the selected pair.** The selected differing pair opens a field table beneath its row: the first divergence when a comparison loads, then whichever pair **Next difference**, **Previous difference**, the arrow keys or a click select. `Enter` on a differing row, or a click on it, opens or closes the table; **Hide fields** closes it and returns focus to the row. The table puts each run's recorded value side by side and marks every value that is not the same in both runs with the word `differs`. Model calls show the provider, requested and served model, operation, every recorded sampling parameter (a parameter recorded on one side only counts as different, as in the engine), the number of request messages and response choices, finish reasons, status, error type, token counts, duration, provider response id and artifact refs. Tool calls show the tool name, version, provider, transport, status, error type, the arguments and result digests, mutation flags, sizes, retries, cache hit and duration. The table never lists message, choice, argument or result content. When the server reports a `request`, `response`, `arguments` or `result` change, the panel says so, because that part of the change may be in content the table leaves out. The records come from the two runs the Diff tab already loaded (`GET /api/runs/{id}`, the same data as the run explorer's Event inspector), matched by record id. A run that could not be loaded, a pair with no record id, or an id shared by several records is reported as such. The view never picks a record by position. The server's verdict is unchanged: the `differs` marks compare only the values shown. When a record says it did not store content (a field withheld at OTLP ingest, a capture that kept no message content, or a tool call that holds only the digest of its arguments), the panel names the run and what it did not store.
@@ -1959,7 +1999,7 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 - **Three to five runs side by side** *(works today)*. Above the cards, one table has a row for each call of the baseline (the first run) and a column for each other run: `Unchanged`, `Changed` with what changed, `Not in this run`, `Content not compared`, or `Not listed` when that run's comparison has no pair for the call. Each column gives that run's own first divergence from the baseline, linked to the two events, and a row counts the calls only that run has. Calls are lined up across runs by the baseline's record id, never by position; calls that no record id names are left out and counted under the table. A column whose comparison has not arrived or failed reads `comparing…` or `no comparison`, never a verdict. **Only rows that differ** hides the rest, and each stream draws 300 rows until you ask for more. **Open pair** shows that run against the baseline in the two-run view above, with its fields and records. With more than five runs there is no table, only the cards.
 - **Calls in time order** *(experimental)*. The tables list model calls and tool calls separately. **Show calls in time order**, below the two-run tables and below the table of three to five runs, lists the baseline's (run A's) calls of both kinds by their recorded `started_at`, with the time after the first call, each run's verdict beside each call, and a line per run saying at which row it first diverges. Only the baseline's calls are placed: the clocks of two runs are not compared, so calls only another run has are counted, not placed. When a baseline call has no start time, no order is shown. It draws 300 rows at a time, and can list only the calls that differ. For three to five runs the baseline's records are loaded when it is opened.
 - **Refused or missing runs** *(works today)*. When the server refuses the comparison (HTTP 401 or 403) the Diff tab shows `Access refused (<server reason>)` and no aligned panel, diff or verdict; a 404 says a run in the pair was not found; a run list that cannot be loaded is reported with a **Retry** button instead of leaving the run picker empty. N-run cards word a refused pair the same way.
-- **Very long runs** *(works today)*. A local server (loopback bind, no OIDC, no listed host, no reverse proxy) has no comparison limit unless you set one. A shared server by default compares at most 100,000 model-call and tool-call records, in at most 60,000,000 bytes of record files, per pair of runs. It also limits how many values it parses, how deeply they nest and how large `capsule.yaml` and `env.lock` may be. Above any of these the Diff tab shows the server's message, which names the limit and the `nova diff` command; no panel, diff or verdict is shown. Comparing long agent runs on a shared server needs the byte limit raised (`nova serve --max-diff-bytes`, and `--max-diff-calls` for very many records) **and server memory sized for it**; `nova diff` on the command line is not held to these (only to the [per-stream record limit](cli-reference.md#environment-variables)) ([details](api-reference.md#long-runs-paging-and-the-comparison-limits)). The tab asks for the two runs' records only after the comparison is answered, one run at a time and once per run, and a swap reuses them. A shared server holds each run's records to the same limits; if it refuses them, the comparison is shown with the server's message in place of the views that need the records. The Runs tab shows the same message for such a run.
+- **Very long runs** *(works today)*. A local server (loopback bind, no OIDC, no listed host, no reverse proxy) has no comparison limit unless you set one. A shared server by default compares at most 100,000 model-call and tool-call records, in at most 60,000,000 bytes of record files, per pair of runs. It also limits how many values it parses, how deeply they nest and how large `capsule.yaml` and `env.lock` may be. Above any of these the Diff tab shows the server's message, which names the limit and the `nova diff` command; no panel, diff or verdict is shown. Comparing long agent runs on a shared server needs the byte limit raised (`nova serve --max-diff-bytes`, and `--max-diff-calls` for very many records) **and server memory sized for it**; `nova diff` on the command line is not held to these (only to the [per-stream record limit](cli-reference.md#environment-variables)) ([details](api-reference.md#long-runs-paging-and-the-comparison-limits)). The tab asks for the two runs' records only after the comparison is answered, one run at a time and once per run (each further part of a long run on request), and a swap reuses them. A shared server holds each run's records to the same limits; if it refuses them, the comparison is shown with the server's message in place of the views that need the records. The Runs tab shows the same message for such a run.
 - **Copy command** copies the equivalent `nova diff <run-a> <run-b>` (refs shell-quoted when needed). `nova diff` accepts a run id and looks it up in the default capsule store (`NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules`). If `nova serve` reads another capsule directory, set that variable or pass the two capsule paths. Add `--output-format json` to get the report this panel reads.
 
 **Experimental (implemented; in the bundled dashboard since v0.113.0):** the Diff tab keeps run A and run B in the page URL as `?run_a=…&run_b=…` (run ids only, never a token). Picking a suggested pair or swapping is a history entry, so browser Back and Forward return to the earlier pair and drop the comparison of the other one; typing in a field updates the URL without adding history entries. A comparison of three or more runs is `?run_ids=a,b,c` (baseline first, run ids only). **Open pair**, **← 2-run mode** and the **Diff** button replace it with the pair as a history entry, so **Back** returns to the runs, which are compared again. An id with a path separator, a control character or over 200 characters is ignored. Not yet in the dashboard (**future design**, no target version): an aligned table and time order for more than five runs.
@@ -2126,9 +2166,8 @@ keep working either way.
 - With the operating-system **reduce motion** setting on, CSS transitions and animations collapse
   to ~0 ms and the Lineage graph's zoom-to-fit jumps instead of panning.
 - Text tokens measured against the page, raised and sunken backgrounds (WCAG contrast formula):
-  dark theme ≥ 5.5:1 for the faintest text, light theme ≥ 5.7:1. The light-mode **cyan** accent
-  was darkened to `#0d7490` (4.47:1 → 4.84:1 on the sunken background). Tinted status badges
-  are now measured too; see the token table below.
+  dark theme ≥ 5.5:1 for the faintest text, light theme ≥ 5.7:1. Tinted status badges
+  and accent chips are measured too; see the token table below.
 
 ### Colour tokens and measured contrast *(works today)*
 
@@ -2150,12 +2189,14 @@ sit on: status tints over all three backgrounds, the accent and faint tints over
 | `--color-text-muted` | secondary text | 8.00 | 7.89 |
 | `--color-text-faint` | labels, captions, placeholders | 5.53 | 5.78 |
 | `--color-text-faint` on `--color-faint-tint` | faint chip | 4.79 | 5.41 |
-| `--color-accent` | links and accent text | 9.16 | 4.84 |
-| `--color-accent` | focus ring and focused-field border (needs 3:1) | 9.16 | 4.84 |
-| `--color-accent` on `--color-accent-tint` | accent badge | 7.78 | 4.67 |
-| `--color-accent-fg` on `--color-accent` / `-hover` | button label | 9.61 | 5.36 |
+| `--color-accent` | links and accent text | 9.16 | 6.12 |
+| `--color-accent` | focus ring and focused-field border (needs 3:1) | 9.16 | 6.12 |
+| `--color-accent` on `--color-accent-tint` | accent badge | 7.78 | 5.85 |
+| `--color-accent` on a 20 % accent mix | hovered accent button (all three backgrounds) | 6.25 | 4.55 |
+| `--color-text-muted` on a 14 % accent mix | quiet text in a selected row (all three backgrounds) | 5.73 | 6.27 |
+| `--color-accent-fg` on `--color-accent` / `-hover` | button label | 9.61 | 6.79 |
 | `--color-on-status` on a solid status fill | danger-button and hovered destructive-action label | 10.24 | 6.87 |
-| `--color-text` on `--color-accent-tint-strong` | highlighted text | 9.59 | 13.58 |
+| `--color-text` on `--color-accent-tint-strong` | highlighted text | 9.59 | 13.49 |
 | `--color-status-success` | success text / on its tint / on a 20 % badge mix | 14.70 / 11.79 / 8.73 | 6.21 / 5.37 / 4.61 |
 | `--color-status-failure` | failure text / on its tint / on a 20 % badge mix | 9.76 / 8.24 / 6.56 | 6.45 / 5.48 / 4.62 |
 | `--color-status-pending` | pending text / on its tint / on a 20 % badge mix | 14.30 / 11.50 / 8.56 | 6.20 / 5.38 / 4.62 |
@@ -2165,7 +2206,29 @@ sit on: status tints over all three backgrounds, the accent and faint tints over
 | `--color-border` | panel, card, table and divider edges (decorative, **not gated**) | 1.15–1.24 | 1.28–1.42 |
 | `--color-border-strong` | dividers, hover outlines (**not gated**) | 1.32–1.43 | 1.86–2.06 |
 
-20 % is the strongest status-colour background any component puts under status text. To meet
+Accent text sits on tints of its own colour, up to 20 % on a hovered button. In the light theme
+that was below 4.5:1 for four of the five accents, so they were darkened in HSL lightness only: green
+`#2f6a14` → `#2e6714` (4.44 → 4.60:1 on the 20 % mix), cyan `#0d7490` → `#0b637b` (3.69 → 4.55:1),
+amber `#8a5a00` → `#7e5200` (4.05 → 4.57:1), rose `#b02060` → `#a71e5b` (4.24 → 4.55:1). Violet needed no
+change. In the dark theme, faint text on a selected row's accent tint was 3.95–4.43:1; inside such a row it now
+takes the muted colour (`QUIET_TEXT_ON_TINT` in `ui/dashboard/src/lib/quietText.ts`).
+
+Agent names in the trace views have one palette for both themes. As text it was as low as 3.40:1 in
+the dark theme and 1.63:1 in the light one; names and initials now mix that colour toward the body
+text (at least 6.32:1 and 4.69:1), while dots and borders keep it. The waterfall's model and tool bars
+use `--color-edge-attested-by` and `--color-edge-contains` (at least 3:1 at the 75 % opacity they are
+drawn with), and the p95 line on the Analytics tab is mixed the same way. The same test measures all three.
+
+The live topology viewer has its own fixed colours. The selected view button, the pause button and the
+labels of mid-size clusters in the treemap were white on `#3b82f6` (3.68:1) and are now on `#2563eb` (5.17:1);
+the error text, the time under the slider and the *LIVE* button when paused were 3.31–4.04:1 and are now at
+least 6.18:1. A test in the viewer's package
+(`test/topology/hardcoded-colours.test.ts`) counts its hard-coded colours per file so that they cannot
+grow; none measures their contrast yet.
+
+20 % is the strongest status-colour background the test allows under status text on a plain
+background. A badge inside a box that is itself tinted uses less, because the two tints add up: 12 % in an
+8 % box (the notice on the Capture tab, the Sigstore result) and 15 % in a 5 % row (replay comparison). To meet
 4.5:1 on those badges, three light-theme status colours were darkened in HSL lightness only (same
 hue and saturation): success `#1f7a2c` → `#1a6825` (on a 20 % badge over the sunken background
 3.73 → 4.61:1), failure `#b6262c` → `#a82329` (4.15 → 4.62:1), pending `#7a5900` → `#755500`
@@ -2177,7 +2240,8 @@ it is now declared as the pending amber. The Admin confirm dialog's danger butto
 fill, 1.93:1 on the dark theme's red; they and the hovered **place hold** button now use
 `--color-on-status` (dark text in the dark theme, white in the light theme), and the Admin and
 Tokens accent buttons use `--color-accent-fg` instead of white
-(1.28–2.06:1 on the dark accents before).
+(1.28–2.06:1 on the dark accents before). The Admin confirm dialog has since become the
+dashboard's shared one, whose danger button is outlined instead of filled.
 
 Form fields have their own edge token. A field's resting border is the boundary that identifies
 the control, so SC 1.4.11 applies to it; it used `--color-border` (1.15–1.42:1) until it got
@@ -2207,6 +2271,10 @@ browser, and fails when a component hardcodes a value the tokens define:
   sidebar's inline brand mark, the two `theme-color` meta tags, and the chart-export background
   fallback. Every other hex literal (chart and graph palettes that no token covers) is counted per
   file and may not grow. The tables only get shorter: a file that is migrated must lower its entry.
+- **Other hard-coded colours.** Classes of Tailwind's own palette (`bg-teal-500`, `bg-black/40`), colour
+  functions such as `rgb()` and `hsl()`, and short hex are counted per file in the same way.
+- **Undeclared tokens.** A `var(--color-…)` that `tokens.css` does not declare fails the test: it
+  paints nothing, as the background of the Lineage tab's *Show* list did.
 - **Type floor.** `--text-2xs` (10 px) is the smallest size. A `text-[Npx]` class or an SVG/style
   `fontSize` below it is counted per file and may not grow; use `text-2xs`.
 
@@ -2216,7 +2284,7 @@ token defines, `#10b981`, on a 15 % tint of itself; it now uses `--color-status-
 9 px text is `text-2xs`. The badge still says `cached` or `no cache` in words.
 
 **Not done (planned).** The guard does not yet cover spacing or radius tokens, `text-[10px]`
-written instead of `text-2xs` (852 places), 11 px text (no token), or the 97 existing sub-10 px
+written instead of `text-2xs` (902 places), 11 px text (no token), or the 92 existing sub-10 px
 classes and 12 SVG font sizes listed in the test's baseline; those migrations change layout and
 need the visual baselines on a browser VM first. Component states, density, a component gallery
 and the screenshot matrix of the issue are **planned**.
@@ -2232,8 +2300,9 @@ and the screenshot matrix of the issue are **planned**.
   `tests/unit/copy-button-announce.test.tsx` the copy-button announcements;
   `tests/unit/design-token-contrast.test.ts` computes the contrast of every colour-token pairing
   listed in its table,
-  and `tests/unit/design-token-adoption.test.ts` fails when a component hardcodes a colour or a
-  font size below the type floor that the tokens define (see *Token adoption guard*).
+  and `tests/unit/design-token-adoption.test.ts` fails when a component hardcodes a colour,
+  uses an undeclared colour token or sets a font size below the type floor that the tokens define
+  (see *Token adoption guard*).
 - **Playwright + axe** (`npm run test:a11y` in `ui/dashboard/`): `tests/e2e/a11y.spec.ts` covers
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
@@ -2266,6 +2335,25 @@ and the screenshot matrix of the issue are **planned**.
   screen or has no focus indicator (an outline, a ring or an accent border), when focus does not move
   into an opened view or come back when it closes, when a dialog lets Tab out, or when a screen lacks
   one `h1` and a `main` landmark. It does not run axe and does not cover the other views.
+- **Connection failures in a real browser** *(experimental, runs in CI)*:
+  `tests/e2e/connection-journeys.spec.ts` (same job, mocked server) goes through a server that is not there, one
+  that never answers, a refused token, a refused request, a failing `nova doctor` report and a server
+  that stops and comes back, at 390, 768 and 1440 px in the light and dark themes: keyboard only, with
+  focus, announcements, sideways overflow and axe (serious/critical) checked in each. One more test
+  checks reduced motion. `tests/live/connection-outage.spec.ts` stops and restarts a real `nova serve`
+  under an open page.
+- **Evidence for a review, in one run** *(experimental, not in CI; not run in a browser yet)*:
+  `npm run build:dashboard`, then `npm run test:audit` in `ui/dashboard/`. It starts a real
+  `nova serve` on made-up data in a temporary home and opens the connect screen, all 30 sidebar
+  views, a run, its trace, a diff and the topology viewer at 1440, 1024, 768 and 390 px in the dark
+  and the light theme. For each it keeps a picture, what axe finds with no rule turned off, and the
+  errors of the page. It then compares run counts, one asset, one incident and the command list
+  between the dashboard, the API and the CLI, and runs the speed measurement (`npm run test:perf`).
+  The result is `test-results/audit/index.md`, with the commit, the date, what could not be recorded
+  and what is not covered. It records findings and has no pass mark: it exits non-zero when something
+  could not be recorded, not when axe finds something. Git ignores the folder. A page that shows the
+  session token is not photographed. Not covered: other browsers, what opens on a click, server
+  mode, and a person's review.
 - **Manual screen-reader walkthrough (NVDA / VoiceOver): not done yet.**
 
 ### Known gaps
@@ -2429,7 +2517,9 @@ is shown.
 still answers: the dashboard asks `/api/health` every 10 s while the browser tab
 is visible and shows `server unreachable` with a red dot when that fails, less
 often while it keeps failing, and `connected` again when it answers. *(In the
-bundled `nova serve` dashboard since v0.111.0.)*
+bundled `nova serve` dashboard since v0.111.0.)* It says that the server answers, not that you are
+still signed in: a restart of `nova serve` ends its browser sessions, so the next read brings the
+connect form back. The token in `$NOVAFABRIC_HOME/.serve-token` is still the same one.
 
 **Reconnect.** The stream has no event IDs and no replay, so runs created while
 it was down are never delivered. After any reconnect the list therefore reloads

@@ -19,7 +19,7 @@ FR-03: State transition: RUNNING → PARTIALLY_COMPLETE when timeout elapsed and
        0 < children_arrived < children_expected.
 FR-04: boundary transitions: 0 → FAILED, all → COMPLETE.
 FR-05: fail_mode=fail-closed → FAILED when any child failed.
-FR-06: `nova validate --distributed <parent-run-id>` exit codes 0/1/2.
+FR-06: `nova run validate-distributed <parent-run-id>` exit codes 0/1/2.
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ def _counts_support_complete(expected: object, arrived: object) -> bool:
 
 @dataclass
 class DistributedValidationResult:
-    """Result of `nova validate --distributed <parent-run-id>` (FR-06)."""
+    """Result of `nova run validate-distributed <parent-run-id>` (FR-06)."""
 
     parent_run_id: str
     status: str

@@ -1,13 +1,17 @@
 """Offline mapping of an exported Langfuse score file onto :class:`Score`.
 
 Reads a file the user already has. There is no client, credential or network
-call here, and nothing is written.
+call here. Only :func:`import_langfuse_scores` writes: it appends mapped records
+to the scores of one capsule, through :mod:`novafabric.eval.score_submission`.
 
 A Langfuse score names no subject digest, evaluator identity or eval card, all of
 which :class:`Score` requires. They come only from the caller's bindings: a
 record without one is reported as unmapped, never filled in. Comments, metadata,
 author ids and text scores are not kept; a categorical label is kept only when
 the caller declared it, because Langfuse accepts any string there.
+
+The ``score_id`` depends only on the subject and the Langfuse id, so the same
+score imported again is the same record.
 """
 
 from __future__ import annotations
@@ -20,9 +24,16 @@ import stat
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
+from novafabric.eval.score_config import ScoreConfigViolation
+from novafabric.eval.score_submission import (
+    IdempotencyConflictError,
+    SubjectNotFoundError,
+    submit_request,
+)
 from novafabric.eval.scores import Score, ScoreSource, ScoreValueType
+from novafabric.interop.mlflow_feedback import _ImportedScore, _stable_id
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_RECORDS = 10_000
@@ -83,6 +94,22 @@ class LangfuseScoreResult:
     unmapped: tuple[UnmappedScore, ...]
     #: The file is one page of an API listing that says more pages exist.
     more_pages: bool
+
+
+ImportStatus = Literal[
+    "imported", "already_imported", "conflict", "rejected", "subject_not_in_capsule"
+]
+
+
+@dataclass(frozen=True)
+class ImportedScore:
+    """What happened to one mapped record. ``score_id`` is None when it was not written."""
+
+    langfuse_id: str
+    status: ImportStatus
+    score_id: str | None
+    #: Importing does not check that the evaluation ran or was right.
+    grade: Literal["imported_unverified"] = "imported_unverified"
 
 
 class _Unmappable(Exception):
@@ -153,6 +180,44 @@ def map_langfuse_scores(
         except _Unmappable as exc:
             unmapped.append(UnmappedScore(index, safe_id, str(exc)))
     return LangfuseScoreResult(tuple(mapped), tuple(unmapped), more_pages)
+
+
+def import_langfuse_scores(
+    capsule_dir: str | Path,
+    result: LangfuseScoreResult,
+    *,
+    db_path: Path | None = None,
+) -> tuple[ImportedScore, ...]:
+    """Append the mapped records to the scores of the capsule; again adds nothing.
+
+    A Langfuse id already imported with another value or evaluator is a
+    ``conflict`` and is not written: a file does not say which one is newer. One
+    whose subject is not in this capsule is skipped, because a file can hold the
+    scores of many. *db_path* is the registry with the score configs; a value they
+    do not allow is ``rejected``. A score missing from the file changes nothing.
+
+    Raises ``novafabric.scores.ScoreSubmissionError`` when the capsule cannot take
+    a score. Records before it are kept, and importing again skips them.
+    """
+    items: list[ImportedScore] = []
+    for item in result.mapped:
+        request = _ImportedScore(**item.score.model_dump())
+        status: ImportStatus
+        try:
+            submitted = submit_request(capsule_dir, request, db_path=db_path)
+        except IdempotencyConflictError:
+            status = "conflict"
+        except ScoreConfigViolation:
+            status = "rejected"
+        except SubjectNotFoundError:
+            status = "subject_not_in_capsule"
+        else:
+            status = "already_imported" if submitted.idempotent_replay else "imported"
+        written = status in ("imported", "already_imported")
+        items.append(
+            ImportedScore(item.langfuse_id, status, item.score.score_id if written else None)
+        )
+    return tuple(items)
 
 
 def _check_bindings(
@@ -324,6 +389,8 @@ def _map_one(
 
     value, value_type = _value(record, binding)
     score = Score(
+        score_id=_stable_id("langfuse", subject, langfuse_id),
+        external_ref=f"langfuse:{langfuse_id}",
         subject=subject,
         subject_kind="span" if kind == "observation" else "capsule",
         name=name,

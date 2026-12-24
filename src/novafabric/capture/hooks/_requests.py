@@ -62,7 +62,12 @@ from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
 from novafabric.capture.hooks._unlisted_host import (
     UnlistedCall,
     answering,
+    call_being_sent,
+    call_of,
+    expect_hop,
     note_unlisted_model_call,
+    remember_call,
+    take_hop,
 )
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
@@ -124,6 +129,7 @@ def _is_redirected(prepared_request: Any) -> bool:
 def _note_hop(prepared_request: Any) -> None:
     """``requests`` made *prepared_request* to follow a redirect."""
     _flag_redirected(prepared_request)
+    expect_hop(prepared_request, call_being_sent())
     trail = _recording_send.get()
     if trail is not None:
         trail.next_hop = prepared_request
@@ -219,6 +225,7 @@ class RequestsHook:
                 with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
                     if _is_redirected(request_self):
                         _flag_redirected(copied)
+                        remember_call(copied, call_of(request_self))
                 return copied
 
             return patched
@@ -265,12 +272,18 @@ class RequestsHook:
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_LIBRARY, MODEL_CALLS_STREAM, exc)
             return None, None
-        if _is_redirected(prepared_request):  # a hop is the call already counted
-            return None, None
-        return None, note_unlisted_model_call(
-            _LIBRARY, getattr(prepared_request, "method", ""), url,
-            lambda: getattr(prepared_request, "body", None),
-        )
+        with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
+            if _is_redirected(prepared_request):
+                # A hop is the call already counted, whether ``send`` follows the redirect
+                # or the workload sends ``response.next``.
+                earlier = take_hop(prepared_request, url)
+                if earlier is not None:
+                    return None, earlier
+            return None, note_unlisted_model_call(
+                _LIBRARY, getattr(prepared_request, "method", ""), url,
+                lambda: getattr(prepared_request, "body", None),
+            )
+        return None, None
 
     def _wrapped_send(
         self, prepared_request: Any, original: Any = None, **kwargs: Any

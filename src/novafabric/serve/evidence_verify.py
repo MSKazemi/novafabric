@@ -126,6 +126,9 @@ class BundleCheck:
             "unsigned_members": list(o.unsigned_members),
             # What a signed run statement says its capsule's seal did not cover.
             "seal_notes": list(o.signatures.seal_notes),
+            # "PARTIAL hand-over: …" when the bundle says it is a selection. None is not a
+            # statement that it holds every run.
+            "scope_note": o.scope_note,
         }
 
 

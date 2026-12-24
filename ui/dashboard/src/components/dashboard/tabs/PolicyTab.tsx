@@ -239,9 +239,6 @@ export default function PolicyTab() {
       <div className="flex items-center justify-between text-xs">
         <p className="text-[var(--color-text-muted)]">
           Test OPA/Rego policy rules interactively.
-          <span className="font-mono ml-2 text-[10px] text-[var(--color-text-faint)]">
-            · nova policy check
-          </span>
         </p>
       </div>
 
@@ -415,7 +412,7 @@ export default function PolicyTab() {
         <div className="rounded border border-[var(--color-status-pending)] bg-[var(--color-pending-tint)] p-4 space-y-1">
           <p className="text-xs font-semibold text-[var(--color-status-pending)] uppercase tracking-wider">OPA not installed</p>
           <p className="text-xs text-[var(--color-text-muted)]">{decision.reason}</p>
-          <p className="text-xs text-[var(--color-text-faint)] font-mono mt-1">
+          <p className="text-xs text-[var(--color-text-muted)] font-mono mt-1">
             Install: <a
               href="https://www.openpolicyagent.org/docs/latest/#running-opa"
               target="_blank"

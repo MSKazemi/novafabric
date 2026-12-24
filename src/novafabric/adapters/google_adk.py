@@ -163,6 +163,7 @@ class NovaAdkPlugin:
                 with self._lock:
                     self._runs.pop(key, None)
                 return
+            writer.record_identity({"framework": "google_adk"})
             created_at, t0 = _now(), time.monotonic()
             token = install_all_or_discard(writer=writer, parent_span_id=span_id)
             run = _Run(writer, run_id, span_id, created_at, t0, token, adapter_run.facet)

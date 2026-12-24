@@ -225,6 +225,25 @@ class TestSlurmContextFromEnv:
         })
         assert block == {"job_id": "1", "source": "environment"}
 
+    def test_two_attempts_of_a_requeued_job_differ_in_the_restart_count(self) -> None:
+        """Slurm sets the variable only once a job was restarted, so the first attempt has none."""
+        first = slurm_context_from_env(_FULL_SLURM_ENV)
+        second = slurm_context_from_env({**_FULL_SLURM_ENV, "SLURM_RESTART_COUNT": "1"})
+        assert first is not None
+        assert "restart_count" not in first
+        assert second == {**first, "restart_count": 1}
+
+    def test_a_restart_count_of_zero_is_recorded_only_when_slurm_says_zero(self) -> None:
+        assert slurm_context_from_env({"SLURM_JOB_ID": "1", "SLURM_RESTART_COUNT": "0"}) == {
+            "job_id": "1", "restart_count": 0, "source": "environment",
+        }
+
+    @pytest.mark.parametrize("value", ["", " ", "-1", "1.5", "one", "\u00b2", "9" * 5000])
+    def test_a_malformed_restart_count_is_left_out(self, value: str) -> None:
+        assert slurm_context_from_env({"SLURM_JOB_ID": "1", "SLURM_RESTART_COUNT": value}) == {
+            "job_id": "1", "source": "environment",
+        }
+
     def test_variables_outside_the_allow_list_never_cross(self) -> None:
         env = {
             **_FULL_SLURM_ENV,

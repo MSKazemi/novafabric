@@ -42,7 +42,7 @@ const VERDICTS: Record<string, { tone: BadgeTone; meaning: string }> = {
   not_compared: {
     tone: 'pending',
     meaning:
-      'a required check (exit code, normalised stdout, file effects, observation of the replayed program, something beyond the exit code to compare) could not be computed, or the network observation coverage was not complete, so the outcome was not judged.',
+      'a required check (exit code, normalised stdout, file effects, observation of the replayed program, something beyond the exit code to compare) could not be computed, the network observation coverage was not complete, or a tool the capsule holds no result for ran live or may have, so the outcome was not judged.',
   },
 };
 

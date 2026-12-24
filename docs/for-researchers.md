@@ -169,7 +169,7 @@ is the honest part.
 | Axis | What is asked | Where NovaFabric helps |
 |---|---|---|
 | **Available** | Artifact is archived with a DOI | Not its job — use Zenodo/figshare. Capsules are ordinary directories and archive cleanly. |
-| **Functional** | Documented, consistent, complete, exercisable | Strong. A capsule *is* the documented execution, and `nova validate` makes "complete" checkable rather than asserted. |
+| **Functional** | Documented, consistent, complete, exercisable | Strong. A capsule *is* the documented execution, and `nova validate` reports a capture that stopped part way and record lines that cannot be read. It cannot show an event that was never recorded. |
 | **Reusable** | Others can repurpose it | Helps. The environment lock and registered assets state what a reuser must reproduce. |
 | **Results Reproduced** | An independent party obtains the results | Partial, and this is the honest limit. `mocked` replay re-runs the pipeline against the recorded model and MCP responses; anything not served from the capsule (other tools, the clock, the filesystem) runs live, so a completed replay alone shows little; a `faithful` verdict (`--require-faithful`, experimental) shows that the checks that decide the verdict matched given those responses, not that the pipeline is deterministic. It does **not** demonstrate that a fresh call to the live model would produce them again — see below. |
 

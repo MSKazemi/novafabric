@@ -50,6 +50,7 @@ __all__ = [
     "YamlLimitError",
     "safe_load",
     "safe_load_capsule",
+    "top_level_texts",
 ]
 
 #: Units (nodes plus scalar characters) that aliases and merge keys may add.
@@ -233,3 +234,68 @@ CapsuleManifestLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_
 def safe_load_capsule(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """:func:`safe_load` for a capsule manifest: the same limits, dates as text."""
     return _load(stream, CapsuleManifestLoader)
+
+
+#: libyaml's parser, about ten times as fast, where PyYAML has it.
+_EventLoader: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def _may_fail(plain: str) -> bool:
+    """Whether the loader may refuse this unquoted scalar: a date, an odd number, a merge."""
+    return (
+        plain in ("=", "<<")
+        or len(plain) > 4_000
+        or "?" in plain
+        or plain.endswith("_")
+        or (plain[:1].isdigit() and "-" in plain[1:])
+    )
+
+
+def top_level_texts(text: str, names: frozenset[str]) -> dict[str, str] | None:
+    """The values of the keys *names* of a manifest, read without building the document.
+
+    The whole text is checked to be valid YAML. ``None`` when only
+    :func:`safe_load_capsule` can tell what it holds (anchors, tags, a value that is not
+    plain text, nesting over the limit).
+
+    Raises:
+        yaml.YAMLError: the document is not valid YAML.
+    """
+    found: dict[str, str] = {}
+    # Where PyYAML's own parser refuses more than libyaml does.
+    clear = not any(odd in text for odd in ("\t", "|#", ">#", "\ufeff"))
+    documents = 0
+    #: For each open collection: whether a key of it comes next; None in a list.
+    open_nodes: list[bool | None] = []
+    wanted: str | None = None
+    # To the end even when it is not clear: a syntax error further down must still raise.
+    for event in yaml.parse(text, Loader=_EventLoader):
+        if isinstance(event, yaml.DocumentStartEvent):
+            documents += 1
+        elif isinstance(event, yaml.CollectionEndEvent):
+            open_nodes.pop()
+        elif isinstance(event, yaml.NodeEvent):
+            is_key = bool(open_nodes) and open_nodes[-1] is True
+            scalar = isinstance(event, yaml.ScalarEvent)
+            value: Any = getattr(event, "value", None)
+            quoted = scalar and bool(getattr(event, "style", None))
+            if event.anchor is not None or getattr(event, "tag", None) is not None:
+                clear = False
+            if not open_nodes and not isinstance(event, yaml.MappingStartEvent):
+                clear = False
+            if (is_key and not scalar) or (scalar and not quoted and _may_fail(value)):
+                clear = False
+            if len(open_nodes) == 1:
+                if is_key:
+                    wanted = value if scalar and value in names else None
+                elif wanted is not None:
+                    if quoted:  # so it is text for the loader too
+                        found[wanted] = value
+                    else:
+                        clear = False
+            if open_nodes and open_nodes[-1] is not None:
+                open_nodes[-1] = not is_key
+            if isinstance(event, yaml.CollectionStartEvent):
+                open_nodes.append(True if isinstance(event, yaml.MappingStartEvent) else None)
+                clear = clear and len(open_nodes) < MAX_DEPTH
+    return found if clear and documents == 1 else None

@@ -68,8 +68,8 @@ dependencies = [
     "jcs>=0.2",
     # networkx (BSD-3-Clause) — Tier A under ADR-0024.  STAYS IN CORE, unlike
     # duckdb/pyarrow/python-louvain/clickhouse-connect which ADR-0222 moved out
-    # to extras.  Reason (verified, not assumed): networkx is imported EAGERLY
-    # at CLI start-up — cli/main.py -> cli/insights.py ->
+    # to extras.  Reason (verified, not assumed): networkx is imported by
+    # `nova --help`, which loads every command — cli/main.py -> cli/insights.py ->
     # lineage/analytics/__init__.py -> centrality.py — and it backs the default,
     # non-optional `nova insights` and `nova lineage` commands.  It is also the
     # implementation behind `nx.community.louvain_communities` used by

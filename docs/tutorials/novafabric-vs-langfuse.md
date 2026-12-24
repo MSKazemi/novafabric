@@ -13,7 +13,7 @@ they differ, and which questions each one is designed to answer.
 **Langfuse** is **monitoring infrastructure** — built around the question
 *"how is my system performing right now?"*
 
-**NovaFabric** is **reproducibility infrastructure** — built around the question
+**NovaFabric** is **replay and evidence infrastructure** — built around the question
 *"can I prove, replay, and compare what happened in any past run?"*
 
 If all you want is "show me what my agent said to the LLM and what came back,"

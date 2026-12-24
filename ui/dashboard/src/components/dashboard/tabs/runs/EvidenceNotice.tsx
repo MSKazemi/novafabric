@@ -8,11 +8,14 @@
  * - `unparsed_lines`: record lines the server could not read and left out. The
  *   lists below look complete without them.
  *
- * Renders nothing when the server names neither. An older server sends neither
+ * - The manifest's call counts, when they differ from the calls that were read:
+ *   both numbers, as a disagreement of the record and never as a failed run.
+ *
+ * Renders nothing when there is none of these. An older server sends neither
  * field, so nothing here ever reads as "the evidence was checked and is whole".
  */
 import type { FullCapsule } from '../../../../lib/api';
-import { unreadCallLines, unreadLines } from './eventModel';
+import { callCountDifferences, unreadCallLines, unreadLines } from './eventModel';
 
 export default function EvidenceNotice({ capsule, onOpenIntegrity }: {
   capsule: FullCapsule;
@@ -22,6 +25,7 @@ export default function EvidenceNotice({ capsule, onOpenIntegrity }: {
     .filter(f => !!f && typeof f.message === 'string' && f.message !== '');
   const unread = unreadLines(capsule);
   const total = unread.reduce((n, u) => n + u.lines, 0);
+  const counts = callCountDifferences(capsule);
   return (
     <>
       {findings.length > 0 && (
@@ -65,6 +69,25 @@ export default function EvidenceNotice({ capsule, onOpenIntegrity }: {
               A call may be missing from the lists, and the first failure shown may not be the first one.
             </p>
           )}
+        </div>
+      )}
+      {counts.length > 0 && (
+        <div
+          role="note"
+          aria-label="Call counts differ"
+          data-testid="evidence-counts"
+          className="mb-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3 space-y-1 text-xs text-[var(--color-text)]"
+        >
+          {counts.map(c => (
+            <p key={c.noun}>
+              The manifest declares {c.declared.toLocaleString('en-US')} {c.noun}{c.declared === 1 ? '' : 's'};{' '}
+              {c.read.toLocaleString('en-US')} {c.read === 1 ? 'was' : 'were'} read from <code className="font-mono">{c.file}</code>
+              {c.unread > 0 && <> ({c.unread.toLocaleString('en-US')} line{c.unread === 1 ? '' : 's'} of it could not be read)</>}.
+            </p>
+          ))}
+          <p className="text-[var(--color-text-muted)]">
+            The two parts of the record disagree. This does not say that the run failed.
+          </p>
         </div>
       )}
     </>

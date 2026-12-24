@@ -152,7 +152,8 @@ call is captured by the `urllib3` hook and classified by the URL registry's
 
 Alongside these wire-level hooks, NovaFabric also installs per-SDK hooks
 (OpenAI `Completions.create`, Anthropic `Messages.create`) and an MCP hook
-(`ClientSession.call_tool`) so that tool calls are captured too. Third-party plugins
+(`ClientSession.call_tool`) so that tool calls are captured too. An MCP call's arguments,
+result and error text are stored at every capture level, as model messages are. Third-party plugins
 are auto-discovered through the `novafabric.hooks` entry-point group, so an
 agent-framework author can add a hook without patching NovaFabric. If an SDK isn't
 present, its hook is silently skipped — a capsule is still written even when no AI
@@ -277,6 +278,7 @@ A Run Capsule is a directory identified by a [ULID](https://github.com/ulid/spec
   ],
   "gen_ai.usage.input_tokens": 312,
   "gen_ai.usage.output_tokens": 187,
+  "nova.usage": {"input_tokens": 312, "output_tokens": 187, "total_tokens": 499},
   "duration_ms": 4821,
   "finished_at": "2026-05-10T19:50:44.905Z"
 }

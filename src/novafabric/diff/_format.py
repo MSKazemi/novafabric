@@ -6,6 +6,7 @@ from typing import Any
 from novafabric._oneline import DEFAULT_LIMIT, PATH_LIMIT, one_line
 from novafabric.diff._first_divergence import format_first_divergence
 from novafabric.diff._report import DiffReport
+from novafabric.diff._withheld import NOT_RECORDED
 
 #: Record file each ``skipped_malformed_lines`` key counts lines of.
 RECORD_FILES = {
@@ -13,6 +14,9 @@ RECORD_FILES = {
     "tool_calls": "tool-calls.jsonl",
     "assets": "assets.jsonl",
 }
+
+#: Names in the line on what is not known; the JSON has them all.
+_MAX_LISTED_NAMES = 10
 
 #: Verdict line when nothing differs but record lines were skipped: "no
 #: differences" is then not established, only "none among what parsed".
@@ -44,6 +48,16 @@ def content_not_comparable_messages(report: DiffReport) -> list[str]:
     return messages
 
 
+def not_recorded_messages(report: DiffReport) -> list[str]:
+    """One sentence per stream or message a run left out at its capture level."""
+    return [
+        f"{name}: content not recorded, not compared ({reason})"
+        if reason != NOT_RECORDED
+        else f"{name}: {reason}, not compared"
+        for name, reason in report.not_recorded.items()
+    ]
+
+
 def _no_diff_verdict(report: DiffReport) -> str:
     """The verdict line when nothing differs among what was compared."""
     if report.malformed_line_count or report.approximate_without_changes:
@@ -69,6 +83,13 @@ def _no_diff_verdict(report: DiffReport) -> str:
             "No differences found in what could be compared; a recorded asset version "
             "is unresolved."
         )
+    definition, skill = report.tool_definitions.get("changed"), report.skill_files.get("changed")
+    if definition and skill:
+        return "No differences found in the runs; an MCP tool definition and a skill file differ."
+    if definition:
+        return "No differences found in the runs; an MCP tool definition differs."
+    if skill:
+        return "No differences found in the runs; a skill file differs."
     return "No differences found."
 
 
@@ -78,6 +99,48 @@ def asset_not_comparable_messages(report: DiffReport) -> list[str]:
         f"asset {_shown(name)}: version unresolved, not comparable"
         for name in report.assets_not_comparable
     ]
+
+
+def tool_definition_messages(report: DiffReport) -> list[str]:
+    """One sentence per MCP tool whose definition differs, and one for those not known."""
+    found = report.tool_definitions
+    messages = [
+        f"{_shown(entry['tool_name'])} (mcp://{_shown(entry['server'])}): "
+        f"{_digests(entry['before'])} → {_digests(entry['after'])}"
+        for entry in found.get("changed", [])
+    ]
+    return messages + _not_known({str(entry["tool_name"]) for entry in found.get("not_known", [])})
+
+
+def skill_file_messages(report: DiffReport) -> list[str]:
+    """One sentence per skill file that differs, and one for those not known."""
+    found = report.skill_files
+    messages = [
+        f"{_shown(_asset_name(entry))}: "
+        f"{_digests(entry['before'])} ({_statuses(entry, 'a')}) → "
+        f"{_digests(entry['after'])} ({_statuses(entry, 'b')})"
+        for entry in found.get("changed", [])
+    ]
+    return messages + _not_known({
+        f"{_asset_name(entry)} ({_statuses(entry, 'a')} → {_statuses(entry, 'b')})"
+        for entry in found.get("not_known", [])
+    })
+
+
+def _statuses(entry: dict[str, Any], side: str) -> str:
+    return _shown(", ".join(entry["statuses"][side]) or "not checked")
+
+
+def _not_known(names: set[str]) -> list[str]:
+    if not names:
+        return []
+    listed = ", ".join(_shown(name) for name in sorted(names)[:_MAX_LISTED_NAMES])
+    more = len(names) - _MAX_LISTED_NAMES
+    return [f"not known, so not compared: {listed}" + (f" and {more} more" if more > 0 else "")]
+
+
+def _digests(digests: list[str]) -> str:
+    return ", ".join(digest[:19] for digest in digests)
 
 
 def _asset_line(change: dict[str, Any]) -> str:
@@ -91,9 +154,12 @@ def _asset_line(change: dict[str, Any]) -> str:
         or "not recorded"
         for side in ("before", "after")
     ]
-    kind = change.get("asset_type")
-    name = f"{kind}:{change['asset_name']}" if kind else change["asset_name"]
-    return f"{name}: {sides[0]} → {sides[1]}"
+    return f"{_asset_name(change)}: {sides[0]} → {sides[1]}"
+
+
+def _asset_name(entry: dict[str, Any]) -> str:
+    kind = entry.get("asset_type")
+    return f"{kind}:{entry['asset_name']}" if kind else str(entry["asset_name"])
 
 
 def malformed_line_messages(report: DiffReport) -> list[str]:
@@ -227,6 +293,19 @@ def format_text(report: DiffReport) -> str:
         lines.append("Content not compared (keyed digests):")
         for message in not_comparable:
             lines.append(f"  ? {message}")
+    if report.not_recorded:
+        lines.append("Note (does not change the exit code):")
+        lines.extend(f"  ? {message}" for message in not_recorded_messages(report))
+
+    definitions = tool_definition_messages(report)
+    if definitions:
+        lines.append("MCP tool definitions (information, not counted):")
+        lines.extend(f"  i {message}" for message in definitions)
+
+    skills = skill_file_messages(report)
+    if skills:
+        lines.append("Skill files (information, not counted):")
+        lines.extend(f"  i {message}" for message in skills)
 
     if not report.has_changes:
         lines.append(_no_diff_verdict(report))
@@ -310,6 +389,19 @@ def format_github_annotations(report: DiffReport) -> str:
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m)}"
         for m in approximate_alignment_messages(report)
+    )
+    # Information: a notice, whatever the level of the differences.
+    lines.extend(
+        f"::notice title=NovaFabric Diff::{_annotation_data(f'MCP tool definition: {m}')}"
+        for m in tool_definition_messages(report)
+    )
+    lines.extend(
+        f"::notice title=NovaFabric Diff::{_annotation_data(f'Skill file: {m}')}"
+        for m in skill_file_messages(report)
+    )
+    lines.extend(
+        f"::notice title=NovaFabric Diff::{_annotation_data(m)}"
+        for m in not_recorded_messages(report)
     )
 
     if not report.has_changes:

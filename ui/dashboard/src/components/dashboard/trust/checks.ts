@@ -182,7 +182,7 @@ const ABOUT: Record<string, Pick<TrustCheck, 'method' | 'limitation'>> = {
     limitation: 'Where an input came from, who made it, or what the run read without recording it.',
   },
   [COMPLETENESS_ID]: {
-    method: 'Reading the capture_incomplete marker of the manifest.',
+    method: 'Reading the capture_incomplete marker of the manifest, and every line of the JSONL streams.',
     limitation: 'That every event of the run was captured.',
   },
 };
@@ -556,13 +556,18 @@ function captureCompleteness(r: CapsuleVerifyResult): Check {
   const base = {
     id: COMPLETENESS_ID,
     name: 'Capture completeness',
-    evidence: ['metadata.capture_incomplete in the manifest'],
+    evidence: ['metadata.capture_incomplete in the manifest', 'the *.jsonl streams of the capsule'],
   };
   const open = (reason: string): Check => ({ ...base, status: 'not_established', reason });
   if (r.capture_incomplete === undefined) return open(NOT_REPORTED);
   if (r.capture_incomplete !== null) return open(`The capture did not finish: ${r.capture_incomplete}`);
   if (!r.signature_ok || !r.manifest_ok) return open('The signed manifest did not verify, so its record cannot be relied on.');
-  return { ...base, status: 'passed', reason: 'Capture wrote its final manifest: no capture_incomplete marker is in it.' };
+  // An older server does not send the count, so nobody looked at the lines.
+  if (r.unreadable_lines == null) return open('Whether every line of the record can be read was not checked.');
+  if (r.unreadable_lines > 0) {
+    return open(`${r.unreadable_lines} line(s) of the record are not valid JSON objects and could not be read, so the record of this run is not complete.`);
+  }
+  return { ...base, status: 'passed', reason: 'Capture wrote its final manifest: no capture_incomplete marker is in it, and every line of the record is a valid JSON object.' };
 }
 
 /** Shown in place of a command for a check the CLI does not re-check. */

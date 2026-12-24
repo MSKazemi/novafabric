@@ -92,6 +92,13 @@ class CompletenessAssertion(BaseModel):
         default_factory=dict,
         description="Per-stream event counts (one entry per capsule stream)",
     )
+    unreadable_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Per stream, the lines that are not a JSON object: records nobody can read, "
+            "not in event_counts. Only streams that hold one are listed"
+        ),
+    )
     dropped_counts: dict[str, int] = Field(
         default_factory=dict,
         description="Drop counters propagated from the capture plane",
@@ -167,10 +174,6 @@ _MANIFEST_COUNTS = {
 }
 
 
-def _count_lines(capsule_text: str) -> int:
-    return sum(1 for line in split_lines(capsule_text) if line.strip())
-
-
 def _probe_timestamps(capsule_text: str) -> list[str]:
     stamps: list[str] = []
     lines = split_lines(capsule_text)
@@ -236,9 +239,23 @@ def _health_drops(capsule_dir: Path) -> dict[str, int]:
     return drops
 
 
+def recorded_capture_level(manifest: dict[str, Any]) -> Any:
+    """The capture level a ``capsule.yaml`` records, or ``None``.
+
+    Importers record it under ``metadata``. Native captures record none today.
+    """
+    capture, metadata = manifest.get("capture"), manifest.get("metadata")
+    return (
+        (capture.get("level") if isinstance(capture, dict) else None)
+        or manifest.get("capture_level")
+        or (metadata.get("capture_level") if isinstance(metadata, dict) else None)
+    )
+
+
 def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertion:
     """Compute the assertion from the capsule's actual contents."""
     counts: dict[str, int] = {}
+    unreadable: dict[str, int] = {}
     stamps: list[str] = []
     for stream in _COUNTED_STREAMS:
         # Absent: not counted. Present but unusable (a link, FIFO, directory):
@@ -248,19 +265,14 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
             capsule_dir / stream, operation="evidence completeness"
         )
         if capsule_text is not None:
-            counts[stream] = _count_lines(capsule_text)
+            counts[stream], lost = _count_records(capsule_text)
+            if lost:
+                unreadable[stream] = lost
             stamps.extend(_probe_timestamps(capsule_text))
 
     manifest = _read_manifest(capsule_dir)
     capture = manifest.get("capture", {}) if isinstance(manifest, dict) else {}
-    metadata = manifest.get("metadata")
-    metadata = metadata if isinstance(metadata, dict) else {}
-    capture_level = str(
-        capture.get("level")
-        or manifest.get("capture_level")
-        or metadata.get("capture_level")  # where the importers record it
-        or "unknown"
-    )
+    capture_level = str(recorded_capture_level(manifest) or "unknown")
     hooks_raw = capture.get("hooks") or manifest.get("hooks") or []
     active_hooks = [str(h) for h in hooks_raw] if isinstance(hooks_raw, list) else []
     dropped_raw = capture.get("dropped_counts") or {}
@@ -281,6 +293,7 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
     return CompletenessAssertion(
         run_id=run_id,
         event_counts=counts,
+        unreadable_counts=unreadable,
         dropped_counts=dropped,
         capture_level=capture_level,
         time_window=window,
@@ -312,27 +325,34 @@ def _recorded_int(value: Any) -> int | None:
     return int(text) if text.isascii() and text.isdigit() and len(text) <= 18 else None
 
 
-def _disabled_emitters(capsule_dir: Path) -> set[str]:
-    """Streams whose emitter never started (``capture-health.json``)."""
+def _emitters_and_uncertain(capsule_dir: Path) -> tuple[set[str], dict[str, int]]:
+    """Streams whose emitter never started, and per stream the drops that may not have
+    been lost (``capture-health.json``)."""
     text = read_required_capsule_member(
         capsule_dir / _HEALTH_REPORT, operation="evidence completeness"
     )
     # _health_drops has already refused a report that does not parse.
-    disabled = json.loads(text).get("disabled_emitters") if text is not None else None
-    return set(disabled) if isinstance(disabled, dict) else set()
+    report = json.loads(text) if text is not None else {}
+    disabled, uncertain = report.get("disabled_emitters"), report.get("uncertain_events")
+    return (
+        set(disabled) if isinstance(disabled, dict) else set(),
+        {k: n for k, n in uncertain.items() if type(n) is int and n > 0}
+        if isinstance(uncertain, dict) else {},
+    )
 
 
 def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
     """Per-stream coverage of one capsule. Not part of the signed assertion.
 
     A stream with no records and no sign of loss is ``unknown``: nothing in a
-    capsule shows that no event happened.
+    capsule shows that no event happened. So is one whose only sign of loss is a drop
+    of which capture does not know whether the record was written after all.
     """
     assertion = compute_completeness(capsule_dir, run_id)
     manifest = _read_manifest(capsule_dir)
     metadata = manifest.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
-    disabled = _disabled_emitters(capsule_dir)
+    disabled, uncertain = _emitters_and_uncertain(capsule_dir)
 
     streams: list[StreamCoverage] = []
     for stream in _COUNTED_STREAMS:
@@ -344,13 +364,15 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         expected = _recorded_int(manifest.get(field)) if field else None
         # Drops are keyed by file name; the signs may overlap, so take the largest.
         missing = max(
-            assertion.dropped_counts.get(stream, 0),
+            assertion.dropped_counts.get(stream, 0) - uncertain.get(stream, 0),
             unreadable,
             (expected or 0) - observed,
         )
         state: Literal["observed", "missing", "unsupported", "unknown"] = "unknown"
         if missing or stream in disabled:
             state = "missing"
+        elif stream in uncertain:
+            state = "unknown"
         elif observed:
             state = "observed"
         elif stream == TOOL_PERMISSION_EVENTS_FILE:

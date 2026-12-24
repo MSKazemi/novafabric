@@ -381,6 +381,9 @@ def test_an_error_span_without_a_message_keeps_the_generic_text() -> None:
         ("gen_ai.usage.input_tokens", "many", True),
         ("novafabric.severity_text", "WARN", True),
         ("gen_ai.conversation.id", {"k": "v"}, False),
+        ("langfuse.observation.prompt.name", "movie-critic", True),
+        ("langfuse.observation.prompt.name", "x" * (MAX_NAME_CHARS + 1), False),
+        ("langfuse.observation.input", "text", False),
     ],
 )
 def test_unknown_values_fail_closed(key: str, value: Any, kept: bool) -> None:

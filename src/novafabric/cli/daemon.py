@@ -56,6 +56,17 @@ def _listener_pid() -> int | None:
     return max(int(pid), 0)
 
 
+def _warm_up() -> None:
+    """Import every command's module now, so that no forked worker has to.
+
+    A capture imports many modules only while it runs. The command line imports just the
+    command it was given (``cli/_lazy.py``), so the daemon asks for the whole table.
+    """
+    from novafabric.cli.main import app as nova_app  # noqa: PLC0415
+
+    _ = nova_app.registered_commands
+
+
 @app.command()
 def start(
     max_concurrency: int = typer.Option(
@@ -70,6 +81,7 @@ def start(
     if _socket_alive():
         console.print("[yellow]capture daemon already running[/yellow]")
         raise typer.Exit(0)
+    _warm_up()
     daemon = CaptureDaemon(
         socket_path=daemon_socket_path(), max_concurrency=max_concurrency
     )

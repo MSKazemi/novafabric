@@ -351,7 +351,7 @@ def archive_strip_top(names: Iterable[str]) -> bool:
     """Whether one leading path component may be dropped from every member.
 
     True only when every *file* member shares a single top-level directory —
-    the ``<run_id>/capsule.yaml`` layout produced by ``nova capsule export``,
+    the ``<run_id>/capsule.yaml`` layout of an archived capsule directory,
     where that directory is packaging and not part of the capsule.
 
     Any member sitting at the archive root, or a second distinct top-level

@@ -71,7 +71,7 @@ export const COMPONENTS: ComponentCard[] = [
       'Cross-tenant isolation test (GDPR Article 32 control); zero row leaks',
       'query_runs p99 benchmark harness (DEFERRED FR-17 at 16-vCPU gate)',
     ],
-    dashboardUi: 'Server mode (nova serve --postgres-url) uses PostgresMetadataStore automatically. No separate admin UI yet.',
+    dashboardUi: 'Server mode: nova server start --backend postgres. No separate admin UI yet.',
     cliCommands: ['nova db migrate-to-postgres'],
     note: 'ADR-0050/0051/0052 are Proposed — promoted to Accepted after pgBouncer+RLS citation resolved and 10M-row benchmark passes.',
   },

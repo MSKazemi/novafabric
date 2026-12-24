@@ -61,7 +61,7 @@ These files appear only in some runs:
 | Path | When |
 |---|---|
 | `network_events.jsonl`, `file_events.jsonl`, `human_approvals.jsonl` | When the event stream has at least one record (`capture/event_recorder.py`). The manifest then carries the matching optional `network_events_ref`, `file_events_ref` or `human_approvals_ref` (each a fixed file name; `capture/orchestrator.py:_event_stream_refs`). Before this release those three keys were missing from the closed capsule schema, so `nova validate` rejected any capsule that had one — for example a run with a single instrumented HTTP call to a model endpoint |
-| `capture-health.json` | When the recorder had to drop events, or when records were discarded because they came through an inherited thread scope while another run was live. Its absence means nothing was dropped and no such record was written, up to the residual pass. A framework-adapter or `@agent` capture writes its own when it is released, and lists under `unattributed_events` the dropped events that no single capture owned. It also lists under `discarded_ambiguous_events` (additive, optional, per stream, counts only; a subset of `unattributed_events`) the records that came through a thread scope that the thread only inherited when it was started inside a capture, while another run was live. A long-lived worker started inside one run that later serves another run's job cannot be told from the first run's own thread, so such a record is written to neither capsule, and every live run counts it and reads `scoped-truncated`. This covers model, tool, trace and other capsule-writer records and the recorder's own events, and it holds for a plain child thread of a run too while another run is live. Hand the job's context to such a worker (`contextvars.copy_context().run`), or use an executor, to file its records where they belong; neither is ever discarded. A capture that covers the whole process (`nova capture`) is not another run for this purpose, so it does not make a thread of a run ambiguous; but when a record is discarded, the whole-process capture is marked incomplete too (it may have been the process's own record), counts it in `dropped_events`. In one Python process its wire marker reads `scoped-truncated` (read before release); under `nova capture` the visible effect is that count, filed under the `workload` source, because the orchestrator does not read the wire marker and `discarded_ambiguous_events` is not handed over. Two limits are not detected and not fixable by this rule, because the check then sees one capture and takes it for the case where a capture is alone: a run B that queues a job to a worker started inside run A and ends before it runs has its content filed into A, which reads only `installed-contended` with no count; and with a whole-process capture and one run A, a worker started inside A that serves a job of the workload itself is filed into A and is missing from the whole-process capsule. The same holds for an `asyncio` consumer task or one copied context shared between runs. Written before that pass (since v0.105.0; v0.104.0 wrote it after sealing, unbound), so it is scanned and listed in `evidence_digests`; an event dropped after the digest map was computed cannot be added without breaking the seal, so capture logs a warning for it instead. `dropped_events` covers both processes of a `nova capture` run: the hooks run in the workload's own Python process, which writes its counts to a hidden `.capture-health.workload.<pid>.json` at exit (capsule stream names only: a loss an `@agent` or adapter inside the workload counts under another name, such as `capsule`, is logged but not handed off); `nova capture` merges and deletes those files just before writing `capture-health.json`. A `nova api-proxy` that runs in the capture keeps files of the same prefix (`….proxy-<token>.json`, and one for each call it has not recorded yet), which are merged and deleted with them. When the workload dropped anything, the additive optional `sources` object splits the total into `orchestrator` and `workload`, and `sources_note` says the `workload` counts are self-reported and unverified. A hand-off is written by the recorded process, so it is untrusted: only the capsule's own stream names (`capture/streams.py:CAPSULE_STREAMS`) and counts up to 10⁹ are accepted (any other hand-off file is ignored and logged), each merged total is capped at 10⁹, and a hand-off can only add to the orchestrator's counts, never lower them. A workload process that ends with `os._exit` or is killed hands off nothing. When an opt-in emitter could not be set up at all (`--emit-spool` with an unusable spool directory), the additive optional `disabled_emitters` object maps its stream to the exception's type name, and `dropped_events` counts the one event already lost; nothing more was attempted. |
+| `capture-health.json` | When the recorder had to drop events, or when records were discarded because they came through an inherited thread scope while another run was live. Its absence means nothing was dropped and no such record was written, up to the residual pass. A framework-adapter or `@agent` capture writes its own when it is released, and lists under `unattributed_events` the dropped events that no single capture owned. It also lists under `discarded_ambiguous_events` (additive, optional, per stream, counts only; a subset of `unattributed_events`) the records that came through a thread scope that the thread only inherited when it was started inside a capture, while another run was live. A long-lived worker started inside one run that later serves another run's job cannot be told from the first run's own thread, so such a record is written to neither capsule, and every live run counts it and reads `scoped-truncated`. This covers model, tool, trace and other capsule-writer records and the recorder's own events, and it holds for a plain child thread of a run too while another run is live. Hand the job's context to such a worker (`contextvars.copy_context().run`), or use an executor, to file its records where they belong; neither is ever discarded. A capture that covers the whole process (`nova capture`) is not another run for this purpose, so it does not make a thread of a run ambiguous; but when a record is discarded, the whole-process capture is marked incomplete too (it may have been the process's own record), counts it in `dropped_events`. In one Python process its wire marker reads `scoped-truncated` (read before release); under `nova capture` the visible effect is that count, filed under the `workload` source, because the orchestrator does not read the wire marker and `discarded_ambiguous_events` is not handed over. Two limits are not detected and not fixable by this rule, because the check then sees one capture and takes it for the case where a capture is alone: a run B that queues a job to a worker started inside run A and ends before it runs has its content filed into A, which reads only `installed-contended` with no count; and with a whole-process capture and one run A, a worker started inside A that serves a job of the workload itself is filed into A and is missing from the whole-process capsule. The same holds for an `asyncio` consumer task or one copied context shared between runs. Written before that pass (since v0.105.0; v0.104.0 wrote it after sealing, unbound), so it is scanned and listed in `evidence_digests`; an event dropped after the digest map was computed cannot be added without breaking the seal, so capture logs a warning for it instead. `dropped_events` covers both processes of a `nova capture` run: the hooks run in the workload's own Python process, which writes its counts to a hidden `.capture-health.workload.<pid>.json` at exit (capsule stream names only: a loss an `@agent` or adapter inside the workload counts under another name, such as `capsule`, is logged but not handed off); `nova capture` merges and deletes those files just before writing `capture-health.json`. A `nova api-proxy` that runs in the capture keeps files of the same prefix (one for itself, one for each call it has not recorded yet and one for each answer whose client has not used its proof), which are merged and deleted with them. The additive optional `uncertain_events` object is the share of `dropped_events` that may have been recorded after all, because that proxy had to forget more than 10,000 unused proofs. When the workload dropped anything, the additive optional `sources` object splits the total into `orchestrator` and `workload`, and `sources_note` says the `workload` counts are self-reported and unverified. A hand-off is written by the recorded process, so it is untrusted: only the capsule's own stream names (`capture/streams.py:CAPSULE_STREAMS`) and counts up to 10⁹ are accepted (any other hand-off file is ignored and logged), each merged total is capped at 10⁹, and a hand-off can only add to the orchestrator's counts, never lower them. A workload process that ends with `os._exit` or is killed hands off nothing. When an opt-in emitter could not be set up at all (`--emit-spool` with an unusable spool directory), the additive optional `disabled_emitters` object maps its stream to the exception's type name, and `dropped_events` counts the one event already lost; nothing more was attempted. |
 | `file-effects.json` | `nova capture` of a Python workload (ADR-0321 amendment, works today): the paths the workload's Python processes opened for writing (a CPython audit hook on `open`) and each file's state after the run (`sha256:` digest, or `absent`, `not_regular`, `too_large`, `unreadable`) — never contents. `complete: false` with a `reason` when a process ended without handing off its writes, or a cap was hit (1,024 paths per process, 4,096 per run). A container or batch runner writes none (its paths name another filesystem). Each observed process writes hidden `.file-effects.workload.<pid>.started` / `.json` hand-off files, which `nova capture` merges and deletes; they are self-reported by the recorded process. Scanned and listed in `evidence_digests` like every other file. Mocked replay compares it ([Fidelity verdict](replay-modes.md#fidelity-verdict-adr-0321-experimental)) |
 | `replayability.json` | Every capsule finalized by `nova capture`, a framework adapter, the `@agent` decorator or OpenTelemetry import (experimental): what a strict mocked replay would do with the capsule — `replayable` (`full` · `partial` · `none`), `strict_mocked` (`start` · `refuse`), the refusal it would record, and per-surface counts and reason codes. Classified from the redacted streams by the replay's own predicates, before the residual pass, so it is scanned and listed in `evidence_digests`. Absent on older capsules (unknown); replay never reads it. See [Replayability at capture time](replay-modes.md#replayability-at-capture-time-experimental) |
 | `c2pa-manifest.json` | `nova capture --mark-provenance` |
@@ -128,6 +128,11 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   beside it (a capsule killed by an older version has none). `nova replay`, `nova diff` and
   `nova serve` do not open a capsule without a manifest. Other tools that read the files
   directly are not stopped.
+- **Which call a killed capture was** (experimental). A framework adapter writes one line into the
+  run's lock file, `.<run_id>.capture.lock`, when it starts: `call framework=ray logical_id=...
+  parent_run_id=...`. Only these three keys are allowed, each in a fixed form without content. The
+  incomplete-capsule message, `nova doctor --recover` and the Ray attempt report read it. It is a
+  claim of the recording process, outside any seal. Without a whole, valid line the call is not known.
 - **A stream append never leaves half a record.** The JSONL streams are appended
   to, not replaced, by more than one process (the capture orchestrator, the workload's
   own hooks, the API and MCP proxies). Each capture writer holds an advisory exclusive
@@ -144,16 +149,20 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   partial record ...` (exit 1), `nova replay` and `nova diff` print one `warning:` line
   on stderr, and `nova serve`'s run detail skips the line and lists it under the
   additive `unparsed_lines` field (`{"model-calls.jsonl": 1}`) instead of failing; the
-  forensics timeline lists skipped lines as a gap. A whole line that is not valid JSON
-  (a record glued onto a partial one by a writer that does not take the lock) fails
+  forensics timeline lists skipped lines as a gap. A whole line that is not a JSON object
+  (a record glued onto a partial one by a writer that does not take the lock, or a bare
+  value such as `null`) fails
   `nova validate` (exit 1) in the strict streams `scores.jsonl`, `comments.jsonl`,
   `attestations.jsonl` and `lineage.jsonl` (the score and comment readers, `nova diff` and
   the query indexer refuse a `scores.jsonl` or `comments.jsonl` holding one;
   `attestations.jsonl` holds evidence records only its append path writes), and so does
-  a strict stream that is present but unreadable. A line that is valid JSON but not a
+  a strict stream that is present but unreadable. A JSON object that is not a
   valid record is not caught by this check. In any
   other capsule-root `*.jsonl` stream it is an advisory warning
-  (`<stream>: N line(s) are not valid JSON (first at line M)`, exit 0).
+  (`<stream>: N line(s) are not valid JSON objects (first at line M)`, exit 0) that names the
+  lines and says that the record of the run is not complete. A stream that cannot be read, and
+  `*.jsonl` files past the 64 that are looked at, are warned about too, and no report calls
+  such a run complete.
   The capsule's other append-only streams are appended to the same way, and opened
   without following links: `assets.jsonl` (also written by the registry's
   asset-consumption record), `scores.jsonl`, `comments.jsonl`, `attestations.jsonl`,
@@ -346,6 +355,7 @@ Slurm job.
 | `runner.image.unresolved_reason` | instead of all three above | why no digest was recorded: the image could not be inspected, the pod was not found, or the tag pointed at a different image after the run than before it |
 | `slurm.job_id` | `SLURM_JOB_ID` is set, or `--runner slurm` | the job id |
 | `slurm.array_job_id`, `slurm.array_task_id` | array jobs | `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID` |
+| `slurm.restart_count` | Slurm restarted the job, for example with `scontrol requeue` (*since v0.125.0*) | `SLURM_RESTART_COUNT`, a whole number. All attempts of a job share `job_id`; this tells them apart. Slurm sets the variable only after a restart, so **absent means not reported, not 0**: the first attempt has none, and neither has a capsule from an earlier version or from `--runner slurm`, which submits with `--no-requeue`. To have a job requeued, [capture inside your own batch script](../../examples/hpc-slurm-job/README.md#a-requeued-job) |
 | `slurm.partition`, `slurm.cluster` | when Slurm set them | `SLURM_JOB_PARTITION`, `SLURM_CLUSTER_NAME`. For `--runner slurm`: the partition only if you requested one, the cluster only on a multi-cluster site |
 | `slurm.node_count` | when Slurm set it | `SLURM_JOB_NUM_NODES` |
 | `slurm.node_list_hash` | when Slurm set it | `sha256:` + 16 hex of `SLURM_JOB_NODELIST`. Node names are hostnames, so they are hashed like `env.lock:host.hostname`. To check a node list, hash the same string |
@@ -444,16 +454,20 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.12.4 (31 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.13.0 (32 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
-Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
+Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
+Together project and organization keys (`tgp_v1_`, `tgo_v1_`); Cohere, older
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
 or 32-character alphanumeric token), which is also why those three rules never
 cause a binary file to be dropped; AWS access key IDs (`AKIA`, `ASIA`, `ABIA`, `ACCA`, `A3T…`); an AWS secret access
 key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `"SecretAccessKey": "…"`; from pack 0.12.4 (works today) after any mix of whitespace (also
-escaped, as in a JSON line), quotes and `: = , -`, such as `${AWS_SECRET_ACCESS_KEY:-…}` or `aws_secret_access_key,…`); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
+escaped, as in a JSON line), quotes and `: = , -`, such as `${AWS_SECRET_ACCESS_KEY:-…}` or `aws_secret_access_key,…`,
+and from pack 0.12.5 (works today) also `>`, `|`, a backtick and `*`, as in XML
+(`<SecretAccessKey>…`), `=>` and Markdown tables, code spans and bold names; in a binary file
+the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
@@ -478,7 +492,7 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.12.4):
+**Not detected** by the default pack (checked against pack 0.13.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -488,8 +502,10 @@ listed under "Not detected".
   only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;
 - a `Bearer` token without a digit, or shorter than 16 characters, with no
   `Authorization` name before it;
-- a PEM private key inside a file that is scanned as binary (binaries are read one
-  printable run at a time, so the key's lines are not seen together);
+- a PEM private key on several lines of a file that is scanned as binary, when it is cut off
+  with fewer than 300 base64 characters left, or has no line of 40. A binary file that holds a
+  whole key is dropped (from pack 0.12.5, works today); one that only names the `BEGIN` and `END`
+  lines, as a crypto library does, is kept;
 - a PEM private key whose lines carry any other prefix, such as a log level, a host or
   process name, a month name, a context line of `grep -C` (`key.pem-3-…`) or a file name
   with spaces;
@@ -523,8 +539,8 @@ listed under "Not detected".
   value;
 - an AWS secret access key joined to its key name by hyphens only
   (`aws-secret-access-key-…`), which reads as one identifier;
-- an AWS secret access key with any other character between the name and the value, as in XML
-  (`<SecretAccessKey>…`), a Markdown table or code span, or `=>`;
+- an AWS secret access key with any other character between the name and the value, such as a
+  parenthesis, a word, an XML attribute or `CDATA` marker, or an HTML entity (`&gt;`, `&quot;`);
 - generic high-entropy strings (there is no entropy rule);
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
@@ -583,8 +599,8 @@ the whitespace around it stays, and the redaction proof carries a finding with t
 `scan-limit`. Nothing past a limit is passed on unscanned.
 
 The same holds for an AWS secret access key name followed by more than 4096 characters
-that can only be the gap (whitespace, quotes, `: = , -`, control sequences, which count
-as one each): what follows the name, the gap and the word after it, is replaced by the
+that can only be the gap (whitespace, quotes, `: = , - > | *`, a backtick, control
+sequences, which count as one each): what follows the name, the gap and the word after it, is replaced by the
 same marker, so a long gap does not keep the value in clear. The name may itself be split
 by control sequences. The refused word ends before another key name, so a second name
 and its value are read as usual, and the word that is replaced may be longer than the

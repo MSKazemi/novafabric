@@ -24,6 +24,7 @@ import type {
 import type { FilterRunsResponse } from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
+import { DIFF_PAGE_ITEMS } from './diffPage';
 import { forgetInputs, forgetWork } from './signOutMemory';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -84,6 +85,8 @@ export interface QueryPanelResult {
   rows: Array<Record<string, unknown>>;
   row_count: number;
   truncated: boolean;
+  /** Why rows are missing, and what to do about it. Sent only when they are. */
+  truncated_reasons?: string[];
   index: { engine: string; built_at: string; capsule_count: number };
   unusable_capsules?: UnusableCapsules;
   cli_equivalent: string;
@@ -286,6 +289,9 @@ export interface FullCapsule {
   findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
+  /** Sent for a read with `limit`/`offset` (ADR-0339): how many records each list has in
+   *  all. Absent from a whole read, and from a server that does not page: all is here. */
+  page?: { offset: number; limit: number | null; totals: Record<string, number> };
 }
 
 export interface AssetSummary {
@@ -610,12 +616,14 @@ async function request<T>(
   if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    let refusal: unknown;
     try {
-      message = bodyMessage(await res.json(), message);
+      refusal = await res.json();
+      message = bodyMessage(refusal, message);
     } catch {
       /* ignore */
     }
-    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers));
+    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers), refusal);
   }
   return res.json() as Promise<T>;
 }
@@ -637,7 +645,7 @@ async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): P
       refusal = await res.json();
       message = bodyMessage(refusal, message);
     } catch { /* ignore */ }
-    throw new ServeApiError(res.status, message, undefined, refusal);
+    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers), refusal);
   }
   return res.json() as Promise<T>;
 }
@@ -868,6 +876,8 @@ export interface VerifyResult {
   run_ids?: string[];
   // What a signed run statement says its capsule's seal did not cover.
   seal_notes?: string[];
+  // Set when the bundle says it is a selection. Absent is not "holds every run".
+  scope_note?: string | null;
 }
 
 export interface EvalHistoryResponse {
@@ -1225,6 +1235,8 @@ export interface CapsuleVerifyResult {
   recorded_inputs?: { input_files: number; asset_records: number | null };
   /** Why the capture did not finish; null when it did. */
   capture_incomplete?: string | null;
+  /** Stream lines that are not JSON objects; null when a stream could not be checked. */
+  unreadable_lines?: number | null;
 }
 
 // ---------- OpenLineage export result (v0.26.5) ----------
@@ -1988,7 +2000,9 @@ export const api = {
     return request<RunSearchPage>('/api/runs/search', params);
   },
 
-  getRun: (run_id: string) => request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`),
+  /** A run and its records, or one page of each record list. */
+  getRun: (run_id: string, page?: { limit: number; offset?: number }) =>
+    request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`, { ...page }),
   /** The run record with a one-line record page: the manifest is whole, however long the run. */
   getRunManifest: (run_id: string) =>
     request<FullCapsule & { findings?: Array<{ code: string; message: string }> }>(
@@ -2037,7 +2051,7 @@ export const api = {
 
   // ADR-0232 D4 saved views (nova view files).
   listSavedViews: () =>
-    request<{ views_dir: string; views: ServerSavedView[]; warnings: string[] }>('/api/views'),
+    request<{ views_dir: string; views: ServerSavedView[]; warnings: string[]; truncated?: boolean }>('/api/views'),
   saveView: (name: string, state: RunsViewState, overwrite = false) =>
     postJson<{ ok: boolean; path: string; view: ServerSavedView }>('/api/views', { name, ...state, overwrite }),
   deleteView: (viewId: string) =>
@@ -2121,8 +2135,9 @@ export const api = {
   replayChain: (run_id: string) =>
     request<{ run_id: string; chain: LineageRecord[] }>(`/api/lineage/replay-chain/${encodeURIComponent(run_id)}`),
   edges: (limit = 100) => request<LineageEdgesPage>('/api/lineage/edges', { limit: String(limit) }),
-  diff: (run_a: string, run_b: string) =>
-    request<unknown>('/api/diff', { run_a, run_b }),
+  /** One page of the comparison's pairs; its counts and verdict are of the whole comparison. */
+  diff: (run_a: string, run_b: string, offset = 0) =>
+    request<unknown>('/api/diff', { run_a, run_b, limit: DIFF_PAGE_ITEMS, offset: offset || undefined }),
 
   // ---------- Layer B mutations (per ADR-0027 §1) ----------
   registerAsset: (spec_yaml: string, confirmed = true) =>

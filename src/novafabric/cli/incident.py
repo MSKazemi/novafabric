@@ -28,13 +28,14 @@ from typing import Optional
 
 import typer
 
+from novafabric._oneline import visible
 from novafabric.compliance.incident.aim_export import (
     build_aim_report,
     build_nis2_report_from_incident,
 )
 from novafabric.compliance.incident.clock import DeadlineClock
 from novafabric.compliance.incident.dora_export import build_dora_report
-from novafabric.compliance.incident.handover import build_handover
+from novafabric.compliance.incident.handover import CauseBasis, StatedCause, build_handover
 from novafabric.compliance.incident.models import (
     Incident,
     IncidentNotFoundError,
@@ -284,6 +285,22 @@ def incident_handover_cmd(
         help="KIND=REF, signed as your claim and not checked (repeatable). KIND: "
         "decision, approval, investigation, pull_request or retest",
     ),
+    cause: Optional[str] = typer.Option(
+        None,
+        "--cause",
+        help="A cause in your words, one line, signed as your claim and not checked",
+    ),
+    cause_basis: Optional[CauseBasis] = typer.Option(
+        None,
+        "--cause-basis",
+        help="With --cause: hypothesis (the default), or supported, which needs --cause-evidence",
+    ),
+    cause_evidence: Optional[list[str]] = typer.Option(
+        None,
+        "--cause-evidence",
+        help="With --cause: KIND=REF of evidence this handover names (repeatable). "
+        "bundle=FILE_NAME, run=RUN_ID (of a run in a bundle) or link=REF (of a --link)",
+    ),
     key: Path = typer.Option(
         ...,
         "--key",
@@ -299,8 +316,13 @@ def incident_handover_cmd(
 
     Writes a DSSE envelope holding the incident record (without its title or history),
     each bundle's SHA-256, run ids, signer and seal notes, and the linked runs no
-    bundle covers. It states no cause and copies none of a bundle's records. Every
-    bundle must verify and hold a linked run. The incident's status is not changed.
+    bundle covers. It copies none of a bundle's records. Words that somebody typed,
+    such as the classification, a file name or a seal note, are signed as that
+    party's (text_sources); one that looks like a secret is refused. Every bundle must
+    verify and hold a linked run. The incident's status is not changed.
+
+    It states no cause unless you give --cause. That is signed as your claim, as a
+    hypothesis or as supported by the evidence you name; nothing tests it.
 
     With an evidence trust list (NOVAFABRIC_EVIDENCE_TRUSTED_KEYS), a bundle signed
     by any other key is refused. Without one, the handover marks each bundle
@@ -326,13 +348,25 @@ def incident_handover_cmd(
         except IncidentNotFoundError as exc:
             typer.echo(f"Error: incident not found: {incident_id}", err=True)
             raise typer.Exit(1) from exc
+    if cause is None and (cause_basis or cause_evidence):
+        typer.echo("Error: --cause-basis and --cause-evidence need --cause", err=True)
+        raise typer.Exit(1)
+    stated = None
+    if cause is not None:
+        basis = cause_basis or CauseBasis.HYPOTHESIS
+        stated = StatedCause(cause, basis, cause_evidence or ())
     if output.exists() and any(output.samefile(p) for p in (key, *bundles)):
         typer.echo("Error: --output is one of the input files", err=True)
         raise typer.Exit(1)
     try:
         signer = LocalSigner(key)
         envelope = build_handover(
-            incident, bundles, signer, now=datetime.now(timezone.utc), links=links or ()
+            incident,
+            bundles,
+            signer,
+            now=datetime.now(timezone.utc),
+            links=links or (),
+            cause=stated,
         )
     except (OSError, ValueError) as exc:  # HandoverError is a ValueError
         typer.echo(f"Error: {exc}", err=True)
@@ -347,12 +381,12 @@ def incident_handover_cmd(
     predicate = json.loads(base64.b64decode(envelope["payload"]))["predicate"]
     missing = predicate["runs_without_evidence"]
     if missing:
-        typer.echo(f"Linked runs with no bundle here: {', '.join(missing)}")
+        typer.echo(f"Linked runs with no bundle here: {', '.join(map(visible, missing))}")
     unanchored = predicate["runs_with_unanchored_evidence"]
     if unanchored:
         typer.echo(
             "Warning: no evidence trust list, so nothing checked who signed the bundles. "
-            f"Runs with unanchored evidence only: {', '.join(unanchored)}",
+            f"Runs with unanchored evidence only: {', '.join(map(visible, unanchored))}",
             err=True,
         )
     notes = sum(len(entry["seal_notes"]) for entry in predicate["bundles"])
@@ -360,4 +394,6 @@ def incident_handover_cmd(
         typer.echo(f"Warning: {notes} seal note(s) are recorded in the handover.", err=True)
     if links:
         typer.echo(f"{len(links)} link(s) signed as your claims; none was fetched or checked.")
+    if stated is not None:
+        typer.echo(f"Cause signed as your claim ({stated.basis.value}); nothing tested it.")
     typer.echo("The signature does not show a cause, or that the record is true or complete.")

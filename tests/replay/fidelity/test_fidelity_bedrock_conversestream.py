@@ -38,7 +38,9 @@ def test_s19_replay_serves_both_streams_byte_for_byte(corpus: Corpus) -> None:
     corpus.harness.replay(captured, name="bytes-S19")
     (made,) = set((captured.base / "replays").iterdir()) - before
     fidelity = yaml.safe_load((made / "replay_result.yaml").read_text())["fidelity"]
-    assert fidelity["verdict"] == "faithful", fidelity
+    # Its tool call is never answered: PREREGISTRATION-undeclared-tools.md.
+    assert fidelity["verdict"] == "not_compared", fidelity
+    assert "'get_weather' may have run live" in fidelity["reason"]
     (check,) = [c for c in fidelity["checks"] if c["name"] == "stream_bytes"]
     assert (check["equal"], check["recorded"], check["replayed"]) == (True, 2, 2)
 

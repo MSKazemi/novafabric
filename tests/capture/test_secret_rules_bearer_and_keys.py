@@ -187,3 +187,13 @@ def test_the_scanner_redacts_them_in_a_capsule(tmp_path: Path) -> None:
 @pytest.mark.parametrize("secret", [GOOGLE, GITLAB, STRIPE])
 def test_the_support_bundle_covers_the_vendor_tokens(secret: str) -> None:
     assert secret not in redact_line(f"failed for {secret} here")
+
+
+@pytest.mark.parametrize("at", [0, 5, 15, 16, 40])
+@pytest.mark.parametrize("escape", ["\\/", "\\\\\\/"])
+def test_a_key_with_an_escaped_slash_is_masked_wherever_it_is(at: int, escape: str) -> None:
+    body = BODY[:at] + escape + BODY[at:]
+    text = f"{BEGIN}\\n{body}\\n{BODY}\\n{END}"
+    out = redact_secrets_in_text(text)
+    assert BODY[-20:] not in out and out.startswith(BEGIN) and out.endswith(END)
+    assert "private-key" in scan_text_rule_ids(text)

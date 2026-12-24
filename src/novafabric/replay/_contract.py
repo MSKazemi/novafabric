@@ -53,6 +53,7 @@ from novafabric.capture.record_roles import (
     classify_model_calls,
     is_transport_record,
 )
+from novafabric.mcp.exchanges import is_exchange_leg
 from novafabric.replay._child_observer import (
     NAME_LOOKUP_EVENT,
     NATIVE_TRANSPORT_EVENT,
@@ -61,6 +62,7 @@ from novafabric.replay._child_observer import (
     UNOBSERVED_PATHS,
 )
 from novafabric.replay._child_observer import EventLog as _ChildEventLog
+from novafabric.replay._errors import ReplayUndeclaredToolError
 from novafabric.replay._event_log_integrity import (
     SEQ_KEY,
     WRITER_KEY,
@@ -72,6 +74,13 @@ from novafabric.replay._event_log_integrity import (
 from novafabric.replay._hub_lookup import MAX_LISTED_SIDE_REQUESTS
 from novafabric.replay._launched_program import LaunchedProgram
 from novafabric.replay._model_errors import is_recorded_model_error
+from novafabric.replay._undeclared_tools import (
+    ANSWERED_EVENT,
+    ASKED_EVENT,
+    DECIDING_OUTCOMES,
+    MAX_LISTED_UNDECLARED,
+    UndeclaredTools,
+)
 from novafabric.replay._unserved_network import (
     MAX_LISTED_UNSERVED_DESTINATIONS,
     UNSERVED_NETWORK_AFTER_CAP_EVENT,
@@ -872,6 +881,14 @@ def _nests(outer: dict[str, Any], inner: dict[str, Any]) -> bool:
         return False
 
 
+def not_interceptable_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Recorded tool calls on a surface replay does not intercept: a workload that makes
+    them again makes them live. A proxy duplicate of a hook record is not one."""
+    return [
+        r for r in tool_calls if not (is_interceptable_tool_call(r) or is_exchange_leg(r))
+    ]
+
+
 def interceptable_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Recorded tool calls a dispatcher can serve, in recorded order.
 
@@ -1198,6 +1215,13 @@ class ReplayContractReport:
     tool_calls_recorded: int = 0
     tool_calls_available: int = 0
     tool_calls_not_interceptable: int = 0
+    #: The names of those tools, each once.
+    not_interceptable_tools: list[str] = field(default_factory=list)
+    #: Tool calls a served model reply asked for that the capsule holds no result for,
+    #: by (tool name, outcome): ``_undeclared_tools``.
+    undeclared_tools: dict[tuple[str, str], int] = field(default_factory=dict)
+    #: Of those, by name: a served MCP tool that may be the same one.
+    undeclared_similar: dict[str, str] = field(default_factory=dict)
     tool_calls_mocked: int = 0
     tool_calls_live: int = 0
     tool_calls_unmatched: int = 0
@@ -1369,6 +1393,11 @@ class ReplayContractReport:
             out["mismatches_not_listed"] = len(self.echo_mismatches) - len(listed)
         return out
 
+    @property
+    def undeclared_deciding(self) -> bool:
+        """Did a tool the capsule holds no result for run live, or may it have?"""
+        return any(outcome in DECIDING_OUTCOMES for _, outcome in self.undeclared_tools)
+
     def as_dict(self) -> dict[str, Any]:
         listed = self.divergences[:MAX_LISTED_DIVERGENCES]
         out: dict[str, Any] = {
@@ -1381,6 +1410,8 @@ class ReplayContractReport:
             "model_errors_replayed": self.model_errors_replayed,
             "tool_calls_recorded": self.tool_calls_recorded,
             "tool_calls_not_interceptable": self.tool_calls_not_interceptable,
+            **({"tool_calls_not_interceptable_tools": self.not_interceptable_tools[
+                :MAX_LISTED_LIVE_TOOLS]} if self.not_interceptable_tools else {}),
             "tool_calls_unconsumed": self.tool_calls_unconsumed,
             "tool_calls_refused": self.tool_calls_refused,
             "tool_calls_by_surface": {k: dict(v) for k, v in self.tool_calls_by_surface.items()},
@@ -1442,6 +1473,16 @@ class ReplayContractReport:
             out["child_processes_capped"] = True
         if self.child_processes_read_only_probes:
             out["child_processes_read_only_probes"] = self.child_processes_read_only_probes
+        if self.undeclared_tools:
+            listed_tools = list(self.undeclared_tools.items())
+            out["tool_calls_undeclared"] = [
+                {"tool_name": name, "outcome": outcome, "count": count}
+                for (name, outcome), count in listed_tools[:MAX_LISTED_UNDECLARED]
+            ]
+            if len(listed_tools) > MAX_LISTED_UNDECLARED:
+                out["tool_calls_undeclared_not_listed"] = (
+                    len(listed_tools) - MAX_LISTED_UNDECLARED
+                )
         if len(self.tool_calls_live_by_tool) > MAX_LISTED_LIVE_TOOLS:
             out["tool_calls_live_by_tool_not_listed"] = (
                 len(self.tool_calls_live_by_tool) - MAX_LISTED_LIVE_TOOLS
@@ -1584,7 +1625,11 @@ def summarize(
         tool_calls_recorded=len(tool_calls),
         tool_calls_available=sum(c["available"] for c in by_surface.values()),
         tool_calls_not_interceptable=len(tool_calls) - len(tools),
+        not_interceptable_tools=list(dict.fromkeys(
+            str(r.get("tool_name") or "?") for r in not_interceptable_tool_calls(tool_calls)
+        )),
     )
+    undeclared = UndeclaredTools()
 
     def _surface_of(ev: dict[str, Any]) -> dict[str, int]:
         surface = ev.get("surface") or TOOL_SURFACE_MCP
@@ -1601,6 +1646,11 @@ def summarize(
     fork_instances: set[Any] = set()
     for ev in events:
         kind = ev.get("event")
+        if kind in ("tool_mocked", "tool_live", "tool_refused"):
+            undeclared.intercepted(
+                ev.get("tool_name"),
+                mcp=(ev.get("surface") or TOOL_SURFACE_MCP) == TOOL_SURFACE_MCP,
+            )
         if kind in installed:
             installed[kind].add(ev.get("pid"))
         if kind == "observer_started" and ev.get("role") == "root":
@@ -1635,6 +1685,10 @@ def summarize(
         elif kind == "tool_covered":
             report.tool_calls_covered += 1
             _surface_of(ev)["covered"] += 1
+        elif kind == ASKED_EVENT:
+            undeclared.asked(ev)
+        elif kind == ANSWERED_EVENT:
+            undeclared.answered(ev)
         elif kind == "tool_result_echo":
             outcome = ev.get("outcome")
             if outcome == "matched":
@@ -1745,6 +1799,8 @@ def summarize(
         elif kind == "divergence":
             entry = {k: v for k, v in ev.items() if k not in _NOT_DIVERGENCE_FIELDS}
             report.divergences.append(entry)
+            if entry.get("kind") == ReplayUndeclaredToolError.kind:
+                undeclared.refused(entry.get("model_call_id"))
             if entry.get("kind") in {
                 "model_queue_exhausted",
                 "provider_mismatch",
@@ -1765,6 +1821,9 @@ def summarize(
                 if entry.get("consumed"):
                     surface = str(entry.get("surface") or TOOL_SURFACE_MCP)
                     consumed_unserved[surface] = consumed_unserved.get(surface, 0) + 1
+
+    report.undeclared_tools = undeclared.counts()
+    report.undeclared_similar = undeclared.similar()
 
     # A line the replayed process could not write leaves the log short of what it did.
     lost = incomplete_divergence(events)

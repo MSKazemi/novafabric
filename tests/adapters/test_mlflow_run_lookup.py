@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import socket
 import sys
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -103,6 +105,86 @@ def test_a_failed_lookup_is_unknown_and_leaks_nothing(
     assert all(_SECRET not in str(vars(record)) for record in caplog.records)
 
 
+@pytest.fixture
+def unresolvable(monkeypatch: pytest.MonkeyPatch) -> str:
+    """An address whose host name cannot be resolved; no DNS query is sent."""
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    return _URI
+
+
+@pytest.fixture
+def silent() -> Iterator[str]:
+    """An address that accepts a connection and never answers."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
+def _requests_client(uri: str, retries: int) -> Any:
+    """``get_run`` over the HTTP library and retry policy that MLflow's client uses.
+
+    MLflow raises its own error ``from`` the library's; ``_wrapped`` has that shape.
+    """
+    requests = pytest.importorskip("requests")
+    retry = pytest.importorskip("urllib3").Retry(total=retries, backoff_factor=0)
+
+    def get_run(run_id: str) -> Any:
+        with requests.Session() as session:
+            session.trust_env = False
+            session.mount("http://", requests.adapters.HTTPAdapter(max_retries=retry))
+            try:
+                session.get(f"{uri}/api/2.0/mlflow/runs/get", timeout=0.2)
+            except requests.RequestException as exc:
+                raise _wrapped(exc) from exc
+        raise AssertionError("the request was answered")
+
+    return SimpleNamespace(get_run=get_run)
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+def test_a_name_that_does_not_resolve_is_unreachable_not_a_timeout(
+    unresolvable: str, retries: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    result = lookup_run("abc123", client=_requests_client(unresolvable, retries))
+
+    assert (result.status, result.exists) == ("unreachable", None)
+    assert all(_SECRET not in str(vars(record)) for record in caplog.records)
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+def test_a_server_that_never_answers_is_a_timeout(silent: str, retries: int) -> None:
+    result = lookup_run("abc123", client=_requests_client(silent, retries))
+
+    assert (result.status, result.exists) == ("timeout", None)
+
+
+def test_a_sqlite_file_that_is_missing_is_not_an_empty_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MLflow would create the file, and then truly have no such run."""
+    asked: list[str] = []
+
+    def client(tracking_uri: str) -> _Client:
+        asked.append(tracking_uri)
+        return _Client(error=_ApiError("no run", "RESOURCE_DOES_NOT_EXIST"))
+
+    tracking = SimpleNamespace(MlflowClient=client)
+    monkeypatch.setitem(sys.modules, "mlflow", SimpleNamespace(tracking=tracking))
+    monkeypatch.setitem(sys.modules, "mlflow.tracking", tracking)
+    store = tmp_path / "mlflow.db"
+    uri = f"sqlite:///{store}"
+
+    result = lookup_run("abc123", tracking_uri=uri)
+    assert (result.status, result.exists, asked) == ("unavailable", None, [])
+
+    store.touch()
+    assert lookup_run("abc123", tracking_uri=uri).status == "not_found"
+    assert asked == [uri]
+
+
 def test_a_different_run_in_the_answer_is_not_the_run() -> None:
     result = lookup_run("abc123", client=_Client(returned="other"))
     assert (result.status, result.exists) == ("identity_mismatch", None)
@@ -163,3 +245,17 @@ def test_real_mlflow_client_http_errors(
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("address", "status"), [("unresolvable", "unreachable"), ("silent", "timeout")]
+)
+def test_real_mlflow_client_without_an_answer(
+    address: str, status: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("mlflow.tracking")
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "1")
+    uri = request.getfixturevalue(address)
+
+    assert lookup_run("abc123", tracking_uri=uri).status == status

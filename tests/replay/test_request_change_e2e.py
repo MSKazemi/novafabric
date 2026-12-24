@@ -373,13 +373,23 @@ def _assert_changed(result: Any, report: dict[str, Any], calls: int = 1) -> str:
     return str(message)
 
 
-def _assert_unchanged(result: Any, report: dict[str, Any], calls: int) -> None:
+def _assert_unchanged(
+    result: Any, report: dict[str, Any], calls: int, *, answers_a_tool: bool = False
+) -> None:
+    """Nothing in the requests changed. A workload that *answers a tool* the capsule holds
+    no record of keeps only that open: the replay did not serve the answer."""
     assert result.exit_code == 0, (result.output, report)
     assert report["status"] == "success", report.get("divergence_reason")
     assert _kinds(report) == []
     check = _check(report)
     assert check["equal"] is True, check
     assert (check["recorded"], check["replayed"]) == (calls, calls)
+    assert not [c for c in report["fidelity"]["checks"]
+                if c["equal"] is False and not c.get("advisory")], report["fidelity"]
+    if answers_a_tool:
+        assert report["fidelity"]["verdict"] == "not_compared", report["fidelity"]
+        assert report["fidelity"]["reason"].startswith("'weather' ran live")
+        return
     assert report["fidelity"]["verdict"] == "faithful", [
         c for c in report["fidelity"]["checks"] if c["equal"] is not True
     ]
@@ -505,7 +515,7 @@ def test_extra_assistant_fields_and_argument_spacing_are_not_a_change(
 ) -> None:
     run = capture("chat_round_trip")
     result, report = run.replay()
-    _assert_unchanged(result, report, calls=2)
+    _assert_unchanged(result, report, calls=2, answers_a_tool=True)
     assert "reasoning_content" not in run.seen()[0]  # replay did not serve it
 
 
@@ -524,7 +534,7 @@ def test_responses_output_items_fed_back_are_not_a_change(
 ) -> None:
     run = capture("responses_round_trip")
     result, report = run.replay()
-    _assert_unchanged(result, report, calls=2)
+    _assert_unchanged(result, report, calls=2, answers_a_tool=True)
     (ids,) = run.seen()
     assert "msg_provider" not in ids  # replay made up other item ids
 
@@ -541,7 +551,7 @@ def test_thinking_blocks_passed_back_are_not_a_change(  # type: ignore[no-untype
     run = capture("anthropic_thinking")
     monkeypatch.delenv("NOVA_CAPTURE_LEVEL")  # the level is a capture setting
     result, report = run.replay()
-    _assert_unchanged(result, report, calls=2)
+    _assert_unchanged(result, report, calls=2, answers_a_tool=True)
     assert run.seen() == [kinds]
 
 

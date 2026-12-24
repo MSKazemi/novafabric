@@ -153,7 +153,7 @@ def test_nova_validate_warns_about_a_glued_line(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["validate", str(capsule)])
     assert result.exception is None or isinstance(result.exception, SystemExit), result.output
     flat = " ".join(result.output.split())
-    assert "model-calls.jsonl: 1 line(s) are not valid JSON (first at line 2)" in flat
+    assert "model-calls.jsonl: 1 line(s) are not valid JSON objects (first at line 2)" in flat
     assert "partial record" not in flat  # the stream ends in a whole line
 
 

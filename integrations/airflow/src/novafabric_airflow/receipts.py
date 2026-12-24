@@ -24,7 +24,7 @@ import os
 import re
 import stat
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -44,6 +44,8 @@ UNAVAILABLE = "unavailable"
 
 MAX_ID_CHARS = 250  # the width of Airflow's identifier columns
 _MAX_RECEIPT_BYTES = 64 * 1024
+_MAX_PATH_CHARS = 4096  # PATH_MAX on Linux
+_MAX_TIME_CHARS = 40
 _CHUNK = 1 << 20
 #: Appended to a capsule after sealing; they must not change its digest.
 _ANNOTATION_FILES = frozenset({"scores.jsonl", "comments.jsonl"})
@@ -253,6 +255,10 @@ def _read(path: Path) -> Receipt | None:
             and _valid_attempt(receipt.attempt)
             and _RUN_ID_RE.fullmatch(receipt.capsule_run_id)
             and _DIGEST_RE.fullmatch(receipt.capsule_digest)
+            # The id covers neither of these two, so an edit of them shows only here.
+            and len(receipt.capsule_path) <= _MAX_PATH_CHARS
+            and len(receipt.recorded_at) <= _MAX_TIME_CHARS
+            and datetime.fromisoformat(receipt.recorded_at)
             and receipt.receipt_id == _receipt_id(
                 receipt.attempt, receipt.capsule_run_id, receipt.capsule_digest
             )
@@ -311,33 +317,58 @@ def load(
         OSError: *receipt_root*, or a directory in it, cannot be listed, which is
             not "no receipts".
     """
+    tasks, rejected = load_tasks(
+        receipt_root, dag_id=dag_id, dag_run_id=dag_run_id, deployment=deployment
+    )
+    return tasks.get((task_id, map_index), Loaded((), rejected, ()))
+
+
+def load_tasks(
+    receipt_root: str, *, dag_id: str, dag_run_id: str, deployment: str | None = None
+) -> tuple[dict[tuple[str, int], Loaded], int]:
+    """:func:`load` for every ``(task_id, map_index)`` of one DAG run that has a receipt.
+
+    Reads the store once. The number is that of the rejected files in the store.
+
+    Raises:
+        ValueError: *deployment* is empty.
+        OSError: as for :func:`load`.
+    """
     _check_name(deployment)
-    wanted = (dag_id, dag_run_id, task_id, map_index)
-    found: list[Receipt] = []
-    unknown: list[Receipt] = []
+    found: defaultdict[tuple[str, int], list[Receipt]] = defaultdict(list)
+    unknown: defaultdict[tuple[str, int], list[Receipt]] = defaultdict(list)
+    claims: Counter[str] = Counter()
     rejected = 0
-    claimed_elsewhere: set[str] = set()
     for path in _receipt_files(receipt_root):
         receipt = _read(path)
         if receipt is None:
             rejected += 1
             continue
-        same = _same_deployment(receipt, deployment)
-        ids = (receipt.dag_id, receipt.dag_run_id, receipt.task_id, receipt.map_index)
-        if ids == wanted and same:
-            found.append(receipt)
+        claims[receipt.capsule_run_id] += 1
+        if (receipt.dag_id, receipt.dag_run_id) != (dag_id, dag_run_id):
             continue
-        claimed_elsewhere.add(receipt.capsule_run_id)
-        if ids == wanted and same is None:
-            unknown.append(receipt)
+        same = _same_deployment(receipt, deployment)
+        if same is not False:
+            group = found if same else unknown
+            group[receipt.task_id, receipt.map_index].append(receipt)
+    return {
+        key: _loaded(found.get(key, []), unknown.get(key, []), claims, rejected)
+        for key in sorted({*found, *unknown})
+    }, rejected
+
+
+def _loaded(
+    found: list[Receipt], unknown: list[Receipt], claims: Counter[str], rejected: int
+) -> Loaded:
     for group in (found, unknown):
         group.sort(key=lambda r: (r.try_number, r.receipt_id))
     per_try = Counter(r.try_number for r in found)
+    own = Counter(r.capsule_run_id for r in found)
     return Loaded(
         tuple(found),
         rejected,
         tuple(sorted(t for t, n in per_try.items() if n > 1)),
-        tuple(sorted(claimed_elsewhere & {r.capsule_run_id for r in found})),
+        tuple(sorted(c for c, n in own.items() if claims[c] > n)),
         tuple(unknown),
     )
 

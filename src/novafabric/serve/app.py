@@ -18,7 +18,6 @@ import os
 import re
 import shlex
 import sqlite3
-import stat
 import sys
 import tempfile
 import threading
@@ -74,6 +73,7 @@ from novafabric.capsule._manifest_write import (
     SealedCapsuleError,
     sealed_capsule_containing,
 )
+from novafabric.query.cache import RunDateStore
 from novafabric.registry.runs_cache import (
     count_cached_runs,
 )
@@ -111,6 +111,7 @@ from novafabric.serve.capsule_loader import (
     confined_capsule_root,
     discover_capsule_dirs,
     discover_ingestable_dirs,
+    ended_before,
     fallback_capsules_since,
     fallback_truncation,
     list_run_summaries,
@@ -172,7 +173,11 @@ from novafabric.serve.pagination import (
     page_items,
     page_runs,
 )
-from novafabric.serve.query_reads import QueryReads
+from novafabric.serve.query_reads import (
+    QueryIndexingError,
+    QueryReads,
+    query_indexing_response,
+)
 from novafabric.serve.refusal_text import delete_refusal, score_refusal
 from novafabric.serve.response_headers import (
     SECURITY_HEADERS as SECURITY_HEADERS,  # re-exported: the tests read it here
@@ -1110,6 +1115,7 @@ def _cost_report_from_capsules(
     run_id: "str | None" = None,
     bounds: "tuple[int, int, int, int, int] | None" = None,
     unreadable: "list[str] | None" = None,
+    dates: "RunDateStore | None" = None,
 ) -> "dict[str, Any]":
     """Aggregate per-model token usage straight from capsule ``model-calls.jsonl``.
 
@@ -1123,7 +1129,8 @@ def _cost_report_from_capsules(
 
     Returns the ``{model: {...}}`` shape of ``query_cost_report``. A run whose
     ``model-calls.jsonl`` is present but cannot be read is not in it; its id is
-    added to *unreadable*, so the caller can say the total is incomplete.
+    added to *unreadable*, so the caller can say the total is incomplete. *dates* keeps
+    when the runs ended from one call to the next.
 
     Raises:
         OSError: *capsule_dir* cannot be listed.
@@ -1149,20 +1156,15 @@ def _cost_report_from_capsules(
     dirs = capsule_dirs_with_entry(capsule_dir, "model-calls.jsonl")
     if run_id:
         dirs = [d for d in dirs if d.name == run_id]
-    for cdir in fallback_capsules_since(dirs, "model-calls.jsonl", cutoff.timestamp()):
+    since, dates = cutoff.timestamp(), dates or RunDateStore()
+    for cdir in fallback_capsules_since(dirs, "model-calls.jsonl", since, dates):
         # ADR-0305: one entry per logical call, never one per wire attempt.
         try:
             records = _calls_for_total(cdir, bounds)
         except (CapsuleEntryError, OSError) as exc:
-            # A regular file last written before the window holds no call of it.
-            try:
-                found = (cdir / "model-calls.jsonl").lstat()
-            except OSError:
-                found = None
-            if (
-                found is not None
-                and stat.S_ISREG(found.st_mode)
-                and found.st_mtime < cutoff.timestamp()
+            # The regular file of a run that ended before the window holds no call of it.
+            if is_capsule_regular_file(cdir, "model-calls.jsonl") and ended_before(
+                [cdir], "model-calls.jsonl", since, dates
             ):
                 continue
             logger.warning("cost report: model calls of run %s not read: %s", cdir.name, exc)
@@ -1801,7 +1803,15 @@ def create_app(
 
         *names* are capsule-relative; a callable lists them off the event loop.
         """
-        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        await _hold_files_to_bounds(
+            cdir, read_bounds(diff_configured, shared=diff_shared, headers=request.headers), names
+        )
+
+    async def _hold_files_to_bounds(
+        cdir: Path,
+        bounds: tuple[int, int, int, int, int] | None,
+        names: Callable[[], list[str]] | list[str],
+    ) -> None:
         if bounds is None:
             return
         from novafabric.diff._engine import ComparisonTooLargeError  # noqa: PLC0415
@@ -2562,8 +2572,9 @@ def create_app(
                     ),
                     remedy=(
                         "set NOVA_CLICKHOUSE_URL to a reachable ClickHouse instance "
-                        "and run `nova cost ingest`, or read per-run cost from the "
-                        "capsule's cost facet instead"
+                        "and restart `nova serve`, which then copies the costs there "
+                        "every two minutes, or read per-run cost from the capsule's "
+                        "cost facet instead"
                     ),
                 ).as_dict(),
             }
@@ -5006,7 +5017,10 @@ def create_app(
         ),
     ) -> dict[str, Any]:
         entries, next_cursor = audit.read_recent_tail(
-            limit, before_offset=cursor, action=action
+            limit,
+            before_offset=cursor,
+            action=action,
+            budget=audit.TailBudget(audit.MAX_AUDIT_SCAN_BYTES),
         )
         entries = shown_record(entries, full=full_paths(request))
         return {"count": len(entries), "entries": entries, "next_cursor": next_cursor}
@@ -5038,6 +5052,7 @@ def create_app(
 
     # ---------- dashboard query panel (P4, CLI-parity program Phase C) ----------
     # Wraps the ADR-0129 query DSL's own execution path; no new grammar.
+    app.add_exception_handler(QueryIndexingError, query_indexing_response)
     query_reads = QueryReads(
         lambda headers: read_bounds(diff_configured, shared=diff_shared, headers=headers)
     )
@@ -8493,8 +8508,10 @@ def create_app(
         dirs: list[Path],
         tracker: Any,
         outcomes: list[tuple[Path, dict[str, Any]]],
-    ) -> None:
+    ) -> bool:
         """Ingest *dirs* in batches, appending one ``(dir, item)`` to *outcomes* each.
+
+        Returns False when the worker was told to stop before the end.
 
         A batch is marked in *tracker* only after its worker closed the store
         cleanly. A failed batch raises with the earlier outcomes kept.
@@ -8520,7 +8537,47 @@ def create_app(
                         )
                 outcomes.append((cdir, item))
             if reply["stopped"]:
-                break
+                return False
+        return True
+
+    def _log_kg_outcomes(outcomes: list[tuple[Path, dict[str, Any]]]) -> None:
+        for cdir, item in outcomes:
+            if "error" in item:
+                logger.warning(
+                    "KG auto-ingest: failed to ingest %s — %s", cdir.name, item["error"]
+                )
+            elif item["result"]["ingested"] > 0 or item["result"]["written"] > 0:
+                logger.info(
+                    "KG auto-ingest: %s — ingested=%d skipped=%d written=%d",
+                    cdir.name,
+                    item["result"]["ingested"],
+                    item["result"]["skipped"],
+                    item["result"]["written"],
+                )
+
+    async def _kg_auto_ingest_batch(dirs: list[Path], tracker: Any) -> bool:
+        """Ingest the new ones of *dirs*; False when the worker was told to stop."""
+        from novafabric.kg.capsule_ingest import files_read_whole  # noqa: PLC0415
+
+        pending = await asyncio.to_thread(
+            lambda: [d for d in dirs if not tracker.contains(str(d.resolve()))]
+        )
+        # The limits of a request that no proxy forwarded: none on a local server.
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers={})
+        outcomes: list[tuple[Path, dict[str, Any]]] = []
+        readable: list[Path] = []
+        try:
+            for cdir in pending:
+                try:
+                    await _hold_files_to_bounds(
+                        cdir, bounds, functools.partial(files_read_whole, cdir)
+                    )
+                    readable.append(cdir)
+                except HTTPException as exc:
+                    outcomes.append((cdir, {"error": exc.detail}))
+            return not readable or await _kg_ingest_dirs(readable, tracker, outcomes)
+        finally:
+            _log_kg_outcomes(outcomes)
 
     async def _kg_auto_ingest_loop() -> None:
         """Background asyncio task: auto-ingest new capsules into the KG.
@@ -8528,7 +8585,11 @@ def create_app(
         Behaviour:
         - Runs only when the KG store file exists (schema must have been
           initialised first via ``nova kg init`` or the /api/kg/init endpoint).
-        - Scans *capsule_dir* for all capsule directories on each tick.
+        - Scans *capsule_dir* for all capsule directories on each tick, off the event
+          loop, and handles them ``_KG_INGEST_BATCH`` at a time: only their paths are
+          held for the whole tick, never the results of a backlog.
+        - A capsule over a read limit (ADR-0339) is a failed ingest, as it is for
+          POST /api/kg/ingest.
         - Skips directories already tracked in the SQLite IngestTracker (persists
           across serve restarts — see IngestTracker in kg/ingest_tracker.py).
         - Each failed ingest is logged as a warning; it does not stop other
@@ -8544,15 +8605,13 @@ def create_app(
             if _kg.disabled_reason is not None or not _kg_db_path().exists():
                 # Disabled (already logged) or not yet initialised.
                 continue
-            outcomes: list[tuple[Path, dict[str, Any]]] = []
             try:
                 tracker = _get_kg_ingest_tracker()
-                pending = [
-                    cdir for cdir in discover_capsule_dirs(capsule_dir)
-                    if not tracker.contains(str(cdir.resolve()))
-                ]
-                if pending:
-                    await _kg_ingest_dirs(pending, tracker, outcomes)
+                dirs = await asyncio.to_thread(discover_capsule_dirs, capsule_dir)
+                for start in range(0, len(dirs), _KG_INGEST_BATCH):
+                    batch = dirs[start : start + _KG_INGEST_BATCH]
+                    if not await _kg_auto_ingest_batch(batch, tracker):
+                        break
             except ImportError:
                 continue  # kuzu not installed — task becomes a quiet no-op
             except KGUnavailableError:
@@ -8561,19 +8620,6 @@ def create_app(
                 logger.debug("KG auto-ingest: skipped this tick: %s", exc)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("KG auto-ingest tick error: %s", exc)
-            for cdir, item in outcomes:
-                if "error" in item:
-                    logger.warning(
-                        "KG auto-ingest: failed to ingest %s — %s", cdir.name, item["error"]
-                    )
-                elif item["result"]["ingested"] > 0 or item["result"]["written"] > 0:
-                    logger.info(
-                        "KG auto-ingest: %s — ingested=%d skipped=%d written=%d",
-                        cdir.name,
-                        item["result"]["ingested"],
-                        item["result"]["skipped"],
-                        item["result"]["written"],
-                    )
 
     @app.get("/api/kg/status", dependencies=[Depends(verify_token)])
     async def kg_status_endpoint(request: Request) -> dict[str, Any]:
@@ -9242,7 +9288,7 @@ def create_app(
                     apart = {
                         note: sum(int(v["calls"]) for v in found[tenant].values())
                         for note, tenant in (
-                            # Up to v0.123.0 every event without a tenant went here.
+                            # Up to v0.122.0 every event without a tenant went here.
                             ("default_tenant_calls", DEFAULT_TENANT),
                             ("unknown_tenant_calls", UNKNOWN_TENANT),
                         )
@@ -9266,7 +9312,7 @@ def create_app(
                 _by_model_raw = await asyncio.get_event_loop().run_in_executor(
                     None if bounds is None else run_reads,
                     lambda: _cost_report_from_capsules(
-                        capsule_dir, days, run_id, bounds, _unreadable
+                        capsule_dir, days, run_id, bounds, _unreadable, query_reads.dates
                     ),
                 )
                 _backend = "capsules"
@@ -9306,7 +9352,8 @@ def create_app(
                         ),
                         remedy=(
                             "choose a shorter window or one run id, or set "
-                            "NOVA_CLICKHOUSE_URL and run `nova cost ingest`"
+                            "NOVA_CLICKHOUSE_URL and restart `nova serve`, which then "
+                            "copies the costs there every two minutes"
                         ),
                         capsules=exc.capsules,
                         limit=exc.limit,
@@ -9387,7 +9434,7 @@ def create_app(
                 ),
                 remedy=(
                     "those calls can belong to another tenant, so they are not added; check "
-                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.123.0' in the "
+                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.122.0' in the "
                     "collector reference"
                 ),
                 backend=_backend,
@@ -13947,13 +13994,8 @@ def create_app(
     def _csv_response(
         columns: list[str], rows: list[dict[str, Any]], name: str, *, cut: bool = False
     ) -> StreamingResponse:
-        """``<name>.csv``; when *cut*, ``<name>-partial.csv`` with the headers that say so."""
         content = _reports.rows_to_csv(columns, rows)
-        filename = f"{name}-partial.csv" if cut else f"{name}.csv"
-        headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
-        if cut:
-            headers[_reports.CSV_TRUNCATED_HEADER] = "true"
-            headers[_reports.CSV_ROWS_HEADER] = str(len(rows))
+        headers = _reports.csv_headers(name, len(rows), cut=cut)
         return StreamingResponse(iter([content]), media_type="text/csv", headers=headers)
 
     @app.get("/api/reports/run-history", dependencies=[Depends(verify_token)])
@@ -14002,19 +14044,24 @@ def create_app(
             seals=_seal_listing,
         )
         invalid = sum(1 for row in rows if row.get(SEAL_INVALID_FIELD))
+        # Without the index there is no next page to ask for, so what is left out is said.
+        notes = [cut.as_dict()["reason"]] if cut else []
+        if after is None and next_after is None and total is not None and total > len(rows):
+            notes.append(_reports.cut_note(len(rows)))
         payload: dict[str, Any] = {
             **SealCounts(invalid=invalid).fields(),  # of the rows on this page
             "columns": cols,
             "rows": rows,
             "count": len(rows),
-            "total": total,
+            "total": None if cut else total,  # not known when only some runs were read
             "next_cursor": (
                 _encode_cursor(next_after[0], next_after[1]) if next_after else None
             ),
         }
         if cut:
             payload["truncation"] = cut.as_dict()
-            payload["notes"] = [payload["truncation"]["reason"]]  # the dashboard shows these
+        if notes:
+            payload.update(truncated=True, notes=notes)  # the dashboard shows the notes
         return payload
 
     def _runs_index_refusal() -> Any:
@@ -14736,11 +14783,14 @@ def _evidence_facts(
     than empty.
     """
     import hashlib  # noqa: PLC0415
+    import io  # noqa: PLC0415
 
     from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
     from novafabric._capsule_incomplete import (  # noqa: PLC0415
         incomplete_capsule_kind,
         incomplete_capsule_message,
+        not_json_lines,
+        streams_to_check,
     )
     from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits  # noqa: PLC0415
     from novafabric.serve.run_detail_read import read_bounded_file  # noqa: PLC0415
@@ -14775,6 +14825,18 @@ def _evidence_facts(
     for root, _dirs, files in os.walk(cdir / "inputs", followlinks=False):
         inputs += sum(1 for name in files if not os.path.islink(os.path.join(root, name)))
 
+    # None: a stream could not be read, is over a bound or was left out of the list,
+    # so nobody looked.
+    not_json = 0
+    streams, left_out = streams_to_check(cdir)
+    all_read = left_out is None
+    for stream in streams if all_read else []:
+        data = _bytes(stream)
+        if data is None:
+            all_read = False
+            break
+        not_json += not_json_lines(io.BytesIO(data), torn_too=True)[0]
+
     kind = incomplete_capsule_kind(cdir)
     return {
         "redaction_proof": {
@@ -14785,7 +14847,8 @@ def _evidence_facts(
             "unsafe_skips": len(skips) if usable else None,
         },
         "recorded_inputs": {"input_files": inputs, "asset_records": assets},
-        "capture_incomplete": None if kind is None else incomplete_capsule_message(kind),
+        "capture_incomplete": None if kind is None else incomplete_capsule_message(kind, cdir),
+        "unreadable_lines": not_json if all_read else None,
     }
 
 

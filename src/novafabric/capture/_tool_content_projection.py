@@ -11,9 +11,12 @@ What a projected record keeps
 
 * ids, timing, tool name, version, provider, transport, mutation class, status
   and the other call metadata, when each is a number, a boolean, null or a
-  short string;
+  short string; a provider, a server name or an endpoint that is a URL keeps what
+  the endpoint of a model call does; a name loses its query, and a reference to a
+  schema its query and user info;
 * ``arguments`` as an empty object and ``result`` as null;
-* ``error.type``, with ``error.message`` replaced by the withheld marker;
+* ``error.type`` when it is an identifier, with ``error.message`` replaced by the
+  withheld marker;
 * the ``mcp`` block with both envelopes emptied;
 * the structural extensions in :data:`STRUCTURAL_EXTENSIONS`, when short;
 * the result codec ``not-servable``, with the fixed
@@ -46,17 +49,19 @@ from novafabric.capture._content_policy import ContentRetention, RunContentPolic
 from novafabric.capture._content_projection import (
     MAX_LABEL_CHARS,
     MAX_NAME_CHARS,
-    MAX_WITHHELD_NAMES,
     PROJECTION_VERSION,
     REASON_PROJECTION_FAILED,
     WITHHELD_TEXT,
     ContentProjectionError,
-    _bounded_names,
     _committer,
     _endpoint,
+    _error_type,
     _label,
+    _name_withheld,
     _structural,
+    _without_parameters,
 )
+from novafabric.capture._record_names import extension_name, field_name
 from novafabric.capture._tool_codec import CONTENT_EXT, WITHHELD_TOOL_REASON
 
 __all__ = [
@@ -97,6 +102,8 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.smolagents.code_execution",
     "io.novafabric.capture_method",
     "io.novafabric.mcp_protocol_version",
+    # A digest of the server's own definition, not of anything the run sent or got.
+    codec.MCP_TOOL_DEFINITION_EXT,
     "io.novafabric.transport_kind",
     codec.RECORD_TRUNCATED_EXT,
     "io.novafabric.replay_placeholder",
@@ -120,8 +127,6 @@ _OPTIONAL_STRUCTURAL: Final[frozenset[str]] = frozenset({
     "agent_call_id",
     "mutates",
     "duration_ms",
-    "arguments_schema_ref",
-    "result_schema_ref",
     "log_level",
     "log_level_source",
     "retries",
@@ -137,6 +142,13 @@ _OPTIONAL_STRUCTURAL: Final[frozenset[str]] = frozenset({
     "direction",
     "mcp_protocol_version",
 })
+#: ``tool_provider`` schemes NovaFabric writes itself: what follows is a module, a class or
+#: the name of an MCP server, not an address.
+_NAME_SCHEMES: Final[frozenset[str]] = frozenset({
+    "google-adk", "langchain", "mcp", "openai-agents", "python",
+})
+#: References to a schema: kept without a URL's user info and query.
+_SCHEMA_REFS: Final[frozenset[str]] = frozenset({"arguments_schema_ref", "result_schema_ref"})
 _COST_KEYS: Final[frozenset[str]] = frozenset({"currency", "amount", "unit_count", "unit_kind"})
 _MCP_TEXT: Final[tuple[str, ...]] = ("server_name", "server_version", "method", "request_id")
 
@@ -145,6 +157,24 @@ Commit = Callable[[Any, str], str]
 
 def _text(value: Any) -> str:
     return value if isinstance(value, str) and len(value) <= MAX_NAME_CHARS else WITHHELD_TEXT
+
+
+def _own_name(value: Any) -> str:
+    """The name of a module, a class or an MCP server; one that is a URL is an address."""
+    text = _text(value)
+    if "://" in text:
+        return _endpoint(text) or WITHHELD_TEXT
+    return _without_parameters(text)
+
+
+def _provider(value: Any) -> str:
+    text = _text(value)
+    scheme, separator, name = text.partition("://")
+    if not separator:
+        return text
+    if scheme in _NAME_SCHEMES:
+        return f"{scheme}://{_own_name(name)}"
+    return _endpoint(text) or WITHHELD_TEXT
 
 
 def _new_block(policy: RunContentPolicy, *, stored: bool, commit: Commit | None) -> dict[str, Any]:
@@ -191,6 +221,7 @@ def _envelope_content(envelope: Any) -> Any:
 def _mcp_block(value: Mapping[str, Any]) -> dict[str, Any]:
     return {
         **{name: _text(value.get(name)) for name in _MCP_TEXT},
+        "server_name": _own_name(value.get("server_name")),
         "envelope": {},
         "response_envelope": None,
     }
@@ -198,7 +229,7 @@ def _mcp_block(value: Mapping[str, Any]) -> dict[str, Any]:
 
 def _withheld_error(value: Mapping[str, Any]) -> dict[str, Any]:
     return {
-        "type": _label(value.get("type")) or "Error",
+        "type": _error_type(value.get("type")) or "Error",
         "message": WITHHELD_TEXT,
         "traceback_ref": None,
     }
@@ -211,8 +242,8 @@ def _minimized(
     withheld: list[str] = []
     values: dict[str, Any] = {}
 
-    def withhold(name: str, value: Any) -> None:
-        withheld.append(name)
+    def withhold(name: str, value: Any, *, listed: str | None = None) -> None:
+        withheld.append(name if listed is None else listed)
         values[name] = value
 
     for key, value in record.items():
@@ -225,18 +256,23 @@ def _minimized(
             if value is not None:
                 withheld.append(key)  # committed as result_digest
         elif key in _TEXT:
-            out[key] = _text(value)
+            out[key] = _provider(value) if key == "tool_provider" else _text(value)
             if out[key] != value:
                 withhold(key, value)
         elif key in _OPTIONAL_STRUCTURAL and _structural(value):
             out[key] = value
+        elif key in _SCHEMA_REFS:
+            short = isinstance(value, str) and len(value) <= MAX_NAME_CHARS
+            out[key] = (_without_parameters(value) or None) if short else None
+            if out[key] != value:
+                withhold(key, value)
         elif key == "cost" and isinstance(value, dict) and set(value) <= _COST_KEYS \
                 and all(_structural(v) for v in value.values()):
             out[key] = dict(value)
         elif key == "endpoint" and _endpoint(value) is not None:
             out[key] = _endpoint(value)
             if out[key] != value:
-                withhold("endpoint.query", value)
+                withhold("endpoint", value)
         elif key == "error":
             out[key] = _withheld_error(value) if isinstance(value, dict) else None
             if value is not None:
@@ -251,9 +287,12 @@ def _minimized(
                 k: v for k, v in value.items()
                 if k not in (*_MCP_TEXT, "envelope", "response_envelope")
             }
+            server = value.get("server_name")
+            if isinstance(server, str) and out[key]["server_name"] != server:
+                extra["server_name"] = server
             withhold("mcp.envelopes", {**envelopes, **extra})
         elif key != "extensions":
-            withhold(key, value)
+            withhold(key, value, listed=field_name(key))
 
     extensions: dict[str, Any] = {}
     raw = record.get("extensions")
@@ -262,7 +301,7 @@ def _minimized(
             if name in STRUCTURAL_EXTENSIONS and _structural(value):
                 extensions[name] = value
             elif name not in (codec.RESULT_CODEC_EXT, codec.NOT_SERVABLE_REASON_EXT):
-                withhold(f"extensions.{name}", value)
+                withhold(f"extensions.{name}", value, listed=extension_name(name))
             else:
                 values[f"extensions.{name}"] = value  # replaced below, still committed
     elif raw is not None:
@@ -271,9 +310,7 @@ def _minimized(
         extensions[codec.RESULT_CODEC_EXT] = codec.CODEC_NOT_SERVABLE
         extensions[codec.NOT_SERVABLE_REASON_EXT] = WITHHELD_TOOL_REASON
     _commit_content(block, record, commit)
-    block["withheld"] = _bounded_names(withheld)
-    if len(withheld) > MAX_WITHHELD_NAMES:
-        block["withheld_total"] = len(withheld)
+    _name_withheld(block, withheld)
     if commit is not None:
         block["withheld_digest"] = commit(values, WITHHELD_TOOL_DOMAIN)
     extensions[CONTENT_EXT] = block
@@ -311,9 +348,10 @@ def _skeleton(record: Any, policy: RunContentPolicy) -> dict[str, Any]:
         key: short(key)
         for key in (
             "schema_version", "tool_call_id", "parent_span_id", "started_at", "finished_at",
-            "tool_name", "tool_version", "tool_provider",
+            "tool_name", "tool_version",
         )
     }
+    out["tool_provider"] = _provider(_label(source.get("tool_provider")))
     out.update({
         "duration_ms": duration if type(duration) is int else 0,
         "transport": one_of(
@@ -342,6 +380,7 @@ def _skeleton(record: Any, policy: RunContentPolicy) -> dict[str, Any]:
         given: Mapping[str, Any] = raw_mcp if isinstance(raw_mcp, dict) else {}
         out["mcp"] = {
             **{name: _label(given.get(name)) or WITHHELD_TEXT for name in _MCP_TEXT},
+            "server_name": _own_name(_label(given.get("server_name"))),
             "envelope": {},
             "response_envelope": None,
         }

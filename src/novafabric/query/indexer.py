@@ -40,13 +40,17 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Iterator, Sequence
+import os
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+import yaml
+
+from novafabric._bounded_yaml import top_level_texts
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file, read_capsule_text
 from novafabric._capsule_manifest import (
     MANIFEST_NAMES,
     SEALED_ENVELOPE,
@@ -54,7 +58,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
 )
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.cost.pricing_catalog import measured_tokens
+from novafabric.cost.pricing_catalog import measured_tokens, usage_incomplete
 from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
@@ -219,6 +223,71 @@ def _to_epoch(value: Any, *, source: Path) -> float:
     return parsed.timestamp()
 
 
+#: A manifest above this size is not looked into for its dates alone.
+_MAX_DATED_MANIFEST_BYTES = 1024 * 1024
+_DATE_FIELDS = frozenset({"created_at", "finished_at"})
+
+
+class ManifestStamp(NamedTuple):
+    """The manifest that applies to a capsule, and what changes when it does."""
+
+    name: str
+    mtime_ns: int
+    ctime_ns: int
+    size: int
+
+
+def manifest_stamp(capsule_dir: str) -> ManifestStamp | None:
+    """The manifest :func:`scan_capsule` reads, or ``None``: not a capsule.
+
+    Raises:
+        OSError: the directory cannot be looked into.
+    """
+    for name in (SEALED_ENVELOPE, *_MANIFEST_NAMES):
+        try:
+            st = os.lstat(f"{capsule_dir}/{name}")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        return ManifestStamp(name, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    return None
+
+
+class RunDates(NamedTuple):
+    """When a run started and, if its manifest says so, ended (epoch seconds, UTC)."""
+
+    created: float
+    finished: float | None
+
+
+def run_dates_of(capsule_dir: Path, stamp: ManifestStamp) -> RunDates | None:
+    """The dates in the manifest; ``created`` is the ``created_at`` its rows would have.
+
+    A usual YAML manifest is checked but not built, which takes milliseconds: too long
+    for each run of a large store. ``None`` when the manifest is too large for this or
+    cannot be read: the capsule then has to be scanned, which says what is wrong with it.
+    """
+    if stamp.size > _MAX_DATED_MANIFEST_BYTES:
+        return None
+    try:
+        found: Mapping[str, Any] | None = None
+        if stamp.name.endswith(".yaml"):  # not JSON, or the signed payload of a sealed one
+            found = top_level_texts(
+                read_capsule_file(
+                    capsule_dir, stamp.name, max_bytes=_MAX_DATED_MANIFEST_BYTES
+                ).decode("utf-8"),
+                _DATE_FIELDS,
+            )
+        if found is None:
+            found = _load_manifest(capsule_dir) or {}
+        created = _to_epoch(found.get("created_at"), source=capsule_dir)
+    except (*UNUSABLE_CAPSULE_ERRORS, yaml.YAMLError):
+        return None
+    try:
+        return RunDates(created, _to_epoch(found.get("finished_at"), source=capsule_dir))
+    except QueryIndexError:
+        return RunDates(created, None)
+
+
 def _opt_str(value: Any) -> str | None:
     if isinstance(value, str) and value:
         return value
@@ -325,8 +394,8 @@ def _model_call_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[CallRow]:
             prompt = _opt_num(prompt_count)
             completion = _opt_num(completion_count)
             total: float | None
-            if prompt is None and completion is None:
-                total = None
+            if (prompt is None and completion is None) or usage_incomplete(record):
+                total = None  # part of a call's tokens is not its total
             else:
                 total = (prompt or 0.0) + (completion or 0.0)
             cost_block = record.get("nova.cost")

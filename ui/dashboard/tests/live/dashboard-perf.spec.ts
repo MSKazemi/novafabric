@@ -29,11 +29,12 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { cpus, loadavg, platform, release, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test, expect, type Browser, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { test, expect, type Browser, type BrowserContext, type Locator, type Page, type Request, type TestInfo } from '@playwright/test';
 import { revealTab, tabButton } from '../e2e/fixtures/dashboard';
 import { heapAfterGc, openMetrics, settle } from '../e2e/fixtures/scale';
 import {
-  frameStats, missingMetrics, slowestInteraction, summarize, toTable, type EventTiming, type NotRun, type Sample, type Worse,
+  frameStats, missingMetrics, RequestLedger, slowestInteraction, summarize, toTable,
+  type EventTiming, type NotRun, type Sample, type Worse,
 } from './perf-report';
 import { seedConnection, skipReason, startServer, type LiveServer } from './serve-fixture';
 
@@ -234,9 +235,9 @@ async function pointOn(page: Page, css: string, empty = false): Promise<{ x: num
   return point;
 }
 
-/** Drag back and forth for about three seconds, from an empty point of the element matching `css`. */
-async function drag(page: Page, css: string): Promise<void> {
-  const { x, y } = await pointOn(page, css, true);
+/** Drag back and forth for about three seconds, from a point of the element matching `css` (see `pointOn`). */
+async function drag(page: Page, css: string, empty: boolean): Promise<void> {
+  const { x, y } = await pointOn(page, css, empty);
   await page.mouse.move(x, y);
   await page.mouse.down();
   // Ends away from where it started, so that the caller can tell that the view moved.
@@ -254,53 +255,61 @@ interface Traffic {
   bytes: number;
 }
 
+/** The address as the DevTools Protocol gives it: without the fragment. */
+const address = (r: Request) => r.url().split('#')[0];
+
+/** Bytes received for a request that has ended, headers included; 0 when it failed or came from the cache. */
+async function received(r: Request): Promise<number> {
+  if (r.failure() !== null) return 0;
+  const { responseHeadersSize, responseBodySize } = await r.sizes();
+  return Math.max(0, responseHeadersSize + responseBodySize);
+}
+
 /** Count what the page receives from now on. `quiet` waits until one second passes without traffic. */
 async function traffic(page: Page): Promise<{ quiet: () => Promise<Traffic> }> {
   const cdp = await page.context().newCDPSession(page);
-  const open = new Set<string>();
-  const cached = new Set<string>();
-  const streams = new Set<string>();
-  let requests = 0;
-  let bytes = 0;
+  const ledger = new RequestLedger();
   let last = Date.now();
+  // The script of a web worker starts in the page's DevTools session and ends in the worker's,
+  // which this one does not hear. Playwright listens to both.
+  const seen = new Map<string, { running: number; ended?: Request }>();
+  page.on('request', (r) => {
+    const of = seen.get(address(r)) ?? { running: 0 };
+    seen.set(address(r), { ...of, running: of.running + 1 });
+  });
+  const ended = (r: Request) => seen.set(address(r), { running: (seen.get(address(r))?.running ?? 1) - 1, ended: r });
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
   await cdp.send('Network.enable');
   cdp.on('Network.requestWillBeSent', (e) => {
     if (!/^https?:/.test(e.request.url)) return;
     last = Date.now();
-    if (e.redirectResponse) {
-      requests += 1;
-      bytes += e.redirectResponse.encodedDataLength;
-    }
-    if (e.type === 'EventSource') streams.add(e.requestId);
-    else open.add(e.requestId);
+    if (e.redirectResponse) ledger.redirected(e.redirectResponse.encodedDataLength);
+    if (e.type !== 'EventSource') ledger.started(e.requestId, e.request.url);
   });
-  cdp.on('Network.requestServedFromCache', (e) => cached.add(e.requestId));
+  cdp.on('Network.requestServedFromCache', (e) => ledger.fromCache(e.requestId));
   cdp.on('Network.responseReceived', (e) => {
-    if (e.response.fromDiskCache || e.response.fromPrefetchCache) cached.add(e.requestId);
+    if (e.response.fromDiskCache || e.response.fromPrefetchCache) ledger.fromCache(e.requestId);
     // The dashboard reads its run stream with fetch(), which has no request type of its own.
-    if (e.response.mimeType === 'text/event-stream') {
-      streams.add(e.requestId);
-      open.delete(e.requestId);
-    }
+    if (e.response.mimeType === 'text/event-stream') ledger.isStream(e.requestId);
   });
-  const end = (id: string, received: number) => {
-    if (!open.delete(id)) return;
-    last = Date.now();
-    if (cached.has(id)) return;
-    requests += 1;
-    bytes += received;
-  };
+  const end = (id: string, received: number) => { if (ledger.ended(id, received)) last = Date.now(); };
   cdp.on('Network.loadingFinished', (e) => end(e.requestId, e.encodedDataLength));
   cdp.on('Network.loadingFailed', (e) => end(e.requestId, 0));
   return {
     quiet: async () => {
       const until = Date.now() + STEP_TIMEOUT;
-      while (open.size > 0 || Date.now() - last < 1_000) {
-        if (Date.now() > until) throw new Error(`the page was still loading after ${STEP_TIMEOUT} ms (${open.size} open requests)`);
+      while (ledger.openUrls().length > 0 || Date.now() - last < 1_000) {
+        if (Date.now() > until) throw new Error(`the page was still loading after ${STEP_TIMEOUT} ms (open requests: ${ledger.openUrls().join(', ') || 'none'})`);
         await page.waitForTimeout(100);
+        if (Date.now() - last < 1_000) continue;
+        for (const url of ledger.openUrls()) {
+          const its = seen.get(url);
+          if (its?.running === 0 && its.ended) ledger.endedElsewhere(url, await received(its.ended));
+        }
       }
       await cdp.detach();
-      return { requests, bytes };
+      return { requests: ledger.requests, bytes: ledger.bytes };
     },
   };
 }
@@ -376,6 +385,7 @@ const ACTIONS = {
   lineageNode: 'Lineage: click a node',
   lineageTable: 'Lineage: switch to the table',
 };
+const GRAPH = '[aria-label="Agent topology graph"]';
 const graphName = (nodes: number) => `Topology (${nodes} nodes)`;
 const SCROLL_RUNS = 'Scroll the Runs list (500 rows)';
 const PAN_LINEAGE = 'Pan the lineage graph (240 nodes)';
@@ -518,7 +528,7 @@ test.describe('dashboard', () => {
       const graph = explorer.locator('.react-flow').first();
       await graph.scrollIntoViewIfNeeded();
       const viewport = graph.locator('.react-flow__viewport');
-      await frames(info, page, PAN_LINEAGE, () => drag(page, '.react-flow__pane'), () => viewport.evaluate((el) => (el as HTMLElement).style.transform));
+      await frames(info, page, PAN_LINEAGE, () => drag(page, '.react-flow__pane', true), () => viewport.evaluate((el) => (el as HTMLElement).style.transform));
     }));
   });
 
@@ -579,13 +589,22 @@ for (const nodes of GRAPHS) {
         return;
       }
       record(info, `${name}: server groups the graph`, 's', took / 1000);
-      const load = async (page: Page) => {
+      /** False when the browser cannot draw the graph: the viewer then shows its table. */
+      const load = async (page: Page): Promise<boolean> => {
         const drawn = page.waitForResponse((r) => r.url().includes('/topology/cluster-edges'), { timeout: STEP_TIMEOUT });
         await page.goto(`${server.base}/topology/`);
         await (await drawn).finished();
-        await firstFrameWith(page, { css: 'canvas' });
+        const drawable = (await page.getByRole('status').filter({ hasText: 'WebGL' }).count()) === 0;
+        await firstFrameWith(page, { css: drawable ? `${GRAPH} canvas` : 'table tbody tr' });
         await page.waitForTimeout(1_000); // the fit animation
+        return drawable;
       };
+      let drawable = false;
+      await onNewPage(browser, server, async (page) => { drawable = await load(page); });
+      if (!drawable) {
+        write(info, { notRun: { what: name, reason: 'not measured: no WebGL' } });
+        return;
+      }
       const mode = (page: Page, label: string) => page.getByRole('button', { name: label, exact: true });
       const pressed = (label: string): Shown => ({ css: 'button[aria-pressed="true"]', text: label });
 
@@ -599,10 +618,12 @@ for (const nodes of GRAPHS) {
       }));
       await repeat(info, `${name}: pan`, SCROLL_REPEATS, () => onNewPage(browser, server, async (page) => {
         await load(page);
-        const graph = page.getByLabel('Agent topology graph');
-        await frames(info, page, `${name}: pan`, () => drag(page, '[aria-label="Agent topology graph"] canvas:last-of-type'), async () => (await graph.screenshot()).toString('base64'));
+        const graph = page.locator(GRAPH);
+        // Sigma lays an element of its own over its canvases for the mouse, and a drag that starts
+        // on a node pans too: any point of the graph will do.
+        await frames(info, page, `${name}: pan`, () => drag(page, GRAPH, false), async () => (await graph.screenshot()).toString('base64'));
       }));
-      await repeat(info, `Traffic of ${name}`, NETWORK_REPEATS, () => measureTraffic(info, browser, server, name, load));
+      await repeat(info, `Traffic of ${name}`, NETWORK_REPEATS, () => measureTraffic(info, browser, server, name, async (page) => { await load(page); }));
     } finally {
       await server.stop();
     }
@@ -678,4 +699,5 @@ test('report', async ({}, info) => {
   expect(samples.length, 'samples recorded').toBeGreaterThan(0);
   expect(failures, 'every scenario could be measured').toEqual([]);
   expect(missing, 'every metric has samples').toEqual([]);
+  expect(stopped, 'no scenario was left out').toEqual([]);
 });

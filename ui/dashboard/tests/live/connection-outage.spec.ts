@@ -1,0 +1,143 @@
+/**
+ * Connecting, a wrong token, and a server that goes away and comes back, against a
+ * real `nova serve`, with the keyboard only.
+ *
+ * What a mocked server cannot show: that a stopped process is reported as unreachable,
+ * that the same page finds it again on the same address, and what is left of the
+ * sign-in then. A restarted server keeps its token (the `.serve-token` file) but not
+ * its browser sessions, so the page asks for the token once more and says why.
+ *
+ * Skips and fails under the same rules as serve-smoke.spec.ts.
+ */
+import { join } from 'node:path';
+import { test, expect, type Page } from '@playwright/test';
+import { expectVisibleStop, readFocus, tabTo } from '../e2e/fixtures/keyboard';
+import { skipReason, startServer, type LiveServer } from './serve-fixture';
+
+let server: LiveServer;
+const reason = skipReason();
+if (reason !== null && process.env.NOVA_E2E_REQUIRED === '1') {
+  throw new Error(`live nova serve smoke is required here but cannot run: ${reason}`);
+}
+
+const help = (page: Page) => page.getByRole('region', { name: 'Local troubleshooting' });
+const connectButton = (page: Page) => page.getByRole('button', { name: /^Connect/ });
+const connection = (page: Page) =>
+  page.getByRole('main').getByRole('status').filter({ hasText: /^(connected|server unreachable)$/ });
+
+/** Type `token` into the connect form that is on screen, and submit it from the button. `again`: from there. */
+async function connectWith(page: Page, token: string, { again = false } = {}): Promise<void> {
+  const field = page.getByLabel('Session token');
+  await expect(field).toBeVisible();
+  await tabTo(page, field, 'connect: Session token', { back: again });
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type(token);
+  await tabTo(page, connectButton(page), 'connect: Connect');
+  await page.keyboard.press('Enter');
+}
+
+/** The token is in no place that outlives the page or is written to a log. */
+async function expectTokenNotKept(page: Page, token: string): Promise<void> {
+  expect(page.url()).not.toContain(token);
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  expect(stored.includes(token), 'the token is in browser storage').toBe(false);
+}
+
+test.describe('connection to a live nova serve', () => {
+  test.skip(reason !== null, reason ?? '');
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeAll(async ({}, testInfo) => {
+    test.setTimeout(240_000);
+    server = await startServer(1, { logFile: join(testInfo.project.outputDir, 'nova-serve-outage.log') });
+  });
+  test.afterAll(async () => {
+    await server?.stop();
+  });
+
+  test('a wrong token is refused with its reason, and the right one connects', async ({ page }) => {
+    await page.goto(`${server.base}/dashboard`);
+    await connectWith(page, 'not-the-token');
+    await expect(page.getByRole('alert')).toContainText('token rejected');
+    await expect(help(page)).toContainText('did not accept this session token');
+    await expect(connectButton(page)).toBeFocused();
+
+    await connectWith(page, server.token, { again: true });
+    await expect(connection(page)).toHaveText('connected');
+    await expect(help(page)).toHaveCount(0);
+    await expectTokenNotKept(page, server.token);
+  });
+
+  test('the doctor report on screen is the one the server gave', async ({ page }) => {
+    await page.goto(`${server.base}/dashboard?tab=admin`);
+    await connectWith(page, server.token);
+    const trigger = page.getByRole('button', { name: 'nova doctor', exact: true });
+    await expect(trigger).toBeVisible();
+    await tabTo(page, trigger, 'admin: nova doctor');
+    const answer = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/doctor');
+    await page.keyboard.press('Enter');
+    const report = (await (await answer).json()) as { checks: Array<{ name: string; ok: boolean }> };
+
+    // A throwaway home has no seal log and no knowledge graph: the report has failures.
+    const failed = report.checks.filter((c) => !c.ok).map((c) => c.name);
+    expect(failed.length).toBeGreaterThan(0);
+    await expect(page.getByText(
+      `Diagnostics finished: ${report.checks.length - failed.length} of ${report.checks.length} checks ok. Failed: ${failed.join(', ')}.`,
+    )).toBeAttached();
+    for (const name of failed) {
+      await expect(page.getByRole('row', { name: new RegExp(`^${name} fail`) })).toBeVisible();
+    }
+    await expect(help(page).getByRole('heading', { name: 'Troubleshoot locally' })).toBeFocused();
+    await expect(help(page)).toContainText('A health check failed or could not complete');
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+  });
+
+  test('the server goes away and comes back while the dashboard is open', async ({ page }) => {
+    test.setTimeout(300_000);
+    await page.goto(`${server.base}/dashboard?tab=admin`);
+    await connectWith(page, server.token);
+    await expect(connection(page)).toHaveText('connected');
+    const trigger = page.getByRole('button', { name: 'nova doctor', exact: true });
+    await expect(trigger).toBeVisible();
+
+    await server.halt();
+    // Asked every 10 s; nobody has to press anything to learn it.
+    await expect(connection(page)).toHaveText('server unreachable', { timeout: 30_000 });
+    await tabTo(page, trigger, 'admin: nova doctor');
+    await page.keyboard.press('Enter');
+    await expect(help(page)).toContainText('A health check failed or could not complete');
+    await expect(trigger).toBeVisible(); // the view stays: an outage is not a sign-out
+
+    await server.resume();
+    // Asked less often while it fails, so this takes longer than the first notice.
+    await expect(connection(page)).toHaveText('connected', { timeout: 120_000 });
+
+    // The sessions ended with the old process: the next read says so and asks for the token.
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alert')).toContainText('Session expired');
+    await expect(help(page)).toContainText('did not accept this session token');
+    await connectWith(page, server.token);
+    await expect(connection(page)).toHaveText('connected');
+    await expectTokenNotKept(page, server.token);
+  });
+
+  test('a connect while the server is down fails with its reason, and Enter retries it', async ({ page }) => {
+    test.setTimeout(240_000);
+    await page.goto(`${server.base}/dashboard`);
+    await expect(page.getByLabel('Session token')).toBeVisible();
+    await server.halt();
+    await connectWith(page, server.token);
+    await expect(page.getByRole('alert')).toContainText('Could not connect');
+    await expect(help(page)).toContainText('The dashboard is not connected');
+    await expect(connectButton(page)).toBeFocused();
+    expectVisibleStop(await readFocus(page), 'connect: after the failure');
+
+    await server.resume();
+    await page.keyboard.press('Enter');
+    await expect(connection(page)).toHaveText('connected');
+    await expect(help(page)).toHaveCount(0);
+  });
+});

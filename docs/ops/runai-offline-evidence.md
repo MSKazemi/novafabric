@@ -78,6 +78,12 @@ its `cluster_id` equals the workload's cluster. Nothing is joined by name, time 
 The public reference does not say which `entity_type` value or which ID an audit record uses for
 a workload. Look at your own export before you rely on a result.
 
+Run:ai's [Event history](https://docs.nvidia.com/run-ai/self-hosted/documentation/installation-and-configuration/operate/observability/event-history)
+page says that workload submissions are not audited (read on 2026-12-24). If your export holds no
+other record of the workload, the result is `UNKNOWN` (`no_audit_records_linked`). The
+[comparison with the Kubernetes audit log](../integrations/runai.md#compared-with-the-kubernetes-audit-log)
+shows what each source adds.
+
 ## What is copied
 
 Workload: ID, tenant, cluster and project IDs, name, type, namespace, phase, Kubernetes phase

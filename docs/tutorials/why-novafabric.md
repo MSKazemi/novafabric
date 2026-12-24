@@ -40,11 +40,10 @@ Without infrastructure, the answer to all three is: **"I don't know."**
 
 The relevant standards for answering these questions already exist — OpenTelemetry
 GenAI semantic conventions for model calls, OpenLineage for pipeline lineage, MCP for
-tool calls, in-toto and SLSA for build provenance — but they live as fragments. No
-single tool unifies them into a developer-friendly replay fabric for complete AI
-systems.
+tool calls, in-toto and SLSA for build provenance — but each covers one
+part of a run.
 
-That is what NovaFabric does. Every run becomes a **Run Capsule** — a portable,
+NovaFabric brings the parts of one run together in one folder. Every captured run becomes a **Run Capsule** — a portable,
 schema-valid, secret-scanned record of what capture observed, written on both success
 *and* failure, that you own and can read months later. The product thesis in one line:
 
@@ -88,9 +87,10 @@ nova capture python workloads/iot_detective/agent.py
 ```
 
 No code changes are required. `nova capture` injects a `sitecustomize.py` over
-`PYTHONPATH` and installs monkey-patches that record the full run as a capsule: model
-name, temperature, `top_p`, `seed`, every prompt sent, every response received, every
-tool call and its result, wall-clock timing, and exit code. Model calls are written in
+`PYTHONPATH` and installs monkey-patches that record the run as a capsule: for each model call
+the hooks see, the model name, temperature, `top_p`, `seed`, prompt and response; MCP tool
+calls and their results; wall-clock timing, and exit code. Other tools are recorded when you
+declare them or use a framework adapter (experimental). Model calls are written in
 OpenTelemetry GenAI semantic-convention form (`gen_ai.*`). A capsule is written even on
 failure (with `status: failure`, or `aborted` when a signal killed it, and an `error` block), and even if no AI SDK is
 present.
@@ -118,7 +118,7 @@ A secret scanner redacts in place (`[REDACTED:rule-id]`) and writes
 `redaction-proof.json` before finalize. A capsule missing that proof is **invalid** to
 `nova validate` and cannot be exported — redaction is enforced, not optional.
 
-Three months later, you open the capsule and read exactly what happened.
+Three months later, you open the capsule and read what capture recorded.
 
 ---
 

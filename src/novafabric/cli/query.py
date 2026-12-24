@@ -9,6 +9,7 @@ outside it is a hard parse error.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
@@ -24,6 +25,12 @@ from novafabric.query import (
     run_query,
 )
 from novafabric.query.parser import load_query_file
+
+
+def _show_progress(done: int, total: int) -> None:
+    """One line on the terminal, rewritten: a first query over a large store takes long."""
+    if done % 100 == 0 or done >= total:
+        typer.echo(f"\r\x1b[Kindexing {done:,} of {total:,} runs", nl=False, err=True)
 
 
 def _format_table(columns: list[str], rows: list[dict[str, Any]]) -> str:
@@ -79,6 +86,15 @@ def _mixed_currency_note(result: dict[str, Any]) -> str | None:
         f"{names} left empty where the calls mix currencies ({', '.join(codes)}); "
         "nothing is converted"
     )
+
+
+def _partial_tokens_note(result: dict[str, Any]) -> str | None:
+    """Which token sums are lower bounds, or ``None`` when every call reported its tokens."""
+    partial = result.get("partial_token_aggregates")
+    if not partial:
+        return None
+    names = ", ".join(sorted({entry["alias"] for entry in partial}))
+    return f"{names} leaves out model calls that did not report that count, so it is a lower bound"
 
 
 def _unusable_note(result: dict[str, Any]) -> str | None:
@@ -231,10 +247,19 @@ def query_cmd(
         raise SystemExit(2) from exc
 
     base = (capsule_dir or default_capsule_dir()).resolve()
+    live = sys.stderr.isatty()
     try:
-        result = run_query(
-            plan, base, use_cache=not no_cache, rebuild_cache=rebuild_index
-        )
+        try:
+            result = run_query(
+                plan,
+                base,
+                use_cache=not no_cache,
+                rebuild_cache=rebuild_index,
+                progress=_show_progress if live else None,
+            )
+        finally:
+            if live:
+                typer.echo("\r\x1b[K", nl=False, err=True)
     except QueryError as exc:
         typer.echo(f"Query error: {exc}", err=True)
         raise SystemExit(1) from exc
@@ -256,6 +281,7 @@ def query_cmd(
     for note in (
         _incomplete_tree_note(result),
         _mixed_currency_note(result),
+        _partial_tokens_note(result),
         _unusable_note(result),
     ):
         if note is not None:

@@ -475,7 +475,7 @@ Options:
     interrupted record a later append moved onto its own line) fails
     `nova validate` in `scores.jsonl`, `comments.jsonl`, `attestations.jsonl` and
     `lineage.jsonl` (the strict streams) and is an advisory warning
-    in any other stream. A full disk (`ENOSPC`,
+    in any other stream, which says that the record of the run is not complete. A full disk (`ENOSPC`,
     `EDQUOT`) while the capsule is written is reported in one line,
     `✗ nova capture stopped: No space left on device (errno 28) ...`, exit 1. See
     [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
@@ -527,8 +527,8 @@ Options:
     `status.imageID`), or `unresolved_reason` when none could be resolved. The
     digest is never taken from the tag. Inside a Slurm job (any runner), or with
     `--runner slurm`, `host.slurm` records the job id, array ids, partition,
-    cluster, node count and a hash of the node list, from an explicit `SLURM_*`
-    allow-list. Field list:
+    cluster, node count, a hash of the node list and, for a requeued job, the
+    restart count, from an explicit `SLURM_*` allow-list. Field list:
     [run-capsule.md](architecture/run-capsule.md#hostrunner-and-hostslurm-experimental-adr-0307).
 - `--runner-option KEY=VALUE` — runner-specific option, repeatable (e.g. `image=myorg/agent:latest` for `docker`, `extra_env=…` for the remote runners, `time=`/`walltime=` for the schedulers). Must contain `=` and a non-empty key, else exit 2. Keys each runner reads are listed in [operator-guide.md](operator-guide.md).
 - `--environment TEXT` — **experimental** ([ADR-0126](./decisions.md)). Deployment-environment tag recorded verbatim on the capsule as the additive optional `deployment_environment` field (with its provenance in `environment_source`): conventionally `production` | `staging` | `development` | `test`, or any custom string (e.g. `prod-eu`, `canary` — a value outside the conventional four warns but is accepted). Precedence: this flag > the `NOVAFABRIC_ENVIRONMENT` env var > the SDK `deployment_environment=` argument; if none is supplied both fields stay absent (read as `unknown`) and the manifest is byte-compatible with earlier capsules. Never inferred from host/branch/namespace. **Distinct from the `env.lock` technical environment** (ADR-0007) — this is a delivery-lifecycle label, not a reproducibility fingerprint. Example: `nova capture --environment production -- python agent.py`
@@ -889,6 +889,8 @@ Subcommands:
   session-wide cost ceiling.*
   `cost_unpriced_calls` counts the members' model calls with no recorded cost; when it
   is not zero the cost total is marked `partial` (works today).
+  `calls_without_total_tokens` does the same for the token total, which adds up the totals
+  that providers state; Anthropic, for one, states none (works today).
   `cost_unreadable_members` counts the turns whose `model-calls.jsonl` is present but is a
   link, is not a regular file or cannot be read; when it is not zero the cost total is marked
   `incomplete`. A turn with no `model-calls.jsonl` is not counted (works today).
@@ -1083,6 +1085,22 @@ and `extensions["io.novafabric.mcp_protocol_version"]` (sniffed from the
 upstream's `initialize` response). Verbatim JSON-RPC envelopes — request and
 response — are recorded; the proxy never rewrites bytes.
 
+**Which definition the tool had (experimental).** MCP gives a tool no version, so `tool_version`
+is `"unknown"` for every MCP call. `extensions["io.novafabric.mcp_tool_definition_digest"]`, from
+the hook and from both proxy transports, is a `sha256:` digest of the definition (name, description,
+schemas and every other field) from the last `tools/list` asked for before the call. A server that
+changes a tool under the same name changes the digest. The description and schemas are not stored, and
+secrets are redacted before the digest is taken. It is `"unknown"` when it is not certain which definition
+applied: the tool is not on the current list, or a listing asked for before the call failed, was over the
+recording limit, or had not been answered when the call was. Only the tool that is called is digested,
+beside the call, so a long list does not delay it. A definition over 64,000 characters, a tool name over
+256, or a digest not ready 50 ms after the call ended also reads `"unknown"`. In HTTP mode the proxy
+keeps one list for all its clients, so if the server offers them different definitions, the digest
+is that of the last one offered to any of them. [`nova diff`](#nova-diff-capsule-a-capsule-b)
+says when it differs between two runs. Replay does not compare it: in a mocked replay `list_tools`
+runs live, and the recorded result is served whatever definition the server offers now.
+A server name, server version or protocol version over 256 characters is cut to 256 and ends in `…`.
+
 **Status: experimental.** `resources/read`, `prompts/get`, and
 `sampling/createMessage` are forwarded but not recorded. Multi-upstream routing and
 config files are out of scope — one proxy invocation per upstream server.
@@ -1131,7 +1149,7 @@ stays 0. The same bytes delivered twice are not a conflict.
 
 The command writes files only. It does not touch a DuckDB or ClickHouse database; to fill a new
 one from the files, see
-[Events stored up to v0.123.0](collector-reference.md#events-stored-up-to-v01230).
+[Events stored up to v0.122.0](collector-reference.md#events-stored-up-to-v01220).
 
 Events without a parseable `run_id` are routed to the `_unattributed`
 partition, never dropped. A `run_id` comes from whoever published the event, so it
@@ -1634,6 +1652,9 @@ lists them under `not_checked`. The other ADR-0152 surfaces are **planned**, not
 the model group's provenance bind/show/verify, fingerprint pin, rlhf show, reconcile and
 poisoning list verbs, and a model walk under the lineage group.
 
+The same facet can name the [MLflow registered model versions](integrations/mlflow-registry.md) a run
+used (Python API only). These commands do not show them.
+
 ---
 
 ## Replay commands (v0.3)
@@ -1686,7 +1707,7 @@ Options:
 - **Policy gate.** Any of the three write-permitting rungs (`--allow-mutating`, `--allow-external-side-effects`, `--allow-unknown-mutation`), alone or combined, triggers the audited `replay_mutating` policy check before the replay starts, in every mode and with `--dry-run`. A deny, or a policy-engine error, refuses the replay before anything runs. `--allow-readonly` and no flag are not gated. *Since v0.106.0:* up to v0.105.0 only `--allow-mutating` triggered the check.
 - The four rungs drive the `--dry-run` report. In a `mocked` replay they gate the intercepted tool surfaces (MCP `call_tool`, `record.tool`, Google ADK tools through the tool plugin, and OpenAI Agents function tools and LangChain tools through their `wrap_tools`) in two places only — ADR-0306, experimental: under `--permissive` an unmatched call runs live only if its class is permitted (`none` always is; a `record.tool` call uses its declared class, an ADK tool the class `make_tool_plugin` declares, an Agents SDK or LangChain tool the class its `wrap_tools` declares, a LangChain or Agents SDK tool not passed through `wrap_tools` `unknown`), and a `replay.yaml` `allow: true` override re-executes a tool only if its class is permitted. They never stop a tool replay does not intercept.
 - `--permissive` — `mocked` and `intervention` (ADR-0300): do **not** fail on divergence, and **send** a model call that has no recorded answer instead of refusing it (each one is printed and counted). On a served SDK surface whose recordings are exhausted it gets an empty reply with a warning (the pre-ADR-0300 behaviour), unsupported model surfaces run **live**, an unmatched MCP, `record.tool`, ADK, Agents SDK or LangChain tool call runs live only if a ladder flag permits its mutation class — `--allow-unknown-mutation` for MCP, the declared class for `record.tool`, ADK, Agents SDK and LangChain tools — and never when `replay.yaml` says `allow: false` (otherwise it is refused and counted in `replay_contract.tool_calls_refused`), and unconsumed recordings are only reported. *Changed in v0.105.0 (ADR-0306 Q3):* `--permissive` alone used to run every unmatched MCP call live. Every divergence is still recorded in `replay_result.yaml` (`divergence_reason`, `replay_contract.divergences`) and `--permissive` is listed in `policy_flags_used`. Exit 1 with any other mode than `mocked` and `intervention`; in `intervention`, which gates no tool, it only lets model calls be sent.
-- `--refuse-undeclared` — `mocked` mode only, **experimental**, opt-in: a recorded model reply that asks for a function the capsule holds no result for is refused before the reply is served, so that function never runs. The replay ends `status: aborted` with `error.type: UndeclaredToolRefused` (exit `2`), naming the call. It covers the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, as before. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [undeclared functions](architecture/replay-modes.md#undeclared-functions-experimental).
+- `--refuse-undeclared` — `mocked` mode only, **experimental**, opt-in: a recorded model reply that asks for a function the capsule holds no result for is refused before the reply is served, so that function never runs. The replay ends `status: aborted` with `error.type: UndeclaredToolRefused` (exit `2`), naming the call. It covers the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, is named in a `[LIVE] tool call (undeclared: NAME)` line, and the fidelity verdict is not `faithful` (experimental). It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [undeclared functions](architecture/replay-modes.md#undeclared-functions-experimental).
 - `--allow-request-changes` — `mocked` mode only, **experimental**: a replayed model request whose model or messages differ from the recorded one is only reported (advisory `model_request_content` check and a `warning:` line). Without it such a request is the divergence `model_request_mismatch`: the recorded response is served, and the replay ends `status: failure` (exit `1`, verdict `diverged`). Messages that differ only in text written like a date or a time of day are noted (`request changed: time values only`), not failed — a heuristic. Use it when you changed a prompt or model on purpose. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
 - `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it means: it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. When `replay_contract.network_observation_coverage` is not `complete` (a child that could not report in, a request made through `grpc` or `uvloop`, a Unix socket) the verdict is never `faithful`, because the live-call count is then a lower bound: exit `4`, with the reason printed. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
 - `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only a private copy of the working directory and a temporary directory of the replay writable (the directory you run from is **not written**; the workload's outputs are discarded with the copy, and a directory over 100,000 entries or 2 GiB is refused with `check: workspace`); served model/tool calls still work. Reads are not limited: the command can read any file your user can, outside the masked directories. Nor is the environment: the command gets all of your variables, API keys included, except `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and `DOCKER_HOST` (a server replay is limited to what its program needs; see the [server administration guide](ops/server-admin-guide.md)). The file-effects check reads only that copy: a recorded file anywhere else, or behind a symbolic link, is not compared. Under bubblewrap, `strace` (when installed and able to trace the sandbox) counts from outside it the IPv4/IPv6 `connect()` calls that failed with `ENETUNREACH`, `EHOSTUNREACH`, `EACCES` or `EPERM` (`counting: strace`, `connections_blocked`, ADR-0367); `EINPROGRESS`, `ECONNREFUSED` and a blocked UDP `sendto` with no `connect()` are not counted. Otherwise, and under Landlock, `counting` is `none` and the count is `null`, never 0. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir; permissions, ownership, timestamps and extended attributes of the user's files **can still be changed**). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`, or an adapter capsule records a working directory other than the one you run `nova replay` from) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
@@ -2110,6 +2131,24 @@ that used the same version is not a change. An asset whose version is `unknown` 
 listed in `assets_not_comparable`, not reported as equal. This compares what each run recorded; it
 does not show that the recorded text reached the model or that a file was read.
 
+**MCP tool definitions** *(experimental)*. When both runs called the same MCP tool (same server name
+and tool name), the report says whether the
+[definition the server had offered](#nova-mcp-proxy-experimental-v05x) differs. This is information: it is
+not counted, and it changes neither the exit code nor `has_changes` or `complete`. The `json` report adds
+`tool_definitions` with `changed`, `same` and `not_known`. A tool is `not_known`, never `same` or
+`changed`, when a run recorded no digest for it (an older capsule, or no listing before the call), when
+the server gave no name, or when a side is a replay capsule, whose records are copies of the original
+run's. `unknown_calls` counts the calls of a listed tool without a digest.
+
+**Skill files** *(experimental)*. When both runs recorded the same asset and checked its file with
+[`record.skill`](python-api.md#recordskillref-path), the report says whether the file differs, also when
+the registry version is the same. This is information, as for tool definitions: it changes no count, exit
+code, `has_changes` or `complete`. The `json` report adds `skill_files` with `changed`, `same` and
+`not_known`, and in `statuses` what each run said of its file against its registry. A file is `not_known`,
+never `same` or `changed`, when a run holds no digest for it: the file was missing or could not be read,
+or the run recorded the asset without checking a file. The digest is of the raw bytes, so other line
+endings alone make a file `changed` while both runs say `match`.
+
 Environment gating, as run against a temporary `NOVAFABRIC_HOME` (capsule A captured with
 `--environment production`, B with `--environment staging`):
 
@@ -2131,7 +2170,7 @@ $ echo $?
 
 Options:
 - `--output-format {text,json,github-annotation}` — output format (default: `text`). Applies to capsule and `name@version` asset diffs alike. Tab-completion available via `nova --install-completion`.
-- `--json` — exactly `--output-format json`, in every mode (capsule, `name@version`, `--media`, `--significance`). Combined with an explicit `--output-format text` or `github-annotation` it is a usage error (exit `2`). `--media` and `--significance` take `text` or `json` only; `--output-format github-annotation` with either is a usage error.
+- `--json` — exactly `--output-format json`, in every mode (capsule, `name@version`, `--media`, `--significance`, `--cycles`). Combined with an explicit `--output-format text` or `github-annotation` it is a usage error (exit `2`). `--media` and `--significance` take `text` or `json` only; `--output-format github-annotation` with either is a usage error.
 - `--assert-no-regressions` — exit 1 if the comparison finds any difference (a changed, added or removed entry in any section); the CI gate. See the exit codes below
 - `--group-by variant` — **experimental** ([ADR-0116](./decisions.md)). Group the two capsules by their **recorded** A/B-variant attribution — the `(experiment_id, variant_id)` of the optional `variant` block — and label the diff as cross-arm (different groups) or within-arm (same group). A capsule without a `variant` block groups under `(no variant)`. Read-only over recorded facts: this never assigns variants and never mutates a capsule. Capsule paths only; `text`/`json` output only (`json` wraps the report in `{variant_groups, cross_arm, diff}`).
 - `--group-by environment` — **experimental** ([ADR-0126](./decisions.md) P2). Group the two capsules by their **recorded** `deployment_environment` (the typed top-level field set by `nova capture --environment` / `NOVAFABRIC_ENVIRONMENT`) and label the diff cross-environment or within-environment. A capsule with no value — or one violating the `^[A-Za-z0-9._:-]{1,64}$` rule — groups under `(no environment)`; nothing is inferred. `json` wraps the report in `{environment_groups, cross_environment, diff}`. Same restrictions as `--group-by variant`.
@@ -2173,6 +2212,12 @@ differ" from "there was nothing to compare" tests for `1` and `2`. Before ADR-03
 unresolvable capsule ref or unknown asset ref exited `1`, the same code as a difference. The
 same table is printed by `nova diff --help`. `--graph-shape`/`--assert-same-shape` only append
 a block; without them, no graph-shape output appears.
+
+When `--assert-no-regressions` exits `1`, one line on stderr names what differed, for example
+`failed: the two sides differ in outputs (1 changed)`. With `json` that is in the document
+instead: `assert_no_regressions` has `result` (`pass`, `fail` or `cannot_compare`), `failed_on`
+(each section with its `changed`, `added` and `removed` counts) and, for `cannot_compare`,
+`reason`. The key is present only when the gate flag was given.
 
 The `json` report carries the gate's verdict as a top-level boolean `has_changes`, so a CI step
 that keeps `diff.json` does not re-derive it from the counts. `has_changes: false` only means that
@@ -2560,6 +2605,11 @@ A `cost` aggregate over calls recorded in more than one currency is `null` (noth
 converted); the table warns on stderr and the JSON adds `mixed_currency_aggregates`
 (`alias`, `group`, `currencies`). Group or filter so each group holds one currency to
 get figures (works today). A cost with no currency is read as USD.
+
+A sum of `prompt_tokens`, `completion_tokens` or `total_tokens` leaves out the model calls
+that did not report that count: the table warns on stderr and the JSON adds
+`partial_token_aggregates` (`alias`, `group`, `calls_without_tokens`). A call with only one
+of its two counts has no `total_tokens` (works today).
 - `--since 7d|24h|P30D|<RFC 3339>` / `--until <RFC 3339>` — time window over the
   capsule `created_at` (since inclusive, until exclusive; default: all history → now).
   A window whose `since` is not before its `until` is refused (exit 1, "empty time
@@ -2582,6 +2632,7 @@ get figures (works today). A cost with no currency is read as USD.
 re-parsed only when it has actually changed, which is worth roughly **5×** on the
 scan (measured: 1841 ms → 375 ms at 10,000 capsules). Two things follow:
 
+- On a terminal, `nova query` shows "indexing N of M runs" on stderr while it adds new runs to its index.
 - `nova query` **writes to `$NOVAFABRIC_HOME/query-index.db`**. It is a command
   that previously wrote nothing at all, so this is called out rather than left to
   be discovered. **Your capsules are still never written to** — they are signed
@@ -4767,8 +4818,8 @@ Options:
   and the request went to the next TSA in the list.
 - `--timestamp-optional` — if the TSA is unreachable or refuses, log a warning and still
   write the bundle; the reason is recorded in `manifest.json` as `timestamp_failure_reason`.
-- `--with-custody` (experimental, ADR-0095) — embed the FRE-902(14) court-admissibility
-  blocks (`chain_of_custody` + `self_authentication`, additive optional `$defs` on
+- `--with-custody` (experimental, ADR-0095) — embed the custody blocks
+  modelled on FRE 902(14) (technical material only; a court decides admissibility) (`chain_of_custody` + `self_authentication`, additive optional `$defs` on
   `evidence-bundle.schema.json`) in the bundle manifest, built from the hash-chained
   audit log + capsule Merkle root. Invariant I3: unwitnessed fields are `null` +
   `operator_declared`, never fabricated.
@@ -4954,7 +5005,9 @@ comes from the capsule's `capture-health.json`. An empty map means no drop was
 
 A `capture-health.json` that is present but is not a drop report makes the
 command fail (exit 2) rather than assert no drops. `event_counts` covers every
-JSONL stream capture writes, and counts lines, not logical calls. `nova verify`
+JSONL stream capture writes, and counts readable lines, not logical calls. A line that is
+not a JSON object is a record nobody can read: it is counted in `unreadable_counts`, per
+stream, and a safety case that rests on such an assertion is contested. `nova verify`
 checks that sealed bytes are unchanged; it does not check completeness.
 
 **Coverage report** (`--coverage`, experimental). Prints JSON with
@@ -4976,12 +5029,54 @@ an import cannot show however many spans arrived: calls the agent did not export
 its process, its machine and environment (`env.lock` describes the importing
 machine), files and network connections. It is empty for every other capture mode,
 which means nothing is stated, not that nothing was missed. The report is not signed
-(`--coverage` with `--key` exits 2), and it does not query MLflow or any other
-platform.
+(`--coverage` with `--key` exits 2), and it queries no other platform unless you
+add `--mlflow-run`.
+
+**Comparison with an MLflow run** (`--coverage --mlflow-run ID --mlflow-uri URI`, experimental;
+tested with stand-in clients, and from the source tree against one MLflow 3.19.0 server). Adds an `mlflow` object to the report,
+with one entry per item:
+
+```bash
+nova evidence completeness <capsule> --coverage \
+  --mlflow-run <mlflow-run-id> --mlflow-uri http://127.0.0.1:5000
+```
+
+| `item` | Capsule | MLflow |
+|---|---|---|
+| `capsule_run_id`, `capsule_digest` | its own | the tags `link_run` or `publish_run` wrote |
+| `outcome` | `status` | run status; only success against no success |
+| `git_commit` | `git.commit_sha` | tag `mlflow.source.git.commit` |
+| `model_calls` | logical model calls | `LLM`, `CHAT_MODEL` and `EMBEDDING` spans; one directly inside another counts once |
+| `tool_calls` | tool call records | `TOOL` spans |
+
+| `state` | Meaning |
+|---|---|
+| `same`, `different` | Both sides hold a value |
+| `missing` | The sides in `sides` were read and hold nothing. It does not show that nothing happened |
+| `not_readable` | The sides in `sides` could not be read in full; `reason` says why, for example `unauthorized`, `redirected`, `trace_spans_unavailable`, `trace_span_count_unknown` (MLflow recorded no span count), or `records_lost` in the capsule |
+| `not_comparable` | Both were read, but do not mean the same thing; see `reason` |
+
+`mlflow_run` says whether the run was `found`, `deleted`, `not_found` or why it was not read. Spans
+without a type are counted in `mlflow_untyped_spans` only. The exit code is 0 whatever the
+states are, and 2 when nothing could be compared: a missing option, a bad run id, no `mlflow`
+package, or a capsule whose seal does not verify. Limits:
+
+- You state that the run and the capsule describe one execution. Tags can be edited by anyone who
+  can write to the run.
+- Equal counts do not show that the same calls were recorded, nor that either side is complete.
+- Traces of the run are searched in every experiment you may see. One in an experiment that is hidden
+  from you is not counted, and nothing says so.
+- A redirect is not followed, and a SQLite file that does not exist is refused.
+- It only reads. To count spans, MLflow sends them, with any prompts in them, to this process; only
+  counts are kept. The limit is 1000 traces.
+- `MLFLOW_TRACKING_URI` is not read. The address is reported without its credentials, but a password
+  on the command line can be seen by other users: let the `mlflow` client read
+  `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD` instead.
 
 Options:
 - `--key PATH` — unencrypted PEM-encoded ed25519 private key; when given, output is a DSSE-signed in-toto envelope (predicate types `novafabric.io/{completeness,criterion-binding,reperformance}/v0`). `attest-replay` always requires it. A passphrase-protected key is refused with exit 1 and a "passphrase-protected" message, as is every other command's `--key`; there is no passphrase option.
 - `--coverage` — `completeness` only, experimental: print the coverage report above instead of the assertion.
+- `--mlflow-run ID`, `--mlflow-uri URI` — `completeness --coverage` only, experimental: also compare the capsule with this MLflow run (above). Needs the `mlflow` package.
 - `--profile ID|PATH` — audit profile (`eu-ai-act-high-risk`, `gdpr`, `iso42001`, `nist-ai-rmf`, `scientific-reproducibility`, `soc2-type2`, or a YAML path).
 - `--mode {mocked,forensic,semantic,exact}` — replay mode for `attest-replay` (default `mocked`); the verdict is recorded separately from the mode: `semantic-match` or `mismatch` when a `mocked` replay's fidelity check compared the replay with the recording, `not-compared` when nothing was compared (`exact`, `forensic`, `semantic`, `intervention`, or a `mocked` replay whose comparison did not complete); records signed earlier may carry `exact`. Exit 2 on `mismatch`. `--mode exact` re-executes nothing: it records whether the recorded run meets the exact-replay preconditions (`exact_eligible`) and compares no output. An ineligible or unassessed run is refused with exit 1 and nothing is signed (`NotAttestableError`). In `mocked` mode a capsule whose seal does not verify is not replayed, and nothing is signed (ADR-0332, experimental).
 - `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` is `BIT_EXACT`, `BOUNDED_EQUIVALENT` or `NON_DETERMINISTIC` (no determinism guarantee established; not a finding that the run is nondeterministic). This command measures no digest pair or metric against the original run, so the certificate it signs is `NON_DETERMINISTIC` with the reasons recorded. `BIT_EXACT` needs a `comparison` block that the signer re-derives from the original capsule and the replay capsule of a re-executing replay, and refuses if they do not produce it. The comparison covers the exit code, the output streams and the recorded model-call, tool-call and file-effect files (exact bytes) of two capsules whose seals verify, and needs recorded output on at least one side; it covers only what the capsules record. A `match` of `exact` or `semantic-match` is signed only with its comparison. `BOUNDED_EQUIVALENT` is not issued because no replay mode measures a metric the signer can re-derive. Certificates signed earlier verify as before. The pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`) are recorded for every certificate; a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) also precludes `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`; on a sealed capsule, an existing checkpoint is cited only if the seal covers it.
@@ -5134,7 +5229,8 @@ Options:
 statement records its capsule's seal not to cover), `members_signed`,
 `unsigned_members`, `member_problems`, `signer_fingerprints`, `signer_pinned`,
 `signer_trusted` (`null` without `--public-key`) and `timestamp` (`present`, `chain_checked`,
-`chain_ok`). A bundle holding a capsule whose
+`chain_ok`). A bundle that says it is a selection adds `scope_note` and, when it holds
+`selection.json`, `selection` ([export-selection](#nova-evidence-export-selection-experimental)). A bundle holding a capsule whose
 [capture stopped part way](./architecture/run-capsule.md#if-a-capture-stops-part-way) adds
 `capture_incomplete: true` and `errors` (one line per such capsule copy); both are absent
 otherwise. A bundle that cannot be verified at all (not a ZIP, not found, an unreadable
@@ -5393,6 +5489,7 @@ SLSA provenance). Gives the same verdict a third party gets from stock
 ```bash
 nova verify-envelope bundle.dsse.json --key seal.pub.pem      # public-key PEM
 nova verify-envelope capsule.intoto.json --key seal.key       # private-key PEM also accepted
+nova verify-envelope handover.json --key signer.pub.pem --bundle evidence.zip --format report
 ```
 
 Options:
@@ -5478,9 +5575,22 @@ The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.ai/incident-handover/v0`): the record's id, classification, severity,
 status, times and run ids, marked `operator_asserted`; each bundle's file name, SHA-256,
 run ids, `signer_trust`, `signer_fingerprints` and `seal_notes`; `runs_without_evidence`;
-`runs_with_unanchored_evidence`; `cause: not_stated`; and `does_not_prove`. The title and
-history of the record are left out, and none of a bundle's records are copied. The
-classification and run ids are signed as typed, and are not scanned for secrets.
+`runs_with_unanchored_evidence`; `cause`; `text_sources`; and `does_not_prove`.
+The title and history of the record are left out, and none of a bundle's records are copied.
+
+Before signing, the secret scanner reads the incident id, the classification, the run ids, the
+bundles' file names, run ids and seal notes, the links and the cause. A match exits 1 and writes
+nothing; the error names the field and the rule, never the value. The scanner does not catch every
+secret, so read what you sign. It can also refuse a value that is no secret: a run id or
+classification of exactly 64 hex digits matches the `together-api-key` rule (`sha256:` in front of
+them does not).
+
+**NovaFabric states no cause.** Without `--cause` (below) the field `cause` is `not_stated`. Some
+fields still hold words that somebody wrote, and those can name one: a classification
+`caused_by_vendor`, a bundle named `root-cause.zip`, a link, a seal note. `text_sources` names each such field and whose words it holds: `operator_asserted` (who
+typed the record, named the file or added the link) or `bundle_signer_asserted` (the key in that
+bundle's `signer_fingerprints`). Read a cause found there as that party's claim: nothing checked
+it. `nova verify-envelope` says so for every such handover.
 
 A bundle carries the key that checks its own signature, so verifying it does not show who
 signed it. The command applies the evidence trust list `nova serve` uses
@@ -5512,22 +5622,118 @@ claim, not evidence.** The signature shows that the key holder wrote that text; 
 it, and nothing shows that the target exists, that an approval was given, or that a retest
 passed. `nova verify-envelope` prints the links with that limit. `REF` is one word of at most
 2048 printable ASCII characters; a URL with a query string or a user name, and a value the
-secret scanner matches, are refused (the scanner does not catch every secret). Without
-`--link` there is no `links` field.
+secret scanner matches, are refused. Without `--link` there is no `links` field.
+
+`--cause TEXT` signs a cause in your words, always as your claim, with one of two bases:
+
+```bash
+nova incident handover inc-0123abcd4567 --bundle evidence.zip --key signing_key.pem \
+  --cause "the retry limit was removed" --output handover.json      # a hypothesis
+nova incident handover inc-0123abcd4567 --bundle evidence.zip --key signing_key.pem \
+  --link retest=run-after-fix --cause "the retry limit was removed" --cause-basis supported \
+  --cause-evidence bundle=evidence.zip --cause-evidence link=run-after-fix \
+  --output handover.json
+```
+
+| `--cause-basis` | Meaning |
+|---|---|
+| `hypothesis` (default) | You suspect this cause. `--cause-evidence` is optional |
+| `supported` | You say that evidence supports it. At least one `--cause-evidence` is required |
+
+`--cause-evidence KIND=REF` (repeatable, at most 100) must name something in this handover:
+`bundle=` the file name of one bundle, `run=` a run that one of the bundles holds, or `link=` the
+`REF` of a `--link`. Anything else is refused, and so is a linked run that no bundle covers. The
+text is one printable line of at most 1000 characters.
+
+The handover then holds `cause: operator_asserted` and `stated_cause` with `text`, `basis`,
+`evidence` and `source: operator_asserted`. **`supported` is your word, not a result.** NovaFabric
+checks that the evidence is named here, never that it supports the cause. `nova verify-envelope`
+prints the cause with its basis and "not checked", and never turns one basis into the other. If a
+handover from another tool says `supported` without evidence it holds, it says that too; the exit
+code stays 0, because the signature is valid.
 
 The recipient needs no incident database and no network:
 
 ```bash
 nova verify-envelope handover.json --key signer.pub.pem --expected-key-id sha256:<id>
-sha256sum evidence.zip          # compare with the digest inside the handover
+nova verify-envelope handover.json --key signer.pub.pem --expected-key-id sha256:<id> \
+  --bundle evidence.zip                       # are these the files the signer named?
 nova verify evidence.zip --public-key signer.pub.pem
 ```
+
+`--bundle` (repeatable, one file each) compares the files you received with the ones the
+handover names, by SHA-256. The command exits 1 unless they are all of them and no other, and
+says for each file:
+
+| Shown | Meaning |
+|---|---|
+| `match` | The file the signer named. A file that was only renamed matches too, and its signed name is shown |
+| `changed` | A file with a signed name and other content |
+| `missing` | Named by the signer and not given, or no such file |
+| `not named` | Not in this handover: added later, a bundle of another incident, or given twice |
+| `link` | A symbolic link, which is not followed |
+| `unreadable` | A folder, a pipe, or a file that cannot be opened |
+
+Without `--bundle` it prints `bundle files: not checked` and the exit code says only whether the
+signature is valid. It never looks inside a bundle; `nova verify` does.
+
+`--format report` prints the handover as plain text instead: what is stated and by whom, the cause
+if one is claimed, what was checked now and what was not, and what all this does not prove. The
+limits are NovaFabric's own text, so a signer cannot leave them out. Both options need an incident
+handover; on another envelope they exit 1.
 
 The signature does **not** show why the incident happened, that the record is true or
 complete, that no other evidence exists, or when it was signed. Without
 `--expected-key-id`, obtained from the signer separately, it does not show who signed.
-`verify-envelope` checks the signature only; comparing the digests is the recipient's step.
 The `--public-key` line applies when one key signed both the bundle and the handover.
+
+#### nova evidence export-selection (experimental)
+
+Hand over some of the runs in scope as one Evidence Bundle that says what it leaves out.
+
+```bash
+printf '%s\n' <run-id> <run-id> <run-id> > runs.txt        # every run in scope
+nova evidence export-selection path/to/capsule-a path/to/capsule-b \
+  --population runs.txt --key signing_key.pem --output handover.zip \
+  --exported-by "A. Tester" --authority "review request 12"      # both optional
+```
+
+The bundle is an ordinary Evidence Bundle with one more file, `selection.json`: the run IDs it
+holds, the run IDs it leaves out, the three counts, `export_statement` and `does_not_prove`. The
+bundle's
+`README.md` starts with the same sentence. The signed members statement covers both, so removing
+or editing either fails verification. The recipient needs the ZIP and your public key, and no
+server, database or network:
+
+```bash
+nova verify handover.zip --public-key signer.pub.pem
+```
+
+For a bundle that leaves runs out, `nova verify` ends with `PASSED — PARTIAL hand-over` and the
+counts, and names up to 20 of the runs left out; `--json` adds `scope_note` and `selection`
+(`partial`, `listed`, `held`, `left_out`, `left_out_run_ids`, `export_statement`). The exit code is 0, because the
+files are sound: **read `selection.partial`, not only `valid`.** Verification fails when the runs
+listed as held are not the runs the bundle signs, a run is listed twice, the counts do not match
+the lists, or the file has a field this version does not know.
+
+- Every capsule must be in `--population`; otherwise the command exits 1 and writes nothing. A
+  repeated run ID and an empty list are refused too. The limit is 100,000 listed runs.
+- **The recipient sees the ID of every listed run**, also of those left out. Leave a run out of
+  the file if its ID must not be shared; then the bundle does not say that it exists.
+- `--exported-by` and `--authority` record who exports and what allows it, in your words. They are
+  signed and shown as **"stated by the exporter, not checked"**, or as "not stated". The command
+  checks no permission: only the export policy below can refuse. Each is one printable line of at
+  most 200 characters, and a text that looks like a secret is refused. The recipient sees both.
+- `--require-seal` and `--allow-unsafe-skips` mean what they do for `nova export-evidence`. The
+  export policy applies in the same way. `--timestamp`, `--with-custody` and `--include-derived`
+  are not available here.
+
+What it does **not** show: that the list is every run that happened, why a run was left out, that
+the runs held are representative, that the export was authorized, or that the runs belong to one
+tenant. A bundle with no `selection.json` says nothing about what was left out: every bundle from
+`nova export-evidence` is one. A bundle exported from the dashboard's evidence cart is reported as
+a `Curated set`. NovaFabric releases from before this command verify a partial bundle and print
+`PASSED` without the word PARTIAL; the bundle's `README.md` still says it.
 
 #### nova evidence sample-index and verify-sample (experimental)
 
@@ -5547,8 +5753,14 @@ each with `nova export-evidence`, then run the command again with one `--bundle`
 The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.ai/audit-sample-index/v0`): the selection method, **every listed run
 ID** (including those not sampled), the counts, each sample's bundle file name and SHA-256,
-and `does_not_prove`. Nothing is copied out of a bundle. The seeded sample is the first N
+and `does_not_prove`. The seeded sample is the first N
 run IDs ordered by `sha256(seed NUL run_id)`.
+For each run with a bundle, `recorded` repeats four fields of its signed `capsule.yaml`:
+`started_at`, `finished_at`, `capture_mode` and `capture_level`. An absent field is `not recorded`;
+one that holds something else than a time or a short name is `recorded, but not usable`. **Native
+captures do not record a capture level today**, so it is `not recorded` for them; imported runs
+have one. Nothing else is copied out of a bundle. `verify-sample` prints the fields and reports
+`INVALID_SEAL` when they differ from the bundle's signed capsule.
 Whoever receives the index therefore sees the IDs of the runs that were not sampled; leave a
 run out of the population if its ID must not be shared.
 
@@ -5558,7 +5770,7 @@ nova evidence verify-sample sample-index.json --bundle-dir bundles/ \
 ```
 
 The public key must reach the reviewer separately from the files. Each run is one of
-`VALID`, `INVALID_SEAL` (bytes or signed content changed), `UNSIGNED`, `MISSING` (the named
+`VALID`, `INVALID_SEAL` (bytes or signed content changed, or `recorded` differs), `UNSIGNED`, `MISSING` (the named
 bundle is not there), `INCOMPLETE` (the capture stopped part way), `UNVERIFIABLE` (unpinned
 signer, unreadable or partly signed bundle) or `NOT_OBSERVED` (the index records no bundle).
 The command exits 0 only when every sampled run is `VALID`.
@@ -8589,8 +8801,65 @@ when the audit check is skipped, and must also fit the policy.
 bundle_store=…)` gathers, for a person to read, the seal verification of both capsules, the
 `nova diff` counts and the approver these five checks accepted. Nothing is compared when a capsule
 is missing or fails verification (`diff.status` is `not_compared`). Everything absent or unverified
-is listed in `gaps`; `not_assessed` names what it does not look at (evaluation results, lineage,
-risk policy). It gives no pass/fail verdict, approves nothing and writes nothing.
+is listed in `gaps`; `not_assessed` names every signal it has no answer for. It gives no pass/fail
+verdict, approves nothing and writes nothing.
+
+It can also join existing records about **one model version** (offline; no registry is contacted):
+
+```python
+import json
+from pathlib import Path
+
+from novafabric.promote.dossier import build_dossier
+from novafabric.promote.dossier_signals import EvaluationQuery, ModelVersionQuery
+
+dossier = build_dossier(
+    Path("path/to/candidate"),
+    Path("path/to/baseline"),
+    model_version=ModelVersionQuery(
+        "credit-risk",
+        "3",
+        envelope=json.loads(Path("model-version.dsse.json").read_text()),
+        public_pem=Path("path/to/public.pem").read_bytes(),
+    ),
+    evaluation=EvaluationQuery("<baseline_id>", "<candidate_id>", "exact_match", "higher-better"),
+)
+print(json.dumps(dossier.as_dict(), indent=2))
+```
+
+| Field | Record it reads | Leaves `not_assessed` when |
+|---|---|---|
+| `model_version` | The [signed model-version statement](integrations/mlflow-registry.md) | It verifies with your key, matches the candidate capsule and names this version (`attested`) |
+| `evaluation` | The [evidence gate](#nova-eval-evidence-gate-experimental) over two experiments | The candidate capsule is one of the experiment's items, and the gate says `PASS_CANDIDATE` or `FAIL` |
+| `tool_schemas` | The [schema verdict](#nova-validate-path) capture recorded for each tool call | Every call has a verdict for its arguments and its result, under a verified seal |
+| `tool_permissions` | `tool-permission-events.jsonl` of the candidate, which only your own code writes | Never |
+| `lineage` | The inputs in `assets.jsonl`, compared with `lineage_store=LineageStore(read=True)` (from `novafabric.lineage`) | Never |
+| `human_review` | Human scores of the candidate, such as those from [`nova annotate`](#nova-annotate-experimental-adr-0118) | At least one is recorded, favourable or not |
+
+Prompt and model lineage, and risk policy and tool behaviour rules, are always in `not_assessed`,
+however good the scores are. Lineage records only the inputs a run declared, so a prompt or model that
+was never declared leaves no trace. A permission decision names a tool, not one call of it, so the
+records cannot show that every call was decided.
+
+**Counts.** `evaluation`, `tool_schemas`, `tool_permissions` and `lineage` have `counts`. The four are
+never added together, and no rate is given:
+
+| Signal (unit) | `passed` | `failed` | `unevaluable` | `missing` |
+|---|---|---|---|---|
+| `evaluation` (item) | Score is true | Score is false | The item errored, the metric cannot be judged, or its capsule does not support the score | No score or capsule, or only the baseline ran it |
+| `tool_schemas` (two per call: arguments, result) | Valid | Not valid | A schema is declared and gave no verdict | No schema is declared |
+| `tool_permissions` (decision) | Allowed, with the approval it needed | Refused, or allowed without that approval | Undecided, malformed, or for another run | Calls that ran beyond the decisions that let that tool run (at least this many) |
+| `lineage` (declared input) | The store holds it too | Only the store holds it | It resolved to no version, or the line is unusable | The store does not hold it |
+
+A refused tool call counts as `failed` even if the refusal worked: the run asked for something its
+policy forbids. For `lineage`, `passed` means that the two records agree, not that the input is good.
+`model_version` and `human_review` have no counts: the first is one answer, and a human score does not
+say whether true is good.
+
+Limits: `attested` is the signer's own statement, and the weights are not identified. The approval
+covers the candidate capsule, not the experiment's other items. Reviewer names are as recorded; the
+signatures of `nova annotate` are not checked, and text values are left out. Only `approval` says who
+approved: neither `PASS_CANDIDATE` nor a human score is an approval.
 
 ---
 
@@ -8793,7 +9062,7 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 | Verdict | When |
 |---|---|
 | `FAIL` | A capsule was altered (for example `evidence_modified`, `signature_invalid`, `seal_removed`), or the ADR-0080 gate finds a significant regression |
-| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the metric on every item on both sides, or enough items to decide |
+| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the calibration of a judge that made a score, the metric on every item on both sides, or enough items to decide |
 | `PASS_CANDIDATE` | None of the above, the gate answers `accept_h0`, and the observed pass rate is at least `--p0` |
 
 `PASS_CANDIDATE` is not an approval: a person decides whether to promote.
@@ -8806,9 +9075,15 @@ Options: `--metric` and `--direction higher-better|lower-better` (both required)
 `nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
 which no seal covers. It gives `UNKNOWN` unless you pass `--accept-unsigned-scores`.
 
+**Scores from a judge** (experimental). A score whose source is `judge` gives `UNKNOWN`
+(`judge_calibration_unknown`) unless the [evaluator card](#nova-eval-card--nova-eval-score-experimental) it
+names is in the local registry; a judge card cannot be registered without a calibration. The gate
+does not say whether the calibration is good enough, and it does not check the card's signature
+(`nova eval card verify` does).
+
 **Not covered:** only boolean, higher-is-better metrics are judged (anything else is `UNKNOWN`);
 experiment records are not signed; a seal is checked as `nova verify` checks it, so without a
-pinned CA it does not say who signed; judge calibration and the score's subject are not checked;
+pinned CA it does not say who signed; the score's subject is not checked;
 no MLflow call is made.
 
 ### nova eval cost \<document\>
@@ -9376,6 +9651,45 @@ Exit codes: `0` (rendered, whatever the classifications — it reports, it does 
 FIFO, directory or a file the process may not read; it is never followed — or `--perceptual`
 with no decoder available). An absent `model-calls.jsonl` is a capsule with no media parts.
 
+### nova diff --cycles (experimental)
+
+> **Experimental.** Compares two signed [assessment cycles](assessment-cycle-diff.md), for example
+> two quarters before a yearly renewal. It verifies both cycle files and every Evidence Bundle they
+> list first. It is an internal comparison, not an audit result or a certification.
+
+```bash
+nova diff --cycles q1.json q2.json \
+  --previous-bundles q1-bundles/ --current-bundles q2-bundles/ \
+  --public-key signer.pub.pem [--json]
+```
+
+The first argument is the earlier cycle. Options:
+- `--previous-bundles PATH`, `--current-bundles PATH` — an Evidence Bundle of the earlier or later
+  cycle, or a directory whose `.zip` files (not those in subdirectories) are its bundles. Required,
+  repeatable. Give every bundle the cycle lists and no other. A `note:` line on stderr names what
+  else is in the directory and was not read, for example `X.ZIP` (at most 10 names, then a count).
+- `--public-key PEM` — a public key allowed to sign a cycle file. Required, repeatable.
+- `--bundle-key PEM` — a public key allowed to sign a bundle. Repeatable; without it the
+  `--public-key` keys are used. Give one Ed25519 key per file. Every key file is loaded first, and
+  one that holds no such key is refused even if another key verifies.
+- `--json` (or `--output-format json`) — the comparison as JSON, with `equivalent`: `true` only when
+  there is no change, no gap and nothing unknown.
+- `--assert-no-regressions` — set the exit code from the result, as below.
+
+The bundle and key options without `--cycles` are a usage error. So is `--cycles` with any option of
+another mode, such as `--media`, `--perceptual`, `--significance`, `--baseline`, `--metric`,
+`--group-by`, `--graph-shape` or `--output-format github-annotation`.
+
+Two files with the same cycle ID are compared, and `same_cycle_id_in_both` is listed as unknown.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | The cycles were compared. With `--assert-no-regressions`: they are equivalent |
+| `1` | `--assert-no-regressions` only: a change or a gap is listed |
+| `2` | Nothing was compared: a file cannot be read, a key is not an Ed25519 public key, a signature, signer or bundle does not verify, a bundle is missing or not listed, the systems differ, the order is wrong, or a usage error. One `error:` line is on stderr and nothing on stdout. Or, with `--assert-no-regressions`, no change or gap is listed but something is unknown or not comparable |
+
 ### nova diff --significance (experimental)
 
 > **Experimental — NF-007, [ADR-0099](./decisions.md); extends
@@ -9611,6 +9925,14 @@ Register a new immutable prompt version. The version number auto-increments per 
 re-registering identical content is idempotent (the existing version is returned, no new row).
 Prints the replay-verifiable frozen reference.
 
+**Invisible characters** (works today): when the text holds characters that a person cannot see
+but a model reads, the command prints one warning on stderr with their number, their code points
+and the first line, never the text. It registers the text as it is and exits `0`. It looks for
+zero-width and other invisible format characters, bidi controls, tag characters and runs of
+variation selectors. Those that Persian, Arabic, Hindi, Thai and similar text or an emoji needs are
+not reported. Comments and look-alike letters are not searched, so no warning does not mean that
+the text is safe.
+
 A version number is never reused. The next number is one past the highest the registry has
 ever issued for that `prompt_id`, counting unregistered versions from the status history, so
 `prompt:<id>@<n>` keeps naming the content it named when it was first registered. A number
@@ -9637,6 +9959,8 @@ Options:
 Fetch one version (latest when `@<version>` is omitted), frozen to version + content hash. The
 printed `ref:` line is the exact `prompt:<id>@<version>+sha256:<hex>` form a Run Capsule
 records. `--json` prints the raw record.
+On a terminal, the invisible characters that `prompt register` warns about are spelled as escapes,
+for example `\u200b`; in a pipe or a file, use `--json` for the exact text.
 The content hash is recomputed first: if the stored content no longer matches it, the command
 exits `1`. So do `prompt diff`, `prompt compose`, re-registering the same content and reference
 resolution (works today). `prompt list` and `history` print the recorded hash without recomputing it.
@@ -9982,21 +10306,27 @@ Smart routing:
   [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
   A capsule-root JSONL stream whose last line is a partial record fails as well
   (`✗ <stream>: the last line is a partial record ...`). A whole line that is not
-  valid JSON depends on the stream (**works today**): in `scores.jsonl`,
+  a JSON object depends on the stream (**works today**): in `scores.jsonl`,
   `comments.jsonl`, `attestations.jsonl` and `lineage.jsonl` it fails validation
-  (exit 1, `✗ <stream>: N line(s) are not valid JSON (first at line M); a strict
+  (exit 1, `✗ <stream>: N line(s) are not valid JSON objects (first at line M); a strict
   stream holds only whole JSON records`). The score and comment readers, `nova diff`
   and the query indexer refuse a `scores.jsonl` or `comments.jsonl` holding such a
   line; `attestations.jsonl` is strict because its records are evidence written only
-  by its append path. The check is for JSON only: a line that is valid JSON but not a
+  by its append path. The check is for JSON objects only: an object that is not a
   valid score or comment record still validates (`lineage.jsonl` lines are also
   checked against the lineage-edge schema). Each strict stream is checked by name,
   however many other streams the capsule holds, and one that is present but cannot
   be read fails too (`✗ <stream>: present but unreadable (...)`).
   In any other capsule-root `*.jsonl` stream it is a warning
-  (`⚠ <stream>: N line(s) are not valid JSON (first at line M)`) and validation
-  still passes (exit 0), because those readers skip the line. Releases before this
-  change only warned for every stream.
+  (`⚠ <stream>: N line(s) are not valid JSON objects (first at line M). Not read: line(s) M, ....
+  The record of this run is not complete`, with at most ten line numbers) and validation
+  still passes (exit 0), because those readers skip the line. The last line then reads
+  `✓ Valid capsule: ... not complete: N line(s) not read`: exit 0 says that the capsule's
+  format is valid, not that its record is complete. A stream that cannot be read, or that was
+  not looked at (at most 64 `*.jsonl` files are), is a warning as well, and the last line then
+  ends in `not known to be complete: not every stream was read`. `nova evidence completeness`, the
+  safety case, the Article 12, Annex IV, NIS2, RoPA and NIST AI RMF reports and the
+  dashboard's *Capture completeness* check do not call such a run complete either.
 - If `path` is a **directory without `capsule.yaml`** (or `replay_result.yaml`): exit 1
   with one line. When the directory holds capsule streams (`trace.jsonl`,
   `model-calls.jsonl`, …) it is reported as an incomplete capsule — the capture
@@ -10156,7 +10486,7 @@ continues (works today).
 > | Command | Package extra | Purpose | Auth |
 > |---|---|---|---|
 > | `nova serve --experimental` | `novafabric[serve]` | **Local dashboard** — browse capsules, registry, and lineage in a browser. Single-user, loopback-only. **Not read-only** — it also exposes mutating and irreversible operations behind the session token. | Single-use token |
-> | `nova server start` | `novafabric[server]` | **Multi-user REST API** — Postgres/SQLite backend, OIDC + RBAC, offline tokens. For teams and CI pipelines. | OIDC Bearer / offline JWT |
+> | `nova server start` | `novafabric[server]` | **Multi-user REST API** (experimental) — data in SQLite, opt-in Postgres backend ([what is stored where](ops/server-deployment.md#what-is-stored-where)), OIDC + RBAC, offline tokens. For teams and CI pipelines. | OIDC Bearer / offline JWT |
 >
 > Local CLI commands (`nova capture`, `nova validate`, `nova replay`, etc.) require **neither** extra and work without any server.
 
@@ -10200,7 +10530,12 @@ nova doctor --recover --legacy
 - Pass `--legacy` once you know nothing is still writing. It overrides `detached`,
   `no-lock` and the process group check (a group id can be reused), never a held lock.
 - `finished` means the run completed while the command was looking; nothing was changed.
-- A recovered capsule stays incomplete and unsealed. `recovered.json` records when and why,
+- `unfinished` means a run stopped before it recorded anything, and its lock file says which call it
+  was. There is nothing to redact and nothing is changed.
+- A `call:` line under each run (experimental) names the call it belonged to: the framework and, for
+  Ray, `logical_id` and `parent_run_id`. The framework adapters record these in the lock file when
+  they start. `not known` means the run recorded none, as `nova capture` and older versions do.
+- A recovered capsule stays incomplete and unsealed. `recovered.json` records when, why and the call,
   and `redaction-proof.json` what was masked.
 - POSIX only: on Windows there is no lock, so a capsule is recovered only with `--legacy`.
 
@@ -11631,7 +11966,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v15`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v16`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -11654,6 +11989,15 @@ From `v15` (works today) the URL query parameters include every name on the
 `code` still counts from 16 characters only. They are also read after `#` and a JSON-escaped `&`
 (`\u0026`), and a nested name with percent-encoded brackets also as the first parameter of a form
 body (`user%5Bpassword%5D=`).
+From `v16` (works today) a URL password holding an unescaped `/`, `?` or `#` is replaced
+whatever the scheme (`redis://`, `mongodb://`, `amqp://`, `https://`), and so is one holding a
+space or a quote, except in an `http(s)` or `ws(s)` URL. There, a password with a space, or
+with a quote followed by a space or closing punctuation, is still missed; so is any password
+after a user name holding a space, or a quote with an unescaped `/`, `?` or `#` in the password.
+A host and port look like a user name and password, so an `@` later on the same line, or in the
+same web URL, hides what lies between: `redis://cache:6379/0 down, ask ops@example.com` becomes
+`redis://cache:[REDACTED]@example.com`.
+`v16` (works today) also replaces Together keys with a prefix (`tgp_v1_`, `tgo_v1_`).
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
@@ -11908,7 +12252,7 @@ create`, for example) also exit `1`.
 | `NOVASEAL_KMS_ENDPOINT` | — | NovaSeal KMS endpoint URL for collector batch signing |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` to use local dev key (dev only; never in production) |
 | `NOVAFABRIC_ENV` | — | Go collector only. `production` or `prod` (any case) blocks the LocalWAL dev key |
-| `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job HPC spools (Slurm Prolog and Epilog). Only root may be able to write to it; keep it outside `/tmp`, where it was up to v0.123.0 (`deploy/hpc/README.md`) |
+| `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job HPC spools (Slurm Prolog and Epilog). Only root may be able to write to it; keep it outside `/tmp`, where it was up to v0.122.0 (`deploy/hpc/README.md`) |
 | `NOVAFABRIC_SPOOL_DIR` | `$NOVAFABRIC_HOME/spool` | Local event spool drained by `novafabric-spool-forwarder`; written by `nova capture --emit-spool` (ADR-0092 slice C, experimental). Inside a sealed capsule it is skipped with a warning and the run goes on |
 | `NOVAFABRIC_SPOOL_MAX_MB` | `256` | Byte bound (MiB, minimum 16) on the spool `nova capture --emit-spool` writes; full of unforwarded events → the new event is dropped, counted and logged, never blocking (experimental, see `--emit-spool`) |
 | `NOVAFABRIC_SPOOL_STREAM` | `NOVA_EVIDENCE` | JetStream stream the spool forwarder publishes to (`novafabric-spool-forwarder --stream`) |
@@ -12335,8 +12679,8 @@ delete still answers 200: a capsule that was deleted without its entry reports `
   directory until the forwarder or the size limit reclaims them.
 - **DuckDB evidence store** (experimental). Rows in `evidence.duckdb` or
   `NOVA_EVIDENCE_DUCKDB_PATH` are not deleted, so delete the run's rows there, by `run_id`:
-  rows of captured events stored up to v0.123.0 have
-  [the wrong tenant and time](collector-reference.md#events-stored-up-to-v01230).
+  rows of captured events stored up to v0.122.0 have
+  [the wrong tenant and time](collector-reference.md#events-stored-up-to-v01220).
 - **ClickHouse evidence store** (experimental). Rows in the database at `NOVA_CLICKHOUSE_URL`
   are not deleted, so delete the run's rows there, by `run_id` for the same reason.
 - **Replay output** (experimental). Replay capsules, and the output of `nova replay` and of the
@@ -12483,6 +12827,7 @@ nova capsule import-temporal history.json --capsule-dir ./capsules
 | Payloads and failure messages | A keyed digest and size. Values are stored only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, and payloads only when they are `json/plain`, `json/protobuf` or `binary/null`. Stack traces are never stored |
 | Activity with no outcome event | `error`, type `TemporalOutcomeUnknown`: its effect may or may not have happened |
 | Failed, timed-out or unfinished workflow, continue-as-new, missing event ids | The run `status`, with codes in `metadata["temporal.status_reasons"]` |
+| The file itself | `metadata["temporal.input_file_digest"]`, a keyed digest of its bytes, left out when there is no digest key. The same file gives the same digest on the same installation, so it shows a repeated import; it cannot be compared with `sha256sum`. To check a file, import it again with the installation's key (the same `temporal.content_key_id`) into another `--capsule-dir` and compare the two digests; someone without the key cannot check it |
 | Child workflows, local-activity markers, Nexus operations, external signals and cancellations | Counted in `metadata["temporal.operations_not_imported"]`, not imported; the run is never `success` |
 
 Workflow type, activity type, activity id and task queue names are stored as they are. Headers,
@@ -12810,7 +13155,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 
 | Endpoint | What it does |
 |---|---|
-| `POST /api/evidence/{bundle_id}/verify` | The same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every DSSE signature, signed subjects recomputed from the bundle) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Returns `{valid, signature_ok, manifest_hash_ok, artifacts_ok, complete, no_extras, subjects_ok, attestations_verified, signer_trust, signer_fingerprints, members_signed, unsigned_members, seal_notes, timestamp_ok, timestamp_trust, log_integrity_ok, seal_available, errors[]}`. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem` — the server-side `--public-key`); without one it is `unanchored`: `valid` then proves consistency, not origin. |
+| `POST /api/evidence/{bundle_id}/verify` | The same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every DSSE signature, signed subjects recomputed from the bundle) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Returns `{valid, signature_ok, manifest_hash_ok, artifacts_ok, complete, no_extras, subjects_ok, attestations_verified, signer_trust, signer_fingerprints, members_signed, unsigned_members, seal_notes, scope_note, timestamp_ok, timestamp_trust, log_integrity_ok, seal_available, errors[]}`. `scope_note` says that the bundle is a selection; `null` does not mean it holds every run. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem` — the server-side `--public-key`); without one it is `unanchored`: `valid` then proves consistency, not origin. |
 | `POST /api/runs/{run_id}/validate` | Capsule schema + required-file check. Returns `{valid, errors[], run_id}`. |
 | `GET /api/runs/{run_id}/redaction-proof` | Returns the full `redaction-proof.json` for a capsule (404 if not yet scanned). |
 | `GET /api/assets/{name}/diff` | Field-by-field diff of two asset spec versions (`?from_version=&to_version=`). Returns `{added, removed, changed, identical}`. |
@@ -13240,16 +13585,23 @@ stream and stop the leaf process.
 
 **Installation** (run on all Slurm compute nodes):
 ```bash
-# 1. Copy scripts to compute nodes
-cp deploy/hpc/prolog.sh /etc/novafabric/prolog.sh
-cp deploy/hpc/epilog.sh /etc/novafabric/epilog.sh
-chmod 755 /etc/novafabric/prolog.sh /etc/novafabric/epilog.sh
+# As root, from a checkout
+mkdir -p /opt/novafabric/bin
+cp deploy/hpc/prolog.sh deploy/hpc/epilog.sh /opt/novafabric/bin/
+chmod 755 /opt/novafabric/bin/prolog.sh /opt/novafabric/bin/epilog.sh
+```
 
-# 2. Add to slurm.conf (requires Slurm admin)
-Prolog=/etc/novafabric/prolog.sh
-Epilog=/etc/novafabric/epilog.sh
+Then add these lines to `slurm.conf` on the controller and every compute node, and run
+`scontrol reconfigure`:
+
+```
+Prolog=/opt/novafabric/bin/prolog.sh
+Epilog=/opt/novafabric/bin/epilog.sh
 PrologFlags=Alloc
 ```
+
+With only this, spools are kept and nothing is forwarded: Slurm gives the epilog no server address or
+password. `deploy/hpc/README.md` §2d has the wrapper that does, and that `Epilog=` then names.
 
 **Per-job lifecycle:**
 1. **Prolog** — creates `$NOVAFABRIC_SPOOL_BASE/$SLURM_JOB_ID/` for the job's user (mode `0700`, experimental) and, if a `novafabric-hpc-hub` binary is on `PATH`, starts it. **future design:** that binary is a stub that exits `1` as not implemented, so no leaf NATS instance is started by it today. Its own files (`$SLURM_JOB_ID.conf`, `.hub.log`, `.hub.pid`) are next to that directory, in a base that only root can write to; with any other base the job runs without a spool. Always exits 0.
@@ -13459,7 +13811,14 @@ is `partial` (the reason is in `missing_fields`); the HIPAA proof has
 `evidence_status: incomplete` (the reason is in `limitations`); and the NIST AI RMF report has
 no `compliant: true` metric, `completeness: partial` and
 `capsule.yaml:capture_incomplete` in `missing_evidence`, so `export-compliance genai-profile`
-reads no evidence from the capsule. Exports that take an evidence list from the operator instead
+reads no evidence from the capsule. A capsule whose streams hold a line that is not a JSON
+object, or with a stream that could not be read or was not looked at (at most 64 `*.jsonl` files
+are), gets the same treatment, with the reason `unreadable_lines`, in the safety case and in the
+Art. 12, NIS2, Annex IV, Art. 30 and NIST AI RMF reports. Art. 12, NIS2 and Annex IV refuse
+(exit 1) when `model-calls.jsonl`, `tool-calls.jsonl` or `tool-permission-events.jsonl` is
+present and cannot be read; the adverse-action and CAT exports
+refuse such a line in a file they read. `nova audit` still takes evidence from the lines it
+can read. Exports that take an evidence list from the operator instead
 of a capsule (ISO/IEC 42001, control attestation, GPAI, post-market monitoring, Part 11, model
 risk, RAI) cannot see this marker.
 
@@ -13774,7 +14133,7 @@ with no `model-calls.jsonl` made
 
 **Token usage-type accounting (ADR-0132 — works today).** `nova capture`
 automatically records the full provider-reported token usage breakdown on each
-model-call record as an additive, optional `nova.usage` block — `cached_tokens`
+model-call record as an additive `nova.usage` block — `cached_tokens`
 (prompt-cache read), `cache_write_tokens`, `reasoning_tokens`,
 `audio_input_tokens`/`audio_output_tokens`, `image_input_tokens`/`image_output_tokens`,
 `total_tokens`, plus an open `extra` map for provider usage types NovaFabric does
@@ -13782,12 +14141,15 @@ not yet name. Values are copied verbatim from the provider payload (never
 re-tokenized locally); an absent field means *not reported*, never zero. The
 older `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` fields differ:
 a captured call's record always holds them, so they read 0 when the provider sent
-nothing, while `nova.usage` omits the count. The Ollama and Bedrock hooks write no
-`nova.usage`, so on their records the record alone does not show whether a 0 was
-sent. Readers treat such a 0 as unknown (works today): the capsule viewer, the
-`nova query` index, the OTel GenAI and OTLP export, the spool events, the AIBOM,
-cost and budgets. A 0 counts as measured only when `nova.usage` states it, when the
-reply's total equals its input, or as the output of a call that reported input. At
+nothing, while `nova.usage` omits the count. Every new record has the block (works
+today): `{}` means that no count was reported. That holds for the SDK and HTTP hooks,
+Ollama and Bedrock included, `nova api-proxy` and OTLP ingest; a third-party hook plugin
+writes its own record and may leave it out. Readers treat a 0 that the block does not
+state as unknown (works today): the capsule viewer, the dashboard's token fields, the
+`nova query` index, the OTel GenAI and OTLP export, the spool events, the AIBOM, cost and
+budgets. The one exception is a reply whose total equals its input: its output is 0.
+A record with no block is from an older version and reads as before: a 0 output beside
+a reported input counts as measured. At
 capsule finalize the per-type sums are rolled up into an optional `usage_totals`
 block in `capsule.yaml` — all offline, no server required. A `model-calls.jsonl`
 line that is not valid JSON, or a count that is negative, not an integer or past the
@@ -13870,8 +14232,8 @@ captured`, `cache counters not captured` (Anthropic without `nova.usage`),
 `contradictory token counts` and `unrecognised usage types`. It is a token count,
 not a billable quantity. `nova cost usage-breakdown` and its API read the
 provider-less `usage_totals` aggregate, so they cannot report it. Calls captured
-through the OpenAI Responses API carry input and output counts only, so their
-cached and reasoning tokens do not appear in the lists above.
+through the OpenAI Responses API by an older version, which wrote no `nova.usage` for
+them, carry input and output counts only, so their cached and reasoning tokens do not appear in the lists above.
 
 The output carries the merged catalog's `sha256:` digest so the estimated
 figures are reproducible against the exact pricing that produced them.
@@ -16019,8 +16381,8 @@ nova safety-case export case.json --format json --stored --output stored.json
 
 ### nova evidence bind-custody
 
-Build the FRE-902(14) court-admissibility block (chain-of-custody + self-authentication) for a
-capsule, from the hash-chained audit log + capsule Merkle root. Invariant I3: unwitnessed fields
+Build the custody block modelled on FRE 902(14) (chain-of-custody + self-authentication;
+technical material only, a court decides admissibility) for a capsule, from the hash-chained audit log + capsule Merkle root. Invariant I3: unwitnessed fields
 are `null` + `operator_declared`, never fabricated. With `--key`, the capsule hash is signed and
 the signature itself is carried in the block (`self_authentication.certification.signature`) so a
 checker can re-verify it. Without `--key`, a `--provenance oidc` or `novaseal-identity` custodian

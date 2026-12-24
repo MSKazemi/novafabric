@@ -123,7 +123,8 @@ for receipt in found.receipts:
 - **Order.** Receipts are listed by try number, whatever order they arrived in.
   Two capsules for one try are both kept and named in `conflicting_tries`.
 - **Rejected files.** `rejected` counts malformed or misfiled files anywhere in
-  the store. A receipt that was removed is not detected.
+  the store, and receipts with an identifier, path or time longer than one that
+  `record` writes. A receipt that was removed is not detected.
 - **Format.** New receipts have schema version 0.2.0, which adds the optional
   `deployment`. Receipts of version 0.1.0 are still read. An older copy of this
   package rejects 0.2.0, so update the readers first.
@@ -279,8 +280,8 @@ for row in report.rows:
 
 | `state` | `reason` |
 |---|---|
-| `JOINED` | none: one unchanged capsule for the try, and one MLflow run that was seen to carry its tags (`published`, `already_linked` or `already_published`) |
-| `UNKNOWN` | `no_airflow_receipt`, `deployment_unknown`, `capsule_unavailable`, `no_mlflow_receipt`, `mlflow_not_confirmed` (for example only an offline or dry-run link), `unreadable_receipt` |
+| `JOINED` | none: one unchanged capsule for the try, and one MLflow run that was seen to carry its tags (`published`, `already_linked`, or `already_published` with `matching_runs` 1) |
+| `UNKNOWN` | `no_airflow_receipt`, `deployment_unknown`, `capsule_unavailable`, `no_mlflow_receipt`, `mlflow_not_confirmed` (for example only an offline or dry-run link, or an `already_published` receipt without `matching_runs`), `unreadable_receipt` |
 | `CONFLICT` | `several_capsules`, `capsule_claimed_twice`, `capsule_changed`, `digest_differs`, `mlflow_conflict`, `several_mlflow_runs`, `mlflow_run_shared` |
 
 - Only a `JOINED` row carries the capsule run id, MLflow run id and digest. The
@@ -294,19 +295,43 @@ for row in report.rows:
 - **Source trust.** Both kinds of receipt are unsigned, and a join is what they
   claimed when they were written. MLflow tags can change later; `check_link`
   reads them again. No seal is verified here, and no scheduler state is read.
-- **Not covered:** no `nova` command, no search of an MLflow server, no join
-  over a whole DAG run in one call, and no run on a real Airflow or MLflow.
+- **Two MLflow runs for one capsule** are a `CONFLICT`, and neither is named:
+  either two receipts name them, or `matching_runs` in a publish receipt is above 1.
+- **Not covered:** no `nova` command and no search of an MLflow server. A second
+  MLflow run in an experiment that no receipt is about cannot be seen.
+
+`mlflow_join.join_run` gives the same rows for every task instance of one DAG run:
+
+```python
+from novafabric_airflow import completeness
+
+states = completeness.task_states(pages, dag_id="agent_with_evidence", dag_run_id=run_id)
+report = mlflow_join.join_run(
+    "/mnt/receipts", "/mnt/capsules", mlflow_receipts,
+    dag_id="agent_with_evidence", dag_run_id=run_id, states=states,
+)
+for task in report.rows:
+    print(task.task_id, task.map_index, task.row.try_number, task.row.state, task.row.reason)
+```
+
+`pages` are the answers of Airflow's REST API, as for the
+[completeness gate](#dag-run-completeness-gate). With that list, each try
+that Airflow counted and that left no receipt is an `UNKNOWN` row, also for a task you never
+meant to capture. Without it (`states=None`) such a try is not shown, and
+`missing_tries_checked` is false. Airflow stays the system of record for what ran.
 
 ## Check it on a real Airflow
 
 *Status: experimental.* `live/check.py` installs
-Airflow 3.4.1 and NovaFabric into two virtual environments, starts `airflow
-standalone`, runs synthetic DAGs (no key, no model) and prints `PASS` or `FAIL`
+Airflow 3.4.1, MLflow 3.19.0 and NovaFabric into three virtual environments, starts `airflow
+standalone` and `mlflow server`, runs synthetic DAGs (no key, no model) and prints `PASS` or `FAIL`
 per check: installation, success and failure, retries, mapped tasks, timeout and
-kill, redaction, deployment names, the completeness gate and the OpenLineage join.
+kill, redaction, deployment names, the completeness gate, the OpenLineage join and the
+join to MLflow runs (retries, mapped tasks, a backfill, failures in another DAG, a missing
+side, and two MLflow runs for one capsule).
 
 Use a throwaway Linux machine with Python 3.12 to 3.14, `python3-venv`, 4 CPUs, 8 GB
-of memory and 5 GB of disk, from a checkout of the repository:
+of memory and 8 GB of disk, from a checkout of the repository:
 
 ```bash
 python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
@@ -316,8 +341,8 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
   instead of one built from the checkout; `--reuse` runs again without installing.
 - `--work` must be on a disk: on `tmpfs` or in a container, `capture-and-verify`
   and `exit-code` fail, because the capsules cannot be called archived.
-- The network is needed for the installation only. Airflow's API listens on
-  loopback without a password.
+- The network is needed for the installation only. Airflow's API and
+  MLflow listen on loopback without a password.
 - If Airflow does not start, it stops at once and prints the end of the log.
 - On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
 

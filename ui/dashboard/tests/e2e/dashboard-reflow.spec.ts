@@ -13,9 +13,10 @@
  * SC 1.4.10 exception for content that needs two dimensions); the page itself
  * must not.
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { mockApi, gotoDashboard } from './fixtures/dashboard';
+import { pageLevelOverflow } from './fixtures/overflow';
 import { VIEWS, VIEW_ROUTES } from './fixtures/views';
 
 /** CSS viewports of a 1280 x 800 window at 200 % and at 400 % zoom. */
@@ -23,36 +24,6 @@ const ZOOMS = [
   { label: '200 % zoom', width: 640, height: 400 },
   { label: '400 % zoom (320 CSS px)', width: 320, height: 256 },
 ] as const;
-
-/**
- * Elements whose right edge lies beyond the viewport and which are not inside a
- * container that scrolls on its own. Returned as short selectors for the failure message.
- */
-async function pageLevelOverflow(page: Page): Promise<{ scrollWidth: number; clientWidth: number; offenders: string[] }> {
-  return page.evaluate(() => {
-    const root = document.documentElement;
-    const clientWidth = root.clientWidth;
-    const clips = (el: Element): boolean => {
-      const s = getComputedStyle(el);
-      return ['auto', 'scroll', 'hidden', 'clip'].includes(s.overflowX);
-    };
-    const offenders: string[] = [];
-    for (const el of Array.from(document.body.querySelectorAll('*'))) {
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.right <= clientWidth + 1) continue;
-      let hidden = false;
-      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
-        if (clips(p)) { hidden = true; break; }
-      }
-      if (hidden || getComputedStyle(el).position === 'fixed') continue;
-      const id = el.id ? `#${el.id}` : '';
-      const cls = typeof el.className === 'string' && el.className ? `.${el.className.split(/\s+/).slice(0, 2).join('.')}` : '';
-      offenders.push(`${el.tagName.toLowerCase()}${id}${cls} right=${Math.round(r.right)}`);
-      if (offenders.length >= 8) break;
-    }
-    return { scrollWidth: root.scrollWidth, clientWidth, offenders };
-  });
-}
 
 test('the overflow probe reports a page-level overflow and ignores a self-scrolling table', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 256 });

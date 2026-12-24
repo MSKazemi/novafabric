@@ -142,3 +142,18 @@ def test_a_capsule_schema_is_never_evaluated_in_the_server(
     assert exact["blockers"] == []
     assert ("schema_drift_not_checked" in exact["notes"]) is declares
     assert exact["status"] == ("unknown" if declares else "no_known_blocker")
+
+
+def test_a_call_line_that_is_not_json_is_counted_not_silently_skipped(runs: Path) -> None:
+    capsule = _capsule(runs, command=["true"])
+    call = json.dumps({"tool_call_id": "t1", "tool_name": "search", "status": "success"})
+    (capsule / "tool-calls.jsonl").write_text(call + "\n")
+    whole = _scope(runs).replay_support("r1")
+    assert "skipped_lines" not in whole
+    assert all("call_lines_not_read" not in m["notes"] for m in whole["modes"].values())
+
+    (capsule / "tool-calls.jsonl").write_text(f"{call}\n{{{SECRET}\n\n{call[:20]}\n")
+    broken = _scope(runs).replay_support("r1")
+    assert broken["skipped_lines"] == {"tool-calls.jsonl": 2}
+    assert all("call_lines_not_read" in m["notes"] for m in broken["modes"].values())
+    assert SECRET not in json.dumps(broken)

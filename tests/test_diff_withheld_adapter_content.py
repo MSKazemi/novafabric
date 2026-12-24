@@ -11,7 +11,11 @@ import yaml
 from typer.testing import CliRunner
 
 from novafabric.capture._content_policy import resolve_run_content_policy
-from novafabric.capture._content_projection import WITHHELD_TEXT, apply_stream_content_policy
+from novafabric.capture._content_projection import (
+    NOT_RECORDED_TEXT,
+    WITHHELD_TEXT,
+    apply_stream_content_policy,
+)
 from novafabric.capture.content_digest import load_or_create_digest_key
 from novafabric.cli.main import app
 from novafabric.diff import DiffEngine
@@ -95,3 +99,68 @@ def test_stored_content_is_reported_as_before(tmp_path: Path) -> None:
     report = DiffEngine().compare(a, b)
     assert report.is_complete and not report.has_changes
     assert "withheld_not_compared" not in report.as_dict()
+
+
+def test_a_field_past_the_listed_names_is_compared_too(tmp_path: Path) -> None:
+    load_or_create_digest_key(tmp_path / "k")
+    policy = resolve_run_content_policy(preview=True, level="standard", key_dir=tmp_path / "k")
+
+    def capsule(name: str, last: str) -> Path:
+        directory = _capsule(tmp_path / name, "x", None)
+        fields = {f"f{i}": {"text": "x"} for i in range(70)}
+        entry, _ = apply_stream_content_policy({**fields, "f69": {"text": last}}, (), policy)
+        (directory / STREAM).write_text(json.dumps(entry) + "\n")
+        return directory
+
+    a, same, other = capsule("a", "x"), capsule("b", "x"), capsule("c", "y")
+    assert DiffEngine().compare(a, same).withheld_not_compared == {}
+    assert DiffEngine().compare(a, other).withheld_not_compared == {STREAM: "digests differ"}
+
+
+def _plain(directory: Path, *entries: dict[str, Any], error: str | None = None) -> Path:
+    """A capsule as the default level writes it: a digest instead of the content."""
+    _capsule(directory, "x", None, error=error)
+    (directory / STREAM).write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    return directory
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "reason"),
+    [
+        ({"input_digest": "sha256:1"}, {"input_digest": "sha256:1"}, None),
+        ({"input_digest": "sha256:1"}, {"input_digest": "sha256:2"}, "digests differ"),
+        ({"digest": "hmac-sha256:1", "digest_key_id": "k"},
+         {"digest": "hmac-sha256:2", "digest_key_id": "k"}, "digests differ"),
+        ({"digest": "hmac-sha256:1", "digest_key_id": "k"},
+         {"digest": "hmac-sha256:1", "digest_key_id": "other"},
+         "digest from another installation"),
+        ({"digest": "sha256:1"}, {"digest": "hmac-sha256:1", "digest_key_id": "k"},
+         "digest unavailable"),
+        ({"digest_omitted": "no key"}, {"digest_omitted": "no key"}, "digest unavailable"),
+        ({"state": "done"}, {"state": "done"}, "digest unavailable"),  # over the size cap
+        ({"input_digest": "sha256:1"}, {"input": "x"}, "content digests on one side only"),
+    ],
+)
+def test_content_the_default_level_leaves_out_is_noted_and_passes_the_gate(
+    tmp_path: Path, a: dict[str, Any], b: dict[str, Any], reason: str | None
+) -> None:
+    left, right = _plain(tmp_path / "a", a), _plain(tmp_path / "b", b)
+    document = DiffEngine().compare(left, right).as_dict()
+    assert document.get("not_recorded") == (None if reason is None else {STREAM: reason})
+    assert document["complete"] is True and "withheld_not_compared" not in document
+    code, output = _gate(left, right)
+    assert code == 0 and "No differences found.\n" in output
+    assert (STREAM in output) is (reason is not None)
+
+
+def test_two_failures_without_a_recorded_message_are_noted_and_pass_the_gate(
+    tmp_path: Path,
+) -> None:
+    a = _plain(tmp_path / "a", {"input": "x"}, error=NOT_RECORDED_TEXT)
+    b = _plain(tmp_path / "b", {"input": "x"}, error=NOT_RECORDED_TEXT)
+    code, output = _gate(a, b)
+    assert code == 0, output
+    assert "the run's error message: not recorded at this capture level" in output
+    withheld = _plain(tmp_path / "c", {"input": "x"}, error=WITHHELD_TEXT)
+    assert _gate(a, withheld)[0] == 2
+

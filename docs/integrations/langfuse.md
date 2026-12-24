@@ -131,21 +131,72 @@ call open longer.
 A header value with leading or trailing spaces or tabs is refused, so strip a key you read from a
 file.
 
+## Which Langfuse prompt a run used
+
+**Status: experimental; ships in the next release.** Tested with spans recorded from Langfuse's
+Python SDK 5.3.0. [The live check](../../integrations/langfuse/README.md) passed for it on
+2026-12-24, with that SDK and a self-hosted Langfuse 4.104.0. Langfuse Cloud was not tried.
+
+When a model span sent to the [OTLP import](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental)
+carries Langfuse's
+[prompt attributes](https://langfuse.com/integrations/native/opentelemetry#observation-level-attributes)
+(`langfuse.observation.prompt.name` and `.version`, or `langfuse.prompt.name` and `.version`),
+the capsule keeps them on that model call, under `otlp.unmapped`. The dashboard shows them on the
+call in the trace's Thread tab and in the capsule inspector:
+
+```text
+Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
+```
+
+- It is what the sender wrote. NovaFabric does not ask Langfuse whether the version exists, what
+  its text is, or which label pointed at it, so there is no content hash.
+- It is not a recorded asset: `assets.jsonl` and `lineage.jsonl` do not get it, and `nova diff`
+  does not compare it. To pin a version with its hash, register the prompt and call
+  [`record.asset`](../python-api.md#recordassetref).
+- Only a span that is imported as a model call can carry it: one with `gen_ai.*` or OpenInference
+  attributes, or a `generation` or `embedding` of the Langfuse SDK. On any other span the prompt is
+  not kept.
+- From the SDK's own spans the import takes the type (`generation`, `embedding` or `tool`), the
+  model, the input and output token counts and the outcome. Input and output are withheld like any
+  message content. Model parameters, cost and other usage counts are not imported, and spans that
+  only group calls are skipped.
+- A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
+- A name over 256 characters is withheld like message content. A credential in the name is
+  redacted by the [usual scan](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
+
 ## Read an exported score file
 
 **Status: experimental.** Python API only. It is written against the score shapes in Langfuse's
-published OpenAPI document and has **not** been tried on a file from a running Langfuse.
+published OpenAPI document, for version 4.104.0, and has **not** been tried on a file from a
+running Langfuse. [The live check](../../integrations/langfuse/README.md) has a check for it that
+has not run yet. The file you get from the export button in Langfuse's web page was not tried
+either.
 
 `read_langfuse_scores` maps a file you already exported (a JSON array, one API page, or JSON
 Lines; CSV is not read) onto NovaFabric score records. It makes no network call, needs no
-credential and writes nothing.
+credential and writes nothing. `import_langfuse_scores` then appends them to one capsule's scores.
+
+To export the scores of one trace with Langfuse's public API:
+
+```bash
+curl --fail --user "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" --output scores.json \
+  "$LANGFUSE_BASE_URL/api/public/v3/scores?limit=100&fields=subject&traceId=$TRACE_ID"
+```
+
+`fields=subject` is needed: without it Langfuse leaves out what a score is about, and every record
+is reported as `no_target`. A page holds at most 100 scores; if `more_pages` is true, ask for the
+next one with `&cursor=` and the `meta.cursor` of this one, and import each file.
 
 A Langfuse score does not say which NovaFabric span or capsule it is about, or which evaluator
 and eval card produced it. You supply those; nothing is guessed:
 
 ```python
 from novafabric.eval.scores import ScoreSource
-from novafabric.interop.langfuse_scores import EvaluatorBinding, read_langfuse_scores
+from novafabric.interop.langfuse_scores import (
+    EvaluatorBinding,
+    import_langfuse_scores,
+    read_langfuse_scores,
+)
 
 result = read_langfuse_scores(
     "scores.json",
@@ -164,7 +215,15 @@ for item in result.mapped:
     print(item.score.name, item.score.value, item.not_carried)
 for item in result.unmapped:
     print(item.index, item.reason)
+
+for item in import_langfuse_scores("path/to/capsule", result):
+    print(item.langfuse_id, item.status, item.grade)
 ```
+
+A subject must belong to the capsule. For a trace, use
+`novafabric.eval.annotation_store.annotation_subject_digest(capsule)`; for an observation, a
+`sha256:` digest that the capsule records for that call, such as a tool call's
+`io.novafabric.result_digest`.
 
 - `ANNOTATION` scores are recorded as `human`. For `API` and `EVAL` you must declare `source`.
 - A categorical label is kept only if it is listed in `categories`, because Langfuse accepts
@@ -174,9 +233,18 @@ for item in result.unmapped:
 - Session and dataset-run (experiment) scores are not mapped.
 - `more_pages` is true when the file is an API page that says more pages exist.
 - The file is limited to 8 MiB and 10,000 records.
-- Each call gives the records new `score_id` values. Appending the same file twice to a score log
-  records the scores twice.
+- The `score_id` depends only on the subject and the Langfuse score id, and `external_ref` is
+  `langfuse:<score id>`. Importing the same file again adds nothing: each status is
+  `already_imported`.
+- A score that has another value or evaluator than at its first import is a `conflict` and is not
+  written, because a file does not say which one is newer. To record the change, submit a
+  [correction](../python-api.md#score-submission) with `supersedes`. A score deleted in Langfuse is only missing
+  from the file: what was imported before stays.
+- `subject_not_in_capsule` means the score is about something else than this capsule, and
+  `rejected` that your score config does not allow the value.
+- The scores of a sealed capsule are kept outside it, so its seal stays valid.
 
-A mapped record is a statement taken from your file and your bindings. It is not evidence that
-the evaluation ran or was correct.
+Every imported score has the grade `imported_unverified`. A record is a statement taken from your
+file and your bindings, not evidence that the evaluation ran or was correct. The grade is in the
+result only; in the score log, `external_ref` shows where a score came from.
 

@@ -318,13 +318,23 @@ function BoundedPairList<T>({ pairs, differs, className, renderPair }: {
   );
 }
 
+/** Says that a list holds only the first pairs of a long comparison. */
+function PairsLoaded({ loaded, total, calls }: { loaded: number; total?: number; calls: string }) {
+  if (total === undefined || loaded >= total) return null;
+  return (
+    <p className="text-xs text-[var(--color-status-pending)] mb-2">
+      {`First ${loaded.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} ${calls} loaded: a difference in the others is counted above but not listed.`}
+    </p>
+  );
+}
+
 export function DiffSection({ report }: { report?: DiffReport } = {}) {
   const d = report ?? fixtureDiffReport;
   const approximate = approximateNotice(approximateStreamsOf(d.approximate_alignment));
   const uncompared = notComparedNotice([
     ...d.sections.model_calls.pairs.flatMap(p => (p.not_compared ? [p.not_compared] : [])),
     ...d.sections.tool_calls.pairs.flatMap(p => (p.content_not_comparable ? [p.content_not_comparable] : [])),
-  ]);
+  ], d.not_compared_total);
   return (
     <div>
       <header className="flex items-center justify-between mb-4">
@@ -385,6 +395,7 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
           <p className="text-xs text-[var(--color-text-muted)] mb-3">
             {d.sections.model_calls.aligned} aligned / {d.sections.model_calls.changed} changed / {d.sections.model_calls.added} added / {d.sections.model_calls.removed} removed
           </p>
+          <PairsLoaded loaded={d.sections.model_calls.pairs.length} total={d.sections.model_calls.pairs_total} calls="model calls" />
           <BoundedPairList
             key={`${d.run_a_id}:${d.run_b_id}`}
             pairs={d.sections.model_calls.pairs}
@@ -444,6 +455,7 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
               <p className="text-xs text-[var(--color-text-muted)] mb-3">
                 {d.sections.tool_calls.aligned} aligned / {d.sections.tool_calls.changed ?? 0} changed / {d.sections.tool_calls.added ?? 0} added / {d.sections.tool_calls.removed ?? 0} removed
               </p>
+              <PairsLoaded loaded={d.sections.tool_calls.pairs.length} total={d.sections.tool_calls.pairs_total} calls="tool calls" />
               <BoundedPairList
                 key={`${d.run_a_id}:${d.run_b_id}`}
                 pairs={d.sections.tool_calls.pairs}
@@ -478,7 +490,7 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
                           p.mutation_class === 'read' && 'bg-[var(--color-bg-sunken)] text-[var(--color-text-faint)]',
                           p.mutation_class === 'write' && 'bg-[color-mix(in_oklab,var(--color-status-pending)_15%,transparent)] text-[var(--color-status-pending)]',
                           p.mutation_class === 'delete' && 'bg-[color-mix(in_oklab,var(--color-status-failure)_15%,transparent)] text-[var(--color-status-failure)]',
-                          p.mutation_class === 'external_side_effect' && 'bg-[color-mix(in_oklab,var(--color-status-pending)_20%,transparent)] text-[var(--color-status-pending)]',
+                          p.mutation_class === 'external_side_effect' && 'bg-[color-mix(in_oklab,var(--color-status-pending)_15%,transparent)] text-[var(--color-status-pending)]',
                           !['read','write','delete','external_side_effect'].includes(p.mutation_class) && 'bg-[var(--color-bg-sunken)] text-[var(--color-text-faint)]',
                         )}>
                           {p.mutation_class === 'external_side_effect' ? 'ext. effect' : p.mutation_class}

@@ -136,6 +136,8 @@ test('Back and Forward restore the pair and never leave the other pair\'s report
 test('swapping writes the run ids to the URL query', async ({ page }) => {
   await mockApi(page, { '/api/diff': { body: diffBody('run-001', 'run-002') } });
   await gotoDashboard(page, 'tab=diff&run_a=run-001&run_b=run-002');
+  // The pair in the link is compared at once, and Swap is off meanwhile: a click just then is lost.
+  await expect(cliFor(page, 'run-001', 'run-002')).toBeVisible();
   await page.getByRole('button', { name: 'Swap run A and run B' }).click();
 
   // The query is written after the click, not during it: wait for it instead of reading it at once.

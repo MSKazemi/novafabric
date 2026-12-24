@@ -22,7 +22,7 @@ each exporter, its maturity, and which exporters refuse a capsule whose seal fai
 | **Maturity** | **Beta, v0.123.0.** Local capture, replay, diff and lineage are labelled *works today* in the README. Server mode, the collector, the dashboard, and the at-scale lineage backends are `experimental`. |
 | **Format stability** | On-disk capsule and evidence-bundle formats are **not frozen** until the v1.0 schema freeze. Do not build a long-lived external contract on capsule internals yet. |
 | **Runtime dependency on us** | **None.** No accounts, no telemetry, no license server, no phone-home, no update check. If this project disappeared tomorrow, your capsules keep working — they are folders. |
-| **Where data lives** | Your infrastructure only. Local mode writes to `~/.novafabric/` (`nova capture`) or `./.novafabric/runs/` (SDK, adapters, `nova api-proxy`/`mcp-proxy`) — `NOVAFABRIC_HOME` / `NOVAFABRIC_CAPSULE_DIR` override; server mode writes to your own Postgres. |
+| **Where data lives** | Your infrastructure only. Local mode writes to `~/.novafabric/` (`nova capture`) or `./.novafabric/runs/` (SDK, adapters, `nova api-proxy`/`mcp-proxy`) — `NOVAFABRIC_HOME` / `NOVAFABRIC_CAPSULE_DIR` override; server mode (experimental) writes to a capsule directory and a SQLite `registry.db` on your own server, also with the Postgres backend ([what is stored where](ops/server-deployment.md#what-is-stored-where)). |
 | **Network requirement** | NovaFabric itself needs none: validation, the capsule checks, diff and lineage work offline and air-gapped. `capture` and `mocked` replay run your workload, which may need it. |
 | **Bus factor** | **One maintainer today.** This is the honest headline risk — see [below](#the-risks-we-would-raise-if-we-were-you). |
 
@@ -36,7 +36,7 @@ command. That is the whole integration for most teams.
 | You run | How NovaFabric attaches |
 |---|---|
 | Python agents / scripts | Auto-hooked SDKs: OpenAI, Anthropic, MCP, httpx, requests, aiohttp, urllib3, Bedrock |
-| Non-Python clients | `nova api-proxy` / `nova mcp-proxy` — wire-level, language-agnostic |
+| Non-Python clients | `nova api-proxy` / `nova mcp-proxy` (experimental) — wire-level, language-agnostic |
 | Frameworks | 12 adapters (experimental; smolagents is new in v0.109.0) for LangGraph, CrewAI, AutoGen, DSPy, LlamaIndex, Pydantic AI, Haystack, smolagents, Google ADK, OpenAI Agents, Bedrock AgentCore, A2A; plus MLflow and Langfuse link helpers |
 | CI | The [GitHub Action](../.github/actions/capture/README.md) — three lines of YAML |
 | Kubernetes | Helm chart and manifests in [`deploy/`](../deploy/) |
@@ -55,8 +55,9 @@ layers, and what each one actually proves).
 
 What is in place today:
 
-- **Secret redaction on the capture path**, with a redaction proof written into every
-  capsule — the capsule records *that* redaction happened, so a reviewer can check it.
+- **Secret scanning and redaction on the capture path**, with a redaction proof written into
+  every capsule: it records what was scanned and redacted, so a reviewer can check it. The scan
+  matches known key formats; it is not proof that no secret remains.
 - **Signed container images** — keyless [cosign](https://docs.sigstore.dev/) signing
   plus SLSA build provenance attestation and an SBOM attached as OCI artifacts
   ([`release-image.yml`](../.github/workflows/release-image.yml)).

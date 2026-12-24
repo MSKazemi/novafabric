@@ -82,15 +82,16 @@ Postgres is never required for local mode.
 `nova serve` is the single-user dashboard over your local capsule directory: it binds
 to `127.0.0.1`, needs `--experimental` and the `serve` extra, and its mutations
 (register, promote, redact, export) are confirm-gated and audit-logged.
-`nova server start` is the multi-user REST API (server mode): SQLite by default or
-Postgres, OIDC / offline-token / API-key authentication and RBAC
+`nova server start` is the multi-user REST API (server mode): data in SQLite and a capsule
+directory, also with the opt-in Postgres backend
+([what is stored where](ops/server-deployment.md#what-is-stored-where)), OIDC / offline-token / API-key authentication and RBAC
 (`reader`, `writer`, `admin`, `auditor`). Both are experimental. See
 [Local mode and server mode](concepts.md#local-mode-and-server-mode).
 
 ### Can I capture something that is not Python?
 
 Yes. `nova capture <command>` wraps *any* command. For capturing model traffic from
-a non-Python client, use `nova api-proxy` or `nova mcp-proxy`, which work at the wire
+a non-Python client, use `nova api-proxy` or `nova mcp-proxy` (experimental), which work at the wire
 level and are language-agnostic.
 
 ### Where does everything get written?

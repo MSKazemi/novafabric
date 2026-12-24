@@ -69,6 +69,7 @@ __all__ = [
     "ContentRetention",
     "RunContentPolicy",
     "resolve_run_content_policy",
+    "stricter_policy",
 ]
 
 _log = logging.getLogger(__name__)
@@ -219,6 +220,26 @@ def resolve_run_content_policy(
         key_id=key_id,
         key_unavailable=reason,
     )
+
+
+def stricter_policy(
+    first: RunContentPolicy | None, second: RunContentPolicy | None
+) -> RunContentPolicy | None:
+    """The one of two policies that stores less; *first* when they store the same.
+
+    ``None`` is a run without a policy, which stores what a legacy one does. A run without a
+    key also omits the commitments, so it stores the least.
+    """
+    def strictness(policy: RunContentPolicy | None) -> int:
+        if policy is None:
+            return 0
+        if policy.is_legacy:
+            return 1
+        if not policy.has_key:
+            return 4
+        return 2 if policy.retention is ContentRetention.FULL else 3
+
+    return second if strictness(second) > strictness(first) else first
 
 
 def allows_unkeyed_digests(writer: Any) -> bool:
