@@ -20,6 +20,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
@@ -103,6 +104,26 @@ _OutOpt = Annotated[
     Optional[Path],
     typer.Option("--output", "-o", help="Output file (default: stdout / cwd)"),
 ]
+
+
+def _run_id(capsule_dir: Path) -> str:
+    """The ``run_id`` of ``capsule.yaml``; the folder name, with a note, when it names none."""
+    from novafabric._bounded_yaml import YamlLimitError  # noqa: PLC0415
+    from novafabric.kg.capsule_ingest import recorded_run_id  # noqa: PLC0415
+
+    try:
+        run_id = recorded_run_id(capsule_dir)
+    except YamlLimitError:  # refused as a manifest: it names no run here
+        run_id = None
+    if run_id is None:
+        name = capsule_dir.resolve().name
+        typer.echo(
+            f"Note: the capsule.yaml of {printable(name)} names no run_id; "
+            "its folder name is used as the run id.",
+            err=True,
+        )
+        return name
+    return run_id
 
 
 def _resolve_capsule(ref: str) -> Path:
@@ -223,7 +244,7 @@ def evidence_completeness_cmd(
     if not coverage and (key is None or (capsule_dir / "capsule.yaml").stat().st_size):
         require_readable_capsule(capsule_dir, "nova evidence completeness")
     if coverage:
-        report = compute_coverage(capsule_dir, run_id=capsule_dir.name)
+        report = compute_coverage(capsule_dir, run_id=_run_id(capsule_dir))
         payload = report.model_dump_json(indent=2)
         if mlflow_run is not None:
             from novafabric.interop.mlflow_compare import compare_run  # noqa: PLC0415
@@ -244,7 +265,7 @@ def evidence_completeness_cmd(
         else:
             typer.echo(payload)
         return
-    assertion = compute_completeness(capsule_dir, run_id=capsule_dir.name)
+    assertion = compute_completeness(capsule_dir, run_id=_run_id(capsule_dir))
     if key is None:
         payload = assertion.model_dump_json(indent=2)
         if output:
@@ -333,7 +354,7 @@ def evidence_bind_cmd(
         return
     signer = _load_signer(key)
     try:
-        envelope = attest_bindings(capsule_dir, capsule_dir.name, bindings, signer)
+        envelope = attest_bindings(capsule_dir, _run_id(capsule_dir), bindings, signer)
     except (CapsuleEntryError, FileNotFoundError) as exc:
         # capsule.yaml is the signed subject: a linked or vanished one signs nothing.
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")

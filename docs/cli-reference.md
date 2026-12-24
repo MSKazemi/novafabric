@@ -5070,6 +5070,9 @@ Exit codes: `0` (file written), `1` (capsule not found), `2` (`--html` not passe
 Audit-grade evidence operations beyond the signed bundle: completeness
 assertion, criterion→evidence bindings, and re-performance attestation.
 All three are additive and optional — pre-existing bundles still verify.
+`completeness` (also with `--coverage` or `--key`) and `bind --key` name the run by the `run_id` of
+`capsule.yaml`, whatever the folder is called. Only when the manifest names none do they use the
+folder name, and a note on stderr says so (works today).
 
 ```bash
 # What does this capsule claim to contain? (per-stream counts, drop counters,

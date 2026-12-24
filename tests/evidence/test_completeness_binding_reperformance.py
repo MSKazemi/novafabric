@@ -307,3 +307,36 @@ class TestCli:
         runner = CliRunner()
         result = runner.invoke(evidence_app, ["completeness", "no-such-run"])
         assert result.exit_code == 1
+
+
+class TestRunIdOfARenamedCapsule:
+    """A report about a renamed capsule names the run, not the folder."""
+
+    def test_completeness_and_coverage_name_the_run(self, tmp_path: Path) -> None:
+        capsule = _capsule(tmp_path, "renamed")
+        for extra in ([], ["--coverage"]):
+            r = CliRunner().invoke(evidence_app, ["completeness", str(capsule), *extra])
+            assert r.exit_code == 0, r.output
+            assert json.loads(r.stdout)["run_id"] == "run-ev-1"
+            assert "Note:" not in r.stderr
+
+    def test_signed_statements_name_the_run_and_verify(self, tmp_path: Path) -> None:
+        capsule = _capsule(tmp_path, "renamed")
+        priv, pub = generate_keypair(tmp_path / "keys")
+        for command in (["completeness"], ["bind", "--profile", "gdpr"]):
+            out = tmp_path / f"{command[0]}.json"
+            args = [command[0], str(capsule), *command[1:]]
+            r = CliRunner().invoke(evidence_app, [*args, "--key", str(priv), "-o", str(out)])
+            assert r.exit_code == 0, r.output
+            statement = dsse_verify(
+                json.loads(out.read_text()),
+                lambda pae, sig: verify_with_pem(pub.read_bytes(), pae, sig),
+            )
+            assert statement["subject"][0]["name"] == "run-capsule/run-ev-1"
+
+    def test_a_manifest_without_a_run_id_falls_back_to_the_folder(self, tmp_path: Path) -> None:
+        capsule = _capsule(tmp_path, "renamed")
+        (capsule / "capsule.yaml").write_text("capture:\n  level: full\n")
+        r = CliRunner().invoke(evidence_app, ["completeness", str(capsule)])
+        assert json.loads(r.stdout)["run_id"] == "renamed"
+        assert "names no run_id; its folder name is used" in r.stderr
