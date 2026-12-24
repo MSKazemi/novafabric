@@ -1,4 +1,6 @@
-"""The two fingerprint commands of the air-gap guide agree for one key and tell two apart."""
+"""The two fingerprint commands of the air-gap guide agree for one key and tell two apart.
+
+And they print what the verifiers say about the key they used."""
 
 from __future__ import annotations
 
@@ -8,6 +10,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from novafabric.export_blob.airgap import read_public_key
 
 GUIDE = Path(__file__).resolve().parents[2] / "docs" / "ops" / "air-gapped-install.md"
 
@@ -41,6 +45,7 @@ def test_the_fingerprints_match_only_for_the_same_key(tmp_path: Path) -> None:
     mine = _run(built, tmp_path)
     assert re.fullmatch(r"[0-9a-f]{64}  -\n", mine)
     assert _run(arrived, tmp_path) == mine
+    assert mine.split()[0] == read_public_key((tmp_path / "airgap-signing.pub.pem").read_bytes())[1]
 
     public = tmp_path / "airgap-signing.pub.pem"
     public.write_bytes(public.read_bytes().replace(b"\n", b"\r\n"))

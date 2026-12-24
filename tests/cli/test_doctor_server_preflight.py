@@ -325,6 +325,27 @@ def test_secret_files_offline_public_key_only_is_not_a_secret(
     assert pf.check_secret_files(ServerConfig()).status == "SKIP"
 
 
+def test_secret_files_open_registry_with_a_webhook_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.registry.store import get_connection
+    from novafabric.server.webhooks import create_webhook
+
+    home = _home(tmp_path, monkeypatch)
+    home.mkdir()
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    db = home / "registry.db"
+    get_connection(db).close()
+    db.chmod(0o644)
+    assert pf.check_secret_files(ServerConfig()).status == "SKIP"  # it holds no secret yet
+
+    create_webhook("https://hooks.example.com/services/a", actor="a", db_path=db)
+    db.chmod(0o644)  # as an earlier release left it
+    for config in (ServerConfig(), ServerConfig(db_path=str(db)), None):
+        result = pf.check_secret_files(config)
+        assert (result.status, result.fix) == ("FAIL", f"chmod 600 {db}")
+
+
 # ---------------------------------------------------------------------------
 # audit-log
 # ---------------------------------------------------------------------------

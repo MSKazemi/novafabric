@@ -751,6 +751,24 @@ async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: Db
 _MEMBER_PATH_RE = re.compile(r'^members\[value eq "(?P<value>[^"]+)"\]\Z')
 
 
+def _member_ids(value: Any) -> list[str]:
+    """The member ids of one PATCH operation's ``value``: a list of members, or one member.
+
+    An entry that names nobody is refused, not skipped: a 200 would tell the identity
+    provider that the change was made.
+    """
+    entries = [value] if isinstance(value, dict) else value
+    if not isinstance(entries, list):
+        raise _ScimError(400, "members must be an array", "invalidValue")
+    ids: list[str] = []
+    for entry in entries:
+        uid = entry.get("value") if isinstance(entry, dict) else None
+        if not isinstance(uid, str):
+            raise _ScimError(400, "each member must be an object with a 'value'", "invalidValue")
+        ids.append(uid)
+    return ids
+
+
 def _parse_group_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise _ScimError(400, "Request body must be a SCIM Group object", "invalidSyntax")
@@ -938,29 +956,33 @@ async def patch_group(
     # Parse every operation before applying any, so a malformed one, or a
     # refusal below, leaves the group unchanged.
     changes: list[tuple[str, str]] = []  # (verb, member id), in request order
+    final = set(group.members)
     for op in operations:
         if not isinstance(op, dict):
             raise _ScimError(400, "each Operation must be an object", "invalidSyntax")
         verb = str(op.get("op", "")).lower()
         path = op.get("path")
         if verb == "add" and path == "members":
-            added = op.get("value") or []
-            if not isinstance(added, (list, dict, str)):
-                raise _ScimError(400, "members must be an array", "invalidValue")
-            for entry in added:
-                if isinstance(entry, dict) and isinstance(entry.get("value"), str):
-                    changes.append(("add", entry["value"]))
+            value = op.get("value")
+            added = [] if value is None else _member_ids(value)
+            changes.extend(("add", uid) for uid in added)
+            final.update(added)
+        elif verb == "remove" and path == "members":
+            # Entra ID names the members in ``value``; without one, RFC 7644 §3.5.2.2
+            # removes them all, those added earlier in this request included.
+            value = op.get("value")
+            removed = sorted(final) if value is None else _member_ids(value)
+            changes.extend(("remove", uid) for uid in removed)
+            final.difference_update(removed)
         elif verb == "remove" and isinstance(path, str):
             match = _MEMBER_PATH_RE.match(path)
             if match is None:
                 raise _ScimError(400, f"unsupported patch path {path!r}", "invalidPath")
             changes.append(("remove", match.group("value")))
+            final.discard(match.group("value"))
         else:
             raise _ScimError(400, f"unsupported patch op {verb!r}", "invalidValue")
 
-    final = set(group.members)
-    for verb, uid in changes:
-        (final.add if verb == "add" else final.discard)(uid)
     if len(final) > len(group.members):
         _hold_group_size(len(final))
     affected = list(dict.fromkeys(uid for _, uid in changes))
