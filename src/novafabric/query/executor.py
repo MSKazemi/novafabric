@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final
 
-from novafabric.query.cache import CapsuleScan, ScanLimits
+from novafabric.query.cache import CapsuleScan, Progress, ScanLimits
 from novafabric.query.engine import QueryIndex
 from novafabric.query.errors import QueryExecutionError
 from novafabric.query.indexer import CallRow, ScoreRow, unusable_field
@@ -383,6 +383,7 @@ def run_query(
     use_cache: bool = True,
     rebuild_cache: bool = False,
     limits: ScanLimits | None = None,
+    progress: Progress | None = None,
 ) -> dict[str, Any]:
     """Execute a parsed query over a local capsule directory, offline.
 
@@ -401,7 +402,8 @@ def run_query(
 
     With *limits* (a server) a query over more than one request may read is refused
     with :class:`QueryExecutionError`, or :class:`QueryNotReadyError` while the row
-    cache is still being filled: never a figure over some of the runs.
+    cache is still being filled: never a figure over some of the runs. *progress* is
+    called with ``(done, total)`` runs while new ones are added to the row cache.
     """
     now = now or datetime.now(timezone.utc)
     since_epoch, until_epoch, since_iso, until_iso = resolve_time_window(
@@ -412,6 +414,7 @@ def run_query(
         use_cache=use_cache,
         rebuild=rebuild_cache,
         limits=limits,
+        progress=progress,
         # A tree can hold capsules from before the window.
         since_epoch=since_epoch if plan.scope is Scope.NODE else None,
     )

@@ -24,6 +24,8 @@ export interface FilterBarProps {
   onScopeChange: (scope: FilterScope) => void;
   result: FilterRunsResult | null;
   loading: boolean;
+  /** Said instead of "filtering…" while the server is not ready to answer. */
+  waiting?: string | null;
   error: string | null;
   /** Injectable for tests; defaults to the live endpoint. */
   suggest?: (dimension: string) => Promise<FilterSuggestResult>;
@@ -39,6 +41,7 @@ export default function FilterBar({
   onScopeChange,
   result,
   loading,
+  waiting = null,
   error,
   suggest = api.suggestFilterValues,
 }: FilterBarProps) {
@@ -64,7 +67,7 @@ export default function FilterBar({
     if (hit) { setSuggestions(hit); return; }
     let cancelled = false;
     suggest(dimension)
-      .then(r => { cache.current.set(dimension, r); if (!cancelled) setSuggestions(r); })
+      .then(r => { if (!r.incomplete_reasons?.length) cache.current.set(dimension, r); if (!cancelled) setSuggestions(r); })
       .catch(() => { if (!cancelled) setSuggestions(null); });
     return () => { cancelled = true; };
   }, [dimension, suggest]);
@@ -158,7 +161,9 @@ export default function FilterBar({
             ))}
             {suggestions?.truncated && (
               <li role="presentation" className="px-2 py-1 text-2xs text-[var(--color-text-faint)] border-t border-[var(--color-border)]">
-                Partial list — more {dimension} values exist; type to narrow.
+                {suggestions.incomplete_reasons?.length
+                  ? `Partial list: ${suggestions.incomplete_reasons.join('; ')}.`
+                  : `Partial list — more ${dimension} values exist; type to narrow.`}
               </li>
             )}
           </ul>
@@ -184,7 +189,7 @@ export default function FilterBar({
             Clear filter
           </button>
         )}
-        {loading && <span role="status" className="text-[var(--color-text-faint)]">filtering…</span>}
+        {loading && <span role="status" className="text-[var(--color-text-faint)]">{waiting ?? 'filtering…'}</span>}
       </div>
 
       {error && (

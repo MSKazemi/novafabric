@@ -1,19 +1,18 @@
 """MLflow-shaped OTLP traces: no model call is made out of a span that is not one.
 
-The payloads are **written by hand** from the MLflow 3.19.0 attribute mapping, not
-recorded from MLflow (see the README beside them). Each holds the same five spans: a
-chain, a retriever, a chat model call, a tool call and an untyped step.
+The payloads were recorded from MLflow 3.19.0's own OTLP exporter (see the README beside
+them). Each holds the same five spans: a chain, a retriever, a chat model call, a tool call
+and an untyped step.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from novafabric.otel.genai_ingest import ingest_otlp_json
+from novafabric.otel.genai_ingest import GenAIIngestResult, ingest_otlp_protobuf
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "otlp" / "mlflow"
 
@@ -23,14 +22,16 @@ def default_capture_level(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
 
 
-def _export(name: str) -> dict[str, Any]:
-    payload: dict[str, Any] = json.loads((FIXTURES / f"handwritten-{name}.json").read_text())
-    return payload
+def _ingest(name: str) -> GenAIIngestResult:
+    pytest.importorskip("opentelemetry.proto")
+    body = (FIXTURES / f"{name}.pb").read_bytes()
+    assert b"CANARY-PROMPT" in body, "the recording holds content, so its absence below counts"
+    return ingest_otlp_protobuf(body)
 
 
 def test_the_default_mlflow_export_yields_no_calls() -> None:
     # A model name, token counts and messages are all there, under mlflow.* only.
-    result = ingest_otlp_json(_export("mlflow-default"))
+    result = _ingest("mlflow-default")
 
     assert result.model_calls == []
     assert result.tool_calls == []
@@ -40,7 +41,7 @@ def test_the_default_mlflow_export_yields_no_calls() -> None:
 
 
 def test_the_genai_export_yields_only_the_calls_that_are_in_it() -> None:
-    result = ingest_otlp_json(_export("genai-semconv"))
+    result = _ingest("genai-semconv")
 
     [call] = result.model_calls
     assert call["gen_ai.request.model"] == "synthetic-model"

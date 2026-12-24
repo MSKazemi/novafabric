@@ -1,0 +1,948 @@
+#!/usr/bin/env python3
+"""Check the MLflow functions against a real MLflow tracking server.
+
+Prints ``PASS`` or ``FAIL`` per check and exits 1 on any ``FAIL``. It installs a
+pinned MLflow and NovaFabric in a throwaway virtual environment, starts the server
+on loopback with a SQLite store in the work folder, uses synthetic runs only and
+reads the results back through MLflow's REST API.
+
+The servers are stopped at the end. Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import IO, Any
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+# Synthetic and not specific to Langfuse: one model call and one tool call, or two that fail.
+AGENT = REPO / "integrations" / "langfuse" / "live" / "agent.py"
+# Makes one trace with MLflow's own tracing: a chain, a retriever, a model call, a tool call.
+TRACER = REPO / "tests" / "fixtures" / "otlp" / "mlflow" / "generate.py"
+
+MLFLOW_VERSION = "3.19.0"
+OPENAI_VERSION = "3.76.1"
+EXPORTER_VERSION = "1.46.2"  # what MLflow needs to export over OTLP/HTTP
+MODEL = "nova-live-model-2026"  # what the stand-in model says it is
+TOKENS = (120, 30)
+START_TIMEOUT_S = 180
+TELEMETRY_OFF = {"MLFLOW_DISABLE_TELEMETRY": "true", "DO_NOT_TRACK": "true"}
+
+# Made up, and in two pieces so that no secret scanner reports this file.
+FAKE_TOKEN = "sk-" + "ant-" + "A1b2C3d4" * 5
+CONTENT = {
+    "NOVA_LIVE_PROMPT": f"PROMPT-MUST-STAY-LOCAL {FAKE_TOKEN}",
+    "NOVA_LIVE_ARGUMENT": f"ARGUMENT-MUST-STAY-LOCAL {FAKE_TOKEN}",
+    "NOVA_LIVE_RESULT": f"RESULT-MUST-STAY-LOCAL {FAKE_TOKEN}",
+}
+COMPLETION = f"COMPLETION-MUST-STAY-LOCAL {FAKE_TOKEN}"
+SLURM = {"SLURM_JOB_ID": "424242", "SLURM_JOB_PARTITION": "PARTITION-MUST-STAY-LOCAL"}
+#: Made by the check in MLflow itself, for the way back into a capsule.
+REVIEW = {"reviewer": "REVIEWER-NAME", "text": "REVIEW-TEXT", "why": "REVIEW-RATIONALE"}
+
+CHECKS: list[tuple[str, str, Callable[[Live], None]]] = []
+
+
+def check(name: str, text: str) -> Callable[[Callable[[Live], None]], Callable[[Live], None]]:
+    def add(function: Callable[[Live], None]) -> Callable[[Live], None]:
+        CHECKS.append((name, text, function))
+        return function
+
+    return add
+
+
+def expect(actual: object, wanted: object, what: str) -> None:
+    if actual != wanted:
+        raise AssertionError(f"{what}: expected {wanted!r}, got {actual!r}")
+
+
+# -- small servers on loopback ---------------------------------------------------
+
+
+class _Quiet(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass
+
+    def read_body(self) -> bytes:
+        return self.rfile.read(int(self.headers.get("content-length", "0")))
+
+    def answer(self, status: int, body: bytes, content_type: str = "application/json") -> None:
+        try:
+            self.send_response(status)
+            self.send_header("content-type", content_type)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:  # the caller stopped waiting; its check says so
+            self.close_connection = True
+
+
+class ModelStandIn(_Quiet):
+    """An OpenAI-style chat endpoint; the model ``nova-live-broken`` answers 500."""
+
+    def do_POST(self) -> None:  # noqa: N802 -- http.server's name
+        model = json.loads(self.read_body())["model"]
+        if model == "nova-live-broken":
+            self.answer(500, json.dumps({"error": {"message": COMPLETION}}).encode())
+            return
+        self.answer(200, json.dumps({
+            "id": "chatcmpl-live", "object": "chat.completion", "created": 0, "model": MODEL,
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": COMPLETION}}],
+            "usage": {"prompt_tokens": TOKENS[0], "completion_tokens": TOKENS[1],
+                      "total_tokens": sum(TOKENS)},
+        }).encode())
+
+
+class Relay:
+    """Passes requests on to one port, keeps them, and can lose an answer."""
+
+    def __init__(self, port: int) -> None:
+        #: ``(method and path, headers in lower case, body)`` of every request, in order.
+        self.seen: list[tuple[str, dict[str, str], bytes]] = []
+        #: The answer to the next POST whose path ends with this is lost.
+        self.lose: str | None = None
+        relay = self
+
+        class Handler(_Quiet):
+            def pass_on(self) -> None:
+                body = self.read_body()
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                relay.seen.append((f"{self.command} {self.path}", headers, body))
+                upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+                headers = {k: v for k, v in headers.items() if k not in ("host", "connection")}
+                try:
+                    upstream.request(self.command, self.path, body or None, headers)
+                    reply = upstream.getresponse()
+                    answer = reply.read()
+                except OSError:  # the server is down: so is this address, as far as can be
+                    self.close_connection = True
+                    return
+                if relay.lose and self.command == "POST" and self.path.endswith(relay.lose):
+                    relay.lose = None
+                    self.close_connection = True
+                    return
+                self.answer(reply.status, answer, reply.headers.get("content-type", ""))
+
+            do_GET = do_POST = do_PATCH = do_DELETE = pass_on  # noqa: N815
+
+        self.url = _serve(Handler)
+
+
+class ClosedDoor(_Quiet):
+    """The proxy that every process is told to use for other hosts. Nothing gets out."""
+
+    def refuse(self) -> None:
+        self.answer(502, b"")
+
+    do_CONNECT = do_GET = do_POST = refuse  # noqa: N815
+
+
+class NovaDoor(ClosedDoor):
+    """The same for NovaFabric's processes, which should not ask. MLflow's server does."""
+
+    asked: list[str] = []
+
+    def refuse(self) -> None:
+        self.asked.append(f"{self.command} {self.path}")
+        self.answer(502, b"")
+
+    do_CONNECT = do_GET = do_POST = refuse  # noqa: N815
+
+
+def _serve(handler: type[BaseHTTPRequestHandler]) -> str:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    assert isinstance(port, int)
+    return port
+
+
+# -- processes -------------------------------------------------------------------
+
+
+class Service:
+    """A server in its own process group, so that stopping it stops its workers."""
+
+    def __init__(self, argv: list[str], env: dict[str, str], log: Path, ready: str) -> None:
+        self.argv, self.env, self.log, self.ready = argv, env, log, ready
+        self.process: subprocess.Popen[bytes] | None = None
+
+    def start(self) -> None:
+        with self.log.open("ab") as log:
+            self.process = subprocess.Popen(
+                self.argv, env=self.env, cwd=self.log.parent, stdin=subprocess.DEVNULL,
+                stdout=log, stderr=log, start_new_session=True)
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while True:
+            try:
+                with _OPENER.open(self.ready, timeout=5):
+                    return
+            except urllib.error.HTTPError:
+                return  # it answers
+            except (OSError, http.client.HTTPException):
+                pass
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f"{self.argv[1]} did not start; see {self.log}")
+            time.sleep(0.5)
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        for sent in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(self.process.pid, sent)
+            except ProcessLookupError:
+                break
+            try:
+                self.process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                continue
+            time.sleep(0.5)  # the workers follow; the second signal is for those that did not
+        self.process.wait(timeout=20)
+        self.process = None
+
+
+class Nova:
+    """One process that calls NovaFabric's functions: ``nova_side.py``."""
+
+    def __init__(self, live: Live, **env: str) -> None:
+        self.errors: IO[bytes] = (live.work / "nova-side.log").open("ab")
+        # MLflow's usage reporting is left as MLflow installs it, to see that no call starts it.
+        ours = {k: v for k, v in live.env.items() if k not in TELEMETRY_OFF}
+        ours |= {"HTTP_PROXY": live.nova_door, "HTTPS_PROXY": live.nova_door}
+        self.process = subprocess.Popen(
+            [live.python, str(HERE / "nova_side.py")], env={**ours, **env}, cwd=live.work,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True)
+
+    def ask(self, action: str, *arguments: object, **keywords: object) -> dict[str, Any]:
+        assert self.process.stdin is not None and self.process.stdout is not None
+        self.process.stdin.write(json.dumps([action, arguments, keywords], default=str) + "\n")
+        self.process.stdin.flush()
+        answer = json.loads(self.process.stdout.readline() or '{"raised": "ProcessDied"}')
+        assert isinstance(answer, dict)
+        return answer
+
+    def __call__(self, action: str, *arguments: object, **keywords: object) -> dict[str, Any]:
+        answer = self.ask(action, *arguments, **keywords)
+        if "raised" in answer:
+            raise AssertionError(f"{action} raised {answer}")
+        value = answer["value"]
+        assert isinstance(value, dict)
+        return value
+
+    def close(self) -> None:
+        if self.process.stdin is not None:
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+        self.errors.close()
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class Live:
+    """The running MLflow, NovaFabric's environment and the capsules."""
+
+    def __init__(self, work: Path) -> None:
+        self.work = work
+        self.python = str(work / "venv" / "bin" / "python")
+        self.nova_command = str(work / "venv" / "bin" / "nova")
+        self.port = _free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.relay = Relay(self.port)
+        self.services: list[Service] = []
+        self.workers: list[Nova] = []
+        self.capsules: dict[str, Path] = {}
+        self.sealed: dict[str, dict[str, str]] = {}
+        self.experiment = ""
+        self.secrets: list[str] = []
+        door = _serve(ClosedDoor)
+        self.nova_door = _serve(NovaDoor)
+        self.env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "HOME": str(work / "home"),
+            "NOVAFABRIC_HOME": str(work / "nova-home"),
+            "HTTP_PROXY": door, "HTTPS_PROXY": door, "NO_PROXY": "127.0.0.1",
+            "MLFLOW_DISABLE_AGENT_HINT": "1",
+            **TELEMETRY_OFF,
+        }
+
+    # -- set-up ----------------------------------------------------------------
+
+    def install(self, nova_wheel: str | None) -> None:
+        _run([sys.executable, "-m", "venv", str(self.work / "venv")])
+        pip = [self.python, "-m", "pip"]
+        if nova_wheel is None:
+            _run([*pip, "wheel", "--quiet", "--no-deps",
+                  "--wheel-dir", str(self.work / "dist"), str(REPO)])
+            (built,) = (self.work / "dist").glob("novafabric-*.whl")
+            nova_wheel = str(built)
+        # One environment, as for a user who installs both.
+        _run([*pip, "install", "--quiet", f"{nova_wheel}[serve,otlp]",
+              f"mlflow[auth]=={MLFLOW_VERSION}", f"openai=={OPENAI_VERSION}",
+              f"opentelemetry-exporter-otlp-proto-http=={EXPORTER_VERSION}"], timeout=1200)
+
+    def capture(self, name: str, mode: str, level: str | None, model_url: str) -> None:
+        env = {**self.env, **CONTENT, **SLURM, "NOVA_LIVE_MODEL_URL": model_url,
+               "HTTP_PROXY": self.nova_door, "HTTPS_PROXY": self.nova_door}
+        if level:
+            env["NOVA_CAPTURE_LEVEL"] = level
+        root = self.work / "capsules" / name
+        done = subprocess.run(
+            [self.nova_command, "capture", "--output-dir", str(root), "--",
+             self.python, str(AGENT), mode],
+            env=env, cwd=self.work, capture_output=True, text=True, check=False, timeout=180)
+        wanted = 0 if mode == "ok" else 3
+        if done.returncode != wanted:
+            raise RuntimeError(f"nova capture of {name} exited {done.returncode}, not {wanted}:\n"
+                               f"{done.stdout[-2000:]}{done.stderr[-2000:]}")
+        (manifest,) = root.glob("*/capsule.yaml")
+        self.capsules[name] = manifest.parent
+        self.sealed[name] = _digests(manifest.parent)
+
+    def start(self) -> None:
+        self.mlflow = Service(
+            [self.mlflow_command, "server", "--backend-store-uri",
+             f"sqlite:///{self.work / 'mlflow' / 'mlflow.db'}", "--artifacts-destination",
+             str(self.work / "mlflow" / "artifacts"), "--host", "127.0.0.1",
+             "--port", str(self.port), "--workers", "1"],
+            self.env, self.work / "mlflow" / "server.log", f"{self.url}/health")
+        self.services.append(self.mlflow)
+        self.mlflow.start()
+        with _OPENER.open(f"{self.url}/version", timeout=30) as answer:
+            expect(answer.read().decode(), MLFLOW_VERSION, "the server's version")
+        self.experiment = self.api("POST", "2.0/mlflow/experiments/create",
+                                   {"name": "nova-live"})["experiment_id"]
+        self.nova = self.worker()
+
+    @property
+    def mlflow_command(self) -> str:
+        return str(self.work / "venv" / "bin" / "mlflow")
+
+    def worker(self, **env: str) -> Nova:
+        self.workers.append(Nova(self, **env))
+        return self.workers[-1]
+
+    def stop(self) -> None:
+        for worker in self.workers:
+            worker.close()
+        for service in self.services:
+            service.stop()
+
+    # -- MLflow's REST API -------------------------------------------------------
+
+    def api(self, method: str, path: str, body: object = None, *, url: str | None = None,
+            login: tuple[str, str] | None = None) -> Any:
+        request = urllib.request.Request(f"{url or self.url}/api/{path}", method=method)
+        request.add_header("Content-Type", "application/json")
+        if login:
+            request.add_header("Authorization", _basic(*login))
+        data = None if body is None else json.dumps(body).encode()
+        with _OPENER.open(request, data, timeout=60) as answer:
+            return json.loads(answer.read() or b"{}")
+
+    def new_run(self) -> str:
+        """A run that MLflow's own user made and finished."""
+        run_id = self.api("POST", "2.0/mlflow/runs/create",
+                          {"experiment_id": self.experiment, "start_time": 1})["run"]["info"]
+        self.api("POST", "2.0/mlflow/runs/update",
+                 {"run_id": run_id["run_id"], "status": "FINISHED", "end_time": 2})
+        return str(run_id["run_id"])
+
+    def run(self, run_id: str) -> dict[str, Any]:
+        found = self.api("GET", f"2.0/mlflow/runs/get?run_id={run_id}")["run"]
+        assert isinstance(found, dict)
+        return found
+
+    def nova_tags(self, run_id: str) -> dict[str, str]:
+        tags = self.run(run_id)["data"].get("tags", [])
+        return {t["key"]: t["value"] for t in tags if t["key"].startswith("novafabric.")}
+
+    def runs_of(self, capsule: str) -> list[dict[str, Any]]:
+        """Every run of the experiment with this capsule's run id, deleted ones included."""
+        found = self.api("POST", "2.0/mlflow/runs/search", {
+            "experiment_ids": [self.experiment], "run_view_type": "ALL", "max_results": 100,
+            "filter": f"tags.`novafabric.capsule.run_id` = '{self.capsules[capsule].name}'"})
+        runs = found.get("runs", [])
+        assert isinstance(runs, list)
+        return runs
+
+    def trace(self, trace_id: str) -> dict[str, Any]:
+        found = self.api("GET", f"3.0/mlflow/traces/get?trace_id={trace_id}")["trace"]
+        assert isinstance(found, dict)
+        return found
+
+    def traces(self) -> list[str]:
+        found = self.api("POST", "3.0/mlflow/traces/search", {
+            "max_results": 200,
+            "locations": [{"type": "MLFLOW_EXPERIMENT",
+                           "mlflow_experiment": {"experiment_id": self.experiment}}]})
+        return [trace["trace_id"] for trace in found.get("traces", [])]
+
+    def assess(self, trace_id: str, name: str, value: object, source: str, who: str,
+               **more: object) -> str:
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        made = self.api("POST", f"3.0/mlflow/traces/{trace_id}/assessments", {"assessment": {
+            "assessment_name": name, "trace_id": trace_id, "feedback": {"value": value},
+            "source": {"source_type": source, "source_id": who},
+            "create_time": now, "last_update_time": now, **more}})
+        return str(made["assessment"]["assessment_id"])
+
+    # -- expected values -----------------------------------------------------------
+
+    def spans(self, capsule: str) -> list[dict[str, Any]]:
+        """The spans NovaFabric says it sends for this capsule."""
+        request = self.nova("request", self.capsules[capsule])
+        spans = request["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        assert isinstance(spans, list)
+        return spans
+
+    def trace_id(self, capsule: str) -> str:
+        return "tr-" + str(self.spans(capsule)[0]["traceId"])
+
+    def scores(self, capsule: str) -> list[dict[str, Any]]:
+        """The scores of a sealed capsule, which are kept outside it."""
+        folder = self.work / "nova-home" / "scores" / self.capsules[capsule].name
+        return [line for path in folder.glob("*.jsonl") for line in _lines(path)]
+
+
+def _basic(user: str, password: str) -> str:
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+def _run(argv: list[str], env: dict[str, str] | None = None, timeout: float = 600,
+         cwd: Path | None = None) -> str:
+    done = subprocess.run(
+        argv, env=env, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
+    if done.returncode != 0:
+        raise RuntimeError(
+            f"{' '.join(argv[:4])} ... exited {done.returncode}:\n"
+            f"{done.stdout[-2000:]}{done.stderr[-2000:]}")
+    return done.stdout
+
+
+def _digests(folder: Path) -> dict[str, str]:
+    return {str(path.relative_to(folder)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def _attributes(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """OTLP attributes as a dict; the two writers spell the value keys differently."""
+    found: dict[str, Any] = {}
+    for item in items:
+        ((kind, value),) = item["value"].items()
+        if kind in ("intValue", "int_value"):
+            value = int(value)
+        elif kind in ("arrayValue", "array_value"):
+            value = [next(iter(entry.values())) for entry in value["values"]]
+        found[item["key"]] = value
+    return found
+
+
+def _hex(encoded: str) -> str:
+    return base64.b64decode(encoded).hex()
+
+
+# -- checks: runs ------------------------------------------------------------------
+
+
+@check("lookup", "lookup_run finds a run, and says not found only when the server does")
+def _(live: Live) -> None:
+    run_id = live.new_run()
+    expect(live.nova("lookup", run_id, tracking_uri=live.relay.url)["status"], "found", "status")
+    unknown = live.nova("lookup", "0" * 32, tracking_uri=live.relay.url)
+    expect(unknown["status"], "not_found", "status of an unknown run")
+    expect(live.nova("lookup", run_id)["status"], "not_checked", "status with no destination")
+
+
+@check("link", "a link writes two tags on the run, only when asked, and only once")
+def _(live: Live) -> None:
+    run_id, capsule = live.new_run(), live.capsules["ok"]
+    dry = live.nova("link", capsule, run_id, tracking_uri=live.relay.url)
+    expect((dry["status"], live.nova_tags(run_id)), ("dry_run", {}), "a dry run")
+    made = live.nova("link", capsule, run_id, tracking_uri=live.relay.url, dry_run=False)
+    expect(made["status"], "published", "status")
+    tags = {"novafabric.capsule.run_id": capsule.name,
+            "novafabric.capsule.digest": made["capsule_digest"]}
+    expect(live.nova_tags(run_id), tags, "the tags in MLflow")
+    again = live.nova("link", capsule, run_id, tracking_uri=live.relay.url, dry_run=False)
+    expect(again["status"], "already_linked", "the same link again")
+    other = live.nova("link", live.capsules["full"], run_id,
+                      tracking_uri=live.relay.url, dry_run=False)
+    expect((other["status"], live.nova_tags(run_id)), ("conflict", tags), "another capsule")
+    found = live.nova("check_link", made, capsule, live.relay.url)
+    expect((found["capsule_matches"], found["tag_state"]), (True, "matches"), "check_link")
+    live.api("POST", "2.0/mlflow/runs/set-tag", {
+        "run_id": run_id, "key": "novafabric.capsule.digest", "value": "sha256:" + "0" * 64})
+    found = live.nova("check_link", made, capsule, live.relay.url)
+    expect((found["capsule_matches"], found["tag_state"]), (True, "differs"), "a changed tag")
+
+
+@check("publish", "a capsule made with no server becomes one finished run, later")
+def _(live: Live) -> None:
+    capsule, to = live.capsules["offline"], {"experiment_id": live.experiment}
+    expect(live.nova("publish", capsule, **to)["status"], "local_only", "with no destination")
+    dry = live.nova("publish", capsule, tracking_uri=live.relay.url, **to)
+    expect((dry["status"], live.runs_of("offline")), ("dry_run", []), "a dry run")
+    made = live.nova("publish", capsule, tracking_uri=live.relay.url, dry_run=False, **to)
+    expect(made["status"], "published", "status")
+    (run,) = live.runs_of("offline")
+    expect(run["info"]["run_id"], made["mlflow_run_id"], "the run in the experiment")
+    expect(run["info"]["status"], "FINISHED", "its status")
+    expect(run["info"]["run_name"], capsule.name, "its name")
+    expect(live.nova_tags(made["mlflow_run_id"]), {
+        "novafabric.capsule.run_id": capsule.name,
+        "novafabric.sync.record_id": capsule.name,
+        "novafabric.capsule.digest": made["capsule_digest"],
+        "novafabric.slurm.job_id": SLURM["SLURM_JOB_ID"],
+    }, "its tags")
+    expect([k for k in ("metrics", "params") if run["data"].get(k)], [], "metrics, parameters")
+
+
+@check("publish-again", "publishing again, or twice at once, makes no second run")
+def _(live: Live) -> None:
+    to = {"experiment_id": live.experiment, "tracking_uri": live.relay.url, "dry_run": False}
+    again = live.nova("publish", live.capsules["offline"], **to)
+    expect(again["status"], "already_published", "the same capsule again")
+    expect(len(live.runs_of("offline")), 1, "runs of that capsule")
+    rivals = [live.worker(), live.worker()]
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(lambda nova: nova("publish", live.capsules["full"], **to), rivals))
+    statuses = sorted(answer["status"] for answer in answers)
+    if statuses not in (["already_published", "published"], ["publish_in_progress", "published"]):
+        raise AssertionError(f"two publishers at once got {statuses}")
+    expect(len(live.runs_of("full")), 1, "runs after two publishers at once")
+
+
+@check("publish-lost-answer", "an answer that is lost after the run was made leaves one run")
+def _(live: Live) -> None:
+    to = {"experiment_id": live.experiment, "tracking_uri": live.relay.url, "dry_run": False}
+    live.relay.lose = "/runs/create"
+    first = live.nova("publish", live.capsules["lost"], **to)
+    expect(live.relay.lose, None, "an answer was lost")
+    expect(first["status"], "write_failed", "status without an answer")
+    (run,) = live.runs_of("lost")
+    expect(run["info"]["status"], "RUNNING", "the run that was made")
+    second = live.nova("publish", live.capsules["lost"], **to)
+    expect(second["status"], "already_published", "publishing again")
+    (run,) = live.runs_of("lost")
+    expect(run["info"]["status"], "FINISHED", "the same run, now closed")
+
+
+# -- checks: traces ----------------------------------------------------------------
+
+
+@check("export", "a capsule becomes one trace with its nesting, names, tokens and status")
+def _(live: Live) -> None:
+    for capsule, state in (("ok", "OK"), ("full", "ERROR")):
+        sent = live.nova("export", live.capsules[capsule], live.relay.url + "/v1/traces",
+                         experiment_id=live.experiment, timeout_s=60)
+        wanted = live.spans(capsule)
+        expect((sent["status"], sent["spans_sent"]), ("accepted", len(wanted)), "the answer")
+        trace = live.trace(live.trace_id(capsule))
+        info = trace["trace_info"]
+        expect(info["trace_location"]["mlflow_experiment"]["experiment_id"], live.experiment,
+               "the experiment")
+        expect(info["state"], state, f"the state of {capsule}")
+        got = {_hex(span["span_id"]): span for span in trace["spans"]}
+        expect(sorted(got), sorted(span["spanId"] for span in wanted), "span ids")
+        for span in wanted:
+            row = got[span["spanId"]]
+            expect(row["name"], span["name"], "a span's name")
+            expect(_hex(row.get("parent_span_id", "")), span.get("parentSpanId", ""),
+                   f"the parent of {span['name']}")
+            for ours, theirs in (("startTimeUnixNano", "start_time_unix_nano"),
+                                 ("endTimeUnixNano", "end_time_unix_nano")):
+                expect(int(row[theirs]), int(span[ours]), f"{ours} of {span['name']}")
+            failed = span.get("status", {}).get("code") == 2
+            expect(row.get("status", {}).get("code") == "STATUS_CODE_ERROR", failed,
+                   f"an error on {span['name']}")
+            stored = _attributes(row["attributes"])
+            for key, value in _attributes(span["attributes"]).items():
+                expect(stored.get(key), value, f"{key} of {span['name']}")
+    names = {span["name"] for span in live.spans("full")}
+    if not any("look_up" in name for name in names) or len(names) < 4:
+        raise AssertionError(f"the capsule holds too little to test the export: {names}")
+
+
+@check("export-tokens", "MLflow reads the token counts and the model of the exported calls")
+def _(live: Live) -> None:
+    info = live.trace(live.trace_id("ok"))["trace_info"]
+    usage = json.loads(info.get("trace_metadata", {}).get("mlflow.trace.tokenUsage", "{}"))
+    expect((usage.get("input_tokens"), usage.get("output_tokens")), TOKENS, "token usage")
+
+
+@check("export-again", "the same trace sent again, also after a lost answer, is stored once")
+def _(live: Live) -> None:
+    before = live.trace(live.trace_id("ok"))["spans"]
+    again = live.nova("export", live.capsules["ok"], live.relay.url + "/v1/traces",
+                      experiment_id=live.experiment, timeout_s=60)
+    expect(again["status"], "accepted", "the same trace again")
+    expect(live.trace(live.trace_id("ok"))["spans"], before, "its spans")
+    live.relay.lose = "/v1/traces"
+    sent = live.nova("deliver", live.capsules["lost"], live.relay.url + "/v1/traces",
+                     allowed_hosts=["127.0.0.1"], receipt_dir=live.work / "receipts",
+                     headers={"x-mlflow-experiment-id": live.experiment}, timeout_s=60)
+    expect((sent["status"], sent["attempts"]), ("accepted", 2), "delivery with a lost answer")
+    receipt = json.loads(Path(sent["receipt_path"]).read_text(encoding="utf-8"))
+    expect(receipt["possibly_duplicated"], True, "possibly_duplicated in the receipt")
+    ids = live.traces()
+    for capsule in ("ok", "lost"):
+        expect(ids.count(live.trace_id(capsule)), 1, f"traces of {capsule}")
+    expect(len(live.trace(live.trace_id("lost"))["spans"]), len(live.spans("lost")), "its spans")
+
+
+@check("export-refused", "an experiment that does not exist gives a refusal, not a trace")
+def _(live: Live) -> None:
+    sent = live.nova("export", live.capsules["offline"], live.relay.url + "/v1/traces",
+                     experiment_id="999999", timeout_s=60)
+    expect((sent["status"], sent["http_status"]), ("rejected", 404), "the answer")
+    expect(live.trace_id("offline") in live.traces(), False, "a trace was made")
+
+
+# -- checks: feedback and scores -----------------------------------------------------
+
+
+@check("feedback", "human feedback becomes scores, once, and a deleted one is withdrawn")
+def _(live: Live) -> None:
+    capsule, trace_id = live.capsules["ok"], live.trace_id("ok")
+    who = REVIEW["reviewer"]
+    good = live.assess(trace_id, "helpful", True, "HUMAN", who, rationale=REVIEW["why"],
+                       metadata={"reviewer_role": "editor"})
+    text = live.assess(trace_id, "tone", REVIEW["text"], "HUMAN", who)
+    judge = live.assess(trace_id, "helpful", False, "LLM_JUDGE", "a-judge")
+
+    def read() -> dict[str, str]:
+        items = live.nova("feedback", capsule, trace_id, tracking_uri=live.relay.url)["items"]
+        return {item["assessment_id"]: item["status"] for item in items}
+
+    expect(read(), {good: "imported", text: "imported", judge: "skipped_not_human"}, "import")
+    lines = live.scores("ok")
+    expect([(line["name"], line["source"]) for line in lines],
+           [("helpful", "human"), ("tone", "human")], "the scores")
+    expect(lines[0]["value"], True, "the value")
+    kept = json.dumps(lines)
+    expect([word for word in REVIEW.values() if word in kept], [], "review text in the capsule")
+    expect(read(), {good: "already_imported", text: "already_imported",
+                    judge: "skipped_not_human"}, "the same import again")
+    expect(len(live.scores("ok")), 2, "scores after importing again")
+    correction = live.assess(trace_id, "helpful", False, "HUMAN", who, overrides=good)
+    expect(read()[correction], "imported", "a correction")
+    last = live.scores("ok")[-1]
+    expect((last["value"], last["supersedes"]), (False, lines[0]["score_id"]), "the correction")
+    live.api("DELETE", f"3.0/mlflow/traces/{trace_id}/assessments/{text}")
+    expect(read()[text], "withdrawn", "a deleted feedback")
+
+
+@check("scores", "scores of an MLflow evaluation are receipted, unverified, and drift is seen")
+def _(live: Live) -> None:
+    env = {**live.env, "MLFLOW_TRACKING_URI": live.url}
+    made = json.loads(_run([live.python, str(HERE / "evaluate.py"), live.experiment],
+                           env=env, timeout=180, cwd=live.work).splitlines()[-1])
+    capsule = live.capsules["ok"]
+    for name, value in (("right", True), ("wrong", False)):
+        receipt = live.nova("scores", capsule, made[name], tracking_uri=live.relay.url)
+        (score,) = receipt["scores"]
+        expect((score["name"], score["value"], score["source_type"]),
+               ("exact_match", value, "CODE"), f"the {name} answer")
+        expect((score["grade"], score["scorer_version"], receipt["dataset_revision"]),
+               ("imported_unverified", "unknown", "unknown"), "what MLflow does not record")
+    expect(live.nova("check_scores", receipt, live.relay.url)["state"], "current", "unchanged")
+    (feedback,) = [a for a in live.trace(made["wrong"])["trace_info"]["assessments"]
+                   if "feedback" in a]
+    live.api("PATCH", f"3.0/mlflow/traces/{made['wrong']}/assessments/{feedback['assessment_id']}",
+             {"assessment": {"assessment_id": feedback["assessment_id"],
+                             "trace_id": made["wrong"], "feedback": {"value": True}},
+              "update_mask": "feedback"})
+    found = live.nova("check_scores", receipt, live.relay.url)
+    expect((found["state"], found["changed"]), ("stale", [score["assessment_id"]]), "a new value")
+
+
+# -- checks: traces from MLflow --------------------------------------------------------
+
+
+def _start_nova_serve(live: Live) -> tuple[Relay, str]:
+    port = _free_port()
+    service = Service(
+        [live.nova_command, "serve", "--experimental", "--no-browser", "--port", str(port),
+         "--capsule-dir", str(live.work / "imported")],
+        live.env, live.work / "nova-serve.log", f"http://127.0.0.1:{port}/api/health")
+    live.services.append(service)
+    service.start()
+    token = (live.work / "nova-home" / ".serve-token").read_text(encoding="utf-8").strip()
+    live.secrets.append(token)
+    return Relay(port), token
+
+
+@check("import", "MLflow's OTLP exporter makes one capsule of the calls, without their content")
+def _(live: Live) -> None:
+    relay, token = _start_nova_serve(live)
+    folder = live.work / "imported"
+
+    def trace(semconv: bool, credential: str) -> None:
+        env = {**live.env, "MLFLOW_TRACKING_URI": live.url,
+               "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": relay.url + "/api/otlp/v1/traces",
+               "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
+               "OTEL_EXPORTER_OTLP_TRACES_HEADERS": f"Authorization=Bearer%20{credential}",
+               "OTEL_BSP_SCHEDULE_DELAY": "60000",  # one batch
+               "MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT": "true"}
+        if semconv:
+            env["MLFLOW_ENABLE_OTEL_GENAI_SEMCONV"] = "true"
+        _run([live.python, "-I", str(TRACER), "--trace"], env=env, timeout=120,
+             cwd=live.work)
+
+    def capsules() -> list[Path]:
+        return sorted(manifest.parent for manifest in folder.rglob("capsule.yaml"))
+
+    trace(True, "not-the-token")
+    expect((len(relay.seen), capsules()), (1, []), "an export with a wrong token")
+    trace(False, token)
+    expect((len(relay.seen), capsules()), (2, []), "an export without GenAI attributes")
+    trace(True, token)
+    expect(len(relay.seen), 3, "requests")
+    (capsule,) = capsules()
+    (call,) = _lines(capsule / "model-calls.jsonl")
+    expect((call["gen_ai.request.model"], call["gen_ai.usage.input_tokens"],
+            call["gen_ai.usage.output_tokens"]), ("synthetic-model", 12, 7), "the model call")
+    (tool,) = _lines(capsule / "tool-calls.jsonl")
+    expect(tool["tool_name"], "synthetic_tool", "the tool call")
+    held = b"".join(p.read_bytes() for p in folder.rglob("*") if p.is_file())
+    expect(b"CANARY" in held, False, "message content in the imported capsule")
+    if b"CANARY" not in relay.seen[-1][2]:
+        raise AssertionError("MLflow sent no content, so this shows nothing")
+
+    path, headers, body = relay.seen[-1]
+    again = urllib.request.Request(relay.url + path.split(" ")[1], body, {
+        "Authorization": headers["authorization"], "Content-Type": headers["content-type"]})
+    with _OPENER.open(again, timeout=60) as answer:
+        expect(json.loads(answer.read())["capsule_id"], capsule.name, "the same export again")
+    expect(capsules(), [capsule], "capsules after the same export again")
+
+
+def _lines(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+# -- checks: refusals, outage and egress -------------------------------------------------
+
+
+@check("login", "a refused login or a missing permission is named, and writes nothing")
+def _(live: Live) -> None:
+    port, folder = _free_port(), live.work / "mlflow-login"
+    folder.mkdir()
+    url = f"http://127.0.0.1:{port}"
+    admin, reader = (("admin", secrets.token_hex(12)), ("reader", secrets.token_hex(12)))
+    live.secrets += [admin[1], reader[1]]
+    config = folder / "auth.ini"
+    config.write_text(
+        "[mlflow]\ndefault_permission = NO_PERMISSIONS\n"
+        f"database_uri = sqlite:///{folder / 'users.db'}\nadmin_username = {admin[0]}\n"
+        "authorization_function = mlflow.server.auth:authenticate_request_basic_auth\n"
+        "grant_default_workspace_access = false\n", encoding="utf-8")
+    service = Service(
+        [live.mlflow_command, "server", "--app-name", "basic-auth", "--backend-store-uri",
+         f"sqlite:///{folder / 'mlflow.db'}", "--artifacts-destination",
+         str(folder / "artifacts"), "--host", "127.0.0.1", "--port", str(port), "--workers", "1"],
+        {**live.env, "MLFLOW_AUTH_CONFIG_PATH": str(config),
+         "MLFLOW_AUTH_ADMIN_PASSWORD": admin[1],
+         "MLFLOW_FLASK_SERVER_SECRET_KEY": secrets.token_hex(16)},
+        folder / "server.log", f"{url}/health")
+    live.services.append(service)
+    service.start()
+
+    def ask(path: str, body: object) -> Any:
+        return live.api("POST", path, body, url=url, login=admin)
+
+    ask("2.0/mlflow/users/create", {"username": reader[0], "password": reader[1]})
+    experiment = ask("2.0/mlflow/experiments/create", {"name": "closed"})["experiment_id"]
+    run_id = ask("2.0/mlflow/runs/create",
+                 {"experiment_id": experiment, "start_time": 1})["run"]["info"]["run_id"]
+    stranger = (reader[0], secrets.token_hex(12))
+    live.secrets.append(stranger[1])
+    capsule = live.capsules["ok"]
+    for login, looked, refused in ((stranger, "unauthorized", 401), (reader, "forbidden", 403)):
+        nova = live.worker(MLFLOW_TRACKING_USERNAME=login[0], MLFLOW_TRACKING_PASSWORD=login[1])
+        expect(nova("lookup", run_id, tracking_uri=url)["status"], looked, "lookup_run")
+        linked = nova("link", capsule, run_id, tracking_uri=url, dry_run=False)
+        expect(linked["status"], "run_unavailable", f"link_run, {looked}")
+        published = nova("publish", capsule, experiment_id=experiment, tracking_uri=url,
+                         dry_run=False)["status"]
+        if published not in ("run_unavailable", "write_failed"):
+            raise AssertionError(f"publish_run, {looked}: {published}")
+        sent = nova("export", capsule, url + "/v1/traces", experiment_id=experiment,
+                    headers={"Authorization": _basic(*login)}, timeout_s=60)
+        expect((sent["status"], sent["http_status"]), ("rejected", refused), "export_to_mlflow")
+        expect(nova.ask("feedback", capsule, live.trace_id("ok"), tracking_uri=url)["raised"],
+               "MlflowLinkError", "import_feedback")
+    runs = ask("2.0/mlflow/runs/search", {"experiment_ids": [experiment]}).get("runs", [])
+    expect([run["info"]["run_id"] for run in runs], [run_id], "runs of the closed experiment")
+    expect([t["key"] for t in runs[0]["data"].get("tags", []) if "nova" in t["key"]], [], "tags")
+    # MLflow also takes the login in the address, and prints that address when a run ends.
+    address = url.replace("//", f"//{admin[0]}:{admin[1]}@")
+    sent = live.nova("publish", capsule, experiment_id=experiment, tracking_uri=address,
+                     dry_run=False)
+    expect(sent["status"], "published", "publish_run with the right login")
+    expect(admin[1] in json.dumps(sent), False, "the password is in the receipt")
+    service.stop()
+
+
+@check("outage", "with the server down each call says so; when it is back the work is done once")
+def _(live: Live) -> None:
+    nova = live.worker(MLFLOW_HTTP_REQUEST_MAX_RETRIES="0")  # the default waits minutes
+    capsule, run_id = live.capsules["late"], live.new_run()
+    trace_id = live.trace_id("ok")
+    to = {"experiment_id": live.experiment, "dry_run": False}
+    before = live.scores("ok")
+    live.mlflow.stop()
+    # Not through the relay: the point is an address where nothing listens.
+    expect(nova("lookup", run_id, tracking_uri=live.url)["status"], "unreachable", "lookup_run")
+    for action, arguments, keywords in (
+        ("link", (capsule, run_id), {"dry_run": False}), ("publish", (capsule,), to)):
+        status = nova(action, *arguments, tracking_uri=live.url, **keywords)["status"]
+        expect(status, "run_unavailable", action)
+    sent = nova("deliver", capsule, live.url + "/v1/traces", allowed_hosts=["127.0.0.1"],
+                receipt_dir=live.work / "receipts", max_attempts=2,
+                headers={"x-mlflow-experiment-id": live.experiment})
+    expect((sent["status"], sent["possibly_delivered"]), ("unreachable", False), "delivery")
+    expect(nova.ask("feedback", live.capsules["ok"], trace_id, tracking_uri=live.url)["raised"],
+           "MlflowLinkError", "import_feedback")
+    expect(live.scores("ok"), before, "the scores")
+    live.mlflow.start()
+    expect(live.runs_of("late"), [], "runs made while the server was down")
+    published = nova("publish", capsule, tracking_uri=live.url, **to)
+    expect((published["status"], len(live.runs_of("late"))), ("published", 1), "publish_run")
+    linked = nova("link", live.capsules["ok"], run_id, tracking_uri=live.url, dry_run=False)
+    expect(linked["status"], "published", "link_run")
+    sent = nova("export", capsule, live.url + "/v1/traces", experiment_id=live.experiment,
+                timeout_s=60)
+    expect((sent["status"], live.traces().count(live.trace_id("late"))), ("accepted", 1), "trace")
+
+
+@check("content", "no prompt, completion, tool data, token, path or host name reached MLflow")
+def _(live: Live) -> None:
+    # What the checks themselves put into MLflow is not on this list.
+    words = ["MUST-STAY-LOCAL", FAKE_TOKEN, str(live.work), socket.gethostname()]
+    held = b"".join(p.read_bytes() for p in live.capsules["full"].rglob("*") if p.is_file())
+    if b"RESULT-MUST-STAY-LOCAL" not in held:
+        raise AssertionError("the capsule holds no tool result, so this shows nothing")
+    if len(live.relay.seen) < 30:
+        raise AssertionError(f"only {len(live.relay.seen)} requests were seen")
+    for request, headers, body in live.relay.seen:
+        sent = f"{request} {json.dumps(headers)} {body.decode(errors='replace')}"
+        expect([word for word in words if word in sent], [], f"in {request.split('?')[0]}")
+    for path in (live.work / "mlflow").rglob("*"):
+        if path.is_file():
+            stored = path.read_bytes()
+            expect([w for w in words[:2] if w.encode() in stored], [], f"in {path.name}")
+
+
+@check("egress", "NovaFabric's processes asked for no other host; no credential was printed")
+def _(live: Live) -> None:
+    expect(NovaDoor.asked, [], "requests to other hosts")
+    if len(live.secrets) < 4:
+        raise AssertionError("an earlier check stopped early, so not every login was used")
+    said = (live.work / "nova-side.log").read_text(encoding="utf-8", errors="replace")
+    expect([secret for secret in live.secrets if secret in said], [], "credentials in the log")
+
+
+@check("capsules", "every capsule is byte for byte what it was, and its seal verifies offline")
+def _(live: Live) -> None:
+    live.mlflow.stop()
+    for name, capsule in live.capsules.items():
+        expect(_digests(capsule), live.sealed[name], f"the files of {name}")
+        _run([live.nova_command, "verify", str(capsule)], env=live.env)
+
+
+def prepare(live: Live) -> None:
+    for name in ("home", "nova-home", "receipts", "capsules", "imported", "mlflow"):
+        (live.work / name).mkdir()
+    _run([live.nova_command, "seal", "init"], env=live.env)
+    model_url = _serve(ModelStandIn)
+    # No MLflow is running yet. "forensic" also keeps the tool's arguments and result.
+    runs = [("ok", "ok", None), ("full", "fail", "forensic"), ("offline", "ok", None),
+            ("lost", "ok", None), ("late", "ok", None)]
+    with ThreadPoolExecutor(2) as pool:
+        for done in [pool.submit(live.capture, *run, model_url) for run in runs]:
+            done.result()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument("--work", type=Path, default=Path.home() / "nova-mlflow-live",
+                        help="new or empty folder for everything this writes")
+    parser.add_argument("--nova-wheel", help="wheel to test; default: built from this checkout")
+    args = parser.parse_args()
+    if sys.version_info < (3, 12):
+        parser.error("Python 3.12 or later is needed")
+    work = args.work.resolve()
+    if work.exists() and any(work.iterdir()):
+        parser.error(f"{work} is not empty; choose another --work")
+    work.mkdir(parents=True, exist_ok=True)
+    # So that a `kill` also stops the servers.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+    live = Live(work)
+    began = time.monotonic()
+    failed = 0
+    try:
+        steps: list[tuple[str, Callable[[], None]]] = [
+            ("install", lambda: live.install(args.nova_wheel)),
+            ("capture", lambda: prepare(live)),
+            ("start MLflow", live.start),
+        ]
+        for step, action in steps:
+            print(f"... {step} ({time.monotonic() - began:.0f} s)", flush=True)
+            try:
+                action()
+            except Exception:
+                print(f"FAIL  set-up: {step}\n{traceback.format_exc()}"
+                      f"FAIL: set-up failed, no check was run; everything is in {work}")
+                return 1
+        for name, text, function in CHECKS:
+            try:
+                function(live)
+            except Exception as exc:
+                failed += 1
+                print(f"FAIL  {name}: {text}\n      {type(exc).__name__}: {exc}", flush=True)
+            else:
+                print(f"PASS  {name}: {text}", flush=True)
+    finally:
+        live.stop()
+    print(f"{'FAIL' if failed else 'PASS'}: {len(CHECKS)} checks, {failed} failed, "
+          f"{time.monotonic() - began:.0f} s; everything is in {work}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

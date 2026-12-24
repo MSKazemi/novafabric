@@ -20,6 +20,7 @@ still be released, and every deletion gate keeps honouring them.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -27,11 +28,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
 from novafabric.retention.holds import (
+    MAX_REASON_CHARS,
     HoldLocations,
     HoldNotFoundError,
     InvalidRegistryNameError,
+    LedgersTooLargeError,
     place_hold,
-    read_holds,
+    read_holds_cut,
 )
 from novafabric.retention.holds import (
     release_hold as _store_release_hold,
@@ -43,6 +46,10 @@ from novafabric.retention.holds import (
 #: names the credential that made it. With issued tokens (ADR-0252) more than one
 #: credential can place and release holds; a bare ``serve-api`` named none of them.
 _API_ACTOR = "serve-api"
+
+#: The most ledger bytes one list reads, about 60,000 holds. A released hold stays in its
+#: ledger. Only this list has the limit: what a hold protects does not depend on it.
+MAX_LEDGER_BYTES = 16 * 1024 * 1024
 
 
 def _actor(credential_fp: str) -> str:
@@ -109,12 +116,24 @@ def build_holds_router(
     @router.get(
         "/api/holds",
         operation_id="dashboardListHolds",
-        responses={200: {"model": HoldsListResponse}},
+        responses={
+            200: {"model": HoldsListResponse},
+            413: {"description": "The ledgers are too large for one list; no part is returned."},
+        },
         response_model=None,
     )
     async def list_holds() -> dict[str, Any]:
         by_registry: dict[str, list[dict[str, Any]]] = {}
-        for hold in read_holds(extra_roots=locations):
+        try:
+            holds = await asyncio.to_thread(read_holds_cut, MAX_LEDGER_BYTES, locations)
+        except LedgersTooLargeError:
+            raise HTTPException(
+                status_code=413,
+                detail="the legal-hold ledgers are over the size limit of one list "
+                f"({MAX_LEDGER_BYTES // 2**20} MiB), and no part of them is returned. Every hold "
+                "stays in force; `nova hold list REGISTRY` on the server lists them",
+            ) from None
+        for hold in holds:
             bucket = by_registry.setdefault(hold.registry, [])
             if hold.active:
                 bucket.append(hold.as_dict())
@@ -146,6 +165,13 @@ def build_holds_router(
             raise HTTPException(status_code=422, detail="registry must not be empty")
         if not body.reason.strip():
             raise HTTPException(status_code=422, detail="reason must not be empty")
+        if len(body.reason) > MAX_REASON_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"reason must be at most {MAX_REASON_CHARS:,} characters, not "
+                f"{len(body.reason):,}; no hold was placed. Keep a longer text elsewhere and "
+                "name it here",
+            )
         try:
             record = place_hold(
                 body.registry,

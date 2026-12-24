@@ -229,6 +229,8 @@ only) — filtering, not 403. Accounting is best-effort relative to the
 upload: a metering failure is logged + audited and never fails the write.
 Workspace rows page by offset (`?limit=`, `?cursor=` set to the returned
 `next_cursor`); a malformed, negative or foreign cursor is a 400 `invalid_cursor`.
+When more than 10,000 workspaces would be in the answer it is a 413 `usage_too_large`: the org
+rollups need all of them. Ask for one with `?workspace=`.
 
 ### Reconciliation and chargeback export (ADR-0208 P2/P3)
 
