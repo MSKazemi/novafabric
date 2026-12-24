@@ -491,8 +491,10 @@ listed under "Not detected".
   only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;
 - a `Bearer` token without a digit, or shorter than 16 characters, with no
   `Authorization` name before it;
-- a PEM private key inside a file that is scanned as binary (binaries are read one
-  printable run at a time, so the key's lines are not seen together);
+- a PEM private key on several lines of a file that is scanned as binary, when it is cut off
+  with fewer than 300 base64 characters left, or has no line of 40. A binary file that holds a
+  whole key is dropped (from pack 0.12.5, works today); one that only names the `BEGIN` and `END`
+  lines, as a crypto library does, is kept;
 - a PEM private key whose lines carry any other prefix, such as a log level, a host or
   process name, a month name, a context line of `grep -C` (`key.pem-3-…`) or a file name
   with spaces;
