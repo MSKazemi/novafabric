@@ -7762,10 +7762,9 @@ def create_app(
         render a clean "no policy yet" empty state without logging a browser
         console error on every load. ``nova policy sign`` creates one.
         """
-        import json as _json
-
         from novafabric.promote.exceptions import PolicyNotFoundError
         from novafabric.promote.policy_store import PolicyStore
+        from novafabric.promote.predicates import stored_policy_predicate
 
         db_path = _default_policy_db_or_http()
         # Inside a sealed capsule the store is read without writing anything.
@@ -7788,15 +7787,15 @@ def create_app(
         finally:
             policy_store.close()
 
-        bundle = _json.loads(bundle_json)
-        if "payloadType" in bundle and "payload" in bundle:
-            raw = bundle["payload"]
-            pad = 4 - len(raw) % 4
-            if pad != 4:
-                raw += "=" * pad
-            predicate: dict[str, Any] = _json.loads(base64.urlsafe_b64decode(raw))
-        else:
-            predicate = bundle
+        try:
+            predicate = stored_policy_predicate(bundle_json)
+        except ValueError as exc:
+            detail = client_error_text(
+                exc,
+                where="reading the promotion policy",
+                message="the stored promotion policy cannot be read",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
 
         return {
             "configured": True,

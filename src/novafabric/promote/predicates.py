@@ -518,6 +518,42 @@ def stored_bypass_limit_hours(policy_json: str) -> float | None:
     return hours
 
 
+#: Levels of nesting a policy may have to be shown. A policy has two; a JSON answer has a
+#: limit of its own, a few hundred.
+_MAX_POLICY_DEPTH = 64
+
+
+def _nested_deeper(value: object, levels: int) -> bool:
+    if not isinstance(value, dict | list):
+        return False
+    inner = value.values() if isinstance(value, dict) else value
+    return levels == 0 or any(_nested_deeper(item, levels - 1) for item in inner)
+
+
+def stored_policy_predicate(policy_json: str) -> dict[str, Any]:
+    """The predicate of a stored policy, raw or in a DSSE envelope, to show it.
+
+    No signature is checked and the policy is not judged: ``verify_sod`` does both.
+
+    Raises:
+        ValueError: it is not a JSON object, or one that no HTTP answer can carry.
+    """
+    try:
+        policy = json.loads(policy_json)
+        if isinstance(policy, dict) and "payloadType" in policy and "payload" in policy:
+            if not isinstance(policy["payload"], str):
+                raise ValueError("the payload of the policy envelope is not text")
+            policy = json.loads(_b64_decode(policy["payload"]))
+    except RecursionError as exc:
+        raise ValueError("the policy is nested too deeply") from exc
+    if not isinstance(policy, dict):
+        raise ValueError(f"the policy is not a JSON object but {type(policy).__name__}")
+    if _nested_deeper(policy, _MAX_POLICY_DEPTH):
+        raise ValueError(f"the policy is nested deeper than {_MAX_POLICY_DEPTH} levels")
+    json.dumps(policy, ensure_ascii=False).encode("utf-8")  # a lone surrogate is a ValueError
+    return policy
+
+
 # ---------------------------------------------------------------------------
 # Schema validation
 # ---------------------------------------------------------------------------

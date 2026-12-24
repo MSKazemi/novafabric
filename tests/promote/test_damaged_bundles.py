@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+from click.testing import Result
 from typer.testing import CliRunner
 
 from novafabric.cli.seal_propose import seal_app
@@ -185,6 +186,88 @@ def test_approve_refuses_a_damaged_proposal(
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert not (tmp_path / "promote" / _CAPSULE / "approval").exists()
+
+
+def _approve(tmp_path: Path, envelope: bytes, key: Path, cert: Path) -> Result:
+    proposal_uuid = PromoteBundleStore(tmp_path).put_proposal(_CAPSULE, envelope)
+    return CliRunner().invoke(
+        seal_app,
+        [
+            "approve", proposal_uuid,
+            "--capsule-id", _CAPSULE,
+            "--key", str(key),
+            "--cert", str(cert),
+            "--data-dir", str(tmp_path),
+            "--insecure-self-signed",
+        ],
+        input="y\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "payload", [b"[]", b"null", b'"text"', b"not json", b"\xff", b"[" * 100_000 + b"]" * 100_000]
+)
+def test_approve_refuses_a_signed_proposal_that_is_no_json_object(
+    tmp_path: Path,
+    payload: bytes,
+    proposer_key_path: Path,
+    proposer_cert_path: Path,
+    approver_key_path: Path,
+    approver_cert_path: Path,
+) -> None:
+    envelope = sign_promote_envelope(
+        payload, PROPOSAL_PAYLOAD_TYPE, proposer_key_path, proposer_cert_path
+    )
+    result = _approve(tmp_path, envelope, approver_key_path, approver_cert_path)
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    output = " ".join(result.output.split())
+    assert "the signed proposal is not a JSON object. Nothing was approved." in output
+    assert not (tmp_path / "promote" / _CAPSULE / "approval").exists()
+
+
+@pytest.mark.parametrize("extra", ["12345678901234567890", "[" * 3000 + "]" * 3000])
+def test_approve_refuses_a_proposal_envelope_that_has_no_digest(
+    tmp_path: Path,
+    extra: str,
+    proposer_key_path: Path,
+    proposer_cert_path: Path,
+    approver_key_path: Path,
+    approver_cert_path: Path,
+) -> None:
+    envelope = sign_promote_envelope(
+        json.dumps({"capsule_id": _CAPSULE}).encode(),
+        PROPOSAL_PAYLOAD_TYPE, proposer_key_path, proposer_cert_path,
+    )
+    changed = envelope[:-1] + b', "extra": ' + extra.encode() + b"}"
+    result = _approve(tmp_path, changed, approver_key_path, approver_cert_path)
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "no canonical JSON" in " ".join(result.output.split())
+    assert not (tmp_path / "promote" / _CAPSULE / "approval").exists()
+
+
+def test_approve_shows_the_signed_fields_as_they_were_signed(
+    tmp_path: Path,
+    proposer_key_path: Path,
+    proposer_cert_path: Path,
+    approver_key_path: Path,
+    approver_cert_path: Path,
+) -> None:
+    """Markup in a signed field neither hides text from the approver nor ends the command."""
+    signed = {
+        "capsule_id": _CAPSULE,
+        "justification": "hidden[/bold] [red]note",
+        "timestamp": ["a\ud800b"],
+        "target_environment": "[bold]prod",
+    }
+    envelope = sign_promote_envelope(
+        json.dumps(signed).encode(), PROPOSAL_PAYLOAD_TYPE, proposer_key_path, proposer_cert_path
+    )
+    result = _approve(tmp_path, envelope, approver_key_path, approver_cert_path)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "justification: hidden[/bold] [red]note" in result.output
+    assert "[bold]prod" in result.output
 
 
 def test_a_damaged_proposal_is_not_skipped_for_another_one(tmp_path: Path) -> None:

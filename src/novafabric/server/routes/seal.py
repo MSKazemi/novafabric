@@ -8,8 +8,6 @@ Implements:
 
 from __future__ import annotations
 
-import base64
-import json
 import logging
 import tempfile
 from pathlib import Path
@@ -28,9 +26,10 @@ from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import PolicyNotFoundError
 from novafabric.promote.policy_store import PolicyStore
+from novafabric.promote.predicates import stored_policy_predicate
 from novafabric.promote.verifier import stored_decision, stored_proposal, verify_sod
 from novafabric.serve.refusal_text import path_refusal
-from novafabric.serve.safe_errors import withheld_text
+from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.capsule_lease import keeps_capsules_locally, lend_capsule
 from novafabric.server.capsule_store import (
@@ -152,16 +151,16 @@ async def get_seal_policy(
     finally:
         policy_store.close()
 
-    # bundle_json may be a raw predicate or a DSSE envelope
-    bundle = json.loads(bundle_json)
-    if "payloadType" in bundle and "payload" in bundle:
-        raw = bundle["payload"]
-        pad = 4 - len(raw) % 4
-        if pad != 4:
-            raw += "=" * pad
-        predicate: dict[str, Any] = json.loads(base64.urlsafe_b64decode(raw))
-    else:
-        predicate = bundle
+    try:
+        predicate = stored_policy_predicate(bundle_json)
+    except ValueError as exc:
+        raise ValidationError(
+            client_error_text(
+                exc,
+                where="reading the promotion policy",
+                message="the stored promotion policy cannot be read",
+            )
+        ) from exc
 
     return PolicyResponse(
         version=version,

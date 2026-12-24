@@ -1216,7 +1216,7 @@ the generic `{kind}` route is registered last so it never shadows them
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/seal/log/verify` | Verify internal consistency of the local Merkle log (ADR-0041). The log (`NOVAFABRIC_SEAL_DB_PATH`, `merkle_db`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`) is opened read-only: nothing is created or migrated. No file beside it is created or changed: an idle log is read in place, and a log with a `-wal` (a writer is connected) from a private copy of one committed state (review r8). 404 when no log exists, 501 for a Postgres log (use `nova seal log verify`; the DSN is shown without its password), 422 for a file that is not a NovaSeal log. `capsule_included` (with `capsule_id`, at most 256 characters) is an exact `capsule_id` match, never a pattern. |
-| `GET` | `/api/seal/policy` | Return the latest promotion policy predicate. |
+| `GET` | `/api/seal/policy` | Return the latest promotion policy predicate, as it is stored: no signature is checked. A stored policy that is not a JSON object, or cannot be read, is **422** with a fixed text and an error reference; the reason is in the server log. |
 | `POST` | `/api/seal/ratchet/init` | Provision epoch-0 ratchet state for a node. |
 | `POST` | `/api/seal/ratchet/rotate` | Advance to the next signing epoch; erase the previous chain key. |
 | `GET` | `/api/seal/ratchet/status` | Show a node's current signing epoch and registry history. |

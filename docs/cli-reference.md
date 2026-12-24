@@ -8953,8 +8953,9 @@ counts. The one it replaces is kept unchanged as
 `nova seal verify` names it. When it cannot be kept, for example because the disk is full, nothing
 is approved. Up to v0.124.0 a second approval overwrote the first; those are not recoverable.
 
-Exit codes: `0` (approval recorded or cancelled), `1` (proposal not found or damaged, signing error,
-or the approval could not be stored).
+Exit codes: `0` (approval recorded or cancelled), `1` (proposal not found or damaged, the signed
+proposal is not a JSON object, its envelope has no canonical JSON, signing error, or the approval
+could not be stored).
 
 ---
 
