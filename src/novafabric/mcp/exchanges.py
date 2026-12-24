@@ -270,6 +270,28 @@ def omit_typed_values(message: dict[str, Any]) -> dict[str, Any]:
     return {**message, "params": {**params, "inputResponses": kept}}
 
 
+def carries_typed_values(message: dict[str, Any]) -> bool:
+    """Whether :func:`omit_typed_values` leaves out something a person typed."""
+    return omit_typed_values(message) != message
+
+
+def omit_error_text(response: dict[str, Any]) -> dict[str, Any]:
+    """*response* as it may be stored when the request carried typed values: an error
+    can quote what was sent, in forms no search would find, so only an integer
+    ``code`` of it is kept. A ``result`` is unchanged."""
+    if "error" not in response:
+        return response
+    error = response["error"]
+    kept = (
+        {
+            name: value if name == "code" and isinstance(value, int) else WITHHELD_TEXT
+            for name, value in error.items() if name in ("code", "message", "data")
+        }
+        if isinstance(error, dict) else WITHHELD_TEXT
+    )
+    return {**response, "error": kept}
+
+
 @dataclass
 class _Exchange:
     exchange_id: str
