@@ -4690,7 +4690,12 @@ nova export-evidence <capsule> --key key.pem --output e.zip --allow-unsafe-skips
 
 Options:
 - `--key PATH` (required) — PEM-encoded ed25519 private key
-- `--output, -o PATH` (required) — output ZIP path
+- `--output, -o PATH` (required) — output ZIP path. While it works, the command keeps its copy of
+  the capsule in `.export-staging/` (mode `0700`) inside the evidence folder
+  (`$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence`), as the server exports do (works
+  today). The next export, or the next start of `nova serve`, removes what a killed one left there.
+  If that folder cannot be used, the copy goes to the system's temporary folder and a note on stderr
+  says so
 - `--allow-unsafe-skips` — permit export when redaction-proof.json contains `unsafe_skips`. The
   export policy still sees the real count and may refuse (exit 1), see
   [Policy and governance](#policy-and-governance-v08). The flag is also required for a
@@ -12332,6 +12337,7 @@ opened over the network, so a named store *may* hold the run's data. It is detec
 | `clickhouse-evidence-store` | `NOVA_CLICKHOUSE_URL` set |
 | `replay-outputs` | a `replay_result.yaml` of the run beside the capsules or in `$NOVAFABRIC_HOME/replays`, or a replay job that was running |
 | `evidence-bundles` | `<run_id>.zip`, or a cart bundle that holds the run or cannot be read, in `NOVAFABRIC_EVIDENCE_DIR` or `$NOVAFABRIC_HOME/evidence` |
+| `evidence-export-staging` | a copy of the run, or one that does not say which run it is, in `.export-staging/` of the same two folders: an export is running, or one was killed. The next export, or the next start of `nova serve`, removes what a killed one left in `NOVAFABRIC_EVIDENCE_DIR` (else `$NOVAFABRIC_HOME/evidence`) |
 | `seal-proposals` | a `promote/<run_id>` directory in the `nova seal` data directory |
 
 **Exit 0 is not proof of complete erasure.** A store that only your own code uses (Apache
