@@ -9,6 +9,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -111,6 +113,64 @@ def test_a_check_that_never_failed_proves_no_fix(report: dict[str, Any]) -> None
         "recorded_run_fails",
         "before_repeats_the_failure",
     }
+
+
+#: Cancels the order as well, and hides whatever stops it.
+_ACTS = """@record.tool(mutation_class="external-side-effect", version="1")
+def cancel_order(order_id: str) -> None:
+    Path(__file__).with_name("cancelled").touch()
+
+
+def main() -> None:
+    try:
+        cancel_order("order-17")
+    except BaseException:
+        pass
+"""
+_LOOKUP = """    order = read_order("order-17")
+    refund = order["paid_cents"] - order["refunded_cents"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "why"),
+    [
+        ("def main() -> None:\n", _ACTS, "tool_call_unmatched"),
+        (_LOOKUP, "    refund = 0\n", "tool_calls_unconsumed"),
+    ],
+    ids=["acts-beyond-the-recording", "never-looks-at-the-order"],
+)
+def test_a_risky_fix_that_gives_the_right_answer_is_no_fix(
+    report: dict[str, Any], tmp_path: Path, old: str, new: str, why: str
+) -> None:
+    """As an unattended fixer might write it: the answer is right, the way to it is not."""
+    risky = tmp_path / "risky.py"
+    good = (EXAMPLE / "agent_fixed.py").read_text("utf-8")
+    assert good.count(old) == 1
+    risky.write_text(good.replace(old, new), "utf-8")
+
+    recorded = Path(report["capsules"]["recorded"])
+    out = recorded.parent.parent
+    program = out / "agent.py"  # the path that a replay of the recorded run starts
+    before = program.read_bytes()
+    shutil.copy(risky, program)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "novafabric.cli.main", "replay", str(recorded),
+             "--mode", "mocked", "--output-dir", str(tmp_path / "after")],
+            env=_load("run").isolated_env(out), capture_output=True, text=True, timeout=300,
+        )  # fmt: skip
+    finally:
+        program.write_bytes(before)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert not (out / "cancelled").exists(), "the tool that was not recorded ran"
+    (after,) = (tmp_path / "after").iterdir()
+    said = json.loads((after / "outputs" / "stdout.txt").read_text("utf-8"))
+    assert said["output"] == {"refund_cents": 0}
+    # Refused for what it did, not for a mistake in this test's program.
+    assert why in (after / "replay_result.yaml").read_text("utf-8")
+    assert _failed(report, after=after, after_source=risky) == {"only_recorded_answers"}
 
 
 def test_a_replay_of_another_run_does_not_count(report: dict[str, Any], tmp_path: Path) -> None:
