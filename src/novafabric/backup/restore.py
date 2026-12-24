@@ -1619,9 +1619,12 @@ def _replay_crypto_shreds(
                 f"{detail}; the key found for item(s) {', '.join(unclear.values())} cannot be told "
                 "from one made after the shred and was kept, restore failed. It was made between "
                 "the time in the erasure receipt and the time in the log, or a time is missing. "
-                "Was the subject captured again after its last shred? If not, it is the "
-                "destroyed key: run nova pii erase for the subject, with NOVAFABRIC_HOME set to "
-                "the restored home and --retention-months 0. If so, the key is in use: keep it. "
+                "Compare when the subject's last shred was logged with when the set was taken "
+                "(created_at in its manifest.json). If the shred ran while the set was being made, "
+                "or the hosts' clocks differ, keep the key and decide by hand. Otherwise, a shred "
+                "logged after the set means this is the destroyed key: run nova pii erase for the "
+                "subject, with NOVAFABRIC_HOME set to the restored home and --retention-months 0. "
+                "A shred logged before the set means the key is in use: keep it. "
                 f"See {UNCLEAR_KEY_DOC}"
             ),
         )

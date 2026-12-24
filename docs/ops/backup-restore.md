@@ -826,14 +826,25 @@ key. The restored key store holds a key of that subject, and nothing shows wheth
 - **The receipt or the key has no usable time**: either is possible.
 
 The key stays, because a destroyed key cannot be brought back. The files of the set are in the home.
-**What to do:** find out whether the subject was captured again after its last shred (the audit log
-has the time of each `retention.action`).
+**What to do:** compare two times.
 
-- **It was not:** the key should be gone. Destroy it in the restored home before anything reads it:
+- **The subject's last shred:** the newest `retention.action` entry in the audit log, for any capsule
+  of the subject, with action `crypto-shred`, outcome `applied` and a reason other than `no_dek` or
+  `already_shredded`.
+- **The set:** `created_at` in its `manifest.json`.
+
+If that shred ran while the set was being made, or the clocks of the hosts involved differ, keep the
+key and decide by hand. Otherwise:
+
+- **The shred was logged after the set was taken:** the key in the set is the destroyed one. Destroy
+  it in the restored home before anything reads it:
   `NOVAFABRIC_HOME=<restored home> nova pii erase <subject> --retention-months 0`. Without the
   option a key younger than the retention window is kept (deferred).
-- **It was:** the key belongs to that capture. Keep it. A restore that reads the same log and set
-  fails the same way again.
+- **The shred was logged before the set was taken:** the key was made after the shred. Keep it.
+
+Asking only whether the subject was captured again is not enough: it can have been captured again and
+the set can still hold the key that a later shred destroyed. A restore that reads the same log and set
+fails the same way again.
 
 ### Decision log chain breaks
 
