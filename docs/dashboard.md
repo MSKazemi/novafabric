@@ -1673,8 +1673,9 @@ flag-dependent capability that is not enabled with the flag that enables it, and
 
 The dashboard line also shows the **frontend build digest** *(experimental)*. It shows the first 12
 hex digits; hovering shows the full value. The digest is a sha256 over the inputs the bundle was built
-from: `src/`, `public/`, `astro.config.mjs`, `package.json`, `package-lock.json` and `tsconfig.json`
-under `ui/dashboard/`. Each file is hashed in path order, framed by its path and length
+from: `src/`, `public/`, `astro.config.mjs`, `scripts/ajv-standalone.mjs`, `package.json`,
+`package-lock.json` and `tsconfig.json` under `ui/dashboard/`. Each file is hashed in path order, framed by
+its path and length, with Windows line endings read as `\n`
 (`ui/dashboard/scripts/frontend-digest.mjs`). The digest tells two builds of the same release apart, for
 example a locally rebuilt bundle or a cached copy. It is a digest of the inputs, not of the emitted
 files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that
