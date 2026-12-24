@@ -713,8 +713,11 @@ v0.111.0.
 one directory with a NovaFabric wheel or sdist, the Compose release bundle
 above, one image archive per image it pins, and a
 [release manifest](release-manifest.md), and check all of it offline before
-you load or install anything. No release publishes such a directory yet; you
-assemble it on a connected machine:
+you load or install anything. No release publishes such a directory yet.
+`scripts/collect_airgap_release.py` makes one from a published release, with the
+dependency wheels
+([Air-gapped installation §9](ops/air-gapped-install.md#9-collect-a-published-release-into-one-directory-experimental)).
+To assemble one by hand on a connected machine:
 
 ```bash
 # V as set by the download commands above; run them first, in this directory.

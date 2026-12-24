@@ -673,7 +673,7 @@ digest the Compose bundle pins. See
 To sign that directory with your own ed25519 key, add its files to the bundle
 above as `--member <name>=<file>`, verify and extract it with §8.2, then run
 the check on the extracted directory. No release publishes such a directory
-yet.
+yet; §9 makes one from a published release.
 
 ### 8.6 Known advisories, offline (experimental)
 
@@ -724,3 +724,101 @@ bundle's `INSTALL.txt` gives the command for it. A snapshot moved on its own
 needs the same care as any other input. The full output is described in the
 [CLI reference](../cli-reference.md).
 
+## 9. Collect a published release into one directory (experimental)
+
+**Status: experimental.** §8 packs files you built yourself and signs them with your key.
+`scripts/collect_airgap_release.py` takes what a release already published instead, by digest,
+and signs nothing. A run against v0.121.0 on Linux x86_64 collected the core install, checked
+it and installed it with only a loopback interface; the signature check and the loading of the
+collected images have not been run on a real host yet. CI does not run this.
+
+### 9.1 Collect (connected machine)
+
+You need a checkout that has the release's commit (`git fetch --tags`), `uv`, `cosign` 3.x and
+a Python with `pip`. Use a machine with the isolated host's CPU architecture and Python minor
+version: pip evaluates environment markers for the interpreter it runs on. A glibc newer than
+the isolated host's can also select wheels that host cannot load.
+
+```bash
+uv run python scripts/collect_airgap_release.py --version 0.121.0 \
+    --platform linux/amd64 --pip-python /usr/bin/python3.12 \
+    --accept-licence certifi --out novafabric-airgap-0.121.0
+```
+
+`--extras server` adds an extra. `--with-images` adds the Compose release bundle and every image
+it pins, for the one platform. The command prints the SHA-256 of
+`airgap-release-manifest.json`: carry that value to the isolated side separately from the
+directory (read it over the phone, or print it).
+
+What it relies on, in order. Each step is checked before the next one uses it, and a failure
+leaves nothing behind:
+
+| Taken | From | Trusted because |
+|---|---|---|
+| `release-manifest.json` | GitHub Release | `cosign verify-blob` accepts the exact identity of `verify-release.yml` on `main` |
+| Dependency versions and hashes | `uv.lock` at the source commit that manifest names, in your checkout | the commit SHA |
+| NovaFabric wheel | your package index | its SHA-256 in the signed manifest |
+| Dependency wheels | your package index | their SHA-256 in `uv.lock` |
+| Helm chart | GHCR, by digest | its OCI digest and the `.tgz` SHA-256 in the signed manifest |
+| Compose bundle (`--with-images`) | GitHub Release | its own signature, same identity |
+| Images (`--with-images`) | GHCR and Docker Hub, by digest | the digests the signed Compose bundle pins |
+
+So the trust anchor is Sigstore plus GitHub, as for any release. The release check runs
+daily and attaches the signed manifest after publication. Some releases have none (v0.120.0, for
+example); those cannot be collected.
+
+An image keeps the registry's bytes, with its attestation manifests (the SBOM and build
+provenance) when the registry has them. The sdist is not collected. For PostgreSQL inside a
+cluster, collect with `--with-images` or mirror the image the chart pins.
+
+### 9.2 Check and install (isolated host)
+
+Bring your own copies of `verify_airgap_release.py`, `release_manifest.py` and
+`build_compose_bundle.py`, in one directory. The collected directory has copies for
+convenience, but a replaced directory has replaced copies. The check needs only Python 3:
+
+```bash
+python3 verify_airgap_release.py --manifest novafabric-airgap-0.121.0/airgap-release-manifest.json \
+    --dir novafabric-airgap-0.121.0 --manifest-sha256 <the value you carried>
+
+python3 -m venv nova-venv
+nova-venv/bin/python -m pip install --no-index --find-links novafabric-airgap-0.121.0 \
+    --require-hashes -r novafabric-airgap-0.121.0/requirements.txt
+nova-venv/bin/nova --version
+```
+
+It refuses a missing, changed or extra file, a link, and a path that leaves the directory. It also
+refuses a manifest that matches the directory but not the release: a NovaFabric wheel, chart,
+image digest or source commit other than those in `release-manifest.json`, a wheel without its
+pin or a pin without its wheel, or a wheel or image for another platform. Exit codes:
+[Release manifest](../release-manifest.md#check-a-complete-air-gap-directory-experimental).
+
+**Do not leave out `--manifest-sha256`.** The directory's manifest is not signed. Without that
+value, a dependency replaced together with its pin and the manifest is not detected. The
+Sigstore signature is checked while collecting, not on the isolated host.
+
+With images, `docker load -i <directory>/novafabric.oci.tar` (and `postgres.oci.tar`) loads them
+under their tags. `compose.yaml` names images by tag **and** digest; whether Docker finds a
+loaded image by that digest depends on its image store, so push them to a registry inside your
+network if it does not.
+
+### 9.3 Licences of what you carry
+
+`airgap-collection.json` lists every item with the licence it declares and whether it is
+permissive. This is the package metadata, not a legal review, and it does not cover code
+bundled inside a wheel. Handing the directory to someone else is redistribution; whether you
+meet each licence's conditions is for you to check.
+
+| Item | Licence | By default |
+|---|---|---|
+| NovaFabric wheel, chart, Compose bundle | Apache-2.0 | collected (the Compose bundle with `--with-images`) |
+| Core dependencies, except `certifi` | MIT, BSD, Apache-2.0, ISC, PSF | collected |
+| `certifi` (core, through `httpx`) | MPL-2.0 | **stops** until `--accept-licence certifi` |
+| `psycopg`, `psycopg-binary`, `psycopg-pool` (`server` extra) | LGPL-3.0-only | **stops** until each is accepted |
+| Container images | an operating system with GPL and LGPL packages, not inventoried | left out unless `--with-images` |
+
+A package NovaFabric needs is never left out silently, since the install would then fail. A
+licence with field-of-use terms cannot be accepted.
+
+`scripts/smoke_airgap_release.sh X.Y.Z [--with-images]` runs all of this with the real tools:
+it collects, then verifies, damages, installs, captures and validates with no network.
