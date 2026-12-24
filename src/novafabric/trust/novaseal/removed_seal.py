@@ -62,6 +62,13 @@ LOG_NOT_READ = (
 )
 
 
+#: Said when the log names runs and the capsule does not say which one it is.
+RUN_NOT_NAMED = (
+    "capsule.yaml is missing or names no run, so the NovaSeal log could not be searched for "
+    "this capsule, and it cannot be ruled out that a seal was removed from it"
+)
+
+
 class RunLog(Protocol):
     """The part of a Merkle log this check reads. A log with an entry that cannot be read
     raises instead of answering that it does not hold the run."""
@@ -137,22 +144,23 @@ def removed_seal_finding(capsule_dir: Path, log: RunLog) -> str | None:
 
     The caller has already established that no unseal record explains the removal.
     """
+    return _search(capsule_dir, log)[0]
+
+
+def _search(capsule_dir: Path, log: RunLog) -> tuple[str | None, str | None]:
+    """``(finding, why nothing could be looked up)``; at most one is set."""
     from novafabric.trust.novaseal import _run_identity  # noqa: PLC0415
 
     try:
         manifest = capsule_manifest(capsule_dir)
     except _UnparsableManifest:
-        if not log.names_a_run():
-            return None
-        return CANNOT_TELL_SEALED
-    if manifest is None:
-        return None
-    run_id = manifest.get("run_id")
-    if not isinstance(run_id, str) or not run_id:
-        return None
+        return (CANNOT_TELL_SEALED if log.names_a_run() else None), None
+    run_id = None if manifest is None else manifest.get("run_id")
+    if manifest is None or not isinstance(run_id, str) or not run_id:
+        return None, (RUN_NOT_NAMED if log.names_a_run() else None)
     entries = log.run_entries(run_id)
     if not entries:
-        return None
+        return None, None
     recorded = _run_identity(manifest).get("evidence_sha256")
     same_evidence = recorded is not None and any(
         entry.get("evidence_sha256") == recorded for entry in entries
@@ -165,7 +173,7 @@ def removed_seal_finding(capsule_dir: Path, log: RunLog) -> str | None:
     return (
         f"run {run_id} was sealed (the NovaSeal log holds its seal), but .seal/ is gone and "
         f"no unseal record explains it: this is tampering, not an unseal. {evidence}"
-    )
+    ), None
 
 
 def unexplained_seal_finding(capsule_dir: Path) -> str | None:
@@ -208,24 +216,13 @@ def removed_seal_not_checked(
     """Why :func:`removed_seal_finding_here` could not look, or None when it did.
 
     For a capsule with no ``.seal/`` and no finding: a caller that then says "not sealed"
-    says this too. :data:`LOG_NOT_CHECKED` for a log in Postgres, :data:`LOG_NOT_READ` for
+    says this too. :data:`LOG_NOT_CHECKED` for a log in Postgres; :data:`LOG_NOT_READ` for
     one that cannot be read, or that has an entry that cannot be: that entry may be this
-    run's. None when the capsule itself explains the removal, or there is no log. *shared*
-    is the one given to :func:`removed_seal_finding_here`.
+    run's; :data:`RUN_NOT_NAMED` when the capsule names no run to look for. None when the
+    capsule itself explains the removal, or there is no log. *shared* is the one given to
+    :func:`removed_seal_finding_here`.
     """
-    from novafabric.trust.novaseal.config import (  # noqa: PLC0415
-        SealConfigError,
-        resolve_merkle_db_uri,
-    )
-    from novafabric.trust.novaseal.log_location import normalize_location  # noqa: PLC0415
-
-    if _look_in_log(capsule_dir, shared)[1]:
-        return None
-    try:
-        in_postgres = isinstance(normalize_location(resolve_merkle_db_uri()), str)
-    except (SealConfigError, OSError, ValueError):
-        return LOG_NOT_READ
-    return LOG_NOT_CHECKED if in_postgres else LOG_NOT_READ
+    return _look_in_log(capsule_dir, shared)[1]
 
 
 def removed_seal_finding_here(
@@ -235,27 +232,26 @@ def removed_seal_finding_here(
 
     None when a recorded removal (or a kept seal nothing names) explains the missing
     seal, when no log is configured or readable, or when the log names no run. When the log
-    was not read (:func:`removed_seal_not_checked`) None says nothing. Read-only: it never creates
-    a log. To check many capsules with one read of the log, pass them
+    could not be searched (:func:`removed_seal_not_checked`) None says nothing. Read-only: it
+    never creates a log. To check many capsules with one read of the log, pass them
     all the same *shared*.
     """
     return _look_in_log(capsule_dir, shared)[0]
 
 
 def removed_seal_log_not_read(capsule_dir: Path) -> bool:
-    """Whether a log is configured here that could show a removal and was not read.
+    """Whether :func:`removed_seal_not_checked` has a reason to give.
 
-    For a capsule with no ``.seal/`` and no finding. True for a log in Postgres and for
-    one that cannot be opened or read, or not in full. Not a finding: it says only what was
-    not checked. False when the capsule itself explains the removal, or there is no log file.
+    For a capsule with no ``.seal/`` and no finding. Not a finding: it says only what was not
+    checked.
     """
-    return not _look_in_log(capsule_dir)[1]
+    return _look_in_log(capsule_dir)[1] is not None
 
 
 def _look_in_log(
     capsule_dir: Path, shared: ConfiguredLog | None = None
-) -> tuple[str | None, bool]:
-    """``(finding, looked)``: *looked* is False only when there is a log and it was not read."""
+) -> tuple[str | None, str | None]:
+    """``(finding, why not looked)``: the second is None when there is no log to look in."""
     import sqlite3  # noqa: PLC0415
 
     from novafabric.trust.novaseal.config import (  # noqa: PLC0415
@@ -268,17 +264,29 @@ def _look_in_log(
     )
 
     if _explained(capsule_dir):
-        return None, True
+        return None, None
     try:
         if shared is not None:
-            found = removed_seal_finding(capsule_dir, shared) if shared.names_a_run() else None
-            return found, True
+            return _search(capsule_dir, shared) if shared.names_a_run() else (None, None)
         log = open_existing_merkle_log(resolve_merkle_db_uri(), read_only=True)
         if log is None:
-            return None, True
+            return None, None
         try:
-            return removed_seal_finding(capsule_dir, log), True
+            return _search(capsule_dir, log)
         finally:
             log.close()
     except (SealConfigError, MerkleError, sqlite3.DatabaseError, OSError, ValueError):
-        return None, False
+        return None, LOG_NOT_CHECKED if _log_is_in_postgres() else LOG_NOT_READ
+
+
+def _log_is_in_postgres() -> bool:
+    from novafabric.trust.novaseal.config import (  # noqa: PLC0415
+        SealConfigError,
+        resolve_merkle_db_uri,
+    )
+    from novafabric.trust.novaseal.log_location import normalize_location  # noqa: PLC0415
+
+    try:
+        return isinstance(normalize_location(resolve_merkle_db_uri()), str)
+    except (SealConfigError, OSError, ValueError):
+        return False
