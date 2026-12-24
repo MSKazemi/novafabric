@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _sealed_capsule import seal_home, sealed_capsule
 from cryptography.hazmat.primitives import serialization
 from securesystemslib.dsse import Envelope
 from securesystemslib.exceptions import VerificationError
@@ -238,7 +239,18 @@ def _checks(
         digests = [s["digest"]["sha256"] for s in statement["subject"]]
         check("subjects", digests == [want]
               and attestation["subject_hashes"] in ([want], ["sha256:" + want]))
-    check("required-statements", {"runcapsule/v0", "lineage/v0",
+    # README step 4: derived/ holds exactly what the run statement says it carries.
+    carried = {
+        item["bundle_path"]: item["sha256"].removeprefix("sha256:")
+        for statement in statements.values()
+        for item in statement["predicate"].get("not_covered_by_seal", [])
+        if "bundle_path" in item
+    }
+    check("carried", carried == {
+        name: _sha256((tree / name).read_bytes())
+        for name in present if name.startswith("derived/")
+    })
+    check("required-statements",{"runcapsule/v0", "lineage/v0",
                                   "evidence-bundle-members/v0"} <= seen)
 
     predicate = statements[_MEMBERS_ENVELOPE]["predicate"]
@@ -482,3 +494,49 @@ def test_the_recipe_canonical_json_escapes_non_ascii() -> None:
     assert _canonical_manifest_hash(value) == "sha256:" + _sha256(escaped)
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     assert _canonical_manifest_hash(value) != "sha256:" + _sha256(raw.encode())
+
+
+# -- a bundle that carries a file the seal does not cover ----------------------------
+
+_CARRIED = "derived/c2pa-manifest.json"
+
+
+@pytest.fixture
+def carrying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
+    """A sealed capsule, one file added after sealing, exported with it carried."""
+    from novafabric.evidence.bundle import EvidenceBundleBuilder
+    from novafabric.evidence.signing import LocalSigner, generate_keypair
+
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    seal_home(tmp_path / "home", monkeypatch)
+    capsule = sealed_capsule(tmp_path / "run")
+    (capsule / "c2pa-manifest.json").write_text('{"a": 1}', encoding="utf-8")
+    private, public = generate_keypair(tmp_path / "keys")
+    out = tmp_path / "carried.zip"
+    EvidenceBundleBuilder(capsule, LocalSigner(private), out, include_derived=True).build()
+    return out, _spki_sha256(public.read_bytes())
+
+
+def test_a_bundle_carrying_a_derived_file_verifies(
+    carrying: tuple[Path, str], tmp_path: Path
+) -> None:
+    bundle, pin = carrying
+    assert _read(bundle)[_CARRIED] == b'{"a": 1}'
+    assert verify(bundle, tmp_path / "work", pin) == Result(set(), "VALID", "PINNED")
+
+
+@pytest.mark.parametrize("rehash", [False, True])
+def test_an_altered_derived_file_is_invalid(
+    rehash: bool, carrying: tuple[Path, str], tmp_path: Path
+) -> None:
+    bundle, pin = carrying
+    files = _read(bundle)
+    files[_CARRIED] = b'{"a": 2}'
+    if rehash:  # the unsigned manifest is made to agree; the two signed digests still do not
+        _edit_manifest(files, rehash=True, redigest=_CARRIED)
+
+    result = verify(_write(tmp_path / "bad.zip", files), tmp_path / "work", pin)
+
+    assert result.integrity == "INVALID"
+    assert {"carried", "members"} <= result.failed
+    assert ("artifact-digests" in result.failed) is not rehash

@@ -39,7 +39,7 @@ SUMMARIES: tuple[str, ...] = (
 )
 
 #: Optional entries: present only under a flag or a capsule stream the test does not use.
-OPTIONAL_ENTRIES = {"manifest.dsse.tsr"}  # --timestamp
+OPTIONAL_ENTRIES = {"manifest.dsse.tsr", "derived"}  # --timestamp, --include-derived
 OPTIONAL_ATTESTATIONS = {"energy"}  # energy-receipts.jsonl
 
 

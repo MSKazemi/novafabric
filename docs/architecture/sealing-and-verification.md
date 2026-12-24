@@ -431,6 +431,7 @@ against the ZIP.
 |---|---|
 | `run-capsule/` | A copy of the whole capsule directory: `capsule.yaml`, the record streams, `env.lock`, `redaction-proof.json` (the secret-scan record), `inputs/`, `outputs/` and, when the capsule was sealed at capture, `.seal/` |
 | `lineage-subgraph/edges.jsonl` | The capsule's lineage edges (empty when it recorded none) |
+| `derived/` | Only with `--include-derived`: `c2pa-manifest.json`, `aibom.json` and `system-card.intoto.json` when added after sealing. **Not covered by the capsule's seal**; see [files carried outside the seal](#files-carried-outside-the-seal) |
 | `schemas/` | The JSON Schemas shipped with the exporting `novafabric` version |
 | `attestations/` | Ed25519-signed in-toto Statement v1 DSSE envelopes: `run` (subject: the capsule Merkle root), `redaction` (subject: the redaction proof's chain hash), `lineage`, `bundle` (the members statement: the SHA-256 of every other file and of the manifest's fields), and `energy` when the capsule has `energy-receipts.jsonl` (experimental, ADR-0093) |
 | `signatures/` | Each envelope's raw signature (`.sig`) and the signer's public key (`.cert`, PEM) |
@@ -439,6 +440,26 @@ against the ZIP.
 | `manifest.dsse.tsr` | Only with `--timestamp`: an RFC 3161 token over `attestations/run.intoto.json`. Listed in `artifacts[]` like every other file, and also pinned by `manifest_dsse_tsr_sha256` |
 
 `--dsse` writes `<bundle>.dsse.json` **next to** the ZIP, not inside it.
+
+#### Files carried outside the seal
+
+Works today, opt-in: `nova export-evidence <capsule> --include-derived`, for one capsule. A
+default export leaves a file added after sealing out of the bundle and lists it in the run
+statement under `not_covered_by_seal`.
+
+- **What is carried:** only the three names in the table, placed under `derived/`. Any other
+  added file stays out. Where the seal does not tell the files apart (an unsealed capsule, or a
+  seal made before per-file digests), they stay in `run-capsule/` and no `derived/` entry exists
+  for them.
+- **Secret scan:** each is scanned with the capture rule pack first. A finding, a file that is
+  too large to scan or cannot be read, or one that is not UTF-8 JSON refuses the whole export.
+  A file is never rewritten, and no flag waives the refusal. A scan finds only what its rules
+  match.
+- **Not covered by the seal:** the run statement still lists each one under
+  `not_covered_by_seal`, with its `sha256` and the `bundle_path` it is carried at.
+- **What the bundle check covers:** the exporter's signatures do cover them (that `sha256`, the
+  members statement and `manifest.json`), so a file changed after export fails verification.
+  This says nothing about the file between capture and export.
 
 The recipe uses a SHA-256 tool and an Ed25519 verifier, plus some code of your own for the
 manifest hash, the member list and the capsule root (`nova verify` runs all of it):
@@ -459,6 +480,8 @@ manifest hash, the member list and the capsule root (`nova verify` runs all of i
 5. Check the members statement (`attestations/bundle.intoto.json`): every file except
    `manifest.json` and the statement's own three files has the digest it signs, and
    the manifest's fields hash to its `manifest_core_sha256`.
+6. For a bundle with `derived/`: each file there has the `sha256` the run statement lists for
+   that `bundle_path`, and `derived/` holds no other file.
 
 These steps verify the bundle's signatures and members. They do **not** verify the
 capsule's own seal. For that, run `nova verify` on the unzipped `run-capsule/`
