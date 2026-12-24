@@ -42,7 +42,8 @@ def _edge_type_clause(edge_type: EdgeTypeFilter, column: str) -> tuple[str, tupl
 def _utc_instant(value: str) -> str:
     """*value*, an ISO-8601 timestamp, as fixed-width UTC text that sorts by instant.
 
-    A timestamp without an offset is read as UTC.
+    A timestamp without an offset is read as UTC. Raises :class:`ValueError` when
+    *value* is not a timestamp, or is outside the years 1 to 9999 in UTC.
     """
     try:
         moment = datetime.fromisoformat(value)
@@ -50,14 +51,19 @@ def _utc_instant(value: str) -> str:
         raise ValueError(f"not an ISO-8601 timestamp: {value!r}") from None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    try:
+        moment = moment.astimezone(timezone.utc)
+    except OverflowError:
+        raise ValueError(f"an ISO-8601 timestamp out of range: {value!r}") from None
+    # Not strftime: its %Y does not pad, so the year 999 sorted after 2026.
+    return moment.replace(tzinfo=None).isoformat(timespec="microseconds")
 
 
 def _stored_instant(value: str) -> str:
     """:func:`_utc_instant` for a stored ``created_at``; an unreadable one is kept as is."""
     try:
         return _utc_instant(value)
-    except (ValueError, OverflowError):
+    except ValueError:
         return value
 
 

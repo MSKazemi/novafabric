@@ -105,3 +105,64 @@ def test_time_travel_cli_reports_a_bad_asof(
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert "ISO-8601" in result.output
+
+
+@pytest.mark.parametrize("asof", ["0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"])
+def test_time_travel_refuses_an_instant_out_of_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asof: str
+) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.cli.lineage import lineage_app
+    from novafabric.serve.app import create_app
+
+    db = tmp_path / "db"
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    cli = CliRunner().invoke(lineage_app, ["time-travel", "r1", "--asof", asof])
+    client = TestClient(
+        create_app(token="t", capsule_dir=tmp_path, db_path=db), raise_server_exceptions=False
+    )
+    api = client.get(
+        "/api/lineage/time-travel/r1",
+        params={"at": asof},
+        headers={"host": "127.0.0.1:4321", "Authorization": "Bearer t"},
+    )
+
+    assert cli.exit_code == 1
+    assert "out of range" in cli.output
+    assert api.status_code == 400
+
+
+def test_time_travel_to_a_year_before_1000_shows_no_later_edge(tmp_path: Path) -> None:
+    with LineageStore(tmp_path / "db") as store:
+        store.insert_edge(LineageEdge(**_edge("r1")))  # type: ignore[arg-type]
+        assert store.time_travel("r1", "0999-01-01T00:00:00Z") == []
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["provenance"],
+        ["blast-radius"],
+        ["replay-chain"],
+        ["time-travel", "--asof", "2020-01-01"],
+        ["time-travel", "--asof", "2100-01-01"],
+    ],
+)
+def test_a_ref_with_brackets_is_printed_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], known: bool
+) -> None:
+    from novafabric.cli.lineage import lineage_app
+
+    db = tmp_path / "db"
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    if known:
+        with LineageStore(db) as store:
+            store.insert_edge(LineageEdge(**_edge("r[/x]")))  # type: ignore[arg-type]
+
+    result = CliRunner().invoke(lineage_app, [command[0], "r[/x]", *command[1:]])
+
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "r[/x]" in result.stdout
