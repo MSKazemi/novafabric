@@ -75,6 +75,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
 
 from novafabric._dsn import libpq_args
+from novafabric._oneline import printable
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
 from novafabric.backup.coverage import (
@@ -83,6 +84,7 @@ from novafabric.backup.coverage import (
     CAPSULE_DIR_ORIGIN,
     ERASURE_QUEUE_DB,
     HOME_CAPSULE_TREES,
+    LEGACY_HOLDS,
     RECORD_PATHS,
     REGISTRIES_DIR,
     capsule_stores,
@@ -207,6 +209,27 @@ def _uncovered_holds_notice(manifest: BackupManifest, home: Path) -> Optional[st
     )
 
 
+def _left_out_holds_notice(manifest: BackupManifest, home: Path) -> Optional[str]:
+    """Said when the set's own coverage names legal holds it did not take along.
+
+    They lay in a legacy place, or could not be looked for. The backup said so to whoever
+    made it; this says it to whoever restores.
+    """
+    found = [
+        printable(row.detail or "no detail given")
+        for row in manifest.coverage
+        if row.component == LEGACY_HOLDS and row.status == "skipped"
+    ]
+    if not found:
+        return None
+    return (
+        f"This backup left out legal holds, or could not look for them: {'; '.join(found)}. "
+        "A capsule that was on hold only there is not on hold here, unless "
+        f"{home / REGISTRIES_DIR} already has that hold. Put those holds into "
+        f"{home / REGISTRIES_DIR} before you delete anything."
+    )
+
+
 def restore_backup(
     set_path: Path,
     *,
@@ -308,8 +331,8 @@ def restore_backup(
         )
 
     manifest = read_manifest(set_path)
-    uncovered = _uncovered_holds_notice(manifest, home)
-    notices = [uncovered] if uncovered else []
+    said = (_uncovered_holds_notice(manifest, home), _left_out_holds_notice(manifest, home))
+    notices = [notice for notice in said if notice]
 
     # Pg pre-flight runs BEFORE anything is touched (ADR-0217 D4).
     resolved_dsn: Optional[str] = None

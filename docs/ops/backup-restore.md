@@ -658,6 +658,8 @@ lock or retention policy is in them. Nor are `sessions/`, `replays/`, `evidence/
 exported from the dashboard) and `promote/`. `nova restore` prints a warning on stderr for such a set and goes
 on. A capsule on hold in the old home is then on hold only if the target home's `registries/` has
 that hold. Copy `registries/`, `sessions/`, `replays/`, `evidence/` and `promote/` from the old home before you delete anything.
+`nova restore` also warns when the set's coverage table says that legal holds in a legacy location were
+left out, or could not be looked for (`legacy-holds: skipped`), and names the location.
 
 **Also not in a set, and named only when present (works today):** `sessions/`,
 `evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,

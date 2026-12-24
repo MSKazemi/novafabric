@@ -1,7 +1,8 @@
 """A restore says so when its set never looked for legal holds (as v0.122.0 did not).
 
 The set's own manifest decides: a current set always has a ``registries`` coverage row,
-``included`` or ``absent``; an older one has none, and said nothing when it was made.
+``included`` or ``absent``; an older one has none, and said nothing when it was made. A current
+set may also say itself that it left holds out (``legacy-holds: skipped``); the restore repeats it.
 """
 
 from __future__ import annotations
@@ -110,3 +111,57 @@ def test_the_warning_is_also_printed_when_the_checks_fail(
     result = _restore(archive, tmp_path / "new")
     assert result.exit_code == 1, result.output
     assert _WARNING in " ".join(result.stderr.split())
+
+
+_LEFT_OUT = "This backup left out legal holds"
+
+
+def _legacy_hold(root: Path) -> Path:
+    ledger = root / ".novafabric" / "registries" / "prod" / "holds.jsonl"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("")
+    return ledger.parent.parent
+
+
+def test_a_set_that_left_out_legacy_holds_says_so_again(home: Path, tmp_path: Path) -> None:
+    """The backup named them in its coverage table; whoever restores may never have seen it."""
+    _hold(home)
+    legacy = _legacy_hold(tmp_path)
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+
+    result = _restore(archive, tmp_path / "new")
+
+    assert result.exit_code == 0, result.output  # said, not refused
+    said = " ".join(result.stderr.split())
+    assert _LEFT_OUT in said
+    assert "not on hold here" in said
+    assert _WARNING not in said
+    assert _LEFT_OUT not in result.stdout
+    [notice] = restore_backup(archive, home=tmp_path / "api").notices
+    assert _LEFT_OUT in notice
+    assert str(legacy) in notice
+    assert str(tmp_path / "api" / "registries") in notice
+
+
+def test_a_hold_location_that_could_not_be_read_is_named_too(
+    home: Path, tmp_path: Path
+) -> None:
+    link = tmp_path / ".novafabric" / "registries"
+    link.parent.mkdir()
+    link.symlink_to(tmp_path / "unmounted")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+
+    [notice] = restore_backup(archive, home=tmp_path / "api").notices
+    assert "could not be looked for" in notice
+    assert str(link) in notice
+
+
+def test_a_set_of_an_early_release_gets_one_warning_not_two(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _legacy_hold(tmp_path)
+    monkeypatch.setattr(create_mod, "collect_extended_components", _old_collector)
+    archive = create_backup(tmp_path / "old.tar.gz", home=home).archive_path
+
+    [notice] = restore_backup(archive, home=tmp_path / "api").notices
+    assert _WARNING in notice
