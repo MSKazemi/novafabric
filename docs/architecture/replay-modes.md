@@ -1012,7 +1012,7 @@ value that only the newer reading masks is masked on both sides, and a change of
   with an unescaped `/`, `?` or `#`, and an `access_token` parameter written with an index
   (`access_token[]=`), with percent-encoded letters or after a `;`.
 - For packs 0.12.0 to 0.13.2 it also concerns `?auth=…` and the other credential parameters in such a
-  spelling. No release had these packs: only a capsule from a development build states one.
+  spelling. v0.124.0 has pack 0.13.1; a capsule that states another of them is from a development build.
 
 When a capsule from before pack 0.14.0 holds only a
 digest, a rule masks something in the live arguments and no digest matches, the refused call says that the

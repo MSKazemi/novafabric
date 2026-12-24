@@ -14,8 +14,8 @@ section: Fixed
   and quote nothing from it. **What may change for you:** with such a file, `nova verify` exits `1`
   with a report instead of `2`, and `nova backup create` writes an unsigned set and says why. With
   no file at the default place nothing changes.
-- **A `NOVAFABRIC_SEAL_CONFIG` that names a missing file is treated the same way** (works today), no
-  longer as "no config" when the log is looked up.
+- **A `NOVAFABRIC_SEAL_CONFIG` that names a missing file is treated the same way when the log is
+  looked up** (works today), no longer as "no config". `nova seal init` only warns about it.
 - **An unknown top-level key in `novaseal.yaml`, such as `merkel_db`, is named in a warning on
   stderr** when the log is looked up, and by `nova doctor --troubleshoot`, which called the file OK
-  (works today). The lookup still ignores the key and does not refuse; captures stay unsealed.
+  and now exits `1` (works today). The lookup still ignores the key and does not refuse; captures stay unsealed.
