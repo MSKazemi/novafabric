@@ -41,6 +41,12 @@ const server = (d: ContractDiagnosis) =>
 const dashboard = (d: ContractDiagnosis) =>
   `this dashboard (built from novafabric ${d.dashboardVersion}, API contract ${d.dashboardContract})`;
 
+/** What an older server cannot say about itself, or nothing. */
+function notReported(d: ContractDiagnosis): string {
+  if (d.unreported.length === 0) return '';
+  return ` This server is too old to report whether it serves: ${labels(d.unreported)}. Those are still offered here, and the server answers them itself.`;
+}
+
 /** The three plain-language lines for a diagnosis that needs a notice. */
 export function explain(d: ContractDiagnosis): { differs: string; works: string; fix: string } {
   switch (d.status) {
@@ -57,9 +63,9 @@ export function explain(d: ContractDiagnosis): { differs: string; works: string;
             ? `${server(d)} does not serve: ${labels(d.missing)}.`
             : `${server(d)} is older than ${dashboard(d)}.`,
         works:
-          d.missing.length > 0
+          (d.missing.length > 0
             ? `Everything else works. ${d.missing.length === 1 ? 'That view' : 'Those views'} will say it is not available here, or show an error from the server.`
-            : 'Views this dashboard uses are served; fields added since may be missing.',
+            : 'Views this dashboard uses are served; fields added since may be missing.') + notReported(d),
         fix: `Upgrade novafabric on the server host to ${d.dashboardVersion === 'unknown' ? 'the release this dashboard came from' : d.dashboardVersion} or later, then restart nova serve.`,
       };
     case 'server-newer':
@@ -209,6 +215,12 @@ export function AboutVersions() {
             <>
               <dt className="text-[var(--color-text-faint)]">Not served</dt>
               <dd className="text-[var(--color-text-muted)]">{labels(d.missing)} (upgrade the server)</dd>
+            </>
+          )}
+          {d.unreported.length > 0 && (
+            <>
+              <dt className="text-[var(--color-text-faint)]">Not reported</dt>
+              <dd className="text-[var(--color-text-muted)]">{labels(d.unreported)} (this server is too old to say)</dd>
             </>
           )}
           {d.notEnabled.length > 0 && (

@@ -13,6 +13,18 @@ interface State {
 }
 
 /**
+ * What the browsers and the bundler say when a file of this build cannot be loaded.
+ * A view is loaded when it is first opened, so this is what a page left open across a
+ * server upgrade meets: the new release no longer holds the file.
+ */
+const MISSING_FILE =
+  /dynamically imported module|Importing a module script failed|Unable to preload CSS/i;
+
+export function isMissingFile(error: Error): boolean {
+  return MISSING_FILE.test(error.message);
+}
+
+/**
  * Catches render/runtime errors in a subtree so one crashing tab cannot blank
  * the whole dashboard. Reset it from the parent by changing its `key`
  * (e.g. `key={tab}`), which remounts a fresh boundary on navigation.
@@ -38,6 +50,8 @@ export default class ErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     const { error } = this.state;
     if (error) {
+      // React keeps a failed import, so only a new page can load the view.
+      const missing = isMissingFile(error);
       return (
         <div
           role="alert"
@@ -49,11 +63,18 @@ export default class ErrorBoundary extends Component<Props, State> {
           <p className="mt-1 font-mono text-xs text-[var(--color-text-muted)] break-all">
             {error.message}
           </p>
+          {missing && (
+            <p className="mt-2 text-xs text-[var(--color-text)]">
+              A file of this dashboard could not be loaded. Either the server was upgraded while
+              this page was open, or it cannot be reached. Reload the page to get the dashboard
+              the server has now.
+            </p>
+          )}
           <button
-            onClick={this.handleReset}
+            onClick={missing ? () => window.location.reload() : this.handleReset}
             className="mt-4 px-3 py-1.5 rounded border border-[var(--color-border)] text-xs text-[var(--color-text)] hover:border-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)] transition-colors"
           >
-            Reload view
+            {missing ? 'Reload page' : 'Reload view'}
           </button>
         </div>
       );

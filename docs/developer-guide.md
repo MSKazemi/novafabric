@@ -612,6 +612,26 @@ ports [development CORS](api-reference.md#cross-origin-dashboards-development-co
 (`tests/serve/test_command_parity_classification.py`) in JS, so a navigation
 change fails locally in vitest before it fails in CI.
 
+### Two releases together
+
+`ui/dashboard/tests/live/mixed-version.spec.ts` *(experimental)* opens the published 0.122.0
+dashboard on this checkout's server, and this checkout's dashboard on a 0.122.0 server. It fails on a
+wrong run count, a missing explanation, or a refused call, crash, empty view or value like `NaN` that
+the same dashboard does not have on its own server. CI skips it, because it needs the old release in
+an environment of its own. From the repository root, with Python 3.12 and Node 22.23.4 or later:
+
+```bash
+uv sync --frozen --no-dev --extra serve
+uv venv --python 3.12 /tmp/nova-0.122.0
+uv pip install --python /tmp/nova-0.122.0/bin/python 'novafabric[serve]==0.122.0'
+cd ui/dashboard && npm ci && npm run build:dashboard && npx playwright install --with-deps chromium
+NOVA_E2E_REQUIRED=1 NOVA_E2E_OLD_PYTHON=/tmp/nova-0.122.0/bin/python \
+  npx playwright test -c playwright.live.config.ts mixed-version
+```
+
+Without `NOVA_E2E_OLD_PYTHON` it is skipped. With it, a missing browser or interpreter is a failure.
+`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; do not commit that by accident.
+
 ### Design-system primitives (v0.97.0)
 
 Build UI from `ui/dashboard/src/components/ui/primitives/` rather than raw Tailwind
