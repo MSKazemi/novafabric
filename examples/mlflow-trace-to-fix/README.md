@@ -4,14 +4,14 @@
 with the old and the fixed code, and let someone else check the result offline.
 
 **Status: experimental.** MLflow is **simulated** (in memory, from [`mlflow-demo`](../mlflow-demo/));
-the example has not been run against an MLflow server. All data is invented; there is no model, API
+this example has not been run against an MLflow server. All data is invented; there is no model, API
 key or network call.
 
 ```bash
 uv run python examples/mlflow-trace-to-fix/run.py /tmp/nova-trace-to-fix   # a directory that does not exist
 ```
 
-The exit code is 0 only if every check in step 5 holds.
+The exit code is 0 only if every check in step 5 holds, for both bugs.
 
 ## What it does
 
@@ -37,6 +37,13 @@ The exit code is 0 only if every check in step 5 holds.
 | `before_is_the_old_code` | The recorded run and its replay name the digest of the old source file |
 | `after_is_the_new_code` | The other replay names the digest of the new one, and the two differ |
 | `after_passes` | Its output meets the expectation |
+
+**A second kind of bug.** In [`agent_error.py`](agent_error.py) the tool fails with `ValueError`, and
+the agent pays the customer all the same. The replay raises the recorded error again, and
+[`agent_error_fixed.py`](agent_error_fixed.py) refunds nothing. The same checks run on it, with
+[`no-refund-without-order.schema.json`](no-refund-without-order.schema.json); its result is under
+`tool_error` in the report. An error of a class that is not built into Python is replayed as another
+class, so code that catches it by name takes another path.
 
 If the recorded run already meets the expectation, there is no failure to fix and the check fails.
 
