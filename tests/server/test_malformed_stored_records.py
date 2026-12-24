@@ -29,6 +29,7 @@ from .test_openapi_matches_server import (  # noqa: E402
 
 MARKER = "stored-text-7731"
 NOT_JSON = f"{{{MARKER}"
+NOT_TEXT = MARKER.encode() + b"\xff"  # sqlite3 itself raises for text that is not UTF-8
 REFUSED = r"^{} cannot be read \(details in the server log, error ref [0-9a-f]{{12}}\)$"
 
 ASSET_YAML = """
@@ -103,22 +104,24 @@ def _policy(api: Api) -> Seeded:
     return _merkle_db_path(), "promote_policy", "id", "1", [("/v0/seal/policy", {})]
 
 
-def _damage(seeded: Seeded, column: str, stored: str) -> None:
+def _damage(seeded: Seeded, column: str, stored: str | bytes) -> None:
     db_path, table, key_column, key, _reads = seeded
     connection = sqlite3.connect(db_path)
     changed = connection.execute(
-        f"UPDATE {table} SET {column} = ? WHERE {key_column} = ?", (stored, key)
+        f"UPDATE {table} SET {column} = CAST(? AS TEXT) WHERE {key_column} = ?", (stored, key)
     ).rowcount
     connection.commit()
     connection.close()
     assert changed == 1
 
 
-CASES: list[tuple[Callable[[Api], Seeded], str, str, str]] = [
+CASES: list[tuple[Callable[[Api], Seeded], str, str | bytes, str]] = [
     (_api_key, "roles", NOT_JSON, "a stored API key"),
     (_api_key, "roles", f'{{"{MARKER}": 1}}', "a stored API key"),
     (_api_key, "roles", '["reader", 5]', "a stored API key"),
     (_api_key, "expires_at", MARKER, "a stored API key"),
+    (_api_key, "expires_at", NOT_TEXT, "a stored API key"),
+    (_api_key, "owner", NOT_TEXT, "a stored API key"),
     (_capsule, "command_json", NOT_JSON, "a run in the runs index"),
     (_webhook, "event_types", NOT_JSON, "a stored webhook"),
     (_webhook, "event_types", f'"{MARKER}"', "a stored webhook"),
@@ -145,7 +148,7 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
     caplog: pytest.LogCaptureFixture,
     seed: Callable[[Api], Seeded],
     column: str,
-    stored: str,
+    stored: str | bytes,
     what: str,
 ) -> None:
     api = Api(home)
@@ -174,10 +177,10 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
 DAMAGED_LISTS = [NOT_JSON, f'{{"{MARKER}": 1}}', f'"{MARKER}"', "null"]
 
 
-@pytest.mark.parametrize("stored", [*DAMAGED_LISTS, "[5]", '["reader", null]'])
+@pytest.mark.parametrize("stored", [*DAMAGED_LISTS, "[5]", '["reader", null]', NOT_TEXT])
 def test_a_damaged_api_key_does_not_block_the_others_or_its_own_revocation(
     home: Path,  # noqa: F811
-    stored: str,
+    stored: str | bytes,
 ) -> None:
     from novafabric.server import api_keys
 
@@ -227,11 +230,28 @@ def test_a_key_with_a_damaged_digest_matches_nothing(home: Path) -> None:  # noq
     _signs_in(api, 401)
 
 
-def test_an_asset_with_a_damaged_status_is_not_promoted(home: Path) -> None:  # noqa: F811
+@pytest.mark.parametrize(
+    ("column", "status"),
+    [("expires_at", 401), ("roles", 401), ("owner", 401), ("secret_sha256", 401),
+     ("last_used_at", 200)],
+)
+def test_a_key_with_a_field_that_is_not_text_is_not_a_store_outage(
+    home: Path, column: str, status: int  # noqa: F811
+) -> None:
+    """It was a 503 that said to retry shortly, which can never help."""
+    api = Api(home)
+    _damage(_api_key(api), column, NOT_TEXT)
+    _signs_in(api, status)
+
+
+@pytest.mark.parametrize("stored", [MARKER, NOT_TEXT])
+def test_an_asset_with_a_damaged_status_is_not_promoted(
+    home: Path, stored: str | bytes  # noqa: F811
+) -> None:
     api = Api(home)
     asset = api.call("POST", "/v0/assets", 201, json={"spec_yaml": ASSET_YAML}).json()["id"]
     seeded: Seeded = (api.db_path, "assets", "id", asset, [])
-    _damage(seeded, "status", MARKER)
+    _damage(seeded, "status", stored)
     answer = api.call(
         "PUT", "/v0/assets/{asset_id}/promote", 422, asset_id=asset, json={"to_status": "staging"}
     )

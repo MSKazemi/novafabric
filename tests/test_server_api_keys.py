@@ -484,9 +484,11 @@ class TestLastUsed:
         assert first is not None
 
 
-def _store(db: Path, key_id: str, column: str, value: str) -> None:
+def _store(db: Path, key_id: str, column: str, value: str | bytes) -> None:
     conn = sqlite3.connect(str(db))
-    conn.execute(f"UPDATE api_keys SET {column} = ? WHERE key_id = ?", (value, key_id))
+    conn.execute(
+        f"UPDATE api_keys SET {column} = CAST(? AS TEXT) WHERE key_id = ?", (value, key_id)
+    )
     conn.commit()
     conn.close()
 
@@ -533,6 +535,58 @@ class TestStoredTimes:
         rows = conn.execute("SELECT key_id, rotated_to FROM api_keys").fetchall()
         conn.close()
         assert rows == [(record["key_id"], None)]
+
+    @pytest.mark.parametrize(
+        ("column", "named"),
+        [
+            ("secret_sha256", False), ("revoked_at", False), ("owner", True), ("roles", True),
+            ("workspace", True), ("expires_at", True), ("rotate_expires_at", True),
+        ],
+    )
+    def test_a_key_with_a_field_that_is_not_text_is_refused_alone(
+        self, db: Path, column: str, named: bool, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """sqlite3 raises for the whole row, so this looked like a store that is down."""
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        other, _ = create_key("bob@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], column, b'["reader"]\xff')
+        with caplog.at_level("WARNING", logger="novafabric"):
+            assert verify_key(key, db_path=db) is None
+        assert (record["key_id"] in caplog.text) is named
+        assert verify_key(other, db_path=db) is not None
+
+    @pytest.mark.parametrize(
+        "column", ["owner", "roles", "workspace", "expires_at", "last_used_at", "rotated_to"]
+    )
+    def test_a_key_with_a_field_that_is_not_text_is_named_and_can_be_revoked(
+        self, db: Path, column: str
+    ) -> None:
+        from novafabric._stored_record import StoredRecordError
+        from novafabric.server.api_keys import key_workspace
+
+        _, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        key_id = record["key_id"]
+        _store(db, key_id, column, b"\xff")
+        with pytest.raises(StoredRecordError) as listed:
+            list_keys(db_path=db)
+        assert listed.value.__notes__ == [f"the record is {key_id!r}"]
+        if column != "last_used_at":
+            with pytest.raises(StoredRecordError):
+                rotate_key(key_id, actor="test", db_path=db)
+        workspace = key_workspace(key_id, db_path=db)
+        assert workspace is None if column != "workspace" else isinstance(workspace, str)
+        revoke_key(key_id, actor="test", db_path=db)
+        conn = sqlite3.connect(str(db))
+        rows = conn.execute("SELECT key_id, revoked_at IS NOT NULL FROM api_keys").fetchall()
+        conn.close()
+        assert rows == [(key_id, 1)]
+
+    def test_a_last_use_that_is_not_text_refuses_no_key_and_is_replaced(self, db: Path) -> None:
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], "last_used_at", b"\xff")
+        assert verify_key(key, db_path=db) is not None
+        used = list_keys(db_path=db)[0]["last_used_at"]
+        assert datetime.fromisoformat(used).tzinfo is not None
 
     def test_a_time_in_another_zone_still_counts(self, db: Path) -> None:
         key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)

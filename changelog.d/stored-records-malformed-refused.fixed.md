@@ -28,3 +28,8 @@ section: Fixed
   `nova unregister`, `nova rollback` and `nova eval agent` ended in a Python traceback when the stored status or spec of
   the asset could not be read. They now print an `error:` line that names the asset, change nothing and exit 1, as before.
   `nova hold release` names the hold ledger that cannot be read.
+- **An API key row or an asset status that is not UTF-8 text is a damaged record, not an outage** (works today). A request
+  with such a key got a 503 that said to retry shortly; it now gets 401, and the other keys work as before. Only a damaged
+  `last_used_at` refuses nothing. Listing and rotating answer 422, and revoking the key works. Promoting, rolling back or
+  unregistering an asset with such a status answered 500, or ended in a traceback in the CLI; it is now refused with the
+  same text as any other damaged status, and nothing is changed.

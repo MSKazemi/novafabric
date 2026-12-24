@@ -498,9 +498,9 @@ edge and the context of a review item read as empty, an erasure receipt reads as
 `{"kind": "unparseable_receipt"}`, and an evaluation score reads as `null`. `GET /api/admin/api-keys`
 reports a key store it cannot read in its `error` field.
 
-An API key whose stored roles are not a JSON list of strings, or whose expiry or rotation end is not a
-time with an offset, grants nothing: a request that uses it gets **401**, and the server log names the key
-id. A damaged `last_used_at` refuses nothing: the next request that uses the key writes a good time over it.
+An API key whose stored roles are not a JSON list of strings, whose expiry or rotation end is not a time
+with an offset, or whose owner or workspace is not UTF-8 text, grants nothing: a request that uses it gets
+**401**, not a 503, and the server log names the key id. A damaged `last_used_at` refuses nothing: the next request that uses the key writes a good time over it.
 
 ## Aggregates and the honest-degradation rule (ADR-0234, experimental)
 

@@ -32,6 +32,7 @@ RUN_ID = "01TEST00000000000000000001"
 WHEN = "2026-06-09T00:00:00+00:00"
 MARKER = "stored-text-7731"
 NOT_JSON = f"{{{MARKER}"
+NOT_TEXT = MARKER.encode() + b"\xff"  # sqlite3 itself raises for text that is not UTF-8
 REFUSED = r"^{} cannot be read \(details in the server log, error ref [0-9a-f]{{12}}\)$"
 MODEL_YAML = """
 novafabric_spec_version: "0.1"
@@ -175,11 +176,11 @@ def _lineage(stores: Stores) -> Seeded:
     return stores.registry, "lineage_edges", "edge_id", "edge-1"
 
 
-def _damage(seeded: Seeded, column: str, stored: str) -> None:
+def _damage(seeded: Seeded, column: str, stored: str | bytes) -> None:
     path, table, key_column, key = seeded
     connection = sqlite3.connect(path)
     changed = connection.execute(
-        f"UPDATE {table} SET {column} = ? WHERE {key_column} = ?", (stored, key)
+        f"UPDATE {table} SET {column} = CAST(? AS TEXT) WHERE {key_column} = ?", (stored, key)
     ).rowcount
     connection.commit()
     connection.close()
@@ -258,10 +259,13 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
 
 CONFIRMED = {"confirmed": True}
 STAGING = {**CONFIRMED, "to_status": "staging"}
-WRITES: list[tuple[str, str, Any, str, str, str]] = [
+WRITES: list[tuple[str, str, Any, str, str | bytes, str]] = [
     ("POST", "/api/assets/{asset_id}/promote", STAGING, "status", MARKER, "a stored asset"),
     ("POST", "/api/assets/{name}/{version}/promote", STAGING, "status", MARKER, "a stored asset"),
     ("DELETE", "/api/assets/{name}/{version}", None, "status", MARKER, "a stored asset"),
+    ("POST", "/api/assets/{asset_id}/promote", STAGING, "status", NOT_TEXT, "a stored asset"),
+    ("POST", "/api/assets/{name}/{version}/promote", STAGING, "status", NOT_TEXT, "a stored asset"),
+    ("DELETE", "/api/assets/{name}/{version}", None, "status", NOT_TEXT, "a stored asset"),
     ("POST", "/api/assets/{asset_id}/eval", CONFIRMED, "spec_json", NOT_JSON, "a stored asset spec"),
     ("POST", "/api/assets/{name}/{version}/eval", CONFIRMED, "spec_json", "[]", "a stored asset spec"),
 ]
@@ -279,13 +283,20 @@ def _refused_with_a_text(stores: Stores, answer: Any, method: str, template: str
 
 @pytest.mark.parametrize(("method", "template", "body", "column", "stored", "what"), WRITES)
 def test_a_write_on_a_malformed_asset_is_refused_and_changes_nothing(
-    stores: Stores, method: str, template: str, body: Any, column: str, stored: str, what: str
+    stores: Stores,
+    method: str,
+    template: str,
+    body: Any,
+    column: str,
+    stored: str | bytes,
+    what: str,
 ) -> None:
     seeded = _asset(stores)
     _damage(seeded, column, stored)
 
     def rows() -> list[Any]:
         connection = sqlite3.connect(stores.registry)
+        connection.text_factory = bytes
         try:
             return connection.execute("SELECT * FROM assets ORDER BY version").fetchall()
         finally:
@@ -302,8 +313,9 @@ def test_a_write_on_a_malformed_asset_is_refused_and_changes_nothing(
     assert failed, "the refusal is not in the audit log"
 
 
+@pytest.mark.parametrize("stored", [MARKER.encode(), NOT_TEXT])
 def test_a_rollback_to_a_malformed_version_is_refused_and_changes_nothing(
-    stores: Stores, monkeypatch: pytest.MonkeyPatch
+    stores: Stores, monkeypatch: pytest.MonkeyPatch, stored: bytes
 ) -> None:
     from novafabric.registry import service
 
@@ -311,15 +323,16 @@ def test_a_rollback_to_a_malformed_version_is_refused_and_changes_nothing(
     monkeypatch.setattr(service, "_require_direct_allow", lambda *_, **__: None)
     seeded = _asset(stores)
     _damage((*seeded[:3], "1.0.0"), "status", "production")
-    _damage(seeded, "status", MARKER)
+    _damage(seeded, "status", stored)
     template = "/api/assets/{name}/rollback"
     body = {**CONFIRMED, "to_version": "1.1.0"}
     answer = stores.send("POST", template.format(name="stored-model"), body)
     _refused_with_a_text(stores, answer, "POST", template, "a stored asset")
     connection = sqlite3.connect(stores.registry)
+    connection.text_factory = bytes
     found = connection.execute("SELECT status FROM assets ORDER BY version").fetchall()
     connection.close()
-    assert found == [("production",), (MARKER,)]
+    assert found == [(b"production",), (stored,)]
 
 
 @pytest.mark.parametrize("stored", [NOT_JSON, f'"{MARKER}'])

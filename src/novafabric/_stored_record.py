@@ -9,11 +9,12 @@ Both servers answer :class:`StoredRecordError` with a 422, its message and an er
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-__all__ = ["StoredRecordError", "reading_stored_record", "stored_json"]
+__all__ = ["StoredRecordError", "reading_stored_record", "reading_stored_text", "stored_json"]
 
 
 class StoredRecordError(ValueError):
@@ -31,6 +32,24 @@ def reading_stored_record(what: str, key: object = None) -> Iterator[None]:
     except StoredRecordError:
         raise
     except (ValueError, TypeError, RecursionError) as exc:
+        error = StoredRecordError(f"{what} cannot be read")
+        if key is not None:
+            error.add_note(f"the record is {key!r}")
+        raise error from exc
+
+
+@contextmanager
+def reading_stored_text(what: str, key: object = None) -> Iterator[None]:
+    """Turn sqlite3's error for a row with text that is not UTF-8 into :class:`StoredRecordError`.
+
+    sqlite3 raises it while it fetches the row, before any column can be looked at. Nothing else
+    is turned: a store that is locked or damaged is not a damaged record.
+    """
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if not str(exc).startswith("Could not decode to UTF-8"):
+            raise
         error = StoredRecordError(f"{what} cannot be read")
         if key is not None:
             error.add_note(f"the record is {key!r}")

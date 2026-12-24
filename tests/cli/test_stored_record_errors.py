@@ -47,14 +47,15 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return db
 
 
-def _set(db: Path, column: str, value: str, version: str) -> None:
+def _set(db: Path, column: str, value: str | bytes, version: str) -> None:
     with sqlite3.connect(db) as conn:
-        conn.execute(f"UPDATE assets SET {column} = ? WHERE version = ?", (value, version))
+        conn.execute(f"UPDATE assets SET {column} = CAST(? AS TEXT) WHERE version = ?", (value, version))
     conn.close()
 
 
 def _rows(db: Path) -> list[Any]:
     conn = sqlite3.connect(db)
+    conn.text_factory = bytes
     try:
         return conn.execute("SELECT version, status, spec_json FROM assets ORDER BY 1").fetchall()
     finally:
@@ -98,6 +99,40 @@ def test_a_damaged_asset_is_a_one_line_error(
     assert "Traceback" not in result.output
     assert _STORED not in result.output
     assert _rows(registry) == before
+
+
+@pytest.mark.parametrize("stage", ["staging", "production"])
+def test_a_status_that_is_not_text_is_the_same_error(
+    registry: Path, stage: str
+) -> None:
+    """sqlite3 itself raises for it, before the status is looked at."""
+    _set(registry, "status", _STORED.encode() + b"\xff", "1.0.0")
+    before = _rows(registry)
+
+    result = runner.invoke(app, ["promote", "direct", "damaged-asset@1.0.0", "--to", stage])
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert (
+        "error: a stored asset cannot be read (the record is 'damaged-asset@1.0.0')\n"
+        in result.stderr
+    )
+    assert _STORED not in result.output
+    assert _rows(registry) == before
+
+
+def test_a_status_that_is_not_text_opens_no_proposal(registry: Path) -> None:
+    from novafabric._stored_record import StoredRecordError
+    from novafabric.registry.service import new_proposal_id, propose_promotion
+    from novafabric.registry.signers import SignerTrustList
+    from novafabric.spec.models import AssetStatus
+
+    _set(registry, "status", b"\xff", "1.0.0")
+    with pytest.raises(StoredRecordError, match="^a stored asset cannot be read"):
+        propose_promotion(
+            "damaged-asset", "1.0.0", AssetStatus.staging, "maker", "fp", "sig",
+            db_path=registry, proposal_id=new_proposal_id(), trust_list=SignerTrustList("", {}),
+        )
 
 
 def test_a_hold_ledger_that_is_not_text_is_named(

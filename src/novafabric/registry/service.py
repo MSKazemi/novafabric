@@ -11,7 +11,7 @@ from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_for_write
 from novafabric._paths import default_capsule_dir
-from novafabric._stored_record import reading_stored_record
+from novafabric._stored_record import reading_stored_record, reading_stored_text
 from novafabric.adapters.git import get_head_sha
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._line_append import append_line
@@ -78,6 +78,17 @@ def _stored_status(text: Any, name: str, version: str) -> AssetStatus:
     """The status a row holds. Raises ``StoredRecordError`` when it is not a known one."""
     with reading_stored_record("a stored asset", f"{name}@{version}"):
         return AssetStatus(text)
+
+
+def _asset_row(
+    conn: sqlite3.Connection, name: str, version: str, columns: str = "*"
+) -> sqlite3.Row | None:
+    """The row of *name@version*, or None. ``StoredRecordError`` when it is not UTF-8 text."""
+    with reading_stored_text("a stored asset", f"{name}@{version}"):
+        row: sqlite3.Row | None = conn.execute(
+            f"SELECT {columns} FROM assets WHERE name = ? AND version = ?", (name, version)
+        ).fetchone()
+    return row
 
 
 #: The one lifecycle status a new registration may declare. Every other status is
@@ -957,10 +968,7 @@ def promote_asset(
     conn = get_connection(db_path)
     init_schema(conn)
     try:
-        row = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
+        row = _asset_row(conn, name, version)
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
         if expected_asset_id is not None and row["id"] != expected_asset_id:
@@ -1265,10 +1273,7 @@ def promote_asset_direct(
         conn = get_connection(db_path)
         init_schema(conn)
         try:
-            row = conn.execute(
-                "SELECT id, asset_type, status FROM assets WHERE name = ? AND version = ?",
-                (name, version),
-            ).fetchone()
+            row = _asset_row(conn, name, version, "id, asset_type, status")
         finally:
             conn.close()
         if not row:
@@ -1418,10 +1423,7 @@ def approve_asset(
         # Held until the insert: an unregister in between would leave a sign-off
         # that the next registration of this name@version inherits.
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT id, status FROM assets WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
+        row = _asset_row(conn, name, version, "id, status")
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 
@@ -1642,10 +1644,7 @@ def _choose_rollback(
     )
 
     if target_version:
-        target_row = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND version = ?",
-            (name, target_version),
-        ).fetchone()
+        target_row = _asset_row(conn, name, target_version)
         if not target_row:
             raise AssetNotFoundError(
                 f"Asset '{name}@{target_version}' not found in the registry."
@@ -1672,10 +1671,7 @@ def _choose_rollback(
                     "Name the version to restore with --to <version>.",
                     nameable,
                 )
-            target_row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND version = ?",
-                (name, v),
-            ).fetchone()
+            target_row = _asset_row(conn, name, v)
             if target_row is not None:
                 break
         if target_row is None:
@@ -2004,10 +2000,7 @@ def unregister_asset(
         # and the delete would otherwise be deleted without --force.
         conn.execute("BEGIN EXCLUSIVE")
         try:
-            row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND version = ?",
-                (name, version),
-            ).fetchone()
+            row = _asset_row(conn, name, version)
             if not row:
                 raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 
@@ -2327,10 +2320,7 @@ def propose_promotion(
         # One writer from the first read to the insert, or two makers both find no
         # open proposal and both open one. Closing without a commit rolls back.
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
+        row = _asset_row(conn, name, version)
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 
