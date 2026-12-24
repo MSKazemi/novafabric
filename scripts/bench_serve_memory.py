@@ -59,13 +59,14 @@ _REQUEST_SECONDS = 1800
 _READ_ANSWER_BYTES = MB
 
 _SERVER = """
-import sys, uvicorn
+import socket, sys, uvicorn
 from pathlib import Path
 from novafabric.serve.app import create_app
 root = Path(sys.argv[1])
 app = create_app(token=sys.argv[3], capsule_dir=root / "runs", db_path=root / "r.db",
                  static_dir=None, loopback_bind=sys.argv[4] == "local")
-uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[2]), log_level="warning")
+held = socket.socket(fileno=int(sys.argv[2]))
+uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[held])
 """
 
 _WHERE = """
@@ -101,10 +102,10 @@ pem = serialization.Encoding.PEM
 (work / "k").write_bytes(key.private_bytes(
     pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
 (work / "c").write_bytes(cert.public_bytes(pem))
-with NovaSeal(config=KeyConfig(profile="local", key_path=str(work / "k"),
-                               cert_path=str(work / "c")),
-              tsa_url="", db_path=str(work / "merkle.db")) as sealer:
-    bundle = sealer.seal(manifest)
+# Not a "with": NovaSeal of an older tree may not be one. The process ends here anyway.
+bundle = NovaSeal(config=KeyConfig(profile="local", key_path=str(work / "k"),
+                                   cert_path=str(work / "c")),
+                  tsa_url="", db_path=str(work / "merkle.db")).seal(manifest)
 (cap / ".seal").mkdir()
 (cap / ".seal" / "manifest.dsse").write_bytes(bundle.dsse_envelope)
 (cap / ".seal" / "manifest.dsse.tsr").write_bytes(bundle.tsr)
@@ -288,12 +289,6 @@ def _status_bytes(pid: int, field: str) -> int:
     raise RuntimeError(f"no {field} in /proc/{pid}/status")
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def _wait_until_up(server: subprocess.Popen[bytes], port: int) -> None:
     deadline = time.monotonic() + _START_SECONDS
     while time.monotonic() < deadline:
@@ -354,18 +349,24 @@ def measure_once(
     runs = work / "runs"
     runs.mkdir(parents=True)
     shutil.copytree(small, runs / SMALL)
-    port = _free_port()
-    with (work / "server.log").open("wb") as log:
+    with (work / "server.log").open("wb") as log, socket.socket() as held:
+        # The server gets the bound socket itself. With a port number only, another program
+        # could take the port first and answer in its place.
+        held.bind(("127.0.0.1", 0))
+        port = int(held.getsockname()[1])
         server = subprocess.Popen(
-            [sys.executable, "-c", _SERVER, str(work), str(port), _TOKEN,
+            [sys.executable, "-c", _SERVER, str(work), str(held.fileno()), _TOKEN,
              "local" if local else "shared"],
             env=child_env(tree, work / "home"), cwd=work, stdout=log, stderr=log,
+            pass_fds=(held.fileno(),),
         )
+        held.close()
         try:
             _wait_until_up(server, port)
             status, _, body = _request(port, case, SMALL)
             if outcome(name, status, body) != "served":
-                raise RuntimeError(f"the request about a small run answered {status}")
+                said = (work / "server.log").read_text(errors="replace")[-300:]
+                raise RuntimeError(f"the request about a small run answered {status}: {said}")
             time.sleep(1.0)
             large.rename(runs / LARGE)
             try:

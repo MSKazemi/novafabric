@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -85,7 +86,7 @@ def test_the_measured_process_gets_the_tree_and_a_temporary_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("NOVA_SERVE_MAX_DIFF_BYTES", "1")
-    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", "/somewhere")
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "runs"))
     env = BENCH.child_env(tmp_path / "old", tmp_path / "home")
     assert env["PYTHONPATH"] == str(tmp_path / "old" / "src")
     assert "NOVA_SERVE_MAX_DIFF_BYTES" not in env and "NOVAFABRIC_CAPSULE_DIR" not in env
@@ -130,9 +131,9 @@ def test_a_server_that_does_not_start_is_an_error_row(
     assert "exited with 3" in row["error"]
 
 
-#: Stands in for ``nova serve``: a request about the large run takes 30 MB and gives it back.
+#: Stands in for ``nova serve``: a request about the large run takes 60 MB (30 and a copy) and gives it back.
 _STAND_IN = """
-import os, sys
+import os, socket, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -143,7 +144,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(body)
-HTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()
+server = HTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False)
+server.socket = socket.socket(fileno=int(sys.argv[2]))
+server.server_activate()
+server.serve_forever()
 """
 
 
@@ -156,8 +160,31 @@ def test_one_request_is_measured_in_a_fresh_process(
     row = BENCH.run_case("outputs-text", SIZE, 2, ROOT, tmp_path / "case", local=False)
     assert "error" not in row, row
     assert [r["outcome"] for r in row["repeats"]] == ["served", "served"]
-    assert all(20 < r["added_mb"] < 60 for r in row["repeats"]), row
+    assert all(40 < r["added_mb"] < 90 for r in row["repeats"]), row
     assert (tmp_path / "case" / "run-large").is_dir()  # put back for the next repeat
+
+
+def test_the_port_is_held_until_the_server_has_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another server on the port would answer 401, or be the one that is measured."""
+    if not os.path.exists("/proc/self/clear_refs"):
+        pytest.skip("needs Linux")
+    taken: list[str] = []
+    popen = subprocess.Popen
+
+    def start(command: list[str], **kwargs: Any) -> Any:
+        held = socket.socket(fileno=os.dup(int(command[4])))
+        with held, socket.socket() as other:
+            with pytest.raises(OSError):
+                other.bind(held.getsockname())
+        taken.append(command[4])
+        return popen(command, **kwargs)
+
+    monkeypatch.setattr(BENCH, "_SERVER", _STAND_IN)
+    monkeypatch.setattr(BENCH.subprocess, "Popen", start)
+    row = BENCH.run_case("outputs-text", SIZE, 1, ROOT, tmp_path / "case", local=False)
+    assert taken and "error" not in row, row
 
 
 def test_the_peak_counts_memory_the_server_has_given_back() -> None:

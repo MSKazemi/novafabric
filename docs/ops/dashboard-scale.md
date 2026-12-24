@@ -248,28 +248,52 @@ A request on a run whose files are inside the limits can still need what the tab
 shows. The lineage edges of one `run-lineage` answer are held to 8,000,000 bytes; an answer just
 under that added about 50 MB, and `POST /api/lineage/export-prov` on a 12 MB `lineage.jsonl` about
 85 MB. `POST /api/runs/{id}/verify` hashes files a piece at a time: it added at most 70 MB (a 12 MB
-redaction proof), and about 2 MB for a 200 MB output. 
-**The EU AI Act export and the cost report** *(measured 2026-12-23)*. One run with a 200 MB
-`model-calls.jsonl`, the two functions called directly (Linux laptop, AMD Ryzen 5 PRO 4650U,
-CPython 3.14, one measurement each, added peak resident memory):
+redaction proof), and about 2 MB for a 200 MB output.
 
-| Read | Before | Now |
-|---|---|---|
-| `POST /api/compliance/euaiact/export`, exporter only | 390 MB | 1 MB |
-| `GET /api/cost/report` from the capsule files, shared-server default limits | 676 MB (no limit) | refused |
+**One run with a large file: v0.116.0 and now** *(measured 2026-12-24; the limits work today)*. Peak
+resident memory that one request adds to a shared server with default limits. Each figure is the median
+of 3 repeats, each in a fresh server process. "Now" is the code after v0.122.0 (commit `1f4f9a61ef`).
+Machine: an AWS VM with 32 CPUs and 66 GB, CPython 3.12.16; synthetic data.
+
+| Request | File | v0.116.0 | Now |
+|---|---|---|---|
+| `GET /api/runs/{id}/redaction-proof` | 12 MB `redaction-proof.json` | 63 MB | 63 MB |
+| same | 200 MB | 1,085 MB | refused (413), 0.1 MB |
+| `GET /api/runs/{id}/scan-secrets` | 12 MB `redaction-proof.json` | 64 MB | 64 MB |
+| same | 200 MB | 1,092 MB | refused (413), 0.1 MB |
+| `GET /api/cost/report?run_id={id}` | 12 MB `model-calls.jsonl` | 79 MB | 58 MB |
+| same | 200 MB | 1,330 MB | no total (200, with the reason), 0.1 MB |
+| `GET /api/runs/{id}/run-lineage` | 7.5 MB `lineage.jsonl` | 60 MB | 57 MB |
+| same | 12 MB | 97 MB | refused (413), 46 MB |
+| same | 200 MB | 1,628 MB | refused (413), 45 MB |
+| `GET /api/runs/{id}/file/outputs/…`, text | 12 MB, first 5 MB sent | 14 MB | 14 MB |
+| same | 200 MB, first 5 MB sent | 13 MB | 14 MB |
+| the same, `.jsonl` | 12 MB, first 5 MB sent | 37 MB | 37 MB |
+| same | 200 MB, first 5 MB sent | 37 MB | 38 MB |
+| `POST /api/runs/{id}/verify` | 12 MB or 200 MB in `outputs/` | not measured | 2.1 MB |
+| `POST /api/evidence/{id}` | 12 MB in `outputs/` | 0.6 MB | 2.1 MB |
+| same | 200 MB | 0.6 MB | 2.2 MB |
+
+Memory did **not** fall everywhere. A 12 MB file is inside the limits, and the two redaction routes and
+the cost report still add about 5 times its size. Files from `outputs/` cost what they did. Evidence
+export adds more than before, though little. A refused `run-lineage` still adds about 45 MB, because it
+reads edges up to the limit first. To repeat it, on Linux with at least 16 GB of memory, not on a laptop:
+
+```bash
+git worktree add ../nova-old v0.116.0
+python scripts/bench_serve_memory.py --tree ../nova-old --label v0.116.0 --out before
+python scripts/bench_serve_memory.py --tree . --label now --out after --before before.json
+```
 
 **The audit routes, and one figure for each other large file** *(measured 2026-12-23)*. One run, one
-request per process, added peak resident memory (Linux laptop, AMD Ryzen 5 PRO 4650U, CPython
-3.14, one measurement each, synthetic data). "No limit" is a server with no read limit set.
+request per process (for the EU AI Act export the exporter alone, called directly), added peak resident
+memory (Linux laptop, AMD Ryzen 5 PRO 4650U, CPython 3.14, one measurement each, synthetic data).
 
 | Request | File | Before | Now |
 |---|---|---|---|
+| `POST /api/compliance/euaiact/export` | 200 MB `model-calls.jsonl` | 390 MB | 1 MB |
 | `GET /api/compliance/audit/coverage`, shared defaults | 200 MB `model-calls.jsonl`, short lines | 821 MB | 7 MB |
 | `POST /api/compliance/audit/bundle`, shared defaults | 200 MB in `outputs/` | 198 MB | refused (413), 7 MB |
-| `GET /api/runs/{id}/redaction-proof` and `/scan-secrets` | 200 MB `redaction-proof.json` | about 1.2 GB (no limit) | refused (413), 1 MB |
-| the same two | 12 MB `redaction-proof.json`, inside the limits | — | about 75 MB |
-| `GET /api/runs/{id}/run-lineage` | 200 MB of matching lineage edges | 682 MB (no limit) | refused (413), 13 MB |
-| the same | 7.9 MB of matching edges, inside the limit | — | 28 MB |
 | `POST /api/runs/{id}/verify` | 200 MB `redaction-proof.json`, `model-calls.jsonl` or `trace.jsonl` | — | 6 MB |
 
 A 200 MB file in `outputs/` added at most 25 MB (`GET /api/runs/{id}/file/…`, which sends at most

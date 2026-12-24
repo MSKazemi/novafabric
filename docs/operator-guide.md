@@ -1461,20 +1461,8 @@ arrays, valid JSON within the per-request cap. An empty array takes about 64 byt
 bytes of JSON, so it should parse to roughly twenty times the bytes received (an estimate from object
 sizes, not a measurement). Other content, and longer runs, are not covered by the script.
 
-**Memory of one request about a run with a large file: not yet measured on a VM.** The script that
-measures it is `scripts/bench_serve_memory.py` (works today, Linux only). For the redaction proof,
-the secret scan, the cost report, a file in `outputs/`, evidence export, verify and run lineage it
-starts a fresh server process, sends one request about a run holding a 12 MB or a 200 MB file, and
-writes the peak memory that request added as JSON and as a markdown table. The server is built as a
-shared one, with the default read limits; `--local` measures a server without them. Run it on a
-machine with at least 16 GB of memory, not on a laptop:
-
-```bash
-python scripts/bench_serve_memory.py --tree . --label after --out after
-```
-
-`--tree` is the source tree to measure, so an older checkout can be measured with the same script, and
-`--before before.json` puts its earlier result into the same table.
+The memory of one request about a run with a large file is measured in
+[Dashboard scale](ops/dashboard-scale.md).
 
 #### Connections and clients (`nova serve`)
 
