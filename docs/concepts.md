@@ -580,7 +580,11 @@ responses of every model-provider host in the URL registry are stored as well
 (experimental); `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` stops storing those HTTP-layer
 response bodies (the dedicated OpenAI, Anthropic, Ollama and Bedrock surfaces are not
 affected, and a strict replay then refuses those calls). Request messages are stored
-either way. Treat a capsule as you treat the conversation it captured
+either way. MCP tool calls are stored in full at every level too: the arguments, the result
+and the error text of each `tools/call` go to `tool-calls.jsonl`, from the client hook and from
+`nova mcp-proxy` (values a person typed into an MCP elicitation are left out). The digests of
+the `standard` row apply to `record.tool` and framework tools, not to MCP.
+Treat a capsule as you treat the conversation it captured
 ([SECURITY.md](../SECURITY.md)). Full reference:
 [`nova policy capture-level`](cli-reference.md#nova-policy-capture-level-set).
 
@@ -1564,8 +1568,8 @@ You now have the vocabulary NovaFabric is built on:
   the dedicated signing service and seal-layer WORM retention remain
   **future design**.
 - **Capture levels** — `NOVA_CAPTURE_LEVEL` changes what tool, adapter and `record`
-  paths keep; model prompts and response text are stored at every level, Anthropic
-  `thinking` blocks only at `forensic`.
+  paths keep; model prompts, response text and MCP tool arguments and results are
+  stored at every level, Anthropic `thinking` blocks only at `forensic`.
 - **Local and server mode** — local mode needs nothing but the CLI; `nova serve`
   and `nova server start` are experimental and additive.
 

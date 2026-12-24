@@ -276,8 +276,13 @@ because each one is load-bearing for a promise the project makes to users.
    `capture/hooks/`; `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` drops only the
    generic wire hook's response bodies), and mocked replay depends on those
    stored responses. `--capture-content` governs only
-   what the OpenTelemetry span export carries. Changing the default is an open
-   decision; until then, treat a capsule as holding full prompts and responses.
+   what the OpenTelemetry span export carries. MCP is the same: the client hook
+   (`capture/hooks/_mcp.py`) and `nova mcp-proxy` write the arguments, result and
+   error text of each `tools/call` into `tool-calls.jsonl` at every capture level.
+   The digests kept below `forensic` for `record.tool` and the framework tool seams
+   do not apply to MCP.
+   Changing the default is an open decision; until then, treat a capsule as
+   holding full prompts, responses and MCP tool content.
 5. **No silent telemetry and no update checks.** Ever. The project has none and
    will not gain any.
 6. **Core local-mode features require no internet** (a workload you run may).
