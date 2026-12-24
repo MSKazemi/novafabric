@@ -161,6 +161,7 @@ class RestoreResult(BaseModel):
 
     ``steps`` follows the spec's normative order: verify-set, prepare-home,
     extract, migrations, crypto-shred-replay, verify-storage, verify-seal-log.
+    ``capsule-erasure-replay`` appears only after a retention purge.
     A failure at any step is a failed restore, never a warning.
     """
 

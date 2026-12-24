@@ -117,6 +117,11 @@ class RetentionBinding(BaseModel):
         return v
 
 
+#: ``reason`` of a purge recorded ``error`` although the capsule did leave the store.
+#: A restore reads it: such a capsule was erased and must not come back.
+PURGE_RESIDUE_REASON = "backend_error: capsule removed from the store but bytes remain"
+
+
 class RetentionActionRecord(BaseModel):
     """One append-only evidence entry per sweep decision (who/what/when/why).
 

@@ -512,6 +512,110 @@ def active_hold_ids(
 
 
 # ---------------------------------------------------------------------------
+# Carrying holds over (a restore that replaces a linked capsule store)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HoldsToCarry:
+    """What must move out of hold locations that are about to stop being searched."""
+
+    #: registry -> ledger lines that read as an active hold, verbatim.
+    lines: dict[str, list[str]]
+    #: Ledgers, registries or roots that exist (or may) and could not be read.
+    unread: tuple[str, ...]
+
+
+def read_holds_to_carry(roots: Iterable[Path]) -> HoldsToCarry:
+    """The active holds under *roots*, and what under them could not be read.
+
+    A line that cannot be parsed reads as an active hold, so it is carried too.
+    """
+    lines: dict[str, list[str]] = {}
+    unread: list[str] = []
+    for root in dict.fromkeys(roots):
+        broken = unresolved_link_on_path(root)
+        if broken is not None:
+            unread.append(str(broken))
+            continue
+        try:
+            reg_dirs = sorted(root.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unread.append(str(root))
+            continue
+        for reg_dir in reg_dirs:
+            if link_does_not_resolve(reg_dir):
+                unread.append(str(reg_dir))
+                continue
+            path = reg_dir / HOLDS_FILENAME
+            if not _ledger_entry(path):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                unread.append(str(path))
+                continue
+            found = [
+                line
+                for line in split_lines(text)
+                if line.strip() and _parse_line(line, reg_dir.name, path).active
+            ]
+            if found:
+                lines.setdefault(reg_dir.name, []).extend(found)
+    return HoldsToCarry(lines=lines, unread=tuple(dict.fromkeys(unread)))
+
+
+def unread_holds_line(hold_id: str, registry: str, locations: Iterable[str]) -> str:
+    """A ledger line for a hold that stands in for locations nobody could read."""
+    return json.dumps(
+        {
+            "hold_id": hold_id,
+            "registry": registry,
+            "reason": (
+                "a restore replaced the capsule store link and could not read the legal "
+                f"holds at {', '.join(locations)}; check them, then release this hold"
+            ),
+            "duration_days": None,
+            "created_at": datetime.now(tz=timezone.utc).isoformat(),
+            "released_at": None,
+        }
+    )
+
+
+def carry_holds(into_root: Path, lines: dict[str, list[str]]) -> None:
+    """Append each line to ``<into_root>/<registry>/holds.jsonl`` unless it is there.
+
+    Safe to repeat: a line already present, or whose hold is already active in
+    that ledger, is not written again.
+    """
+    for registry, wanted in lines.items():
+        path = into_root / registry / HOLDS_FILENAME
+        with _ledger_lock(path.parent):
+            records = read_ledger(path, registry) if _ledger_entry(path) else []
+            # An existing ledger that cannot be opened raises: nothing is appended blind.
+            present = (
+                set(split_lines(path.read_bytes().decode("utf-8", "replace")))
+                if records
+                else set()
+            )
+            active = {r.hold_id for r in records if r.active and not r.corrupt}
+            missing = [
+                line
+                for line in wanted
+                if line not in present
+                and _parse_line(line, registry, path).hold_id not in active
+            ]
+            if not missing:
+                continue
+            with path.open("a+b") as f:
+                for line in missing:
+                    append_line(f, (line + "\n").encode("utf-8"), name=path.name)
+                os.fsync(f.fileno())
+
+
+# ---------------------------------------------------------------------------
 # Writing
 # ---------------------------------------------------------------------------
 

@@ -10,9 +10,14 @@
 2. **Prepare the target home** — a non-empty home is refused unless ``force``,
    and even then nothing is silently clobbered: every path the set would
    overwrite is moved into a timestamped ``.pre-restore-…/`` directory first.
+   Legal holds beside a capsule store that this takes out of reach are copied
+   into ``<home>/registries`` before it; a destination behind a link that does
+   not resolve refuses the restore before anything is moved.
 3. **Extract members** — path-traversal-safe: only paths listed in the
    manifest are extracted, absolute and ``..`` paths are rejected, and the
    normative key-material deny-filter applies again (defense in depth).
+   A capsule that a retention purge erased after the set was taken is not
+   restored, nor are its stored scores or index rows (:func:`_erased_since`).
    A set holds regular files only, so each restored capsule then gets back
    the format's required ``inputs/`` and ``outputs/`` directories when they
    are missing (an empty directory is not a member of any set).
@@ -52,6 +57,7 @@ import re
 import shutil
 import sqlite3
 import tarfile
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -95,6 +101,20 @@ from novafabric.backup.models import (
 )
 from novafabric.backup.verify import BackupVerifyError, read_manifest, verify_backup
 from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_directory
+from novafabric.retention.actions import bounded_names
+from novafabric.retention.derived import drop_index_rows
+from novafabric.retention.holds import (
+    RETENTION_POLICY_FILENAME,
+    UNRESOLVED_LINK_REASON,
+    WORM_DB_FILENAME,
+    HoldStoreError,
+    capsule_base_holds_roots,
+    carry_holds,
+    link_does_not_resolve,
+    read_holds_to_carry,
+    unread_holds_line,
+)
+from novafabric.retention.models import PURGE_RESIDUE_REASON
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
@@ -295,11 +315,23 @@ def restore_backup(
         if m.kind != "key_material" or restore_keys
     ]
     skipped_keys = len(manifest.members) - len(restorable)
+    # Read before anything is moved aside, which takes the live decision log with it.
+    decision_log = decision_log_path or audit_log_path or default_audit_log_path()
+    erased = _erased_since(
+        set_path, manifest, [decision_log, *_aside_audit_logs(home)]
+    )
     # The pg dump member is restored into the DATABASE, never into the home.
     pg_dump_member = next(
         (m for m in restorable if is_pg and m.path == _PG_DUMP_MEMBER), None
     )
     restorable = [m for m in restorable if m is not pg_dump_member]
+    # What is moved aside follows the whole set; an erased capsule is only never
+    # written, so a live file under its id stays where it is.
+    set_members = restorable
+    restorable = [m for m in set_members if _erased_capsule(m, erased) is None]
+    erased_in_set = sorted(
+        {run_id for m in set_members if (run_id := _erased_capsule(m, erased))}
+    )
     # Holds, WORM locks and policies only get added back, never rolled back: a
     # hold placed after the backup must survive a restore.
     live_registry_files = {
@@ -319,12 +351,20 @@ def restore_backup(
     # An absent queue database is listed so that stale sidecars of it are.
     home_paths = [
         m.path
-        for m in restorable
+        for m in set_members
         if m.origin == "home"
         and not _is_registry_member(m)
         and (not _is_record_member(m) or m.path == ERASURE_QUEUE_DB)
         and m.path not in live_records
     ]
+    moving = _entries_to_move(home, home_paths) if force else []
+    _reject_unresolved_destinations(
+        home,
+        [m for m in restorable if m.path not in live_registry_files | live_records],
+        roots,
+        moving,
+    )
+    carried = _carry_holds_from_replaced_store(home, capsule_dir, moving, restorable)
     moved_aside = _prepare_home(home, home_paths, force=force)
     moved_aside = _prepare_external(
         home, restorable, roots, force=force, pre_restore=moved_aside
@@ -334,9 +374,12 @@ def restore_backup(
             name="prepare-home",
             ok=True,
             detail=(
-                f"pre-existing data moved to {moved_aside}"
-                if moved_aside
-                else f"target home {home} ready"
+                (
+                    f"pre-existing data moved to {moved_aside}"
+                    if moved_aside
+                    else f"target home {home} ready"
+                )
+                + carried.detail
             ),
         )
     )
@@ -354,7 +397,15 @@ def restore_backup(
         m for m in restorable if m.path not in live_registry_files | live_records
     ]
     extracted = _extract_members(set_path, home, restorable, roots)
+    # Again: a registry file from the set may have been written where a hold was copied.
+    carry_holds(home / REGISTRIES_DIR, carried.lines)
     detail = f"{extracted} member(s) extracted"
+    if erased_in_set:
+        detail += (
+            f"; {len(erased_in_set)} capsule(s) NOT restored: a retention purge erased them "
+            f"after this set was taken ({bounded_names(erased_in_set)}); they remain only "
+            "in the set"
+        )
     replaced_in_set = _conflicting_copies(home, restorable, roots)
     if replaced_in_set:
         detail += (
@@ -408,6 +459,9 @@ def restore_backup(
 
     # --- 4. migrations to head ----------------------------------------------
     steps.append(_run_migrations(home))
+    index_dbs = {m.path for m in restorable} & {"registry.db", "metadata.db"}
+    if erased and (index_dbs or is_pg):
+        steps.append(_replay_capsule_erasures(home, sorted(erased), index_dbs, is_pg=is_pg))
 
     # --- 5. NORMATIVE crypto-shred replay (ADR-0181 D4) ----------------------
     # Default decision log = the deployment audit-log path; when the set
@@ -419,12 +473,7 @@ def restore_backup(
     # moved aside: the log restored over it never held those shreds. All are
     # replayed; replay is idempotent, so the union is safe and the only correct
     # choice (D4: shredded stays shredded).
-    decision_logs: list[Path] = []
-    if decision_log_path is not None:
-        decision_logs.append(decision_log_path)
-    else:
-        decision_logs.append(audit_log_path or default_audit_log_path())
-    decision_logs.extend(_aside_audit_logs(home))
+    decision_logs = [decision_log, *_aside_audit_logs(home)]
     steps.append(
         _replay_crypto_shreds(
             home,
@@ -637,6 +686,18 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
         )
 
     pre_restore: Optional[Path] = None
+    for name in _entries_to_move(home, member_paths):
+        if pre_restore is None:
+            pre_restore = _new_aside_dir(home)
+        shutil.move(str(home / name), str(pre_restore / name))
+    if pre_restore is not None:
+        fsync_dir(home)
+        fsync_dir(pre_restore)
+    return pre_restore
+
+
+def _entries_to_move(home: Path, member_paths: list[str]) -> list[str]:
+    """The entries of *home* that a ``--force`` restore of *member_paths* moves aside."""
     top_level = {PurePosixPath(p).parts[0] for p in member_paths}
     sidecars = {
         name + suffix
@@ -644,16 +705,251 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
         if name.endswith((".db", ".duckdb"))
         for suffix in _DB_SIDECAR_SUFFIXES
     }
-    for name in sorted(top_level | sidecars):
-        existing = home / name
-        if os.path.lexists(existing):
-            if pre_restore is None:
-                pre_restore = _new_aside_dir(home)
-            shutil.move(str(existing), str(pre_restore / name))
-    if pre_restore is not None:
-        fsync_dir(home)
-        fsync_dir(pre_restore)
-    return pre_restore
+    return [name for name in sorted(top_level | sidecars) if os.path.lexists(home / name)]
+
+
+def _reject_unresolved_destinations(
+    home: Path,
+    members: list[BackupMember],
+    roots: dict[str, Optional[Path]],
+    moving: list[str],
+) -> None:
+    """Refuse, before anything moves, to write through a link that does not resolve.
+
+    Extraction would otherwise stop part-way (``FileExistsError`` on the link),
+    with the home already moved aside. A link that is itself moved aside is fine.
+    """
+    replaced = [home / name for name in moving]
+    seen: set[Path] = set()
+    for member in members:
+        dst = _dest_for(member, home, roots)
+        for path in (dst, *dst.parents):
+            if path in seen:
+                break
+            seen.add(path)
+            if link_does_not_resolve(path) and not any(
+                path.is_relative_to(entry) for entry in replaced
+            ):
+                raise RestoreError(
+                    f"{path} {UNRESOLVED_LINK_REASON}: nothing can be restored there. "
+                    "Mount the storage or fix the link, then restore again. Nothing was "
+                    "changed."
+                )
+
+
+@dataclass(frozen=True)
+class _CarriedHolds:
+    """Hold lines copied into ``<home>/registries``, and what to say about them."""
+
+    lines: dict[str, list[str]]
+    detail: str = ""
+
+
+def _reached_through(store: Path, entries: list[Path]) -> bool:
+    """True when the path to *store* goes through one of *entries*, as written or resolved."""
+
+    def readings(path: Path) -> list[Path]:
+        written = Path(os.path.abspath(path))
+        try:
+            return [written, path.resolve()]
+        except (OSError, RuntimeError):  # a link loop
+            return [written]
+
+    targets = [target for entry in entries for target in readings(entry)]
+    return any(path.is_relative_to(t) for path in readings(store) for t in targets)
+
+
+def _carry_holds_from_replaced_store(
+    home: Path,
+    capsule_dir: Optional[Path],
+    moving: list[str],
+    members: list[BackupMember],
+) -> _CarriedHolds:
+    """Copy holds that moving *moving* aside would take out of every reader's sight.
+
+    Holds written by older servers sit beside the capsule store. When the store is
+    reached through a link this restore replaces, nothing points at them
+    afterwards, so their active lines go into ``<home>/registries`` first. A
+    location that cannot be read becomes a hold of its own, in every registry the
+    restored home has: in doubt, a hold stays in force.
+    """
+    from novafabric._paths import capsule_dir_for_home  # noqa: PLC0415
+
+    stores = [capsule_dir_for_home(home)]
+    if capsule_dir is not None:
+        stores.append(capsule_dir)
+    replaced = [home / name for name in moving]
+    canonical = home / REGISTRIES_DIR
+    old_roots = [
+        root
+        for store in stores
+        if _reached_through(store, replaced)
+        for root in capsule_base_holds_roots(store)
+        if os.path.realpath(root) != os.path.realpath(canonical)
+    ]
+    if not old_roots:
+        return _CarriedHolds({})
+    try:
+        found = read_holds_to_carry(old_roots)
+        lines = {registry: list(kept) for registry, kept in found.lines.items()}
+        detail = ""
+        copied = sum(len(kept) for kept in lines.values())
+        if copied:
+            detail += (
+                f"; {copied} legal hold record(s) beside the replaced capsule store copied "
+                f"into {REGISTRIES_DIR}/"
+            )
+        if found.unread:
+            hold_id = f"hold-unread-{os.urandom(4).hex()}"
+            registries = {
+                PurePosixPath(m.path).parts[1]
+                for m in members
+                if _is_registry_member(m) and len(PurePosixPath(m.path).parts) > 2
+            }
+            if canonical.is_dir():
+                registries.update(p.name for p in canonical.iterdir() if p.is_dir())
+            registries.update(lines, ["restore-unread-holds"])
+            for registry in sorted(registries):
+                lines.setdefault(registry, []).append(
+                    unread_holds_line(hold_id, registry, found.unread)
+                )
+            detail += (
+                f"; legal holds could not be read at {', '.join(found.unread)}: hold "
+                f"{hold_id} keeps deletion refused — check them, then run "
+                f"`nova hold release {hold_id}`"
+            )
+        carry_holds(canonical, lines)
+    except (OSError, HoldStoreError, SealedCapsuleError) as exc:
+        raise RestoreError(
+            "cannot keep the legal holds beside the capsule store that this restore "
+            f"replaces ({exc}). Copy them into {canonical}, then restore again. Nothing "
+            "was moved aside."
+        ) from exc
+    left = [
+        str(path)
+        for root in dict.fromkeys(old_roots)
+        for name in (WORM_DB_FILENAME, RETENTION_POLICY_FILENAME)
+        # A root that cannot be listed yields nothing here; the hold above covers it.
+        for path in sorted(root.glob(f"*/{name}"))
+    ]
+    if left:
+        detail += (
+            "; WARNING: WORM locks and retention policies beside the replaced store are "
+            f"no longer read ({bounded_names(left)}): move them into {REGISTRIES_DIR}/"
+        )
+    return _CarriedHolds(lines, detail)
+
+
+def _erased_since(
+    set_path: Path, manifest: BackupManifest, decision_logs: list[Path]
+) -> set[str]:
+    """Run ids of capsules a retention purge erased after the set was taken.
+
+    Read from the retention decision logs and from the audit log in the set (a
+    purge can run while a set is being written). Only a purge: a ``nova capsule
+    delete`` or an API delete is an ordinary delete and is restored. A purge older
+    than the set says nothing about what the set holds, which was written later.
+    A record whose time cannot be compared counts.
+
+    The log's hash chain is not consulted here: leaving a capsule in the set
+    destroys nothing, and a broken chain fails the restore in the replay step.
+    """
+    erased: set[str] = set()
+    try:
+        for log_path in decision_logs:
+            if log_path.is_file():
+                erased |= _purged_ids(log_path, manifest.created_at)
+        with tempfile.TemporaryDirectory(prefix="nova-restore-log-") as tmp:
+            for member in manifest.members:
+                if member.origin != "audit" or member.path != AUDIT_ARC:
+                    continue
+                copy = Path(tmp) / "audit.jsonl"
+                with tarfile.open(set_path, "r:gz") as tar:
+                    fh = tar.extractfile(member.path)
+                    if fh is not None:
+                        with fh:
+                            _write_member_bytes(fh, copy, mode=0o600)
+                        erased |= _purged_ids(copy, manifest.created_at)
+    except OSError as exc:
+        raise RestoreError(
+            f"cannot read the retention decision log ({exc}), so capsules erased since "
+            "the set was taken cannot be told apart. Nothing was changed."
+        ) from exc
+    return erased
+
+
+def _purged_ids(log_path: Path, since: str) -> set[str]:
+    """``item_id`` of every purge in *log_path* at or after *since* that removed a capsule."""
+    purged: set[str] = set()
+    for entry in _iter_log_entries(log_path):
+        if entry is None or entry.get("event_type") != _RETENTION_EVENT:
+            continue
+        details = entry.get("details")
+        if not isinstance(details, dict) or details.get("action") != "purge":
+            continue
+        removed = details.get("outcome") == "applied" or (
+            details.get("outcome") == "error"
+            and str(details.get("reason", "")).startswith(PURGE_RESIDUE_REASON)
+        )
+        item_id = details.get("item_id")
+        if removed and isinstance(item_id, str) and _not_before(details.get("swept_at"), since):
+            purged.add(item_id)
+    return purged
+
+
+def _not_before(stamp: object, since: str) -> bool:
+    """False only when *stamp* is certainly earlier than *since* (ISO 8601 times)."""
+    try:
+        return datetime.fromisoformat(
+            str(stamp).replace("Z", "+00:00")
+        ) >= datetime.fromisoformat(since.replace("Z", "+00:00"))
+    except (ValueError, TypeError):  # unreadable, or one of them has no offset
+        return True
+
+
+def _erased_capsule(member: BackupMember, erased: set[str]) -> Optional[str]:
+    """The erased run id whose capsule or stored scores *member* is part of."""
+    parts = PurePosixPath(member.path).parts
+    if member.origin == "home" and parts[:1] and parts[0] in (*_HOME_CAPSULE_TREES, "scores"):
+        rest = parts[1:]
+    elif member.origin == CAPSULE_DIR_ORIGIN and parts[:2] == PurePosixPath(CAPSULE_DIR_ARC).parts:
+        rest = parts[2:]
+    else:
+        return None
+    return rest[0] if len(rest) > 1 and rest[0] in erased else None
+
+
+def _replay_capsule_erasures(
+    home: Path, erased: list[str], index_dbs: set[str], *, is_pg: bool
+) -> RestoreStepResult:
+    """Remove erased runs from the restored index databases."""
+    name = "capsule-erasure-replay"
+    try:
+        drop_index_rows(
+            erased,
+            registry=home / "registry.db" if "registry.db" in index_dbs else None,
+            metadata=home / "metadata.db" if "metadata.db" in index_dbs else None,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"index rows of {len(erased)} erased capsule(s) "
+                f"({bounded_names(erased)}) could not be removed ({exc}) — restore failed"
+            ),
+        )
+    detail = (
+        f"{len(erased)} capsule(s) erased by a retention purge since the set was taken "
+        f"({bounded_names(erased)}): their index rows were removed from "
+        f"{', '.join(sorted(index_dbs)) or 'no restored database'}"
+    )
+    if is_pg:
+        detail += (
+            "; the restored PostgreSQL database may hold rows for them again — delete "
+            "them there"
+        )
+    return RestoreStepResult(name=name, ok=True, detail=detail)
 
 
 def _new_aside_dir(home: Path) -> Path:

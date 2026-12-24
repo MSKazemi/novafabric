@@ -477,6 +477,28 @@ carries a **coverage table** — absences and skips are recorded evidence,
 never silence. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
 files aside together with it.
 
+**What a restore does not undo (experimental).**
+
+- **Retention purges.** A capsule that `nova retention apply` purged after the set was taken is
+  not restored, and neither are its stored scores or its rows in the restored `registry.db` and
+  `metadata.db`. The `extract` step names it, and the `capsule-erasure-replay` step reports the
+  rows. It stays in the set file. The purges are read from the decision log, including the live
+  logs earlier `--force` restores moved aside, so keep those directories. A purge recorded
+  nowhere the restore reads (a lost log, or one that could not be written) cannot be honoured.
+  A `nova capsule delete` or API delete is an ordinary delete: the restore brings the capsule
+  back. A live capsule store that holds a newer capsule under a purged id is treated like any
+  other data newer than the set. A restored PostgreSQL database may hold rows for a purged
+  run again; delete them there.
+- **Legal holds beside a linked capsule store.** Older servers wrote holds beside the store. When
+  `--force` replaces a link on the way to the store, the active holds there are first copied into
+  `<home>/registries/`, and the `prepare-home` step says so. If such a location cannot be read
+  (storage not mounted), a hold named `hold-unread-…` is placed instead and keeps deletion
+  refused: check the holds there, then `nova hold release <id>`. WORM locks and retention
+  policies kept beside the old store are **not** copied; the step names the ones it can see, and
+  you move them into `<home>/registries/`.
+- **Broken links.** If a file would be restored through a link that does not resolve, and the
+  restore would not move that link aside, it is refused before anything changes.
+
 **Erasure and import records (experimental, new in this release):** `evidence/erasure/`
 receipts (restored 0600), the erasure queue `erasure.db` (restored 0600) and
 `import-receipts/`. Restore adds the missing ones and never overwrites a live one,
