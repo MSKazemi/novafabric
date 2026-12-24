@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+from _seal_capsule import seal_in_place
 
 from novafabric.adapters import ray_core
 from novafabric.adapters._capsule import begin_capture
@@ -198,6 +201,146 @@ def test_a_parent_link_that_cannot_be_read_is_refused(tmp_path: Path) -> None:
     report = aggregate_ray_attempts([child], expected_logical_ids=[ids[1]])
     assert [r.name for r in report.rejected] == [child.name]
     assert report.completeness == "partial"
+
+
+def _missing(capsule: Path) -> None:
+    (capsule / "env.lock").unlink()
+
+
+def _shorter(capsule: Path) -> None:
+    path = capsule / "env.lock"
+    path.write_bytes(path.read_bytes()[:100])
+
+
+def _manifest_cut_in_a_line(capsule: Path) -> None:
+    path = capsule / "capsule.yaml"
+    path.write_bytes(path.read_bytes()[:-3])
+
+
+def _manifest_cut_after_the_status(capsule: Path) -> None:
+    path = capsule / "capsule.yaml"
+    text = path.read_text()
+    end = text.index("\n", text.index("\nstatus: ") + 1)
+    path.write_text(text[: end + 1])
+
+
+@pytest.mark.parametrize(
+    "cut", [_missing, _shorter, _manifest_cut_in_a_line, _manifest_cut_after_the_status]
+)
+def test_a_collection_that_stopped_half_way_is_never_complete(
+    tmp_path: Path, cut: Callable[[Path], None]
+) -> None:
+    logical_id, capsules = _two_attempts(tmp_path / "store")
+    collected = [Path(shutil.copytree(c, tmp_path / "collected" / c.name)) for c in capsules]
+    cut(collected[0])
+
+    early = aggregate_ray_attempts(collected, expected_logical_ids=[logical_id])
+    assert early.completeness == "partial"
+    assert [(r.name, r.reason) for r in early.rejected] == [(capsules[0].name, "damaged_copy")]
+    assert [[a.run_id for a in o.attempts] for o in early.operations] == [[capsules[1].name]]
+    # Beside the whole copy, the same run id has two digests, and the damaged one is named.
+    cut_copy = collected[0].rename(tmp_path / "cut")
+    both = aggregate_ray_attempts([cut_copy, *capsules], expected_logical_ids=[logical_id])
+    assert both.completeness == "partial"
+    assert [c.run_id for c in both.conflicts] == [capsules[0].name]
+    assert [r.name for r in both.rejected] == ["cut"]
+    # Collected again in its place, it is as if nothing had happened.
+    shutil.copytree(capsules[0], collected[0])
+    late = aggregate_ray_attempts(collected, expected_logical_ids=[logical_id])
+    assert late == aggregate_ray_attempts(capsules, expected_logical_ids=[logical_id])
+    assert late.completeness == "complete"
+
+
+def test_a_store_that_was_away_leaves_the_operation_named_as_missing(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    ran: list[int] = []
+
+    @capture_task("task", data_dir=store)
+    def task(n: int) -> int:
+        ran.append(n)
+        return n
+
+    contexts = [new_invocation() for _ in range(3)]
+    assert task(0, nova_context=contexts[0]) == 0
+    store.rename(tmp_path / "away")
+    store.write_text("not a directory")
+    assert task(1, nova_context=contexts[1]) == 1  # the outage does not stop the work
+    store.unlink()
+    (tmp_path / "away").rename(store)
+    assert task(2, nova_context=contexts[2]) == 2
+    assert ran == [0, 1, 2]
+
+    report = aggregate_ray_attempts(
+        [d for d in store.iterdir() if d.is_dir()],
+        expected_logical_ids=[c.logical_id for c in contexts],
+    )
+    assert report.completeness == "partial"
+    assert report.missing_logical_ids == [contexts[1].logical_id]
+    assert len(report.operations) == 2
+
+
+def _claim(capsule: Path, **claims: Any) -> None:
+    """Change what the Ray extension of *capsule* says, as whoever holds the files can."""
+    path = capsule / "capsule.yaml"
+    manifest = yaml.safe_load(path.read_text())
+    manifest["extensions"][ray_attempts.EXTENSION_KEY].update(claims)
+    path.write_text(yaml.safe_dump(manifest))
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"logical_id": "../../x"},
+        {"logical_id": "A" * 100_000},
+        {"logical_id": "\x1b[31mok"},
+        {"logical_id": 7},
+        {"parent_run_id": "../../x"},
+        {"parent_run_id": None},
+        {"logical_id_source": ["caller"]},
+    ],
+    ids=["path", "long", "control", "number", "parent-path", "parent-none", "source"],
+)
+def test_identifiers_of_another_form_are_refused(tmp_path: Path, claims: dict[str, Any]) -> None:
+    _, capsules = _two_attempts(tmp_path)
+    _claim(capsules[0], **claims)
+    report = aggregate_ray_attempts(capsules[:1])
+    assert [r.reason for r in report.rejected] == ["not_a_ray_attempt"]
+    assert (report.operations, report.completeness) == ([], "partial")
+
+
+def test_a_capsule_is_not_its_own_parent(tmp_path: Path) -> None:
+    logical_id, capsules = _two_attempts(tmp_path)
+    _claim(capsules[0], parent_run_id=capsules[0].name)
+    report = aggregate_ray_attempts(capsules, expected_logical_ids=[logical_id])
+    assert [r.name for r in report.rejected] == [capsules[0].name]
+    assert report.completeness == "partial"
+
+
+def test_only_a_seal_shows_that_a_claim_was_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guide says so: without a seal, a capsule can claim any operation."""
+    monkeypatch.chdir(tmp_path)
+    logical_id, capsules = _two_attempts(tmp_path / "store")
+    wanted = new_invocation().logical_id
+    sealed = Path(shutil.copytree(capsules[0], tmp_path / "sealed"))
+    seal_in_place(sealed, tmp_path / "work")
+    assert aggregate_ray_attempts([sealed]).operations[0].logical_id == logical_id
+
+    _claim(capsules[0], logical_id=wanted)
+    believed = aggregate_ray_attempts(capsules[:1], expected_logical_ids=[wanted])
+    assert believed.completeness == "complete"
+
+    _claim(sealed, logical_id=wanted)
+    refused = aggregate_ray_attempts([sealed], expected_logical_ids=[wanted])
+    assert [r.reason for r in refused.rejected] == ["invalid_seal"]
+    assert refused.missing_logical_ids == [wanted]
+    # A finished capsule with the same run id and other claims: neither is believed.
+    other = Path(shutil.copytree(capsules[0], tmp_path / "other"))
+    _claim(other, logical_id=logical_id)
+    both = aggregate_ray_attempts([capsules[0], other], expected_logical_ids=[wanted])
+    assert [c.run_id for c in both.conflicts] == [capsules[0].name]
+    assert (both.operations, both.rejected, both.completeness) == ([], [], "partial")
 
 
 def test_extension_key_matches_the_adapter_and_ray_is_not_imported() -> None:
