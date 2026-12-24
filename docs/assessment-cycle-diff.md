@@ -89,12 +89,21 @@ too large to be read back.
 - **Changes:** added or removed items, changed permissions, models, digests and outcomes,
   and new failures.
 - **Gaps:** missing or unknown control coverage, expected third-party reports that are not
-  there or have no digest, failures without an open remediation, and dropped failing cases.
+  there or have no digest, a report the earlier cycle expected and the later one neither expects
+  nor supplies (`expected_report_dropped`), failures without an open remediation, and dropped
+  failing cases.
 - **Unknown or not comparable:** missing sections or values, a different standard or
   control-map version (controls are then not compared), a control ID that only one cycle lists
   (`not_comparable`, never reported as added, removed or unchanged), results no bundle backs, a bundle
-  reused from the earlier cycle, overlapping periods, and one cycle ID in both files
-  (`same_cycle_id_in_both`).
+  reused from the earlier cycle, overlapping periods, one cycle ID in both files
+  (`same_cycle_id_in_both`), and the four in this table:
+
+  | Kind | Reported when |
+  |---|---|
+  | `previous_bundle_scope_limited`, `current_bundle_scope_limited` | A bundle says that it is a selection of runs, also one that holds every run its producer listed: the list need not be every run |
+  | `previous_seal_does_not_cover_everything`, `current_seal_does_not_cover_everything` | A bundle notes something its capsule's seal does not cover. `nova verify` prints the same notes |
+  | `report_reused_from_previous_cycle` | A third-party report has the digest of a report of the earlier cycle, under the same or another name |
+  | `time_between_periods_not_covered` | More than one second lies between the end of the earlier period and the start of the later one |
 
 No comparison is returned if either manifest or any bundle fails verification, any signature
 on a cycle file is not from a trusted cycle signer, a bundle holds a run outside its cycle's

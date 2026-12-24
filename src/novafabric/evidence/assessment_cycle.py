@@ -24,7 +24,7 @@ import hashlib
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
@@ -57,6 +57,8 @@ PREDICATE_ASSESSMENT_CYCLE = "https://novafabric.io/assessment-cycle/v0"
 MAX_PAYLOAD_CHARS = 16 * 1024 * 1024
 #: Upper bound on the signatures of one cycle envelope; each one is checked.
 MAX_SIGNATURES = 16
+#: Periods may be written to the second (``23:59:59Z``, then ``00:00:00Z``).
+_ADJOINING = timedelta(seconds=1)
 
 Name = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")]
 #: Identifier shape only, so criteria prose cannot be pasted where an ID belongs.
@@ -211,6 +213,8 @@ def sign_cycle(manifest: CycleManifest, signer: LocalSigner) -> dict[str, Any]:
 class _Verified:
     manifest: CycleManifest
     signed_run_ids: frozenset[str]
+    #: ``(bundle digest, finding kind, note)``: what a bundle that verified says it lacks.
+    notes: tuple[tuple[str, str, str], ...] = ()
 
 
 def _check_keys(pems: Sequence[bytes], label: str) -> None:
@@ -335,6 +339,7 @@ def _verify_cycle(
     manifest = _open_envelope(envelope, trusted_cycle_signers, label)
     seen: set[str] = set()
     run_ids: set[str] = set()
+    notes: list[tuple[str, str, str]] = []
     for path in bundle_paths:
         try:
             # Hash and verify through one handle, so both see the same file.
@@ -369,10 +374,17 @@ def _verify_cycle(
             ) from exc
         seen.add(digest)
         run_ids.update(result.signatures.signed_run_ids)
+        # Neither fails a bundle, but a reader has to know: `nova verify` prints them too.
+        if result.scope_note is not None:
+            notes.append((digest, "bundle_scope_limited", result.scope_note))
+        notes += [
+            (digest, "seal_does_not_cover_everything", note)
+            for note in result.signatures.seal_notes
+        ]
     missing = len(set(manifest.bundles) - seen)
     if missing:
         raise AssessmentCycleError(f"{label} cycle: {missing} listed bundle(s) not supplied")
-    return _Verified(manifest, frozenset(run_ids))
+    return _Verified(manifest, frozenset(run_ids), tuple(notes))
 
 
 class _Report:
@@ -492,8 +504,14 @@ def _compare(old: _Verified, new: _Verified) -> CycleDiff:
         report.unknown("cycle", b.cycle_id, "same_cycle_id_in_both")
     if b.period_start < a.period_end:
         report.unknown("cycle", b.cycle_id, "periods_overlap")
+    if b.period_start - a.period_end > _ADJOINING:
+        between = f"{a.period_end.isoformat()} to {b.period_start.isoformat()}"
+        report.unknown("cycle", b.cycle_id, "time_between_periods_not_covered", between)
     for digest in sorted(set(a.bundles) & set(b.bundles)):
         report.unknown("cycle", digest, "bundle_reused_from_previous_cycle")
+    for label, cycle in (("previous", old), ("current", new)):
+        for digest, kind, note in cycle.notes:
+            report.unknown("cycle", digest, f"{label}_{kind}", note)
 
     _agents(report, a, b)
     digest_sections = (
@@ -526,6 +544,14 @@ def _compare(old: _Verified, new: _Verified) -> CycleDiff:
     supplied = {name for name, digest in (b.third_party_reports or {}).items() if digest}
     for item in sorted(set(b.expected_third_party_reports) - supplied):
         report.gap("third_party_reports", item, "missing_report")
+    expected = set(b.expected_third_party_reports) | supplied
+    for item in sorted(set(a.expected_third_party_reports) - expected):
+        report.gap("third_party_reports", item, "expected_report_dropped")
+    # By digest, so that the earlier report under another name is found too.
+    earlier = {digest for digest in (a.third_party_reports or {}).values() if digest}
+    for item, report_digest in sorted((b.third_party_reports or {}).items()):
+        if report_digest in earlier:
+            report.unknown("third_party_reports", item, "report_reused_from_previous_cycle")
     for label, cycle in (("previous", old), ("current", new)):
         for item, result in sorted((cycle.manifest.evaluations or {}).items()):
             if result.run_id not in cycle.signed_run_ids:

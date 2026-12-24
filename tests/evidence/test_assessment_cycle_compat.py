@@ -59,8 +59,10 @@ def test_two_older_cycle_files_still_compare() -> None:
         ("controls", "D-001", "coverage_changed"),
     ]
     assert [(f.section, f.item, f.kind) for f in diff.gaps] == [
-        ("controls", "D-001", "coverage_missing")
+        ("controls", "D-001", "coverage_missing"),
+        ("third_party_reports", "pen-test", "expected_report_dropped"),
     ]
-    assert ("policies", "*", "not_inventoried") in [
-        (f.section, f.item, f.kind) for f in diff.uncertainties
-    ]
+    unknown = [(f.section, f.item, f.kind) for f in diff.uncertainties]
+    assert ("policies", "*", "not_inventoried") in unknown
+    # The first period ends when 31 March starts, so it leaves that day out.
+    assert ("cycle", "2026-Q2", "time_between_periods_not_covered") in unknown

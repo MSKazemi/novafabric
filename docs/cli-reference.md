@@ -10094,6 +10094,9 @@ another mode, such as `--media`, `--perceptual`, `--significance`, `--baseline`,
 `--group-by`, `--graph-shape` or `--output-format github-annotation`.
 
 Two files with the same cycle ID are compared, and `same_cycle_id_in_both` is listed as unknown.
+So are a bundle that is a selection of runs or has a seal note, a third-party report reused from
+the earlier cycle, and time between the two periods. An expected report that the later cycle drops
+is a gap. The kinds are in [What is reported](assessment-cycle-diff.md#what-is-reported).
 
 Exit codes:
 
