@@ -30,8 +30,9 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._path_arg import require_local_path, require_writable_file
 from novafabric.metadata_store._keyset import utc_if_naive
+from novafabric.storage._migration import postgres_problem, source_read_problem
 
 console = Console()
 
@@ -157,6 +158,9 @@ def migrate_to_postgres_cmd(
         sqlite_conn.close()
         raise typer.Exit(code=2)
 
+    # Written last: naming the source here used to replace it with the report.
+    require_writable_file(report, "--report", source=source)
+
     try:
         pg_conn = psycopg.connect(target)
     except Exception as exc:  # noqa: BLE001
@@ -190,11 +194,22 @@ def migrate_to_postgres_cmd(
                 table=table,
                 batch_size=batch_size,
             )
+        except (sqlite3.Error, SourceTableError) as exc:
+            reason = source_read_problem(exc) if isinstance(exc, sqlite3.Error) else str(exc)
+            console.print(
+                f"[red]FAIL[/red] {table}: the source cannot be read, and none of this table "
+                f"was migrated: {escape(reason)}",
+                soft_wrap=True,
+            )
+            sqlite_conn.close()
+            pg_conn.close()
+            raise typer.Exit(code=2) from None
         except psycopg.Error as exc:
             # For example an id that is not a UUID, which the server cannot hold.
             console.print(
                 f"[red]FAIL[/red] {table}: Postgres refused a row, and none of this "
-                f"table was migrated: {escape(str(exc))}"
+                f"table was migrated: {escape(postgres_problem(exc))}",
+                soft_wrap=True,
             )
             sqlite_conn.close()
             pg_conn.close()
@@ -655,6 +670,10 @@ def _ensure_pg_schema(pg_conn: Any) -> None:
             pg_conn.execute(stmt)
 
 
+class SourceTableError(Exception):
+    """A source table does not have the columns this migration needs."""
+
+
 def _migrate_table(
     *,
     sqlite_conn: sqlite3.Connection,
@@ -715,6 +734,8 @@ def _migrate_table(
     )
     key_indexes: tuple[int, ...] = ()
     if table == "runs":
+        if absent := [col for col in ("run_id", "tenant_id") if col not in columns]:
+            raise SourceTableError(f"no such column: {', '.join(absent)}")
         # The Postgres key also holds started_at, so ON CONFLICT let a run that was already
         # there under another start time in a second time. And the column is NOT NULL there,
         # while the SQLite store keeps a run registered without a start time as NULL:
