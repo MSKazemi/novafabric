@@ -198,7 +198,7 @@ def build_proof_card(
     Raises:
         ProofCardError: *capsule_dir* is not a capsule, or the seal config is unusable.
     """
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
     from novafabric.trust.novaseal.config import (  # noqa: PLC0415
         SealConfigError,
         load_signing_profile,
@@ -240,7 +240,7 @@ def build_proof_card(
             checks = _checks(report)
             used_ca = used_ca or report.chain_check is not None
             used_tsa = used_tsa or report.tsa_check is not None
-        elif seal_verdict(directory).coverage == "invalid":
+        elif seal_verdict_for_reading(directory).coverage == "invalid":
             verdict = "failed"
             checks = [
                 ProofCheck(

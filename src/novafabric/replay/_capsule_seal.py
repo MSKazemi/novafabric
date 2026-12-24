@@ -52,7 +52,7 @@ def _load_profile() -> Any:
 def read_capsule_seal(capsule_dir: Path) -> CapsuleSeal:
     """Verify the seal of *capsule_dir*. Never raises."""
     # Lazy: the export package is large, and a replay needs only its seal gate.
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
 
     failed: list[str] = []
 
@@ -63,7 +63,7 @@ def read_capsule_seal(capsule_dir: Path) -> CapsuleSeal:
             failed.append(_CONFIG_DETAIL)
             raise
 
-    verdict = seal_verdict(capsule_dir, _FILES_REPLAY_READS, profile_loader=load)
+    verdict = seal_verdict_for_reading(capsule_dir, _FILES_REPLAY_READS, profile_loader=load)
     if verdict.coverage == "absent":
         return CapsuleSeal("unsealed")
     if verdict.coverage == "invalid":

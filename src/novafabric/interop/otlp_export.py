@@ -133,7 +133,13 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
             for name in _RECORD_STREAMS
             if (capsule_dir / name).exists() or (capsule_dir / name).is_symlink()
         ]
-        seal = seal_status_of(seal_verdict(capsule_dir, present))
+        verdict = seal_verdict(capsule_dir, present)
+        seal = seal_status_of(verdict)
+        if verdict.reason == "seal_config_unusable":
+            raise OtlpExportError(
+                "the capsule's seal could not be checked, the NovaSeal configuration failed: "
+                f"{verdict.detail}; not exporting it"
+            )
         # Before the manifest, which a broken seal can make unreadable: this names the cause.
         if seal == "invalid":
             raise OtlpExportError(
@@ -434,9 +440,9 @@ def export_capsule(
     reported in ``status``, not raised.
 
     Raises:
-        OtlpExportError: not a capsule, a seal that fails or does not cover the
-            records, unsafe endpoint or header, or a request over :data:`MAX_SPANS`
-            or :data:`MAX_REQUEST_BYTES`.
+        OtlpExportError: not a capsule, a seal that fails, does not cover the records
+            or could not be checked (NovaSeal configuration), unsafe endpoint or header,
+            or a request over :data:`MAX_SPANS` or :data:`MAX_REQUEST_BYTES`.
             Nothing has been sent.
     """
     _check_endpoint(endpoint)

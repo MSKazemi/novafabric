@@ -181,10 +181,10 @@ def seal_verdict_of_evidence(capsule_dir: Path) -> SealVerdict:
 
     The exports' verdict, so a removed seal is ``invalid``, not ``absent``.
     """
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
     from novafabric.kg.capsule_ingest import capsule_event_files  # noqa: PLC0415
 
-    return seal_verdict(capsule_dir, capsule_event_files(capsule_dir))
+    return seal_verdict_for_reading(capsule_dir, capsule_event_files(capsule_dir))
 
 
 def seal_coverage_of_evidence(capsule_dir: Path) -> SealCoverage:

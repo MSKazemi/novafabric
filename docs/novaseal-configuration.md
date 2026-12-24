@@ -462,6 +462,10 @@ previous_merkle_dbs:
   - ~/.novafabric/novaseal-merkle.db      # the retired v1 log
 ```
 
+The search for [a removed seal](architecture/sealing-and-verification.md#a-removed-seal) reads the previous
+logs too: a capsule whose seal was deleted is reported when any of them holds its run. One that cannot be
+read, or is in Postgres, is reported as not checked by `nova verify` and `nova assure`.
+
 Verification only — nothing is ever appended to a previous log. Entries are SQLite
 paths or Postgres DSNs; a listed SQLite file that does not exist, a non-list value,
 or more than 32 entries is a config error.
