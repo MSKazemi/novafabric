@@ -213,6 +213,42 @@ def test_a_capsule_too_large_to_compare_is_not_waved_through(
     assert result.reasons == ("capture_not_checked",)
 
 
+def _nested(levels: int) -> str:
+    """The prompt below *levels* levels of JSON held as a string."""
+    text = _PROMPT
+    for _ in range(levels):
+        text = json.dumps({"q": text})
+    return text
+
+
+def test_text_nested_deeper_than_is_read_is_not_waved_through(
+    capsule: Path, tmp_path: Path
+) -> None:
+    stream = capsule / "tool-calls.jsonl"
+    # The record itself is the first level; the four inside it are read.
+    for levels, reason in ((5, "unchanged_captured_text"), (6, "capture_not_checked")):
+        stream.write_text(_nested(levels), encoding="utf-8")
+        result = promote_failure(capsule, _case(input=_PROMPT), tmp_path / "d.jsonl")
+        assert result.reasons == (reason,), levels
+    # Too deep for the parser: as a record, and inside one.
+    for document in ("[" * 100_000 + "]" * 100_000, json.dumps("[" * 100_000 + "]" * 100_000)):
+        stream.write_text(document, encoding="utf-8")
+        result = promote_failure(capsule, _case(), tmp_path / "d.jsonl")
+        assert result.reasons == ("capture_not_checked",)
+    # Text that only looks like JSON is still text.
+    stream.write_text(json.dumps({"q": "[not JSON"}), encoding="utf-8")
+    assert promote_failure(capsule, _case(), tmp_path / "d.jsonl").status == "added"
+
+
+def test_every_embedded_document_of_a_record_is_compared(capsule: Path, tmp_path: Path) -> None:
+    held = [json.dumps({"q": f"filler {n}"}) for n in range(20)]
+    for place in range(21):
+        calls = [*held[:place], json.dumps({"q": _PROMPT}), *held[place:]]
+        (capsule / "tool-calls.jsonl").write_text(json.dumps({"calls": calls}), encoding="utf-8")
+        result = promote_failure(capsule, _case(input=_PROMPT), tmp_path / "d.jsonl")
+        assert result.reasons == ("unchanged_captured_text",), place
+
+
 def test_refused_destinations_and_bad_files(capsule: Path, tmp_path: Path) -> None:
     with pytest.raises(RegressionBridgeError):
         promote_failure(capsule, _case(), capsule / "d.jsonl")

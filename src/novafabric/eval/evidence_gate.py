@@ -19,14 +19,18 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_incomplete import manifest_marks_incomplete
+from novafabric._capsule_manifest import read_capsule_manifest
 from novafabric.compliance.export._seal_guard import seal_verdict
 from novafabric.eval.experiment import Experiment, ExperimentError, load_experiment
-from novafabric.eval.experiment_compare import _with_corrections, compare_experiments
+from novafabric.eval.experiment_compare import (
+    AmbiguousScoreError,
+    compare_experiments,
+    judged_scores,
+)
 from novafabric.eval.registry import read_card
 from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
-    Score,
     ScoreSource,
     effective_scores,
     read_scores,
@@ -49,6 +53,13 @@ _TAMPER_REASONS = frozenset(
         "special_entry",
     }
 )
+
+
+#: ``status`` values of a capsule whose run did not end well.
+_NOT_SUCCESSFUL = frozenset({"failure", "partial", "aborted"})
+
+#: One run of one experiment: the experiment's id and the run's place in it.
+_Use = tuple[str, int]
 
 
 class GateVerdict(str, Enum):
@@ -94,12 +105,13 @@ def _check_side(
     accept_unsigned_scores: bool,
     verified: Callable[[Path], bool] | None,
     capsules: dict[str, str],
-    judged_for: dict[str, dict[tuple[str, int], tuple[str, str]]],
+    judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]],
     findings: list[Finding],
 ) -> None:
     """Add a finding for every way *experiment*'s capsules fall short as evidence.
 
-    *judged_for* collects, for each score id, the runs it counts for (item id and capsule).
+    *judged_for* collects, for each score, capsule and captured run, the items it counts for
+    (item id and capsule).
     """
 
     def add(code: str, detail: str, ref: str, *, fail: bool = False) -> None:
@@ -144,11 +156,38 @@ def _check_side(
             add("capture_incomplete", "the capture stopped before it finished", ref)
         if not run.score_ids:
             continue
+        manifest = read_capsule_manifest(directory, operation="evidence gate")
+        data = manifest.data if manifest is not None else {}
+        run_id, status = data.get("run_id"), data.get("status")
+        if not isinstance(run_id, str) or not run_id:
+            add("run_not_identified", "the capsule names no run", ref)
+            run_id = None
+        if status in _NOT_SUCCESSFUL:
+            add("run_not_successful", f"the capsule records status {status!r}", ref)
         scores = capsule_scores(directory)
-        judged = _judged(set(run.score_ids), scores, metric)
+        judged = judged_scores(set(run.score_ids), scores, metric)
+        if len(judged) > 1:
+            add(
+                "score_ambiguous",
+                f"item {run.item_id!r} has {len(judged)} {metric!r} scores; which one is its "
+                "result is not known",
+                ref,
+            )
+        if judged and any(
+            s.name == metric and s not in judged and s.value not in {j.value for j in judged}
+            for s in effective_scores(scores)
+        ):
+            add(
+                "score_unlisted",
+                f"the capsule holds another {metric!r} score, with another value, that item "
+                f"{run.item_id!r} does not list",
+                ref,
+            )
+        if any(s.run_id is not None and s.run_id != run_id for s in judged):
+            add("score_of_another_run", "the score names a run that is not the capsule's", ref)
         if not accept_unsigned_scores:
             log = read_scores(directory / SCORES_FILENAME, capsule_member=True)
-            sealed = _judged(set(run.score_ids), log, metric)
+            sealed = judged_scores(set(run.score_ids), log, metric)
             # Whole records, both ways: a record in the store can reuse a sealed score's id,
             # or withdraw one that is sealed.
             if any(s not in sealed for s in judged) or any(s not in judged for s in sealed):
@@ -157,21 +196,42 @@ def _check_side(
                     "the score rests on a record in the score store, which no seal covers",
                     ref,
                 )
-        for score in judged:
-            judged_for.setdefault(score.score_id, {})[experiment.experiment_id, index] = (
-                run.item_id,
-                ref,
-            )
+        if judged:
+            counted = [("score", score.score_id) for score in judged]
+            counted.append(("capsule", str(directory.resolve())))
+            if run_id is not None:
+                counted.append(("run", run_id))
+            for key in counted:
+                uses = judged_for.setdefault(key, {})
+                uses[experiment.experiment_id, index] = (run.item_id, ref)
         for digest in sorted({s.eval_card_digest for s in judged if s.source is ScoreSource.JUDGE}):
             problem = _judge_card_problem(digest)
             if problem is not None:
                 add("judge_calibration_unknown", problem, ref)
 
 
-def _judged(score_ids: set[str], scores: list[Score], metric: str) -> list[Score]:
-    """The records of *scores* that give the *metric* result of a run with *score_ids*."""
-    wanted = _with_corrections(score_ids, scores)
-    return [s for s in effective_scores(scores) if s.score_id in wanted and s.name == metric]
+def _repeated(
+    judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]],
+) -> list[Finding]:
+    """One finding for each item whose score, capsule or captured run counts again.
+
+    A capsule that is listed again, or a copy of it, scored again or not, is not another
+    result.
+    """
+    found: dict[_Use, Finding] = {}
+    for (kind, _), uses in judged_for.items():
+        if len(uses) < 2:
+            continue
+        for use, (item, ref) in uses.items():
+            found.setdefault(
+                use,
+                Finding(
+                    code="score_repeated",
+                    detail=f"the {kind} of item {item!r} counts {len(uses)} times",
+                    evidence_ref=ref,
+                ),
+            )
+    return list(found.values())
 
 
 def _judge_card_problem(digest: str) -> str | None:
@@ -226,7 +286,7 @@ def evaluate_evidence_gate(
                 sides.append(load_experiment(ref, experiments_dir))
             except ExperimentError as exc:
                 add(f"{label}_unavailable", str(exc))
-        judged_for: dict[str, dict[tuple[str, int], tuple[str, str]]] = {}
+        judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]] = {}
         for experiment in sides:
             _check_side(
                 experiment,
@@ -237,17 +297,7 @@ def evaluate_evidence_gate(
                 judged_for=judged_for,
                 findings=findings,
             )
-        for uses in judged_for.values():
-            # A capsule that is listed again, or a copy of it, is not another result.
-            if len(uses) > 1:
-                findings.extend(
-                    Finding(
-                        code="score_repeated",
-                        detail=f"the score of item {item!r} counts {len(uses)} times",
-                        evidence_ref=ref,
-                    )
-                    for item, ref in uses.values()
-                )
+        findings.extend(_repeated(judged_for))
         if len(sides) == 2:
             base, cand = sides
             if base.experiment_id == cand.experiment_id:
@@ -271,6 +321,10 @@ def evaluate_evidence_gate(
             if comparison.score_config and comparison.score_config.comparable is False:
                 add("score_config_differs", comparison.score_config.message)
             _judge(comparison.significance, direction=direction, p0=p0, findings=findings)
+    except AmbiguousScoreError as exc:
+        # Not compared: with no known result there is no regression to report either.
+        if not any(f.code == "score_ambiguous" for f in findings):
+            add("score_ambiguous", str(exc))
     except Exception as exc:  # noqa: BLE001 - report-only: any failure is "not known"
         add("evaluation_error", f"{type(exc).__name__}: {exc}")
 
