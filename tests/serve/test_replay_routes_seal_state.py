@@ -260,7 +260,7 @@ def test_a_safety_case_contests_a_signer_the_pinned_ca_did_not_issue(unpinned: P
 
 
 @pytest.mark.parametrize("state", ["verified", "unsealed"])
-def test_a_config_that_cannot_load_is_named_and_only_a_sealed_capsule_is_refused(
+def test_a_config_that_cannot_load_is_named_and_the_replay_is_refused(
     store: Path, marker: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     cap = _capsule(store, marker, tmp_path / "keys", state)
@@ -270,11 +270,7 @@ def test_a_config_that_cannot_load_is_named_and_only_a_sealed_capsule_is_refused
 
     result = ReplayEngine(cap, ReplayFlags(mode="mocked"), base_dir=tmp_path / "out").run()
 
-    if state == "unsealed":
-        _assert_state(result.capsule_seal, "unsealed")
-        assert result.error is None or result.error["type"] != "CapsuleSealInvalid"
-        assert marker.exists()
-        return
+    # Unsealed too: a seal that was removed cannot then be told from one never made.
     assert result.status == "aborted" and not marker.exists()
     assert result.error is not None and result.error["type"] == "CapsuleSealInvalid"
     assert "NovaSeal configuration could not be loaded" in result.error["message"]

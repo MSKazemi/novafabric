@@ -1191,7 +1191,7 @@ reason?}` and `nova replay` prints it.
 | `state` | What happens |
 |---|---|
 | `verified` | the replay proceeds. A `reason` says what the seal does not cover: `unbound_files` (a file replay reads was added after sealing; `nova verify` reports such a file and does not fail on it) or `no_evidence_digests` (a seal that signs the manifest only) |
-| `unsealed` | the capsule has no `.seal`: the replay proceeds, and what it replayed is an unauthenticated record |
+| `unsealed` | the capsule has no `.seal`: the replay proceeds, and what it replayed is an unauthenticated record. While `novaseal.yaml` [cannot be used](../novaseal-configuration.md#when-the-config-does-not-load), `mocked` and `intervention` refuse it as `invalid` (`seal_config_unusable`), also when it was never sealed: a removed seal cannot be ruled out |
 | `invalid` | the capsule has a `.seal` that does not verify: `mocked` and `intervention` **refuse** it, `status: aborted`, `error.type: CapsuleSealInvalid` naming the reason code, exit `1` (also under `--dry-run`); `mocked` records `fidelity.verdict: failed`. `forensic`, `semantic` and `exact` run and report the state; their exit code is unchanged |
 
 There is no flag to override a refusal; `nova verify <capsule>` shows the details.

@@ -56,6 +56,7 @@ def require_readable_capsule(
     records: Sequence[str] = (),
     manifest_optional: bool = False,
     seal_checked: bool = False,
+    deciding: bool = False,
 ) -> bool:
     """Exit with *code* and one ``error:`` line when *capsule_dir* cannot be reported on.
 
@@ -67,7 +68,7 @@ def require_readable_capsule(
 
     Returns False when the seal does not verify or could not be checked
     (:func:`say_broken_seal`), for a command whose exit code is a verdict. Always True
-    with *seal_checked*.
+    with *seal_checked*. Such a command sets *deciding*.
     """
     problem = capsule_problem(
         capsule_dir,
@@ -77,7 +78,7 @@ def require_readable_capsule(
         seal_checked=seal_checked,
     )
     if problem is None:
-        return seal_checked or not say_broken_seal(capsule_dir)
+        return seal_checked or not say_broken_seal(capsule_dir, deciding=deciding)
     typer.echo(f"error: {problem}", err=True)
     raise typer.Exit(code=code)
 
@@ -99,7 +100,7 @@ def unusable_seal_problem(capsule_dir: Path) -> str | None:
     return None
 
 
-def require_readable_seal(capsule_dir: Path, *, code: int) -> bool:
+def require_readable_seal(capsule_dir: Path, *, code: int, deciding: bool = False) -> bool:
     """The seal half of :func:`require_readable_capsule`, which has the same return value.
 
     For a command with an answer of its own for a missing or damaged manifest.
@@ -108,21 +109,36 @@ def require_readable_seal(capsule_dir: Path, *, code: int) -> bool:
     if problem is not None:
         typer.echo(f"error: {problem}", err=True)
         raise typer.Exit(code=code)
-    return not say_broken_seal(capsule_dir)
+    return not say_broken_seal(capsule_dir, deciding=deciding)
 
 
-def say_broken_seal(capsule_dir: Path, *, run_log: ConfiguredLog | None = None) -> bool:
+def say_broken_seal(
+    capsule_dir: Path, *, run_log: ConfiguredLog | None = None, deciding: bool = False
+) -> bool:
     """Say on stderr that the seal does not verify or could not be checked; True if so.
 
     Never on stdout, which can be the report, and never an exit: that is the command's.
     This reads every sealed file. *run_log* is one read of the NovaSeal log for a command
     that checks many capsules.
+
+    While the NovaSeal configuration cannot be used, a capsule without a seal may be one whose
+    seal was removed. A command whose exit code is a verdict sets *deciding*: that is a finding
+    too. For a report it is a note.
     """
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        note_removed_seal_not_checked,
+        seal_verdict,
+        seal_verdict_for_reading,
+    )
 
     if not capsule_dir.is_dir():
         return False
-    verdict = seal_verdict(capsule_dir, run_log=run_log)
+    if deciding:
+        verdict = seal_verdict(capsule_dir)
+    else:
+        verdict = seal_verdict_for_reading(capsule_dir, run_log=run_log)
+        if verdict.coverage == "absent":
+            note_removed_seal_not_checked(capsule_dir, run_log)
     if verdict.coverage != "invalid":
         return False
     say_seal_finding(
@@ -131,20 +147,30 @@ def say_broken_seal(capsule_dir: Path, *, run_log: ConfiguredLog | None = None) 
     return True
 
 
+#: The reasons that say the check did not finish, not what it found.
+_NOT_CHECKED = ("verification_error", "seal_config_unusable")
+
+
 def say_seal_finding(
     capsule_dir: Path, reason: str | None, detail: str = "", *, files_differ: bool = False
 ) -> None:
     """The one wording of :func:`say_broken_seal`; *detail* replaces it for a removed seal.
 
-    A check that did not finish (``verification_error``) says nothing about the capsule, so it
+    A check that did not finish (:data:`_NOT_CHECKED`) says nothing about the capsule, so it
     is not blamed, unless the caller compared the files itself (*files_differ*).
     """
     name = visible(capsule_dir.resolve().name)
     meaning = "What this command reads from the capsule may have been changed."
     if detail:
         found = f"{name}: {visible(detail)}"
-    elif reason == "verification_error":
-        found = f"the seal of {name} could not be checked{_why_not_checked(reason)}."
+    elif reason in _NOT_CHECKED:
+        if os.path.lexists(capsule_dir / ".seal"):
+            found = f"the seal of {name} could not be checked{_why_not_checked(reason)}."
+        else:
+            found = (
+                f"{name} has no seal, and it could not be checked whether one was "
+                f"removed{_why_not_checked(reason)}."
+            )
         if files_differ:
             found += " Files differ from the digests it lists."
         else:

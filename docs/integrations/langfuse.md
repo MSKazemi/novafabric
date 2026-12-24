@@ -247,7 +247,8 @@ Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
   not kept.
 - From the SDK's own spans the import takes the type (`generation`, `embedding` or `tool`), the
   model, the input and output token counts (numbers only) and the outcome. Input and output are
-  withheld like any message content. Model parameters, cost and other usage counts are not
+  withheld like any other content: those of a `tool` as the arguments and result of the call, the
+  others as messages. Model parameters, cost and other usage counts are not
   imported, and spans that only group calls are skipped.
 - A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
 - A name over 256 characters is withheld like message content. A credential in the name is

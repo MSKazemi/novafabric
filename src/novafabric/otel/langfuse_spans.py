@@ -35,6 +35,12 @@ _ATTRIBUTE_MAP: Final[dict[str, str]] = {
     "langfuse.observation.input": "gen_ai.input.messages",
     "langfuse.observation.output": "gen_ai.output.messages",
 }
+#: A tool's input and output are its arguments and result, not messages: under the
+#: message keys, which no tool record holds, both were lost without a digest.
+_TOOL_ATTRIBUTE_MAP: Final[dict[str, str]] = {
+    "langfuse.observation.input": "gen_ai.tool.call.arguments",
+    "langfuse.observation.output": "gen_ai.tool.call.result",
+}
 #: Langfuse's own names, then those the OpenAI wrapper copies from the provider.
 _USAGE_MAP: Final[dict[str, tuple[str, ...]]] = {
     "gen_ai.usage.input_tokens": ("input", "prompt_tokens", "input_tokens"),
@@ -57,7 +63,8 @@ def translate_attributes(attrs: dict[str, Any]) -> dict[str, Any]:
     if operation is None or any(key.startswith("gen_ai.") for key in attrs):
         return attrs
     out = {**attrs, "gen_ai.operation.name": operation}
-    for source, target in _ATTRIBUTE_MAP.items():
+    names_of = _TOOL_ATTRIBUTE_MAP if kind == "tool" else _ATTRIBUTE_MAP
+    for source, target in names_of.items():
         if source in attrs:
             out[target] = attrs[source]
     usage = _usage(attrs.get(_USAGE_KEY))

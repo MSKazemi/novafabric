@@ -37,8 +37,8 @@ def test_replay_refuses_a_damaged_manifest_without_a_traceback(
 
 
 class _LogWithASeal:
-    def names_a_run(self) -> bool:
-        return True
+    def run_index(self) -> merkle.RunIndex:
+        return merkle.RunIndex({"a-run": [{"run_id": "a-run"}]})
 
     def close(self) -> None:
         pass

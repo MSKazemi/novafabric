@@ -27,10 +27,10 @@ section: Fixed
   Inspect, NIST AI RMF, RoPA, system card and examiner exports, `nova export-compliance`, the Python function
   `build_art12_report`, the OTLP export and the MLflow link. A Ray report rejects such a capsule, and it
   cannot become a regression case. `nova eval run` and `POST /api/eval/run` do not pass it. The evidence
-  gate, which never passed it, now gives this reason. Not changed: the NIS2, Annex IV and HIPAA reports,
-  `nova euaiact export`, `nova evidence completeness`, `nova lineage emit-openlineage` and
-  `nova energy attest` are still written, and a mocked replay, a new score, `nova diff` and run lists do not
-  refuse it for this reason. `docs/novaseal-configuration.md` has the list.
+  gate, which never passed it, now gives this reason. A `mocked` or `intervention` replay refuses such a capsule, and it takes no
+  new score. The NIS2, Annex IV and HIPAA reports, `nova euaiact export`, `nova evidence completeness`,
+  `nova audit map`, `nova diff` and the other reports are still written and say on stderr that a removed seal was
+  not looked for; run lists do not refuse it. `docs/novaseal-configuration.md` has the list.
   **What may change for you:** on such a host capsules that were never sealed are refused too, because
   nothing tells the two apart. Correct `novaseal.yaml` first. Hosts without one are not affected.
 - **`nova assure` fails every capsule without a seal when the place of the NovaSeal log is unknown**

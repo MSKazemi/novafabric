@@ -93,6 +93,7 @@ def attest(
 
     Job-level receipts already in the capsule (the SLURM runner's) are kept.
     A sealed capsule takes no new file: give --output a path outside it.
+    A capsule whose seal was removed or does not verify is refused (exit 2).
     ``energy verify`` and ``energy report`` read only the file in the capsule.
     """
     if not capsule_dir.is_dir():
@@ -103,7 +104,12 @@ def attest(
         "nova energy attest",
         code=2,
         records=_ATTEST_STREAMS,
+        seal_checked=True,
     )
+    from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse  # noqa: PLC0415
+
+    # Receipts are statements about the run: none over a seal that was removed or fails.
+    seal_is_valid_or_refuse(capsule_dir)
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, "energy-receipts.jsonl")
     base = rapl_base or Path("/sys/class/powercap")
@@ -134,7 +140,9 @@ def attest(
     typer.echo(f"wrote {len(receipts)} energy receipt(s) to {path}")
 
 
-def _read_all_receipts(capsule_dir: Path, command: str) -> tuple[list[EnergyReceipt], bool]:
+def _read_all_receipts(
+    capsule_dir: Path, command: str, *, deciding: bool = False
+) -> tuple[list[EnergyReceipt], bool]:
     """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable.
 
     The second is False when the capsule's seal does not verify or could not be checked,
@@ -144,7 +152,7 @@ def _read_all_receipts(capsule_dir: Path, command: str) -> tuple[list[EnergyRece
         typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
         raise typer.Exit(code=2)
     sound = require_readable_capsule(
-        capsule_dir, command, code=2, records=("energy-receipts.jsonl",)
+        capsule_dir, command, code=2, records=("energy-receipts.jsonl",), deciding=deciding
     )
     try:
         return load_receipts_strict(capsule_dir), sound
@@ -164,7 +172,7 @@ def verify(
     the check fails (exit 3). A seal that does not verify, or could not be checked,
     fails it too. A path that is not a directory exits 2.
     """
-    receipts, sound = _read_all_receipts(capsule_dir, "nova energy verify")
+    receipts, sound = _read_all_receipts(capsule_dir, "nova energy verify", deciding=True)
     if not sound:
         typer.echo("FAIL: the capsule's seal was not verified; its receipts are not checked")
         raise typer.Exit(_EXIT_INTEGRITY)

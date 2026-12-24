@@ -2,7 +2,7 @@ name: Optional integrations
 
 # Status: experimental. The tests that need the real Ray, MLflow, smolagents (all
 # Apache-2.0), inspect-ai or Pydantic AI (both MIT) skip everywhere else, because uv.lock does not hold those
-# libraries. This workflow installs their latest stable releases (inspect-ai: a pinned one)
+# libraries. This workflow installs their latest stable releases (Ray and inspect-ai: pinned)
 # over the locked environment and runs exactly those tests, and the MCP capture and replay
 # tests with the latest MCP SDK (MIT), where the lock has an older major. It is not a required check and
 # gates nothing.
@@ -33,12 +33,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Pinned: the adapters were checked against the internals of this release.
+          # 2.61.0 was the latest stable on 2026-12-24. Raise it by hand in both rows,
+          # with the version in docs/integrations/ray-core.md.
           - suite: ray
-            package: ray
+            package: ray==2.61.0
             path: tests/adapters/test_ray_core_adapter.py
             select: test_live_
           - suite: ray-train
-            package: ray[train]
+            package: ray[train]==2.61.0
             path: tests/adapters/test_ray_train_failures.py
             select: test_live_
           - suite: mlflow
@@ -71,7 +74,7 @@ jobs:
             package: smolagents
             path: tests/test_example_smolagents_capture.py
             select: when_smolagents_is_installed
-          # Pinned, unlike the others: what is tested is the log format one release reads.
+          # Pinned: what is tested is the log format one release reads.
           # 0.3.298 was the latest stable on 2026-12-24. Raise it by hand.
           - suite: inspect
             package: inspect-ai==0.3.298

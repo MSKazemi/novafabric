@@ -7,6 +7,7 @@ import os
 import socket
 from pathlib import Path
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -56,6 +57,10 @@ def _fingerprint(public_key: Ed25519PublicKey) -> str:
 
 class KeyNotFoundError(FileNotFoundError):
     """No keyring key exists for an identity and the caller did not ask to create one."""
+
+
+class KeyUnusableError(ValueError):
+    """A keyring key file is there, but it is not a private key that can be loaded."""
 
 
 def key_path_for(identity: str) -> Path:
@@ -117,9 +122,16 @@ def ensure_keypair(
 
 
 def _load_key(path: Path) -> Ed25519PrivateKey:
-    private_key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+    try:
+        private_key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+    except (ValueError, TypeError, UnsupportedAlgorithm) as exc:  # TypeError: it has a password
+        raise KeyUnusableError(
+            f"the signing key {path} cannot be read: it is damaged, or not an unencrypted "
+            "Ed25519 private key in PEM form. Restore it from a backup, or move it away and "
+            "create a new one with `nova promote keygen`; the file was not changed"
+        ) from exc
     if not isinstance(private_key, Ed25519PrivateKey):
-        raise ValueError(f"Key at {path} is not Ed25519")
+        raise KeyUnusableError(f"Key at {path} is not Ed25519")
     return private_key
 
 

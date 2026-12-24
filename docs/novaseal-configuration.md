@@ -22,7 +22,9 @@ goes on (works today). `nova doctor --troubleshoot` names the key too.
 
 A misspelt `merkle_db` means that the default log is looked up, not the one you seal into. So with an
 unknown key and no `merkle_db`, `nova verify` does not say that a capsule was never sealed, but that
-a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`).
+a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`). They do the same
+when `merkle_db` or `NOVAFABRIC_SEAL_DB_PATH` names the log and the unknown key may name another one, such
+as a misspelt `previous_merkle_dbs`; a key close to one that names no log, such as `crl_strct`, does not count.
 
 <a id="when-the-config-does-not-load"></a>
 **When the config does not load**, for an unknown key or another reason such as a missing key file or a
@@ -32,19 +34,23 @@ missing log under `previous_merkle_dbs`, these refuse **every capsule without a 
 - evidence and archives: `nova export-evidence`, `export-blob`, `export-cat`, `export --html`, `export-examiner`,
   `evidence export-selection` and `evidence bind-custody`;
 - standard formats: `nova export-c2pa`, `export-aibom`, `aibom generate`, `export-rocrate`,
-  `export-rocrate-science`, `lineage export-prov` and `eval export-inspect`;
+  `export-rocrate-science`, `lineage export-prov`, `lineage emit-openlineage` and `eval export-inspect`;
+- energy receipts: `nova energy attest`;
 - compliance: `nova export-nist-rmf`, `export-ropa`, `export-system-card`, `export-adverse-action`,
   `export-compliance genai-profile`, `export-compliance iso42001 --capsule`, and the Python function
   `build_art12_report`;
 - the OTLP export and the MLflow link.
 
 `nova eval run` and `POST /api/eval/run` do not pass such a capsule. The evidence gate, a Ray report and the
-promotion of a failure to a regression case do not accept it.
+promotion of a failure to a regression case do not accept it. A `mocked` or `intervention` replay refuses it, and
+it takes no new score. `nova energy verify` (exit `3`), `nova eval contamination-check` (exit `4`) and
+`nova provenance verify --strict` (exit `1`) fail it.
 
-The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipaa-proof`, `nova euaiact export`
-and `nova evidence completeness` are written. `nova lineage emit-openlineage` and `nova energy attest` do not
-check for a removed seal, with any config. A mocked replay, a new score, `nova diff` and run lists take the
-capsule as not sealed unless the log shows that its seal was removed. None of these is a statement that the
+The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipaa-proof`, `nova euaiact export`,
+`nova evidence completeness`, `nova audit map`, `nova diff` and the other
+[reports that name a broken seal](cli-reference.md#empty-or-damaged-capsules-works-today) are written, and
+a `note:` on stderr says that it cannot be ruled out that a seal was removed. Run lists and pages show the capsule as
+not sealed unless the log shows that its seal was removed, and do not say it. None of these is a statement that the
 capsule was never sealed: ask `nova verify`, which says what was not checked.
 
 Both the refusals and the failure of `nova assure` include capsules that were never sealed: nothing
@@ -487,7 +493,8 @@ previous_merkle_dbs:
 
 The search for [a removed seal](architecture/sealing-and-verification.md#a-removed-seal) reads the previous
 logs too: a capsule whose seal was deleted is reported when any of them holds its run. One that cannot be
-read, or is in Postgres, is reported as not checked by `nova verify` and `nova assure`.
+read, or is in Postgres, is reported as not checked by `nova verify` and `nova assure`, and in a `note:`
+on stderr by the `nova` commands that export.
 
 Verification only — nothing is ever appended to a previous log. Entries are SQLite
 paths or Postgres DSNs; a listed SQLite file that does not exist, a non-list value,

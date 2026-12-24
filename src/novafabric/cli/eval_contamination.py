@@ -107,15 +107,16 @@ def contamination_check_cmd(
 
     results = check_contamination(capsule, reg)
     if is_flagged(results):  # keeps its exit 4, even beside a damaged manifest or seal
-        sound = not say_broken_seal(capsule)
+        sound = not say_broken_seal(capsule, deciding=True)
     elif results:
-        sound = require_readable_seal(capsule, code=2)
+        sound = require_readable_seal(capsule, code=2, deciding=True)
     else:
         sound = require_readable_capsule(
             capsule,
             "nova eval contamination-check",
             code=2,
             records=(FACET_DIRNAME.as_posix(),),
+            deciding=True,
         )
 
     if as_json:

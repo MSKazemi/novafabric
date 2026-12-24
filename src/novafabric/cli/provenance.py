@@ -377,7 +377,7 @@ def verify(
     )
 
     capsule_dir = _capsule_dir(capsule)
-    sound = require_readable_seal(capsule_dir, code=2)
+    sound = require_readable_seal(capsule_dir, code=2, deciding=strict)
     facet = facet_from_capsule(_read_manifest(capsule_dir))
 
     if facet is None:

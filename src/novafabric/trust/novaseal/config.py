@@ -321,18 +321,22 @@ def previous_merkle_db_uris() -> list[str]:
 
 
 def log_place_is_a_guess() -> bool:
-    """Whether the default log is used while the config has a key that nothing reads.
+    """Whether the config has a key that nothing reads and that may name a log.
 
-    That key may be a misspelt ``merkle_db``. What the default log does not hold then
-    proves nothing about the log this host seals into.
+    That key may be a misspelt ``merkle_db`` or ``previous_merkle_dbs``. What the known logs
+    do not hold then proves nothing about the log it names. With the current log known, from
+    the file or the environment, a key that is plainly another one misspelt does not count.
 
     Raises:
-        SealConfigError: as :func:`resolve_merkle_db_uri`.
+        SealConfigError: the config cannot be used.
     """
-    if os.environ.get("NOVAFABRIC_SEAL_DB_PATH"):
-        return False
     _, raw = _discovered_config()
-    return raw is not None and not raw.get("merkle_db") and bool(unknown_seal_keys(raw))
+    if raw is None:
+        return False
+    unknown = unknown_seal_keys(raw)
+    if not raw.get("merkle_db") and not os.environ.get("NOVAFABRIC_SEAL_DB_PATH"):
+        return bool(unknown)
+    return any(_may_name_a_log(key) for key in unknown)
 
 
 def resolve_merkle_db_path() -> Path:
@@ -383,6 +387,12 @@ CONFIG_KEYS = frozenset({
 def unknown_seal_keys(raw: dict[str, Any]) -> list[str]:
     """The keys of *raw* that nothing reads, sorted."""
     return sorted(str(key) for key in raw if key not in CONFIG_KEYS)
+
+
+def _may_name_a_log(key: str) -> bool:
+    """False when the unknown *key* is close to a known key that names no log."""
+    close = difflib.get_close_matches(key, CONFIG_KEYS, 1)
+    return not close or close[0] in ("merkle_db", "previous_merkle_dbs")
 
 
 def describe_unknown_keys(raw: dict[str, Any]) -> str:

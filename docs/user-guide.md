@@ -263,7 +263,10 @@ HMAC-SHA-256 of the value under a per-installation key at
 `$NOVAFABRIC_HOME/content-digest.key` (created `0600` on first use), with the field name mixed
 in, so equal values in one field give equal digests on one installation. The hex is uppercase
 because the secret scan treats a bare lowercase 64-character hex string as a credential and
-would mask it. **Digests are per installation:** two digests can be compared only when their
+would mask it. Of tool arguments and results (`gen_ai.tool.call.arguments`, `.result`) only the
+type, item count, character count and digest are kept, with `encoding: json` for JSON sent as
+text: a `role` or a tool-call name in them is data, not a label, and a number or a boolean is
+withheld too. **Digests are per installation:** two digests can be compared only when their
 `key_id` is the same, and a digest is not a plain SHA-256 of the text. If the key cannot be
 read or created, ingest still succeeds and still withholds the content; each `digest` is then
 `null` with a `reason`, and the manifest records `otlp.content_digest_unavailable`.
@@ -439,11 +442,12 @@ the checked target's name are recorded.
 - Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the
   provider, model, response id, operation name and agent name; on model spans
   `novafabric.content.truncated`, `novafabric.semconv_maturity` and `gen_ai.tool.call.id`.
-  So the capsule does not show that an exporter had truncated the content. Content
+  So the capsule does not show that an exporter had truncated the content. Message
   attributes on a tool or agent span are not stored in either mode; their keys are listed
   in `result.dropped_keys`.
-- Which span is missing or repeated: span ids are not stored. A span sent twice
-  becomes two calls (and its tokens count twice). A span the exporter left out is
+- Which span is missing or repeated: span ids are not stored. A span sent twice in one
+  request, unchanged, is one call, and only the number of copies left out is kept. In two
+  different requests it is a call in the capsule of each. A span the exporter left out is
   noticed only if something else in the export points at it (see the table below).
   Compare against the exporter's own count if that matters.
 - Any check of record schemas: `nova validate` does not check call records (see "The

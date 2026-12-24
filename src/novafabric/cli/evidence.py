@@ -38,6 +38,7 @@ from novafabric.compliance.export._seal_guard import (
     ReportSeal,
     StrictCoverageError,
     broken_seal,
+    note_removed_seal_not_checked,
     refuse_uncovered,
 )
 from novafabric.evidence.admissibility import (
@@ -159,6 +160,8 @@ def _say_broken_seal(capsule_dir: Path) -> ReportSeal:
         say_seal_finding(
             capsule_dir, seal.reason, files_differ=seal.status == "digest_mismatch"
         )
+    else:
+        note_removed_seal_not_checked(capsule_dir)
     return seal
 
 

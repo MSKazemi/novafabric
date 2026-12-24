@@ -52,6 +52,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import inspect
+import os
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -70,6 +71,7 @@ from novafabric._capsule_incomplete import (
 from novafabric._export_refusal import CapsuleSealInvalidError as CapsuleSealInvalidError
 from novafabric._export_refusal import add_export_note as add_export_note
 from novafabric._export_refusal import collect_export_notes as collect_export_notes
+from novafabric._export_refusal import export_notes_wanted
 from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
 from novafabric.trust.novaseal.capsule_verify import (
     FILES_NOT_COVERED,
@@ -187,7 +189,10 @@ def _verdict(
     run_log: ConfiguredLog | None = None,
 ) -> SealVerdict:
     verdict = capsule_seal_verdict(
-        capsule_dir, must_cover=must_cover, profile_loader=profile_loader or _load_profile
+        capsule_dir,
+        must_cover=must_cover,
+        profile_loader=profile_loader or _load_profile,
+        trees=run_log.trees if run_log is not None else None,
     )
     if verdict.coverage != "absent":
         return verdict
@@ -210,14 +215,41 @@ def seal_verdict(capsule_dir: Path, must_cover: Sequence[str] = ()) -> SealVerdi
     seal could not be checked, while this host's NovaSeal configuration cannot be used, also
     for an unknown key: nothing then tells a removed seal from one that was never made. What
     only shows a capsule asks :func:`seal_verdict_for_reading`.
+
+    A capsule without a seal stays ``absent`` when a log could not be searched for a removed
+    one, and an export note says so.
     """
     from novafabric.trust.novaseal.config import seal_config_problem  # noqa: PLC0415
+    from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
 
-    verdict = _verdict(capsule_dir, must_cover)
+    log = ConfiguredLog()  # one read for the verdict and the note
+    verdict = _verdict(capsule_dir, must_cover, run_log=log)
     if verdict.coverage != "absent" and verdict.reason != "verification_error":
         return verdict
     problem = seal_config_problem()
-    return verdict if problem is None else SealVerdict("invalid", "seal_config_unusable", problem)
+    if problem is not None:
+        return SealVerdict("invalid", "seal_config_unusable", problem)
+    if verdict.coverage == "absent":
+        note_removed_seal_not_checked(capsule_dir, log)
+    return verdict
+
+
+def note_removed_seal_not_checked(capsule_dir: Path, log: ConfiguredLog | None = None) -> None:
+    """Record for the CLI that a removed seal could not be looked for.
+
+    For a capsule without a seal, and nothing where it has one. Without the capsule's name:
+    the reason is mostly the host's, so a batch says it once, and a bundle asks again about
+    its staged copy.
+    """
+    if not export_notes_wanted() or os.path.lexists(capsule_dir / ".seal"):
+        return
+    from novafabric.trust.novaseal.removed_seal import removed_seal_not_checked  # noqa: PLC0415
+
+    if not (capsule_dir / "capsule.yaml").is_file():
+        return  # not a capsule: a folder of them, or one its exporter refuses
+    reason = removed_seal_not_checked(capsule_dir, log)
+    if reason is not None:
+        add_export_note(f"a capsule without a seal: {reason}")
 
 
 def seal_verdict_for_reading(
@@ -385,6 +417,8 @@ def report_view(capsule_dir: Path) -> Iterator[tuple[Path, ReportSeal]]:
         yield capsule_dir, ReportSeal()
         return
     verdict = _verdict(capsule_dir)
+    if verdict.coverage == "absent":
+        note_removed_seal_not_checked(capsule_dir)
     binding = None if verdict.coverage == "absent" else capsule_digest_binding(capsule_dir)
     added = sorted((*binding.unlisted, *binding.unsealed_refs)) if binding else []
     seal = ReportSeal()
