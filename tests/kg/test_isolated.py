@@ -260,6 +260,31 @@ def test_real_writes_survive_a_worker_that_dies_closing_the_store(tmp_path: Path
         kg.call(path, "forget_run", {"keys": ["run-1"]})
 
 
+@pytest.mark.skipif(
+    not Path("/proc/self/coredump_filter").exists(), reason="Linux with core dumps only"
+)
+def test_a_crashed_worker_ends_at_once_where_core_dumps_are_on(tmp_path: Path) -> None:
+    # Kuzu maps 8 TiB: dumping that took minutes, and the crash was reported as a hang.
+    pytest.importorskip("kuzu")
+    script = (
+        "import resource\n"
+        "hard = resource.getrlimit(resource.RLIMIT_CORE)[1]\n"
+        "resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))\n"
+        + _DIES_CLOSING.replace(
+            "        if self._dies:\n",
+            "        kept = open('/proc/self/coredump_filter').read()\n"
+            f"        open({str(tmp_path / 'filter')!r}, 'a').write(kept)\n"
+            "        if self._dies:\n",
+        )
+    )
+    kg = IsolatedKG(command=(sys.executable, "-P", "-c", script), idle_timeout=60)
+
+    kg.call(tmp_path / "g.kuzu", "init")  # a crash, not "did not respond"
+
+    seen = (tmp_path / "filter").read_text().split()
+    assert seen and {int(value, 16) for value in seen} == {0}
+
+
 def test_a_new_store_starts_without_the_crash_record_of_an_earlier_one(
     tmp_path: Path,
 ) -> None:
