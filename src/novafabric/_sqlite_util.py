@@ -109,6 +109,12 @@ def is_unusable_database(exc: sqlite3.OperationalError) -> bool:
     return "unable to open database file" in text or "readonly database" in text
 
 
+def is_damaged_database(exc: sqlite3.DatabaseError) -> bool:
+    """Whether *exc* says the file's content is not a usable SQLite database."""
+    text = str(exc)
+    return "file is not a database" in text or "disk image is malformed" in text
+
+
 def database_is_absent(db_path: Path) -> bool:
     """Whether *db_path* does not exist, so that a read has nothing to open.
 
