@@ -1,0 +1,1 @@
+function e(e,t){return e.length>t?`${e.slice(0,t)}…`:e}export{e as t};
