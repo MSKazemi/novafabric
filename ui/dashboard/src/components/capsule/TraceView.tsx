@@ -123,7 +123,7 @@ export default function TraceView({ trace, modelCalls, toolCalls, sync }: TraceV
   return (
     <div>
       {/* Sub-tab bar */}
-      <div className="flex items-center gap-0.5 mb-4 border-b border-[var(--color-border)] pb-0 -mb-px">
+      <div className="flex flex-wrap items-center gap-0.5 mb-4 border-b border-[var(--color-border)] pb-0 -mb-px">
         {tabs.map(t => (
           <button
             key={t.id}

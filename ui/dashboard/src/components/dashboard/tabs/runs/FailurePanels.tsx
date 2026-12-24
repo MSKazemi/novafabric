@@ -20,6 +20,7 @@ import StatusPill from '../../../ui/primitives/StatusPill';
 import { endOfDay } from './useRunSearch';
 import { STREAM_LABEL, firstObservedFailure, runEventsFor, runFailure, unreadCallsCaveat } from './eventModel';
 import { isWithheldText } from './eventContent';
+import { unloadedCalls } from './runPages';
 
 const WITHHELD_MESSAGE = "message withheld by the run's content policy";
 
@@ -63,7 +64,7 @@ export function RunFailureBanner({
         {first ? (
           <>
             <span>
-              First observed failing event: {STREAM_LABEL[first.stream]} <code className="font-mono">{first.label}</code>
+              First observed failing event{unloadedCalls(capsule) > 0 ? ' among the calls loaded so far' : ''}: {STREAM_LABEL[first.stream]} <code className="font-mono">{first.label}</code>
               {first.status ? <> (status <code className="font-mono">{first.status}</code>)</> : null}
               {first.error?.message ? <> — {isWithheldText(first.error.message) ? WITHHELD_MESSAGE : first.error.message}</> : null}
             </span>
