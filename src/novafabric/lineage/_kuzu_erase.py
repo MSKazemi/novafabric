@@ -41,16 +41,19 @@ class KuzuLineageEraser:
         self._conn.close()
         self._db.close()
 
-    def forget_runs(self, run_ids: list[str]) -> None:
+    def forget_runs(self, run_ids: list[str]) -> list[str]:
         """Remove the edges *run_ids* recorded, then their nodes that no edge uses.
 
         An edge that another run recorded stays, with the nodes it uses: a child's
         ``SPAWNED_BY`` edge still names its purged parent. All of it is one
-        transaction: a failure changes nothing.
+        transaction: a failure changes nothing. A fixed number of statements, however
+        many runs there are: one statement per run takes minutes for a large batch.
+
+        Returns the runs that were left whole, because one of their edges has a type
+        that this does not know how to clear. They do not stop the others.
 
         Raises:
-            ValueError: the file has a table, or an edge of these runs has a type,
-                that this does not know how to clear.
+            ValueError: the file has a table that this does not know how to clear.
         """
         tables = {str(row[0]) for row in self._rows("CALL show_tables() RETURN name")}
         unknown = tables - {*_CONSUMER, *_LIBRARY}
@@ -58,50 +61,52 @@ class KuzuLineageEraser:
             raise ValueError(f"unknown tables {sorted(unknown)}: nothing was removed")
         self._conn.execute("BEGIN TRANSACTION")
         try:
-            for run_id in run_ids:
-                if _CONSUMER[2] in tables:
-                    self._forget_consumed(run_id)
-                if _LIBRARY[2] in tables:
-                    self._forget(_LIBRARY, "e.capsule_run_id = $run", run_id)
+            refused = self._unclear(run_ids) if _CONSUMER[2] in tables else set()
+            runs = [run_id for run_id in run_ids if run_id not in refused]
+            if runs and _CONSUMER[2] in tables:
+                # These edges do not name the run that recorded them: the type tells the
+                # end. It is one of the constants above, never input.
+                recorded = " OR ".join(
+                    f"(e.edge_type = '{edge_type}' AND {end}.id IN $runs)"
+                    for edge_type, end in _RECORDED_BY.items()
+                )
+                self._forget(_CONSUMER, recorded, runs)
+            if runs and _LIBRARY[2] in tables:
+                self._forget(_LIBRARY, "e.capsule_run_id IN $runs", runs)
         except BaseException:
             with suppress(RuntimeError):  # Kuzu may have rolled back already
                 self._conn.execute("ROLLBACK")
             raise
         self._conn.execute("COMMIT")
+        return sorted(refused)
 
-    def _forget_consumed(self, run_id: str) -> None:
-        """These edges do not name the run that recorded them: its type tells the end."""
-        other = list(
-            self._rows(
-                "MATCH (a:LineageNode)-[e:LineageEdge]->(b:LineageNode) "
-                "WHERE (a.id = $run OR b.id = $run) AND NOT e.edge_type IN $types "
-                "RETURN DISTINCT e.edge_type",
-                {"run": run_id, "types": sorted(_RECORDED_BY)},
-            )
+    def _unclear(self, run_ids: list[str]) -> set[str]:
+        """The *run_ids* at an end of a consumer edge whose type is not known here."""
+        ends = self._rows(
+            "MATCH (a:LineageNode)-[e:LineageEdge]->(b:LineageNode) "
+            "WHERE (a.id IN $runs OR b.id IN $runs) AND NOT e.edge_type IN $types "
+            "RETURN DISTINCT a.id, b.id",
+            {"runs": run_ids, "types": sorted(_RECORDED_BY)},
         )
-        if other:
-            raise ValueError(f"edges of unknown type {other[0][0]!r}: nothing was removed")
-        for edge_type, end in _RECORDED_BY.items():
-            # The type is one of the constants above, never input.
-            where = f"e.edge_type = '{edge_type}' AND {end}.id = $run"
-            self._forget(_CONSUMER, where, run_id)
+        return {end for row in ends for end in row} & set(run_ids)
 
-    def _forget(self, names: tuple[str, str, str], where: str, run_id: str) -> None:
+    def _forget(self, names: tuple[str, str, str], where: str, run_ids: list[str]) -> None:
         """Delete the edges that match *where*, and their ends left without an edge."""
         node, key, edge = names
         match = f"MATCH (a:{node})-[e:{edge}]->(b:{node}) WHERE {where} "
         ends = {
             end
-            for row in self._rows(f"{match}RETURN a.{key}, b.{key}", {"run": run_id})
+            for row in self._rows(f"{match}RETURN a.{key}, b.{key}", {"runs": run_ids})
             for end in row
         }
-        self._conn.execute(f"{match}DELETE e", {"run": run_id})
-        for end in sorted(ends):
-            self._conn.execute(
-                f"MATCH (n:{node}) WHERE n.{key} = $id "
-                f"AND NOT EXISTS {{ MATCH (n)-[:{edge}]-(:{node}) }} DELETE n",
-                {"id": end},
-            )
+        if not ends:
+            return
+        self._conn.execute(f"{match}DELETE e", {"runs": run_ids})
+        self._conn.execute(
+            f"MATCH (n:{node}) WHERE n.{key} IN $ids "
+            f"AND NOT EXISTS {{ MATCH (n)-[:{edge}]-(:{node}) }} DELETE n",
+            {"ids": sorted(ends)},
+        )
 
     def _rows(self, query: str, params: dict[str, Any] | None = None) -> Iterator[list[Any]]:
         result: Any = self._conn.execute(query, params or {})

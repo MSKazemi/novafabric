@@ -616,9 +616,13 @@ def drop_derived_rows(
     rows of *run_id* and the directory name go then, and each store that still has
     rows of any run is named, because they may be this one's.
 
-    *external* is the pass's :class:`ExternalStores`. They come last, after the
-    local commit, and never fail the delete: ``external.cleared(run_id)`` tells
-    :func:`not_erased` which of them no longer hold the run.
+    *external* is the pass's :class:`ExternalStores`. The run is only queued there,
+    after the local commit: the caller purges it with ``external.purge`` once nothing
+    can restore the capsule, and ``external.cleared(run_id)`` then tells
+    :func:`not_erased` which of them no longer hold the run. It is not queued, so
+    these stores keep its rows and are named, when another capsule in the store has or
+    may have the run id, or when the manifest names another run than the directory:
+    that run may be a capsule kept elsewhere.
 
     Raises on any other failure, so the caller keeps the capsule and can retry. The
     graph is purged first, before any database is write-locked, because that call
@@ -647,8 +651,7 @@ def drop_derived_rows(
         remains: list[str] = []
         unsure = not graph.run_id_known
         has_graph = any(path.exists() for path in _by_graph([graph]))
-        external = external or ExternalStores()
-        has_external = external.present()
+        has_external = external is not None and external.present()
         if registry is not None or metadata is not None or has_graph or has_external:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
             # Before the first delete: an unlistable store removes nothing.
@@ -711,8 +714,9 @@ def drop_derived_rows(
             )
         if left is not None:
             left.extend(remains + records)
-        if has_external and not doubt:  # in doubt: these rows are kept too, and named
-            external.purge(run_id, [i for i in ids if i not in kept], all_ids=not unsure)
+        # One id only: the directory name, which the manifest does not contradict.
+        if external is not None and has_external and not kept and len(ids) == 1:
+            external.add(run_id, graph.capsule_path, run_id_known=not unsure)
     finally:
         for conn in opened.values():
             conn.close()  # discards whatever was not committed

@@ -10056,7 +10056,7 @@ def create_app(
 
         graph = graph_entry(cap_dir)  # before the delete moves it
         kept: list[str] = []  # local stores that keep rows of the run
-        external = ExternalStores(actor=actor_fp)
+        external = ExternalStores(actor=actor_fp, locations=hold_locations)
         conn = capsule_index.open_index(_db_path)
         try:
             outcome = capsule_delete.execute_delete(
@@ -10087,6 +10087,7 @@ def create_app(
             ) from exc
         finally:
             conn.close()
+        external.purge([run_id])  # only now: nothing restores the capsule any more
         left = not_erased(kept=kept, cleared=external.cleared(run_id))
         partly: dict[str, Any] = {"not_erased": left} if left else {}
         note = f"Capsule {run_id} deleted"

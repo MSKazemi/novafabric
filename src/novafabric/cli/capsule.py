@@ -216,6 +216,12 @@ def capsule_delete(
         console.print(f"[red]Delete failed:[/red] {capsule_id} is still present.")
         raise typer.Exit(code=1)
 
+    try:
+        external.purge([capsule_id])  # only now: nothing restores the capsule any more
+    except KeyboardInterrupt:
+        # The delete stands: record it, and name the stores that were not reached.
+        typer.echo("Interrupted: the capsule is deleted; finishing the record.", err=True)
+
     for failure in scrub():
         typer.echo(
             f"Warning: deleted, but deleted text may remain in {failure}. "

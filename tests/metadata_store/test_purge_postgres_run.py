@@ -6,6 +6,7 @@ The purge logs in as a role that is not a superuser and has only the rights of
 
 from __future__ import annotations
 
+import shutil
 import time
 import uuid
 from collections.abc import Iterator
@@ -80,6 +81,8 @@ def _purge(tmp_path: Path, run_id: UUID) -> list[str]:
     (path / "capsule.yaml").write_text(f"run_id: {run_id}\n")
     stores = ExternalStores()
     drop_derived_rows(path.name, path, graph=graph_entry(path), external=stores)
+    shutil.rmtree(path)
+    stores.purge([path.name])
     return not_erased(cleared=stores.cleared(path.name))
 
 
