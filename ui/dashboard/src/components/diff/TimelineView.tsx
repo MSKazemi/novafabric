@@ -3,7 +3,7 @@ import { useId, useMemo, useState } from 'react';
 import { classifyRunLookupError } from '../../lib/investigationContext';
 import type { AlignedRow, StreamKey } from './alignedComparison';
 import { WINDOW_ROWS } from './collapseRows';
-import { alignRuns, rowDiffers } from './multiAlignment';
+import { addedCount, alignRuns, mayBeUnloaded, rowDiffers, type MultiStream } from './multiAlignment';
 import type { StreamRecords } from './PairDetail';
 import { BUTTON, CELL, Cell, FirstMark, HEAD, MUTED, unanswered, type MultiRun } from './runCells';
 import { orderByStart, type TimedRow } from './timelineOrder';
@@ -11,6 +11,19 @@ import { orderByStart, type TimedRow } from './timelineOrder';
 const WORD: Record<StreamKey, string> = { model_calls: 'model call', tool_calls: 'tool call' };
 
 const after = (ms: number) => (ms < 1000 ? `+${Math.round(ms)} ms` : `+${(ms / 1000).toFixed(1)} s`);
+
+const ID_FIELD: Record<StreamKey, string> = { model_calls: 'model_call_id', tool_calls: 'tool_call_id' };
+
+/** True when the baseline has records of the stream that are not loaded. */
+const recordsMissing = (records: StreamRecords, stream: StreamKey) =>
+  (records.page?.totals[stream] ?? 0) > records[stream].length;
+
+/** The rows whose record is loaded: without its start time a call has no place in the order. */
+function withRecord(stream: StreamKey, aligned: MultiStream, records: StreamRecords): MultiStream {
+  if (!recordsMissing(records, stream)) return aligned;
+  const ids = new Set(records[stream].map(r => (r as Record<string, unknown> | null)?.[ID_FIELD[stream]]));
+  return { ...aligned, rows: aligned.rows.filter(row => ids.has(row.id)) };
+}
 
 /** Where one run first diverges, said in terms of the rows of this order. */
 function divergenceLine(run: MultiRun, name: string, rows: TimedRow[], column: number): string {
@@ -30,10 +43,13 @@ function divergenceLine(run: MultiRun, name: string, rows: TimedRow[], column: n
 function Order({ runs, names, records }: { runs: MultiRun[]; names: string[]; records: StreamRecords }) {
   const [onlyDifferences, setOnlyDifferences] = useState(false);
   const [shown, setShown] = useState(WINDOW_ROWS);
-  const { streams, rows } = useMemo(() => {
+  const { streams, rows, partial } = useMemo(() => {
     const comparisons = runs.map(r => r.comparison);
-    const streams = { model_calls: alignRuns('model_calls', comparisons), tool_calls: alignRuns('tool_calls', comparisons) };
-    return { streams, rows: orderByStart(streams, records) };
+    const of = (stream: StreamKey) => withRecord(stream, alignRuns(stream, comparisons), records);
+    const streams = { model_calls: of('model_calls'), tool_calls: of('tool_calls') };
+    const partial = (['model_calls', 'tool_calls'] as const)
+      .some(stream => recordsMissing(records, stream) || comparisons.some(c => mayBeUnloaded(c, stream)));
+    return { streams, rows: orderByStart(streams, records), partial };
   }, [runs, records]);
 
   if (!rows) {
@@ -41,13 +57,20 @@ function Order({ runs, names, records }: { runs: MultiRun[]; names: string[]; re
   }
   const comparisons = runs.map(r => r.comparison);
   const numbered = rows.map((t, i) => [t, i + 1] as const);
-  const wanted = onlyDifferences ? numbered.filter(([t]) => rowDiffers(t.row, comparisons)) : numbered;
+  const wanted = onlyDifferences ? numbered.filter(([t]) => rowDiffers(t.row, comparisons, t.stream)) : numbered;
   const rest = wanted.length - Math.min(shown, wanted.length);
   const added: AlignedRow[][] = runs.map((_, column) => [...streams.model_calls.added[column], ...streams.tool_calls.added[column]]);
+  const addedTotal = runs.map(({ comparison: c }, column) => (c
+    ? addedCount(c, 'model_calls', streams.model_calls.added[column]) + addedCount(c, 'tool_calls', streams.tool_calls.added[column]) : 0));
   const columns = runs.length + 2;
 
   return (
     <>
+      {partial && (
+        <p className="text-xs text-[var(--color-status-pending)]" data-testid="timeline-part">
+          {`Only part of the calls is loaded: ${rows.length} are placed here, and calls that are not loaded may belong between them.`}
+        </p>
+      )}
       <ul className="space-y-0.5 text-xs text-[var(--color-text)]">
         {runs.map((run, column) => <li key={run.runId}>{divergenceLine(run, names[column], rows, column)}</li>)}
       </ul>
@@ -83,7 +106,7 @@ function Order({ runs, names, records }: { runs: MultiRun[]; names: string[]; re
                   {row.toolName && <span className="font-mono">{row.toolName} </span>}
                   <span className="font-mono break-all">{row.id}</span>
                 </th>
-                {runs.map((run, column) => <td key={run.runId} className={CELL}><Cell run={run} row={row.cells[column]} /></td>)}
+                {runs.map((run, column) => <td key={run.runId} className={CELL}><Cell run={run} row={row.cells[column]} stream={stream} /></td>)}
               </tr>
             ))}
             {rest > 0 && (
@@ -101,8 +124,8 @@ function Order({ runs, names, records }: { runs: MultiRun[]; names: string[]; re
               {runs.map((run, column) => (
                 <td key={run.runId} className={CELL}>
                   {!run.comparison ? <span className={MUTED}>{unanswered(run)}</span>
-                    : added[column].length === 0 ? <span className={MUTED}>none</span>
-                      : <>{added[column].length} call{added[column].length !== 1 ? 's' : ''}{added[column].some(r => r.isFirstDivergence) && <FirstMark />}</>}
+                    : addedTotal[column] === 0 ? <span className={MUTED}>none</span>
+                      : <>{addedTotal[column]} call{addedTotal[column] !== 1 ? 's' : ''}{added[column].some(r => r.isFirstDivergence) && <FirstMark />}</>}
                 </td>
               ))}
             </tr>
