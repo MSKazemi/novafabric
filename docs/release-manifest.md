@@ -198,8 +198,8 @@ latest GitHub Release (or the version given), it:
    the job before it downloads that bundle and checks its signature against the same signer as
    this release's own bundle) and rolls back, following the new bundle's README with `--upgrade-
    from`: the token, the capsule and the database must survive the upgrade, and the roll-back
-   (restoring the pre-upgrade backup when the older release does not start) must bring them
-   back. A manual check-only run deploys the bundle too, without signing it. The bundle is
+   and the restore of the pre-upgrade backup, which runs whether or not the older release starts
+   without it, must bring them back. A manual check-only run deploys the bundle too, without signing it. The bundle is
    signed only after both passed;
 7. signs the manifest and the Compose bundle keyless with cosign (Sigstore: Fulcio certificate,
    Rekor log entry), as the image is signed, and uploads `release-manifest.json`,

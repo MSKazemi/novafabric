@@ -66,6 +66,7 @@ first requires `ci.yml` and the other mandatory release checks on the tagged com
   < 2.0 s over 30 rounds).
 - **`golden-capsule`** — builds the wheel, installs it into a clean venv and runs from it
   the EvidenceLab walkthrough (zero-key, then `--profile signed-offline --require-verified`),
+  which also plants made-up keys in a run's inputs and fails if any file it writes holds one,
   the replay-fidelity oracles in `tests/replay/fidelity`, and one test that mocked replay of
   a default-level capsule never reports success. It adds up the replay-fidelity tests' own
   durations (`scripts/check_corpus_budget.py`): a warning at five minutes, a failure at seven
@@ -656,8 +657,8 @@ yet, it signs `release-manifest.json` keyless and attaches it with its Sigstore 
 ([Release manifest](release-manifest.md#signed-manifest-on-the-github-release-experimental)).
 It also builds the Compose bundle from the tag, pinned to the checked image digest, deploys it
 on the runner with Docker Compose (`scripts/compose_bundle_smoke.py`: start, auth, a sealed
-capture, restart and persistence), upgrades to it from the previous release's signed bundle and
-rolls back (`--upgrade-from`, the bundle README's steps), and only then signs and attaches
+capture, restart and persistence), upgrades to it from the previous release's signed bundle,
+rolls back and restores the pre-upgrade backup (`--upgrade-from`, the bundle README's steps), and only then signs and attaches
 `novafabric-compose-<version>.tar.gz` the same way
 ([Installation](installation.md#compose-release-bundle-experimental)).
 
