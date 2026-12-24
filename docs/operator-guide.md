@@ -203,7 +203,7 @@ API calls, and only if the workload makes them.
 |--------|------------------|
 | `local` | none beyond Python |
 | `docker` | `docker` (daemon must be reachable) |
-| `slurm` | `sbatch`, `scontrol`, `sacct` on `PATH` |
+| `slurm` | `sbatch`, `scontrol`, `sacct` on `PATH`; also `scancel` and `squeue`, to stop a job after a timeout or Ctrl-C |
 | `kubernetes` | `kubectl` configured with a reachable cluster |
 
 ---
@@ -221,8 +221,9 @@ return to the submit node. Pick the runner that matches where your workload runs
 | SLURM | `slurm` | A batch job on an allocated compute node | Capsule dir **must** be on shared filesystem |
 | Kubernetes | `kubernetes` | A Kubernetes `Job` | Namespace RBAC; image must have NovaFabric |
 
-Runner defaults can be set per project in `.novafabric/runners.yaml` and overridden
-per invocation with `--runner-option key=value`. The subsections below document each
+Runner options are given per invocation with `--runner-option key=value`. There is no file for
+defaults: earlier versions of this guide described `.novafabric/runners.yaml`, which no release
+reads. Keep the options in a small wrapper script instead. The subsections below document each
 runner in increasing order of operational constraint.
 
 ### 3.1 Laptop or single workstation (LocalRunner)
@@ -308,18 +309,6 @@ nova capture \
 | `extra_volumes` | no | List of `host:container[:opts]` mount strings |
 | `extra_env` | no | Dict of additional env vars for the container. Passed as `docker run -e NAME`, never `-e NAME=VALUE` — see below. A `PYTHONPATH` given here is kept behind the capture hook loader, so it does not turn capture off |
 
-**Project-level defaults** in `.novafabric/runners.yaml`:
-
-```yaml
-schema_version: "0.1.0"
-default_runner: docker
-runners:
-  docker:
-    image: myorg/agent-runtime:latest
-    user: "1000:1000"
-    network: bridge
-```
-
 **Security posture:** The DockerRunner never passes `--privileged`, does not
 mount the Docker socket, and does not enable host namespaces (`hostNetwork`,
 `hostPID`, `hostIPC`). These are hard restrictions in the runner code.
@@ -345,8 +334,8 @@ What is still visible:
   included, to anyone who can reach the Docker daemon (on most hosts that is
   root-equivalent already).
 - `--runner-option extra_env=K=V` on the `nova capture` command line is itself
-  in `nova capture`'s argv; put the value in `.novafabric/runners.yaml` (mode
-  0600) instead.
+  in `nova capture`'s argv; let the workload read the credential from a mounted file
+  (mode 0600, `extra_volumes`) instead.
 - A variable the `docker` client itself reads — `PATH`, `HOME`, `USER`,
   `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `SSH_AUTH_SOCK`, the proxy
   variables, and anything starting with `DOCKER_`, `BUILDKIT_` or `LD_` — cannot
@@ -392,7 +381,8 @@ variable holding the shared path:
 
 ```bash
 export NOVAFABRIC_SLURM_SHARED_DIR=/lustre/scratch/myproject
-nova capture --runner slurm --output-dir "$NOVAFABRIC_SLURM_SHARED_DIR/runs" python my_agent.py
+nova capture --runner slurm --runner-option partition=gpu \
+  --output-dir "$NOVAFABRIC_SLURM_SHARED_DIR/runs" python my_agent.py
 ```
 
 The live integration tests read it. When it is unset, they fall back to
@@ -404,8 +394,9 @@ The compute nodes must be able to `import novafabric`. The recommended approach
 is a shared-filesystem venv:
 
 ```bash
-# On the submit node, with the shared FS mounted:
-python3 -m venv /lustre/scratch/myproject/nova-venv
+# On the submit node, with the shared FS mounted. Python 3.12 or newer, and the
+# same interpreter path on every compute node: a venv only links to it.
+python3.12 -m venv /lustre/scratch/myproject/nova-venv
 /lustre/scratch/myproject/nova-venv/bin/pip install novafabric
 ```
 
@@ -415,7 +406,9 @@ as given, so name the venv's Python in the command (or put the venv's `bin/`
 first on `PATH` before `nova capture`):
 
 ```bash
-nova capture --runner slurm /lustre/scratch/myproject/nova-venv/bin/python3 my_agent.py
+nova capture --runner slurm --runner-option partition=gpu \
+  --output-dir /lustre/scratch/myproject/runs \
+  /lustre/scratch/myproject/nova-venv/bin/python3 my_agent.py
 ```
 
 If the venv's site-packages are not self-contained (e.g. you have editable
@@ -470,7 +463,7 @@ set them manually when using `nova capture`.
 
 #### runner_options for SlurmRunner
 
-Pass via `--runner-option key=value` on the CLI or via `.novafabric/runners.yaml`:
+Pass each with `--runner-option key=value`:
 
 | Key | Required | Description |
 |-----|----------|-------------|
@@ -557,24 +550,10 @@ nova capture --runner slurm \
 
 Do not commit the file — it contains site-specific paths.
 
-#### Project-level SLURM defaults in runners.yaml
-
-```yaml
-schema_version: "0.1.0"
-default_runner: slurm
-runners:
-  slurm:
-    partition: gpu
-    qos: high
-    constraint: a100
-    gres: "gpu:a100:1"
-    mem: "32G"
-    time: "02:00:00"
-```
-
 #### Running live integration tests against a real cluster
 
-The test suite includes opt-in live tests that require a reachable SLURM cluster:
+The test suite includes opt-in live tests that require a reachable SLURM cluster with a
+partition named `debug` (the tests submit to that name):
 
 ```bash
 # The live tests are opt-in: without this they are skipped
@@ -605,12 +584,16 @@ it does and does not prove.
 
 **Job arrays:** one `nova capture` is one capsule, so the runner refuses to submit while
 `SBATCH_ARRAY_INX` is set. The LSF runner likewise refuses a `job_name` containing `[` (LSF array
-syntax). To capture an array, run `nova capture` inside each array task.
+syntax). To capture an array, run `nova capture` inside each array task:
+[a job script for that](../examples/hpc-slurm-job/README.md#a-job-array).
 
 **Requeue:** for the same reason a job is submitted as not requeueable: `--no-requeue` for `slurm`
 (also when `SBATCH_REQUEUE` is set), `-r n` for `pbs`, `-rn` for `lsf`. A job that is preempted or loses
 its node ends and is recorded as `aborted`; run `nova capture` again for a second attempt. A cluster
-setting such as Slurm's `ForceRequeueOnFail` can still override this.
+setting such as Slurm's `ForceRequeueOnFail` can still override this. If you want Slurm to requeue the
+job, do not use `--runner slurm`: submit your own batch script with `#SBATCH --requeue` and run
+`nova capture` inside it. Each attempt then writes a capsule of its own:
+[a requeued job](../examples/hpc-slurm-job/README.md#a-requeued-job).
 
 ### 3.4 Kubernetes (KubernetesRunner)
 
@@ -647,10 +630,10 @@ nova capture \
 | `namespace` | yes | Target namespace (must exist with RBAC) |
 | `service_account` | no | Pod `serviceAccountName` (recommended for least-privilege) |
 | `node_selector` | no | Dict of node selector labels |
-| `resources` | no | Container resources block (requests and limits): a mapping in a config file, or a JSON object on the command line, `--runner-option resources='{"limits":{"memory":"4Gi"}}'`. Anything else is refused before the Job is submitted |
+| `resources` | no | Container resources block (requests and limits): a JSON object, `--runner-option resources='{"limits":{"memory":"4Gi"}}'`. Anything else is refused before the Job is submitted |
 | `poll_interval_s` | no | Job status poll interval in seconds. Default 2.0 |
 | `extra_env` | no | Dict of env vars to place in the pod. **The submitting shell's environment is not inherited** — see below |
-| `secret_env` | no | **Experimental.** Variables filled from a Kubernetes `Secret`: `NAME=SECRET:KEY[,NAME2=SECRET2:KEY2]`, a JSON object of strings, or a mapping in a config file. The Job carries `valueFrom.secretKeyRef`, never the value — see below |
+| `secret_env` | no | **Experimental.** Variables filled from a Kubernetes `Secret`: `NAME=SECRET:KEY[,NAME2=SECRET2:KEY2]`, or a JSON object of strings. The Job carries `valueFrom.secretKeyRef`, never the value — see below |
 
 **Example resources block:**
 
@@ -1612,8 +1595,8 @@ tsa_url: https://freetsa.org/tsr   # opt-in (ADR-0292): omit for no timestamp / 
 merkle_db: ~/.novafabric/novaseal-merkle.db
 ```
 
-**SLURM / shared-FS deployments:** set `merkle_db:` to a path on the shared
-filesystem. See [novaseal-configuration.md §3.3](novaseal-configuration.md#33-slurm-and-shared-filesystem-deployments).
+**SLURM / shared-FS deployments:** the key and certificate can be on the shared filesystem;
+`merkle_db:` must be a path local to each node (SQLite is not safe on NFS, Lustre or GPFS). See [novaseal-configuration.md §3.3](novaseal-configuration.md#33-slurm-and-shared-filesystem-deployments).
 
 **Docker deployments:** set `NOVAFABRIC_SEAL_CONFIG` to the mounted config path
 and configure `merkle_db:` inside it. See [novaseal-configuration.md §3.2](novaseal-configuration.md#32-docker-and-container-deployments).

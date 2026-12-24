@@ -13,6 +13,7 @@ would not have been caught by reading the script.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -308,3 +309,61 @@ def test_the_capsule_records_the_slurm_context(tmp_path: Path) -> None:
         if p.is_file() and "node-7" in p.read_text(errors="ignore")
     )
     assert node_hits == ["outputs/stdout.txt"], node_hits
+
+
+def _readme_script(marker: str) -> str:
+    """The README's ``bash`` block that contains *marker*."""
+    blocks = re.findall(r"```bash\n(.*?)```", (EXAMPLE_DIR / "README.md").read_text(), re.S)
+    (block,) = [b for b in blocks if marker in b]
+    return str(block)
+
+
+def test_the_readme_array_script_gives_each_task_its_own_sealed_capsule(tmp_path: Path) -> None:
+    """The array script, run as written for two tasks: nothing is shared but the seal key."""
+    bin_dir = Path(sys.executable).parent
+    if not (bin_dir / "nova").is_file():
+        pytest.skip(f"no `nova` console script beside {sys.executable}")
+    submit, home = tmp_path / "submit", tmp_path / "home"
+    submit.mkdir()
+    shutil.copy(PAYLOAD, submit)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SLURM")}
+    env |= {"PATH": f"{bin_dir}:{env.get('PATH', '')}", "NOVAFABRIC_HOME": str(home)}
+    subprocess.run(["nova", "seal", "init"], env=env, check=True, capture_output=True, timeout=120)
+    before = sorted(home.rglob("*"))
+
+    script = _readme_script("#SBATCH --array")
+    for task in ("0", "1"):
+        proc = subprocess.run(
+            [_bash(), "-c", script], capture_output=True, text=True, cwd=submit, timeout=300,
+            env=env | {"SLURM_JOB_ID": f"50{task}", "SLURM_ARRAY_JOB_ID": "500",
+                       "SLURM_ARRAY_TASK_ID": task, "SLURM_SUBMIT_DIR": str(submit)},
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (submit / f"metrics-{task}.json").is_file()
+
+    assert sorted(home.rglob("*")) == before  # no seal log or registry in the shared home
+    capsules = [p.parent for p in (submit / "novafabric-capsules").glob("*/capsule.yaml")]
+    slurm = [yaml.safe_load((c / "capsule.yaml").read_text())["host"]["slurm"] for c in capsules]
+    assert sorted((s["array_job_id"], s["array_task_id"]) for s in slurm) == [
+        ("500", "0"), ("500", "1")]
+    for capsule in capsules:
+        proc = subprocess.run(["nova", "verify", str(capsule)], env=env, capture_output=True,
+                              text=True, timeout=120)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def _slurm_runs_without_a_partition(markdown: str) -> list[str]:
+    """Commands in ``bash`` blocks that `--runner slurm` refuses: it needs a partition."""
+    blocks = re.findall(r"```bash\n(.*?)```", markdown, re.S)
+    commands = [line for b in blocks for line in b.replace("\\\n", " ").splitlines()]
+    return [c for c in commands if "--runner slurm" in c and "partition=" not in c]
+
+
+def test_every_documented_slurm_runner_command_names_a_partition() -> None:
+    broken = "```bash\nnova capture --runner slurm \\\n  python a.py\n```"
+    assert len(_slurm_runs_without_a_partition(broken)) == 1
+    docs = EXAMPLE_DIR.parents[1] / "docs"
+    pages = [p for p in docs.rglob("*.md") if "releases" not in p.parts]
+    assert any("--runner slurm" in p.read_text() for p in pages)
+    found = {str(p): c for p in pages if (c := _slurm_runs_without_a_partition(p.read_text()))}
+    assert not found, found

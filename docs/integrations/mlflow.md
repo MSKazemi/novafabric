@@ -129,6 +129,15 @@ and whether the tags `matches`, `differs` or are `missing`.
 A job on an air-gapped node, for example under SLURM, captures as usual and contacts no tracking
 server. After the job, on a host that can reach MLflow, `publish_run` creates one MLflow run for a
 finished capsule in an experiment you name. You start it; nothing publishes on its own.
+[Job scripts for an array and for a requeued job](../../examples/hpc-slurm-job/README.md#a-job-array)
+are in the Slurm example.
+
+The publishing host needs to read the capsules and needs both packages, which the compute nodes do
+not: `pip install novafabric mlflow`. The experiment must exist, and its numeric id is what you pass:
+
+```bash
+MLFLOW_TRACKING_URI=http://127.0.0.1:5000 mlflow experiments create --experiment-name offline-jobs
+```
 
 ```python
 from pathlib import Path
