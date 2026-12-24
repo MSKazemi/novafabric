@@ -871,6 +871,24 @@ def test_a_capsule_store_that_fails(home: Path, refusal: Exception, status: int)
     api.check()
 
 
+def test_a_promotion_policy_that_cannot_be_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.promote.policy_store import PolicyStore
+    from novafabric.server.routes.seal import _merkle_db_path
+
+    api = Api(home)
+    policies = PolicyStore(_merkle_db_path())
+    policies.put("[]")
+    policies.close()
+    api.call("GET", "/v0/seal/policy", 422)
+    # No such location is supported, so there is no store to read.
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", "host=db dbname=seal")
+    api.call("GET", "/v0/seal/policy", 422)
+    api.call("POST", "/v0/seal/{capsule_id}/verify", 422, capsule_id=RUN_ID)
+    api.check()
+
+
 def test_capsules_in_an_object_store(home: Path) -> None:
     api = Api(home)
     api.app.state.config.capsule_store.backend = "s3"

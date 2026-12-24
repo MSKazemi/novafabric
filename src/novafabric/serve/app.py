@@ -928,6 +928,29 @@ def _log_sigstore_failure(call: asyncio.Future[Any]) -> None:
 #: strings out of the query entirely.
 _DECISION_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 
+#: Documents the 422 of the routes that read the promotion-policy store. FastAPI's own entry
+#: names only the body of a request that does not match its schema.
+_POLICY_STORE_UNUSABLE: dict[int | str, dict[str, Any]] = {
+    422: {
+        "description": "The request does not match its schema (`detail` is a list), or the "
+        "promotion policy cannot be read (`detail` is a text).",
+        "content": {
+            "application/json": {
+                "schema": {
+                    "anyOf": [
+                        {"$ref": "#/components/schemas/HTTPValidationError"},
+                        {
+                            "type": "object",
+                            "properties": {"detail": {"type": "string"}},
+                            "required": ["detail"],
+                        },
+                    ]
+                }
+            }
+        },
+    }
+}
+
 
 def _list_evidence_bundles(
     limit: int | None = None, verdicts: "BundleVerdictCache | None" = None
@@ -7762,7 +7785,11 @@ def create_app(
             "detail": shown_path(shown_location(location), full=full),
         }
 
-    @app.get("/api/seal/policy", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/seal/policy",
+        dependencies=[Depends(verify_token)],
+        responses=_POLICY_STORE_UNUSABLE,
+    )
     async def seal_policy_endpoint() -> dict[str, Any]:
         """Return the latest promotion policy predicate.
 
@@ -8188,7 +8215,11 @@ def create_app(
             "error": "; ".join([error] if error else problems) or None,
         }
 
-    @app.post("/api/seal/{capsule_id}/verify", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/seal/{capsule_id}/verify",
+        dependencies=[Depends(verify_token)],
+        responses=_POLICY_STORE_UNUSABLE,
+    )
     async def seal_verify_endpoint(capsule_id: str) -> dict[str, Any]:
         """Run the five-check SoD verifier for a capsule's promote bundles."""
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
