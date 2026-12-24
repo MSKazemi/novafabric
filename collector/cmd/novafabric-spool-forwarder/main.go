@@ -67,9 +67,9 @@ Usage:
                              [--drain-until-empty [--max-passes N] [--drain-timeout D]]
 
 Each pass reads up to --max-events committed events, publishes each one to
-<subject-prefix>.<run_id> and waits for --stream to acknowledge it, then advances the
-spool checkpoint (DIR/checkpoint.json) and deletes the segment files it has fully
-forwarded. It runs until SIGINT or SIGTERM. Delivery is at least once.
+<subject-prefix>.<run_id> and waits for --stream to acknowledge it. About once a second
+and at the end of the pass it advances the spool checkpoint (DIR/checkpoint.json) and
+deletes the segment files it has fully forwarded. It runs until SIGINT or SIGTERM. Delivery is at least once.
 
 One forwarder drains a spool directory at a time: it holds a lock on DIR/forwarder.lock,
 and a second one exits 4. Where the filesystem has no flock it warns and runs unlocked.

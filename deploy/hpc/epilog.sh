@@ -32,8 +32,10 @@
 #   NOVAFABRIC_CLUSTER_ID            Cluster identifier string (default: local)
 #   NOVAFABRIC_EPILOG_DRAIN_TIMEOUT  Wall-clock seconds the spool drain may take (default: 40;
 #                                    a whole number, anything else means the default).
-#                                    The forwarder checks it between passes; a hard kill
-#                                    follows 10 s later.
+#                                    The forwarder checks it between passes of up to 1000
+#                                    events; a hard kill follows 10 s later. It saves its
+#                                    position about once a second, so a killed drain keeps
+#                                    what it sent.
 #   NOVAFABRIC_EPILOG_DRAIN_PASSES   Most drain passes (default: 100).
 #   NOVAFABRIC_SPOOL_FORWARDER       Forwarder binary (default: novafabric-spool-forwarder).
 #

@@ -134,7 +134,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
 | `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.tmp` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
 | `--max-passes N` | `100` | — | Job-end mode only: most drain passes. Must be positive |
-| `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first. Must be positive |
+| `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first; if something kills it instead, what it committed is kept. Must be positive |
 
 The job-end mode is what the Slurm epilog runs before it stops the leaf (see
 [`deploy/hpc/epilog.sh`](../deploy/hpc/epilog.sh)); the epilog bounds it again with `timeout` and
@@ -178,9 +178,11 @@ never calls that code, so the variable has no effect on it. The same is true of
   key, can still forge one (`deploy/hpc/README.md` §1). What it guarantees is that stream's
   configuration: with the HPC hub reference config and file storage, the event has been
   flushed to the hub's disk.
-- The checkpoint advances only after every event in the pass is acknowledged. If one is not
+- The checkpoint advances only past acknowledged events, about once a second within a pass and
+  at its end. A process killed in a pass sends again only what followed the last advance, so a
+  drain that is always cut short still gets further each time. If an event is not acknowledged
   (the hub is unreachable, the stream is missing or full, the subject is refused, or another
-  stream answered), the process exits `1` without advancing it. After a restart the spool
+  stream answered), the process exits `1` without advancing further. After a restart the spool
   resumes from the first unacknowledged event, so delivery is at least once, not exactly
   once, and consumers should deduplicate by `event_id`.
 - **One forwarder drains a spool directory at a time.** It holds an exclusive `flock` on

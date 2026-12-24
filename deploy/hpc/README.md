@@ -311,7 +311,9 @@ elsewhere is not drained at job end.
 The epilog drains the job's spool before it stops the leaf: it runs the forwarder with
 `--drain-until-empty`, bounded by `NOVAFABRIC_EPILOG_DRAIN_PASSES` and
 `NOVAFABRIC_EPILOG_DRAIN_TIMEOUT`, and never deletes the spool. If the hub is unreachable or a
-limit is reached, the events stay in the spool, and `epilog.log` says so. Run the forwarder on it
+limit is reached, the events not yet acknowledged stay in the spool, and `epilog.log` says so. The
+drain saves its position about once a second, so a drain killed at the limit is not lost work: the
+next one goes on from there and sends at most about the last second again. Run the forwarder on it
 again before the directory is cleared (`/tmp` is cleared on reboot); it is drained when the
 forwarder exits `0`. A job killed while it wrote an event can leave a `*.jsonl.tmp` file, which a
 drain sends only once the file is 5 minutes old; until then the forwarder exits `3`. An `.unreadable` file

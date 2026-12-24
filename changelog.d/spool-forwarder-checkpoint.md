@@ -11,3 +11,7 @@ section: Fixed
   In a segment of several events, the saved position came out one byte short for each such event. A restarted
   forwarder then took the rest of the segment for sent and deleted it. Events are now sent byte for byte, and a
   position an earlier version saved inside a line resumes at the start of that line.
+- **A job-end spool drain that is cut short now keeps its progress (experimental).** The forwarder saved its
+  position only after a whole pass of up to 1000 events. At 50 ms per acknowledgement a pass takes 50 s, which is
+  when the Slurm epilog kills the drain, so every drain sent the same events and none got further. The position is
+  now saved about once a second.

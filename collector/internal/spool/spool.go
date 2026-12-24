@@ -150,10 +150,17 @@ type Spool struct {
 	// readOffset is the byte offset (past the header) within readSegments[readIdx].
 	readOffset int64
 
-	// pendingAckSeq is the sequence of the last segment touched by ReadBatch.
-	pendingAckSeq uint64
-	// pendingAckOffset is the offset after the last event returned by ReadBatch.
-	pendingAckOffset int64
+	// pending holds, for each event of the last ReadBatch not yet committed, the
+	// checkpoint position that acknowledges everything up to and including it.
+	pending []position
+}
+
+// position is a place in the spool just after an event.
+type position struct {
+	seq    uint64
+	offset int64
+	// segmentEnd: nothing follows in that segment, so acknowledging it frees the file.
+	segmentEnd bool
 }
 
 // NewSpool opens or creates a spool rooted at dir.  maxBytes is the soft
@@ -310,13 +317,14 @@ func (s *Spool) Write(eventJSON []byte) error {
 // ReadBatch returns up to maxEvents JSON-encoded events from the current read
 // position, spanning as many committed segments as needed.
 //
-// The caller must call Commit(n) after successfully processing all returned
-// events.  ReadBatch is goroutine-safe.
+// The caller must call Commit after successfully processing the returned
+// events, at once or a few at a time.  ReadBatch is goroutine-safe.
 func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var results [][]byte
+	s.pending = nil
 
 	// Review go-collector-ts-packages-04: the resident forwarder never writes;
 	// segments come from other processes, so look for new ones whenever the
@@ -347,18 +355,23 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 			take = remaining
 		}
 		results = append(results, events[:take]...)
+		seq, offset := seqFromPath(segPath), s.readOffset
+		for _, ev := range events[:take] {
+			offset += int64(len(ev)) + 1 // +1 for the newline
+			s.pending = append(s.pending, position{seq: seq, offset: offset})
+		}
 
 		if take == len(events) {
-			// Consumed the whole segment; record pending and advance.
-			s.pendingAckSeq = seqFromPath(segPath)
-			s.pendingAckOffset = newOffset
+			// Consumed the whole segment. One without events is acknowledged with the
+			// event before it.
+			if n := len(s.pending); n > 0 {
+				s.pending[n-1] = position{seq: seq, offset: newOffset, segmentEnd: true}
+			}
 			s.readIdx++
 			s.readOffset = 0
 		} else {
 			// Partial read within a segment; stay on this segment.
-			s.pendingAckSeq = seqFromPath(segPath)
-			s.pendingAckOffset = s.readOffset + partialOffset(events[:take])
-			s.readOffset = s.pendingAckOffset
+			s.readOffset = offset
 		}
 	}
 
@@ -471,34 +484,42 @@ func (s *Spool) rescanLocked() {
 	s.readSegments = append(s.readSegments, fresh...)
 }
 
-// Commit marks the events returned by the last ReadBatch as acknowledged and
-// advances the checkpoint.  n must be ≥ 0; passing 0 is a no-op.
+// Commit marks the next n events of the last ReadBatch as acknowledged and
+// advances the checkpoint past them.  Several calls may acknowledge one batch in
+// order; an n above what is left acknowledges the rest.  n must be ≥ 0; passing 0
+// is a no-op.
 func (s *Spool) Commit(n int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	n = min(n, len(s.pending))
 	if n <= 0 {
 		return nil
 	}
-	if err := s.checkpoint.Advance(s.pendingAckSeq, s.pendingAckOffset); err != nil {
+	pos := s.pending[n-1]
+	if err := s.checkpoint.Advance(pos.seq, pos.offset); err != nil {
 		return err
 	}
-	s.reclaimAcknowledgedLocked()
+	s.pending = s.pending[n:]
+	s.reclaimAcknowledgedLocked(pos)
 	s.updateMetrics()
 	return nil
 }
 
-// reclaimAcknowledgedLocked unlinks the segments the checkpoint now covers and trims them
-// from the in-memory list. It runs only after Advance has persisted the checkpoint, so a
-// crash between the two leaves an acknowledged file the next start skips. Without it every
-// acknowledged segment stayed on disk until the directory reached max-bytes, each Write
-// scanned all of them, and the list grew without bound (review go-collector-ts-packages-05).
-// Only segments already consumed (index < readIdx) and at or below the acknowledged sequence
-// are removed; the segment being read partially stays. Caller holds s.mu.
-func (s *Spool) reclaimAcknowledgedLocked() {
-	acked := s.checkpoint.LastAckSeq()
+// reclaimAcknowledgedLocked unlinks the segments that pos, the checkpoint, covers whole and
+// trims them from the in-memory list. It runs only after Advance has persisted the
+// checkpoint, so a crash between the two leaves an acknowledged file the next start skips.
+// Without it every acknowledged segment stayed on disk until the directory reached max-bytes,
+// each Write scanned all of them, and the list grew without bound (review
+// go-collector-ts-packages-05). Only segments already consumed (index < readIdx) are
+// removed; one acknowledged in part stays. Caller holds s.mu.
+func (s *Spool) reclaimAcknowledgedLocked(pos position) {
 	n := 0
-	for n < s.readIdx && seqFromPath(s.readSegments[n]) <= acked {
+	for n < s.readIdx {
+		seq := seqFromPath(s.readSegments[n])
+		if seq > pos.seq || seq == pos.seq && !pos.segmentEnd {
+			break
+		}
 		n++
 	}
 	for _, path := range s.readSegments[:n] {
@@ -613,15 +634,4 @@ func readSegmentEvents(path string, byteOffset int64) ([][]byte, int64, error) {
 		newOffset = info.Size() - int64(headerSize)
 	}
 	return events, newOffset, nil
-}
-
-// partialOffset computes the byte length of the serialised events (each event
-// + newline) for a partial batch.  This is an approximation used to advance
-// the spool offset within a segment; it matches what writeEvent writes.
-func partialOffset(events [][]byte) int64 {
-	var n int64
-	for _, ev := range events {
-		n += int64(len(ev)) + 1 // +1 for the newline
-	}
-	return n
 }
