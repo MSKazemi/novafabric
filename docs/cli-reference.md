@@ -4058,7 +4058,8 @@ nova lineage emit-openlineage <path> [--output TARGET] [--with-facets] [--otel-c
 
 Emit capsule runs as OpenLineage 2.0.2 events. If any capsule has a
 [damaged `capsule.yaml`](#empty-or-damaged-capsules-works-today), nothing is emitted and the
-command exits `1`.
+command exits `1`. If the seal of any capsule does not verify or was removed, nothing is emitted
+either: the command names each such capsule and exits `2` (works today).
 
 - `<path>` — a single capsule directory or a parent `runs/` directory (all capsules inside are emitted)
 - `--output, -o TARGET` — destination: `-` for stdout, an `http://...` URL, or a file path. A redirect from the URL is not followed: it is reported as a failed delivery, so give the final URL
@@ -16432,7 +16433,8 @@ Options: `--rapl-base PATH` — read RAPL counters from this sysfs base instead 
 
 ### nova energy attest
 
-A missing, empty or damaged capsule exits `2` and writes nothing (works today).
+A missing, empty or damaged capsule exits `2` and writes nothing, and so does one whose seal does
+not verify or was removed (works today).
 
 Write one `EnergyReceipt` per action into `energy-receipts.jsonl` for a captured capsule.
 The degrade-safe default emits honest `unavailable` receipts; Slurm `sacct ConsumedEnergyRaw`

@@ -533,6 +533,24 @@ def export_prov_cmd(
     console.print(f"[green]✓[/green] {label} written to {out_path}")
 
 
+def _refuse_failed_seals(capsule_dirs: list[Path]) -> None:
+    """Exit 2, naming each, when the seal of any capsule was removed or does not verify."""
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        CapsuleSealInvalidError,
+        seal_is_valid_or_refuse,
+    )
+
+    refused = False
+    for capsule_dir in capsule_dirs:
+        try:
+            seal_is_valid_or_refuse(capsule_dir)
+        except CapsuleSealInvalidError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            refused = True
+    if refused:
+        raise typer.Exit(code=2)
+
+
 @lineage_app.command("emit-openlineage")
 def emit_openlineage_cmd(
     path: Annotated[
@@ -563,7 +581,8 @@ def emit_openlineage_cmd(
     """Emit OpenLineage events from capsules to stdout, a file, or an HTTP endpoint.
 
     Scope: single capsule or a directory of capsules. Exits 1 and emits nothing
-    when any of them has a damaged capsule.yaml.
+    when any of them has a damaged capsule.yaml, and 2 when the seal of any was
+    removed or does not verify.
 
     A line of lineage.jsonl that cannot be read is left out and counted in a
     warning on stderr; the exit code stays 0.
@@ -612,6 +631,7 @@ def emit_openlineage_cmd(
         typer.echo(f"error: damaged capsule: {why}: {capsule_dir}", err=True)
     if damaged:
         raise typer.Exit(code=1)
+    _refuse_failed_seals(capsule_dirs)
 
     # Resolve effective target
     if output is not None:
