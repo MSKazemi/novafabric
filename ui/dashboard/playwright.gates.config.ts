@@ -72,6 +72,9 @@ export default defineConfig({
     // #270: the Diff tab on 10,000 model and tool calls per run mounts a bounded
     // page; timings are printed, not asserted.
     'diff-scale.spec.ts',
+    // The Trace view on 5,000 calls: the Waterfall and the Thread draw only the rows
+    // in view; keys, find, links and "Jump to first failure" reach the others.
+    'trace-scale.spec.ts',
     // #261: the dashboard makes no request outside its own origin, on boot, on every tab
     // and while paging a 100,000-run list; request counts are budgeted in browser-budget.json (`network`).
     'network-requests.spec.ts',

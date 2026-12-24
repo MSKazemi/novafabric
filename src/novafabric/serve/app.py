@@ -12671,6 +12671,7 @@ def create_app(
         )
         from novafabric.serve.topology.cluster_store import ClusterStore as _ClusterStore
         from novafabric.serve.topology.delta_buffer import DeltaBuffer as _DeltaBuffer
+        from novafabric.serve.topology.router_tv5 import TOPOLOGY_PROBLEM_HEADER
         from novafabric.serve.topology.topology_extractor import (
             TopologyExtractor as _TopologyExtractor,
         )
@@ -12807,12 +12808,14 @@ def create_app(
             if tv5_pipe is not None:
                 window_id = f"seed_{int(_time.time())}"
                 try:
-                    await tv5_pipe.compute_snapshot(
+                    if await tv5_pipe.compute_snapshot(
                         _topo_extractor.get_edges(),
                         _topo_extractor.get_node_types(),
                         window_id,
-                    )
-                    tv5_window_id = window_id
+                    ):
+                        tv5_window_id = window_id
+                    else:
+                        errors.append("tv5 snapshot: the 3D layout failed; none was saved")
                 except Exception as _e:  # noqa: BLE001
                     errors.append(client_error_text(_e, where="tv5 snapshot"))
 
@@ -12880,12 +12883,18 @@ def create_app(
             response_model=None,
         )
         async def topology_clusters_endpoint() -> _StarletteResponse:
-            """Return Arrow IPC cluster layer (ADS v1 cluster_layer schema)."""
+            """Return Arrow IPC cluster layer (ADS v1 cluster_layer schema).
+
+            ``X-Nova-Topology-Problem`` names what the last grouping could not do:
+            ``layout`` (stand-in positions) or ``grouping`` (clusters of an earlier pass).
+            """
             _whole_or_413(range(_topo_store.cluster_count()), "clusters")
+            problem = _topo_extractor.problem
             ipc = _topo_store.fetch_cluster_layer_arrow()
             return _StarletteResponse(
                 content=ipc,
                 media_type="application/vnd.apache.arrow.stream",
+                headers={TOPOLOGY_PROBLEM_HEADER: problem} if problem else None,
             )
 
         @app.get("/topology/cluster-edges", dependencies=[Depends(verify_token)])

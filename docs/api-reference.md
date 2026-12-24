@@ -1323,7 +1323,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | `GET` | `/api/topology/snapshot` | Return current topology counts for the SPA status bar. |
 | `GET` | `/topology/cluster-edges` | Return inter-cluster edge aggregates for drawing edges between super-nodes. |
 | `GET` | `/topology/cluster-list` | Return clusters as plain JSON rows (largest first) for the Table/Treemap views. |
-| `GET` | `/topology/clusters` | Return Arrow IPC cluster layer (ADS v1 cluster_layer schema). |
+| `GET` | `/topology/clusters` | Return Arrow IPC cluster layer (ADS v1 cluster_layer schema). The response header `X-Nova-Topology-Problem` is absent when all is well; `layout` means stand-in positions, `grouping` means the clusters of an earlier pass. |
 
 ## Admin  (11)
 

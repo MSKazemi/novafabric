@@ -8,7 +8,7 @@ import { OrbitControls, Text } from "@react-three/drei";
 import { TimeSlider } from "./TimeSlider.js";
 import { useTV5Store } from "./tv5Store.js";
 import { authFetch } from "../../auth/serveToken.js";
-import { mintStreamTicket, tv5WsUrl } from "../../api/endpoints.js";
+import { mintStreamTicket, TOPOLOGY_PROBLEM_HEADER, tv5WsUrl } from "../../api/endpoints.js";
 import { LABEL_FONT_URL } from "./labelFont.js";
 import { createLoadSequencer, fetchTv5Snapshot, snapshotFailureText } from "./snapshotLoad.js";
 
@@ -171,6 +171,9 @@ interface SnapshotWindow {
   tier: string;
 }
 
+export const LAYOUT_FAILED =
+  "The server could not lay out the newest graph in 3D: the windows here are older than it.";
+
 /** TV-5 panel with time-slider and 3D canvas. */
 export function TV5Panel({ token }: { token: string }) {
   const [nodes, setNodes] = useState<NodeData[]>([]);
@@ -186,6 +189,8 @@ export function TV5Panel({ token }: { token: string }) {
   // Each retry reads the window list and opens the live connection again.
   const [attempt, setAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
+  // The server could not lay the graph out: the newest window is older than the graph.
+  const [layoutFailed, setLayoutFailed] = useState(false);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   // The window whose graph is on the canvas — not necessarily the one selected, when the
   // selected one failed to load.
@@ -255,6 +260,7 @@ export function TV5Panel({ token }: { token: string }) {
           throw new Error("TV-5 router not mounted — restart the server (--topology implies --tv5 in v0.42+)");
         }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!cancelled) setLayoutFailed(r.headers.has(TOPOLOGY_PROBLEM_HEADER));
         return r.json();
       })
       .then((ws: unknown) => {
@@ -312,7 +318,9 @@ export function TV5Panel({ token }: { token: string }) {
             type: string;
             windowId?: string;
           };
+          if (msg.type === "layout_failed") setLayoutFailed(true);
           if (msg.type === "snapshot" && msg.windowId) {
+            setLayoutFailed(false);
             // Only auto-load if we are in live mode (no window pinned)
             if (selectedWindowId === null) {
               void loadSnapshot(msg.windowId);
@@ -403,6 +411,11 @@ export function TV5Panel({ token }: { token: string }) {
         {selectedNodeId && (
           <span style={{ color: "#60a5fa", fontSize: "12px" }}>
             Selected: {selectedNodeId}
+          </span>
+        )}
+        {layoutFailed && (
+          <span role="alert" style={{ color: "#eab308", fontSize: "12px" }}>
+            {LAYOUT_FAILED}
           </span>
         )}
         {liveDown && (

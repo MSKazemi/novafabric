@@ -13008,9 +13008,9 @@ nova serve --experimental --tv5 --port 8080
 | Endpoint | Protocol | Description |
 |---|---|---|
 | `GET /api/tv5/live` | HTTP JSON | Current topology state: `windowId`, `nodeCount`, `edgeCount`, `layoutAgeMs`. |
-| `GET /api/tv5/windows` | HTTP JSON | List available snapshot windows. Accepts `from` and `to` Unix timestamp query params. |
+| `GET /api/tv5/windows` | HTTP JSON | List available snapshot windows. Accepts `from` and `to` Unix timestamp query params. The response header `X-Nova-Topology-Problem: layout` says that the last layout failed, so the newest window is older than the graph. |
 | `GET /api/tv5/snapshot/{windowId}` | HTTP JSON or msgpack | Return topology snapshot (positions, node types, edge count). Window IDs validated to `^[a-z0-9_-]+$`; path traversal blocked. Returns msgpack if the optional `msgpack` package is installed, else JSON. |
-| `WS /api/tv5/ws` | WebSocket | Pushes `{type: "snapshot", windowId}` on every new layout. Client sends `{type: "subscribe", topologyId}` to confirm. |
+| `WS /api/tv5/ws` | WebSocket | Pushes `{type: "snapshot", windowId}` on every new layout and `{type: "layout_failed"}` when one fails. Client sends `{type: "subscribe", topologyId}` to confirm. |
 
 **Environment variables:**
 
@@ -13022,7 +13022,7 @@ nova serve --experimental --tv5 --port 8080
 
 **Notes:**
 
-- TV-5 is experimental (ADR-0068). Server-side layout uses `networkx.spring_layout` as an FA2 approximation (OQ-030: Python fa2 is blocked at 100K nodes).
+- TV-5 is experimental (ADR-0068). Server-side layout uses `networkx.spring_layout` as an FA2 approximation (OQ-030: Python fa2 is blocked at 100K nodes): of every node below 500 nodes, of the clusters from 500 on.
 - `msgpack` is an optional runtime dependency; the server falls back to JSON automatically.
 - Authentication: the three HTTP routes are `read`-scope routes. They accept the session token or any active
   issued token whose scope satisfies `read` (`read`, `audit`, `operate`, `admin`), sent as
