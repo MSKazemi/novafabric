@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import pytest
 
-from replay.fidelity._harness import SCENARIOS, Corpus, Scenario
+from replay.fidelity._harness import SCENARIOS, Corpus
+from replay.fidelity.test_fidelity_controls import _CALLS_NOTHING
 
-#: No model, tool, socket or file: nothing to substitute.
-_CALLS_NOTHING = Scenario("S0", "workload that exercises no surface", (), surface="nothing")
 #: Refused before the command runs (an unserved Ollama call): nothing to report, so absent.
 _REFUSED = "S9"
 _SCENARIOS = [f"S{n}" for n in range(1, 14) if f"S{n}" != _REFUSED]
@@ -24,8 +23,8 @@ def _oracle_exercised(live: dict[str, int]) -> bool:
 
 
 def test_a_workload_that_calls_nothing_exercises_no_substitution(corpus: Corpus) -> None:
-    captured = corpus.harness.capture(_CALLS_NOTHING, name="S0-crosscheck")
-    score = corpus.harness.replay(captured, name="crosscheck")
+    captured = corpus.capture_once(_CALLS_NOTHING, name="S0-nothing")
+    score = corpus.replay_once(captured, name="nothing")
 
     assert _oracle_exercised(score.capture.live) is False, score
     assert score.report["recorded_call_substitution_exercised"] is False, score

@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 pytest.importorskip("ollama")
 
@@ -36,16 +35,14 @@ def test_s20_capture_and_replay_write_the_registered_sdk_objects(corpus: Corpus)
 def test_s20_replay_serves_the_streamed_reply_byte_for_byte(corpus: Corpus) -> None:
     """Amendment: each chunk keeps its own ``created_at``, and the check says so."""
     captured = corpus.captured("S20")
-    before = set((captured.base / "replays").glob("*"))
-    corpus.harness.replay(captured, name="bytes-S20")
-    (made,) = set((captured.base / "replays").iterdir()) - before
-    fidelity = yaml.safe_load((made / "replay_result.yaml").read_text())["fidelity"]
+    corpus.score("S20")
+    fidelity = captured.result()["fidelity"]
     logs = {
         phase: json.loads((captured.base / f"shape-log.{phase}").read_text())["created_at"]
-        for phase in ("capture", "replay-bytes-S20")
+        for phase in ("capture", "replay")
     }
     assert logs["capture"] == [f"2026-01-01T00:00:0{n}Z" for n in (1, 2, 3, 4)]
-    assert logs["replay-bytes-S20"] == logs["capture"]
+    assert logs["replay"] == logs["capture"]
     (check,) = [c for c in fidelity["checks"] if c["name"] == "stream_bytes"]
     assert (check["equal"], check["recorded"], check["replayed"]) == (True, 1, 1)
 

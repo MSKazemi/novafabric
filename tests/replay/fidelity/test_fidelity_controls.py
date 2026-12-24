@@ -175,7 +175,7 @@ def test_an_extra_live_call_after_every_recorded_call_is_served_is_not_faithful(
     ``--permissive``: a strict replay refuses the extra call (below).
     """
     captured = corpus.captured("S1")
-    score = corpus.harness.replay(
+    score = corpus.replay_once(
         captured,
         "--permissive",
         extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"},
@@ -213,11 +213,11 @@ def test_the_report_admits_the_extra_live_call_and_is_not_faithful(corpus: Corpu
     verdict that is not ``faithful``. Scored from the report's own counters the verdict no
     longer flips -- the report reads the run the way the oracle does.
     """
-    score = corpus.harness.replay(
+    score = corpus.replay_once(
         corpus.captured("S1"),
         "--permissive",
         extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"},
-        name="extra-live-e7",
+        name="extra-live-call",
     )
     assert score.replay.live["model"] == 1
     assert score.report["status"] == "success"
@@ -317,8 +317,8 @@ def test_a_workload_that_calls_nothing_is_unmeasured_not_a_faithful_replay(
     ``fidelity.verdict: faithful`` (0 mocked of 0 recorded). That is true but empty; the
     harness scores it ``unmeasured`` so it can never enter a surface's denominator.
     """
-    captured = corpus.harness.capture(_CALLS_NOTHING, name="S0-nothing")
-    score = corpus.harness.replay(captured, name="nothing")
+    captured = corpus.capture_once(_CALLS_NOTHING, name="S0-nothing")
+    score = corpus.replay_once(captured, name="nothing")
     _record(corpus, "calls-nothing", score)
     assert score.capture.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
     assert score.outcome_equal
@@ -386,7 +386,7 @@ def test_a_replay_that_starts_and_does_nothing_is_rejected_by_report_and_harness
     The harness's start marker (written by the workload, read from no NovaFabric file) shows
     the replayed program ran; the missing end marker shows it did none of its work.
     """
-    captured = corpus.harness.capture(_CALLS_NOTHING, name="S0-early")
+    captured = corpus.capture_once(_CALLS_NOTHING, name="S0-nothing")
     score = corpus.harness.replay(captured, extra={"FIDELITY_EXIT_EARLY": "1"}, name="early")
     assert score.replay.started and not score.replay.finished
     assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
@@ -445,7 +445,7 @@ def test_a_live_mcp_call_beside_the_served_ones_is_not_scored_faithful(corpus: C
     pytest.importorskip("mcp")
     captured = corpus.captured("S15")
     name = "extra-live-tool-S15"
-    score = corpus.harness.replay(captured, extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name=name)
+    score = corpus.replay_once(captured, extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name=name)
     _record(corpus, "extra-live-tool:S15", score)
     assert _received(captured, f"replay-{name}") == _MCP_SESSION_SETUP
     assert not (captured.base / f"sentinel.replay-{name}").exists()
@@ -469,8 +469,8 @@ def test_an_mcp_call_sent_below_call_tool_is_refused_before_it_reaches_the_serve
     """
     pytest.importorskip("mcp")
     captured = corpus.captured("S15")
-    name = "extra-live-tool-e7"
-    score = corpus.harness.replay(captured, extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name=name)
+    name = "extra-live-tool-S15"
+    score = corpus.replay_once(captured, extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name=name)
     assert _received(captured, f"replay-{name}") == _MCP_SESSION_SETUP
     assert score.replay.live["tool"] == 0
     assert score.report["status"] == "failure"
@@ -495,7 +495,7 @@ def test_a_mutated_output_of_the_mcp_scenario_fails_the_outcome_check(corpus: Co
 
 def test_structured_content_is_served_back(corpus: Corpus) -> None:
     pytest.importorskip("mcp")
-    captured = corpus.harness.capture(_STRUCTURED, name="S15-structured")
+    captured = corpus.capture_once(_STRUCTURED, name="S15-structured")
     score = corpus.harness.replay(captured, name="structured-served")
     assert score.capture.output is not None and score.replay.output is not None
     recorded = score.capture.output["mcp_stdio"]
@@ -523,7 +523,7 @@ def test_a_recording_without_structured_content_is_not_scored_faithful(corpus: C
             del record["mcp"]["response_envelope"]["result"]["structuredContent"]
         path.write_text("".join(json.dumps(record) + "\n" for record in records))
 
-    captured = corpus.harness.capture(_STRUCTURED, name="S15-structured-old")
+    captured = corpus.capture_once(_STRUCTURED, name="S15-structured")
     score = corpus.harness.replay(
         captured, mutate_capsule=drop_structured_content, name="structured"
     )
@@ -590,7 +590,7 @@ def test_an_anthropic_request_below_the_hook_is_scored_live_by_the_transport_log
     transport log tells it from the unperturbed replay of the same capsule.
     """
     captured = corpus.captured("S16")
-    score = corpus.harness.replay(
+    score = corpus.replay_once(
         captured, extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-call-S16"
     )
     _record(corpus, "extra-live-call:S16", score)
@@ -630,8 +630,8 @@ def test_the_anthropic_extra_request_is_not_reported_faithful_but_not_counted_as
     grpcio and uvloop cases in ``tests/replay/test_native_transport_gap.py``), and the
     verdict rule for such a gap under the strict policy is planned, not implemented.
     """
-    score = corpus.harness.replay(
-        corpus.captured("S16"), extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-e7-S16"
+    score = corpus.replay_once(
+        corpus.captured("S16"), extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-call-S16"
     )
     assert score.replay.live["model"] == 1
     assert score.report["status"] == "success"
