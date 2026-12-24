@@ -634,7 +634,8 @@ NOVA_E2E_REQUIRED=1 NOVA_E2E_OLD_PYTHON=/tmp/nova-0.122.0/bin/python \
 ```
 
 Without `NOVA_E2E_OLD_PYTHON` it is skipped. With it, a missing browser or interpreter is a failure.
-`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; do not commit that by accident.
+`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; commit that only together with the
+sources it was built from (a test compares the two, see below).
 
 ### Design-system primitives (v0.97.0)
 
@@ -1918,6 +1919,13 @@ npm run build      # production build, written straight to src/novafabric/serve/
 `vite.config.ts` sets `build.outDir` to `../../src/novafabric/serve/static/topology`, so a
 production build needs no copy step; `make topology-build` is the same `npm run build` run
 from the repository root.
+
+Both web bundles are build output kept in git. Each build writes a sha256 of its inputs (tracked
+sources, `package.json`, lock file, configuration) into its output: the dashboard into its "About this
+console" chunk, the viewer into `topology/build-inputs.sha256`.
+`tests/packaging_metadata/test_dashboard_bundle_is_current.py` computes it again and fails when a
+bundle is older than its sources. Line endings, file modes and untracked files do not count. After a
+merge that touches either package, run `npm ci` and the build once more.
 
 The SPA talks to the Python server at the same origin. In dev mode, configure
 `vite.config.ts` proxy to point at your running `nova serve` instance.
