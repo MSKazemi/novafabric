@@ -99,6 +99,8 @@ def test_libpq_args_reads_a_dsn_as_libpq_does(dsn: str, password: str, clean: st
     "postgresql://nova@db/nova?sslcert=/home/me@corp/c.pem&sslkey=/home/me@corp/k.pem",
     "postgresql://nova@db/nova?passfile=/home/me@corp/pass&options=-capp.user%3Dme@corp",
     "postgresql://%2Frun%2Fpostgresql/nova",
+    "postgresql://nova@db/no%40va",
+    "postgresql://nova@db/no%3Ava",
     "postgresql://a:1,b:,[::1]:3/nova",
     "postgresql://",
 ])
@@ -132,6 +134,9 @@ REFUSED = [
     "dbname=nova:hidden@db/nova",
     "postgresql://db/?dbname=postgresql%3A%2F%2Fnova%3Ahidden%40db/nova",
     "postgresql:///nova?host=nova:hidden@db",
+    "postgresql://db/postgresql%3A%2F%2Fnova%3Ahidden%40db%2Fnova",
+    "postgresql://db/postgresql://nova:hidden%40db/nova",
+    "postgresql://nova@db/nova%3Ahidden%40db?sslmode=require",
 ]
 
 

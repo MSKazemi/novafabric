@@ -182,6 +182,7 @@ def _split_url(dsn: str, scheme: re.Pattern[str]) -> _Url:
     _check_hosts(hosts)
     if "@" in path:
         raise _misplaced("@")
+    _check_name("dbname", unquote(path))
     params = []
     for item in query.split("&") if mark else []:
         key, equals, value = item.partition("=")
