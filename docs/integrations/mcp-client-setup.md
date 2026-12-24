@@ -270,7 +270,7 @@ back as `isError: true`.
 
 **Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
-It exposes seven tools (`verify_bundle` and `replay_support` are new after v0.122.0), each annotated `readOnlyHint: true`, `destructiveHint: false`,
+It exposes seven tools (`verify_bundle` and `replay_support` are new in v0.124.0), each annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`:
 
 | Tool | Gives the client |

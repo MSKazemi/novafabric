@@ -57,3 +57,17 @@ def upstream_url_error(url: str) -> str | None:
         "has a host or port that does not parse (percent-encode a password that "
         "holds '#', '/', '?' or '['); URL not shown"
     )
+
+
+def failure_text(exc: BaseException) -> str:
+    """*exc* as text to answer, record and log for a forwarded request that failed.
+
+    An error raised while the request is being written quotes what it refused,
+    which can be a client's header value (``Illegal header value b'...'``), so its
+    own words are left out.
+    """
+    import httpx
+
+    if isinstance(exc, (httpx.LocalProtocolError, UnicodeError)):
+        return f"the request could not be sent; check its headers ({type(exc).__name__})"
+    return str(exc) or type(exc).__name__

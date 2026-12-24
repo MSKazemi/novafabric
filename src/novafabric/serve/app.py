@@ -11034,9 +11034,8 @@ def create_app(
             records = await asyncio.get_running_loop().run_in_executor(
                 run_reads, copy_context().run, exporter.export, from_dt, to_dt
             )
-            incomplete = sum(
-                1 for r in records if "not_examined" in r or "manifest_error" in r
-            )
+            partial = ("not_examined", "manifest_error", "capture_incomplete")
+            incomplete = sum(1 for r in records if any(key in r for key in partial))
             return {
                 **({"incomplete_records": incomplete} if incomplete else {}),
                 "ok": True,

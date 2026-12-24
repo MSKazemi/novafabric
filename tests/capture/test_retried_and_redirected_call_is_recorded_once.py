@@ -40,11 +40,19 @@ RUN_ID = "01HXTEST000000000000000000"
 BODY = b'{"model":"m","messages":[]}'
 
 
+#: Values under parameter names no mask lists, and one it does.
+_UNLISTED = ("one-time" + "-ticket-value", "scoped" + "-credential-value")
+_SENT_QUERY = (
+    f"?ticket={_UNLISTED[0]}&x-goog-credential={_UNLISTED[1]}&sig=abc#state={_UNLISTED[0]}"
+)
+
+
 class _Handler(BaseHTTPRequestHandler):
     """``/v1/flaky`` 503 then 200, ``/v1/down`` always 503, ``/v1/drop`` closes the
     first connection unanswered, ``/v1/moved`` 307 to ``/v1/ok``, ``/v1/gone`` 307
     to ``/v1/down``. ``/v1/away`` 307 to ``other`` (a second server), with a
-    password and a signature in the URL; ``/v1/far`` 307 to ``other``'s
+    password, a query and a fragment in the URL; ``/v1/here`` 307 to ``/v1/ok`` with
+    the same query; ``/v1/far`` 307 to ``other``'s
     ``/v1/moved``, so the chain has two hops there."""
 
     protocol_version = "HTTP/1.1"
@@ -56,7 +64,7 @@ class _Handler(BaseHTTPRequestHandler):
         first = self.path not in self.seen
         self.seen.append(self.path)
         away = {
-            "/v1/away": self.other.replace("//", "//user:" + "pw@") + "/v1/flaky?sig=" + "abc",
+            "/v1/away": self.other.replace("//", "//user:" + "pw@") + "/v1/flaky" + _SENT_QUERY,
             "/v1/far": self.other + "/v1/moved",
         }.get(self.path)
         if self.path == "/v1/drop" and first:
@@ -67,6 +75,8 @@ class _Handler(BaseHTTPRequestHandler):
             status = 503
         elif self.path in ("/v1/moved", "/v1/gone"):
             status, location = 307, "/v1/ok" if self.path == "/v1/moved" else "/v1/down"
+        if self.path == "/v1/here":
+            status, location = 307, "/v1/ok" + _SENT_QUERY
         if away is not None:
             status, location = 307, away
         self.send_response(status)
@@ -90,6 +100,12 @@ class _Capture:
         path = self._dir / name
         text = path.read_text() if path.exists() else ""
         return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+    def written(self) -> str:
+        """Everything recorded, both streams."""
+        return json.dumps(
+            self._lines("network_events.jsonl") + self._lines("model-calls.jsonl")
+        )
 
     def calls(self) -> list[str]:
         return [r["status"] for r in self._lines("model-calls.jsonl")]
@@ -232,17 +248,18 @@ def test_requests_redirect_followed_by_hand_records_each_hop(tmp_path: Path) -> 
 
 
 #: ``/v1/away`` sends the call to the other server, which answers 503 then 200.
-_MASKED = "/v1/flaky?sig=[REDACTED:url-credential]"
+#: A hop is recorded without its query and fragment.
+_HOP = "/v1/flaky"
 
 
 def test_requests_redirect_to_another_host_lists_it(tmp_path: Path) -> None:
-    """One call record; the other host gets one event, retry included, with the
-    URL's password and signature masked as in every network event."""
+    """One call record; the other host gets one event, retry included, without the
+    URL's password, query and fragment."""
     with _captured(tmp_path) as cap:
         session = _session(max_retries=_retry())
         assert session.post(cap.base + "/v1/away", data=BODY).status_code == 200
         assert cap.calls() == ["success"]
-        assert cap.network() == [("/v1/away", 200), (cap.other + _MASKED, 200)]
+        assert cap.network() == [("/v1/away", 200), (cap.other + _HOP, 200)]
 
 
 def test_requests_lists_every_hop_off_the_asked_host(tmp_path: Path) -> None:
@@ -326,10 +343,25 @@ def test_followed_redirect_lists_every_hop_off_the_asked_host(
 
 
 @pytest.mark.parametrize("post", _CLIENTS)
-def test_followed_redirect_masks_the_credentials_in_a_hop(tmp_path: Path, post: Any) -> None:
+def test_followed_redirect_records_a_hop_without_its_query(tmp_path: Path, post: Any) -> None:
     with _captured(tmp_path) as cap:
         assert post(cap.base + "/v1/away") == 200
-        assert cap.network() == [("/v1/away", 200), (cap.other + _MASKED, 200)]
+        assert cap.network() == [("/v1/away", 200), (cap.other + _HOP, 200)]
+        assert not any(value in cap.written() for value in _UNLISTED)
+
+
+def _requests_post(url: str, follow: bool = True) -> int:
+    return _session().post(url, data=BODY, allow_redirects=follow).status_code
+
+
+@pytest.mark.parametrize("post", [_requests_post, _manager_post])
+def test_requests_and_pool_manager_record_a_hop_without_its_query(
+    tmp_path: Path, post: Any,
+) -> None:
+    with _captured(tmp_path) as cap:
+        assert post(cap.base + "/v1/away") == 200
+        assert cap.network()[-1] == (cap.other + _HOP, 200)
+        assert not any(value in cap.written() for value in _UNLISTED)
 
 
 @pytest.mark.parametrize("post", _CLIENTS)
@@ -391,6 +423,17 @@ def test_urllib3_pool_manager_redirect_to_an_unreachable_host_lists_it(
         with pytest.raises(urllib3.exceptions.MaxRetryError):
             _manager_post(cap.base + "/v1/far")
         assert cap.network() == [("/v1/far", 307), ("http://127.0.0.1:1/v1/moved", 599)]
+
+
+def test_urllib3_pool_manager_records_a_followed_model_host_without_its_query(
+    tmp_path: Path,
+) -> None:
+    """Such a hop is a call of its own: neither its record nor its event keeps the query."""
+    with _captured(tmp_path) as cap:
+        assert _manager_post(cap.base + "/v1/here") == 200
+        assert cap.calls() == ["success", "success"]
+        assert cap.network() == [("/v1/here", 307), ("/v1/ok", 200)]
+        assert not any(value in cap.written() for value in _UNLISTED)
 
 
 def test_urllib3_pool_manager_outside_the_registry_lists_nothing(tmp_path: Path) -> None:

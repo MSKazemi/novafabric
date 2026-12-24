@@ -76,6 +76,14 @@ _REPLAY_OF_LINE = re.compile(r"^replay_of_run_id:[ \t]+['\"]?([^'\"\r\n]+)", re.
 #: The files of a replay output that is not a replay capsule.
 _REPORT_FILES = {"replay_result.yaml", "dry_run_report.txt"}
 
+#: Where the registry and the metadata database keep a run id.
+_REGISTRY_RUN_IDS = (
+    ("lineage_edges", "capsule_run_id"),
+    ("lineage_nodes", "first_seen_capsule_run_id"),
+    ("runs_cache", "run_id"),
+)
+_METADATA_RUN_IDS = (("runs", "run_id"), ("capsules", "run_id"), ("signatures", "run_id"))
+
 
 @dataclass(frozen=True)
 class GraphEntry:
@@ -87,6 +95,28 @@ class GraphEntry:
     resolved: str
     #: ``str()`` of the manifest ``run_id``; the directory name when there is none.
     run_id: str
+    #: False when the manifest does not say which run it has, so *run_id* is only the
+    #: directory name and rows may be stored under another id.
+    run_id_known: bool = True
+
+
+def _states_run_id(capsule_path: Path, run_id: str) -> bool:
+    """Whether the manifest of *capsule_path* parses and gives *run_id*.
+
+    A damaged one does not count, even if its text shows an id: that text is not
+    enough to delete rows by, nor to call the erasure complete.
+    """
+    for name in ("capsule.yaml", "capsule.json"):  # the second is the older name
+        manifest = capsule_path / name
+        if not os.path.lexists(manifest):
+            continue
+        try:
+            text = read_capsule_member_or_none(manifest, operation="capsule delete")
+        except OSError:
+            return False
+        # U+FFFD stands for bytes that could not be decoded.
+        return "\ufffd" not in run_id and manifest_run_id(_parsed(text or "")) == run_id
+    return False
 
 
 def graph_entry(capsule_path: Path) -> GraphEntry:
@@ -100,7 +130,8 @@ def graph_entry(capsule_path: Path) -> GraphEntry:
         run_id = recorded_run_id(capsule_path)
     except YamlLimitError:  # ingest refuses such a manifest too
         run_id = None
-    return GraphEntry(capsule_path, resolved, run_id or capsule_path.name)
+    run_id = run_id or capsule_path.name
+    return GraphEntry(capsule_path, resolved, run_id, _states_run_id(capsule_path, run_id))
 
 
 def _spool_holds_events(directory: Path) -> bool:
@@ -168,6 +199,10 @@ def _copy_stores() -> list[str]:
     return left
 
 
+def _postgres_metadata() -> bool:
+    return os.environ.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres"
+
+
 def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> list[str]:
     """Stores that may still hold the run after a local purge.
 
@@ -183,9 +218,9 @@ def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> l
     """
     env = os.environ
     left: list[str] = list(kept)
-    postgres = env.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres"
-    if postgres and not metadata_rows_removed:
-        left.append("postgresql-metadata-store")
+    store = "postgresql-metadata-store"
+    if _postgres_metadata() and not metadata_rows_removed and store not in left:
+        left.append(store)
     # The Postgres registry (a server's, or a `nova migrate-to-postgres` copy)
     # holds the lineage tables. A DSN alone counts: the copy outlives the setting.
     backends = ("NOVAFABRIC_BACKEND", "NOVAFABRIC_SERVER_BACKEND")
@@ -447,6 +482,18 @@ def _listed_elsewhere(conn: sqlite3.Connection, run_id: str, entry: GraphEntry) 
     return bool(row and row[0]) and str(Path(row[0]).resolve()) != entry.resolved
 
 
+def _holds_rows(conn: sqlite3.Connection, columns: Iterable[tuple[str, str]]) -> bool:
+    """Whether a (table, run-id column) of *columns* that exists has a row of any run."""
+    present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    return any(
+        conn.execute(
+            f"SELECT 1 FROM {table} WHERE {column} IS NOT NULL LIMIT 1"  # noqa: S608
+        ).fetchone()
+        for table, column in columns
+        if table in present
+    )
+
+
 def _would_remove(
     conn: sqlite3.Connection,
     remove: Callable[[sqlite3.Connection, str], None],
@@ -545,6 +592,10 @@ def drop_derived_rows(
     :func:`not_erased`: the erasure is then incomplete. For the knowledge graph,
     which is not searched, that means it *may* hold the run.
 
+    The same goes for the capsule's own manifest (``graph.run_id_known``): only the
+    rows of *run_id* and the directory name go then, and each store that still has
+    rows of any run is named, because they may be this one's.
+
     Raises on any failure, so the caller keeps the capsule and can retry. The
     graph is purged first, before any database is write-locked, because that call
     can wait many seconds. No SQLite delete is committed until every database has
@@ -570,6 +621,7 @@ def drop_derived_rows(
         kept: set[str] = set()
         doubt: dict[str, list[str]] = {}
         remains: list[str] = []
+        unsure = not graph.run_id_known
         has_graph = any(path.exists() for path in _by_graph([graph]))
         if registry is not None or metadata is not None or has_graph:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
@@ -580,7 +632,7 @@ def drop_derived_rows(
         if in_graph:
             forget_in_knowledge_graph([graph], known)
             set_ingest_tracked([graph], False)
-        if has_graph and graph.run_id in doubt:
+        if has_graph and (graph.run_id in doubt or unsure):
             remains.append("knowledge-graph")
         jobs = _existing(default_jobs_db_path())
         running = False
@@ -596,14 +648,20 @@ def drop_derived_rows(
                     capsule_index.remove_run(registry, i)
                 if i not in kept:
                     remove_run_lineage(registry, i)
-            if _would_remove(registry, remove_run_lineage, doubt):
+            if _would_remove(registry, remove_run_lineage, doubt) or (
+                unsure and _holds_rows(registry, _REGISTRY_RUN_IDS)
+            ):
                 remains.append("local-lineage")
         if metadata is not None:
             for i in ids:
                 if i not in kept:
                     remove_run_rows(metadata, i)
-            if _would_remove(metadata, remove_run_rows, doubt):
+            if _would_remove(metadata, remove_run_rows, doubt) or (
+                unsure and _holds_rows(metadata, _METADATA_RUN_IDS)
+            ):
                 remains.append("local-metadata-store")
+        if unsure and _postgres_metadata():
+            remains.append("postgresql-metadata-store")  # rows it removed may not be all
         if cache is not None:
             forget_capsule(cache, capsule_path)
         records: list[str] = []
@@ -615,12 +673,15 @@ def drop_derived_rows(
         for conn in opened.values():
             conn.commit()
         if remains:
+            unclear = {name for names in doubt.values() for name in names}
+            if unsure:
+                unclear.add(graph.capsule_path.name)
             log.warning(
-                "capsule %s: rows of its run are kept in %s, because the manifest of %s "
+                "capsule %s: rows of its run may be kept in %s, because the manifest of %s "
                 "does not say which run it has",
                 graph.capsule_path.name,
                 ", ".join(remains),
-                ", ".join(sorted({name for names in doubt.values() for name in names})[:5]),
+                ", ".join(sorted(unclear)[:5]),
             )
         if left is not None:
             left.extend(remains + records)

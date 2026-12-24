@@ -58,7 +58,11 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric.compliance._retention import retention_ends
-from novafabric.compliance.export._seal_guard import ReportSeal, report_view
+from novafabric.compliance.export._seal_guard import (
+    ReportSeal,
+    capture_incomplete_reason,
+    report_view,
+)
 from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits, _ReadBudget
 
 #: Log-retention floor: Art. 19(1) (providers) and Art. 26(6) (deployers) — logs
@@ -409,12 +413,17 @@ class EuAiActExporter:
                 meta: dict[str, Any] = _bounded_yaml.safe_load(manifest_text or "") or {}
             except yaml.YAMLError:
                 meta = None  # type: ignore[assignment]
+            # A capture that stopped part way keeps the status it had reached, so
+            # the record says it beside that status.
+            reason = capture_incomplete_reason(capsule_dir)
+            incomplete = {"capture_incomplete": reason} if reason else {}
             if not isinstance(meta, dict):
                 # Listed, not dropped (review compliance-privacy-23): the run exists
                 # but its manifest cannot be read, which an Art. 12 log must show.
                 with report_view(capsule_dir) as (_view, seal):
                     records.append({
                         **_seal_labels(seal),
+                        **incomplete,
                         "run_id": capsule_dir.name,
                         "manifest_error": "capsule.yaml is not a readable YAML mapping",
                     })
@@ -442,6 +451,7 @@ class EuAiActExporter:
 
             records.append({
                 **_seal_labels(seal),
+                **incomplete,
                 **({"not_examined": not_examined} if not_examined else {}),
                 "run_id": meta.get("run_id", capsule_dir.name),
                 "created_at": meta.get("created_at"),

@@ -314,7 +314,8 @@ usually a status or country code, and is kept). A name is also read after an HTM
 
 - In a recorded request URL (`endpoint`, the network event `url`) any non-empty query value
   under these names is recorded as `[REDACTED:url-credential]`. A value a scanner rule
-  masks whole keeps that rule's name instead.
+  masks whole keeps that rule's name instead. The URL of a redirect hop is stricter: the
+  server chose it, so it is recorded without any query or fragment (works today).
 - In any other captured text, such as an exception message in `outputs/stderr.txt`, the
   `url-credential` rule (pack 0.12.0; `access_token` has its own rule) masks them after `?`,
   `&` or `#`. It reads a value up to the next `&`, `#`, space, quote, backslash, `<` or `>`,

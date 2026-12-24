@@ -2790,7 +2790,8 @@ Options:
   re-extraction of already-indexed capsules. A capsule directory that does
   not exist or cannot be listed exits `2` and changes nothing, rather than
   reading as "every capsule was deleted" and emptying the index.
-- `--capsule-dir` / `--db-path` — override the standard locations.
+- `--capsule-dir` / `--db-path` — override the standard locations. Both take a local path:
+  a URL (`postgresql://…`) exits `2` without printing it or creating anything.
 
 Guarantees (ADR-0204): only **post-redaction** capsule bytes are indexed, and
 the corpus is a strict subset of the secret scanner's targets
@@ -5107,10 +5108,10 @@ that still carries `metadata.capture_incomplete`. `nova verify` then prints
 `✗ incomplete capsule: ...` (not the "sealing is opt-in" hint) and exits 1.
 `nova capture` seals only a final manifest, but a capsule sealed some other way can carry the
 marker: `nova verify` then prints the seal checks, `Capture finished: FAIL` and
-`✗ incomplete capsule: ...`, and exits 1 however sound the seal is (**since v0.123.0**; v0.122.0 and
+`✗ incomplete capsule: ...`, and exits 1 however sound the seal is (**since v0.124.0**; v0.122.0 and
 earlier releases pass such a capsule). The exports judge the seal alone and still accept it;
 `nova assure` reports it as incomplete. `nova verify bundle.zip` fails an Evidence Bundle that
-holds such a capsule the same way, sealed or not (**since v0.123.0**; v0.122.0 and earlier releases
+holds such a capsule the same way, sealed or not (**since v0.124.0**; v0.122.0 and earlier releases
 pass it): it reads each capsule copy's `capsule.yaml` and signed manifest, prints
 `Capture finished: FAIL` with one `✗ run-capsule/...: incomplete capsule: ...` line per copy,
 and exits 1. A capture killed
@@ -7839,6 +7840,11 @@ AI, Official Journal of 24 July 2026) set those dates in place of 2 August 2026 
 The Art. 50 transparency duties are separate and kept 2 August 2026.
 
 **works today** — implemented in v0.33.0.
+
+A run whose capture stopped part way (`metadata.capture_incomplete`) is listed with the status it
+had reached and a `capture_incomplete` field saying that it did not finish; `--pretty` and
+`--output` also print a notice, and the HTTP endpoint counts it in `incomplete_records`. A capsule
+directory with record streams and no `capsule.yaml` is not listed.
 
 ```bash
 nova euaiact export --from 2026-01-01 --to 2026-06-30 --output euaiact-report.json
@@ -12018,6 +12024,11 @@ Which capsules "stay" is read from the `capsule.yaml` files of the deleted capsu
   and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
   delete for erasure: the kept rows are not removed later. Rows of a run that another capsule is
   known to have are that capsule's, and are not named.
+- The same holds when the **deleted capsule's own manifest** is missing, unreadable, damaged or
+  without a `run_id`, even if its text still shows one. Only the rows of its directory name are
+  removed. Each of these stores that still has rows of any run is then named, because they may be
+  this run's: other runs' rows cannot be told apart from them. To erase the run completely, repair
+  the manifest **before** you delete.
 - **Two stores that share one registry, metadata database or `NOVA_KG_PATH` graph** are not
   compared. Deleting a capsule from one store removes the rows of its `run_id` even when the other
   store holds a capsule with the same id. Give each store its own databases, or ingest the
@@ -12089,10 +12100,10 @@ store *may* hold the run's data. It is detected from:
 
 | Name under `not_erased` | Detected from |
 |---|---|
-| `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has |
+| `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has; or rows of any run, when the deleted capsule's own manifest does not say |
 | `local-metadata-store` | the same in the local metadata database |
 | `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
-| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres` |
+| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres` (a server delete that removed the run's rows there does not name it, unless the capsule's manifest does not say which run it has) |
 | `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set |
 | `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set |
 | `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set |

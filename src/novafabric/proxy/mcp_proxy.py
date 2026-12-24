@@ -69,7 +69,7 @@ from novafabric.proxy._relay import (
     browser_refusal,
     read_request_body,
 )
-from novafabric.proxy._url import redacted_url, upstream_url_error
+from novafabric.proxy._url import failure_text, redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
 
 _log = logging.getLogger(__name__)
@@ -932,7 +932,8 @@ class MCPHttpProxy:
         except httpx.HTTPError as exc:
             # Upstream unreachable. Synthesize a JSON-RPC error response so
             # the client gets something structured back.
-            error_body = self._unreachable(request_msg, f"upstream unreachable: {exc}",
+            error_body = self._unreachable(request_msg,
+                                           f"upstream unreachable: {failure_text(exc)}",
                                            started_at, t0)
             return 502, error_body, "application/json", []
 
@@ -1037,8 +1038,9 @@ class MCPHttpProxy:
             failure = exc
         except Exception as exc:  # noqa: BLE001 - recorded and logged, never silent
             failure = exc
-            _log.warning("mcp-proxy: relay to %s failed: %r", redacted_url(self._upstream_url), exc)
-        failure_text = (str(failure) or type(failure).__name__) if failure is not None else None
+            _log.warning("mcp-proxy: relay to %s failed: %s: %s",
+                         redacted_url(self._upstream_url), type(exc).__name__, failure_text(exc))
+        failed_with = failure_text(failure) if failure is not None else None
 
         if failure is not None and not streaming:
             prefix = (
@@ -1048,7 +1050,7 @@ class MCPHttpProxy:
             with self._flight_lock:
                 mine = not keep or self._flights.pop(id(flight), None) is not None
                 error_body = self._unreachable(
-                    request_msg, f"{prefix}: {failure_text}", started_at, t0, record=mine
+                    request_msg, f"{prefix}: {failed_with}", started_at, t0, record=mine
                 )
             sink.start(502, "application/json", [], len(error_body))
             sink.write(error_body)
@@ -1061,8 +1063,8 @@ class MCPHttpProxy:
         if streaming and isinstance(failure, httpx.TimeoutException):
             no_response = ("timeout", "UpstreamTimeout",
                            f"no bytes from the upstream for {self._upstream_timeout_s:g} s")
-        elif streaming and failure_text is not None:
-            no_response = ("error", "UpstreamError", failure_text)
+        elif streaming and failed_with is not None:
+            no_response = ("error", "UpstreamError", failed_with)
         elif client_gone:
             no_response = ("error", "ClientDisconnected",
                            "the client closed the connection mid-stream")

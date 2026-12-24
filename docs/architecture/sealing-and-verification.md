@@ -333,7 +333,7 @@ signer is not pinned. It also accepts an `export-manifest.json` from a batch exp
 `verify_bundle_archive`, so the dashboard and the CLI cannot disagree. That verdict also fails
 a capsule copy marked `metadata.capture_incomplete`, in its `capsule.yaml` or its signed
 manifest: the packaged files can be exactly the signed ones and still not be the whole run (since
-v0.123.0; v0.122.0 and earlier releases pass such a bundle). Its anchor is the
+v0.124.0; v0.122.0 and earlier releases pass such a bundle). Its anchor is the
 operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default
 `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`, PEM public keys), never a key in the request:
 `signer_trust` is `anchored`, `unanchored` (no list: consistency only), `untrusted` (fails)

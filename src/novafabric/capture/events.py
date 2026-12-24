@@ -35,6 +35,15 @@ def url_without_userinfo(url: str) -> str:
     return _USERINFO.sub(r"\1", url, count=1) if "@" in url else url
 
 
+def url_without_query(url: str) -> str:
+    """*url* without userinfo, query and fragment: what is kept of a redirect target.
+
+    A server writes a ``Location`` header, so its parameter names are not ours to
+    list: a one-time ticket or a signature can sit under any of them. Never raises.
+    """
+    return url_without_userinfo(url).partition("#")[0].partition("?")[0]
+
+
 _URL_CREDENTIAL_MARKER = "[REDACTED:url-credential]"
 
 
