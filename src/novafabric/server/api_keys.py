@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from novafabric._sqlite_util import add_column_if_missing
-from novafabric._stored_record import reading_stored_record, stored_json
+from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 
 if TYPE_CHECKING:
     # Annotation only. novafabric.server.auth imports PyJWT, which ships with the
@@ -451,16 +451,16 @@ def _maybe_touch_last_used(
         logger.debug("last_used_at not updated: %s", exc)
 
 
-def _stored_roles(text: Any) -> list[str] | None:
-    """The roles a row holds, or None unless they are a JSON list of strings.
+def _stored_roles(key_id: str, text: Any) -> list[str]:
+    """The roles a row holds. Raises :class:`StoredRecordError` unless a JSON list of strings.
 
     ``list()`` of another type would invent roles: the names of an object's members.
     """
-    try:
-        roles = stored_json(text, list)
-    except (ValueError, TypeError, RecursionError):
-        return None
-    return roles if all(isinstance(role, str) for role in roles) else None
+    with reading_stored_record("a stored API key", key_id):
+        roles: list[str] = stored_json(text, list)
+        if not all(isinstance(role, str) for role in roles):
+            raise TypeError("expected a list of role names")
+    return roles
 
 
 def verify_key(
@@ -515,8 +515,9 @@ def verify_key(
         ):
             return None
 
-        roles = _stored_roles(row["roles"])
-        if roles is None:
+        try:
+            roles = _stored_roles(key_id, row["roles"])
+        except StoredRecordError:
             logger.warning("API key %s refused: its stored roles cannot be read", key_id)
             return None
 
@@ -562,8 +563,7 @@ def list_keys(
     out: list[dict[str, Any]] = []
     for row in rows:
         d = dict(row)
-        with reading_stored_record("a stored API key", d["key_id"]):
-            d["roles"] = stored_json(d["roles"], list)
+        d["roles"] = _stored_roles(d["key_id"], d["roles"])
         out.append(d)
     return out
 
@@ -677,8 +677,8 @@ def rotate_key(
             raise RevokedKeyError(_already_rotated(key_id, pred["rotated_to"]))
         # Read before anything is written: the successor would copy the damage, and
         # its secret would be lost with the error.
+        role_list = _stored_roles(key_id, pred["roles"])
         with reading_stored_record("a stored API key", key_id):
-            role_list = stored_json(pred["roles"], list)
             if pred["expires_at"]:
                 datetime.fromisoformat(pred["expires_at"])
 

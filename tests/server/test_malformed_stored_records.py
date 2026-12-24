@@ -106,6 +106,7 @@ def _damage(seeded: Seeded, column: str, stored: str) -> None:
 CASES: list[tuple[Callable[[Api], Seeded], str, str, str]] = [
     (_api_key, "roles", NOT_JSON, "a stored API key"),
     (_api_key, "roles", f'{{"{MARKER}": 1}}', "a stored API key"),
+    (_api_key, "roles", '["reader", 5]', "a stored API key"),
     (_api_key, "expires_at", MARKER, "a stored API key"),
     (_capsule, "command_json", NOT_JSON, "a run in the runs index"),
     (_webhook, "event_types", NOT_JSON, "a stored webhook"),
@@ -162,7 +163,7 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
 DAMAGED_LISTS = [NOT_JSON, f'{{"{MARKER}": 1}}', f'"{MARKER}"', "null"]
 
 
-@pytest.mark.parametrize("stored", DAMAGED_LISTS)
+@pytest.mark.parametrize("stored", [*DAMAGED_LISTS, "[5]", '["reader", null]'])
 def test_a_damaged_api_key_does_not_block_the_others_or_its_own_revocation(
     home: Path,  # noqa: F811
     stored: str,
