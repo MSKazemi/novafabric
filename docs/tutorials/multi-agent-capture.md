@@ -126,7 +126,8 @@ subprocess.run(
 )
 ```
 
-Agent B's capsule records its parent run ID. The lineage graph shows the full tree:
+Once this is wired, Agent B's capsule will record its parent run ID and the lineage graph
+will show the full tree (**planned**; today neither happens for a plain `nova capture`):
 
 ```
 orchestrator run (A)
@@ -135,7 +136,7 @@ orchestrator run (A)
     └── reviewer run (D)      triggered by A
 ```
 
-And you can query: "show me everything that ran as part of orchestrator run A" —
+You will then be able to query: "show me everything that ran as part of orchestrator run A" —
 across all processes, all machines, all timing.
 
 The schema fields and env-var contract are shipped (ADR-0039); wiring them into the
