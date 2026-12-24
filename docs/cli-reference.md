@@ -346,7 +346,7 @@ no manifest and exits 0. `evidence completeness --coverage` reports what is miss
 runs on a damaged capsule.
 
 The commands above that do not verify the seal themselves, and `pii status`, the `kg` commands that
-take a capsule, `energy attest`, `eval inter-rater`, `eval contamination-check`, `eval offline`,
+take a capsule, `eval inter-rater`, `eval contamination-check`, `eval offline`,
 `comment list`, `comment thread` and the reading `provenance` commands, treat a broken seal like this:
 
 - **The signed manifest cannot be read** (a file or a link at `.seal`, no permission, or a damaged
@@ -366,6 +366,10 @@ take a capsule, `energy attest`, `eval inter-rater`, `eval contamination-check`,
   same warning once for each capsule.
 
 To know this the command reads every sealed file, so it takes longer on a large sealed capsule.
+
+`lineage emit-openlineage` and `energy attest` put out statements about the run, so they refuse a seal that
+does not verify, was removed or could not be checked, as the exports do: exit `2`, nothing written or sent.
+`lineage emit-openlineage` exits `1` when the signed manifest cannot be read.
 
 `lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
 `runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
@@ -4077,7 +4081,8 @@ nova lineage emit-openlineage <path> [--output TARGET] [--with-facets] [--otel-c
 
 Emit capsule runs as OpenLineage 2.0.2 events. If any capsule has a
 [damaged `capsule.yaml`](#empty-or-damaged-capsules-works-today), nothing is emitted and the
-command exits `1`.
+command exits `1`. If the seal of any capsule does not verify or was removed, nothing is emitted
+either: the command names each such capsule and exits `2` (works today).
 
 - `<path>` — a single capsule directory or a parent `runs/` directory (all capsules inside are emitted)
 - `--output, -o TARGET` — destination: `-` for stdout, an `http://...` URL, or a file path. A redirect from the URL is not followed: it is reported as a failed delivery, so give the final URL
@@ -4471,7 +4476,7 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | `digest_mismatch` | a file or `capsule.yaml` differs from what was sealed; `integrity_detail` names it | FAIL, exit `1` |
 | `seal_invalid` | the files match the envelope and the seal does not verify: signature, certificate, timestamp token, log entry, capsule id, recorded capture tampering, or a link or special file in the capsule. Also a [removed seal](architecture/sealing-and-verification.md#a-removed-seal) | FAIL, exit `1` |
 | `unbound_evidence` | the seal verifies but records no evidence digests at all (as older releases did), so it covers none of the files | FAIL, exit `1` |
-| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or the NovaSeal configuration cannot be used. Also a capsule **without a seal**, even one that was never sealed, when it is not known which log to search for a removed one: `novaseal.yaml` cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file, or there is an unknown key and no `merkle_db` | FAIL, exit `1` |
+| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or the NovaSeal configuration cannot be used. Also a capsule **without a seal**, even one that was never sealed, when it is not known which log to search for a removed one: `novaseal.yaml` cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file, or there is an unknown key that may be a misspelt `merkle_db` or `previous_merkle_dbs` | FAIL, exit `1` |
 
 A seal that verifies is **not** proof of who sealed: anyone can seal a capsule with their own key. `signer_trust` (the `Signer:` line) is `self-asserted` unless an anchor configured in `novaseal.yaml` vouches for the signer (`local-ca-pinned`, `ca-anchored`), and `not_checked` when no seal verified. When `novaseal.yaml` sets `ca_bundle`, a seal whose signer that chain does not vouch for is `seal_invalid`; an unsealed capsule is still not failed. Other files derived after sealing (such as a C2PA manifest) do not fail. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
 
@@ -16462,7 +16467,8 @@ Options: `--rapl-base PATH` — read RAPL counters from this sysfs base instead 
 
 ### nova energy attest
 
-A missing, empty or damaged capsule exits `2` and writes nothing (works today).
+A missing, empty or damaged capsule exits `2` and writes nothing, and so does one whose seal does
+not verify or was removed (works today).
 
 Write one `EnergyReceipt` per action into `energy-receipts.jsonl` for a captured capsule.
 The degrade-safe default emits honest `unavailable` receipts; Slurm `sacct ConsumedEnergyRaw`

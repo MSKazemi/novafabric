@@ -93,6 +93,7 @@ def attest(
 
     Job-level receipts already in the capsule (the SLURM runner's) are kept.
     A sealed capsule takes no new file: give --output a path outside it.
+    A capsule whose seal was removed or does not verify is refused (exit 2).
     ``energy verify`` and ``energy report`` read only the file in the capsule.
     """
     if not capsule_dir.is_dir():
@@ -103,7 +104,12 @@ def attest(
         "nova energy attest",
         code=2,
         records=_ATTEST_STREAMS,
+        seal_checked=True,
     )
+    from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse  # noqa: PLC0415
+
+    # Receipts are statements about the run: none over a seal that was removed or fails.
+    seal_is_valid_or_refuse(capsule_dir)
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, "energy-receipts.jsonl")
     base = rapl_base or Path("/sys/class/powercap")

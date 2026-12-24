@@ -118,11 +118,13 @@ def say_broken_seal(capsule_dir: Path, *, run_log: ConfiguredLog | None = None) 
     This reads every sealed file. *run_log* is one read of the NovaSeal log for a command
     that checks many capsules.
     """
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        seal_verdict_for_reading,
+    )
 
     if not capsule_dir.is_dir():
         return False
-    verdict = seal_verdict(capsule_dir, run_log=run_log)
+    verdict = seal_verdict_for_reading(capsule_dir, run_log=run_log)
     if verdict.coverage != "invalid":
         return False
     say_seal_finding(

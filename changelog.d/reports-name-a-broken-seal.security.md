@@ -4,7 +4,7 @@ section: Security
 
 - **Reports that do not verify the seal say when it does not verify** (works today). `nova cost estimate`,
   `nova graph agent`, `nova media list`, `nova memory`, `nova lineage import`, `nova pii status`,
-  `nova energy`, `nova kg`, `nova eval offline`, `nova comment list`,
+  `nova energy report`, `nova kg`, `nova eval offline`, `nova comment list`,
   `nova provenance show` and others read a capsule edited after sealing without a word. They now name the
   finding on stderr; the report and its exit code stay. `nova energy verify` (exit `3`),
   `nova eval contamination-check` (exit `4`) and `nova provenance verify --strict` (exit `1`) no longer pass

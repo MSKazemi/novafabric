@@ -28,8 +28,7 @@ section: Fixed
   `build_art12_report`, the OTLP export and the MLflow link. A Ray report rejects such a capsule, and it
   cannot become a regression case. `nova eval run` and `POST /api/eval/run` do not pass it. The evidence
   gate, which never passed it, now gives this reason. Not changed: the NIS2, Annex IV and HIPAA reports,
-  `nova euaiact export`, `nova evidence completeness`, `nova lineage emit-openlineage` and
-  `nova energy attest` are still written, and a mocked replay, a new score, `nova diff` and run lists do not
+  `nova euaiact export` and `nova evidence completeness` are still written, and a mocked replay, a new score, `nova diff` and run lists do not
   refuse it for this reason. `docs/novaseal-configuration.md` has the list.
   **What may change for you:** on such a host capsules that were never sealed are refused too, because
   nothing tells the two apart. Correct `novaseal.yaml` first. Hosts without one are not affected.

@@ -392,7 +392,7 @@ def test_a_log_whose_place_is_known_is_searched_despite_an_unknown_key(
     if known_by == "merkle_db":
         host.config.write_text(host.config.read_text() + "crl_strct: true\n")
     else:
-        _misspell(host)
+        _misspell(host, "crl_strct")
         monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(host.log))
     assert check_integrity(host.stripped).state == "seal_invalid"
     assert _refusal(host.stripped) == "seal_removed"
