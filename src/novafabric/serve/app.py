@@ -3496,8 +3496,8 @@ def create_app(
             ).fetchone()[0]
             evals = conn.execute(
                 "SELECT suite_name, passed, score_json, run_at "
-                "FROM eval_results WHERE asset_id = ? ORDER BY run_at DESC "
-                "LIMIT ?",
+                "FROM eval_results WHERE asset_id = ? "
+                "ORDER BY run_at DESC, rowid DESC LIMIT ?",
                 (asset_id, eval_limit),
             ).fetchall()
             asset["eval_results"] = [
@@ -3586,7 +3586,8 @@ def create_app(
 
             rows = conn.execute(
                 "SELECT id, suite_name, passed, score_json, run_at "
-                "FROM eval_results WHERE asset_id = ? ORDER BY run_at DESC LIMIT ?",
+                "FROM eval_results WHERE asset_id = ? "
+                "ORDER BY run_at DESC, rowid DESC LIMIT ?",
                 (asset_id, limit),
             ).fetchall()
         finally:
@@ -3683,7 +3684,8 @@ def create_app(
             ).fetchone()[0]
             evals = conn.execute(
                 "SELECT suite_name, passed, score_json, run_at "
-                "FROM eval_results WHERE asset_id = ? ORDER BY run_at DESC LIMIT ?",
+                "FROM eval_results WHERE asset_id = ? "
+                "ORDER BY run_at DESC, rowid DESC LIMIT ?",
                 (asset["id"], eval_limit),
             ).fetchall()
             asset["eval_results"] = [

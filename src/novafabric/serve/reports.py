@@ -678,7 +678,7 @@ def report_eval_regression(
         if suite:
             sql += " AND suite_name = ?"
             params.append(suite)
-        sql += " ORDER BY run_at DESC LIMIT 500"
+        sql += " ORDER BY run_at DESC, rowid DESC LIMIT 500"
         rows = _read_rows(db_path, sql, params)
         import json as _json
         out = []
@@ -808,13 +808,15 @@ RELEASE_COMPARISON_COLS = [
     "suite_name", "score_a", "score_b", "delta", "regression", "evaluated", "reason",
 ]
 
-#: The newest result of each suite for one version (SQLite takes the bare columns
-#: from the row holding the MAX).
+#: The newest result of each suite for one version. Results can share a ``run_at``
+#: (``eval/runner.py``); the one stored last is then the newest, as for the promote gate.
 _LATEST_PER_SUITE_SQL = (
-    "SELECT suite_name, score_json, MAX(run_at) FROM eval_results "
-    "WHERE CASE WHEN json_valid(score_json) "
-    "THEN json_extract(score_json, '$.novafabric_version') END = ? "
-    "GROUP BY suite_name"
+    "SELECT suite_name, score_json FROM ("
+    "SELECT suite_name, score_json, ROW_NUMBER() OVER ("
+    "PARTITION BY suite_name ORDER BY run_at DESC, rowid DESC) AS age "
+    "FROM eval_results WHERE CASE WHEN json_valid(score_json) "
+    "THEN json_extract(score_json, '$.novafabric_version') END = ?"
+    ") WHERE age = 1"
 )
 
 
