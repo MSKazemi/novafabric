@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  frameStats, median, missingMetrics, percentile, slowestInteraction, summarize, toTable, type Sample,
+  frameStats, median, missingMetrics, percentile, RequestLedger, slowestInteraction, summarize, toTable, type Sample,
 } from '../live/perf-report';
 
 const ms = (metric: string, value: number): Sample => ({ metric, unit: 'ms', worse: 'higher', value });
@@ -48,5 +48,30 @@ describe('dashboard performance report', () => {
     expect(table).toContain('| click | ms | 1 | 30 | 30 | 30 |');
     expect(table).toMatch(/NOT_RUN[\s\S]*- pan:/);
     expect(table).not.toMatch(/budget|within|over/i);
+  });
+
+  it('counts what ended, without what the cache or a stream gave', () => {
+    const page = new RequestLedger();
+    for (const id of ['app', 'font', 'runs']) page.started(id, `/${id}`);
+    page.redirected(100);
+    page.fromCache('font');
+    page.isStream('runs');
+    expect([page.ended('app', 500), page.ended('font', 0), page.ended('runs', 9), page.ended('other', 9)])
+      .toEqual([true, true, false, false]);
+    expect([page.requests, page.bytes, page.openUrls()]).toEqual([2, 600, []]);
+  });
+
+  it('closes a worker script whose end another session was told of', () => {
+    const cold = new RequestLedger();
+    cold.started('1', '/page.js');
+    cold.started('2', '/worker.js');
+    cold.endedElsewhere('/worker.js', 700);
+    expect([cold.requests, cold.bytes, cold.openUrls()]).toEqual([1, 700, ['/page.js']]);
+    expect(cold.ended('2', 700)).toBe(false); // told late: not counted again
+
+    const warm = new RequestLedger();
+    warm.started('3', '/worker.js');
+    warm.endedElsewhere('/worker.js', 0);
+    expect([warm.requests, warm.openUrls()]).toEqual([0, []]);
   });
 });

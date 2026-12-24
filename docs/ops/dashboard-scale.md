@@ -371,7 +371,8 @@ It prints the machine's facts and a table with the median, the 95th percentile a
 
 `test-results/perf/dashboard-perf.json` holds the same numbers. **No number has a pass mark:**
 they are times of one machine. The run fails only when something could not be measured, and lists
-that as NOT_RUN. Headless Chromium draws WebGL in software, so the topology frame rate is not
+that as NOT_RUN. In a browser that cannot draw the topology graph it reads "not measured: no WebGL".
+Headless Chromium draws WebGL in software, so the topology frame rate is not
 that of a machine with a GPU. `NOVA_PERF_RUNS`, `NOVA_PERF_GRAPH_NODES` and `NOVA_PERF_REPEATS`
 change the sizes (`NOVA_PERF_RUNS=1000000` for a million runs).
 
