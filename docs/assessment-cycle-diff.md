@@ -24,13 +24,14 @@ Path("q2.json").write_text(json.dumps(signed_q2))
 
 ## Compare two cycles from the command line
 
-Put the Evidence Bundles of each cycle in a directory of their own, and give the public key you
-already trust:
+Put the Evidence Bundles of each cycle in a directory of their own, and give the public keys you
+already trust: one for the cycle files and one for the bundles. A key counts only for the use you
+give it for; if one signer signed both, give its key twice.
 
 ```bash
 nova diff --cycles q1.json q2.json \
   --previous-bundles q1-bundles/ --current-bundles q2-bundles/ \
-  --public-key signer.pub.pem
+  --public-key signer.pub.pem --bundle-key signer.pub.pem
 ```
 
 For two synthetic quarters, where the second adds a tool, revokes a permission and has a new
@@ -76,23 +77,44 @@ results, remediations and per-control coverage. Controls are identifiers only; d
 a standard's text. Leave a section out when you do not know it: it is reported as not
 inventoried, never as unchanged.
 
+`period_start` and `period_end` are moments, both included. Every run in a listed bundle has to
+start and finish between them, by the times its signed `capsule.yaml` records. To cover all of
+31 March, end the period at `2026-03-31T23:59:59.999999Z`, not at `2026-03-31T00:00:00Z`.
+
+A signed cycle file leaves out every field you did not set, and `sign_cycle` refuses a manifest
+too large to be read back.
+
 ## What is reported
 
 - **Changes:** added or removed items, changed permissions, models, digests and outcomes,
   and new failures.
 - **Gaps:** missing or unknown control coverage, expected third-party reports that are not
-  there, failures without an open remediation, and dropped failing cases.
+  there or have no digest, a report the earlier cycle expected and the later one neither expects
+  nor supplies (`expected_report_dropped`), failures without an open remediation, and dropped
+  failing cases.
 - **Unknown or not comparable:** missing sections or values, a different standard or
   control-map version (controls are then not compared), a control ID that only one cycle lists
   (`not_comparable`, never reported as added, removed or unchanged), results no bundle backs, a bundle
-  reused from the earlier cycle, overlapping periods, and one cycle ID in both files
-  (`same_cycle_id_in_both`).
+  reused from the earlier cycle, overlapping periods, one cycle ID in both files
+  (`same_cycle_id_in_both`), and the four in this table:
 
-No comparison is returned if either manifest or any bundle fails verification, a signer is
-not trusted, one of the keys you give is not an Ed25519 public key (even if another one verifies), the systems differ, or the cycles are out of order.
+  | Kind | Reported when |
+  |---|---|
+  | `previous_bundle_scope_limited`, `current_bundle_scope_limited` | A bundle says that it leaves out runs its producer listed, or that an operator picked its runs. One that holds every run its producer listed is not reported |
+  | `previous_seal_does_not_cover_everything`, `current_seal_does_not_cover_everything` | A bundle notes something its capsule's seal does not cover. `nova verify` prints the same notes |
+  | `report_reused_from_previous_cycle` | A third-party report has the digest of a report of the earlier cycle, under the same or another name |
+  | `time_between_periods_not_covered` | More than one second lies between the end of the earlier period and the start of the later one |
+
+No comparison is returned if either manifest or any bundle fails verification, any signature
+on a cycle file is not from a trusted cycle signer, a bundle holds a run outside its cycle's
+period or does not date one, a signer is not trusted, one of the keys you give is not an Ed25519
+public key (even if another one verifies), the systems differ, or the cycles are out of order.
+
+Text and JSON output write control characters in names as escapes.
 
 ## Limits
 
 The inventories are what the signer declared. Only an evaluation result's `run_id` is
 checked against the runs the bundles sign; its outcome is not re-derived. A `third_party`
-source label is also a declaration, not proof of an external test.
+source label is also a declaration, not proof of an external test. A bundle names no system,
+so nothing checks that a listed bundle comes from the system the cycle describes.

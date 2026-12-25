@@ -8,6 +8,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
 
+from novafabric._stored_record import reading_stored_record, stored_json
 from novafabric.registry.service import get_asset
 from novafabric.registry.store import get_connection, init_schema
 
@@ -38,7 +39,8 @@ def run_evals(
     # Pin the asset version actually resolved (not the caller's ref, which may be
     # "latest" or a normalized alias).
     pinned_asset_version = str(asset["version"])
-    spec_data = json.loads(asset["spec_json"])
+    with reading_stored_record("a stored asset spec", f"{agent_name}@{pinned_asset_version}"):
+        spec_data = stored_json(asset["spec_json"], dict)
     # `spec:` is optional for most asset types and is then stored as null.
     eval_suite_names: list[str] = (spec_data.get("spec") or {}).get("evals", [])
 

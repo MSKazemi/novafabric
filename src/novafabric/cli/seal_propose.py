@@ -8,17 +8,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
 import sqlite3
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.text import Text
 
 from novafabric import _paths as _nf_paths
+from novafabric._oneline import visible_text
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import (
     policy_db_to_read,
@@ -43,10 +48,83 @@ from novafabric.promote.predicates import (
     validate_predicate,
     verify_promote_envelope,
 )
-from novafabric.promote.verifier import ReplacedDecision, replaced_decisions, verify_sod
+from novafabric.promote.verifier import (
+    ReplacedDecision,
+    replaced_decisions,
+    signed_object,
+    verify_sod,
+)
 
 console = Console()
 err_console = Console(stderr=True)
+
+
+def _shown(value: object) -> str:
+    """*value* literally and without a line break: each is spelled as its escape.
+
+    For text that someone else signed. ``safe`` alone keeps newlines, so a field could
+    add a line that reads like one of this command.
+    """
+    return escape(visible_text(value))
+
+
+def _print_under(head: Text, value: object, *, to: Console) -> None:
+    """Print *head* and then *value*, which wraps under itself and never under *head*.
+
+    Wrapped at the edge of the terminal, padding in a signed text could put words of its
+    choice at the start of a line.
+    """
+    for row in _rows(visible_text(value), max(to.width - head.cell_len, 20)):
+        to.print(head + Text(row), soft_wrap=True)
+        head = Text(" " * head.cell_len)
+
+
+def _rows(text: str, width: int) -> list[str]:
+    """*text* in pieces that no terminal of *width* columns wraps again, cut after a space.
+
+    How wide a terminal draws a character outside ASCII depends on the terminal, so each
+    counts as two columns, the most that one gets. Such text may wrap early, never late.
+    """
+    rows, start = [], 0
+    while start < len(text):
+        used, end = 0, start
+        while end < len(text) and used + (columns := 1 if text[end].isascii() else 2) <= width:
+            used, end = used + columns, end + 1
+        if end < len(text):
+            end = text.rfind(" ", start, end) + 1 or end
+        rows.append(text[start:end])
+        start = end
+    return rows or [""]
+
+
+class _LogUnder(logging.Handler):
+    """Prints a warning of the log as the seal commands print signed text.
+
+    It can repeat stored text too. Without a handler Python writes it to stderr as it is.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            _print_under(Text("Warning: ", style="yellow"), self.format(record), to=err_console)
+        except Exception:  # noqa: BLE001 -- what logging does: a log line stops no command
+            self.handleError(record)
+
+
+@contextmanager
+def _log_under() -> Iterator[None]:
+    """Print the warnings of NovaFabric's log through :class:`_LogUnder` meanwhile."""
+    handler, logger = _LogUnder(logging.WARNING), logging.getLogger("novafabric")
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+
+
+def _print_field(label: str, value: object) -> None:
+    """Print one signed field of a proposal."""
+    _print_under(Text(f"  {label + ':':<15}"), value, to=console)
+
 
 seal_app = typer.Typer(
     help="NovaSeal cryptographic signing (init, propose, approve, verify).",
@@ -444,7 +522,7 @@ def seal_propose_cmd(
 
     console.print(f"[green]Proposal created:[/green] {proposal_uuid}")
     console.print(f"  capsule: {capsule_id}")
-    console.print(f"  proposer: {proposer_subject}")
+    console.print(f"  proposer: {_shown(proposer_subject)}")
     console.print(f"  policy version: {policy_version}")
     console.print(
         f"  Run [bold]nova seal approve {proposal_uuid} --capsule-id {capsule_id}[/bold] "
@@ -453,6 +531,7 @@ def seal_propose_cmd(
 
 
 @seal_app.command("approve")
+@_log_under()
 def seal_approve_cmd(
     proposal_uuid: str = typer.Argument(..., help="Proposal UUID to approve"),
     capsule_id: str = typer.Option(
@@ -505,26 +584,37 @@ def seal_approve_cmd(
             PROPOSAL_PAYLOAD_TYPE,
             trust=_promote_trust(ca_bundle, insecure_self_signed),
         )
-        proposal_pred = json.loads(proposal_payload)
     except typer.Exit:
         raise
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Error:[/red] Cannot read proposal envelope: {escape(exc)}")
+        _print_under(
+            Text("Error:", style="red") + Text(" Cannot read proposal envelope: "),
+            exc,
+            to=err_console,
+        )
         raise typer.Exit(code=1)
 
+    proposal_pred = signed_object(proposal_payload)
+    if proposal_pred is None:
+        err_console.print(
+            "[red]Error:[/red] the signed proposal is not a JSON object. Nothing was approved."
+        )
+        raise typer.Exit(code=1)
     if proposal_pred.get("capsule_id") != capsule_id:
         err_console.print(
-            "[red]Error:[/red] --capsule-id does not match the proposal: it was signed for "
-            f"{escape(repr(proposal_pred.get('capsule_id')))}. Nothing was approved."
+            "[red]Error:[/red] --capsule-id does not match the proposal. Nothing was approved."
+        )
+        _print_under(
+            Text("  it was signed for: "), repr(proposal_pred.get("capsule_id")), to=err_console
         )
         raise typer.Exit(code=1)
 
     console.print("\n[bold]Proposal details:[/bold]")
-    console.print(f"  capsule_id:   {proposal_pred.get('capsule_id')}")
-    console.print(f"  justification: {proposal_pred.get('justification')}")
-    console.print(f"  proposer:      {proposer_subject}")
-    console.print(f"  timestamp:     {proposal_pred.get('timestamp')}")
-    console.print(f"  target_env:    {proposal_pred.get('target_environment')}")
+    _print_field("capsule_id", proposal_pred.get("capsule_id"))
+    _print_field("justification", proposal_pred.get("justification"))
+    _print_field("proposer", proposer_subject)
+    _print_field("timestamp", proposal_pred.get("timestamp"))
+    _print_field("target_env", proposal_pred.get("target_environment"))
     console.print()
 
     # Confirm
@@ -543,7 +633,14 @@ def seal_approve_cmd(
         raise typer.Exit(code=1)
 
     # Build and validate approval predicate
-    approval_pred = build_approval_predicate(proposal_envelope, "approved", approver_subject)
+    try:
+        approval_pred = build_approval_predicate(proposal_envelope, "approved", approver_subject)
+    except (ValueError, RecursionError) as exc:
+        err_console.print(
+            "[red]Error:[/red] the proposal envelope has no canonical JSON (RFC 8785), so an "
+            "approval cannot name it. Nothing was approved."
+        )
+        raise typer.Exit(code=1) from exc
 
     from novafabric.promote.exceptions import PredicateValidationError
     try:
@@ -595,7 +692,7 @@ def seal_approve_cmd(
 
     console.print(f"[green]Approval recorded:[/green] {approval_uuid}")
     console.print(f"  capsule: {capsule_id}")
-    console.print(f"  approver: {approver_subject}")
+    console.print(f"  approver: {_shown(approver_subject)}")
     if log_uuid:
         console.print(f"  rekor log:  {log_uuid}")
     console.print(
@@ -677,6 +774,7 @@ def _parse_duration_hours(duration: str) -> int:
 
 
 @seal_app.command("verify")
+@_log_under()
 def seal_verify_cmd(
     capsule_id: str = typer.Argument(
         ..., help="Run id of the capsule to verify, or the capsule directory path"
@@ -738,11 +836,17 @@ def seal_verify_cmd(
         if result.bypass_used:
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
         if result.target_environment:
-            console.print(f"  signed for environment: {escape(result.target_environment)}")
+            _print_under(
+                Text("  signed for environment: "), result.target_environment, to=console
+            )
         _print_replaced(replaced)
         raise typer.Exit(code=0)
     else:
-        err_console.print(f"[red]SoD verification failed:[/red] {escape(result.message)}")
+        _print_under(
+            Text("SoD verification failed:", style="red") + Text(" "),
+            result.message,
+            to=err_console,
+        )
         _print_replaced(replaced)
         sys.exit(result.exit_code)
 
@@ -756,12 +860,16 @@ def _print_replaced(replaced: list[ReplacedDecision]) -> None:
                 "signed for another proposal)"
             )
         else:
-            what = f"{kept.decision} by {kept.approver_subject} at {kept.timestamp}"
+            what = kept.decision
+        # What the signer or a file name chose is never on a line that the terminal wraps.
         console.print(
-            f"  replaced approval {escape(kept.approval_uuid or 'without an id')}: {escape(what)}; "
-            f"proposal {escape(kept.proposal_uuid)}",
+            f"  replaced approval {_shown(kept.approval_uuid or 'without an id')}: {_shown(what)}",
             highlight=False, soft_wrap=True,
         )
+        _print_under(Text("    proposal:   "), kept.proposal_uuid, to=console)
+        if kept.decision is not None:
+            _print_under(Text("    signed by:  "), kept.approver_subject, to=console)
+            _print_under(Text("    signed at:  "), kept.timestamp, to=console)
 
 
 @seal_app.command("bypass")
@@ -947,7 +1055,7 @@ def seal_bypass_cmd(
 
     console.print(f"[green]Bypass created:[/green] {bypass_uuid}")
     console.print(f"  capsule:     {capsule_id}")
-    console.print(f"  authorized:  {authorized_by}")
+    console.print(f"  authorized:  {_shown(authorized_by)}")
     console.print(f"  valid until: {valid_until_str}")
     if log_uuid:
         console.print(f"  rekor log:   {log_uuid}")

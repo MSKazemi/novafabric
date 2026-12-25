@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -41,6 +42,7 @@ from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from novafabric._decode_error import without_document
+from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
 from novafabric.events.hygiene import redact_url, sanitize_stored_error
 from novafabric.events.model import EventType
@@ -181,6 +183,28 @@ def _get_conn(db_path: Path | None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     _ensure_schema(conn)
     return conn
+
+
+def _make_owner_only(db_path: Path | None) -> None:
+    """Close the registry DB to group and others, before a secret or a URL is written to it.
+
+    SQLite creates the file with the umask, often 0644. It gives a new ``-wal`` or ``-shm``
+    file the mode of the database; one that exists already keeps its own.
+    """
+    from novafabric.registry.store import get_db_path
+
+    database = (db_path or get_db_path()).resolve()
+    for path in (database, *(Path(f"{database}{end}") for end in ("-wal", "-shm"))):
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            if mode & 0o077:
+                os.chmod(path, mode & 0o700)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning(
+                "%s holds webhook secrets and stays open to other users: %s", path, exc
+            )
 
 
 def _now() -> datetime:
@@ -654,7 +678,8 @@ def _row_to_record(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d["secret_at_rest"] = "wrapped" if kek_ref else "plaintext"
     d["disabled"] = bool(d["disabled"])
     raw_types = d.get("event_types")
-    d["event_types"] = json.loads(raw_types) if raw_types else None
+    with reading_stored_record("a stored webhook", d.get("hook_id")):
+        d["event_types"] = stored_json(raw_types, list) if raw_types else None
     return d
 
 
@@ -692,6 +717,7 @@ def create_webhook(
     secret_part = secrets.token_urlsafe(_SECRET_BYTES)
 
     conn = _get_conn(db_path)
+    _make_owner_only(db_path)
     try:
         for _ in range(5):
             hook_id = secrets.token_urlsafe(6)
@@ -750,11 +776,17 @@ def create_webhook(
 
 
 def list_webhooks(
-    *, db_path: Path | None = None, limit: int | None = None, workspace: str | None = None
+    *,
+    db_path: Path | None = None,
+    limit: int | None = None,
+    workspace: str | None = None,
+    damaged: list[tuple[dict[str, Any], StoredRecordError]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return subscription metadata rows — never secrets or ciphertexts.
 
-    At most *limit*, of *workspace* only when it is given.
+    At most *limit*, of *workspace* only when it is given. A row that cannot be read raises
+    :class:`StoredRecordError`; with a *damaged* list it is added there instead, with no
+    event filter, and the other rows are returned.
     """
     conn = _get_conn(db_path)
     try:
@@ -765,7 +797,15 @@ def list_webhooks(
         ).fetchall()
     finally:
         conn.close()
-    return [_row_to_record(row) for row in rows]
+    if damaged is None:
+        return [_row_to_record(row) for row in rows]
+    records = []
+    for row in rows:
+        try:
+            records.append(_row_to_record(row))
+        except StoredRecordError as exc:
+            damaged.append((_row_to_record({**dict(row), "event_types": None}), exc))
+    return records
 
 
 def get_webhook(hook_id: str, *, db_path: Path | None = None) -> dict[str, Any]:
@@ -835,8 +875,18 @@ def update_webhook(
         changed["disabled"] = bool(disabled)
 
     conn = _get_conn(db_path)
+    if "url" in updates:
+        _make_owner_only(db_path)
     try:
         if updates:
+            if "event_types" not in updates:
+                # The answer holds the stored filter. One that cannot be read refuses the
+                # change here, before it is stored, and not after.
+                stored = conn.execute(
+                    f"SELECT {_HOOK_COLUMNS} FROM webhooks WHERE hook_id = ?", (hook_id,)
+                ).fetchone()
+                if stored is not None:
+                    _row_to_record(stored)
             updates["updated_at"] = _now().isoformat()
             assignments = ", ".join(f"{name} = ?" for name in updates)
             cur = conn.execute(

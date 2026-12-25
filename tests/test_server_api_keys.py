@@ -122,6 +122,21 @@ class TestKeyFormat:
         with pytest.raises(InvalidRoleError):
             create_key("alice@example.com", [], actor="test", db_path=db)
 
+    @pytest.mark.parametrize("workspace", ["", "  ", "\t\n"])
+    def test_create_refuses_a_blank_workspace_and_stores_nothing(
+        self, db: Path, _tmp_audit_log: Path, workspace: str
+    ) -> None:
+        from novafabric.server.api_keys import BlankWorkspaceError
+
+        with pytest.raises(BlankWorkspaceError, match="workspace name is empty"):
+            create_key("a", ["reader"], actor="test", workspace=workspace, db_path=db)
+        assert list_keys(db_path=db) == []
+        assert not _tmp_audit_log.exists()
+
+    def test_create_takes_a_workspace_that_does_not_exist_yet(self, db: Path) -> None:
+        _, record = create_key("a", ["reader"], actor="test", workspace="later", db_path=db)
+        assert record["workspace"] == "later"
+
 
 # ---------------------------------------------------------------------------
 # Hash-only storage: secret never persisted or logged
@@ -223,6 +238,38 @@ class TestVerifyKey:
     def test_revoke_unknown_key_raises(self, db: Path) -> None:
         with pytest.raises(KeyError):
             revoke_key("nosuchid", actor="test", db_path=db)
+
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            '{"admin": 1}', '"admin"', '["admin", 1]', '[["admin"]]', "[null]", "null", "1",
+            "admin", "", "[" * 100_000,
+        ],
+    )
+    def test_roles_that_are_not_a_list_of_strings_grant_nothing(
+        self, db: Path, stored: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        damaged, record = create_key("alice@x", ["admin"], actor="test", db_path=db)
+        other, _ = create_key("bob@x", ["reader"], actor="test", db_path=db)
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "UPDATE api_keys SET roles = ? WHERE key_id = ?", (stored, record["key_id"])
+        )
+        conn.commit()
+        conn.close()
+        with caplog.at_level("WARNING", logger="novafabric"):
+            assert verify_key(damaged, db_path=db) is None
+        assert record["key_id"] in caplog.text
+        assert damaged not in caplog.text
+        ctx = verify_key(other, db_path=db)
+        assert ctx is not None and ctx.roles == ["reader"]
+        # A refused key is not a used key.
+        conn = sqlite3.connect(str(db))
+        used = conn.execute(
+            "SELECT last_used_at FROM api_keys WHERE key_id = ?", (record["key_id"],)
+        ).fetchone()
+        conn.close()
+        assert used == (None,)
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +499,119 @@ class TestLastUsed:
         assert first is not None
 
 
+def _store(db: Path, key_id: str, column: str, value: str | bytes) -> None:
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        f"UPDATE api_keys SET {column} = CAST(? AS TEXT) WHERE key_id = ?", (value, key_id)
+    )
+    conn.commit()
+    conn.close()
+
+
+class TestStoredTimes:
+    """A time in a key row that cannot be read, or has no time zone to compare it by."""
+
+    BAD = ["soon", "", "2099-01-01T00:00:00"]
+
+    @pytest.mark.parametrize("stored", BAD)
+    @pytest.mark.parametrize("column", ["expires_at", "rotate_expires_at"])
+    def test_a_key_with_an_unreadable_end_is_refused(
+        self, db: Path, column: str, stored: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], column, stored)
+        with caplog.at_level("WARNING", logger="novafabric"):
+            assert verify_key(key, db_path=db) is None
+        assert record["key_id"] in caplog.text
+        assert key not in caplog.text
+
+    @pytest.mark.parametrize("stored", BAD)
+    def test_an_unreadable_last_use_refuses_no_key_and_is_replaced(
+        self, db: Path, stored: str
+    ) -> None:
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], "last_used_at", stored)
+        ctx = verify_key(key, db_path=db)
+        assert ctx is not None and ctx.roles == ["reader"]
+        used = list_keys(db_path=db)[0]["last_used_at"]
+        assert datetime.fromisoformat(used).tzinfo is not None
+
+    @pytest.mark.parametrize("stored", BAD)
+    def test_a_key_with_an_unreadable_expiry_is_not_rotated(
+        self, db: Path, stored: str
+    ) -> None:
+        from novafabric._stored_record import StoredRecordError
+
+        _, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], "expires_at", stored)
+        with pytest.raises(StoredRecordError):
+            rotate_key(record["key_id"], actor="test", db_path=db)
+        conn = sqlite3.connect(str(db))
+        rows = conn.execute("SELECT key_id, rotated_to FROM api_keys").fetchall()
+        conn.close()
+        assert rows == [(record["key_id"], None)]
+
+    @pytest.mark.parametrize(
+        ("column", "named"),
+        [
+            ("secret_sha256", False), ("revoked_at", False), ("owner", True), ("roles", True),
+            ("workspace", True), ("expires_at", True), ("rotate_expires_at", True),
+        ],
+    )
+    def test_a_key_with_a_field_that_is_not_text_is_refused_alone(
+        self, db: Path, column: str, named: bool, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """sqlite3 raises for the whole row, so this looked like a store that is down."""
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        other, _ = create_key("bob@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], column, b'["reader"]\xff')
+        caplog.clear()  # creating a key names it at INFO, which a logger left at that level keeps
+        with caplog.at_level("WARNING", logger="novafabric"):
+            assert verify_key(key, db_path=db) is None
+        assert (record["key_id"] in caplog.text) is named
+        assert verify_key(other, db_path=db) is not None
+
+    @pytest.mark.parametrize(
+        "column", ["owner", "roles", "workspace", "expires_at", "last_used_at", "rotated_to"]
+    )
+    def test_a_key_with_a_field_that_is_not_text_is_named_and_can_be_revoked(
+        self, db: Path, column: str
+    ) -> None:
+        from novafabric._stored_record import StoredRecordError
+        from novafabric.server.api_keys import key_workspace
+
+        _, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        key_id = record["key_id"]
+        _store(db, key_id, column, b"\xff")
+        with pytest.raises(StoredRecordError) as listed:
+            list_keys(db_path=db)
+        assert listed.value.__notes__ == [f"the record is {key_id!r}"]
+        if column != "last_used_at":
+            with pytest.raises(StoredRecordError):
+                rotate_key(key_id, actor="test", db_path=db)
+        workspace = key_workspace(key_id, db_path=db)
+        assert workspace is None if column != "workspace" else isinstance(workspace, str)
+        revoke_key(key_id, actor="test", db_path=db)
+        conn = sqlite3.connect(str(db))
+        rows = conn.execute("SELECT key_id, revoked_at IS NOT NULL FROM api_keys").fetchall()
+        conn.close()
+        assert rows == [(key_id, 1)]
+
+    def test_a_last_use_that_is_not_text_refuses_no_key_and_is_replaced(self, db: Path) -> None:
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], "last_used_at", b"\xff")
+        assert verify_key(key, db_path=db) is not None
+        used = list_keys(db_path=db)[0]["last_used_at"]
+        assert datetime.fromisoformat(used).tzinfo is not None
+
+    def test_a_time_in_another_zone_still_counts(self, db: Path) -> None:
+        key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
+        _store(db, record["key_id"], "expires_at", "2099-01-01T00:00:00+05:00")
+        assert verify_key(key, db_path=db) is not None
+        _store(db, record["key_id"], "expires_at", "2001-01-01T00:00:00+05:00")
+        assert verify_key(key, db_path=db) is None
+
+
 # ---------------------------------------------------------------------------
 # CLI rotate — nova server api-key rotate
 # ---------------------------------------------------------------------------
@@ -529,6 +689,17 @@ def _bearer(token: str) -> dict[str, str]:
 
 
 class TestAuthIntegration:
+    @pytest.mark.parametrize("workspace", ["", "  "])
+    def test_a_blank_workspace_is_a_400_and_no_key(self, tmp_path: Path, workspace: str) -> None:
+        resp = _client(tmp_path).post(
+            "/v0/api-keys",
+            json={"owner": "ci-bot", "roles": ["reader"], "workspace": workspace},
+            headers=_bearer(TEST_TOKEN),
+        )
+        assert resp.status_code == 400, resp.text
+        assert "workspace name is empty" in resp.json()["error"]["message"]
+        assert list_keys() == []
+
     def test_reader_key_can_hit_reader_route(self, tmp_path: Path) -> None:
         client = _client(tmp_path)
         key, _ = create_key("alice@example.com", ["reader"], actor="test")
@@ -640,6 +811,22 @@ class TestCli:
         key_id, _ = parse_key(key)  # type: ignore[misc]
         return key, key_id
 
+    @pytest.mark.parametrize("workspace", ["", "  "])
+    def test_create_with_a_blank_workspace_is_one_line_and_exit_1(
+        self, db: Path, workspace: str
+    ) -> None:
+        from novafabric.cli.main import app
+
+        result = runner.invoke(
+            app,
+            ["server", "api-key", "create", "--owner", "a", "--workspace", workspace,
+             "--db-path", str(db)],
+        )
+        assert result.exit_code == 1, result.output
+        assert result.stderr.startswith("the workspace name is empty"), result.stderr
+        assert KEY_PREFIX not in result.output
+        assert list_keys(db_path=db) == []
+
     def test_create_prints_key_once_with_warning(self, db: Path) -> None:
         from novafabric.cli.main import app
 
@@ -691,6 +878,25 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert key_id in result.output
         assert secret not in result.output
+
+    @pytest.mark.parametrize(
+        ("workspace", "shown"), [("", '""'), ("  ", '"  "'), (None, "—"), ("ml", "ml")]
+    )
+    def test_list_tells_a_blank_workspace_from_none(
+        self, db: Path, workspace: str | None, shown: str
+    ) -> None:
+        """An older release could store a blank name; its key must be findable."""
+        import sqlite3
+
+        from novafabric.cli.main import app
+
+        _, key_id = self._create(db)
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE api_keys SET workspace = ?", (workspace,))
+        result = runner.invoke(app, ["server", "api-key", "list", "--db-path", str(db)])
+        assert result.exit_code == 0, result.output
+        (row,) = [line for line in result.output.splitlines() if key_id in line]
+        assert row.split("│")[4][1:].rstrip() == shown
 
     def test_revoke_by_key_id(self, db: Path) -> None:
         from novafabric.cli.main import app

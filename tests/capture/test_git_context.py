@@ -126,6 +126,29 @@ def test_another_owner_is_not_determined(
     assert "exit code 128" in caplog.text
 
 
+@pytest.mark.parametrize("path", ["empty", "relative"])
+def test_without_a_usable_git_program_the_run_goes_on(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
+) -> None:
+    """No git on PATH, or only one that a relative entry finds inside the repository."""
+    program, mark = _trap(tmp_path)
+    (repo / "bin").mkdir()
+    shutil.copy(program, repo / "bin" / "git")
+    (tmp_path / "nothing").mkdir()
+    monkeypatch.setenv("PATH", "bin" if path == "relative" else str(tmp_path / "nothing"))
+    monkeypatch.chdir(repo)
+    assert (shutil.which("git") is None) is (path == "empty")
+    manifest = _capture(tmp_path, "run", "open('it-worked', 'w').close()")
+    assert (repo / "it-worked").exists()
+    assert "git" not in manifest
+    assert "no usable git program on PATH" in caplog.text
+    assert not mark.exists()
+
+
 def test_a_clean_tree_with_a_submodule_is_not_called_clean(
     tmp_path: Path, repo: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -69,6 +69,11 @@ from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._skipped_lines import count_skipped_lines
 from novafabric._sqlite_util import read_database
+from novafabric._stored_record import (
+    StoredRecordError,
+    reading_stored_text,
+    stored_json,
+)
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import (
     SEALED_DIRECTORY_REFUSAL,
@@ -149,6 +154,7 @@ from novafabric.serve.diff_limits import (
 )
 from novafabric.serve.diff_limits import max_diff_values as resolve_max_diff_values
 from novafabric.serve.diff_slots import DiffSlots
+from novafabric.serve.documented_refusals import documented_refusals
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
@@ -884,7 +890,7 @@ def _extract_score(raw: object) -> float | None:
         return None
     try:
         parsed = _json.loads(raw) if isinstance(raw, str) else raw
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if isinstance(parsed, (int, float)):
         return float(parsed)
@@ -1599,6 +1605,13 @@ def create_app(
     async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
+    # A stored record that does not parse: 422 with a fixed text. The parser's error,
+    # which can repeat what is stored, and the record's id are in the log only.
+    @app.exception_handler(StoredRecordError)
+    async def stored_record_refused(request: Request, exc: StoredRecordError) -> JSONResponse:
+        detail = client_error_text(exc, where="reading a stored record", message=str(exc))
+        return JSONResponse(status_code=422, content={"detail": detail})
+
     @app.exception_handler(_BundleNotReadable)
     async def bundle_not_readable(request: Request, exc: _BundleNotReadable) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc), "valid": False})
@@ -1915,10 +1928,36 @@ def create_app(
         """A signing key/certificate the request names: key material allowed, no other secret."""
         return _confine_path(candidate, lambda c: _serve_paths.confine_key(c, capsule_dir))
 
+    def _refuse_held_file(
+        path: Path, *, instead: str, capsule: Path | None = None
+    ) -> None:
+        """409 when a legal hold or WORM lock keeps the file at *path* as it is."""
+        from novafabric.capsule._held import replace_blocked  # noqa: PLC0415
+
+        blocked = replace_blocked(path, capsule=capsule, locations=hold_locations)
+        if blocked is None:
+            return
+        # A WORM database is a server path, so its message stays in the log.
+        text = (
+            client_error_text(
+                blocked,
+                where="replacing a file of a capsule",
+                message="Change blocked: a WORM database cannot be read.",
+            )
+            if blocked.code == "worm_state_unavailable"
+            else str(blocked)
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=f"{text} {path.name} is already in the capsule. "
+            f"Nothing was written. {instead}",
+        )
+
     def _confine_write(candidate: str | Path, *, directory: bool = False) -> Path:
         """A path the request asks the server to write: the export/evidence dirs only.
 
-        Never a file a capsule's seal covers, nor a directory in a sealed capsule.
+        Never a file a capsule's seal covers or a hold keeps, nor a directory in a
+        sealed capsule.
         Unless the route writes a *directory*, never a folder either: a write root that
         does not exist yet, or a folder above one, would be created as a file, and refuse
         every later export.
@@ -1943,6 +1982,8 @@ def create_app(
             raise HTTPException(
                 status_code=400, detail="path names a folder; name a file inside it"
             )
+        if not directory:
+            _refuse_held_file(target, instead="Name a path outside the capsule.")
         return target
 
     def _capsule_target(capsule_path_str: str, *, require_manifest: bool = True) -> Path:
@@ -2434,7 +2475,11 @@ def create_app(
             _stats_payload_memo["payload"] = payload
         return conditional_json(request, payload, max_age=15)
 
-    @app.get("/api/runs", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/runs",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def list_runs(
         request: Request,
         limit: int = Query(default=100, ge=1, le=500),
@@ -2883,7 +2928,11 @@ def create_app(
             "partly_indexed": partial.as_dict(),
         }
 
-    @app.get("/api/runs/search", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/runs/search",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def search_runs_cursor(
         request: Request,
         cursor: str | None = Query(default=None, description="Opaque cursor from previous response"),  # noqa: E501
@@ -3120,6 +3169,7 @@ def create_app(
         "/api/runs/{run_id}",
         dependencies=[Depends(verify_token)],
         response_model=dict[str, Any],
+        responses=documented_refusals(422),
     )
     async def get_run(
         request: Request,
@@ -3576,7 +3626,9 @@ def create_app(
             body[key] = shown_record(body[key], full=full_paths(request))
         return body
 
-    @app.get("/api/assets", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/assets", dependencies=[Depends(verify_token)], responses=documented_refusals(422)
+    )
     async def list_assets_endpoint(
         type: str | None = Query(default=None, alias="type"),
         status_filter: str | None = Query(default=None, alias="status"),
@@ -3604,7 +3656,11 @@ def create_app(
             "assets": [_strip_spec(r) for r in page],
         }
 
-    @app.get("/api/assets/{asset_id}", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/assets/{asset_id}",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def get_asset_by_id_endpoint(
         asset_id: str,
         eval_limit: int = Query(default=50, ge=1, le=500),
@@ -3620,7 +3676,8 @@ def create_app(
         conn = get_connection(db_path)
         init_schema(conn)
         try:
-            row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            with reading_stored_text("a stored asset", asset_id):
+                row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
             asset = dict(row)
@@ -3648,14 +3705,16 @@ def create_app(
     # NOTE: specific-path routes ({asset_id}/eval-history, {name}/diff) must be
     # registered before the catch-all {name}/{version} to prevent FastAPI from
     # matching e.g. /api/assets/foo/diff as name=foo, version=diff.
-    @app.get("/api/assets/{name}/diff", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/assets/{name}/diff",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def asset_spec_diff_endpoint(
         name: str,
         from_version: str = Query(..., alias="from_version"),
         to_version: str = Query(..., alias="to_version"),
     ) -> dict[str, Any]:
-        import json as _json
-
         # Each value must be one safe path segment (no '/', '\\', '..', '.', NUL).
         for param, val in (
             ("name", name),
@@ -3665,7 +3724,11 @@ def create_app(
             if not is_safe_path_segment(val):
                 raise HTTPException(status_code=400, detail=f"invalid {param}")
 
-        from novafabric.registry.service import AssetNotFoundError, latest_selector_note
+        from novafabric.registry.service import (
+            AssetNotFoundError,
+            asset_spec,
+            latest_selector_note,
+        )
         from novafabric.registry.service import get_asset as _get_asset
         from novafabric.registry.spec_diff import spec_field_diff
 
@@ -3679,10 +3742,7 @@ def create_app(
         except AssetNotFoundError as e:
             raise HTTPException(status_code=404, detail=str(e))
 
-        added, removed, changed = spec_field_diff(
-            _json.loads(asset_from.get("spec_json") or "{}"),
-            _json.loads(asset_to.get("spec_json") or "{}"),
-        )
+        added, removed, changed = spec_field_diff(asset_spec(asset_from), asset_spec(asset_to))
         result: dict[str, Any] = {
             "name": name,
             "from_version": from_version,
@@ -3801,7 +3861,11 @@ def create_app(
             "supported": True,
         }
 
-    @app.get("/api/assets/{name}/{version}", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/assets/{name}/{version}",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def get_asset_endpoint(
         name: str,
         version: str,
@@ -4478,8 +4542,6 @@ def create_app(
         keyset ``cursor``/``next_cursor`` pair, the true ``total`` edge count,
         and ``truncated: true`` whenever older edges were not returned.
         """
-        import json
-
         from novafabric.registry.store import get_connection, init_schema
 
         conn = get_connection(db_path)
@@ -4532,8 +4594,8 @@ def create_app(
             for r in rows:
                 payload = {}
                 try:
-                    payload = json.loads(r["payload"] or "{}")
-                except (ValueError, TypeError):
+                    payload = stored_json(r["payload"] or "{}", dict)
+                except (ValueError, TypeError, RecursionError):
                     pass
                 edges.append({
                     "edge_id": r["edge_id"],
@@ -5417,7 +5479,7 @@ def create_app(
                 args,
             )
 
-    @app.post("/api/assets/{asset_id}/eval")
+    @app.post("/api/assets/{asset_id}/eval", responses=documented_refusals(422))
     async def eval_asset_by_id_endpoint(
         asset_id: str,
         body: EvalRequest = Body(...),
@@ -5442,7 +5504,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
         return await eval_asset_endpoint(row["name"], row["version"], body, actor_fp)
 
-    @app.post("/api/assets/{name}/{version}/eval")
+    @app.post("/api/assets/{name}/{version}/eval", responses=documented_refusals(422))
     async def eval_asset_endpoint(
         name: str,
         version: str,
@@ -5485,6 +5547,8 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
+            if isinstance(e, StoredRecordError):
+                raise
             raise HTTPException(
                 status_code=500, detail=client_error_text(e, where="eval")
             ) from e
@@ -5743,7 +5807,7 @@ def create_app(
 
     # ---------- Layer B: Promote ----------
 
-    @app.post("/api/assets/{asset_id}/promote")
+    @app.post("/api/assets/{asset_id}/promote", responses=documented_refusals(422))
     async def promote_asset_by_id_endpoint(
         asset_id: str,
         body: PromoteRequest = Body(...),
@@ -5768,7 +5832,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
         return await promote_asset_endpoint(row["name"], row["version"], body, actor_fp)
 
-    @app.post("/api/assets/{name}/{version}/promote")
+    @app.post("/api/assets/{name}/{version}/promote", responses=documented_refusals(422))
     async def promote_asset_endpoint(
         name: str,
         version: str,
@@ -5821,6 +5885,7 @@ def create_app(
             AssetNotFoundError,
             InvalidLifecycleTransitionError,
             PromotionBlockedError,
+            StoredRecordError,
         ) as e:
             audit.append(
                 action="promote_asset",
@@ -5830,6 +5895,8 @@ def create_app(
                 result="error",
                 error=str(e),
             )
+            if isinstance(e, StoredRecordError):
+                raise
             if isinstance(e, AssetNotFoundError):
                 code = 404
             elif isinstance(e, InvalidLifecycleTransitionError):
@@ -5857,7 +5924,11 @@ def create_app(
 
     # ---------- Layer B: Rollback ----------
 
-    @app.post("/api/assets/{name}/rollback", response_model=dict[str, Any])
+    @app.post(
+        "/api/assets/{name}/rollback",
+        response_model=dict[str, Any],
+        responses=documented_refusals(422),
+    )
     async def rollback_asset_endpoint(
         name: str,
         body: RollbackRequest = Body(...),
@@ -5894,7 +5965,7 @@ def create_app(
                 db_path=db_path,
                 policy_subject=f"serve:{actor_fp}",
             )
-        except (InvalidLifecycleTransitionError, PromotionBlockedError) as e:
+        except (InvalidLifecycleTransitionError, PromotionBlockedError, StoredRecordError) as e:
             audit.append(
                 action="rollback_asset",
                 args=args,
@@ -5903,6 +5974,8 @@ def create_app(
                 result="error",
                 error=str(e),
             )
+            if isinstance(e, StoredRecordError):
+                raise
             if isinstance(e, DirectPromotionDeniedError):
                 code = 403
             elif isinstance(e, InvalidLifecycleTransitionError):
@@ -6746,7 +6819,11 @@ def create_app(
 
     # ---------- Policy check (DC-5) ----------
 
-    @app.post("/api/policy/check", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/policy/check",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(400, 401, 403, 413, 422),
+    )
     async def policy_check_endpoint(
         request: Request,
         body: dict = Body(...),  # type: ignore[type-arg]
@@ -6919,21 +6996,27 @@ def create_app(
         rewrites the file, which invalidates outstanding cursors — clients
         should restart from the first page after a mutation.
         """
-        import json as _json
-
         tokens_path = _nf_paths.tokens_path()
         tokens: list[dict[str, Any]] = []
         next_cursor: int | None = None
         for off, raw in audit.tail_lines(tokens_path, before_offset=cursor):
             try:
-                t = _json.loads(raw.decode("utf-8"))
+                t = token_store.record_of(raw.decode("utf-8"))
+                if t is None:
+                    continue
+                # A field of another type reads as empty: nested deeply, it broke the list.
+                shown = {k: v if isinstance(v, str) else "" for k, v in t.items()}
                 # Never return the raw token value — only fingerprint + metadata
                 tokens.append({
-                    "label": t.get("label", ""),
-                    "fingerprint": t.get("fingerprint", ""),
-                    "created_at": t.get("created_at", ""),
-                    "revoked": t.get("revoked", False),
-                    **({"expires_at": t["expires_at"]} if "expires_at" in t else {}),
+                    "label": shown.get("label", ""),
+                    "fingerprint": shown.get("fingerprint", ""),
+                    "created_at": shown.get("created_at", ""),
+                    "revoked": bool(t.get("revoked", False)),
+                    **(
+                        {"expires_at": shown["expires_at"] if t["expires_at"] else None}
+                        if "expires_at" in t
+                        else {}
+                    ),
                     # Report what is *enforced*, not the raw field: a record
                     # predating ADR-0228 (no scope key) is admin, and one whose
                     # scope is not recognised holds nothing ("none").
@@ -7762,7 +7845,11 @@ def create_app(
             "detail": shown_path(shown_location(location), full=full),
         }
 
-    @app.get("/api/seal/policy", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/seal/policy",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(401, 403, 422),
+    )
     async def seal_policy_endpoint() -> dict[str, Any]:
         """Return the latest promotion policy predicate.
 
@@ -7771,10 +7858,9 @@ def create_app(
         render a clean "no policy yet" empty state without logging a browser
         console error on every load. ``nova policy sign`` creates one.
         """
-        import json as _json
-
         from novafabric.promote.exceptions import PolicyNotFoundError
         from novafabric.promote.policy_store import PolicyStore
+        from novafabric.promote.predicates import stored_policy_predicate
 
         db_path = _default_policy_db_or_http()
         # Inside a sealed capsule the store is read without writing anything.
@@ -7797,15 +7883,15 @@ def create_app(
         finally:
             policy_store.close()
 
-        bundle = _json.loads(bundle_json)
-        if "payloadType" in bundle and "payload" in bundle:
-            raw = bundle["payload"]
-            pad = 4 - len(raw) % 4
-            if pad != 4:
-                raw += "=" * pad
-            predicate: dict[str, Any] = _json.loads(base64.urlsafe_b64decode(raw))
-        else:
-            predicate = bundle
+        try:
+            predicate = stored_policy_predicate(bundle_json)
+        except ValueError as exc:
+            detail = client_error_text(
+                exc,
+                where="reading the promotion policy",
+                message="the stored promotion policy cannot be read",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
 
         return {
             "configured": True,
@@ -8189,7 +8275,11 @@ def create_app(
             "error": "; ".join([error] if error else problems) or None,
         }
 
-    @app.post("/api/seal/{capsule_id}/verify", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/seal/{capsule_id}/verify",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def seal_verify_endpoint(capsule_id: str) -> dict[str, Any]:
         """Run the five-check SoD verifier for a capsule's promote bundles."""
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
@@ -8846,7 +8936,11 @@ def create_app(
 
     # ---------- DB-CAP-1: Capture-level policy routes (v0.18.0) ----------
 
-    @app.get("/api/policy/capture-level", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/policy/capture-level",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(401, 403),
+    )
     async def capture_level_get_endpoint() -> dict[str, Any]:
         """Return the current capture level, each tier's field allowlist, and
         whether selecting the tier changes capture today (DB-CAP-1, cap-004).
@@ -8891,7 +8985,11 @@ def create_app(
             ),
         }
 
-    @app.post("/api/policy/capture-level", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/policy/capture-level",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(400, 401, 403, 413, 422),
+    )
     async def capture_level_set_endpoint(body: dict[str, Any]) -> dict[str, Any]:
         """Validate a capture-level value and return restart instructions (DB-CAP-1)."""
         try:
@@ -9136,7 +9234,11 @@ def create_app(
             "request": view,
         }
 
-    @app.get("/api/compliance/erasure/status", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/compliance/erasure/status",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def erasure_status_endpoint(
         subject_id: str | None = Query(default=None),
         limit: int = Query(default=200, ge=1, le=1000),
@@ -10106,7 +10208,7 @@ def create_app(
         if not base.is_dir():
             raise HTTPException(
                 status_code=404,
-                detail=f"Capsule base directory not found: {base}",
+                detail="Capsule base directory not found",
             )
 
         from novafabric.kg.capsule_ingest import files_read_whole
@@ -10411,7 +10513,11 @@ def create_app(
             "entity_type": entity_type_val,
         }
 
-    @app.get("/api/kg/entity-queue", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/kg/entity-queue",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def kg_entity_queue_list_endpoint(
         limit: int = Query(default=200, ge=1, le=1000),
     ) -> dict[str, Any]:
@@ -10825,7 +10931,11 @@ def create_app(
 
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------
 
-    @app.delete("/api/assets/{name}/{version}", dependencies=[Depends(verify_token)])
+    @app.delete(
+        "/api/assets/{name}/{version}",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def unregister_asset_endpoint(
         name: str,
         version: str,
@@ -10861,6 +10971,8 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             _refused(exc)
+            if isinstance(exc, StoredRecordError):
+                raise
             raise HTTPException(
                 status_code=500,
                 detail=client_error_text(exc, where="DELETE /api/assets/{name}/{version}"),
@@ -11026,7 +11138,11 @@ def create_app(
 
         return {"ok": all(c["ok"] for c in checks), "checks": checks, "extras": extras}
 
-    @app.post("/api/policy/test", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/policy/test",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(400, 401, 403, 413),
+    )
     async def policy_test_endpoint(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         """Run the Rego test suite for the policy bundle (nova policy test).
 
@@ -11101,7 +11217,11 @@ def create_app(
                 "output": client_error_text(exc, where="opa test"),
             }
 
-    @app.get("/api/policy/recent-decisions", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/policy/recent-decisions",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(401, 403),
+    )
     async def policy_recent_decisions_endpoint(
         limit: int = Query(default=50, ge=1, le=200),
         cursor: int | None = Query(
@@ -11152,7 +11272,11 @@ def create_app(
             "truncated": next_cursor is not None,
         }
 
-    @app.get("/api/policy/explain", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/policy/explain",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(401, 403),
+    )
     async def policy_explain_endpoint(
         request: Request,
         decision_id: str = Query(
@@ -12138,7 +12262,7 @@ def create_app(
 
     # ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
 
-    @app.post("/api/compliance/pii/erase")
+    @app.post("/api/compliance/pii/erase", responses=documented_refusals(422))
     async def compliance_pii_erase_endpoint(
         body: dict[str, Any] = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -12268,6 +12392,8 @@ def create_app(
                 "subject_id": subject_id,
                 "error": "no DEK found",
             }
+        except StoredRecordError:
+            raise  # nothing was erased; the handler answers 422
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
@@ -12469,7 +12595,11 @@ def create_app(
             "findings": findings,
         }
 
-    @app.get("/api/policy/list", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/policy/list",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(401, 403, 422),
+    )
     async def policy_list_endpoint(
         request: Request,
         namespace: str | None = Query(default=None),
@@ -12519,7 +12649,11 @@ def create_app(
             **({"truncated": True} if len(signed_policies) > most else {}),
         }
 
-    @app.post("/api/policy/sign", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/policy/sign",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(400, 401, 403, 409, 413, 422),
+    )
     async def policy_sign_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Sign and store a new promotion policy — nova policy sign."""
         from novafabric.promote.exceptions import (  # noqa: PLC0415
@@ -12704,6 +12838,11 @@ def create_app(
             )
             if reason is not None:
                 raise HTTPException(status_code=409, detail=reason)
+            _refuse_held_file(
+                out_path,
+                capsule=cap,
+                instead="Export it with POST /api/compliance/export/aibom.",
+            )
             doc = exporter.build_aibom(cap)
             exporter.export_json(doc, out_path)
             skipped_lines += sum(count_skipped_lines(cap, *BOM_STREAMS).values())
@@ -13797,6 +13936,14 @@ def create_app(
                     cli_equivalent="nova incident open", error=f"{field} is required",
                 )
                 raise HTTPException(status_code=422, detail=f"{field} is required")
+
+        def _not_opened(exc: Exception) -> dict[str, Any]:
+            _audit_incident(
+                action="incident_open", args={}, actor_fp=actor_fp,
+                cli_equivalent="nova incident open", error=type(exc).__name__,
+            )
+            return {"ok": False, "error": client_error_text(exc, where="opening an incident")}
+
         try:
             severity = IncidentSeverity(str(body.get("severity", "medium")).lower())
             occurred_raw = body.get("occurred_at")
@@ -13821,8 +13968,6 @@ def create_app(
                 aware_at=aware,
                 run_ids=list(body.get("run_ids", []) or []),
             )
-            with IncidentStore() as store:
-                created = store.create(incident)
         except ValueError as exc:
             # The caller's own fields failed validation (severity, a timestamp,
             # the Incident model): the message describes their input. The audit
@@ -13833,11 +13978,12 @@ def create_app(
             )
             return {"ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
-            _audit_incident(
-                action="incident_open", args={}, actor_fp=actor_fp,
-                cli_equivalent="nova incident open", error=type(exc).__name__,
-            )
-            return {"ok": False, "error": client_error_text(exc, where="opening an incident")}
+            return _not_opened(exc)
+        try:
+            with IncidentStore() as store:
+                created = store.create(incident)
+        except Exception as exc:  # noqa: BLE001 — a ValueError here is not about a field
+            return _not_opened(exc)
         _audit_incident(
             action="incident_open",
             args={"severity": created.severity.value, "run_id_count": len(created.run_ids)},
@@ -14130,18 +14276,16 @@ def create_app(
     @app.get("/api/ops/daemon-status", dependencies=[Depends(verify_token)])
     async def api_daemon_status(request: Request) -> dict[str, Any]:
         """Report whether the warm capture daemon socket is alive (read-only)."""
-        import socket as _socket
-
         try:
             from novafabric._paths import daemon_socket_path
+            from novafabric.daemon.client import connect
 
             path = daemon_socket_path()
             alive = False
             if path.exists():
                 try:
-                    sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-                    sock.connect(str(path))
-                    sock.close()
+                    # In a thread: a daemon that does not answer must not hold the server.
+                    (await asyncio.to_thread(connect, str(path))).close()
                     alive = True
                 except OSError:
                     alive = False
@@ -14219,6 +14363,9 @@ def create_app(
 
     # ---------- Rebuild metadata DB (nova rebuild-metadata-db, FR-04) ----------
 
+    # One rebuild at a time: two of them can name the same target database.
+    _rebuild_turn = asyncio.Lock()
+
     @app.post("/api/admin/rebuild-metadata-db", dependencies=[Depends(verify_token)])
     async def api_rebuild_metadata_db(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         """Disaster-recovery rebuild of the metadata DB from the chain log.
@@ -14238,15 +14385,21 @@ def create_app(
 
         try:
             from novafabric.object_capsule_store.backend_router import make_adapter
+            from novafabric.object_capsule_store.models import RebuildReport
             from novafabric.object_capsule_store.rebuild import (
                 rebuild_metadata_db as _rebuild,
             )
             from novafabric.object_capsule_store.rebuild import require_durable_source
 
-            adapter = make_adapter(backend=backend)
-            # The in-memory `local` adapter is empty here: refuse, never "ok" with 0.
-            require_durable_source(adapter)
-            report = _rebuild(adapter=adapter, prefix=prefix, target_db=target_db)
+            def rebuild_from_store() -> RebuildReport:
+                adapter = make_adapter(backend=backend)
+                # The in-memory `local` adapter is empty here: refuse, never "ok" with 0.
+                require_durable_source(adapter)
+                return _rebuild(adapter=adapter, prefix=prefix, target_db=target_db)
+
+            # In a thread: a slow store must not hold the other requests.
+            async with _rebuild_turn:
+                report = await asyncio.to_thread(rebuild_from_store)
             return {
                 "ok": not report.failures,
                 "failures": report.failures,
@@ -14306,7 +14459,11 @@ def create_app(
         headers = _reports.csv_headers(name, len(rows), cut=cut)
         return StreamingResponse(iter([content]), media_type="text/csv", headers=headers)
 
-    @app.get("/api/reports/run-history", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/reports/run-history",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def report_run_history(
         from_ts: str | None = Query(default=None, alias="from"),
         to_ts: str | None = Query(default=None, alias="to"),
@@ -14330,6 +14487,10 @@ def create_app(
         if format == "csv":
             # Streamed in keyset pages — bounded memory at any store size
             # (ADR-0199 rule 1).
+            if db_path is not None:
+                await asyncio.to_thread(
+                    _reports.check_run_history, from_ts, to_ts, status, agent, db_path
+                )
             return StreamingResponse(
                 _reports.iter_run_history_csv(
                     capsule_dir, from_ts, to_ts, status, agent,

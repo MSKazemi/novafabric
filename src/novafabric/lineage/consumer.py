@@ -49,7 +49,7 @@ from typing import Any, Callable
 from novafabric._dsn import redact_url_credentials
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
-from novafabric.evidence_fabric._nats_names import log_nats_error
+from novafabric.evidence_fabric._nats_names import connect_for_command
 
 logger = logging.getLogger(__name__)
 
@@ -347,7 +347,7 @@ class LineageConsumer:
             nats_url = env_url
 
         try:
-            import nats
+            import nats  # noqa: F401 — whether nats-py is installed
             from nats.errors import TimeoutError as NatsTimeoutError
         except ImportError as exc:
             raise RuntimeError(
@@ -362,7 +362,7 @@ class LineageConsumer:
             ) from exc
 
         logger.info("Connecting to NATS at %s", redact_url_credentials(nats_url))
-        nc = await nats.connect(nats_url, error_cb=log_nats_error)
+        nc = await connect_for_command(nats_url)
         js = nc.jetstream()
 
         kuzu_conn = kuzu.Connection(kuzu.Database(self.kuzu_path))

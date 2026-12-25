@@ -213,10 +213,9 @@ def card_sign(
     signed = sign_card(card, private_key, key_id=fingerprint)
     target = out or card_file
     if out is None:  # a named --out is checked for every command
-        from novafabric.cli._sealed_output import refuse_sealed_output, warn_uncovered_output  # noqa: PLC0415
+        from novafabric.cli._sealed_output import check_chosen_output  # noqa: PLC0415
 
-        refuse_sealed_output(target, flag="card_file")
-        warn_uncovered_output([target])
+        check_chosen_output(target, flag="--out")
     target.write_text(signed.model_dump_json(exclude_none=True, indent=2) + "\n", encoding="utf-8")
     console.print(
         f"[green]Signed[/green] {target}  key_id={fingerprint}  digest={card_digest(signed)}"

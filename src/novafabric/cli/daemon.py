@@ -15,21 +15,31 @@ import typer
 from rich.console import Console
 
 from novafabric._paths import daemon_run_dir, daemon_socket_path
+from novafabric.cli._markup import safe
+from novafabric.daemon.client import SOCKET_TIMEOUT_S, connect
 from novafabric.daemon.server import _SO_PEERCRED, _UCRED, CaptureDaemon, DaemonSocketError
 
 app = typer.Typer(help="Control the warm capture daemon (resident emitter).")
 console = Console()
 
 
+def _not_answering() -> str:
+    return (
+        f"a capture daemon holds {daemon_socket_path()} but is not answering: it took no "
+        f"connection in {SOCKET_TIMEOUT_S:g} seconds"
+    )
+
+
 def _socket_alive() -> bool:
+    """Whether a daemon takes connections; BlockingIOError when one is there but does not."""
     path = daemon_socket_path()
     if not path.exists():
         return False
     try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect(str(path))
-        sock.close()
+        connect(str(path)).close()
         return True
+    except BlockingIOError:
+        raise
     except OSError:
         return False
 
@@ -42,14 +52,16 @@ def _listener_pid() -> int | None:
     actually serving captures — never a PID copied from a pidfile that a killed
     or crashed daemon left behind and the kernel has since reused. Returns ``0``
     when a daemon answers but its PID is not visible from this PID namespace.
+    Raises BlockingIOError when one is there but takes no connection.
     """
     path = daemon_socket_path()
     if not path.exists():
         return None
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.connect(str(path))
+        with connect(str(path)) as sock:
             raw = sock.getsockopt(socket.SOL_SOCKET, _SO_PEERCRED, _UCRED.size)
+    except BlockingIOError:
+        raise
     except OSError:
         return None
     pid, _uid, _gid = _UCRED.unpack(raw)
@@ -78,7 +90,13 @@ def start(
     Use a process supervisor (systemd, a Slurm Prolog, or a K8s DaemonSet) to
     keep it running. Invoke ``novacap <cmd>`` to capture via the warm daemon.
     """
-    if _socket_alive():
+    try:
+        alive = _socket_alive()
+    except BlockingIOError:
+        # Its socket is not stale: replacing it would leave two daemons.
+        typer.echo(f"capture daemon not started: {_not_answering()}", err=True)
+        raise typer.Exit(1) from None
+    if alive:
         console.print("[yellow]capture daemon already running[/yellow]")
         raise typer.Exit(0)
     _warm_up()
@@ -117,7 +135,14 @@ def stop() -> None:
     now belong to an unrelated process.
     """
     pidfile = daemon_run_dir() / "capture.pid"
-    pid = _listener_pid()
+    try:
+        pid = _listener_pid()
+    except BlockingIOError:
+        typer.echo(
+            f"{_not_answering()}, so its pid cannot be confirmed; nothing was signalled",
+            err=True,
+        )
+        raise typer.Exit(1) from None
     if pid is None:
         if pidfile.exists():
             pidfile.unlink(missing_ok=True)
@@ -143,7 +168,12 @@ def stop() -> None:
 @app.command()
 def status() -> None:
     """Report whether the daemon is reachable."""
-    if _socket_alive():
+    try:
+        alive = _socket_alive()
+    except BlockingIOError:
+        console.print(f"[yellow]not answering[/yellow] — {safe(daemon_socket_path())}")
+        return
+    if alive:
         console.print(f"[green]running[/green] — {daemon_socket_path()}")
     else:
         console.print("[yellow]not running[/yellow]")

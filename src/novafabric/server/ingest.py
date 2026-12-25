@@ -110,6 +110,12 @@ _CORRUPT_MEMBER_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
+#: The methods a sized read inflates in steps on every supported Python, and the only
+#: ones the clients write. Some releases inflate a bzip2 or LZMA member whole for one
+#: sized read, before any guard here sees a byte of it.
+_STEPPED_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+
+
 def _unreadable_member(name: str, why: str) -> BadRequestError:
     return BadRequestError(f"Archive member '{name}' cannot be read: {why}.")
 
@@ -119,6 +125,10 @@ def _open_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> IO[bytes]:
     if info.flag_bits & _ENCRYPTED_FLAG:
         # zipfile would raise a bare RuntimeError asking for a password.
         raise _unreadable_member(info.filename, "it is encrypted")
+    if info.compress_type not in _STEPPED_METHODS:
+        raise _unreadable_member(
+            info.filename, f"compression method {info.compress_type} is not accepted"
+        )
     try:
         return zf.open(info)
     except _CORRUPT_MEMBER_ERRORS as exc:
@@ -132,10 +142,10 @@ def _read_member_chunk(src: IO[bytes], size: int, info: zipfile.ZipInfo) -> byte
     except _CORRUPT_MEMBER_ERRORS as exc:
         raise _unreadable_member(info.filename, str(exc) or type(exc).__name__) from exc
     except OSError as exc:
-        # The bz2 decompressor reports corrupt data as a plain OSError. Any other
-        # OSError here is the server's own disk and stays a 500.
-        if info.compress_type == zipfile.ZIP_BZIP2:
-            raise _unreadable_member(info.filename, str(exc) or "corrupt bzip2 data") from exc
+        # The bz2 decompressor reports corrupt data as an OSError without an errno. One
+        # with an errno is the server's own disk and stays a 500.
+        if info.compress_type == zipfile.ZIP_BZIP2 and exc.errno is None:
+            raise _unreadable_member(info.filename, "corrupt bzip2 data") from exc
         raise
 
 

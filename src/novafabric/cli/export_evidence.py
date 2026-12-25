@@ -21,7 +21,11 @@ from novafabric._safe_path import replacing_file
 from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
+from novafabric.cli._sealed_output import (
+    refuse_chosen_output,
+    refuse_default_output,
+    refuse_renamed_output,
+)
 from novafabric.evidence.bundle import (
     CapsuleValidationError,
     EvidenceBundleBuilder,
@@ -30,9 +34,15 @@ from novafabric.evidence.bundle import (
     UnusableProofError,
     reseal_bundle_members,
 )
-from novafabric.evidence.pq_signature import PqSignatureError, PqSigner, sign_bundle
+from novafabric.evidence.pq_signature import (
+    PqSignatureError,
+    PqSigner,
+    sidecar_path,
+    sign_bundle,
+)
 from novafabric.evidence.signing import LocalSigner
 from novafabric.policy import PolicyDeniedError
+from novafabric.proxy._url import redacted_url
 from novafabric.trust._rfc3161 import DEFAULT_TSA_URL, TimestampError, add_rfc3161_timestamp
 
 console = Console()
@@ -152,6 +162,10 @@ def _record_artifact(
         artifacts.sort(key=lambda a: str(a.get("path", "")))
     entry["size_bytes"] = len(data)
     entry["sha256"] = _sha256_hex(data)
+
+
+def _dsse_path(bundle: Path) -> Path:
+    return Path(str(bundle) + ".dsse.json")
 
 
 def _write_entry(zf_out: zipfile.ZipFile, item: zipfile.ZipInfo, data: bytes) -> None:
@@ -475,6 +489,11 @@ def export_evidence_cmd(
             f"{custodian_provenance!r} is not one of: {', '.join(CUSTODIAN_PROVENANCES)}",
             param_hint="'--custodian-provenance'",
         )
+    # Written beside --output, which is all that the check of every command looks at.
+    if dsse:
+        refuse_chosen_output(_dsse_path(output))
+    if pq_key is not None:
+        refuse_renamed_output(sidecar_path(output))
     if key is None:
         # L5: `nova init` is the command that writes the evidence-signing key.
         default_key = _nf_paths.local_key_path()
@@ -572,7 +591,8 @@ def export_evidence_cmd(
         raise typer.Exit(code=1) from exc
 
     if tsa_url is not None:
-        console.print(f"[dim]Requesting RFC 3161 timestamp from {escape(tsa_url)} …[/dim]")
+        shown = redacted_url(tsa_url)  # it may hold a password
+        console.print(f"[dim]Requesting RFC 3161 timestamp from {escape(shown)} …[/dim]")
         try:
             _add_timestamp_to_bundle(out_path, tsa_url, timestamp_optional, signer=signer)
         except TimestampError as exc:
@@ -616,7 +636,7 @@ def export_evidence_cmd(
             console.print(f"[red]✗[/red] could not read manifest for DSSE wrap: {escape(exc)}")
             raise typer.Exit(code=1) from exc
         envelope = wrap_bundle(manifest_bytes, signer)
-        dsse_path = Path(str(out_path) + ".dsse.json")
+        dsse_path = _dsse_path(out_path)
         dsse_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
         console.print(f"[green]✓[/green] DSSE envelope written: {escape(dsse_path)}")
 
@@ -926,7 +946,7 @@ def export_aibom_cmd(
     require_readable_capsule(capsule_dir, "nova export-aibom", seal_checked=True)
     out_path = output if output is not None else capsule_dir / "aibom.json"
     if output is None:  # a named --output is checked for every command
-        refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
+        refuse_default_output(capsule_dir, out_path.name)
 
     exporter = AIBOMExporter()
     try:
@@ -1012,7 +1032,7 @@ def export_hipaa_proof_cmd(
 
     out_path = output if output is not None else capsule_dir / "hipaa-proof.json"
     if output is None:  # a named --output is checked for every command
-        refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
+        refuse_default_output(capsule_dir, out_path.name)
 
     exporter = HIPAASafeHarborExporter()
     try:

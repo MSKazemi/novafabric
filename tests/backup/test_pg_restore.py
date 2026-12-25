@@ -120,7 +120,7 @@ def _fake_psycopg(monkeypatch: pytest.MonkeyPatch, table_count: int) -> None:
             return None
 
     fake = types.ModuleType("psycopg")
-    fake.connect = lambda dsn: FakeConn()  # type: ignore[attr-defined]
+    fake.connect = lambda dsn, **_: FakeConn()  # type: ignore[attr-defined]
     fake.Error = FakeError  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "psycopg", fake)
 
@@ -335,7 +335,7 @@ def test_schema_state_database_error_is_scrubbed(monkeypatch: pytest.MonkeyPatch
     class FakeError(Exception):
         pass
 
-    def _connect(dsn: str) -> None:
+    def _connect(dsn: str, **_kwargs: object) -> None:
         raise FakeError(f"could not connect to {dsn}")
 
     fake = types.ModuleType("psycopg")
@@ -480,7 +480,7 @@ class TestVerifyRlsChecksTheRoleSplit:
             def bootstrap(self): pass
 
         @contextlib.contextmanager
-        def _connect(dsn):
+        def _connect(dsn, **_kwargs):
             yield object()
 
         monkeypatch.setattr(

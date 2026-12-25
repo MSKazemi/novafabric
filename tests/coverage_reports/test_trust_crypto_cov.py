@@ -983,7 +983,7 @@ class TestPostgresMerkleLogEnsureConnected:
         """_ensure_connected calls psycopg.connect + runs schema (lines 580-583)."""
         store = {"leaves": [], "heads": {}, "head_versions": {}, "meta": {}}
         fake_conn = _FakeConn(store)
-        fake_psycopg = SimpleNamespace(connect=lambda dsn, autocommit: fake_conn)
+        fake_psycopg = SimpleNamespace(connect=lambda dsn, autocommit, **_: fake_conn)
         monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
 
         log = PostgresMerkleLog("postgresql://fake/db")

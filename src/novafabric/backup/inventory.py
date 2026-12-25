@@ -21,6 +21,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from novafabric.backup._archive import open_set
 from novafabric.backup.create import MANIFEST_NAME
 from novafabric.backup.models import BackupManifest
 
@@ -53,7 +54,7 @@ def _summarize(archive: Path) -> BackupSetSummary:
     except OSError:
         archive_bytes = None
     try:
-        with tarfile.open(archive, "r:gz") as tar:
+        with open_set(archive) as tar:
             member = tar.extractfile(MANIFEST_NAME)
             if member is None:
                 return BackupSetSummary(

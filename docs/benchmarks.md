@@ -92,6 +92,41 @@ control:
   parallel calls, sealing, memory use, and any other machine. This is one run on one machine,
   not a guarantee.
 
+### Recording the git commit (experimental)
+
+With [`NOVAFABRIC_CAPTURE_GIT=on`](cli-reference.md#recording-the-git-commit-experimental),
+`nova capture` waits for git before it starts your command. This script times that step alone,
+in throwaway repositories:
+
+```bash
+uv run python scripts/bench_git_context.py
+```
+
+Measured on 2026-12-24 with a development build of NovaFabric (commit `f69b56b5937`) on one
+laptop: AMD Ryzen 5 PRO 4650U (12 threads), Linux 7.0.0, Python 3.12.3, git 2.43.0, ext4 on a local
+NVMe disk. **The laptop was in use**, with a load average of 10 before and 9 after. Each row is 30
+calls, except 3 for the last. Times are in milliseconds:
+
+| Repository | Median | p95 | Max |
+|---|---|---|---|
+| Switch off, any of the sizes below | 0.004 or less | 0.005 or less | 0.012 |
+| 100 files, nothing changed | 8.9 | 10.8 | 10.9 |
+| 1,000 files, nothing changed | 11.2 | 15.0 | 18.1 |
+| 10,000 files, nothing changed | 50.1 | 79.2 | 87.7 |
+| 100 files, all with a new time | 10.2 | 12.2 | 12.7 |
+| 1,000 files, all with a new time | 22.9 | 40.4 | 44.1 |
+| 10,000 files, all with a new time | 158.7 | 203.7 | 206.8 |
+| A git that never answers | 3005.2 | 3005.6 | 3005.6 |
+
+- **The wait has a limit.** All git calls of one capture share 3 seconds. After that git is
+  stopped, the capsule has no `git` object and your command starts. Stopping git can take up to
+  another half second.
+- **A new time with the same content** (for example after files are copied) makes git read every
+  such file again, on every capture, because NovaFabric does not let git update its index.
+- **Not measured:** a cold disk cache, a network file system, an idle machine, files larger than
+  1 KiB, many untracked files, and larger repositories. Except for the idle machine, expect these to
+  be slower, up to the limit.
+
 ## 2. NovaSeal signing latency
 
 **The question:** does sealing a capsule make the pipeline wait?

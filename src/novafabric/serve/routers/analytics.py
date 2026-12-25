@@ -45,6 +45,7 @@ from novafabric.serve.aggregates import (
     computable,
     refuse,
 )
+from novafabric.serve.documented_refusals import documented_refusals
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.seal_listing import SealListing
 
@@ -120,7 +121,7 @@ def build_analytics_router(
 
         return len(discover_capsule_dirs(capsule_dir))
 
-    @router.get("/api/analytics/summary")
+    @router.get("/api/analytics/summary", responses=documented_refusals(422))
     async def analytics_summary(
         request: Request,
         since: str | None = Query(

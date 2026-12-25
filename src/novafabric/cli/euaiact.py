@@ -117,14 +117,14 @@ def euaiact_export_cmd(
         try:
             from_dt = parse_range_bound(from_date)
         except ValueError:
-            console.print(f"[red]x[/red] Invalid --from date: {from_date!r}")
+            console.print(f"[red]x[/red] Invalid --from date: {escape(repr(from_date))}")
             raise typer.Exit(code=1)
 
     if to_date:
         try:
             to_dt = parse_range_bound(to_date, end=True)
         except ValueError:
-            console.print(f"[red]x[/red] Invalid --to date: {to_date!r}")
+            console.print(f"[red]x[/red] Invalid --to date: {escape(repr(to_date))}")
             raise typer.Exit(code=1)
 
     resolved_dir = (capsules_dir or default_capsule_dir()).resolve()

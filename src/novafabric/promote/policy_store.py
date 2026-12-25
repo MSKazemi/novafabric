@@ -16,6 +16,7 @@ from novafabric._sqlite_util import (
     ensure_wal,
     refuse_database_in_sealed_capsule,
 )
+from novafabric._stored_record import reading_stored_record
 from novafabric.promote.exceptions import PolicyNotFoundError
 
 _SCHEMA = """
@@ -152,7 +153,8 @@ class PolicyStore:
             raise PolicyNotFoundError(
                 f"No policy found in namespace {namespace!r}"
             )
-        return int(row[0])
+        with reading_stored_record("the stored promotion policy"):
+            return int(row[0])
 
     def list_all(
         self, namespace: str | None = None, limit: int | None = None

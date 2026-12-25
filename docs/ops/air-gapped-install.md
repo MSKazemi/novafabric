@@ -453,7 +453,10 @@ in-bundle name is absolute or holds a `..`, `.` or empty component, a NUL or a
 backslash: the offline verifier refuses those, so the builder never signs a
 bundle it would reject. The Python `novafabric.export_blob.airgap.verify_bundle`
 applies the same rules as `verify_airgap_bundle.py` (one regular-file entry per
-name, the manifest's paths, sizes and payload type).
+name, the manifest's paths, sizes and payload type). Both refuse, before they read
+it, an extended tar header over 1 MiB, more than 16 in a row, over 16 MiB of them
+together (1 MiB for global ones), and a sparse entry (works today). The builder
+writes none of these.
 
 ### 8.2 Verify and install (isolated host)
 
@@ -465,6 +468,38 @@ their SHA-256 over a second channel):
   holds a copy for convenience, but a substituted bundle holds a substituted
   copy that can print `OK` for anything. Do not run it before something you
   trust has verified the bundle.
+
+**Hand over the public key (experimental).** The signature proves only that the holder of that key
+signed the bundle, so whoever installs must know that the key is yours. On the build machine, print
+its fingerprint and pass it on over a channel that does not carry the bundle, such as a phone call or
+a signed change ticket:
+
+```bash
+openssl pkey -in airgap-signing.pem -pubout -outform DER | sha256sum
+```
+
+On the isolated host, compare it with the key that arrived, before the first use:
+
+```bash
+openssl pkey -pubin -in airgap-signing.pub.pem -outform DER | sha256sum
+```
+
+The fingerprint is of the key itself, so line endings in the PEM file do not change it. Both the verifier
+and the Python `verify_bundle` refuse a key file that holds anything but one ed25519 public key, such as
+a second key or a line of text. The verifier prints the fingerprint of the key it used as
+`public key SHA-256: …`, also when the bundle fails. **Compare that line too:** it is about the key that
+decided the result. If it differs from the one you got over the other channel, do not install, whatever
+else the verifier says. Keep the checked key on the isolated side, writable by administrators only, and use
+that copy for every later bundle.
+
+A verifier that prints no such line is an older one and does not refuse such a file. Bring the current one
+across; it verifies older bundles as well.
+
+- **A new signing key** needs the same handover again. The verifier takes one key at a time, so keep
+  the old one for as long as you verify bundles it signed.
+- **A lost or stolen signing key:** the verifier has no revocation list and a key has no expiry date.
+  Remove the public key from every isolated host yourself, and build and sign the bundles again with a new
+  key. A bundle signed with the stolen key verifies wherever the old public key is still used.
 
 ```bash
 python3 verify_airgap_bundle.py --bundle novafabric-airgap.tar \

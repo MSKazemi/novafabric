@@ -1,0 +1,14 @@
+Assessment cycles 2026-Q1 -> 2026-Q2 (demo-support-agent)
+Standard: DEMO-STD/1.0/r1 -> DEMO-STD/1.0/r1
+Internal comparison of signer-declared inventories. Not an audit result or a certification.
+Changes: 5
+  agents planner: permission_removed (refund)
+  tools send_email: added
+  evaluations case-1: new_failure (pass -> fail)
+  remediations rem-1: added
+  controls D-001: coverage_changed (covered -> missing)
+Gaps: 2
+  controls D-001: coverage_missing
+  third_party_reports pen-test: missing_report
+Unknown or not comparable: 1
+  declared subprocessors: current_declared_unknown

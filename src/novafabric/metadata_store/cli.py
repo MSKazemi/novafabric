@@ -26,7 +26,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
-from novafabric._dsn import redact_dsn
+from novafabric._dsn import connect_bounds, redact_dsn
 from novafabric._sqlite_util import (
     DatabaseUnusableError,
     connect_sqlite,
@@ -114,12 +114,12 @@ def migrate_to_postgres_cmd(
     require_local_path(source, "--source")
     require_local_path(report, "--report")
     if not source.exists():
-        console.print(f"[red]Error:[/red] source database not found: {source}")
+        console.print(f"[red]Error:[/red] source database not found: {escape(source)}")
         raise typer.Exit(code=2)
 
     console.print(
         f"[bold]MetadataStore migration[/bold] "
-        f"[cyan]{source}[/cyan] → [cyan]{_redact_dsn(target)}[/cyan]"
+        f"[cyan]{escape(source)}[/cyan] → [cyan]{_redact_dsn(target)}[/cyan]"
     )
 
     try:
@@ -185,7 +185,7 @@ def migrate_to_postgres_cmd(
     require_writable_file(report, "--report", source=source)
 
     try:
-        pg_conn = psycopg.connect(target)
+        pg_conn = psycopg.connect(target, **connect_bounds(target))
     except Exception as exc:  # noqa: BLE001
         from novafabric.storage._postgres import connect_failure  # noqa: PLC0415
 
@@ -437,7 +437,7 @@ def run_alembic_upgrade(
         if scrub:
             detail = detail.replace(scrub, "<dsn redacted>")
         return False, f"alembic exited {proc.returncode}: {detail[-500:]}"
-    return True, f"alembic upgrade {revision} complete (backend={backend})"
+    return True, f"alembic upgrade {escape(revision)} complete (backend={backend})"
 
 
 @metadata_db_app.command("upgrade")
@@ -490,7 +490,7 @@ def db_upgrade_cmd(
     backend = backend.lower()
     if backend not in ("sqlite", "postgres"):
         console.print(
-            f"[red]Error:[/red] unknown backend '{backend}'. "
+            f"[red]Error:[/red] unknown backend '{escape(backend)}'. "
             "Choose 'sqlite' or 'postgres'."
         )
         raise typer.Exit(code=2)
@@ -498,7 +498,7 @@ def db_upgrade_cmd(
     track = track.lower()
     if track not in ("metadata", "registry"):
         console.print(
-            f"[red]Error:[/red] unknown track '{track}'. "
+            f"[red]Error:[/red] unknown track '{escape(track)}'. "
             "Choose 'metadata' or 'registry'."
         )
         raise typer.Exit(code=2)
@@ -539,7 +539,7 @@ def db_upgrade_cmd(
         raise typer.Exit(code=2)
 
     console.print(
-        f"[bold]Running alembic upgrade {revision}[/bold] "
+        f"[bold]Running alembic upgrade {escape(revision)}[/bold] "
         f"(backend=[cyan]{backend}[/cyan])"
     )
     console.print(f"  config: [dim]{ini_path}[/dim]")
@@ -554,6 +554,7 @@ def db_upgrade_cmd(
                 "Export it before running upgrade against postgres."
             )
             raise typer.Exit(code=2)
+        _require_answering_postgres(dsn, "NOVAFABRIC_METADATA_DSN")
     else:
         db_path = str(_nf_paths.metadata_db_path())
         env[_nf_paths.METADATA_DB_PATH_ENV] = db_path
@@ -581,6 +582,37 @@ def db_upgrade_cmd(
         raise typer.Exit(code=proc.returncode)
 
     console.print(f"[bold green]upgrade {revision} complete.[/bold green]")
+
+
+def _require_answering_postgres(dsn: str, variable: str) -> None:
+    """Exit with one message unless *dsn*, from *variable*, names a Postgres that answers.
+
+    Alembic reports either problem as a traceback, or as a bare exception name, and
+    waits 130 seconds for a host that drops packets.
+    """
+    scheme, _, rest = dsn.partition("://")
+    dialect, _, driver = scheme.partition("+")
+    if not rest or dialect not in ("postgresql", "postgres"):
+        # Not shown: it may hold a password.
+        console.print(f"[red]Error:[/red] {variable} is not a postgresql:// URL.")
+        raise typer.Exit(code=2)
+    if driver not in ("", "psycopg"):
+        return  # another driver, chosen by name: its options need not be libpq's
+
+    import psycopg  # noqa: PLC0415
+
+    from novafabric.storage._postgres import connect_failure  # noqa: PLC0415
+
+    plain = f"{dialect}://{rest}"
+    try:
+        psycopg.connect(plain, **connect_bounds(plain)).close()
+    except Exception as exc:  # noqa: BLE001 — any failure is reported, scrubbed
+        console.print(
+            f"[red]Error:[/red] {variable}: {escape(connect_failure(psycopg, plain, exc))}",
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from None
 
 
 def _legacy_db_path_note() -> str | None:
@@ -640,6 +672,7 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
                 "Export it before running --track registry against postgres."
             )
             raise typer.Exit(code=2)
+        _require_answering_postgres(dsn, "NOVAFABRIC_POSTGRES_DSN")
         url = dsn
         target_desc = "postgres (NOVAFABRIC_POSTGRES_DSN)"
     else:
@@ -651,7 +684,7 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
         target_desc = str(db_path)
 
     console.print(
-        f"[bold]Running alembic upgrade {revision}[/bold] "
+        f"[bold]Running alembic upgrade {escape(revision)}[/bold] "
         f"(track=[cyan]registry[/cyan], backend=[cyan]{backend}[/cyan])"
     )
     console.print(f"  target: [dim]{target_desc}[/dim]")

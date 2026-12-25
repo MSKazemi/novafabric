@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import traceback
 from collections.abc import Callable
 from pathlib import Path
@@ -48,12 +49,15 @@ def _text(broken: str) -> str:
 
 
 def _said(exc: BaseException | None) -> str:
-    """The error with its causes, and those that a traceback leaves out."""
+    """The error with its causes, and those that a traceback leaves out.
+
+    Without the addresses of objects: a short piece of the key can stand in one by chance.
+    """
     said = ""
     while exc is not None:
         said += "".join(traceback.format_exception(exc)) + repr(exc)
         exc = exc.__cause__ or exc.__context__
-    return said
+    return re.sub(r"\bat 0x[0-9a-f]+", "at 0x", said)
 
 
 def _pieces_in(text: str) -> list[str]:

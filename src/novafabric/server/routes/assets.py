@@ -15,6 +15,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response
 
+from novafabric._stored_record import reading_stored_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import get_config, get_db_path
@@ -63,7 +64,7 @@ router = APIRouter(prefix="/assets", tags=["assets"])
             ),
             "headers": LEGACY_CURSOR_HEADERS,
         },
-        **error_responses(400, 401, 403),
+        **error_responses(400, 401, 403, 422),
     },
 )
 async def list_assets(
@@ -220,7 +221,7 @@ async def create_asset(
     summary="Get an asset by UUID",
     responses={
         200: {"model": AssetDetail, "description": "The asset."},
-        **error_responses(401, 403, 404),
+        **error_responses(401, 403, 404, 422),
     },
 )
 async def get_asset(
@@ -233,9 +234,10 @@ async def get_asset(
     conn = get_connection(db_path)
     init_schema(conn)
     try:
-        row = conn.execute(
-            "SELECT * FROM assets WHERE id = ?", (asset_id,)
-        ).fetchone()
+        with reading_stored_text("a stored asset", asset_id):
+            row = conn.execute(
+                "SELECT * FROM assets WHERE id = ?", (asset_id,)
+            ).fetchone()
         if not row:
             raise NotFoundError(f"Asset '{asset_id}' not found.")
         return _to_detail(dict(row))
@@ -254,7 +256,7 @@ async def get_asset(
     openapi_extra=request_body(PromoteAssetRequest),
     responses={
         200: {"model": AssetDetail, "description": "The promoted asset."},
-        **error_responses(400, 401, 403, 404, 409, 412),
+        **error_responses(400, 401, 403, 404, 409, 412, 422),
     },
 )
 async def promote_asset(

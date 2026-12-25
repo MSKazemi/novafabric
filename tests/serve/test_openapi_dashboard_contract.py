@@ -28,6 +28,7 @@ import pytest
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from jsonschema import Draft202012Validator  # noqa: E402
 
 from novafabric.serve.introspect import iter_routes  # noqa: E402
 
@@ -119,6 +120,46 @@ def test_committed_contract_matches_regeneration() -> None:
         "api/openapi-dashboard.yaml is stale — run: "
         "uv run python scripts/gen_openapi_dashboard.py"
     )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "malformed"),
+    [
+        ("GET", "/api/seal/policy", True),
+        ("GET", "/api/seal/policy", False),
+        ("POST", "/api/seal/{capsule_id}/verify", False),
+        ("GET", "/api/policy/list", False),
+        ("POST", "/api/policy/sign", False),
+    ],
+    ids=["policy-malformed", "policy-no-store", "verify-no-store", "list-no-store", "sign-no-store"],
+)
+def test_a_promotion_policy_that_cannot_be_read_is_documented(
+    method: str, path: str, malformed: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.promote.policy_store import PolicyStore
+
+    if malformed:
+        monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(tmp_path / "m.db"))
+        policies = PolicyStore(tmp_path / "m.db")
+        policies.put("[]")
+        policies.close()
+    else:
+        # No such location is supported, so there is no store to read.
+        monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", "host=db dbname=seal")
+    app = _load_generator().build_app()
+
+    headers = HEADERS | {"Authorization": "Bearer contract-generation-token"}
+    body = {} if method == "POST" else None
+    url = path.format(capsule_id="run-1")
+    answer = TestClient(app).request(method, url, headers=headers, json=body)
+
+    assert answer.status_code == 422, answer.text
+    assert isinstance(answer.json()["detail"], str)
+    document = app.openapi()
+    declared = document["paths"][path][method.lower()]["responses"]["422"]
+    schema = declared["content"]["application/json"]["schema"]
+    validator = Draft202012Validator({**schema, "components": document["components"]})
+    assert [e.message for e in validator.iter_errors(answer.json())] == []
 
 
 class TestHoldsConformance:

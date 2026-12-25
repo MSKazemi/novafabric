@@ -718,6 +718,9 @@ def _revoke_token_on_server(
 
     import httpx
 
+    from novafabric._oneline import one_line
+    from novafabric.proxy._url import redacted_url
+
     if not re.fullmatch(_REVOKE_TOKEN_ID_RE, token_id):
         typer.echo(
             "Error: a token ID is 1-128 characters from A-Z a-z 0-9 . _ : - "
@@ -732,6 +735,8 @@ def _revoke_token_on_server(
     if not server_url.startswith(("http://", "https://")):
         typer.echo("Error: --server must be an http:// or https:// URL.", err=True)
         raise typer.Exit(code=2)
+
+    shown = redacted_url(server_url)  # it may hold a password
 
     bearer: str | None = _admin_token(token)
     if not bearer:
@@ -748,9 +753,13 @@ def _revoke_token_on_server(
     url = f"{server_url}/v0/admin/offline-tokens/{quote(token_id, safe='')}/revoke"
     try:
         resp = httpx.post(url, headers=headers, json={"reason": reason}, timeout=15)
+    except (httpx.InvalidURL, UnicodeError):
+        # Its text can quote a part of a password in the URL.
+        typer.echo("Error: --server is not a valid URL.", err=True)
+        raise typer.Exit(code=2) from None
     except httpx.HTTPError as exc:
-        typer.echo(f"Could not reach {server_url}: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        typer.echo(f"Could not reach {shown}: {exc}", err=True)
+        raise typer.Exit(code=1) from None
 
     if resp.status_code != 200:
         hint = ""
@@ -762,7 +771,8 @@ def _revoke_token_on_server(
         elif resp.status_code == 404:
             hint = " This server may predate offline-token revocation."
         typer.echo(
-            f"Server refused the revocation: HTTP {resp.status_code}: {resp.text[:500]}{hint}",
+            f"Server refused the revocation: HTTP {resp.status_code}: "
+            f"{one_line(resp.text, 500)}{hint}",
             err=True,
         )
         raise typer.Exit(code=1)
@@ -773,17 +783,18 @@ def _revoke_token_on_server(
         data = None
     if not isinstance(data, dict) or data.get("revoked") is not True:
         typer.echo(
-            f"Server answered HTTP 200 without confirming the revocation: {resp.text[:500]}",
+            "Server answered HTTP 200 without confirming the revocation: "
+            f"{one_line(resp.text, 500)}",
             err=True,
         )
         raise typer.Exit(code=1)
 
     if data.get("already_revoked") is True:
         since = data.get("revoked_at")
-        suffix = f" (since {since})" if isinstance(since, str) and since else ""
-        typer.echo(f"Token '{token_id}' was already revoked on {server_url}{suffix}.")
+        suffix = f" (since {one_line(since)})" if isinstance(since, str) and since else ""
+        typer.echo(f"Token '{token_id}' was already revoked on {shown}{suffix}.")
     else:
-        typer.echo(f"Token '{token_id}' revoked on {server_url}.")
+        typer.echo(f"Token '{token_id}' revoked on {shown}.")
 
 
 # ---------------------------------------------------------------------------
@@ -1313,7 +1324,7 @@ def api_key_create_cmd(
       nova server api-key create --owner svc:ci-bot --roles reader,writer --expires-in 90d
     """
     require_local_path(db_path, "--db-path")
-    from novafabric.server.api_keys import InvalidRoleError, create_key
+    from novafabric.server.api_keys import BlankWorkspaceError, InvalidRoleError, create_key
 
     role_list = [r.strip() for r in roles.split(",") if r.strip()]
     days = _parse_days(expires_in) if expires_in else None
@@ -1327,7 +1338,7 @@ def api_key_create_cmd(
             expires_in_days=days,
             db_path=db_path,
         )
-    except InvalidRoleError as exc:
+    except (InvalidRoleError, BlankWorkspaceError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1)
     except Exception as exc:  # noqa: BLE001
@@ -1393,7 +1404,7 @@ def api_key_list_cmd(
             row["key_id"],
             row["owner"],
             ", ".join(row["roles"]),
-            row["workspace"] or "—",
+            _workspace_cell(row["workspace"]),
             row["created_at"],
             row["expires_at"] or "—",
             status,
@@ -1522,6 +1533,15 @@ def api_key_rotate_cmd(
 # ---------------------------------------------------------------------------
 
 
+def _workspace_cell(workspace: Optional[str]) -> str:  # noqa: UP007
+    """A key's workspace for a table: a blank name in quotes, so it is not taken for none."""
+    import json
+
+    if workspace is None:
+        return "—"
+    return workspace if workspace.strip() else json.dumps(workspace)
+
+
 def _resolve_key_path(key_path: Optional[Path]) -> Path:  # noqa: UP007
     """Resolve the offline key path from arg, env, or default."""
     import os
@@ -1550,15 +1570,16 @@ def _parse_days(value: str) -> int:
     """
     text = value.strip()
     digits = text[:-1] if text.endswith("d") else text
-    if not (digits.isascii() and digits.isdigit()) or int(digits) <= 0:
+    # Without leading zeros and compared by length first: int() refuses past 4,300 digits.
+    significant = digits.lstrip("0")
+    if not (digits.isascii() and digits.isdigit()) or not significant:
         raise typer.BadParameter(
             f"{value!r} is not a positive number of days (e.g. 90d or 30)",
             param_hint="'--expires-in'",
         )
-    days = int(digits)
-    if days > _MAX_EXPIRY_DAYS:
+    if len(significant) > len(str(_MAX_EXPIRY_DAYS)) or int(significant) > _MAX_EXPIRY_DAYS:
         raise typer.BadParameter(
             f"{value!r} is more than {_MAX_EXPIRY_DAYS} days (ten years)",
             param_hint="'--expires-in'",
         )
-    return days
+    return int(significant)

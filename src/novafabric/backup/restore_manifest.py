@@ -14,11 +14,12 @@ its bucket restores nothing.
 from __future__ import annotations
 
 import json
-import tarfile
+import sqlite3
 from pathlib import Path
 from typing import Optional
 
 from novafabric._decode_error import without_document
+from novafabric.backup._archive import open_set
 from novafabric.backup.models import (
     RestoreResult,
     RestoreStepResult,
@@ -45,7 +46,15 @@ from novafabric.backup.restore import (
     _verify_state_dbs,
 )
 from novafabric.backup.verify import read_manifest
+from novafabric.object_capsule_store._failure import (
+    NO_ANSWERS_TO_STOP,
+    store_failure_text,
+    store_is_failing,
+)
 from novafabric.object_capsule_store.worm.base import WormAdapter
+
+#: The metadata database that a restore rebuilds from the chain, in the restored home.
+_REBUILT_DB = "nova-metadata-rebuild.db"
 
 
 class BucketUnreachableError(RestoreError):
@@ -137,7 +146,10 @@ def restore_manifest_backup(
         m for m in manifest.members
         if m.origin == "home" and m.path != OBJECT_STORE_MANIFEST_NAME
     ]
-    moved_aside = _prepare_home(home, [m.path for m in home_members], force=force)
+    # The rebuild adds to the database it finds, so an older one is moved aside as well.
+    moved_aside = _prepare_home(
+        home, [*(m.path for m in home_members), _REBUILT_DB], force=force
+    )
     steps.append(
         RestoreStepResult(
             name="prepare-home",
@@ -199,7 +211,7 @@ def restore_manifest_backup(
 # ---------------------------------------------------------------------------
 
 def _read_listing(set_path: Path) -> ObjectStoreListing:
-    with tarfile.open(set_path, "r:gz") as tar:
+    with open_set(set_path) as tar:
         fh = tar.extractfile(OBJECT_STORE_MANIFEST_NAME)
         if fh is None:
             raise RestoreError(
@@ -253,19 +265,34 @@ def _probe_bucket(adapter: WormAdapter, listing: ObjectStoreListing) -> RestoreS
         reachable = any(adapter.object_exists(k) for k in probe_keys)
     except Exception as exc:  # noqa: BLE001 — network/auth failures land here
         raise BucketUnreachableError(
-            f"Cannot reach the object store the listing describes: {exc}. "
-            "Point restore at the right backend (--backend / NOVA_OCS_BACKEND)."
+            "Cannot reach the object store the listing describes: "
+            f"{store_failure_text(exc)}. "
+            "Point restore at the right store (--backend / NOVA_OCS_BACKEND, NOVA_S3_BUCKET)."
         ) from exc
     if not reachable:
         raise BucketUnreachableError(
             "None of the listed chain heads exist in the reachable bucket — "
             "this is not the bucket the backup describes (or it lost the "
-            "chain log). Point restore at the right backend "
-            "(--backend / NOVA_OCS_BACKEND)."
+            "chain log). Point restore at the right store "
+            "(--backend / NOVA_OCS_BACKEND, NOVA_S3_BUCKET)."
         )
     return RestoreStepResult(
         name=name, ok=True, detail=f"bucket reachable ({len(probe_keys)} head(s) probed)"
     )
+
+
+def _store_lost(exc: Exception) -> str:
+    """For a step after the probe. It fails and the restore goes on.
+
+    The home is already changed by then, and the steps that need no store, the replay of
+    the crypto shreds first of all, must still run.
+    """
+    return f"the object store failed: {type(exc).__name__}: {store_failure_text(exc)}"
+
+
+def _not_read(exc: Exception) -> str:
+    """For one chain that the store refuses or returns damaged; the next one is still read."""
+    return f"the chain cannot be read: {type(exc).__name__}: {store_failure_text(exc)}"
 
 
 def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> RestoreStepResult:
@@ -278,32 +305,46 @@ def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> Restore
     verified = 0
     advanced = 0
     failures: list[str] = []
-    for tenant in listing.tenants:
-        for run in tenant.runs:
-            label = f"{tenant.tenant}/{run.run_id}"
-            try:
-                commits = writer.read_chain(
-                    tenant.tenant, run.run_id, verify_integrity=True
-                )
-            except ChainIntegrityError as exc:
-                failures.append(f"{label}: chain integrity broken ({exc})")
+    unanswered = 0  # chains in a row
+    chains = [(tenant.tenant, run) for tenant in listing.tenants for run in tenant.runs]
+    for number, (tenant_id, run) in enumerate(chains):
+        label = f"{tenant_id}/{run.run_id}"
+        try:
+            commits = writer.read_chain(tenant_id, run.run_id, verify_integrity=True)
+        except ChainIntegrityError as exc:
+            unanswered = 0
+            failures.append(f"{label}: chain integrity broken ({exc})")
+            continue
+        except ValueError as exc:  # its text can repeat what is stored
+            unanswered = 0
+            failures.append(f"{label}: a commit cannot be read ({type(exc).__name__})")
+            continue
+        except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
+            unanswered = unanswered + 1 if store_is_failing(exc) else 0
+            if unanswered < NO_ANSWERS_TO_STOP:
+                failures.append(f"{label}: {_not_read(exc)}")
                 continue
-            by_version = {c.version: c for c in commits}
-            head = by_version.get(run.head_version)
-            if head is None:
-                failures.append(
-                    f"{label}: recorded head v{run.head_version} missing from live chain"
-                )
-                continue
-            if commit_sha256(head) != run.head_commit_sha256:
-                failures.append(
-                    f"{label}: head v{run.head_version} hash mismatch — "
-                    "live chain history differs from the signed listing"
-                )
-                continue
-            verified += 1
-            if max(by_version) > run.head_version:
-                advanced += 1
+            # Not tried again for each chain: a store that is gone takes a timeout every time.
+            left = len(chains) - number + unanswered - 1
+            failures.insert(0, f"{label}: {_store_lost(exc)}; {left} chain(s) not checked")
+            break
+        unanswered = 0
+        by_version = {c.version: c for c in commits}
+        head = by_version.get(run.head_version)
+        if head is None:
+            failures.append(
+                f"{label}: recorded head v{run.head_version} missing from live chain"
+            )
+            continue
+        if commit_sha256(head) != run.head_commit_sha256:
+            failures.append(
+                f"{label}: head v{run.head_version} hash mismatch — "
+                "live chain history differs from the signed listing"
+            )
+            continue
+        verified += 1
+        if max(by_version) > run.head_version:
+            advanced += 1
     if failures:
         return RestoreStepResult(
             name=name, ok=False, detail="; ".join(failures[:5])
@@ -317,15 +358,36 @@ def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> Restore
 def _rebuild_metadata(
     adapter: WormAdapter, listing: ObjectStoreListing, home: Path
 ) -> RestoreStepResult:
-    from novafabric.object_capsule_store.rebuild import rebuild_metadata_db
+    from novafabric.object_capsule_store.rebuild import RebuildListingError, rebuild_metadata_db
 
     name = "rebuild-metadata"
-    target = home / "nova-metadata-rebuild.db"
+    target = home / _REBUILT_DB
     total = 0
     warnings: list[str] = []
-    for tenant in listing.tenants:
-        report = rebuild_metadata_db(adapter, tenant.tenant, target_db=str(target))
+    for number, tenant in enumerate(listing.tenants, start=1):
+        try:
+            report = rebuild_metadata_db(adapter, tenant.tenant, target_db=str(target))
+        except RebuildListingError as exc:
+            before = "".join(f"; {warning}" for warning in warnings[:3])
+            return RestoreStepResult(
+                name=name,
+                ok=False,
+                detail=f"{exc}; {total} capsule(s) rebuilt before that{before}",
+            )
+        except (sqlite3.Error, OSError) as exc:  # as a full disk: the later steps still run
+            return RestoreStepResult(
+                name=name,
+                ok=False,
+                detail=f"{target.name} cannot be written: {type(exc).__name__}: {exc}",
+            )
         total += report.capsules_found
+        if report.store_lost:  # the next tenant is in the same store
+            lost, *others = report.integrity_warnings
+            if later := listing.tenants[number:]:
+                runs = sum(len(t.runs) for t in later)
+                lost += f", nor {runs} run(s) of {len(later)} later tenant(s)"
+            warnings = [lost, *others, *warnings]
+            break
         warnings.extend(report.integrity_warnings)
     if warnings:
         return RestoreStepResult(
@@ -341,34 +403,69 @@ def _rebuild_metadata(
     )
 
 
+_SAMPLE_STEP = "verify-capsule-sample"
+
+
+def _sample_failed(failures: list[str]) -> RestoreStepResult:
+    return RestoreStepResult(name=_SAMPLE_STEP, ok=False, detail="; ".join(failures[:3]))
+
+
 def _sample_capsules(
     adapter: WormAdapter, listing: ObjectStoreListing, sample: int
 ) -> RestoreStepResult:
     from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
     from novafabric.object_capsule_store.rebuild import verify_capsule
 
-    name = "verify-capsule-sample"
     writer = ManifestChainWriter(adapter)
     checked = 0
+    # Reads in a row. A chain that can be read says nothing about the payloads, and each run
+    # starts with one, so it does not reset their number.
+    unanswered = 0
+    payloads_unanswered = 0
     failures: list[str] = []
     for tenant in listing.tenants:
         for run in tenant.runs:
             if checked >= sample:
                 break
-            commits = writer.read_chain(tenant.tenant, run.run_id, verify_integrity=False)
+            try:
+                commits = writer.read_chain(tenant.tenant, run.run_id, verify_integrity=False)
+            except ValueError as exc:
+                unanswered = 0
+                checked += 1
+                failures.append(
+                    f"{tenant.tenant}/{run.run_id}: a commit cannot be read "
+                    f"({type(exc).__name__})"
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
+                unanswered = unanswered + 1 if store_is_failing(exc) else 0
+                if unanswered + payloads_unanswered == NO_ANSWERS_TO_STOP:
+                    lost = f"{_store_lost(exc)}; {checked} read(s) tried before that"
+                    return _sample_failed([lost, *failures])
+                checked += 1  # or a sample of one would go through all runs
+                failures.append(f"{tenant.tenant}/{run.run_id}: {_not_read(exc)}")
+                continue
+            unanswered = 0
             for commit in commits:
                 if checked >= sample:
                     break
                 if commit.operation != "put":
                     continue
                 result = verify_capsule(adapter, commit.capsule_uri, commit.capsule_sha256)
+                payloads_unanswered = payloads_unanswered + 1 if result.no_answer else 0
+                if payloads_unanswered == NO_ANSWERS_TO_STOP:
+                    lost = (
+                        f"the object store failed: {commit.capsule_uri}: {result.error}; "
+                        f"{checked} read(s) tried before that"
+                    )
+                    return _sample_failed([lost, *failures])
                 checked += 1
                 if not result.ok:
                     failures.append(f"{commit.capsule_uri}: {result.error}")
         if checked >= sample:
             break
     if failures:
-        return RestoreStepResult(name=name, ok=False, detail="; ".join(failures[:3]))
+        return _sample_failed(failures)
     return RestoreStepResult(
-        name=name, ok=True, detail=f"{checked} capsule payload(s) spot-checked ok"
+        name=_SAMPLE_STEP, ok=True, detail=f"{checked} capsule payload(s) spot-checked ok"
     )

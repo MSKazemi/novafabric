@@ -795,7 +795,7 @@ def _install_sqlite_backed_psycopg(
     monkeypatch: pytest.MonkeyPatch, target: Path
 ) -> None:
     fake_psycopg = MagicMock(name="psycopg")
-    fake_psycopg.connect.side_effect = lambda _dsn: _SqliteBackedPgConn(target)
+    fake_psycopg.connect.side_effect = lambda _dsn, **_: _SqliteBackedPgConn(target)
     monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
 
 

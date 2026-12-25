@@ -189,6 +189,8 @@ def pin_baseline(
 
 def baseline_run_from_capsule(run_id: str, capsule_dir: Path) -> BaselineRun:
     """Bind *run_id* to the sealed Merkle root of the capsule at *capsule_dir*."""
+    if not run_id.strip():
+        raise BaselineError("run_id must not be empty")
     # The root of an empty directory is a well-formed digest, and would verify for ever.
     if not _has_manifest(capsule_dir):
         raise BaselineError(f"{capsule_dir} has no capsule.yaml; not a capsule, nothing to pin")

@@ -170,7 +170,7 @@ def _node_item(r: Any) -> dict[str, Any]:
     payload: Any = {}
     try:
         payload = json.loads(r["payload"] or "{}")
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         pass
     return {
         "node_id": r["node_id"],
@@ -326,7 +326,7 @@ def _to_nodes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if isinstance(raw, str):
             try:
                 payload = json.loads(raw)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 pass
         elif isinstance(raw, dict):
             payload = raw

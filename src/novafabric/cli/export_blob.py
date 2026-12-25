@@ -226,6 +226,10 @@ def export_blob_cmd(
     from novafabric.query.indexer import first_ids
     from novafabric.storage._s3_worm import WormLockUnverifiedError
 
+    # An empty destination resolved to the working directory, and the blobs went there.
+    if not dest.strip():
+        raise typer.BadParameter("must not be empty", param_hint="'--dest'")
+
     # A scan of a mistyped root finds nothing and would sign an empty batch.
     if capsule_dir is not None and not capsule_dir.is_dir():
         err_console.print(

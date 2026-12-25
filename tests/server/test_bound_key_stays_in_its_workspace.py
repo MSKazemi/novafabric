@@ -6,6 +6,7 @@ admin one could obtain a credential with no binding at all.
 """
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,16 @@ def _key(db: Path, workspace: str | None) -> tuple[str, str]:
         "svc", ["admin"], actor="t", workspace=workspace, db_path=db
     )
     return key, record["key_id"]
+
+
+def _key_with_stored_workspace(db: Path, workspace: str) -> tuple[str, str]:
+    """A key whose row holds *workspace*, which creating one may refuse."""
+    key, key_id = _key(db, None)
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE api_keys SET workspace = ? WHERE key_id = ?", (workspace, key_id))
+    conn.commit()
+    conn.close()
+    return key, key_id
 
 
 def _auth(key: str) -> dict[str, str]:
@@ -184,6 +195,78 @@ def test_an_unbound_key_is_unaffected(db: Path, spaces: dict[str, str]) -> None:
     assert client.get(f"/v0/workspaces/{spaces['other']}", headers=_auth(key)).status_code == 200
     created = client.post("/v0/api-keys", headers=_auth(key), json={"owner": "new"})
     assert created.status_code == 201, created.text
+
+
+@pytest.mark.parametrize("workspace", ["", " "])
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "/v0/version", None),
+        ("GET", "/v0/usage", None),
+        ("GET", "/v0/workspaces", None),
+        ("GET", "/v0/capsules", None),
+        ("POST", "/v0/api-keys", {"owner": "new"}),
+    ],
+)
+def test_a_key_with_a_blank_workspace_is_not_an_unbound_key(
+    db: Path, spaces: dict[str, str], workspace: str, method: str, path: str, body: object
+) -> None:
+    """An older release stored one for an unset variable. It names no workspace."""
+    key, key_id = _key_with_stored_workspace(db, workspace)
+
+    response = _client(db).request(method, path, headers=_auth(key), json=body)
+
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "workspace_binding_invalid"
+    assert [row["key_id"] for row in api_keys.list_keys(db_path=db)] == [key_id]
+
+
+@pytest.mark.parametrize("workspace", ["", " ", "gone"])
+def test_the_refusal_of_an_unknown_workspace_names_what_helps(
+    db: Path, spaces: dict[str, str], workspace: str
+) -> None:
+    """A rotated key keeps the binding, so rotating is not the way out: a new key is."""
+    key, key_id = _key_with_stored_workspace(db, workspace)
+    client = _client(db)
+
+    message = client.get("/v0/version", headers=_auth(key)).json()["error"]["message"]
+
+    assert "create a new key" in message
+    assert "or rotate" not in message and "rebind" not in message
+    rotated, _ = api_keys.rotate_key(key_id, actor="t", db_path=db)
+    assert client.get("/v0/version", headers=_auth(rotated)).status_code == 403
+    new, _ = _key(db, "ml")
+    assert client.get("/v0/version", headers=_auth(new)).status_code == 200
+
+
+def test_the_refusal_of_a_slug_of_two_organizations_names_what_helps(
+    db: Path, spaces: dict[str, str]
+) -> None:
+    """That workspace exists, and a new key for the same slug is refused again."""
+    org = workspace_store.create_org("beta", "Beta", "t", db_path=db)
+    workspace_store.create_workspace(org["id"], "ml", "ML", "t", db_path=db)
+    key, _ = _key(db, "ml")
+    client = _client(db)
+
+    response = client.get("/v0/api-keys", headers=_auth(key))
+
+    assert response.status_code == 403, response.text
+    message = response.json()["error"]["message"]
+    assert "more than one workspace" in message
+    assert "a workspace that exists" not in message
+    assert "a slug that no other organization uses" in message
+    alone, _ = _key(db, "other")
+    assert client.get("/v0/api-keys", headers=_auth(alone)).status_code == 200
+
+
+def test_with_enforcement_off_a_key_with_a_blank_workspace_works_as_before(
+    db: Path, spaces: dict[str, str]
+) -> None:
+    key, _ = _key_with_stored_workspace(db, "")
+
+    response = _client(db, enforce=False).get("/v0/workspaces", headers=_auth(key))
+
+    assert response.status_code == 200, response.text
 
 
 def test_with_enforcement_off_the_binding_stays_attribution_only(

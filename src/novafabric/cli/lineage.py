@@ -24,7 +24,7 @@ from novafabric.cli._capsule_check import (
 from novafabric.cli._lineage_args import check_node_kind
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
+from novafabric.cli._sealed_output import refuse_default_output
 from novafabric.lineage._importer import (
     ImportResult,
     index_capsule_lineage,
@@ -532,7 +532,7 @@ def export_prov_cmd(
 
     out_path = Path(output) if output else capsule_dir / default_name
     if not output:  # a named --output is checked for every command
-        refuse_default_in_sealed_capsule(capsule_dir, default_name)
+        refuse_default_output(capsule_dir, default_name)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(rendered, encoding="utf-8")
     label = "PROV-N" if fmt_norm == "prov-n" else "PROV-JSON"
@@ -657,6 +657,9 @@ def emit_openlineage_cmd(
             )
             raise typer.Exit(code=1)
 
+    from http.client import HTTPException  # noqa: PLC0415 — a malformed URL or answer
+
+    from novafabric._oneline import PATH_LIMIT, one_line  # noqa: PLC0415
     from novafabric.lineage._ol_transport import emit_to
 
     effective_facets = with_facets or otel_correlation
@@ -679,9 +682,10 @@ def emit_openlineage_cmd(
         echo_skipped_lines(capsule_dir, skipped, OPENLINEAGE_EVENTS)
         try:
             emit_to(events, target)
-        except (OSError, ValueError) as exc:  # URLError is an OSError
+        except (OSError, ValueError, HTTPException) as exc:  # URLError is an OSError
             # Say what reached the target, not a traceback (review cli-b-16).
-            reason = str(exc)
+            # A server chooses its status line, so its text stays on one line.
+            reason = one_line(str(exc).strip(), PATH_LIMIT)
             if shown != target:
                 from novafabric.lineage._ol_transport import _http_failure_reason
 

@@ -402,7 +402,7 @@ def audit_verify(
       nova audit verify path/to/audit-report.json
     """
     if not report_path.exists():
-        console.print(f"[red]x[/red] Report file not found: {report_path}")
+        console.print(f"[red]x[/red] Report file not found: {safe(report_path)}")
         raise typer.Exit(code=1)
 
     try:

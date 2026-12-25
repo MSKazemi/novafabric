@@ -10,6 +10,7 @@ from rich.console import Console
 
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._oneline import printable
+from novafabric._stored_record import StoredRecordError, named_record
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._cycle_diff import run_cycle_diff
 from novafabric.cli._markup import safe
@@ -28,6 +29,7 @@ from novafabric.eval.scores import (
 )
 from novafabric.registry.service import (
     AssetNotFoundError,
+    asset_spec,
     get_asset,
     latest_selector_note,
 )
@@ -593,7 +595,7 @@ def diff_cmd(
         typer.Option(
             "--bundle-key",
             help="PEM public key allowed to sign a bundle (--cycles; repeatable). "
-            "Default: the --public-key keys.",
+            "Required: the --public-key keys do not count here.",
         ),
     ] = None,
 ) -> None:
@@ -641,7 +643,7 @@ def diff_cmd(
 
       # Compare two signed assessment cycles after verifying both (experimental)
       nova diff --cycles q1.json q2.json --previous-bundles q1/ \\
-        --current-bundles q2/ --public-key signer.pub.pem
+        --current-bundles q2/ --public-key signer.pub.pem --bundle-key bundles.pub.pem
 
     \b
     Exit codes (capsule and asset diffs):
@@ -681,9 +683,10 @@ def diff_cmd(
             )
         if ref_a is None or ref_b is None:
             raise typer.BadParameter("--cycles needs two signed cycle files")
-        if not (previous_bundles and current_bundles and public_key):
+        if not (previous_bundles and current_bundles and public_key and bundle_key):
             raise typer.BadParameter(
-                "--cycles needs --previous-bundles, --current-bundles and --public-key",
+                "--cycles needs --previous-bundles, --current-bundles, --public-key "
+                "and --bundle-key",
                 param_hint="'--cycles'",
             )
         raise typer.Exit(
@@ -693,7 +696,7 @@ def diff_cmd(
                 previous_bundles=previous_bundles,
                 current_bundles=current_bundles,
                 public_keys=public_key,
-                bundle_keys=bundle_key or [],
+                bundle_keys=bundle_key,
                 as_json=output_format == DiffOutputFormat.json,
                 gate=assert_no_regressions,
             )
@@ -902,21 +905,20 @@ def _asset_diff(
     try:
         asset_a = get_asset(name_a, version_a)
         asset_b = get_asset(name_b, version_b)
+        spec_a, spec_b = asset_spec(asset_a), asset_spec(asset_b)
     except AssetNotFoundError as exc:
         console.print(str(exc), style="red", markup=False)
         raise typer.Exit(code=EXIT_CANNOT_COMPARE) from exc
+    except StoredRecordError as exc:
+        typer.echo(f"error: {named_record(exc)}", err=True)
+        raise typer.Exit(code=EXIT_CANNOT_COMPARE) from None
 
     for name, version, asset in ((name_a, version_a, asset_a), (name_b, version_b, asset_b)):
         note = latest_selector_note(name, version, asset["version"])
         if note:
             typer.echo(note, err=True)
 
-    doc = _asset_diff_document(
-        ref_a,
-        ref_b,
-        json.loads(asset_a.get("spec_json") or "{}"),
-        json.loads(asset_b.get("spec_json") or "{}"),
-    )
+    doc = _asset_diff_document(ref_a, ref_b, spec_a, spec_b)
     messages = _asset_diff_messages(doc)
     failed_on = (
         [{"section": "spec"} | {k: len(doc[k]) for k in ("changed", "added", "removed")}]

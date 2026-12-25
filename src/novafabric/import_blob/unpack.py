@@ -26,9 +26,10 @@ uncompressed size and the compression ratio are capped with the server ingest
 defaults (``server.config.IngestConfig``), checked from each member's header
 *before* its bytes are written, and members are streamed to disk, never read
 whole into memory. The extended headers ``tarfile`` reads whole into memory
-before it yields a member (pax and GNU long-name headers) are capped at
-:data:`MAX_EXTENDED_HEADER_BYTES` each, and a chain of them too deep to parse
-refuses the archive rather than raising ``RecursionError``.
+before it yields a member (pax and GNU long-name headers) are capped each and
+in total, and sparse entries are refused (:mod:`novafabric._bounded_tar`). A
+chain of them too deep to parse refuses the archive rather than raising
+``RecursionError``.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ import tarfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import IO
+
+from novafabric._bounded_tar import MAX_EXTENDED_HEADER_BYTES, bounded_tarinfo
 
 #: Ratios are not judged below this many uncompressed bytes (small archives of
 #: tiny, compressible files legitimately exceed any ratio). As server ingest.
@@ -58,44 +61,17 @@ class ExtractLimits:
 DEFAULT_LIMITS = ExtractLimits()
 
 
+__all__ = [
+    "DEFAULT_LIMITS",
+    "MAX_EXTENDED_HEADER_BYTES",
+    "ExtractLimits",
+    "UnpackError",
+    "safe_extract_tar",
+]
+
+
 class UnpackError(Exception):
     """The archive (or one of its members) is unsafe or unreadable."""
-
-
-#: Largest pax or GNU long-name header body accepted. An honest one holds a path
-#: and a few numbers (the packer's are a few hundred bytes). ``tarfile`` reads
-#: such a body whole into memory before it yields the member the header
-#: describes, so the per-member budget never saw it: a ~2 MB ``.tar.gz`` whose
-#: one pax header expands to 2 GiB made ``nova import`` allocate 2 GiB.
-MAX_EXTENDED_HEADER_BYTES = 1024 * 1024
-
-_EXTENDED_HEADER_TYPES = frozenset(
-    {
-        tarfile.XHDTYPE,
-        tarfile.XGLTYPE,
-        tarfile.SOLARIS_XHDTYPE,
-        tarfile.GNUTYPE_LONGNAME,
-        tarfile.GNUTYPE_LONGLINK,
-    }
-)
-
-
-class _BoundedTarInfo(tarfile.TarInfo):
-    """A ``TarInfo`` that refuses an oversized extended header before reading it.
-
-    ``_proc_member`` is where ``tarfile`` (3.12 to 3.14) dispatches on the header
-    type, before ``_proc_pax`` / ``_proc_gnulong`` read the body. It is private,
-    so ``tests/import_blob/test_extended_header_bound.py`` pins that it exists.
-    """
-
-    def _proc_member(self, tf: tarfile.TarFile) -> tarfile.TarInfo:
-        if self.type in _EXTENDED_HEADER_TYPES and self.size > MAX_EXTENDED_HEADER_BYTES:
-            raise UnpackError(
-                f"extended tar header of {self.size} bytes exceeds "
-                f"{MAX_EXTENDED_HEADER_BYTES}; refused"
-            )
-        result: tarfile.TarInfo = super()._proc_member(tf)  # type: ignore[misc]
-        return result
 
 
 def _validate_member_name(name: str) -> PurePosixPath:
@@ -158,8 +134,9 @@ def _extract(fh: IO[bytes], compressed: int, resolved_target: Path, limits: Extr
     total = 0
     current = ""
     try:
-        with tarfile.open(fileobj=fh, mode="r|*", tarinfo=_BoundedTarInfo) as tf:
+        with tarfile.open(fileobj=fh, mode="r|*", tarinfo=bounded_tarinfo()) as tf:
             for member in tf:
+                tf.members = []  # type: ignore[attr-defined]  # each would keep its headers until the archive is closed
                 current = member.name
                 entries += 1
                 total += max(member.size, 0) if member.isreg() else 0

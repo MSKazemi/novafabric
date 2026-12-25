@@ -46,6 +46,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
 
+from novafabric._stored_record import StoredRecordError
 from novafabric.events.hygiene import sanitize_record
 from novafabric.events.model import LifecycleEvent
 from novafabric.events.sinks import MAX_ERROR_CHARS, DeliveryResult, WebhookSink
@@ -348,11 +349,21 @@ class WebhookDispatcher:
         ):
             return
         body = json.dumps(record, ensure_ascii=False).encode("utf-8")
+        damaged: list[tuple[dict[str, Any], StoredRecordError]] = []
+
+        def read_hooks() -> list[dict[str, Any]]:
+            damaged.clear()  # a retry reads every row again
+            return store.list_webhooks(db_path=self._db_path, damaged=damaged)
+
         try:
-            hooks = _with_retries(lambda: store.list_webhooks(db_path=self._db_path))
+            hooks = _with_retries(read_hooks)
         except Exception as exc:  # noqa: BLE001 — a lost event is recorded, not silent
             self._record_lost_event(event_type, event_id, None, exc)
             return
+        for hook, unreadable in damaged:
+            # Its filter is unknown, so the event may have been for it: recorded as lost.
+            if self._matches(hook, event_type, task.workspace):
+                self._record_lost_event(event_type, event_id, hook["hook_id"], unreadable)
         for hook in hooks:
             if not self._matches(hook, event_type, task.workspace):
                 continue

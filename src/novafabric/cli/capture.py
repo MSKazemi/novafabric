@@ -16,6 +16,7 @@ from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleRootChangedError
 from novafabric._paths import default_capsule_dir, registry_db_path
+from novafabric._stored_record import StoredRecordError, named_record
 from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR
 from novafabric.capture.deployment_env import InvalidDeploymentEnvironmentError
 from novafabric.capture.orchestrator import (
@@ -480,14 +481,12 @@ def capture_cmd(
 
         sock_path = daemon_socket_path()
         if sock_path.exists():
-            import socket as _socket
+            from novafabric.daemon.client import connect
 
             try:
-                probe = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-                probe.connect(str(sock_path))
-                probe.close()
+                connect(str(sock_path)).close()
             except OSError:
-                pass  # daemon not reachable → fall through to in-process spawn
+                pass  # not reachable, or not answering → fall through to in-process spawn
             else:
                 try:
                     os.execvp("novacap", ["novacap", *cmd])  # never returns on success
@@ -798,8 +797,8 @@ def _check_asset_or_exit(
 ) -> None:
     """The asset pre-flight of ``nova capture``; exits when a requirement is not met.
 
-    A registry that cannot be read refuses a requirement, which would otherwise read
-    as met. With ``--warn-if-asset-status`` alone it is a warning: capture does not
+    A registry, or an asset in it, that cannot be read refuses a requirement, which would
+    otherwise read as met. With ``--warn-if-asset-status`` alone it is a warning: capture does not
     block the workload for a check that never could.
     """
     path = db_path or registry_db_path()
@@ -817,6 +816,8 @@ def _check_asset_or_exit(
             raise typer.Exit(code=1) from None
         except (sqlite3.Error, OSError) as exc:
             problem = f"the registry database {path} cannot be read ({exc})."
+        except StoredRecordError as exc:
+            problem = f"{named_record(exc)}."
     if require_statuses or require_registered:
         typer.echo(f"error: asset {asset_ref} cannot be checked: {problem}", err=True)
         raise typer.Exit(code=2)

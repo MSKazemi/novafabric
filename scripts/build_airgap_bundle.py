@@ -823,6 +823,8 @@ def install_text(
         "   own verifier and key), extracting only verified bytes:\n\n"
         "   python3 <trusted>/verify_airgap_bundle.py --bundle <bundle>.tar \\\n"
         "       --public-key <trusted>.pub.pem --extract-to ./nova-airgap\n\n"
+        "   Compare the \"public key SHA-256\" it prints with the fingerprint you got\n"
+        "   from the sender over another channel. If they differ, do not install.\n\n"
         "2. Install with the index disabled and every hash enforced:\n\n"
         "   python3 -m venv ./nova-venv\n"
         "   ./nova-venv/bin/python -m pip install --no-index \\\n"

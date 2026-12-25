@@ -567,6 +567,8 @@ Also set `OTEL_EXPORTER_OTLP_TRACES_HEADERS` to `Authorization=Bearer%20<nova-se
 - Setting an OTLP endpoint stops MLflow sending the trace to its own server unless you also set
   `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT=true`.
 - This captures traces as they are produced. There is no import of traces MLflow already holds.
+- A request over 16 MiB is refused with `413` and nothing of it is imported. With gzip, the limit applies to
+  the unpacked size too.
 - An imported capsule is a record of what was exported, not a NovaFabric capture, and cannot be
   assumed replayable. What is kept of message content is described in the
   [user guide](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).

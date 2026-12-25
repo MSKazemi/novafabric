@@ -396,3 +396,287 @@ def test_a_malformed_patch_operation_applies_none_of_them(client: TestClient) ->
     assert resp.status_code == 400, resp.text
     assert _members(client, group["id"]) == []
     assert "writer" not in rbac_store.get_roles("patch-kim@example.com")
+
+
+# A group PATCH must do what it answers. Entra ID removes a member with ``path: members`` and the
+# member in ``value``; RFC 7644 §3.5.2.2 removes every member with that path alone. Both were a
+# 400, so a person removed in the identity provider kept the role here.
+
+
+def _patch(client: TestClient, group_id: str, *operations: Any) -> Any:
+    return client.patch(
+        f"/scim/v2/Groups/{group_id}",
+        json={"schemas": [PATCH_OP_URN], "Operations": list(operations)},
+        headers=_hdrs(),
+    )
+
+
+@pytest.mark.parametrize("as_list", [True, False], ids=["list", "one-object"])
+def test_removing_a_member_named_in_value_revokes_only_that_role(
+    client: TestClient, as_list: bool
+) -> None:
+    alice = _create_user(client, "alice@example.com")
+    bob = _create_user(client, "bob@example.com")
+    group = _create_group(client, "Engineering", [alice["id"], bob["id"]])
+
+    entry = {"value": alice["id"]}
+    resp = _patch(
+        client,
+        group["id"],
+        {"op": "Remove", "path": "members", "value": [entry] if as_list else entry},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [bob["id"]]
+    assert "writer" not in rbac_store.get_roles("alice@example.com")
+    assert "writer" in rbac_store.get_roles("bob@example.com")
+
+
+def test_removing_members_without_a_value_empties_the_group(client: TestClient) -> None:
+    alice = _create_user(client, "alice@example.com")
+    bob = _create_user(client, "bob@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+
+    # In request order: bob, added first, is removed as well.
+    resp = _patch(
+        client,
+        group["id"],
+        {"op": "add", "path": "members", "value": [{"value": bob["id"]}]},
+        {"op": "remove", "path": "members"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["members"] == []
+    for name in ("alice@example.com", "bob@example.com"):
+        assert "writer" not in rbac_store.get_roles(name)
+
+
+def test_emptying_the_last_admins_group_is_refused(client: TestClient) -> None:
+    user = _create_user(client, "root@example.com")
+    group = _create_group(client, "SRE-Admins", [user["id"]])
+
+    resp = _patch(client, group["id"], {"op": "remove", "path": "members"})
+
+    assert resp.status_code == 409, resp.text
+    assert "admin" in rbac_store.get_roles("root@example.com")
+    stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
+    assert [m["value"] for m in stored["members"]] == [user["id"]]
+
+
+def test_adding_one_member_as_an_object_adds_it(client: TestClient) -> None:
+    user = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [])
+
+    resp = _patch(
+        client, group["id"], {"op": "add", "path": "members", "value": {"value": user["id"]}}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [user["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+@pytest.mark.parametrize("op", ["add", "remove"])
+@pytest.mark.parametrize(
+    "value",
+    ["alice", [{"display": "alice"}], ["alice"], [{"value": 5}], {}],
+    ids=["text", "no-value", "bare-id", "number", "empty-object"],
+)
+def test_a_member_that_cannot_be_read_is_refused(client: TestClient, op: str, value: Any) -> None:
+    """An answer of 200 would tell the identity provider that the change was made."""
+    user = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [user["id"]])
+
+    resp = _patch(client, group["id"], {"op": op, "path": "members", "value": value})
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidValue"), resp.text
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+def test_a_null_value_does_not_empty_the_group(client: TestClient) -> None:
+    """Only a ``remove`` without a ``value`` removes them all; ``null`` can be a client's bug."""
+    user = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [user["id"]])
+
+    resp = _patch(client, group["id"], {"op": "remove", "path": "members", "value": None})
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidValue"), resp.text
+    stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
+    assert [m["value"] for m in stored["members"]] == [user["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+@pytest.mark.parametrize("key", ["Value", "VALUE", "values", "members"])
+def test_a_remove_with_an_unknown_key_does_not_empty_the_group(client: TestClient, key: str) -> None:
+    """It can be a misspelt ``value``: the client may have meant one member, not all."""
+    alice = _create_user(client, "alice@example.com")
+    bob = _create_user(client, "bob@example.com")
+    group = _create_group(client, "Engineering", [alice["id"], bob["id"]])
+
+    resp = _patch(
+        client, group["id"], {"op": "remove", "path": "members", key: [{"value": alice["id"]}]}
+    )
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidSyntax"), resp.text
+    assert repr(key) in resp.json()["detail"]
+    stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
+    assert len(stored["members"]) == 2
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+    assert "writer" in rbac_store.get_roles("bob@example.com")
+
+
+@pytest.mark.parametrize("value", [{}, {"value": None}], ids=["absent", "null"])
+def test_an_add_that_names_nobody_is_refused(client: TestClient, value: dict[str, Any]) -> None:
+    """RFC 7644 §3.5.2.1 requires a ``value``; a 200 would say that somebody was added."""
+    group = _create_group(client, "Engineering", [])
+
+    resp = _patch(client, group["id"], {"op": "add", "path": "members", **value})
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidValue"), resp.text
+
+
+def _put_raw(client: TestClient, group_id: str, **attributes: Any) -> Any:
+    body = {"schemas": [GROUP_URN], **attributes}
+    return client.put(f"/scim/v2/Groups/{group_id}", json=body, headers=_hdrs())
+
+
+@pytest.mark.parametrize("key", ["Members", "MEMBERS"])
+def test_put_reads_members_in_any_letter_case(client: TestClient, key: str) -> None:
+    """RFC 7643 §2.1: attribute names are case insensitive. It emptied the group."""
+    alice = _create_user(client, "alice@example.com")
+    bob = _create_user(client, "bob@example.com")
+    group = _create_group(client, "Engineering", [alice["id"], bob["id"]])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering", **{key: [{"value": alice["id"]}]}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [alice["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+    assert rbac_store.get_roles("bob@example.com") == []
+
+
+def test_create_reads_group_attributes_in_any_letter_case(client: TestClient) -> None:
+    alice = _create_user(client, "alice@example.com")
+
+    resp = client.post(
+        "/scim/v2/Groups",
+        json={"Schemas": [GROUP_URN], "DisplayName": "Engineering", "ExternalID": "e-1",
+              "Members": [{"value": alice["id"]}]},
+        headers=_hdrs(),
+    )
+
+    assert resp.status_code == 201, resp.text
+    assert (resp.json()["displayName"], resp.json()["externalId"]) == ("Engineering", "e-1")
+    assert [m["value"] for m in resp.json()["members"]] == [alice["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+def test_put_refuses_members_in_two_spellings(client: TestClient) -> None:
+    """Which list counts would be a guess, and it decides who has the role."""
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering", members=[], Members=[{"value": alice["id"]}]
+    )
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidSyntax"), resp.text
+    assert "'members'" in resp.json()["detail"]
+    stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
+    assert [m["value"] for m in stored["members"]] == [alice["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+@pytest.mark.parametrize("key", ["urn:example:2.0:Group:members", "members ", "\u00a0Members", "groupMembers"])
+def test_a_misspelt_members_key_is_refused(client: TestClient, key: str) -> None:
+    """It was ignored: a PUT then emptied the group, a create left it empty."""
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+    named = {key: [{"value": alice["id"]}]}
+
+    put = _put_raw(client, group["id"], displayName="Renamed", **named)
+    created = client.post(
+        "/scim/v2/Groups",
+        json={"schemas": [GROUP_URN], "displayName": "Second", **named},
+        headers=_hdrs(),
+    )
+
+    for resp in (put, created):
+        assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidSyntax"), resp.text
+        assert repr(key[:64]) in resp.json()["detail"]
+    stored = client.get("/scim/v2/Groups", headers=_hdrs()).json()["Resources"]
+    assert [(g["displayName"], len(g["members"])) for g in stored] == [("Engineering", 1)]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+def test_an_extension_beside_members_is_still_ignored(client: TestClient) -> None:
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering", members=[{"value": alice["id"]}],
+        **{"urn:example:2.0:Group:externalMembers": []},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [alice["id"]]
+
+
+def test_put_without_any_members_key_empties_the_group(client: TestClient) -> None:
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+
+    resp = _put_raw(client, group["id"], displayName="Engineering", externalId="e-1")
+
+    assert (resp.status_code, resp.json()["members"]) == (200, []), resp.text
+
+
+def test_put_reads_the_full_name_of_members(client: TestClient) -> None:
+    """RFC 7644 §3.10: ``urn:ietf:params:scim:schemas:core:2.0:Group:members`` is ``members``."""
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering",
+        **{f"{GROUP_URN}:members": [{"value": alice["id"]}]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [alice["id"]]
+
+
+@pytest.mark.parametrize("own", [{}, {"members": []}], ids=["alone", "beside-members"])
+def test_members_below_the_schema_name_are_refused(client: TestClient, own: dict[str, Any]) -> None:
+    """They were ignored, and the PUT emptied the group."""
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering", **own,
+        **{GROUP_URN: {"members": [{"value": alice["id"]}]}},
+    )
+
+    assert (resp.status_code, resp.json().get("scimType")) == (400, "invalidSyntax"), resp.text
+    assert "top level" in resp.json()["detail"]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+@pytest.mark.parametrize("key", ["groupMembers", "members "])
+def test_a_misspelt_members_key_below_the_schema_name_is_refused(
+    client: TestClient, key: str
+) -> None:
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+    below = {GROUP_URN: {key: [{"value": alice["id"]}]}}
+
+    refused = _put_raw(client, group["id"], displayName="Engineering", **below)
+    ignored = _put_raw(
+        client, group["id"], displayName="Engineering", members=[{"value": alice["id"]}], **below
+    )
+
+    assert (refused.status_code, refused.json().get("scimType")) == (400, "invalidSyntax")
+    assert repr(key) in refused.json()["detail"]
+    assert (ignored.status_code, len(ignored.json()["members"])) == (200, 1), ignored.text
+    assert "writer" in rbac_store.get_roles("alice@example.com")

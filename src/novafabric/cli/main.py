@@ -21,6 +21,7 @@ from novafabric._sqlite_util import (
     is_damaged_database,
     is_unusable_database,
 )
+from novafabric._stored_record import StoredRecordError, named_record, undecodable_column
 from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
@@ -272,6 +273,20 @@ def _json_input_error(exc: BaseException) -> str | None:
     return "an input is not usable JSON: it holds a number with too many digits"
 
 
+def _is_undecodable_text(exc: ValueError) -> bool:
+    """Whether *exc* is text with a lone surrogate that could not be written as UTF-8.
+
+    Python puts an argument byte that is not UTF-8 into the text as one (``\\udcff``), and
+    a JSON file can hold one as an escape. Pydantic reports it in a type of its own.
+    """
+    from pydantic_core import PydanticSerializationError  # noqa: PLC0415
+
+    if isinstance(exc, UnicodeEncodeError):
+        # Rich adds advice about the terminal's encoding to the reason.
+        return exc.reason.startswith("surrogates not allowed")
+    return isinstance(exc, PydanticSerializationError) and "surrogates not allowed" in str(exc)
+
+
 def _is_path_error(exc: OSError | RuntimeError) -> bool:
     """Whether *exc* says that a named path cannot be used.
 
@@ -300,7 +315,8 @@ class _NovaGroup(TyperGroup):
     catch one ends here: one ``error:`` line on stderr and exit code
     :data:`EXIT_CAPSULE_FILE_UNUSABLE`, never a traceback and never exit 0.
     A YAML file over the loader's limits
-    (:class:`~novafabric._bounded_yaml.YamlLimitError`) ends the same way.
+    (:class:`~novafabric._bounded_yaml.YamlLimitError`) ends the same way, and so does a
+    stored record that cannot be read (:class:`~novafabric._stored_record.StoredRecordError`).
 
     Every output option of every sub-command also refuses a file a capsule's seal
     covers (:mod:`novafabric.cli._sealed_output`), and every decimal option refuses
@@ -343,9 +359,17 @@ class _NovaGroup(TyperGroup):
                 # An export that carries files or signs refuses a broken seal.
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
+            except StoredRecordError as exc:
+                typer.echo(f"error: {named_record(exc)}", err=True)
+                raise typer.Exit(code=1) from None
             except ValueError as exc:
                 if (reason := _json_input_error(exc)) is not None:
                     typer.echo(f"error: {reason}", err=True)
+                    raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from None
+                if _is_undecodable_text(exc):
+                    typer.echo(
+                        "error: an argument or an input holds text that is not UTF-8", err=True
+                    )
                     raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from None
                 # A refused Merkle log location or token variable: the message
                 # leaves out the secret, which a traceback would show. Or a damaged key.
@@ -368,6 +392,13 @@ class _NovaGroup(TyperGroup):
                 typer.echo(message, err=True)
                 raise typer.Exit(code=1) from exc
             except sqlite3.OperationalError as exc:
+                if (column := undecodable_column(exc)) is not None:
+                    # A list or another read that does not know the record.
+                    typer.echo(
+                        f"error: a stored record cannot be read (its {column} is not UTF-8 text)",
+                        err=True,
+                    )
+                    raise typer.Exit(code=1) from None
                 # A store under a home (or at a path) this user may not write to.
                 if not is_unusable_database(exc):
                     raise
@@ -395,6 +426,13 @@ class _NovaGroup(TyperGroup):
                 if (reason := _json_input_error(exc)) is not None:
                     typer.echo(f"error: {reason}", err=True)
                     raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from None
+                from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+                    MerkleLogUnreachableError,
+                )
+
+                if isinstance(exc, MerkleLogUnreachableError):
+                    typer.echo(f"error: {exc}", err=True)
+                    raise typer.Exit(code=2) from exc
                 if not _is_path_error(exc):
                     raise
                 hint = unwritable_home_hint(exc) if isinstance(exc, OSError) else ""

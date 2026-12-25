@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 from novafabric import __version__ as _nova_version
 from novafabric._capsule_dir_mismatch import first_capsule
 from novafabric._capsule_fs import CapsuleLinkError
-from novafabric._dsn import libpq_args, redact_dsn
+from novafabric._dsn import connect_bounds, libpq_args, redact_dsn
 from novafabric._paths import capsule_dir_for_home, looks_like_url
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
@@ -76,6 +76,7 @@ if TYPE_CHECKING:  # pragma: no cover
 from novafabric._safe_path import in_store_tombstones
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.secrets import redact_secrets_in_text
+from novafabric.storage._postgres import dsn_secrets
 from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
 from novafabric.trust.novaseal.envelope import EnvelopeError, create_envelope
 
@@ -686,6 +687,34 @@ def _dsn_from_env() -> Optional[str]:
 _redact_dsn = redact_dsn
 
 
+def _without_dsn(text: str, dsn: str) -> str:
+    """*text* of a client tool or server without *dsn* or any spelling of its password."""
+    hidden = dsn_secrets(dsn)
+    if hidden is None:
+        return (
+            "details not shown: the DSN is malformed and they can quote it; percent-encode "
+            "special characters in its password, and separate key=value pairs with spaces"
+        )
+    text = text.replace(dsn, "<dsn redacted>")
+    for secret in hidden:
+        text = text.replace(secret, "***")
+    return text
+
+
+def _database_error_text(exc: BaseException, dsn: str) -> str:
+    """The text of a database error that may be shown.
+
+    A DSN libpq cannot parse is a ``ProgrammingError`` without an SQLSTATE, and its text
+    quotes the part of the DSN it stopped at, which can be the password.
+    """
+    if type(exc).__name__ == "ProgrammingError" and getattr(exc, "sqlstate", None) is None:
+        return (
+            "the DSN could not be parsed; the error is not shown because it quotes the "
+            "DSN, which may contain the password"
+        )
+    return _without_dsn(str(exc), dsn)
+
+
 def _run_pg_dump(dsn: str, dump_path: Path, *, snapshot: Optional[str] = None) -> None:
     """Run ``pg_dump --format=custom`` into *dump_path*. The DSN is never logged.
 
@@ -709,6 +738,8 @@ def _run_pg_dump(dsn: str, dump_path: Path, *, snapshot: Optional[str] = None) -
         dbname, pg_env = libpq_args(dsn)
     except ValueError as exc:
         raise BackupCreateError(f"the database DSN cannot be parsed: {exc}") from None
+    if bounds := connect_bounds(dsn):
+        pg_env = {**pg_env, "PGCONNECT_TIMEOUT": str(bounds["connect_timeout"])}
     proc = subprocess.run(  # noqa: S603 — fixed binary, no shell
         [
             pg_dump, "--format=custom", "--file", str(dump_path), "--dbname", dbname,
@@ -720,7 +751,7 @@ def _run_pg_dump(dsn: str, dump_path: Path, *, snapshot: Optional[str] = None) -
     )
     if proc.returncode != 0:
         # Scrub the DSN from anything we surface: it may carry credentials.
-        detail = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
+        detail = _without_dsn(proc.stderr or "no stderr", dsn).strip()
         raise BackupCreateError(
             f"pg_dump failed with exit code {proc.returncode}: {detail}"
         )
@@ -787,13 +818,15 @@ def _collect_object_store(
                 "manifest profile requires an object-store backend — pass "
                 "--backend (or set NOVA_OCS_BACKEND)"
             )
+        from novafabric.object_capsule_store._failure import store_failure_text
         from novafabric.object_capsule_store.backend_router import make_adapter
 
         try:
             resolved_adapter = make_adapter(backend=resolved_backend)
         except Exception as exc:  # noqa: BLE001 — surface a legible create error
             raise BackupCreateError(
-                f"Cannot initialise object-store backend {resolved_backend!r}: {exc}"
+                f"Cannot initialise object-store backend {resolved_backend!r}: "
+                f"{store_failure_text(exc)}"
             ) from exc
     backend_tag = resolved_backend or (
         type(resolved_adapter).__name__.replace("WormAdapter", "").lower() or "unknown"
@@ -901,7 +934,7 @@ def _dump_with_consistent_counts(
         _run_pg_dump(dsn, dump_path)
         return None, None
     try:
-        conn = psycopg.connect(dsn)
+        conn = psycopg.connect(dsn, **connect_bounds(dsn))
     except psycopg.Error:
         _run_pg_dump(dsn, dump_path)
         return None, None

@@ -284,7 +284,7 @@ def enforce_key_binding(request: Request, ctx: AuthContext) -> None:
     db_path = Path(config.db_path) if config.db_path else None
     named = _workspaces_named(binding, db_path)
     if not named:
-        _refuse_binding(ctx, binding, "which does not exist")
+        _refuse_binding(ctx, binding, "which does not exist", "a workspace that exists")
     declared: list[tuple[str, str]] = []
     header = request.headers.get(WORKSPACE_HEADER)
     if header is not None:
@@ -302,7 +302,12 @@ def enforce_key_binding(request: Request, ctx: AuthContext) -> None:
     if not isinstance(rule, BindingRule):
         _refuse_org_scope(ctx, binding, rule)
     if rule is BindingRule.BY_SLUG and named > 1:
-        _refuse_binding(ctx, binding, "a slug that names more than one workspace")
+        _refuse_binding(
+            ctx,
+            binding,
+            "a slug that names more than one workspace",
+            "a workspace with a slug that no other organization uses",
+        )
 
 
 def enforce_bound_credential(
@@ -338,11 +343,14 @@ def enforce_bound_target(
 
 
 def bound_workspace(request: Request, ctx: AuthContext) -> str | None:
-    """The workspace this caller is held to, or None (unbound, or enforcement off)."""
+    """The workspace this caller is held to, or None (unbound, or enforcement off).
+
+    A blank name is a binding too, to a workspace that does not exist.
+    """
     config = getattr(request.app.state, "config", None)
     if config is None or not config.api_keys.enforce_workspace_binding:
         return None
-    return ctx.workspace or None
+    return ctx.workspace
 
 
 def _route_rule(request: Request) -> BindingRule | str:
@@ -353,13 +361,14 @@ def _route_rule(request: Request) -> BindingRule | str:
     return ROUTE_BINDING.get(key, "this route")
 
 
-def _refuse_binding(ctx: AuthContext, binding: str, why: str) -> NoReturn:
+def _refuse_binding(ctx: AuthContext, binding: str, why: str, instead: str) -> NoReturn:
     details = {"binding": binding, "requested": None, "source": "key"}
     _audit_refusal(REASON_INVALID, details, ctx.subject)
     raise WorkspaceBindingError(
         REASON_INVALID,
         f"API key is bound to workspace {binding!r}, {why}; "
-        "rebind or rotate the key (ADR-0294)",
+        f"create a new key for {instead}, or one without a workspace "
+        "(a rotated key keeps the binding) (ADR-0294)",
         details,
     )
 

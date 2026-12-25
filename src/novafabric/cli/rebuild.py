@@ -51,7 +51,8 @@ def rebuild_metadata_db(
     backend: Annotated[
         str,
         typer.Option(
-            help="Storage backend: local | s3 | minio | ceph_rgw | azure_blob | gcs.",
+            help="Storage backend: s3 | minio | ceph_rgw. azure_blob and gcs have no "
+            "bucket setting yet; local is refused.",
             envvar="NOVA_OCS_BACKEND",
         ),
     ] = "local",
@@ -74,19 +75,25 @@ def rebuild_metadata_db(
 
     The source must be the WORM store that holds the chain log; the default
     `local` backend is an in-memory test adapter and is refused (exit 2).
+    NOVA_S3_BUCKET names the bucket; minio and ceph_rgw also need
+    NOVA_S3_ENDPOINT_URL. The gcs and azure_blob backends have no
+    bucket or container setting yet.
 
     \b
     Examples:
       # Rebuild every tenant from an S3 Object Lock bucket
-      NOVA_OCS_BACKEND=s3 nova rebuild-metadata-db --target-db recovered.db
+      NOVA_S3_BUCKET=nova-capsules nova rebuild-metadata-db --backend s3
 
       # One tenant from MinIO
-      nova rebuild-metadata-db --backend minio --prefix acme --target-db acme.db
+      NOVA_S3_BUCKET=nova-capsules NOVA_S3_ENDPOINT_URL=http://minio:9000 \\
+        nova rebuild-metadata-db --backend minio --prefix acme --target-db acme.db
     """
     require_local_path(data_dir, "--data-dir")
     require_local_path(target_db, "--target-db")
+    from novafabric.object_capsule_store._failure import store_failure_text
     from novafabric.object_capsule_store.backend_router import make_adapter
     from novafabric.object_capsule_store.rebuild import (
+        RebuildListingError,
         RebuildSourceError,
         require_durable_source,
     )
@@ -105,7 +112,10 @@ def rebuild_metadata_db(
     try:
         adapter = make_adapter(backend=backend)
     except Exception as exc:
-        console.print(f"[red]Error initialising backend {safe(repr(backend))}: {safe(exc)}[/red]")
+        console.print(
+            f"[red]Error initialising backend {safe(repr(backend))}: "
+            f"{safe(store_failure_text(exc))}[/red]"
+        )
         raise typer.Exit(code=1) from exc
     try:
         require_durable_source(adapter)
@@ -120,7 +130,15 @@ def rebuild_metadata_db(
         f"→ {safe(target_path)}"
     )
 
-    report = _rebuild(adapter=adapter, prefix=prefix, target_db=str(target_path))
+    try:
+        report = _rebuild(adapter=adapter, prefix=prefix, target_db=str(target_path))
+    except RebuildListingError as exc:
+        console.print(
+            f"[red]Error:[/red] {safe(exc)}. {safe(target_path)} was not written.",
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from exc
 
     console.print(f"  capsules found : {report.capsules_found:,}")
     console.print(f"  elapsed        : {report.time_to_replay_seconds:.2f}s")

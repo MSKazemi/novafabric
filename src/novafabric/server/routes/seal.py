@@ -8,8 +8,6 @@ Implements:
 
 from __future__ import annotations
 
-import base64
-import json
 import logging
 import tempfile
 from pathlib import Path
@@ -28,9 +26,10 @@ from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import PolicyNotFoundError
 from novafabric.promote.policy_store import PolicyStore
+from novafabric.promote.predicates import stored_policy_predicate
 from novafabric.promote.verifier import stored_decision, stored_proposal, verify_sod
 from novafabric.serve.refusal_text import path_refusal
-from novafabric.serve.safe_errors import withheld_text
+from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.capsule_lease import keeps_capsules_locally, lend_capsule
 from novafabric.server.capsule_store import (
@@ -116,13 +115,17 @@ def _fallback_dirs(data_dir: Path) -> tuple[Path, ...]:
 
 
 def _merkle_db_path() -> Path:
-    """Return the NovaSeal Merkle log DB path (used by PolicyStore)."""
-    from novafabric.trust.novaseal.config import SealConfigError, resolve_merkle_db_path
+    """The NovaSeal Merkle log file, which PolicyStore shares.
+
+    A 422 when there is no such file: the configuration cannot be used, or the log is in
+    Postgres.
+    """
+    from novafabric.promote.policy_location import PolicyDbLocationError, default_policy_db
 
     try:
-        return resolve_merkle_db_path()
-    except SealConfigError as exc:
-        # The message names a path of the server's: the log has it, the client does not.
+        return default_policy_db()
+    except PolicyDbLocationError as exc:
+        # The message names the server's path or database: the log has it, the client does not.
         logger.warning("seal_config_unusable", extra={"error": str(exc)})
         raise ValidationError(
             "The server's NovaSeal configuration cannot be used, so no policy was read."
@@ -134,7 +137,7 @@ def _merkle_db_path() -> Path:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/policy", response_model=PolicyResponse, responses=error_responses(404))
+@router.get("/policy", response_model=PolicyResponse, responses=error_responses(404, 422))
 async def get_seal_policy(
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> PolicyResponse:
@@ -152,16 +155,16 @@ async def get_seal_policy(
     finally:
         policy_store.close()
 
-    # bundle_json may be a raw predicate or a DSSE envelope
-    bundle = json.loads(bundle_json)
-    if "payloadType" in bundle and "payload" in bundle:
-        raw = bundle["payload"]
-        pad = 4 - len(raw) % 4
-        if pad != 4:
-            raw += "=" * pad
-        predicate: dict[str, Any] = json.loads(base64.urlsafe_b64decode(raw))
-    else:
-        predicate = bundle
+    try:
+        predicate = stored_policy_predicate(bundle_json)
+    except ValueError as exc:
+        raise ValidationError(
+            client_error_text(
+                exc,
+                where="reading the promotion policy",
+                message="the stored promotion policy cannot be read",
+            )
+        ) from exc
 
     return PolicyResponse(
         version=version,
@@ -248,7 +251,7 @@ _EXIT_CODE_TO_CHECK: dict[int, int] = {3: 0, 4: 1, 5: 2, 6: 3, 7: 4}
 @router.post(
     "/{capsule_id}/verify",
     response_model=VerifyResponse,
-    responses=error_responses(400),
+    responses=error_responses(400, 422),
 )
 async def verify_seal_chain(
     capsule_id: str,

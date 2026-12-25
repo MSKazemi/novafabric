@@ -35,6 +35,8 @@ from novafabric.capture.record_roles import (
     non_counting_model_call_ids,
     role_projection,
 )
+from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS, open_member
+from novafabric.evidence_fabric._nats_names import connect_for_command
 from novafabric.kg.capsule_ingest import (
     FALLBACK_EVENT_FILE,
     PREFERRED_EVENT_FILES,
@@ -205,10 +207,10 @@ class CapsuleEventConsumer:
                         # ADR-0305, as for a directory: transport records are not calls.
                         counts: list[bool] | None = None
                         if fname == "model-calls.jsonl":
-                            with zf.open(matches[0]) as fh:
+                            with open_member(zf, matches[0]) as fh:
                                 slim = [_role_input(text) for text in _member_lines(fh)]
                             counts = [r.counts for r in classify_model_calls(slim)]
-                        with zf.open(matches[0]) as fh:
+                        with open_member(zf, matches[0]) as fh:
                             for index, line_str in enumerate(_member_lines(fh)):
                                 if counts is not None and not counts[index]:
                                     continue
@@ -227,8 +229,8 @@ class CapsuleEventConsumer:
             logger.warning("CapsuleEventConsumer: bad zip %s: %s", zip_path, exc)
         except CapsuleEntryError as exc:
             logger.warning("CapsuleEventConsumer: zip not followed %s: %s", zip_path, exc)
-        except OSError as exc:
-            logger.warning("CapsuleEventConsumer: cannot open zip %s: %s", zip_path, exc)
+        except MEMBER_READ_ERRORS as exc:
+            logger.warning("CapsuleEventConsumer: cannot read zip %s: %s", zip_path, exc)
 
     # ------------------------------------------------------------------
     # NATS JetStream source
@@ -270,7 +272,7 @@ class CapsuleEventConsumer:
                 so a caller that buffers events loses them if its store fails.
         """
         try:
-            import nats  # noqa: PLC0415
+            import nats  # noqa: F401, PLC0415
         except ImportError:
             logger.warning(
                 "CapsuleEventConsumer.iter_from_nats: nats-py not installed. "
@@ -280,7 +282,7 @@ class CapsuleEventConsumer:
 
         nc = None
         try:
-            nc = await nats.connect(nats_url)
+            nc = await connect_for_command(nats_url, setting="--nats-url")
             js = nc.jetstream()
             # Push subscribe to pull consumer
             sub = await js.pull_subscribe(subject, durable="nova-kg-consumer")

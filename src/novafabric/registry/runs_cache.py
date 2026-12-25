@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._stored_record import reading_stored_record, reading_stored_text
 from novafabric._time_bounds import lower_bound, stored_time, upper_bound
 from novafabric.registry._index_stamp import StampedRead, current_stamp, stamped_size
 
@@ -564,11 +565,12 @@ def query_runs_page(
     where, params = _run_filters(conn, since, until, status, q, agent)
 
     def fetch(seek: str, seek_params: list[Any], limit: int, offset: int = 0) -> list[Any]:
-        return conn.execute(
-            f"SELECT {_COLUMNS} FROM runs_cache WHERE {where}{seek}"
-            " ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
-            [*params, *seek_params, limit, offset],
-        ).fetchall()
+        with reading_stored_text("a run in the runs index"):
+            return conn.execute(
+                f"SELECT {_COLUMNS} FROM runs_cache WHERE {where}{seek}"
+                " ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
+                [*params, *seek_params, limit, offset],
+            ).fetchall()
 
     if after is None:
         rows = fetch("", [], limit, offset)
@@ -585,13 +587,38 @@ def query_runs_page(
             rows = fetch(" AND (created_at, run_id) < (?, ?)", [created_at, run_id], limit)
         if len(rows) < limit:
             rows += fetch(tail, tail_params, limit - len(rows))
-    out = []
-    for row in rows:
-        d = dict(row)
-        cmd = d.pop("command_json", None)
+    return [_row_summary(row) for row in rows]
+
+
+def check_rows(
+    conn: sqlite3.Connection,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    status: str | None = None,
+    agent: str | None = None,
+) -> None:
+    """Raise ``StoredRecordError`` when :func:`query_runs_page` would, for a run the filters match.
+
+    For a caller that sends its answer page by page, and cannot refuse once it has started. Every
+    row is read as a page reads it: SQLite's ``json_valid`` takes texts that Python does not.
+    """
+    where, params = _run_filters(conn, since, until, status, None, agent)
+    with reading_stored_text("a run in the runs index"):
+        for row in conn.execute(f"SELECT {_COLUMNS} FROM runs_cache WHERE {where}", params):
+            _row_summary(row)
+
+
+def _row_summary(row: sqlite3.Row) -> dict[str, Any]:
+    """The summary a row holds. ``StoredRecordError`` when its command is not JSON or its
+    path cannot be one."""
+    d = dict(row)
+    cmd = d.pop("command_json", None)
+    with reading_stored_record("a run in the runs index", d.get("run_id")):
         d["command"] = json.loads(cmd) if cmd else []
-        out.append(d)
-    return out
+        if "\0" in str(d.get("capsule_path")):
+            raise ValueError("the stored path holds a NUL, so no file can have it")
+    return d
 
 
 def _run_filters(
@@ -746,7 +773,8 @@ def durations_by_bucket(
         """,
         [prefix_len, *params],
     ).fetchall()
-    return [(r[0], float(r[1])) for r in rows]
+    with reading_stored_record("a run in the runs index"):
+        return [(r[0], float(r[1])) for r in rows]
 
 
 def aggregate_runs_windowed(
@@ -855,10 +883,7 @@ def get_run_summary(
     ).fetchone()
     if row is None:
         return None
-    d = dict(row)
-    cmd = d.pop("command_json", None)
-    d["command"] = json.loads(cmd) if cmd else []
-    return d
+    return _row_summary(row)
 
 
 def count_cached_runs(conn: sqlite3.Connection) -> int:

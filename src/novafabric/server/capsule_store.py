@@ -20,6 +20,7 @@ a location.
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -28,8 +29,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from novafabric._safe_path import fsync_dir, fsync_tree, require_path_segment, safe_child
-from novafabric.server import capsule_index
+from novafabric.server import capsule_delete, capsule_index
 from novafabric.server.ingest import SPOOL_DIR_NAME
+
+logger = logging.getLogger(__name__)
 
 
 class CapsuleStoreError(Exception):
@@ -42,6 +45,14 @@ class CapsuleAlreadyStoredError(CapsuleStoreError):
 
 class CapsuleNotStoredError(CapsuleStoreError):
     """No capsule is stored under this run id."""
+
+
+class CapsuleUnreadableError(CapsuleStoreError):
+    """The capsule of ``run_id`` is there, and the server may not read its directory."""
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(run_id)
+        self.run_id = run_id
 
 
 class CapsuleNotSealedError(CapsuleStoreError):
@@ -79,6 +90,29 @@ class ScannedManifest(dict[str, Any]):
         self.capsule_dir = capsule_dir
 
 
+def capsule_is_there(folder: Path, run_id: str) -> bool:
+    """True when *folder*, the capsule directory of *run_id*, holds a ``capsule.yaml``.
+
+    Raises:
+        CapsuleUnreadableError: the filesystem denies the look; that is not absence.
+        CapsuleStoreUnavailableError: it denies a look at the store itself, so nothing
+            is known about the run.
+    """
+    try:
+        return capsule_delete.capsule_exists(folder.parent, folder.name)
+    except PermissionError as exc:
+        try:
+            folder.lstat()  # needs access to the store, not to the capsule
+        except PermissionError as denied:
+            logger.error("the capsule store cannot be read: %s", denied)
+            raise CapsuleStoreUnavailableError(
+                "the server may not read its capsule store"
+            ) from denied
+        except OSError:
+            pass  # changed meanwhile: the first answer stands
+        raise CapsuleUnreadableError(run_id) from exc
+
+
 class CapsuleStore(Protocol):
     """The capsules a server has accepted, by run id."""
 
@@ -95,6 +129,9 @@ class CapsuleStore(Protocol):
         """True when a capsule is stored under *run_id* and is not known to be incomplete.
 
         *field* names the id in errors.
+
+        Raises:
+            CapsuleUnreadableError: the filesystem denies the look; that is not absence.
         """
         ...
 
@@ -158,8 +195,7 @@ class FilesystemCapsuleStore:
         return safe_child(self._root, run_id, field="run_id").exists()
 
     def has_capsule(self, run_id: str, *, field: str = "run_id") -> bool:
-        path = safe_child(self._root, run_id, field=field)
-        return path.is_dir() and (path / "capsule.yaml").exists()
+        return capsule_is_there(safe_child(self._root, run_id, field=field), run_id)
 
     def publish(self, staged: Path, run_id: str) -> Path:
         dest = self._root / require_path_segment(run_id, "run_id")

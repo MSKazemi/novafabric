@@ -37,6 +37,9 @@ from typing import Any
 PROTO_VERSION = 1
 _HEADER = struct.Struct(">I")
 _UCRED = struct.Struct("iII")  # pid, uid, gid (Linux ``struct ucred``)
+_TIMEVAL = struct.Struct("ll")  # seconds, microseconds
+#: Longest wait, in seconds, for the daemon to take the connection or part of a request.
+SOCKET_TIMEOUT_S = 10.0
 
 
 class DaemonRefused(Exception):
@@ -84,14 +87,36 @@ def build_fallback_argv(command: list[str]) -> list[str]:
     return ["nova", "capture", "--no-daemon", *command]
 
 
+def connect(path: str) -> socket.socket:
+    """A connection to the daemon socket at *path*.
+
+    A listener that has stopped accepting holds ``connect`` for ever once its queue is
+    full. ``SO_SNDTIMEO`` limits that wait and every send, but no read: a workload may
+    take as long as it needs. (``settimeout`` would make a full queue fail at once, so
+    a daemon that is only busy would be passed over.)
+
+    Raises:
+        BlockingIOError: a listener is there and took no connection in the time allowed.
+        OSError: nothing listens there.
+    """
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        seconds = int(SOCKET_TIMEOUT_S)
+        limit = _TIMEVAL.pack(seconds, int((SOCKET_TIMEOUT_S - seconds) * 1_000_000))
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, limit)
+        sock.connect(path)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
 def try_connect() -> socket.socket | None:
     path = resolve_socket_path()
     if not os.path.exists(path):
         return None
     try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect(path)
-        return sock
+        return connect(path)
     except OSError:
         return None
 

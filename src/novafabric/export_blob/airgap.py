@@ -23,14 +23,22 @@ import json
 import re
 import tarfile
 import time
-from dataclasses import dataclass
+import zlib
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+
+from novafabric._bounded_tar import bounded_tarinfo
 
 MANIFEST_NAME = "airgap-manifest.json"
 ENVELOPE_NAME = "airgap-manifest.dsse.json"
 PAYLOAD_TYPE = "application/vnd.novafabric.airgap-manifest+json"
 SCHEMA_VERSION = "0.1.0"
+
+_ONE_PUBLIC_KEY = re.compile(
+    rb"\s*-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----\s*"
+)
+_ED25519_DER_PREFIX = bytes.fromhex("302a300506032b6570032100")  # 32 key bytes follow
 
 
 class AirgapBundleError(Exception):
@@ -42,6 +50,8 @@ class VerifyResult:
     ok: bool
     members_verified: int
     errors: list[str]
+    #: The fingerprint of the given key; None when the key was refused.
+    public_key_sha256: str | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -250,24 +260,62 @@ def _trailing_data_error(bundle: Path, names: list[str]) -> str:
     )
 
 
+def read_public_key(pem: bytes) -> tuple[bytes, str]:
+    """The one ed25519 key in *pem*, written out anew, and the SHA-256 of its DER form.
+
+    The digest is the fingerprint the air-gap guide has people compare, so the file may
+    hold nothing but that key: what was compared is then what the signature is checked
+    with, whichever program reads it. Raises ``ValueError`` for anything else.
+    """
+    found = _ONE_PUBLIC_KEY.fullmatch(pem)
+    if found is None:
+        raise ValueError("the file must hold one PUBLIC KEY block in PEM form and nothing else")
+    try:
+        der = base64.b64decode(b"".join(found[1].split()), validate=True)
+    except ValueError:
+        raise ValueError("the PUBLIC KEY block is not valid base64") from None
+    if len(der) != len(_ED25519_DER_PREFIX) + 32 or not der.startswith(_ED25519_DER_PREFIX):
+        raise ValueError("public key is not ed25519")
+    body = base64.b64encode(der)
+    clean = b"-----BEGIN PUBLIC KEY-----\n" + body + b"\n-----END PUBLIC KEY-----\n"
+    return clean, hashlib.sha256(der).hexdigest()
+
+
 def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
     """Verify *bundle_path* fully offline; every failure is named, none is fatal
-    to the report (an auditor wants the complete list, not the first hit)."""
+    to the report (an auditor wants the complete list, not the first hit).
+
+    *public_key_pem* must be one ed25519 public key and nothing else. The result has
+    the fingerprint of that key (:func:`read_public_key`)."""
+    try:
+        clean, fingerprint = read_public_key(public_key_pem)
+    except ValueError as exc:
+        return VerifyResult(False, 0, [f"public key refused: {exc}"])
+    return replace(_verify_with_key(bundle_path, clean), public_key_sha256=fingerprint)
+
+
+def _verify_with_key(bundle_path: Path, public_key_pem: bytes) -> VerifyResult:
     from novafabric.evidence.intoto import dsse_verify
     from novafabric.evidence.signing import verify_with_pem
 
     errors: list[str] = []
     verified = 0
+    # The headers are read before the signature can be checked, so they are bounded.
+    unreadable = (OSError, tarfile.TarError, EOFError, zlib.error)
     try:
-        tar = tarfile.open(bundle_path, "r")
-    except (OSError, tarfile.TarError) as exc:
+        tar = tarfile.open(bundle_path, "r", tarinfo=bounded_tarinfo())
+    except unreadable as exc:
         return VerifyResult(False, 0, [f"bundle is not a readable tar: {exc}"])
     with tar:
         # The same structural rules as scripts/verify_airgap_bundle.py: a link
         # entry is read through to whatever it names (or crashes the read), and
         # a repeated name hides which bytes an extraction keeps.
+        try:
+            infos = tar.getmembers()
+        except unreadable as exc:
+            return VerifyResult(False, 0, [f"bundle is not a readable tar: {exc}"])
         by_name: dict[str, tarfile.TarInfo] = {}
-        for info in tar.getmembers():
+        for info in infos:
             if info.name in by_name:
                 errors.append(f"member {info.name!r} appears more than once in the tar")
             by_name[info.name] = info
@@ -279,7 +327,7 @@ def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
         try:
             if _has_trailing_data(tar):
                 errors.append(_trailing_data_error(bundle_path, list(by_name)))
-        except (OSError, tarfile.TarError, EOFError) as exc:
+        except unreadable as exc:
             errors.append(f"cannot read to the end of {bundle_path.name!r}: {exc}")
         for required in (MANIFEST_NAME, ENVELOPE_NAME):
             if required not in by_name:

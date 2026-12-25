@@ -877,7 +877,7 @@ separation-of-duties and SCIM group mapping (`nova server scim-map-group`).
 
 ## SCIM provisioning (experimental)
 
-**Status: experimental** (ADR-0139, first slice: discovery + Users). Lets an
+**Status: experimental** (ADR-0139: discovery, Users and Groups). Lets an
 enterprise IdP (Okta, Entra ID, OneLogin, Keycloak) push the user lifecycle —
 create, deactivate, delete — into the server over standard SCIM 2.0
 (RFC 7643/7644). Server-mode only; local mode is structurally unaffected.
@@ -903,31 +903,38 @@ The IdP authenticates with `Authorization: Bearer $NOVAFABRIC_SCIM_TOKEN`.
 This token is provisioning-scoped: it is not a JWT and grants **no** access
 to the `/v0/` API, capsules, assets, lineage, or evidence.
 
-### Endpoints (first slice)
+### Endpoints
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). |
+| `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). Here and in a `PATCH`, the letter case of attribute names does not count (`Active`); one given in two spellings is a 400, and so is a create without `active` but with an unknown key that ends in it (`isActive`). The full name `urn:ietf:params:scim:schemas:core:2.0:User:active` is the same attribute; an object below that schema name that holds one of them, or such an unknown key, is a 400. |
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
 | `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` paging, at most 200 per page. |
 | `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
+| `PUT` | `/scim/v2/Users/{id}` | Full-replace update (**experimental**), as an Okta custom app sends every change: `active: false` **de-provisions** as in a `PATCH`. Without `active` the user stays active or inactive; without `externalId`, `displayName` or `emails` that value is cleared. Names of attributes are read as in a create. The `userName` cannot change: another one is a 400 (letter case does not count), so the updates of a user who was renamed at the IdP are refused, but with `active: false` the user is de-provisioned and keeps the stored name. |
 | `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). Leaves a tombstone that keeps the `userName` blocked. |
 | `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). A group has at most 100,000 members: a create or change over that is a 413. |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
 | `GET` | `/scim/v2/Groups?filter=…` | List; `eq` filter on `displayName`/`externalId`; paged like Users. |
-| `PATCH` | `/scim/v2/Groups/{id}` | Partial update (membership add/remove). |
-| `PUT` | `/scim/v2/Groups/{id}` | Full-replace update. |
+| `PATCH` | `/scim/v2/Groups/{id}` | Membership change: `add` or `remove` with path `members` and the members in `value` (the Entra ID form), or `remove` with path `members[value eq "<id>"]`. `remove` with path `members` and no `value` empties the group. A `value` of `null`, a member entry without a `value`, an `add` without a `value`, or a `remove` with an unknown key in place of `value` (`Value`) is a 400, and `replace` is refused: use `PUT`. |
+| `PUT` | `/scim/v2/Groups/{id}` | Full-replace update: without `members` it empties the group. Here and in a create, the letter case of `members`, `displayName`, `externalId` and `schemas` does not count (`Members`); one given in two spellings is a 400, and so is a body without `members` but with an unknown key that ends in it (`groupMembers`). The full name `urn:ietf:params:scim:schemas:core:2.0:Group:members` is the same attribute; an object below that schema name that holds one of them, or such an unknown key, is a 400. |
 | `DELETE` | `/scim/v2/Groups/{id}` | Delete a group. |
 | `GET` | `/scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas` | SCIM capability discovery. |
 
 Responses use `application/scim+json` and the RFC 7644 error envelope, not
 the NovaFabric `/v0/` error model.
 
+Okta renames a group, or sends all its members, with a `replace` in a group `PATCH`. That is
+refused with a `400`.
+
 ### De-provisioning semantics
 
+- `active` may also be the text `"False"` or `"True"`, in any letter case.
 - `active: false` (or `DELETE`) revokes **all** of the subject's
   `role_assignments` rows immediately — the same table `nova server
-  assign-role` writes; the `userName` is the auth subject.
+  assign-role` writes; the `userName` is the auth subject. Sending it again for an
+  inactive user revokes what was given since. So does creating a user with
+  `active: false` whose `userName` already has roles.
 - It also removes **all** of the subject's workspace and organization
   memberships, each audited as `revoke_membership`. Reactivation does not put
   them back; grant them again. (**Experimental.**)
@@ -961,13 +968,17 @@ the NovaFabric `/v0/` error model.
   with a SCIM `409` and *nothing* is mutated — the user stays active and
   keeps its roles. The same holds for a Group `PATCH`, `PUT` or `DELETE` whose
   membership change would revoke the last admin: it is refused with `409`
-  before the group changes. A `PATCH` applies all of its operations or none.
+  before the group changes, and for creating the last admin as an inactive user.
+  A `PATCH` applies all of its operations or none.
+  The admin role of a de-provisioned subject does not count as another admin, and
+  revoking it is never refused.
 - Every mutation appends an event (`user.create` / `user.update` /
   `user.deactivate` / `user.delete`, with `roles_before`/`roles_after`) to
   the append-only `scim_audit_events` table.
 - PII minimization: only `userName`, `active`, `externalId`, `displayName`
   and `emails` are stored. Other wire attributes (enterprise extension,
-  addresses, phone numbers, …) are accepted but dropped, never persisted.
+  addresses, phone numbers, …) are never persisted. They are accepted and dropped,
+  except a key that could be a misspelt `active` or `members`: see the table above.
 
 ### Group → role mapping (shipped, experimental)
 
@@ -1303,8 +1314,8 @@ Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
   `a/./x`), a member used as both a file and a directory (`a` and `a/x`), and a
   name too long for the filesystem are `422 unsafe_member_name`: nothing is
   silently overwritten. A member that is encrypted, corrupt (CRC mismatch, bad
-  compressed data) or in a compression method this Python cannot read is `400`,
-  naming the member. In every case nothing is stored.
+  compressed data) or compressed with anything but deflate (stored members are
+  accepted) is `400`, naming the member. In every case nothing is stored.
 - Uploads larger than 256 MiB now require explicit operator config — raise
   `max_upload_bytes`, or set any key to `0` to disable that limit
   (escape hatch, discouraged).

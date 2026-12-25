@@ -228,6 +228,11 @@ _MSGID_MAX: Final[int] = 32
 #: the syslog daemon, which is the worst outcome for an audit stream.
 DEFAULT_MAX_DATAGRAM_BYTES: Final[int] = 2048
 
+#: Longest wait, in seconds, for the receiver to accept the connection or to take one
+#: message. One that is connected but reads nothing would otherwise hold the stream
+#: forever, and nothing would say that the entries are not arriving.
+SYSLOG_TIMEOUT_S: Final[float] = 30
+
 #: Appended when a message must be shortened to fit a datagram. Visible on
 #: purpose — a silently shortened audit record is indistinguishable from a
 #: complete one, which would be a false negative in an investigation.
@@ -353,6 +358,7 @@ class SyslogSink:
         # try datagram first, then stream, rather than assuming.
         for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
             sock = socket.socket(socket.AF_UNIX, kind)
+            sock.settimeout(SYSLOG_TIMEOUT_S)
             try:
                 sock.connect(self._address)
             except OSError:
@@ -366,6 +372,7 @@ class SyslogSink:
         family = socket.AF_INET6 if ":" in host else socket.AF_INET
         kind = socket.SOCK_STREAM if self._transport == "tcp" else socket.SOCK_DGRAM
         sock = socket.socket(family, kind)
+        sock.settimeout(SYSLOG_TIMEOUT_S)
         try:
             sock.connect((host, port))
         except OSError as exc:

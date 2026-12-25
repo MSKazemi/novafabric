@@ -51,6 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -150,9 +151,10 @@ def _stored_emails(user_id: str, stored: str | None) -> list[dict[str, Any]]:
     """
     if not stored:
         return []
-    text, damaged = _LONE_SURROGATE.subn(
-        "\ufffd", json.dumps(json.loads(stored), ensure_ascii=False)
-    )
+    with reading_stored_record("a stored user", user_id):
+        text, damaged = _LONE_SURROGATE.subn(
+            "\ufffd", json.dumps(stored_json(stored, list), ensure_ascii=False)
+        )
     if damaged:
         logger.warning(
             "SCIM user %s: an email holds a character that cannot be encoded; "
@@ -163,14 +165,22 @@ def _stored_emails(user_id: str, stored: str | None) -> list[dict[str, Any]]:
     return emails
 
 
-def _row_to_user(row: sqlite3.Row) -> ScimUser:
+def _row_to_user(row: sqlite3.Row, *, need_emails: bool = True) -> ScimUser:
+    """The user of *row*. Without *need_emails*, emails that cannot be read are left out."""
+    try:
+        emails = _stored_emails(row["id"], row["emails"])
+    except StoredRecordError as exc:
+        if need_emails:
+            raise
+        emails = []
+        logger.warning("SCIM user %s: going on without the emails: %s", row["id"], exc)
     return ScimUser(
         id=row["id"],
         user_name=row["user_name"],
         active=bool(row["active"]),
         external_id=row["external_id"],
         display_name=row["display_name"],
-        emails=_stored_emails(row["id"], row["emails"]),
+        emails=emails,
         created=row["created"],
         last_modified=row["last_modified"],
     )
@@ -237,14 +247,20 @@ def create_user(
     return user
 
 
-def get_user(user_id: str, *, db_path: Path | None = None) -> ScimUser | None:
-    """Return the user with *user_id*, or None."""
+def get_user(
+    user_id: str, *, need_emails: bool = True, db_path: Path | None = None
+) -> ScimUser | None:
+    """Return the user with *user_id*, or None.
+
+    ``need_emails=False`` is for the actions on a user: damaged emails must not keep a
+    subject active. They are then left out, with a warning in the log, instead of raising.
+    """
     conn = _get_conn(db_path, read=True)
     try:
         row = conn.execute(
             "SELECT * FROM scim_users WHERE id = ?", (user_id,)
         ).fetchone()
-        return _row_to_user(row) if row else None
+        return _row_to_user(row, need_emails=need_emails) if row else None
     finally:
         conn.close()
 
@@ -295,19 +311,21 @@ def update_user(
     changes: dict[str, Any],
     db_path: Path | None = None,
 ) -> ScimUser | None:
-    """Apply *changes* (keys: active, display_name, external_id) to a user.
+    """Apply *changes* (keys: active, display_name, external_id, emails) to a user.
 
-    Returns the updated user, or None if *user_id* does not exist.
+    Returns the updated user, or None if *user_id* does not exist. The change is stored by
+    then, so emails that cannot be read are left out of the answer and do not fail it.
     """
-    allowed = {"active", "display_name", "external_id"}
+    allowed = {"active", "display_name", "external_id", "emails"}
     unknown = set(changes) - allowed
     if unknown:
         raise ValueError(f"unsupported scim_users columns: {sorted(unknown)}")
     if not changes:
-        return get_user(user_id, db_path=db_path)
+        return get_user(user_id, need_emails=False, db_path=db_path)
     sets = ", ".join(f"{key} = ?" for key in changes)
     params: list[Any] = [
-        int(v) if isinstance(v, bool) else v for v in changes.values()
+        json.dumps(v) if key == "emails" else int(v) if isinstance(v, bool) else v
+        for key, v in changes.items()
     ]
     conn = _get_conn(db_path)
     try:
@@ -320,7 +338,7 @@ def update_user(
             return None
     finally:
         conn.close()
-    return get_user(user_id, db_path=db_path)
+    return get_user(user_id, need_emails=False, db_path=db_path)
 
 
 def is_deprovisioned(user_name: str, *, db_path: Path | None = None) -> bool:
@@ -344,28 +362,33 @@ def is_deprovisioned(user_name: str, *, db_path: Path | None = None) -> bool:
         return False
     conn = get_connection(path)
     try:
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-                " AND name IN ('scim_users', 'scim_user_tombstones')"
-            ).fetchall()
-        }
-        if "scim_user_tombstones" in tables and (
-            conn.execute(
-                "SELECT 1 FROM scim_user_tombstones WHERE user_name = ?", (user_name,)
-            ).fetchone()
-            is not None
-        ):
-            return True
-        if "scim_users" not in tables:
-            return False
-        row = conn.execute(
-            "SELECT active FROM scim_users WHERE user_name = ?", (user_name,)
-        ).fetchone()
-        return row is not None and not bool(row["active"])
+        return is_deprovisioned_in(conn, user_name)
     finally:
         conn.close()
+
+
+def is_deprovisioned_in(conn: sqlite3.Connection, user_name: str) -> bool:
+    """:func:`is_deprovisioned` on an open connection, inside the caller's transaction."""
+    tables = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+            " AND name IN ('scim_users', 'scim_user_tombstones')"
+        ).fetchall()
+    }
+    if "scim_user_tombstones" in tables and (
+        conn.execute(
+            "SELECT 1 FROM scim_user_tombstones WHERE user_name = ?", (user_name,)
+        ).fetchone()
+        is not None
+    ):
+        return True
+    if "scim_users" not in tables:
+        return False
+    row = conn.execute(
+        "SELECT active FROM scim_users WHERE user_name = ?", (user_name,)
+    ).fetchone()
+    return row is not None and not bool(row[0])
 
 
 def delete_user(user_id: str, *, db_path: Path | None = None) -> bool:
@@ -752,7 +775,8 @@ def last_admin_stranded(
     it would have once the change is applied. The roles each would then hold are
     resolved exactly as :func:`reconcile_subject_roles` would apply them (none
     for an inactive user), and the change strands the last admin when the
-    SCIM-owned admin grants it revokes are every admin assignment there is.
+    SCIM-owned admin grants it revokes are every admin assignment there is. As in
+    ``revoke_role``, the assignment of a de-provisioned subject does not count.
     Routes call this *before* mutating a group, so a refused change leaves the
     group as it was (review server-20); the guard in ``revoke_role`` still
     backs it under a concurrent change.
@@ -764,20 +788,22 @@ def last_admin_stranded(
 
     losing: list[str] = []
     for user_id, names in group_names_after.items():
-        user = get_user(user_id, db_path=db_path)
-        if user is None:
-            continue
-        desired = resolve_roles(names, mapping) if user.active else set()
+        user = get_user(user_id, need_emails=False, db_path=db_path)
+        if user is None or not user.active:
+            continue  # no admin path: de-provisioned credentials are refused
+        desired = resolve_roles(names, mapping)
         if "admin" in desired or "admin" not in _scim_owned_roles(user.user_name, db_path=db_path):
             continue
         if rbac_store.get_assigned_by(user.user_name, "admin", db_path=db_path) == SCIM_ROLE_SOURCE:
             losing.append(user.user_name)
     if not losing:
         return None
-    remaining = [
-        a for a in rbac_store.list_assignments(db_path=db_path)
-        if a["role"] == "admin" and a["subject"] not in losing
-    ]
+    remaining = any(
+        a["role"] == "admin"
+        and a["subject"] not in losing
+        and not is_deprovisioned(a["subject"], db_path=db_path)
+        for a in rbac_store.list_assignments(db_path=db_path)
+    )
     return None if remaining else losing[0]
 
 

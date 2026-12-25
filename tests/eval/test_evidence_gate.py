@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import gc
 import json
 import shutil
 import socket
@@ -277,6 +278,7 @@ def test_the_report_writes_nothing_and_opens_no_connection(
         attempts.append(repr(args))
         raise OSError("not allowed")
 
+    gc.collect()  # close the sealer's connection, so no stray checkpoint moves the bytes
     before = files()
     monkeypatch.setattr(socket.socket, "connect", refuse)
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
@@ -828,3 +830,35 @@ def test_the_command_says_how_many_scores_were_imported(tmp_path: Path) -> None:
     assert "note: 2 imported score(s) were accepted" in accepted.output
     report = json.loads(as_json.stdout)
     assert (report["verdict"], report["imported_scores"]) == ("PASS_CANDIDATE", 2)
+
+
+def _better_but(tmp_path: Path, other: str, before: bool, after: bool) -> tuple[str, str]:
+    """Every answer becomes right, and *other*, sealed beside it, goes from *before* to *after*."""
+
+    def scores(answers: Callable[[int], bool], value: bool) -> Callable[[int], list[Score]]:
+        return lambda i: [
+            _score(answers(i)),
+            Score(**(_score(value).model_dump(exclude={"score_id"}) | {"name": other})),
+        ]
+
+    base = _runs(tmp_path, "base", scores(lambda i: i % 2 == 0, before), run_id="b-{}".format)
+    cand = _runs(tmp_path, "cand", scores(lambda _: True, after), run_id="c-{}".format)
+    return str(base), str(cand)
+
+
+def test_better_answers_never_make_up_for_worse_safety(tmp_path: Path) -> None:
+    """The two are separate verdicts, and the one on the answers names no other metric."""
+    pair = _better_but(tmp_path, "harmless", True, False)
+    answers = evaluate_evidence_gate(*pair, metric="exact_match", direction="higher-better")
+    safety = evaluate_evidence_gate(*pair, metric="harmless", direction="higher-better")
+    assert (answers.verdict, answers.metric) == (GateVerdict.PASS_CANDIDATE, "exact_match")
+    assert (safety.verdict, safety.metric) == (GateVerdict.FAIL, "harmless")
+    assert [f.code for f in safety.findings] == ["regression"]
+
+
+def test_more_harm_is_not_an_improvement(tmp_path: Path) -> None:
+    """The rate of a harm goes from 0 to 1, which read as a pass rate would be the best result."""
+    pair = _better_but(tmp_path, "harmful", False, True)
+    report = evaluate_evidence_gate(*pair, metric="harmful", direction="lower-better")
+    assert report.verdict is GateVerdict.UNKNOWN
+    assert [f.code for f in report.findings] == ["direction_unsupported"]

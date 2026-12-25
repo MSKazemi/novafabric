@@ -54,6 +54,13 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     "named-value-that-reads-as-code": (
         "password = " + "nova_test_12", "lower-case words joined by `_` or `.`"
     ),
+    "named-value-after-another-arrow": (
+        "password → " + "hunter2Correct!", "one after another arrow (`password → …`"
+    ),
+    "named-member": ("token->" + "hunter2Correct", "after `->` without quotes and without a space"),
+    "named-php-property": (
+        '["password":protected]=> string(15) "' + "hunter2Correct!" + '"', '`["password":protected]=>`'
+    ),
     "named-value-with-another-name": ("DB_PASS=" + "hunter2Correct!", "any other name"),
     "named-paging-token": ("next_token=" + "tok1234567", "`next_token`"),
     "url-user-only": ("https://" + "S3cretPassw0rd" + "@git.example.com/r.git", "https://token@host"),

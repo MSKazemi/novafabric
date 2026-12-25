@@ -158,9 +158,10 @@ itself are `admin`.
 running server, without restarting it; it needs the server's `NOVAFABRIC_HOME` and user. It writes a
 new mark to `$NOVAFABRIC_HOME/serve-sessions-ended`, which the server reads on its next request (and
 while that file cannot be read, no session is honoured). It also revokes every token labelled
-`dashboard-link`, which exists only to back such a session. Other tokens stay valid: a script that
-holds one, a token the dashboard holds in memory, and a live event stream already open on the server token are
-not cut. Revoke an issued token to end its access.
+`dashboard-link`, which exists only to back such a session, and every token labelled `topology-viewer`,
+the short-lived ones for a viewer on another origin. Other tokens stay valid: a script that
+holds one, a token the dashboard holds in memory, and an event stream or WebSocket already open on the
+server token are not cut. Revoke an issued token to end its access.
 
 **A pasted token** is exchanged the same way (`POST /api/session` with `Authorization: Bearer`), and
 the dashboard stores only the page key; a token stored by an earlier version is removed when it
@@ -249,7 +250,8 @@ confined to allowlisted roots. A **write** may target only `$NOVAFABRIC_HOME/exp
 `$NOVAFABRIC_HOME` and the server's capsule directory. Each path is resolved, symlinks included,
 before it is checked. A `..` segment, or a path that resolves outside the roots, is refused with
 **403**. An empty path, a NUL byte, or a folder where a file is to be written (`output_path`,
-`db_path`, `target_db`) is refused with **400**. Relative paths are taken from
+`db_path`, `target_db`) is refused with **400**. A file to be written that is already in a capsule
+under a legal hold or WORM lock is refused with **409** (experimental); a new one is added. Relative paths are taken from
 `$NOVAFABRIC_HOME` (reads) or `$NOVAFABRIC_HOME/exports` (writes). Operators add directories with
 `NOVAFABRIC_SERVE_PATH_ROOTS` (absolute paths, `os.pathsep`-separated).
 `NOVAFABRIC_SERVE_ALLOW_ANY_PATH` is no longer honoured.
@@ -440,6 +442,87 @@ the operator can find them; the caller never receives paths, SQL, hostnames, con
 file contents from it. The log line is redacted with the support-bundle ruleset: a password in a
 URL or a libpq `password=`, `token=` and `ticket=` values, and bearer or basic credentials are
 written as `[REDACTED]`. Field names, status codes and the `ok` flag are unchanged.
+
+The same holds for a refusal in the 4xx range, of `nova serve` and of `nova server`: it says what is
+wrong with the request, or carries a fixed text with an error reference. What is wrong with the request
+is mostly a sentence of NovaFabric. It can also be the words of the library that read what the caller
+sent, such as a damaged ZIP member, invalid JSON, a token or a spec.
+
+For example, on `nova server`, reading, scoring, exporting, replaying or deleting a capsule whose folder
+the server may not read is a **409** `capsule_file_unusable` that names the run and not the folder, and
+so is the upload of a child of that capsule. `GET /v0/capsules/{run_id}` answers the same for a
+`capsule.yaml` that is not valid YAML or not a mapping. `POST /v0/capsules/bulk-delete` reports such a folder as
+an `error` item with that code and goes on with the other capsules.
+
+If the server may not enter the capsule store itself, it cannot tell which runs exist. Reading, scoring,
+exporting, replaying or deleting a capsule is then a **503** `capsule_store_unavailable`, and a bulk
+delete reports that code for each run. The server log names the store and the cause.
+
+### Stored records that cannot be read (works today)
+
+A stored record can be damaged: a partial restore or a manual edit can leave a row that holds text that
+is not JSON, JSON of the wrong type, or a word where a time belongs. A route that reads such a record
+answers **422** with a fixed text and an error reference, for example
+`a stored webhook cannot be read (details in the server log, error ref 3f9c2a7d1e04)`. The answer never
+repeats what is stored. The server log has the cause under the same reference and, except for the
+promotion policy, the durations of `GET /api/analytics/summary`, and a run or an asset in a list whose row is not
+UTF-8 text, the id of the record. One damaged
+record refuses the whole list, so a list never leaves a record out without saying so. The run-history CSV
+checks every run that its filters match before it starts, so it is refused as a whole and not cut off.
+The routes are:
+
+| Server | Record | `GET` routes |
+|---|---|---|
+| `nova serve` | a run in the runs index | `/api/runs`, `/api/runs/search`, `/api/runs/{run_id}` (when only the index still has the run), `/api/reports/run-history`, `/api/analytics/summary` |
+| `nova serve` | an asset spec | `/api/assets/{name}/diff` |
+| `nova serve` | an asset whose row is not UTF-8 text | `/api/assets`, `/api/assets/{asset_id}`, `/api/assets/{name}/{version}`, `/api/assets/{name}/diff`. The list does not read specs. `latest` refuses only when the newest registration is damaged; for another damaged version `latest_note` says that the label is not known |
+| `nova serve` | an erasure request | `/api/compliance/erasure/status` |
+| `nova serve` | an entity review item | `/api/kg/entity-queue` |
+| both | the promotion policy | `/api/seal/policy`, `/v0/seal/policy` |
+| `nova server` | a run in the runs index | `/v0/capsules` |
+| `nova server` | an asset whose row is not UTF-8 text | `/v0/assets` (it does not read specs), `/v0/assets/{asset_id}` |
+| `nova server` | an API key | `/v0/api-keys` |
+| `nova server` | a webhook | `/v0/webhooks`, `/v0/webhooks/{hook_id}`, `/v0/webhooks/{hook_id}/deliveries` |
+| `nova server` | a replay job | `/v0/replays/{replay_id}`, `/v0/replays/{replay_id}/events` |
+| `nova server` | a SCIM user | `/scim/v2/Users`, `/scim/v2/Users/{user_id}` (in the SCIM error shape) |
+
+These writes read a stored record first. When it cannot be read they answer 422 and change nothing:
+
+| Server | Record | Routes |
+|---|---|---|
+| `nova serve` | the status of an asset | `POST /api/assets/{asset_id}/promote`, `POST /api/assets/{name}/{version}/promote`, `POST /api/assets/{name}/rollback`, `DELETE /api/assets/{name}/{version}` |
+| `nova serve` | an asset spec | `POST /api/assets/{asset_id}/eval`, `POST /api/assets/{name}/{version}/eval`, both `promote` routes (also with `force`), and `rollback` to such a version, or without `to_version` when it would come to one that is not UTF-8 text. A version text of the asset that is not UTF-8, or an unreadable status of a version that entered production after the one to withdraw, refuses every `rollback` of it; for the version text the server log says how to repair it. Archiving with `promote`, and `DELETE`, do work for such an asset |
+| `nova serve` | the creation time of a data subject's key | `POST /api/compliance/pii/erase`: the retention window cannot be checked, so the key is kept. The server log does not name the subject |
+| `nova serve` | a legal-hold ledger that is not UTF-8 text | `POST /api/holds/{hold_id}/release`, when no other ledger has the hold. The ledger stays an active hold, and holds in other registries can be released |
+| `nova server` | the status or the spec of an asset | `PUT /v0/assets/{asset_id}/promote`. With `to_status: archived` only the status and the type |
+| `nova server` | the event filter of a webhook | `PATCH /v0/webhooks/{hook_id}` without `event_types` |
+
+A line of the issued-token file that cannot be read, for example because of one byte that is not UTF-8
+or a lone surrogate (`"\ud800"`), authenticates nothing. The other tokens keep working and can be revoked, the line is kept as it is, and
+`nova doctor` reports it.
+
+A damaged record does not block the actions that take access away:
+
+- An asset whose spec cannot be read can be archived, out of production too, and a rollback can withdraw it. Its status
+  must be readable.
+- `DELETE /v0/api-keys/{key_id}` revokes any key, the damaged one too. `POST /v0/api-keys/{key_id}/rotate`
+  works for the other keys; the damaged one answers 422 and nothing is written, because its successor would
+  copy the damage. Revoke it and create a new key.
+- SCIM `PATCH` and `DELETE` on a user work when the stored e-mails cannot be read, and so do group changes
+  with that user as a member. The `PATCH` answer then has no `emails`, and the server log names the user.
+  A `PUT` on the user works too and repairs the e-mails.
+- A webhook whose event filter cannot be read gets no events. The audit log records each event it may have
+  missed (`event not queued for delivery`), and the other webhooks get theirs. Set `event_types` with
+  `PATCH /v0/webhooks/{hook_id}` to repair it.
+
+Some fields have a fallback instead, and the route still answers 200: the payload of a lineage node or
+edge and the context of a review item read as empty, an erasure receipt reads as
+`{"kind": "unparseable_receipt"}`, and an evaluation score reads as `null`. `GET /api/admin/api-keys`
+reports a key store it cannot read in its `error` field.
+
+An API key whose stored roles are not a JSON list of strings, whose expiry or rotation end is not a time
+with an offset, or whose owner or workspace is not UTF-8 text, grants nothing: a request that uses it gets
+**401**, not a 503, and the server log names the key id. A damaged `last_used_at` refuses nothing: the next request that uses the key writes a good time over it.
 
 ## Aggregates and the honest-degradation rule (ADR-0234, experimental)
 
@@ -1160,7 +1243,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. `skipped_lines` counts the lines of `model-calls.jsonl` and `tool-calls.jsonl` that could not be read and are not in the files written. |
+| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. The same answer (experimental) when `force` would replace the `aibom.json` of a capsule under a legal hold or WORM lock; a missing one is added. `skipped_lines` counts the lines of `model-calls.jsonl` and `tool-calls.jsonl` that could not be read and are not in the files written. |
 | `GET` | `/api/aibom/status` | Show CRA SBOM compliance status — nova aibom status. |
 | `GET` | `/api/compliance/annex-iv` | Build and return an EU AI Act Annex IV document as JSON-LD. |
 | `POST` | `/api/compliance/audit/bundle` | Export a compliance evidence bundle as base64-encoded ZIP (nova audit bundle). |
@@ -1222,7 +1305,7 @@ the generic `{kind}` route is registered last so it never shadows them
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/seal/log/verify` | Verify internal consistency of the local Merkle log (ADR-0041). The log (`NOVAFABRIC_SEAL_DB_PATH`, `merkle_db`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`) is opened read-only: nothing is created or migrated. No file beside it is created or changed: an idle log is read in place, and a log with a `-wal` (a writer is connected) from a private copy of one committed state (review r8). 404 when no log exists, 501 for a Postgres log (use `nova seal log verify`; the DSN is shown without its password), 422 for a file that is not a NovaSeal log. `capsule_included` (with `capsule_id`, at most 256 characters) is an exact `capsule_id` match, never a pattern. |
-| `GET` | `/api/seal/policy` | Return the latest promotion policy predicate. |
+| `GET` | `/api/seal/policy` | Return the latest promotion policy predicate, as it is stored: no signature is checked. A stored policy that is not a JSON object, or cannot be read, is **422** with a fixed text and an error reference; the reason is in the server log. |
 | `POST` | `/api/seal/ratchet/init` | Provision epoch-0 ratchet state for a node. |
 | `POST` | `/api/seal/ratchet/rotate` | Advance to the next signing epoch; erase the previous chain key. |
 | `GET` | `/api/seal/ratchet/status` | Show a node's current signing epoch and registry history. |
@@ -1647,7 +1730,7 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   a read-first (Layer A) dashboard over capsules on your own machine. The separate
   multi-user `nova server` API is specified in `api/openapi.yaml`.
 - **`api/openapi.yaml` is generated from the `nova server` routes** by
-  `scripts/gen_openapi.py`; do not edit it by hand. It documents all 77 operations that are
+  `scripts/gen_openapi.py`; do not edit it by hand. It documents all 78 operations that are
   always mounted (the resource routers under `/v0` plus the `/scim/v2/*` surface). For each
   `/v0` operation it states the status codes, response bodies, error bodies, headers and
   accepted parameters, and `tests/server/test_openapi_matches_server.py` compares them with

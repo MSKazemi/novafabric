@@ -63,6 +63,7 @@ from pydantic import BaseModel, Field
 
 from novafabric._safe_path import fsync_dir, fsync_file, fsync_tree
 from novafabric.compliance.export._seal_guard import files_outside_seal, sealed_view
+from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS, open_member
 from novafabric.session.manifest import (
     SESSION_MANIFEST_FILENAME,
     SessionError,
@@ -580,7 +581,7 @@ def _extract(
         target = dest.joinpath(*safe_member_path(info.filename).parts)
         target.parent.mkdir(parents=True, exist_ok=True)
         written = 0
-        with zf.open(info) as src, target.open("wb") as dst:
+        with open_member(zf, info) as src, target.open("wb") as dst:
             # Count the bytes actually inflated, never the declared size:
             # zipfile bounds reads by the header today, but the ceiling must
             # hold even if a reader (or a forged header) does not.
@@ -733,11 +734,11 @@ def _verify_into(
         with zipfile.ZipFile(bundle_path) as zf:
             files, dirs = _guard_infolist(zf, limits)
             _extract(zf, files, dirs, payload, limits)
-    except (zipfile.BadZipFile, OSError) as exc:
-        report.problems.append(f"not a readable ZIP: {exc}")
-        return report
     except SessionBundleError as exc:
         report.problems.append(str(exc))
+        return report
+    except MEMBER_READ_ERRORS as exc:
+        report.problems.append(f"not a readable ZIP: {exc}")
         return report
     index = _check_index(payload, report)
     if index is not None:

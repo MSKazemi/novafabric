@@ -21,6 +21,8 @@ A truly absent ``redaction_manifest.json`` and a healthy inventory behave as bef
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -129,8 +131,15 @@ def _audit_reasons(tmp_path: Path) -> list[tuple[str, str | None]]:
         b"[]",  # JSON, but not an object
         b'{"entries": "sha256:abc"}',  # entries not a list
         b"\xff\xfe\x00garbage",  # not UTF-8
+        b"{}",  # no entries at all: the capture writes the file only with some
+        b'{"entries": null}',
+        b'{"entries": ["sha256:abc"]}',  # an entry that is not an object
+        b'{"entries": [{"protection": "envelope"}]}',  # a key was used; whose?
+        b'{"entries": [{"protection": "envelope", "subject_id_hmac": ""}]}',
+        b'{"entries": [{"protection": "envelope", "subject_id_hmac": 7}]}',
     ],
-    ids=["torn", "not-json", "not-object", "entries-not-list", "not-utf8"],
+    ids=["torn", "not-json", "not-object", "entries-not-list", "not-utf8", "no-entries",
+         "null-entries", "entry-not-object", "no-hmac", "empty-hmac", "hmac-not-text"],
 )
 def test_a_corrupt_redaction_manifest_is_skipped_and_the_dek_survives(
     tmp_path: Path, content: bytes
@@ -273,6 +282,112 @@ def test_a_sibling_with_a_corrupt_capsule_json_blocks_the_shred(tmp_path: Path) 
     assert store.get_dek(SUBJECT) is not None
 
 
+def _closed(capsule: Path) -> None:
+    capsule.chmod(0)
+
+
+def _manifest_is_a_dangling_link(capsule: Path) -> None:
+    (capsule / "capsule.yaml").unlink()
+    (capsule / "capsule.yaml").symlink_to("gone.yaml")
+
+
+def _folder_is_a_dangling_link(capsule: Path) -> None:
+    """As when the capsule was moved to other storage, which is not mounted now."""
+    away = capsule.parent.parent / "away"
+    capsule.rename(away)
+    capsule.symlink_to(capsule.parent.parent / "not-mounted")
+
+
+@pytest.mark.parametrize(
+    "hide",
+    [
+        pytest.param(_closed, marks=pytest.mark.skipif(
+            os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")),
+        _manifest_is_a_dangling_link,
+        _folder_is_a_dangling_link,
+    ],
+)
+def test_a_sibling_the_sweep_cannot_look_into_blocks_the_shred(
+    tmp_path: Path, hide: Callable[[Path], None]
+) -> None:
+    """It was not listed at all, so the key it shares was destroyed."""
+    store = _store(tmp_path)
+    ref = subject_ref(PEPPER, SUBJECT)
+    capture_shaped(tmp_path / "capsules", "run-dev", [ref])
+    prod = capture_shaped(tmp_path / "capsules", "run-prod", [ref], env="production")
+    (tmp_path / "capsules" / "no-capsule").mkdir()
+    (tmp_path / "capsules" / "a-file").write_text("x")
+    hide(prod)
+    try:
+        inventory = scan_capsules(tmp_path / "capsules")
+        records = _sweep(tmp_path, store)
+    finally:
+        if not prod.is_symlink():
+            prod.chmod(0o700)
+
+    assert store.get_dek(SUBJECT) is not None, "a key shared with a hidden capsule died"
+    assert [u.name for u in inventory.unreadable] == ["run-prod"]
+    assert records == {"run-dev": (SweepOutcome.SKIPPED, "inventory_incomplete: run-prod")}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+def test_the_file_systems_own_closed_directory_blocks_nothing(tmp_path: Path) -> None:
+    """A store at the root of an ext4 volume always holds one; it is no capsule."""
+    store = _store(tmp_path)
+    capture_shaped(tmp_path / "capsules", "run-dev", [subject_ref(PEPPER, SUBJECT)])
+    (tmp_path / "capsules" / "lost+found").mkdir(mode=0)
+
+    assert _sweep(tmp_path, store)["run-dev"][0] is SweepOutcome.APPLIED
+    assert store.get_dek(SUBJECT) is None
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+def test_a_store_that_cannot_be_listed_is_reported(tmp_path: Path) -> None:
+    capsules = tmp_path / "capsules"
+    capture_shaped(capsules, "run-dev", [subject_ref(PEPPER, SUBJECT)])
+    capsules.chmod(0o300)
+    try:
+        inventory = scan_capsules(capsules)
+    finally:
+        capsules.chmod(0o700)
+
+    assert inventory.items == []
+    assert [u.path for u in inventory.unreadable] == [capsules]
+
+
+def test_an_entry_that_used_no_key_needs_no_subject(tmp_path: Path) -> None:
+    """A masked span, or an entry from before envelopes, has no key to share."""
+    d = capture_shaped(tmp_path / "capsules", "run-dev", [])
+    (d / "redaction_manifest.json").write_text('{"entries": [{"protection": "mask"}, {}]}')
+
+    [item] = enumerate_capsules(tmp_path / "capsules")
+    assert (item.pii_subject_refs, item.redaction_manifest_error) == ([], None)
+
+
+def test_an_unfinished_capture_blocks_the_shred(tmp_path: Path) -> None:
+    """A capture writes ``redaction_manifest.json`` before its capsule manifest."""
+    store = _store(tmp_path)
+    ref = subject_ref(PEPPER, SUBJECT)
+    capture_shaped(tmp_path / "capsules", "run-dev", [ref])
+    stopped = capture_shaped(tmp_path / "capsules", "run-stopped", [ref])
+    (stopped / "capsule.yaml").unlink()
+
+    outcome, reason = _sweep(tmp_path, store)["run-dev"]
+
+    assert (outcome, reason) == (SweepOutcome.SKIPPED, "inventory_incomplete: run-stopped")
+    assert store.get_dek(SUBJECT) is not None
+
+
+def test_a_directory_that_holds_no_capsule_blocks_nothing(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    capture_shaped(tmp_path / "capsules", "run-dev", [subject_ref(PEPPER, SUBJECT)])
+    (tmp_path / "capsules" / "notes").mkdir()
+    (tmp_path / "capsules" / "notes" / "stdout.txt").write_text("started")
+
+    assert scan_capsules(tmp_path / "capsules").unreadable == []
+    assert _sweep(tmp_path, store)["run-dev"][0] is SweepOutcome.APPLIED
+
+
 def test_a_retained_sibling_with_unreadable_bookkeeping_blocks_the_shred(tmp_path: Path) -> None:
     """The sibling is readable but not due; its subjects are unknown, not 'none'."""
     store = _store(tmp_path)
@@ -347,6 +462,8 @@ def test_nova_retention_apply_refuses_a_shred_beside_an_unreadable_capsule(
     capture_shaped(home / "capsules", "run-dev", [ref])
     prod = capture_shaped(home / "capsules", "run-prod", [ref], env="production")
     (prod / "capsule.yaml").write_text("run_id: run-prod\ncreated_at: [unterminated\n")
+    stopped = capture_shaped(home / "capsules", "run-stopped", [ref])
+    (stopped / "capsule.yaml").unlink()
 
     policy = cwd / ".novafabric" / "registries" / "reg" / "retention-policy.yaml"
     policy.parent.mkdir(parents=True)
@@ -364,8 +481,9 @@ def test_nova_retention_apply_refuses_a_shred_beside_an_unreadable_capsule(
     assert payload["due"] == []
     [record] = payload["held"]
     assert (record["item_id"], record["outcome"]) == ("run-dev", "skipped")
-    assert record["reason"].startswith("inventory_incomplete")
-    assert "run-prod" in record["reason"]
+    # The directories, not only their names: no command finds a capsule without a manifest.
+    assert record["reason"] == f"inventory_incomplete: {prod}, {stopped}"
+    assert payload["unknown_subjects"]["unreadable_capsules"] == ["run-prod", "run-stopped"]
 
     store = DEKStore(home / "dek.db")
     try:

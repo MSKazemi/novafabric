@@ -6,6 +6,8 @@
  * that the same page finds it again on the same address, and what is left of the
  * sign-in then. A restarted server keeps its token (the `.serve-token` file) but not
  * its browser sessions, so the page asks for the token once more and says why.
+ * Either the health poll or the Admin view's own 30 s read reaches the restarted server
+ * first. Both are right and end differently, so each has a test that holds the other back.
  *
  * Skips and fails under the same rules as serve-smoke.spec.ts.
  */
@@ -25,6 +27,10 @@ const help = (page: Page) => page.getByRole('region', { name: 'Local troubleshoo
 const connectButton = (page: Page) => page.getByRole('button', { name: /^Connect/ });
 const connection = (page: Page) =>
   page.getByRole('main').getByRole('status').filter({ hasText: /^(connected|server unreachable)$/ });
+const sessionExpired = (page: Page) => page.getByRole('alert').filter({ hasText: 'Session expired' });
+/** What the Admin view reads again every 30 s, with the session. */
+const ADMIN_READS = '**/api/admin/**';
+const HEALTH_POLL = '**/api/health';
 
 /** Type `token` into the connect form that is on screen, and submit it from the button. `again`: from there. */
 async function connectWith(page: Page, token: string, { again = false } = {}): Promise<void> {
@@ -113,6 +119,8 @@ test.describe('connection to a live nova serve', () => {
     await expect(trigger).toBeVisible(); // the view stays: an outage is not a sign-out
     await keepPictures(page, testInfo, 'live-server-gone', server.token);
 
+    // Held until the sign-in is over: refused by the new process, they would end it earlier.
+    await page.route(ADMIN_READS, (route) => route.abort('connectionrefused'));
     await server.resume();
     // Asked less often while it fails, so this takes longer than the first notice.
     await expect(connection(page)).toHaveText('connected', { timeout: 120_000 });
@@ -121,8 +129,31 @@ test.describe('connection to a live nova serve', () => {
     await page.keyboard.press('Escape');
     await expect(trigger).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('alert')).toContainText('Session expired');
+    await expect(sessionExpired(page)).toBeVisible();
     await expect(help(page)).toContainText('did not accept this session token');
+    await page.unroute(ADMIN_READS);
+    await connectWith(page, server.token);
+    await expect(connection(page)).toHaveText('connected');
+    await expectTokenNotKept(page, server.token);
+  });
+
+  test('a background read that meets the restarted server first ends the sign-in and says why', async ({ page }) => {
+    test.setTimeout(300_000);
+    await page.goto(`${server.base}/dashboard?tab=admin`);
+    await connectWith(page, server.token);
+    await expect(connection(page)).toHaveText('connected');
+    await expect(page.getByRole('button', { name: 'nova doctor', exact: true })).toBeVisible();
+
+    await server.halt();
+    await expect(connection(page)).toHaveText('server unreachable', { timeout: 30_000 });
+    await page.route(HEALTH_POLL, (route) => route.abort('connectionrefused'));
+    await server.resume();
+    // Nobody presses anything: the next 30 s read is refused, and "server unreachable" must not stay.
+    await expect(sessionExpired(page)).toBeVisible({ timeout: 45_000 });
+    await expect(connection(page)).toHaveCount(0);
+    await expect(help(page)).toContainText('did not accept this session token');
+
+    await page.unroute(HEALTH_POLL);
     await connectWith(page, server.token);
     await expect(connection(page)).toHaveText('connected');
     await expectTokenNotKept(page, server.token);

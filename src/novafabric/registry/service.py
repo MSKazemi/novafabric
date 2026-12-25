@@ -5,12 +5,20 @@ import json
 import logging
 import sqlite3
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_for_write
 from novafabric._paths import default_capsule_dir
+from novafabric._stored_record import (
+    StoredRecordError,
+    reading_stored_record,
+    reading_stored_text,
+    stored_json,
+)
 from novafabric.adapters.git import get_head_sha
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._line_append import append_line
@@ -71,6 +79,52 @@ _AGENT_GATE_STATUSES = {AssetStatus.staging, AssetStatus.production}
 #: `promote_direct` policy allow (ADR-0312 D1). Maker-checker (propose + approve) is the
 #: default way in. A NoopEngine "allow" (no OPA configured) is not an explicit allow.
 PROTECTED_STAGES: frozenset[AssetStatus] = frozenset({AssetStatus.production})
+
+
+def _stored_status(text: Any, name: str, version: str) -> AssetStatus:
+    """The status a row holds. Raises ``StoredRecordError`` when it is not a known one."""
+    with reading_stored_record("a stored asset", f"{name}@{version}"):
+        return AssetStatus(text)
+
+
+def _asset_row(
+    conn: sqlite3.Connection, name: str, version: str, columns: str = "*"
+) -> sqlite3.Row | None:
+    """The row of *name@version*, or None. ``StoredRecordError`` when it is not UTF-8 text."""
+    with reading_stored_text("a stored asset", f"{name}@{version}"):
+        row: sqlite3.Row | None = conn.execute(
+            f"SELECT {columns} FROM assets WHERE name = ? AND version = ?", (name, version)
+        ).fetchone()
+    return row
+
+
+@contextmanager
+def _any_text(conn: sqlite3.Connection) -> Iterator[None]:
+    """Read text that is not UTF-8 too, with the bad bytes replaced.
+
+    Only to take an asset away, which must work when its row is damaged. A replaced
+    byte leaves a status unknown, so a damaged one still refuses.
+    """
+    conn.text_factory = lambda raw: raw.decode(errors="replace")
+    try:
+        yield
+    finally:
+        conn.text_factory = str
+
+
+def _stored_spec_digest(conn: sqlite3.Connection, asset_id: str) -> str:
+    """:func:`spec_digest` of what is stored, also when that is not UTF-8 text."""
+    (raw,) = conn.execute(
+        "SELECT CAST(spec_json AS BLOB) FROM assets WHERE id = ?", (asset_id,)
+    ).fetchone()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def asset_spec(asset: dict[str, Any]) -> dict[str, Any]:
+    """The spec of an asset record. Raises ``StoredRecordError`` when it is not a JSON object."""
+    key = f"{asset.get('name')}@{asset.get('version')}"
+    with reading_stored_record("a stored asset spec", key):
+        return stored_json(asset.get("spec_json") or "{}", dict)
 
 
 #: The one lifecycle status a new registration may declare. Every other status is
@@ -464,6 +518,9 @@ def list_assets_paginated(
     Returns:
         A tuple ``(rows, total)`` where ``rows`` is the requested page of
         list-view dicts and ``total`` is the full filtered row count.
+
+    Raises:
+        StoredRecordError: a row of the page holds text that is not UTF-8.
     """
     conn = get_read_connection(db_path)
     init_schema(conn)
@@ -481,14 +538,15 @@ def list_assets_paginated(
                 f"SELECT COUNT(*) FROM assets {where}", params
             ).fetchone()[0]
         )
-        rows = conn.execute(
-            "SELECT id, name, version, asset_type, status, created_at, "
-            "promoted_at, git_commit_sha, "
-            "(SELECT COUNT(*) FROM eval_results WHERE asset_id = assets.id) "
-            f"AS eval_results_total FROM assets {where} "
-            f"ORDER BY {ASSET_KEYSET_ORDER} LIMIT ? OFFSET ?",
-            [*params, limit, offset],
-        ).fetchall()
+        with reading_stored_text("a stored asset"):
+            rows = conn.execute(
+                "SELECT id, name, version, asset_type, status, created_at, "
+                "promoted_at, git_commit_sha, "
+                "(SELECT COUNT(*) FROM eval_results WHERE asset_id = assets.id) "
+                f"AS eval_results_total FROM assets {where} "
+                f"ORDER BY {ASSET_KEYSET_ORDER} LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
         page = [{k: r[k] for k in r.keys()} for r in rows]
         return page, total
     finally:
@@ -520,7 +578,8 @@ def list_assets_keyset(
     At most ``limit`` rows are returned; callers ask for ``page + 1`` to learn
     whether another page exists. ``total`` is a ``COUNT(*)`` over the same
     filters only when ``with_total`` (the first page), else ``None``.
-    ``spec_json`` is not selected.
+    ``spec_json`` is not selected. A row of the page with text that is not UTF-8
+    raises ``StoredRecordError``.
     """
     conn = get_read_connection(db_path)
     init_schema(conn)
@@ -546,12 +605,13 @@ def list_assets_keyset(
                 return [], total
             seek = " AND (created_at < ? OR (created_at = ? AND id < ?))"
             seek_params = [created_at, created_at, asset_id]
-        rows = conn.execute(
-            "SELECT id, name, version, asset_type, status, created_at, "
-            f"promoted_at, git_commit_sha FROM assets {where}{seek} "
-            f"ORDER BY {ASSET_KEYSET_ORDER} LIMIT ?",
-            [*params, *seek_params, max(1, limit)],
-        ).fetchall()
+        with reading_stored_text("a stored asset"):
+            rows = conn.execute(
+                "SELECT id, name, version, asset_type, status, created_at, "
+                f"promoted_at, git_commit_sha FROM assets {where}{seek} "
+                f"ORDER BY {ASSET_KEYSET_ORDER} LIMIT ?",
+                [*params, *seek_params, max(1, limit)],
+            ).fetchall()
         return [{k: r[k] for k in r.keys()} for r in rows], total
     finally:
         conn.close()
@@ -580,6 +640,7 @@ def get_asset(
 
     Raises:
         AssetNotFoundError: no such asset.
+        StoredRecordError: its row holds text that is not UTF-8.
     """
     conn = get_read_connection(db_path)
     init_schema(conn)
@@ -587,23 +648,18 @@ def get_asset(
         # "latest" and None both mean newest.
         effective_version = version if version and version != "latest" else None
         if effective_version:
-            row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND version = ?",
-                (name, effective_version),
-            ).fetchone()
+            row = _asset_row(conn, name, effective_version)
             # Retry with normalized semver if exact match fails (e.g. v1 → v1.0.0).
             if not row:
                 normalized = _normalize_version(effective_version)
                 if normalized != effective_version:
-                    row = conn.execute(
-                        "SELECT * FROM assets WHERE name = ? AND version = ?",
-                        (name, normalized),
-                    ).fetchone()
+                    row = _asset_row(conn, name, normalized)
         else:
-            row = conn.execute(
-                f"SELECT * FROM assets WHERE name = ? ORDER BY {ASSET_KEYSET_ORDER} LIMIT 1",
-                (name,),
-            ).fetchone()
+            with reading_stored_text("a stored asset", f"{name}@latest"):
+                row = conn.execute(
+                    f"SELECT * FROM assets WHERE name = ? ORDER BY {ASSET_KEYSET_ORDER} LIMIT 1",
+                    (name,),
+                ).fetchone()
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version or 'latest'}' not found.")
         return _row_to_dict(row)
@@ -623,6 +679,8 @@ def latest_selector_note(
     registration; the label is the highest version. They differ after a hotfix
     of an older line. Either may also be archived, which the note says. ``None``
     when *version* is exact, or the two agree on a version that is not archived.
+    The label is over every version, so one that cannot be read is said, not raised:
+    the version that was asked for could be read.
     """
     if version and version != "latest":
         return None
@@ -633,15 +691,22 @@ def latest_selector_note(
         version_status,
     )
 
+    archived = AssetStatus.archived.value
     try:
-        label = get_label(name, "latest", db_path=db_path)
+        with reading_stored_text("a stored asset"):
+            label = get_label(name, "latest", db_path=db_path)
+            resolved_archived = (
+                version_status(name, resolved_version, db_path=db_path) == archived
+            )
+    except StoredRecordError:
+        return (
+            f"'{name}@latest' here is the newest registration, {resolved_version}; "
+            f"the 'latest' label is not known, because a stored version of '{name}' "
+            "cannot be read. Name a version to be exact."
+        )
     except (LabelError, ValueError):
         return None
     labelled = label["target_version"]
-    archived = AssetStatus.archived.value
-    resolved_archived = (
-        version_status(name, resolved_version, db_path=db_path) == archived
-    )
     if labelled == resolved_version:
         if not resolved_archived:
             return None
@@ -688,6 +753,16 @@ def eval_verdict_sha256(asset_id: str, db_path: Path | None = None) -> str | Non
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def stored_spec_sha256(asset_id: str, db_path: Path | None = None) -> str:
+    """SHA-256 (hex) of the spec stored for a registered asset, whatever it holds."""
+    conn = get_read_connection(db_path)
+    init_schema(conn)
+    try:
+        return _stored_spec_digest(conn, asset_id)
+    finally:
+        conn.close()
 
 
 def _latest_result_per_suite(conn: sqlite3.Connection, asset_id: str) -> list[sqlite3.Row]:
@@ -941,19 +1016,24 @@ def promote_asset(
     overrides the policy and eval gates, not the lifecycle check. Promotion is
     governance metadata only; nothing is deployed. *expected_asset_id* refuses the
     move when name@version is no longer the registration the caller reviewed.
+    Archiving works for an asset whose spec cannot be read.
 
     Raises:
         AssetNotFoundError: no such asset.
-        InvalidLifecycleTransitionError: *to_status* is not reachable.
+        StoredRecordError: its status or type, or its spec when *to_status* is not
+            ``archived``, cannot be read.
+        InvalidLifecycleTransitionError: *to_status* is not reachable, or the asset
+            changed while it was being promoted.
         PromotionBlockedError: a gate refused and *force* is False.
     """
     conn = get_connection(db_path)
     init_schema(conn)
+    reading = _any_text(conn) if to_status == AssetStatus.archived else nullcontext()
     try:
-        row = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
+        with reading:
+            row = _asset_row(conn, name, version)
+        # The policy can judge by type, so a type with replaced characters is refused.
+        _asset_row(conn, name, version, "asset_type")
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
         if expected_asset_id is not None and row["id"] != expected_asset_id:
@@ -1010,6 +1090,14 @@ def promote_asset(
                 f"'{name}@{version}' changed while it was being promoted to "
                 f"{to_status.value}; nothing was written. Check its status and retry."
             )
+        stored_spec = _stored_spec_digest(conn, row["id"])
+        # The history says what was approved, so it may not name a spec the gates never saw.
+        if to_status != AssetStatus.archived and stored_spec != spec_digest(row["spec_json"]):
+            conn.rollback()
+            raise InvalidLifecycleTransitionError(
+                f"The spec of '{name}@{version}' changed while it was being promoted; "
+                "nothing was written. Retry."
+            )
         record_status_change(
             conn,
             asset_name=name,
@@ -1020,14 +1108,16 @@ def promote_asset(
             changed_by=actor,
             via="promote",
             asset_id=row["id"],
-            spec_sha256=spec_digest(row["spec_json"]),
+            spec_sha256=stored_spec,
         )
         conn.commit()
-        updated = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
-        return _row_to_dict(updated)
+        return {
+            **_row_to_dict(row),
+            "status": to_status.value,
+            "promoted_at": promoted_at,
+            "promoted_by": actor,
+            "forced_promotion": bool(forced),
+        }
     finally:
         conn.close()
 
@@ -1057,15 +1147,22 @@ def _check_promote_gates(
 
     Raises:
         InvalidLifecycleTransitionError: *to_status* is not reachable from the row's status.
+        StoredRecordError: the status of the row, or its spec when *to_status* is not
+            ``archived``, cannot be read.
         PromotionBlockedError: a gate refused and *force* does not override it.
     """
     name, version = row["name"], row["version"]
-    current_status = AssetStatus(row["status"])
+    current_status = _stored_status(row["status"], name, version)
     if to_status not in _VALID_TRANSITIONS[current_status]:
         raise InvalidLifecycleTransitionError(
             f"Cannot transition '{name}@{version}' from "
             f"{current_status.value} to {to_status.value}."
         )
+    # Not even *force* passes this: nobody can say what such a promotion approves.
+    # Archiving approves nothing, and is the only step out of production.
+    if to_status != AssetStatus.archived:
+        with reading_stored_record("a stored asset spec", f"{name}@{version}"):
+            stored_json(row["spec_json"], dict)
 
     # Policy gate — evaluated before the eval-score gate so that OPA
     # decisions are always logged regardless of the eval state.
@@ -1258,15 +1355,12 @@ def promote_asset_direct(
         conn = get_connection(db_path)
         init_schema(conn)
         try:
-            row = conn.execute(
-                "SELECT id, asset_type, status FROM assets WHERE name = ? AND version = ?",
-                (name, version),
-            ).fetchone()
+            row = _asset_row(conn, name, version, "id, asset_type, status")
         finally:
             conn.close()
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
-        current_status = AssetStatus(row["status"])
+        current_status = _stored_status(row["status"], name, version)
         if to_status not in _VALID_TRANSITIONS[current_status]:
             # An impossible move is reported as such, not as a policy refusal.
             raise InvalidLifecycleTransitionError(
@@ -1411,10 +1505,7 @@ def approve_asset(
         # Held until the insert: an unregister in between would leave a sign-off
         # that the next registration of this name@version inherits.
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT id, status FROM assets WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
+        row = _asset_row(conn, name, version, "id, status")
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 
@@ -1481,7 +1572,8 @@ def production_history_versions(
     conn = get_read_connection(db_path)
     init_schema(conn)
     try:
-        return _production_history(conn, name)
+        versions, unreadable = _production_history(conn, name)
+        return [v for v in versions if v not in unreadable]
     finally:
         conn.close()
 
@@ -1515,13 +1607,64 @@ def _history_binds(history: sqlite3.Row, asset: sqlite3.Row) -> bool:
     return changed is not None and created is not None and changed >= created
 
 
-def _production_history(conn: sqlite3.Connection, name: str) -> list[str]:
-    assets = {
-        str(a["version"]): a
-        for a in conn.execute(
-            "SELECT id, version, spec_json, created_at FROM assets WHERE name = ?", (name,)
+@contextmanager
+def _unnameable_registration() -> Iterator[None]:
+    """Say in a ``StoredRecordError`` of the block what can be done about the record.
+
+    Every command finds a registration by name and version, so none can remove or
+    archive one whose name or version is damaged.
+    """
+    try:
+        yield
+    except StoredRecordError as exc:
+        exc.add_note(
+            "no command can repair its name or version: restore the registry from a backup "
+            "set with 'nova restore', or correct the row in the registry database"
         )
-    }
+        raise
+
+
+def _refuse_unknown_newer_status(
+    conn: sqlite3.Connection, name: str, current_version: str
+) -> None:
+    """Refuse when a version that entered production after *current_version* has a status
+    that cannot be read: it may be the one in production, and so the one to withdraw.
+
+    Its content is not compared with the history, unlike for a restore: this only refuses.
+
+    Raises:
+        StoredRecordError: there is such a version.
+    """
+    with _any_text(conn):  # a replaced byte leaves a status unknown
+        entered = conn.execute(
+            "SELECT a.version, a.status FROM asset_status_history h JOIN assets a "
+            "ON a.name = h.asset_name AND a.version = h.version "
+            "AND (h.asset_id IS NULL OR h.asset_id = a.id) "
+            "WHERE h.asset_name = ? AND h.to_status = ? ORDER BY h.id DESC",
+            (name, AssetStatus.production.value),
+        ).fetchall()
+    for row in entered:
+        if row["version"] == current_version:
+            return
+        _stored_status(row["status"], name, str(row["version"]))
+
+
+def _production_history(
+    conn: sqlite3.Connection, name: str
+) -> tuple[list[str], dict[str, StoredRecordError]]:
+    """``(versions, unreadable)``: the versions with production history, newest first.
+
+    *unreadable* holds the error of each one whose row is not UTF-8 text. Its content
+    cannot be compared with what the history names, so it is no evidence for a restore,
+    but it keeps its place: it can be the version that is in production now.
+
+    Raises:
+        StoredRecordError: a version text of *name* cannot be read, or a registration that
+            was in production is not stored under the name and version its history gives.
+            It may be the version in production now, or the one to come back to.
+    """
+    assets: dict[str, sqlite3.Row | None] = {}
+    unreadable: dict[str, StoredRecordError] = {}
     versions: list[str] = []
     for h in conn.execute(
         "SELECT version, asset_id, spec_sha256, changed_at FROM asset_status_history "
@@ -1529,11 +1672,39 @@ def _production_history(conn: sqlite3.Connection, name: str) -> list[str]:
         (name, AssetStatus.production.value),
     ):
         version = str(h["version"])
-        asset = assets.get(version)
-        if version in versions or asset is None or not _history_binds(h, asset):
+        if h["asset_id"] is not None:
+            with _any_text(conn):
+                now = conn.execute(
+                    "SELECT name, version FROM assets WHERE id = ?", (h["asset_id"],)
+                ).fetchone()
+            # No row: it was unregistered.
+            if now is not None and tuple(now) != (name, version):
+                with (
+                    _unnameable_registration(),
+                    reading_stored_record("a stored asset", f"{name}@{version}"),
+                ):
+                    raise ValueError("it is not stored under this name and version")
+        if version not in assets:
+            columns = "id, spec_json, created_at"
+            try:
+                assets[version] = _asset_row(conn, name, version, columns)
+            except StoredRecordError as exc:
+                unreadable[version] = exc
+                with _any_text(conn):
+                    assets[version] = _asset_row(conn, name, version, columns)
+        asset = assets[version]
+        if version in versions or asset is None:
             continue
-        versions.append(version)
-    return versions
+        if version in unreadable:
+            binds = h["asset_id"] in (None, asset["id"])
+        else:
+            binds = _history_binds(h, asset)
+        if binds:
+            versions.append(version)
+    # One the history does not lead to: never in production, or before the history had ids.
+    with _unnameable_registration(), reading_stored_text("a stored asset", name):
+        conn.execute("SELECT version FROM assets WHERE name = ?", (name,)).fetchall()
+    return versions, unreadable
 
 
 def _withdrawn_versions(
@@ -1612,33 +1783,33 @@ def _choose_rollback(
     """What :func:`rollback_asset` would do now: ``(withdraw, restore, was_in_production)``.
 
     Raises:
-        AssetNotFoundError, RollbackError: as :func:`rollback_asset` documents.
+        AssetNotFoundError, RollbackError, StoredRecordError: as :func:`rollback_asset`
+            documents.
     """
-    in_production = {
-        str(r["version"]): r
-        for r in conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND status = ?",
-            (name, AssetStatus.production.value),
-        )
-    }
+    with _any_text(conn):  # one of these is withdrawn
+        in_production = {
+            str(r["version"]): r
+            for r in conn.execute(
+                "SELECT * FROM assets WHERE name = ? AND status = ?",
+                (name, AssetStatus.production.value),
+            )
+        }
     if not in_production:
         raise RollbackError(
             f"No current production version found for asset '{name}'. "
             "Use 'nova list --status production' to check the registry."
         )
-    previously_production = _production_history(conn, name)
+    previously_production, unreadable = _production_history(conn, name)
     # `promote` does not archive the version already in production, so there
     # can be several: the one to withdraw is the latest to enter it.
     current_version = next(
         (v for v in previously_production if v in in_production),
         next(iter(in_production)),
     )
+    _refuse_unknown_newer_status(conn, name, current_version)
 
     if target_version:
-        target_row = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND version = ?",
-            (name, target_version),
-        ).fetchone()
+        target_row = _asset_row(conn, name, target_version)
         if not target_row:
             raise AssetNotFoundError(
                 f"Asset '{name}@{target_version}' not found in the registry."
@@ -1653,11 +1824,13 @@ def _choose_rollback(
         nameable: list[dict[str, Any]] = [
             {"version": v, "archived_by_operator": None if v in unclear else v in archived}
             for v in previously_production
-            if v != current_version
+            if v != current_version and v not in unreadable
         ]
         for v in previously_production:
             if v == current_version or v in withdrawn or v in archived:
                 continue
+            if v in unreadable:  # an older version is not chosen in its place unsaid
+                raise unreadable[v]
             if v in unclear:
                 raise RollbackError(
                     f"The status history of '{name}@{v}' does not say whether it was "
@@ -1665,10 +1838,7 @@ def _choose_rollback(
                     "Name the version to restore with --to <version>.",
                     nameable,
                 )
-            target_row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND version = ?",
-                (name, v),
-            ).fetchone()
+            target_row = _asset_row(conn, name, v)
             if target_row is not None:
                 break
         if target_row is None:
@@ -1681,10 +1851,15 @@ def _choose_rollback(
                 "'promote_direct' policy allow (ADR-0312) or maker-checker.",
                 nameable,
             )
+    # Production history does not make a damaged record fit to restore.
+    restored = str(target_row["version"])
+    _stored_status(target_row["status"], name, restored)
+    with reading_stored_record("a stored asset spec", f"{name}@{restored}"):
+        stored_json(target_row["spec_json"], dict)
     return (
         in_production[current_version],
         target_row,
-        str(target_row["version"]) in previously_production,
+        restored in previously_production,
     )
 
 
@@ -1736,6 +1911,10 @@ def rollback_asset(
             version (``versions`` lists those that can be named); the target is
             already the current production version; or the versions changed while
             the rollback ran (nothing is written).
+        StoredRecordError: the status or spec of the version to restore, or the version
+            text of any registration of *name*, or the status of a version that entered
+            production after the one to withdraw, cannot be read. Other damage to another
+            version, the one to withdraw included, does not block an explicit target.
         DirectPromotionDeniedError: a target with no production history lacks an
             explicit ``promote_direct`` allow.
         InvalidLifecycleTransitionError / PromotionBlockedError: a target with no
@@ -1807,10 +1986,11 @@ def rollback_asset(
             # engine. A version promoted since is now the current one: archiving the
             # older one would leave the newest in production and report a rollback.
             try:
-                prod_now, target_now, _ = _choose_rollback(conn, name, requested)
-                changed = (tuple(prod_now), tuple(target_now)) != (
+                prod_now, target_now, ungated = _choose_rollback(conn, name, requested)
+                changed = (tuple(prod_now), tuple(target_now), ungated) != (
                     tuple(prod_row),
                     tuple(target_row),
+                    was_in_production,
                 )
             except (AssetNotFoundError, RollbackError):
                 changed = True
@@ -1870,7 +2050,7 @@ def rollback_asset(
                 changed_by=actor,
                 via="rollback",
                 asset_id=prod_row["id"],
-                spec_sha256=spec_digest(prod_row["spec_json"]),
+                spec_sha256=_stored_spec_digest(conn, prod_row["id"]),
             )
             record_status_change(
                 conn,
@@ -1997,14 +2177,14 @@ def unregister_asset(
         # and the delete would otherwise be deleted without --force.
         conn.execute("BEGIN EXCLUSIVE")
         try:
-            row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND version = ?",
-                (name, version),
-            ).fetchone()
+            # Removing an asset is how a damaged one is repaired, so its spec may hold anything,
+            # text that is not UTF-8 too. A damaged status still refuses: it may be production.
+            with _any_text(conn):
+                row = _asset_row(conn, name, version)
             if not row:
                 raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 
-            current_status = AssetStatus(row["status"])
+            current_status = _stored_status(row["status"], name, version)
             if current_status in _UNREGISTER_BLOCKED_STATUSES and not force:
                 raise UnregisterBlockedError(
                     f"Cannot unregister '{name}@{version}': asset is in "
@@ -2320,14 +2500,11 @@ def propose_promotion(
         # One writer from the first read to the insert, or two makers both find no
         # open proposal and both open one. Closing without a commit rolls back.
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
+        row = _asset_row(conn, name, version)
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 
-        current_status = AssetStatus(row["status"])
+        current_status = _stored_status(row["status"], name, version)
         if to_status not in _VALID_TRANSITIONS[current_status]:
             raise InvalidLifecycleTransitionError(
                 f"Cannot transition '{name}@{version}' from "
@@ -2357,7 +2534,10 @@ def propose_promotion(
             # leaving it open would block the asset forever.
             if proposal_verification(existing) != "verified":
                 superseded_reason = "unverified"
-            elif AssetStatus(existing["to_status"]) not in _VALID_TRANSITIONS[current_status]:
+            elif (
+                _stored_status(existing["to_status"], name, version)
+                not in _VALID_TRANSITIONS[current_status]
+            ):
                 superseded_reason = "unreachable"
             else:
                 raise SoDViolationError(

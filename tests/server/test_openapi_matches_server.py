@@ -649,15 +649,20 @@ def _walk_scim(api: Api) -> None:
     rename = patch("replace", "displayName", "Ann B.")
     api.call("PATCH", user, 200, caller="scim", user_id=ann_id, json=rename)
     api.call("PATCH", user, 400, caller="scim", user_id=ann_id, json={})
+    api.call("PUT", user, 200, caller="scim", user_id=ann_id, json=ann)
+    api.call("PUT", user, 400, caller="scim", user_id=ann_id, json={})
     for template in (user, group):
         for method in ("GET", "PATCH", "DELETE"):
             api.call(method, template, 404, caller="scim", json=None if method != "PATCH" else {})
     api.call("PUT", group, 404, caller="scim", json={})
+    api.call("PUT", user, 404, caller="scim", json={})
 
     from novafabric.server import rbac_store
 
     rbac_store.assign_role("ann", "admin", assigned_by="test", db_path=api.db_path)
     api.call("DELETE", user, 409, caller="scim", user_id=ann_id)  # the last admin
+    inactive = {**ann, "active": False}
+    api.call("PUT", user, 409, caller="scim", user_id=ann_id, json=inactive)
     leave = patch("replace", "active", False)
     api.call("PATCH", user, 409, caller="scim", user_id=ann_id, json=leave)
     rbac_store.assign_role("bob", "admin", assigned_by="test", db_path=api.db_path)
@@ -869,6 +874,32 @@ def test_a_capsule_store_that_fails(home: Path, refusal: Exception, status: int)
     ):
         api.call(method, template, status)
     api.check()
+
+
+def test_a_promotion_policy_that_cannot_be_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from novafabric.promote.policy_store import PolicyStore
+    from novafabric.server.routes.seal import _merkle_db_path
+
+    api = Api(home)
+    policies = PolicyStore(_merkle_db_path())
+    policies.put("[]")
+    policies.close()
+    api.call("GET", "/v0/seal/policy", 422)
+    # Neither is a store of policies: an unsupported location, and a log kept in Postgres.
+    for location in ("host=db dbname=seal", "postgresql://u:" + "hunter2@db.invalid/seal"):
+        monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", location)
+        for answer in (
+            api.call("GET", "/v0/seal/policy", 422),
+            api.call("POST", "/v0/seal/{capsule_id}/verify", 422, capsule_id=RUN_ID),
+        ):
+            assert answer.json()["error"]["message"] == (
+                "The server's NovaSeal configuration cannot be used, so no policy was read."
+            )
+    api.check()
+    assert "hunter2" not in "".join(str(vars(record)) for record in caplog.records)
+    assert any("Postgres" in str(vars(record)) for record in caplog.records)
 
 
 def test_capsules_in_an_object_store(home: Path) -> None:

@@ -13,6 +13,7 @@ import difflib
 import logging
 import os
 import re
+import sqlite3
 import stat
 from collections.abc import Mapping
 from pathlib import Path
@@ -33,6 +34,7 @@ __all__ = [
     "exposed_secret_files",
     "is_service_link",
     "near_miss",
+    "open_webhook_database_files",
     "protection_problems",
     "protection_warnings",
 ]
@@ -246,6 +248,8 @@ def exposed_secret_files(config: ServerConfig) -> list[str]:
         candidates.append(("the offline signing key", Path(config.offline_key_path)))
     if kek := os.environ.get(KEK_PATH_ENV, "").strip():
         candidates.append(("the webhook key-encryption key", Path(kek)))
+    label = "the registry database, which holds webhook secrets,"
+    candidates.extend((label, path) for path in open_webhook_database_files(config.db_path))
     lines = []
     for label, path in candidates:
         try:
@@ -255,6 +259,32 @@ def exposed_secret_files(config: ServerConfig) -> list[str]:
         if mode & 0o077:
             lines.append(f"{label} {path} is open to other users (mode {mode:#o}); chmod 600 it")
     return lines
+
+
+def open_webhook_database_files(db_path: str | None) -> list[Path]:
+    """The registry's files that group or others can open, when it holds a webhook.
+
+    Its rows are secret only then: webhook URLs and, without a key-encryption key, signing
+    secrets. Nothing is written, and an owner-only database is not read.
+    """
+    from novafabric import _paths
+    from novafabric._sqlite_snapshot import read_without_writing
+
+    database = (Path(db_path) if db_path else _paths.registry_db_path()).resolve()
+    found = []
+    for path in (database, *(Path(f"{database}{end}") for end in ("-wal", "-shm"))):
+        try:
+            if path.stat().st_mode & 0o077:
+                found.append(path)
+        except OSError:  # absent or out of reach: using it fails on its own
+            continue
+    try:
+        holds_one = bool(found) and read_without_writing(
+            database, lambda conn: conn.execute("SELECT 1 FROM webhooks").fetchone() is not None
+        )
+    except (sqlite3.Error, OSError):  # no such table, or not readable: the start reports that
+        return []
+    return found if holds_one else []
 
 
 def duplicate_yaml_keys(node: yaml.Node | None, prefix: str = "") -> list[str]:

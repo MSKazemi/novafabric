@@ -38,11 +38,13 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
+from novafabric._stored_record import reading_stored_record
 from novafabric.jobs import Job, JobNotFoundError, JobState, JobStore, StaleWorkerError
 from novafabric.serve.event_ids import next_event_index
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
+from novafabric.server.capsule_store import capsule_is_there
 from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.errors import (
     BadRequestError,
@@ -126,7 +128,8 @@ def _current_job(replay_id: str) -> Job:
 
 def _get_job(replay_id: str) -> Job:
     try:
-        job = _current_job(replay_id)
+        with reading_stored_record("the stored replay job", replay_id):
+            job = _current_job(replay_id)
     except JobNotFoundError:
         raise NotFoundError(f"Replay '{replay_id}' not found.") from None
     if job.kind != _KIND:
@@ -155,7 +158,7 @@ def _require_server_execution(request: Request, auth: AuthContext) -> None:
     response_model=None,
     openapi_extra=request_body(ScheduleReplayRequest),
     responses={
-        **answers(202, ReplayJob, 400, 404, 413),
+        **answers(202, ReplayJob, 400, 404, 409, 413),
         403: {
             "model": ErrorEnvelope,
             "description": "Role too low, or `mocked` mode while `replays.allow_mocked` is "
@@ -188,7 +191,7 @@ async def schedule_replay(
         capsule_path = safe_child(capsule_dir, run_id, field="run_id")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
         raise BadRequestError(path_refusal(exc, field="run_id")) from exc
-    if not capsule_path.is_dir() or not (capsule_path / "capsule.yaml").exists():
+    if not capsule_is_there(capsule_path, run_id):
         raise NotFoundError(f"Capsule '{run_id}' not found.")
     # The engine loads the run whole. Refused here, before a job exists.
     await run_in_threadpool(hold_run, capsule_path)
@@ -223,7 +226,7 @@ async def schedule_replay(
 # ---------- get ----------
 
 
-@router.get("/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404))
+@router.get("/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404, 422))
 async def get_replay(
     replay_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
@@ -235,7 +238,7 @@ async def get_replay(
 
 
 @router.delete(
-    "/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404, 409)
+    "/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404, 409, 422)
 )
 async def cancel_replay(
     replay_id: str,
@@ -267,7 +270,7 @@ async def cancel_replay(
             "description": "The replay has ended and the client has every numbered event: "
             "do not reconnect. `GET /v0/replays/{replay_id}` has the final state.",
         },
-        **error_responses(404),
+        **error_responses(404, 422),
     },
 )
 async def replay_events(
@@ -319,7 +322,8 @@ async def replay_events(
                 )
             except JobNotFoundError:
                 break
-            except (sqlite3.Error, OSError) as exc:  # OSError covers the time limit
+            # OSError covers the time limit, ValueError a stored job that does not parse.
+            except (sqlite3.Error, OSError, ValueError) as exc:
                 # The response has started: raising now would only break the connection.
                 logger.warning(
                     "replay %s: ending the event stream, jobs database unreadable (%s)",

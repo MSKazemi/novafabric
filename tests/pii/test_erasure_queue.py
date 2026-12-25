@@ -238,7 +238,7 @@ def test_execute_completed_destroys_dek_and_writes_receipt_file(home: Path) -> N
 
 def test_receipt_file_resolvable_by_restore_replay(home: Path) -> None:
     """ADR-0181 restore-time crypto-shred replay can resolve the subject."""
-    from novafabric.backup.restore import _resolve_subject
+    from novafabric.backup.restore import _shred_receipt
 
     _seed_dek(home)
     q = eq.open_erasure_queue(home)
@@ -251,9 +251,9 @@ def test_receipt_file_resolvable_by_restore_replay(home: Path) -> None:
         home / "evidence" / "erasure" / f"{final.request_id}.receipt.json"
     )
     record = {"erasure_receipt_ref": receipt_ref, "item_id": final.request_id}
-    assert _resolve_subject(record, home) == SUBJECT
+    assert (_shred_receipt(record, home) or {}).get("subject_id") == SUBJECT
     # A receipt resolves only for the record it belongs to (restore hardening).
-    assert _resolve_subject({**record, "item_id": "another-request"}, home) is None
+    assert _shred_receipt({**record, "item_id": "another-request"}, home) is None
 
 
 def test_execute_deferred_within_retention_window(home: Path) -> None:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import socket
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -302,6 +305,7 @@ def test_cli_adds_the_comparison_only_when_asked(
 
     monkeypatch.setitem(sys.modules, "mlflow", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "mlflow.tracking", SimpleNamespace(MlflowClient=client))
+    _dialled(monkeypatch, None)
     command = ["completeness", str(capsule), "--coverage"]
     plain = CliRunner().invoke(evidence_app, command)
     assert plain.exit_code == 0 and "mlflow" not in json.loads(plain.output)
@@ -356,3 +360,109 @@ def test_a_mistyped_sqlite_address_is_refused_and_not_made(capsule: Path, tmp_pa
     result = CliRunner().invoke(evidence_app, ["completeness", str(capsule), *options])
     assert result.exit_code == 2 and "does not exist" in result.output
     assert not (tmp_path / "typo.db").exists()
+
+
+# MLflow retries a connection it cannot make 7 times, up to 120 seconds each, with waits of
+# about 4 minutes between them. The command used to sit through all of that.
+
+
+def _dialled(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[Any, float]]:
+    """Replace the network: *answer* is raised, or a socket is returned. Returns the calls."""
+    calls: list[tuple[Any, float]] = []
+
+    def connect(address: Any, timeout: float) -> Any:
+        calls.append((address, timeout))
+        if answer is not None:
+            raise answer
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.delenv("MLFLOW_HTTP_REQUEST_TIMEOUT", raising=False)
+    return calls
+
+
+def _installed(monkeypatch: pytest.MonkeyPatch, capsule: Path) -> list[str]:
+    """A stand-in ``mlflow`` package. Returns the run ids its client is asked for."""
+    asked: list[str] = []
+
+    class Client(Mlflow):
+        def get_run(self, run_id: str) -> Any:
+            asked.append(run_id)
+            return super().get_run(run_id)
+
+    tracking = SimpleNamespace(MlflowClient=lambda tracking_uri: Client(capsule))
+    monkeypatch.setitem(sys.modules, "mlflow", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "mlflow.tracking", tracking)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("answer", "state"),
+    [(socket.gaierror(-2, "Name or service not known"), "unreachable"),
+     (ConnectionRefusedError(111, "refused"), "unreachable"),
+     (TimeoutError("timed out"), "timeout"), (UnicodeError("label too long"), "unavailable")],
+)
+def test_a_server_that_cannot_be_reached_is_not_left_to_mlflows_retries(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch, answer: Exception, state: str
+) -> None:
+    calls = _dialled(monkeypatch, answer)
+    asked = _installed(monkeypatch, capsule)
+    options = ["--coverage", "--mlflow-run", RUN, "--mlflow-uri", f"http://u:{SECRET}@h.invalid"]
+    result = CliRunner().invoke(evidence_app, ["completeness", str(capsule), *options])
+    assert result.exit_code == 0 and SECRET not in result.output
+    assert json.loads(result.stdout)["mlflow"]["mlflow_run"] == state
+    assert calls == [(("h.invalid", 80), 10.0)]
+    assert asked == []
+
+
+@pytest.mark.parametrize("uri", ["http://h:notaport", "http://[::1", "http://h:99999", "http://"])
+def test_a_malformed_server_url_is_unavailable(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch, uri: str
+) -> None:
+    calls = _dialled(monkeypatch, None)
+    asked = _installed(monkeypatch, capsule)
+    assert compare_run(capsule, RUN, tracking_uri=uri).mlflow_run == "unavailable"
+    assert (calls, asked) == ([], [])
+
+
+def test_a_server_that_answers_is_read_with_mlflows_own_settings(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _dialled(monkeypatch, None)
+    asked = _installed(monkeypatch, capsule)
+    before = {k: v for k, v in os.environ.items() if k.startswith("MLFLOW_")}
+    assert compare_run(capsule, RUN, tracking_uri="https://h.example").mlflow_run == "found"
+    assert calls == [(("h.example", 443), 10.0)] and asked == [RUN]
+    assert before == {k: v for k, v in os.environ.items() if k.startswith("MLFLOW_")}
+
+
+def test_a_timeout_the_operator_set_is_used(capsule: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _dialled(monkeypatch, None)
+    _installed(monkeypatch, capsule)
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "45")
+    compare_run(capsule, RUN, tracking_uri="http://h.example:5000")
+    assert calls == [(("h.example", 5000), 45.0)]
+
+
+@pytest.mark.parametrize(
+    ("uri", "env", "direct"),
+    [
+        ("http://h.example", {"http_proxy": "http://proxy:3128"}, 0),
+        ("https://h.example", {"all_proxy": "http://proxy:3128"}, 0),
+        ("http://h.example", {"http_proxy": "http://proxy:3128", "no_proxy": "h.example"}, 1),
+        ("databricks", {}, 0),
+        ("file:./mlruns", {}, 0),
+    ],
+)
+def test_only_a_server_this_process_would_dial_itself_is_dialled(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch, uri: str, env: dict[str, str], direct: int
+) -> None:
+    calls = _dialled(monkeypatch, None)
+    asked = _installed(monkeypatch, capsule)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    compare_run(capsule, RUN, tracking_uri=uri)
+    assert len(calls) == direct and asked == [RUN]

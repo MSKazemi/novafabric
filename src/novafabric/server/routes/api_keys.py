@@ -62,12 +62,11 @@ def _with_status(row: dict[str, Any]) -> dict[str, Any]:
 
 def _enforce_bound_key(request: Request, auth: AuthContext, key_id: str) -> None:
     """Refuse a workspace-bound key another key outside its workspace."""
-    target = next(
-        (r for r in api_keys.list_keys(db_path=_db_path(request)) if r["key_id"] == key_id),
-        None,
-    )
-    if target is not None:  # an unknown id is the caller's 404
-        enforce_bound_credential(request, auth, target["workspace"])
+    try:
+        workspace = api_keys.key_workspace(key_id, db_path=_db_path(request))
+    except api_keys.UnknownKeyError:
+        return  # the caller's 404
+    enforce_bound_credential(request, auth, workspace)
 
 
 @router.post(
@@ -92,7 +91,7 @@ async def create_api_key(
             expires_in_days=body.expires_in_days,
             db_path=_db_path(request),
         )
-    except api_keys.InvalidRoleError as exc:
+    except (api_keys.InvalidRoleError, api_keys.BlankWorkspaceError) as exc:
         raise BadRequestError(str(exc)) from exc
 
     return {
@@ -102,7 +101,7 @@ async def create_api_key(
     }
 
 
-@router.get("", responses=answers(200, ApiKeyListResponse))
+@router.get("", responses=answers(200, ApiKeyListResponse, 422))
 async def list_api_keys(
     request: Request,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -134,7 +133,7 @@ async def revoke_api_key(
 @router.post(
     "/{key_id}/rotate",
     status_code=201,
-    responses=answers(201, ApiKeyRotated, 400, 404),
+    responses=answers(201, ApiKeyRotated, 400, 404, 422),
     dependencies=[Depends(require_step_up("role.assign"))],
 )
 async def rotate_api_key(

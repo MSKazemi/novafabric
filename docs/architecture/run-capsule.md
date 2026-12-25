@@ -447,7 +447,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.0, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.2, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -475,7 +475,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.0 (35 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.2 (35 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -516,8 +516,11 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 index (`?key[]=`), percent-encoded letters (`?k%65y=`) or a `;` before it (`?a=1;key=`), and a value directly after
 a name (rule `named-secret-value`, below); from pack 0.14.1 (works today) an AWS key ID, a GitHub, Slack,
 Google, GitLab or Stripe key and a JSON Web Token directly after a percent escape, encoded up to three times
-(`%2FAKIA…`, `%252F…`), or after `\xNN`; from pack 0.15.0 (works today) a credential parameter and a
-password in a URL that is itself percent-encoded, up to three times (rules `encoded-url-credential` and
+(`%2FAKIA…`, `%252F…`), or after `\xNN`; from pack 0.15.1 (works today) such a key and a `Bearer` token directly
+after any other escape of a Python, C, JSON or shell string (`\0`, `\012`, `\v`, `\U0001f511`) or after a colour
+code written as one (`\033[0m`), and in `Bearer x2_password="…"` the value and not the
+name; from pack 0.15.0 (works today) a credential parameter and a password in a URL that is itself
+percent-encoded, up to three times (rules `encoded-url-credential` and
 `encoded-url-password`: `?next=%2Fcb%26token%3D…`, `postgresql%3A%2F%2Fuser%3A…%40host`), with the same names and
 lengths as in a plain URL, also when only a part of the punctuation is encoded (`?token[]%3D…`,
 `https://user:…%40host`, `https%3A%2F%2Fuser%3A…@host`). Colour,
@@ -537,7 +540,11 @@ the manifest and the digests of arguments hide it. Kept, because they are usuall
 placeholder (`your-…`, `xxxx…`, `${VAR}`, `<token>`), and a Helm `existingSecret`. Something else in this form is masked
 although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`; a replay then
 [cannot tell two such values apart](replay-modes.md#masked-values). A value in quotes is also found in JSON text
-that is itself a JSON string, at any depth. A recorded command
+that is itself a JSON string, at any depth. From pack 0.15.2 (works today) a value after `=>`, `->`, `:=` or `==` is
+masked as well, also when the name is quoted or in brackets: `:password => "…"`, `'api_key' => '…'`, `token := "…"`,
+`[password] => …`, and `["password"]=> string(15) "…"` as PHP dumps it, with the value on the same or the next line. Kept
+there are a member (`token->value1`), a version (`tiktoken==0.12.0rc1`) and lower-case words joined by `_` or `.`
+without quotes. A recorded command
 argument such as `API_KEY=…` is masked too, and a replay that would re-run that command is refused.
 
 **Masked although it is no password:** when a URL can be read both ways, the `url-password`
@@ -547,12 +554,13 @@ port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`
 stays readable. The text directly before an `@`, up to the colon, is always masked, also when
 it is a placeholder (`https://user:$PASSWORD@host`).
 
-**Not detected** by the default pack (checked against pack 0.15.0):
+**Not detected** by the default pack (checked against pack 0.15.2):
 
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
   64-hex value is still masked after an escape that ends in a capital letter (`%2F`), also when it is a digest
   (`sha256%3A…`);
+- most keys directly after a quoted-printable escape (`=3DAKIA…`), as an e-mail body holds it;
 - in percent-encoded text: a `Bearer` token (`Bearer%20…`), a value after a name that is no URL parameter
   (`password%3A%20…`), a parameter whose name is itself partly encoded or that follows a `;`, a token alone as the user
   name of a URL (`https%3A%2F%2F<token>%40host`), and a URL password that held an unencoded `/`, `?` or `#` before the
@@ -578,8 +586,15 @@ it is a placeholder (`https://user:$PASSWORD@host`).
 - a value after a name (`password=…`) that is shorter than 8 characters, has only letters or only digits, or
   starts with any other character than a letter, a digit or one of `_ + / ~ ! @ # % ^ * -`; one after
   ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
-  as in JSON (`"password": "…"`); one after a name of a place in a list (`next_token`, `page_token`,
-  `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+  as in JSON (`"password": "…"`), except before an arrow, `:=` or `==`; one after another arrow (`password → …`, `~>`,
+  `-->`), after `->` without quotes and without a space beside it, or after the name of a PHP property with its
+  visibility (`["password":protected]=>`, `[password:protected] => …`); one after a name of a place
+  in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+- a value after a name in brackets with a plain `=` (`[password] = …`), or after a colon with a space before it and no
+  quotes (`password : …`);
+- a value after a name when that name follows the value of another name with nothing between the two
+  (`token := …password: "…"`): the name can be masked as the end of the first value. After an arrow, `:=` or `==`
+  only about the first 120 characters of a value are searched for a next name, after `=` or `:` none are;
 - the rest of a value after a name when it is split: over two chunks of a streamed answer, two events or two
   lines, each part is read alone, so the part that follows the name is masked only when it is long enough by
   itself, and the part without the name is kept;
@@ -667,8 +682,10 @@ names such a key but is not valid JSON: a trailing comma, single quotes, `=>` fo
 documents, text after the end. White space (also a no-break or zero-width space) or a byte order mark
 before the JSON, and a line break inside a string, are allowed. **Not seen as almost JSON,** so kept as
 typed: `{password=x}`, a pair such as `('password', 'x')`, a name in back quotes or triple quotes, a comment
-between the name and the value, and a name with an octal or `\U` escape. **Not read as JSON:** `config={...}` with no dash before the name, JSON inside a JSON string or inside
-an `sh -c` string, and the command's output.
+between the name and the value, and a name with an octal or `\U` escape. **Not read as JSON:** `config={...}` with no dash before the name, JSON inside a JSON string, and the
+command's output. The cost grows with the size of the argument: for 128 KiB, the longest
+argument Linux passes to a program, 0.3 s of CPU time if it is filled with nothing but such keys and 0.04 s with
+none; inside an `sh -c` string, up to 0.6 s and 0.13 s (one laptop, 2026-12).
 
 *Experimental.* When a Slurm, PBS, LSF or Kubernetes client refuses a job, its message is recorded
 without the values masked above, also where it shows one alone or shows the JSON with other spacing.
@@ -685,6 +702,15 @@ parts included (`--password=abc'def'`, `` --password `cmd` ``), and the flag is 
 its quoting (`"--password" X`, `"--password=a b"`). A value made only of plain `$VAR` or
 `${VAR}` references is kept, since the line holds no secret. A default (`${VAR:-x}`), a
 command substitution (`$(cat file)`) and literal text (`'$abc'`) are masked.
+
+*Experimental.* A shell word that is JSON is read as an argument is, with its quoting undone:
+`sh -c "agent --conf '{\"password\": \"x\"}'"` and `CONF='{"password": "x"}' agent` keep all but the value.
+A value made only of plain `$VAR` references is kept here too. JSON is also found in a `$(...)`, in backticks
+and in a quoted command line (`ssh host "agent '{...}'"`), up to four levels; what goes deeper and seems to
+name a secret is masked whole. So is a word whose quoting would not fit around the marker, and an
+`sh -c` string that itself starts with `{` or `[` and names such a key. **Not read:** JSON with spaces that no quotes
+hold together, which includes a here-document and a dictionary in `python -c` code, and JSON right after a short
+option (`curl -d'{...}'`, with no space).
 
 This masking is best effort: it is not a shell parser. A command line nested inside further
 quoting (a second level of `sh -c`, a here-document) may be masked more or less than the

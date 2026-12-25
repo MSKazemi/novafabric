@@ -487,8 +487,10 @@ def _execute_migration(
             "Run: pip install 'novafabric[server]'"
         ) from exc
 
+    from novafabric._dsn import connect_bounds  # noqa: PLC0415
+
     try:
-        pg_conn = psycopg.connect(target_dsn)
+        pg_conn = psycopg.connect(target_dsn, **connect_bounds(target_dsn))
     except Exception as exc:
         from novafabric.storage._postgres import connect_failure  # noqa: PLC0415
 

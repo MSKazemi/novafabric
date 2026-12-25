@@ -22,6 +22,7 @@ Pinned here:
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -426,3 +427,40 @@ def test_a_running_delete_is_never_restored(
 
     assert seen == [False, False]
     assert not d.exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+def test_a_capsule_that_may_not_be_read_is_not_reported_as_absent(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without this it is refused earlier: a seal that cannot be looked for counts as one.
+    monkeypatch.setenv("NOVAFABRIC_ALLOW_SEALED_DELETE", "1")
+    capsule = ws.capsule()
+    capsule.chmod(0)
+    try:
+        with pytest.raises(PermissionError):  # on every Python version
+            core.capsule_exists(ws.capsules, RUN)
+        res = _delete()
+    finally:
+        capsule.chmod(0o700)
+    assert res.exit_code == 1, res.output
+    assert "Permission denied" in res.output and "not found" not in res.output
+    assert (capsule / "capsule.yaml").is_file()
+    assert "capsule.delete" not in ws.audit_events()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+def test_the_look_does_not_depend_on_path_exists(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``Path.exists`` answers False for a denied look since Python 3.14."""
+    capsule = ws.capsule()
+    monkeypatch.setattr(Path, "exists", lambda self, **_: os.path.exists(self))
+    monkeypatch.setattr(Path, "is_dir", lambda self, **_: os.path.isdir(self))
+    capsule.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            core.capsule_exists(ws.capsules, RUN)
+    finally:
+        capsule.chmod(0o700)
+    assert not core.capsule_exists(ws.capsules, "no-such-run")

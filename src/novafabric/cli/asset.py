@@ -14,14 +14,16 @@ from __future__ import annotations
 
 import difflib
 import json
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 from rich.console import Console
 
+from novafabric._stored_record import StoredRecordError, named_record
 from novafabric.cli._markup import safe
 from novafabric.registry.service import (
     AssetNotFoundError,
+    asset_spec,
     get_asset,
     latest_selector_note,
 )
@@ -77,7 +79,7 @@ def asset_diff_cmd(
 
     Usually two versions of the same asset (name@v1 vs name@v2); the names are
     not required to match. Exits 1 when the specs differ, and 2 when an asset
-    is not registered, so nothing was compared.
+    is not registered or cannot be read, so nothing was compared.
 
     Scope: two asset versions.
 
@@ -91,19 +93,20 @@ def asset_diff_cmd(
     try:
         asset_a = get_asset(name_a, version_a)
         asset_b = get_asset(name_b, version_b)
+        spec_a, spec_b = asset_spec(asset_a), asset_spec(asset_b)
     except AssetNotFoundError as exc:
         console.print(f"[red]{safe(exc)}[/red]")
         # As `nova diff` does: 1 is kept for "the specs differ".
         err_console.print("Nothing was compared.", markup=False, soft_wrap=True)
         raise typer.Exit(code=2)
+    except StoredRecordError as exc:
+        typer.echo(f"error: {named_record(exc)}\nNothing was compared.", err=True)
+        raise typer.Exit(code=2) from None
 
     for name, version, asset in ((name_a, version_a, asset_a), (name_b, version_b, asset_b)):
         note = latest_selector_note(name, version, asset["version"])
         if note:
             err_console.print(note, markup=False, highlight=False, soft_wrap=True)
-
-    spec_a: dict[str, Any] = json.loads(asset_a.get("spec_json") or "{}")
-    spec_b: dict[str, Any] = json.loads(asset_b.get("spec_json") or "{}")
 
     lines_a = json.dumps(spec_a, indent=2, sort_keys=True).splitlines(keepends=True)
     lines_b = json.dumps(spec_b, indent=2, sort_keys=True).splitlines(keepends=True)

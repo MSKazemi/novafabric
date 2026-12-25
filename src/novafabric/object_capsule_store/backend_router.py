@@ -42,6 +42,7 @@ from novafabric.object_capsule_store.worm.base import (
 log = logging.getLogger(__name__)
 
 _BACKENDS = ("s3", "minio", "ceph_rgw", "azure_blob", "gcs", "local")
+_S3_FAMILY = ("s3", "minio", "ceph_rgw")
 
 # Opt-in envelope-encryption configuration (ADR-0185, experimental).
 ENV_ENCRYPTION = "NOVA_OBJECT_STORE_ENCRYPTION"
@@ -182,6 +183,40 @@ def _maybe_wrap_encryption(adapter: WormAdapter) -> WormAdapter:
     )
 
 
+class BackendNotConfiguredError(ValueError):
+    """A setting that this object-store backend needs is missing."""
+
+
+def _settings_from_environment(backend: str) -> dict[str, Any]:
+    """Constructor arguments for *backend* from the ``NOVA_S3_*`` settings.
+
+    Raises:
+        BackendNotConfiguredError: a setting the backend needs is not set. The bucket has
+            no default here, unlike in the ``nova storage`` commands: bucket names on AWS
+            are global, so a guessed one can be a stranger's.
+    """
+    if backend == "gcs":
+        raise BackendNotConfiguredError(
+            "no setting names a bucket for the gcs backend yet; it can only be used from "
+            "Python, with make_adapter('gcs', bucket_name=...)"
+        )
+    if backend not in _S3_FAMILY:
+        return {}
+    needed = ["NOVA_S3_BUCKET"] if backend == "s3" else ["NOVA_S3_BUCKET", "NOVA_S3_ENDPOINT_URL"]
+    missing = [name for name in needed if not os.environ.get(name)]
+    if missing:
+        raise BackendNotConfiguredError(f"the {backend} backend needs {' and '.join(missing)}")
+    from novafabric.storage.nova_object_store import NovaObjectStore
+
+    # Same endpoint and credentials as the `nova storage` commands. botocore waits 60 s for
+    # each attempt to connect; the number of attempts is unchanged.
+    store = NovaObjectStore(client_options={"connect_timeout": 10})
+    settings: dict[str, Any] = {"bucket": store.bucket, "client": store._get_client()}
+    if backend != "s3":
+        settings["endpoint_url"] = store.endpoint_url
+    return settings
+
+
 def make_adapter(backend: str, **kwargs: Any) -> WormAdapter:
     """Factory that returns the correct ``WormAdapter`` for *backend*.
 
@@ -194,7 +229,10 @@ def make_adapter(backend: str, **kwargs: Any) -> WormAdapter:
         backend: One of ``"s3"``, ``"minio"``, ``"ceph_rgw"``, ``"azure_blob"``,
                  ``"gcs"`` (per-object retention, ``worm-gcs`` extra),
                  ``"local"`` (in-memory, test-only).
-        **kwargs: Forwarded to the adapter constructor.
+        **kwargs: Forwarded to the adapter constructor. Without any, the S3 family
+                  (``s3``, ``minio``, ``ceph_rgw``) is configured from ``NOVA_S3_BUCKET``,
+                  ``NOVA_S3_ENDPOINT_URL``, ``NOVA_S3_ACCESS_KEY`` and
+                  ``NOVA_S3_SECRET_KEY``, as the commands need.
 
     Returns:
         A concrete ``WormAdapter`` instance.
@@ -203,7 +241,10 @@ def make_adapter(backend: str, **kwargs: Any) -> WormAdapter:
         ValueError: for unknown backend tags, or when encryption is enabled
                     without a KEK path or with a KEK file that cannot be
                     loaded (``KekUnavailableError``).
+        BackendNotConfiguredError: no arguments, and a setting it needs is missing.
     """
+    if not kwargs:
+        kwargs = _settings_from_environment(backend)
     adapter: WormAdapter
     if backend == "s3":
         from novafabric.object_capsule_store.worm.s3 import S3WormAdapter

@@ -2612,7 +2612,8 @@ prints the resolved path, which is `~/.novafabric/.serve-token` only when
 `NOVAFABRIC_HOME` is unset.
 
 `nova serve --end-sessions` signs every browser out without restarting the
-server; tokens stay valid.
+server. The server token and the tokens you issued stay valid, and a live stream
+already open on the server token stays open until its page is closed.
 
 The token is **not** rotated on every restart. `nova serve` reuses an existing
 `.serve-token` file, so a token you pasted earlier keeps working after a

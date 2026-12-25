@@ -39,6 +39,7 @@ from novafabric.retention.holds import (
 from novafabric.retention.holds import (
     release_hold as _store_release_hold,
 )
+from novafabric.serve.documented_refusals import documented_refusals
 
 #: Prefix of the actor recorded in the hash-chained audit log for holds placed or
 #: released here. The full actor is ``serve-api:<credential fingerprint>``: the
@@ -188,7 +189,7 @@ def build_holds_router(
     @router.post(
         "/api/holds/{hold_id}/release",
         operation_id="dashboardReleaseHold",
-        responses={200: {"model": HoldReleasedResponse}},
+        responses={200: {"model": HoldReleasedResponse}, **documented_refusals(422)},
         response_model=None,
     )
     async def release_hold(

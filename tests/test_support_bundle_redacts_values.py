@@ -137,7 +137,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v20"
+    assert REDACTION_RULESET_VERSION == "v21"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -482,7 +482,7 @@ _ESCAPES = [
     # The text of Python bytes and strings, and of C and shell strings.
     r"\x00", r"\xff", r"\\x00", r"\a", r"\v", r"\0", r"\01", r"\012", r"\U0001f511",
     # A terminal colour or cursor sequence, raw and as a JSON or shell string writes it.
-    "\x1b[0m", "\x1b[1;31m", "\x1b[2K", r"\u001b[32m", r"\x1b[0m", r"\033[0m", r"\e[1;31m",
+    "\x1b[0m", "\x1b[1;31m", "\x1b[2K", r"\u001b[32m", r"\x1b[0m", r"\033[0m", r"\33[0m", r"\e[1;31m",
 ]
 
 
@@ -492,6 +492,17 @@ def test_a_bare_key_right_after_an_escape_is_redacted(key: str, before: str) -> 
     line = f"GET /x?p=a{before}{key}%2Fb"
     assert redact_line(line) == f"GET /x?p=a{before}{REDACTED}%2Fb"
     assert redact_line(f"id a{key[:4].lower()}x") == f"id a{key[:4].lower()}x"
+
+
+@pytest.mark.parametrize("prefix", ["AKIA", "ASIA", "ABIA", "ACCA", "A3TX"])
+@pytest.mark.parametrize("before", ["", "id=", "%2F", r"\x00", "\x1b[0m"])
+def test_every_aws_key_id_a_capsule_masks_is_redacted(prefix: str, before: str) -> None:
+    """The bundle knew two of the five kinds."""
+    key = prefix + "QZ7XK2M4PZT3W6RN"
+    assert key not in redact_secrets_in_text(f"{before}{key} used")
+    assert redact_line(f"{before}{key} used") == f"{before}{REDACTED} used"
+    for kept in (f"x{key} used", f"{key}A used", f"{key[:-1]} used", f"{prefix.lower()}{key[4:]}"):
+        assert redact_line(kept) == kept
 
 
 def test_a_key_shape_inside_a_longer_word_is_kept() -> None:
@@ -510,8 +521,134 @@ def test_a_bearer_or_basic_credential_right_after_an_escape_is_redacted(
     assert redact_line(kept) == kept
 
 
+@pytest.mark.parametrize("before", ["", "log ", "'", r"a\n", r"a\r\n", "\x1b[32m", r"\u001b[0m", "%20"])
+@pytest.mark.parametrize(("line", "expected"), [
+    ("Bearer password: {s} ok", "Bearer {r}: {r} ok"),
+    ("Bearer access_token: {s} ok", "Bearer {r}: {r} ok"),
+    ('bearer access_token="{s}" ok', 'bearer {r}"{r}" ok'),
+    ("Bearer api_key='{s}' ok", "Bearer {r}'{r}' ok"),
+    ("Bearer tokens: ['{s}'] ok", "Bearer tokens: {r} ok"),
+    ("Bearer passwords: ['{s}'] ok", "Bearer {r}: {r} ok"),
+    ("Bearer db.password%3D{s} ok", "Bearer {r}%3D{r} ok"),
+    ("Bearer --password {s} ok", "Bearer {r} {r} ok"),
+    ("Basic Password1: {s} ok", "Basic {r}: {r} ok"),
+    ("Bearer Basic Password1={s} ok", "Bearer Basic Password1={r} ok"),
+    ("Bearer username[password]={s} ok", "Bearer {r}[password]={r} ok"),
+    # A word that takes the scheme for its value hides no credential.
+    ("run --token Bearer {s} ok", "run --token {r} {r} ok"),
+    ("Bearer {s}-Bearer {s} ok", "Bearer {r} {r} ok"),
+    # The token ends as a key does; the name after it is not its value.
+    ("Bearer zX9mytoken= password: {s} ok", "Bearer {r} {r} {r} ok"),
+    ("Basic zX9mytoken== password: {s} ok", "Basic {r} {r} {r} ok"),
+    ("Bearer {s}, Basic {s}, password={s} ok", "Bearer {r}, Basic {r}, password={r} ok"),
+])
+def test_a_secret_name_after_bearer_or_basic_still_names_its_value(
+    line: str, expected: str, before: str
+) -> None:
+    secret = "Hunter" + "2pw81xy"
+    out = redact_line(before + line.format(s=secret))
+    assert out == before + expected.format(r=REDACTED)
+
+
+@pytest.mark.parametrize("arrow", [
+    "=>", "->", "-->", "==>", "~>", ":=", "==", "===", "→", "⇒", r"=\u003e", r"=\\u003E", "=&gt;",
+])
+@pytest.mark.parametrize(("line", "expected"), [
+    ("db_password {a} {s}, x", "db_password {a} {r}, x"),
+    ("password{a}{s} ok", "password{a}{r} ok"),
+    ("{{:password {a} '{s}', :n {a} 1}}", "{{:password {a} '{r}', :n {a} 1}}"),
+    ("'api_key' {a} 'my {s}' ok", "'api_key' {a} '{r}' ok"),
+    ('{{\\"password\\"{a}\\"{s}\\"}}', '{{\\"password\\"{a}\\"{r}\\"}}'),
+    ("tokens {a} ['{s}', '{s}'] ok", "tokens {a} {r} ok"),
+    ("Bearer password {a} {s} ok", "Bearer {r} {a} {r} ok"),
+    # The value of the first name is itself a name.
+    ("mytoken {a} password: {s} ok", "mytoken {a} {r} {r} ok"),
+    ("status {a} {s} ok", "status {a} {s} ok"),
+])
+def test_a_secret_after_an_arrow_is_redacted(line: str, expected: str, arrow: str) -> None:
+    secret = "Hunter" + "2pw81xy"
+    out = redact_line(line.format(a=arrow, s=secret))
+    assert out == expected.format(a=arrow, r=REDACTED, s=secret)
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ('["password"]=> string(15) "{s}" }}', '["password"]=> string(15) "{r}" }}'),
+    ('["password"]=>string(15) "{s}"', '["password"]=>string(15) "{r}"'),
+    ('["db_password"]=>  string(15) "my, {s}"', '["db_password"]=>  string(15) "{r}"'),
+    (r'[\"password\"]=>\n  string(15) \"{s}\"', r'[\"password\"]=>\n  string(15) \"{r}\"'),
+    ("'password' => string '{s}' (length=15)", "'password' => string '{r}' (length=15)"),
+    ("password => string(15) \"{s}\"", "password => string(15) \"{r}\""),
+    ('["a"]=> string(1) "x" ["token"]=> string(15) "{s}"', '["a"]=> string(1) "x" ["token"]=> string(15) "{r}"'),
+])
+def test_a_secret_in_a_php_dump_is_redacted(line: str, expected: str) -> None:
+    secret = "Hunter" + "2pw81xy"
+    assert redact_line(line.format(s=secret)) == expected.format(r=REDACTED)
+
+
+@pytest.mark.parametrize("arrow", ["=>", "->", ":=", "=="])
+@pytest.mark.parametrize("value", ["\"string 'a1' {}\"", "\"string(2) 'a1' {}\"", "'string \"a1\" {}'"])
+def test_a_quoted_value_that_starts_like_a_php_type_is_redacted_whole(value: str, arrow: str) -> None:
+    """PHP writes the type before the quote, so inside the quotes it is a part of the value."""
+    secret = "Hunter" + "2pw81xy"
+    out = redact_line(f"password {arrow} {value.format(secret)} n=1")
+    assert out == f"password {arrow} {value[0]}{REDACTED}{value[0]} n=1"
+
+
+@pytest.mark.parametrize("arrow", ["=>", "->", ":=", "=="])
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("dump", ["string {q}{s}{q} (length=13)", "string(13) {q}{s}{q}", " string(13) {q}my, {s}{q}"])
+def test_a_php_dump_in_the_same_quotes_leaves_no_value(dump: str, quote: str, arrow: str) -> None:
+    """The inner quote ends the outer value for a reader of quotes; the dump goes on after it."""
+    secret = "Hunter" + "2pw81xy"
+    line = f"password {arrow} {quote}{dump.format(q=quote, s=secret)}{quote} n=1"
+    assert secret not in redact_line(line)
+    assert redact_line(line).startswith(f"password {arrow} {quote}{REDACTED}")
+
+
+@pytest.mark.parametrize("before", [
+    f"{name}{separator}" for name in ("password", "--db-password", "'password'", ":password")
+    for separator in ("=>", " => ", " -> ", " := ", " == ", " → ", "=", " = ", ": ")
+] + ["[password] => ", "password->"])
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_quoted_value_that_starts_with_a_space_is_redacted(before: str, quote: str) -> None:
+    secret = "Hunter" + "2pw81xy"
+    for value in (f" {secret}", f"  my, {secret}", f"\t{secret}", f" +{secret}", f" {secret}\\{quote}x"):
+        assert redact_line(f"a {before}{quote}{value}{quote} n=1") == f"a {before}{quote}{REDACTED}{quote} n=1"
+    assert redact_line(f"a {before}{quote} {secret}") == f"a {before}{quote}{REDACTED}"  # cut off
+
+
+@pytest.mark.parametrize("line", [
+    'print("token => ", value)', 'x = "token => " + value + "."', "echo 'password -> ' . $x . '!'",
+    '{"msg": "no token: " , "n": 1}', '{"msg": "no token = " }', 'log("password := " % value, "x")', 'token = " "',
+])
+def test_a_quote_that_ends_a_string_after_a_name_opens_no_value(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("after", [
+    'password=" {}"', "password => ' {}'", 'password: " {}', 'x "token= " password=" {}"',
+    'password="{}"', 'password={{"a": "{}"}}', "password: {}", 'x password => "{}"',
+])
+def test_a_quote_read_as_an_opening_one_hides_no_name_after_it(after: str) -> None:
+    secret = "Hunter" + "2pw81xy"
+    for before in ('"token= " ', '"token => " if x else ', "'token: ' x "):
+        assert secret not in redact_line(before + after.format(secret))
+
+
+def test_a_name_in_brackets_and_every_cookie_before_an_arrow_are_redacted() -> None:
+    for arrow in ("=>", "->", "→"):
+        assert redact_line(f"    [password] {arrow} x9") == f"    [password] {arrow} {REDACTED}"
+        assert redact_line(f'["password"]{arrow}"x9"') == f'["password"]{arrow}"{REDACTED}"'
+        out = redact_line(f"Cookie {arrow} a=1; sid=x9")
+        assert out in (f"Cookie {arrow} {REDACTED}", f"Cookie ={REDACTED}")
+
+
 @pytest.mark.parametrize("run", [
+    "password => " * 15_000, "password" + "=" * 90_000, "password" + "->" * 45_000, "token-" * 30_000,
+    "Bearer password: " * 10_000, "Basic Password1=" * 10_000, "Bearer " + "token=" * 30_000,
     r"\x00" * 40_000, "\x1b[0m" * 40_000, r"\033[1;31m" * 15_000, r"\0" * 60_000,
+    'token=" ' * 20_000, "token => ' a" * 15_000, "token=\" token=' " * 10_000, 'token="' + " " * 150_000,
+    '["token"]=> string(5) ' * 7_000, "token=>" + r"\n" * 60_000,
     r"\x00AKIA" * 20_000, r"\nBearer " * 15_000, "\x1b[" + "0;" * 60_000,
 ])
 def test_a_long_run_of_escapes_is_read_in_linear_time(run: str) -> None:

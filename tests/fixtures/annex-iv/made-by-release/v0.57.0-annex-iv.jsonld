@@ -1,0 +1,169 @@
+{
+  "@context": "https://schema.org/",
+  "@type": "AnnexIVDocument",
+  "deployment_id": "dep-example",
+  "generated_at": "2026-12-24T19:25:20.733905+00:00",
+  "elements": [
+    {
+      "element_id": 1,
+      "element_title": "General description of the AI system",
+      "content": "AI system captured as run capsule 01M8Z7FAMBWQH73PH4WBQJNTJQ by NovaFabric 0.109.0. Command: ['/tmp/nf-golden.ze77TiyE/writer/bin/python', '/tmp/nf-golden.ze77TiyE/src/examples/evidence_lab/agent.py', '--scenario-dir', '/tmp/nf-golden.ze77TiyE/src/examples/evidence_lab/scenarios/service_incident_v1', '--result-path', '/tmp/nf-golden.ze77TiyE/out/corrected/agent-result.json', '--variant', 'corrected', '--asset-ref', 'evidencelab-service-incident@1.0.0', '--asset-status', 'development']. Platform: linux/x86_64.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    },
+    {
+      "element_id": 2,
+      "element_title": "Detailed description of the elements and the development process",
+      "content": "1 model calls and 2 tool calls recorded. Model call log: model-calls.jsonl. Tool call log: tool-calls.jsonl.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ",
+        "file:model-calls.jsonl",
+        "file:tool-calls.jsonl",
+        "file:assets.jsonl"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    },
+    {
+      "element_id": 3,
+      "element_title": "Detailed information about the monitoring, functioning and control of the AI system",
+      "content": "Execution trace available at trace.jsonl (root span: f9569c4c89c5251a). Capture mode: cli-wrapper. Replay policy: replay.yaml.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ",
+        "file:trace.jsonl",
+        "file:replay.yaml"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    },
+    {
+      "element_id": 4,
+      "element_title": "Description of the appropriateness of the performance metrics for the specific AI system",
+      "content": "Eval results (if present) are attached at <eval_results_ref:not_available>.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "partial"
+    },
+    {
+      "element_id": 5,
+      "element_title": "Detailed description of the risk management system",
+      "content": "[OPERATOR REQUIRED] Detailed description of the risk management system: Redaction proof: redaction-proof.json. Operator must supply risk management system description.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ",
+        "file:redaction-proof.json"
+      ],
+      "population_method": "operator_declared",
+      "completeness_flag": "missing"
+    },
+    {
+      "element_id": 6,
+      "element_title": "Description of any change made through the lifetime of the system",
+      "content": "Capsule created: 2026-12-04T00:32:39.563456Z, finished: 2026-12-04T00:32:42.099507Z. Schema version: 0.1.0. NovaFabric version: 0.109.0.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    },
+    {
+      "element_id": 7,
+      "element_title": "List of the harmonised standards applied",
+      "content": "[OPERATOR REQUIRED] List of the harmonised standards applied: Operator must declare applicable harmonised standards (e.g. ISO/IEC 42001, CEN/CENELEC standards for AI).\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ"
+      ],
+      "population_method": "operator_declared",
+      "completeness_flag": "missing"
+    },
+    {
+      "element_id": 8,
+      "element_title": "Copy of the EU declaration of conformity",
+      "content": "[OPERATOR REQUIRED] Copy of the EU declaration of conformity: Operator must supply the EU declaration of conformity document.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ"
+      ],
+      "population_method": "operator_declared",
+      "completeness_flag": "missing"
+    },
+    {
+      "element_id": 9,
+      "element_title": "Detailed description of the system to evaluate the AI system performance in the post-market phase",
+      "content": "Post-market monitoring via NovaFabric run capsule replay and eval suite. Eval results ref: <eval_results_ref:not_available>.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    },
+    {
+      "element_id": 10,
+      "element_title": "Description of the intended purpose and reasonably foreseeable misuse",
+      "content": "[OPERATOR REQUIRED] Description of the intended purpose and reasonably foreseeable misuse: Command: ['/tmp/nf-golden.ze77TiyE/writer/bin/python', '/tmp/nf-golden.ze77TiyE/src/examples/evidence_lab/agent.py', '--scenario-dir', '/tmp/nf-golden.ze77TiyE/src/examples/evidence_lab/scenarios/service_incident_v1', '--result-path', '/tmp/nf-golden.ze77TiyE/out/corrected/agent-result.json', '--variant', 'corrected', '--asset-ref', 'evidencelab-service-incident@1.0.0', '--asset-status', 'development']. Operator must supply intended purpose and misuse analysis.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ",
+        "file:assets.jsonl"
+      ],
+      "population_method": "operator_declared",
+      "completeness_flag": "missing"
+    },
+    {
+      "element_id": 11,
+      "element_title": "Description of the human oversight measures",
+      "content": "Human oversight via policy gates and tool permission events. Tool permission events: <tool_permission_events_ref:not_available>.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "partial"
+    },
+    {
+      "element_id": 12,
+      "element_title": "Technical description of the measures implemented in the design and development phase",
+      "content": "Environment lock: env.lock. Host: linux x86_64 (12 CPUs, 32828370944 bytes RAM).\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ",
+        "file:env.lock"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    },
+    {
+      "element_id": 13,
+      "element_title": "A description of what the AI system has done or is required to do",
+      "content": "Run status: success (exit code 0, 2536ms). 1 model calls, 2 tool calls. Command: ['/tmp/nf-golden.ze77TiyE/writer/bin/python', '/tmp/nf-golden.ze77TiyE/src/examples/evidence_lab/agent.py', '--scenario-dir', '/tmp/nf-golden.ze77TiyE/src/examples/evidence_lab/scenarios/service_incident_v1', '--result-path', '/tmp/nf-golden.ze77TiyE/out/corrected/agent-result.json', '--variant', 'corrected', '--asset-ref', 'evidencelab-service-incident@1.0.0', '--asset-status', 'development'].\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    },
+    {
+      "element_id": 14,
+      "element_title": "A description of the algorithms and computing infrastructure",
+      "content": "Computing infrastructure: linux x86_64, Python 3.12.3, 12 CPUs. Environment lock: env.lock.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ",
+        "file:env.lock"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    },
+    {
+      "element_id": 15,
+      "element_title": "Copies of accuracy, robustness, and cybersecurity test reports",
+      "content": "Redaction proof: redaction-proof.json. Seal: <seal_ref:not_available>. Eval results: <eval_results_ref:not_available>.\n",
+      "evidence_refs": [
+        "capsule:01M8Z7FAMBWQH73PH4WBQJNTJQ",
+        "file:redaction-proof.json"
+      ],
+      "population_method": "capsule_derived",
+      "completeness_flag": "complete"
+    }
+  ],
+  "schema_ref": "novafabric/schemas/annex-iv-document.schema.json"
+}

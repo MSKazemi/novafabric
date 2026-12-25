@@ -274,6 +274,51 @@ def test_each_rank_gets_its_own_run(tmp_path: Path) -> None:
     assert [c["tags"]["novafabric.capsule.rank"] for c in client.creates] == ["0", "1"]
 
 
+def test_two_capsules_of_the_same_rank_get_a_run_each(tmp_path: Path) -> None:
+    """A rank that was started twice: neither capsule may hide the other or pass for it."""
+    run_ids = ["01HZY0000000000000000000D0", "01HZY0000000000000000000D1"]
+    first, second = (
+        _capsule(
+            tmp_path,
+            run_id,
+            run_id=run_id,
+            global_run_id=GLOBAL_RUN_ID,
+            parent_run_id=GLOBAL_RUN_ID,
+            rank=1,
+            status="COMPLETE",
+            host={"slurm": {"job_id": "4242"}},
+        )
+        for run_id in run_ids
+    )
+    client = FakeClient()
+    receipts: list[Any] = []
+    search = client.search_runs
+
+    def search_while_the_other_is_published(*args: Any, **kwargs: Any) -> Any:
+        found = search(*args, **kwargs)
+        client.search_runs = search  # type: ignore[method-assign]
+        receipts.append(_publish(second, client))
+        return found
+
+    client.search_runs = search_while_the_other_is_published  # type: ignore[method-assign]
+    receipts.insert(0, _publish(first, client))
+
+    assert [r.status for r in receipts] == ["published", "published"]
+    assert [r.capsule_run_id for r in receipts] == run_ids
+    assert len(client.runs) == 2
+    for capsule, receipt in zip((first, second), receipts, strict=True):
+        tags = client.runs[receipt.mlflow_run_id].data.tags
+        assert tags == receipt.tags
+        assert tags["novafabric.capsule.run_id"] == receipt.capsule_run_id
+        assert tags["novafabric.capsule.rank"] == "1"
+        again = _publish(capsule, client)
+        assert (again.status, again.mlflow_run_id, again.matching_runs) == (
+            "already_published", receipt.mlflow_run_id, 1,
+        )  # fmt: skip
+    assert receipts[0].capsule_digest != receipts[1].capsule_digest
+    assert len(client.creates) == 2
+
+
 def test_same_run_id_with_other_content_is_a_conflict(tmp_path: Path) -> None:
     client = FakeClient()
     _publish(_capsule(tmp_path, "first"), client)

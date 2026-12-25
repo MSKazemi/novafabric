@@ -193,9 +193,9 @@ def verify_sod(
     except EnvelopeError as exc:
         return _refused(3, "proposal signature invalid", exc)
 
-    proposal_predicate = _signed_object(proposal_payload)
+    proposal_predicate = signed_object(proposal_payload)
     if proposal_predicate is None:
-        msg = "the signed proposal is not a JSON object"
+        msg = f"the signed proposal is not a JSON object: proposal {proposal_uuid!r}"
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=3, message=msg)
     if content_digest is not None:
@@ -277,7 +277,7 @@ def verify_sod(
     except EnvelopeError as exc:
         return _refused(4, "approval signature invalid", exc)
 
-    approval_predicate = _signed_object(approval_payload)
+    approval_predicate = signed_object(approval_payload)
     if approval_predicate is None:
         msg = "the signed approval is not a JSON object, so it holds no decision"
         log.warning(msg)
@@ -349,7 +349,9 @@ def verify_sod(
     approval_ts = _parse_utc(approval_predicate.get("timestamp"))
 
     if proposal_ts is None or approval_ts is None:
-        msg = "timestamp missing or unparseable"
+        # Names the record: an unreadable proposal blocks the capsule until it is removed.
+        record = "proposal" if proposal_ts is None else "the approval of proposal"
+        msg = f"timestamp missing or unparseable in {record} {proposal_uuid!r}"
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=7, message=msg)
 
@@ -368,7 +370,7 @@ def verify_sod(
     )
 
 
-def _signed_object(payload: bytes) -> dict[str, Any] | None:
+def signed_object(payload: bytes) -> dict[str, Any] | None:
     """The JSON object that was signed, or None: a signature vouches for bytes, not a shape."""
     try:
         value = json.loads(payload)
@@ -422,13 +424,14 @@ def governing_proposal(
     signature verifies but whose payload or ``timestamp`` cannot be read. Next, a
     proposal whose signature verifies outranks one that does not; among those, the
     latest signed ``timestamp`` wins, approved or not: a re-proposal needs its own
-    approval.
+    approval. Of those with the same time, one without a signed ``approved`` wins, so
+    that the random UUID never decides between a pass and a missing approval.
     *proposal_uuids* must not be empty.
     """
     if len(proposal_uuids) == 1:
         return proposal_uuids[0]
 
-    def rank(proposal_uuid: str) -> tuple[bool, bool, datetime, str]:
+    def rank(proposal_uuid: str) -> tuple[bool, bool, datetime]:
         damaged = False
         verified = False
         signed_at: datetime | None = None
@@ -439,7 +442,7 @@ def governing_proposal(
                 trust=trust,
             )
             verified = True
-            signed = _signed_object(payload)
+            signed = signed_object(payload)
             signed_at = None if signed is None else _parse_utc(signed.get("timestamp"))
             damaged = signed_at is None
         except DamagedBundleError as exc:
@@ -451,9 +454,20 @@ def governing_proposal(
         ) as exc:
             log.warning("proposal %s for %s is unusable: %s", proposal_uuid, capsule_id, exc)
         oldest = datetime.min.replace(tzinfo=UTC)
-        return damaged, verified, signed_at or oldest, proposal_uuid
+        return damaged, verified, signed_at or oldest
 
-    return max(proposal_uuids, key=rank)
+    ranks = {proposal_uuid: rank(proposal_uuid) for proposal_uuid in proposal_uuids}
+    highest = max(ranks.values())
+    tied = [proposal_uuid for proposal_uuid, ranked in ranks.items() if ranked == highest]
+    if len(tied) == 1:
+        return tied[0]
+    unapproved = [
+        proposal_uuid
+        for proposal_uuid in tied
+        if stored_decision(capsule_id, proposal_uuid, bundle_store, trust=trust).decision
+        != "approved"
+    ]
+    return max(unapproved or tied)
 
 
 @dataclass(frozen=True)
@@ -486,7 +500,7 @@ def stored_proposal(
     except (BundleNotFoundError, EnvelopeError, ValueError) as exc:
         log.warning("proposal %s for %s is unreadable: %s", proposal_uuid, capsule_id, exc)
         return StoredProposal()
-    signed = _signed_object(payload) or {}
+    signed = signed_object(payload) or {}
     version = signed.get("policy_version")
     if isinstance(version, int) and not isinstance(version, bool):
         version = str(version)

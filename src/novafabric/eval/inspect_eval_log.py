@@ -34,6 +34,7 @@ optional ``zstandard`` package (``novafabric[ocs-compress]``).
 from __future__ import annotations
 
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -41,9 +42,10 @@ import re
 import struct
 import zipfile
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import IO, Any, BinaryIO
 
 from pydantic import ValidationError
 
@@ -63,18 +65,24 @@ from novafabric.capture.secrets import (
     redact_json_strings,
     scan_text_rule_ids,
 )
+from novafabric.eval import inspect_interop
 from novafabric.eval.inspect_interop import (
     INSPECT_EXTENSION_NS,
     SUPPORTED_LOG_VERSIONS,
     InspectImportResult,
     InspectLogError,
     _digest,
+    count_log_values,
     export_inspect_log,
     import_inspect_data,
     read_log_bytes,
 )
 from novafabric.eval.scores import SCORES_FILENAME, append_score
-from novafabric.evidence.bundle_verify import ARCHIVE_OPEN_ERRORS, MEMBER_READ_ERRORS
+from novafabric.evidence.bundle_verify import (
+    ARCHIVE_OPEN_ERRORS,
+    MEMBER_READ_ERRORS,
+    open_member,
+)
 
 #: Version of the ``.eval`` archive ↔ capsule mapping implemented here.
 EVAL_ARCHIVE_MAPPING_VERSION = "1.0.0"
@@ -153,15 +161,30 @@ def _check_members(infos: list[zipfile.ZipInfo], limits: ArchiveLimits) -> None:
         )
 
 
-def _inflate_zstd(source: BinaryIO, info: zipfile.ZipInfo) -> bytes:
-    """Decompress a method-93 member with the optional ``zstandard`` package."""
+def _zstd_opener(name: str) -> tuple[Callable[[bytes], IO[bytes]], type[Exception]]:
+    """What opens Zstandard data for sized reads that inflate in steps, and its error."""
     try:
         import zstandard
+
+        return zstandard.ZstdDecompressor().stream_reader, zstandard.ZstdError
     except ImportError as exc:
-        raise InspectLogError(
-            f"{info.filename} is Zstandard-compressed; install the optional "
-            "'zstandard' package (novafabric[ocs-compress])"
-        ) from exc
+        try:  # Python 3.14
+            zstd = importlib.import_module("compression.zstd")
+        except ImportError:
+            raise InspectLogError(
+                f"{name} is Zstandard-compressed; install the optional "
+                "'zstandard' package (novafabric[ocs-compress])"
+            ) from exc
+        return lambda raw: zstd.ZstdFile(io.BytesIO(raw)), zstd.ZstdError
+
+
+def _inflate_zstd(source: BinaryIO, info: zipfile.ZipInfo) -> bytes:
+    """Decompress a method-93 member, stopping at its declared size.
+
+    Not through ``zipfile``, which knows the method from Python 3.14 on: it may inflate
+    the member whole for one sized read.
+    """
+    open_zstd, zstd_error = _zstd_opener(info.filename)
     source.seek(info.header_offset)
     local = source.read(30)
     if len(local) != 30 or local[:4] != b"PK\x03\x04":
@@ -170,13 +193,13 @@ def _inflate_zstd(source: BinaryIO, info: zipfile.ZipInfo) -> bytes:
     source.seek(name_len + extra_len, io.SEEK_CUR)
     raw = source.read(info.compress_size)
     try:
-        with zstandard.ZstdDecompressor().stream_reader(raw) as reader:
+        with open_zstd(raw) as reader:
             chunks: list[bytes] = []
             remaining = info.file_size + 1
             while remaining and (chunk := reader.read(min(remaining, 1 << 20))):
                 chunks.append(chunk)
                 remaining -= len(chunk)
-    except zstandard.ZstdError as exc:
+    except (zstd_error, EOFError) as exc:
         raise InspectLogError(f"{info.filename}: damaged Zstandard data") from exc
     data = b"".join(chunks)
     if len(data) != info.file_size or zlib.crc32(data) != info.CRC:
@@ -185,10 +208,10 @@ def _inflate_zstd(source: BinaryIO, info: zipfile.ZipInfo) -> bytes:
 
 
 def _read_member(zf: zipfile.ZipFile, source: BinaryIO, info: zipfile.ZipInfo) -> bytes:
-    if info.compress_type == _ZSTD and not hasattr(zipfile, "ZIP_ZSTANDARD"):
+    if info.compress_type == _ZSTD:
         return _inflate_zstd(source, info)
     try:
-        with zf.open(info) as handle:
+        with open_member(zf, info) as handle:
             return handle.read(info.file_size + 1)
     except MEMBER_READ_ERRORS as exc:
         raise InspectLogError(
@@ -197,6 +220,9 @@ def _read_member(zf: zipfile.ZipFile, source: BinaryIO, info: zipfile.ZipInfo) -
 
 
 def _json(data: bytes, name: str) -> Any:
+    if b"\0" in data:  # UTF-16 or UTF-32, which the count would misread
+        raise InspectLogError(f"{name} is not valid JSON")
+    count_log_values(data, name)
     try:
         value = json.loads(data)
         check_nesting(value)
@@ -211,7 +237,8 @@ def _scan(name: str, data: bytes) -> list[str]:
     """Secret-rule ids matching a member, on the raw text and on its decoded strings."""
     text = data.decode("utf-8", errors="replace")
     hits = scan_text_rule_ids(text)
-    if not hits:
+    if not hits and b"\0" not in data:
+        count_log_values(data, name)  # refused, never stored without this scan
         try:
             value = json.loads(text)
             if redact_json_strings(value) != value:
@@ -279,6 +306,7 @@ def _import_archive(
     header: dict[str, Any] | None = None
     start: dict[str, Any] | None = None
     secrets: list[str] = []
+    kept_values = 0
     with zf:
         infos = zf.infolist()
         _check_members(infos, limits)
@@ -315,9 +343,14 @@ def _import_archive(
                 entry["status"] = "mapped"
                 # Only identity and scores reach the score bridge; every other
                 # field may carry content and is named, never copied.
-                samples.append(
-                    {k: sample[k] for k in ("id", "epoch", "scores") if k in sample}
-                )
+                kept = {k: sample[k] for k in ("id", "epoch", "scores") if k in sample}
+                kept_values += count_log_values(json.dumps(kept).encode("utf-8"), name)
+                if kept_values > inspect_interop.MAX_LOG_VALUES:
+                    raise InspectLogError(
+                        "the scores of all samples together hold more than "
+                        f"{inspect_interop.MAX_LOG_VALUES} JSON values"
+                    )
+                samples.append(kept)
                 omitted += [
                     f"{name}:{k}" for k in sample if k not in ("id", "epoch", "scores")
                 ]

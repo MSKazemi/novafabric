@@ -168,6 +168,7 @@ def ledger_anchor_cmd(
     ``.jsonl`` evidence streams are never modified, except that ``--rotate-from``
     appends one line to ``attestations.jsonl``. On a sealed capsule
     ``.ledger/`` is not covered by the seal; one warning on stderr says so.
+    Under a legal hold or WORM lock a ledger that is there is not replaced.
 
     Key rotation is per capsule and is not revocation: whoever holds the old key
     can remove the rotation and everything after it, and a copy of the capsule

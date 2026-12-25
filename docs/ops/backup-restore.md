@@ -112,6 +112,13 @@ in the client's argv (`/proc/<pid>/cmdline`). Prefer `NOVA_DSN` over `--dsn` for
 the same reason: `--dsn` puts the password in `nova`'s own argv. Releases up to
 v0.107.0 passed the full DSN as `--dbname`.
 
+Percent-encode special characters in a URL DSN (`@` is `%40`, `/` is `%2F`). A DSN whose
+password cannot be located is refused, and so is one whose `host` or `dbname` is itself a
+DSN. The passphrase of an encrypted client key (`sslpassword`) and the other secrets of
+libpq 18 (`oauth_client_secret`, `scram_client_key`, `scram_server_key`) have no environment
+variable, so they do stay in the argv; put them in a libpq service file and name that with
+`service=` instead.
+
 **Restore — the automated command (experimental, ADR-0217):**
 
 ```bash
@@ -129,7 +136,7 @@ manifest, RLS re-applied and proven, schema-skew
 comparator `ok`, storage check). Exit codes: `0` success · `1` any failure (an
 invalid set, missing tooling, a refused non-empty target, or a failed step — the
 message and per-step receipts say which) · `2` a manifest-only set whose bucket is
-unreachable, or a usage error (`cli/backup.py`). The DSN is treated as a
+unreachable at the first check, or a usage error (`cli/backup.py`). The DSN is treated as a
 secret throughout — never logged, scrubbed from any surfaced stderr.
 
 A pg set also holds the home it was made from (registry snapshot, capsules), and the
@@ -508,6 +515,7 @@ published.
   runs the spec's normative order — verify the set (no flag to skip it) →
   prepare the home (a non-empty home is refused without `--force`; with it,
   existing data is moved aside into a timestamped `.pre-restore-…/` directory,
+  where `registry.db` is closed to other users (a link keeps its target as it is),
   one per restore (works today: a second restore in the same second adds `-02`),
   never deleted) → path-traversal-safe extraction (a set that lists one path as
   both a file and the parent of another member, such as `registries` and
@@ -531,7 +539,13 @@ published.
   first broken line and the reason (see
   [Decision log chain breaks](#decision-log-chain-breaks)). A record's erasure receipt must be a
   regular file named `<item_id>.receipt.json` for that record; a symbolic link
-  or another item's receipt makes the record unresolvable, and the step fails.
+  or another item's receipt makes the record unresolvable, and the step fails. When one sweep
+  shreds a subject with several capsules, the later records (`already_shredded`) name the receipt of
+  the first; they count as repeats when the record that owns the receipt is in the logs too.
+  A subject captured again after its shred has a new key, which is **kept**: only a key with the
+  fingerprint in the receipt, or one made before the time in the receipt, is destroyed. When neither
+  can be shown, the key is kept and the step fails (see
+  [A key that cannot be told from a newer one](#a-key-that-cannot-be-told-from-a-newer-one)).
   **Legal holds win.** If any hold is active, in the deployment's hold store or
   in the restored home's `registries/`, no resurrected key is destroyed and the
   step fails, naming the holds. Destruction cannot be undone, and only a person
@@ -581,7 +595,8 @@ published.
   (with crypto-shred replay, same as the local path).
 
 **Coverage (ADR-0216 — works today):** the `local` profile backs up these
-local stores (the ones it does not carry are listed below): `registry.db`, `capsules/`, `runs/`,
+local stores (the ones it does not carry are listed below): `registry.db` (restored 0600),
+`capsules/`, `runs/`,
 `incidents.db`, `metadata.db`, `dek.db` (sensitive; restored 0600),
 `tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
 restore adds missing files and never overwrites a live one, even with `--force`;
@@ -773,8 +788,14 @@ create (exit 1), naming the run. Before writing anything, restore
 applies the local restore's member checks (no absolute or `..` path, no key
 path, regular files only, no path that is both a file and a directory) and requires the manifest to list the object-store
 listing. It then verifies every pinned head as an *ancestor* of the live
-chain, rebuilds the metadata DB from the chain (ADR-0175 path), and exits
-**2** when the bucket is unreachable. Note there is no global point-in-time
+chain and rebuilds the metadata DB from the chain (ADR-0175 path) into
+`nova-metadata-rebuild.db`; `--force` moves an older file of that name aside
+with the other data. It exits **2** when the bucket is unreachable at the first
+check, before anything is written. When the store is lost later (two runs in a
+row get no answer, or the login is refused; a damaged object fails only its own
+run, also next to another one), the steps that
+need it fail, the others run, and it exits **1**. The chain check and `--sample` also
+stop after two server errors (5xx) in a row; the rebuild tries every run. Note there is no global point-in-time
 cut across runs — each chain is individually consistent (append-only makes
 this safe).
 
@@ -789,6 +810,41 @@ this safe).
 - Ratchet epoch-regression detection depends on the restored epoch registry;
   if the registry itself was lost, regression is undetectable — operators
   SHOULD rotate once after any restore.
+
+### A key that cannot be told from a newer one
+
+**Status: experimental**, like the crypto-shred itself.
+
+`nova restore` fails the `crypto-shred-replay` step with `the key found for item(s) <run> cannot be
+told from one made after the shred and was kept`. The log says that a sweep destroyed the subject's
+key. The restored key store holds a key of that subject, and nothing shows whether it is that key:
+
+- **Shredded, captured again, backed up, shredded again**, and the old home is gone: the set holds
+  the receipt of the first shred only. The key in the set is the one the second shred destroyed.
+- **A capture ran in the moment the sweep finished**, after the key was destroyed and before the
+  log record got its time. The key is new and in use.
+- **The receipt or the key has no usable time**: either is possible.
+
+The key stays, because a destroyed key cannot be brought back. The files of the set are in the home.
+**What to do:** compare two times.
+
+- **The subject's last shred:** the newest `retention.action` entry in the audit log, for any capsule
+  of the subject, with action `crypto-shred`, outcome `applied` and a reason other than `no_dek` or
+  `already_shredded`.
+- **The set:** `created_at` in its `manifest.json`.
+
+If that shred ran while the set was being made, or the clocks of the hosts involved differ, keep the
+key and decide by hand. Otherwise:
+
+- **The shred was logged after the set was taken:** the key in the set is the destroyed one. Destroy
+  it in the restored home before anything reads it:
+  `NOVAFABRIC_HOME=<restored home> nova pii erase <subject> --retention-months 0`. Without the
+  option a key younger than the retention window is kept (deferred).
+- **The shred was logged before the set was taken:** the key was made after the shred. Keep it.
+
+Asking only whether the subject was captured again is not enough: it can have been captured again and
+the set can still hold the key that a later shred destroyed. A restore that reads the same log and set
+fails the same way again.
 
 ### Decision log chain breaks
 

@@ -55,6 +55,7 @@ from novafabric.server.scim_schemas import (
     ScimSchemaList,
     ScimServiceProviderConfig,
     ScimUserList,
+    ScimUserReplacement,
     ScimUserRequest,
     ScimUserResource,
 )
@@ -122,6 +123,11 @@ def _scim_error_response(exc: _ScimError) -> JSONResponse:
     return ScimResponse(status_code=exc.status_code, content=body)
 
 
+def scim_refusal(status_code: int, detail: str) -> JSONResponse:
+    """An error in the RFC 7644 envelope, for a handler outside this module."""
+    return _scim_error_response(_ScimError(status_code, detail))
+
+
 async def scim_error_handler(request: Request, exc: _ScimError) -> JSONResponse:
     answer = _scim_error_response(exc)
     if exc.status_code == 401:
@@ -144,6 +150,7 @@ _ERROR_DESCRIPTIONS: dict[int, str] = {
     "(`mutability`).",
     413: "The request body is too large, or the group would have more members than one "
     "group holds.",
+    422: "The stored user cannot be read; the server log names it.",
 }
 
 
@@ -249,16 +256,97 @@ async def _json_body(request: Request) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def _parse_user_payload(payload: Any) -> dict[str, Any]:
+def _spellings(*names: str, urn: str | None = None) -> dict[str, str]:
+    """Every accepted name in lower case → the schema's. With *urn*, the full names too:
+    ``urn:ietf:params:scim:schemas:core:2.0:User:active`` is ``active`` (RFC 7644 §3.10)."""
+    prefixes = [""] if urn is None else ["", f"{urn}:"]
+    return {f"{prefix}{name}".lower(): name for prefix in prefixes for name in names}
+
+
+_USER_ATTRIBUTES = _spellings(
+    "schemas", "userName", "active", "externalId", "displayName", "emails", urn=USER_URN
+)
+_EMAIL_ATTRIBUTES = _spellings("value", "primary")
+_PATCHABLE_ATTRIBUTES = _spellings("active", "displayName", "externalId", urn=USER_URN)
+_GROUP_ATTRIBUTES = _spellings(
+    "schemas", "displayName", "externalId", "members", urn=GROUP_URN
+)
+
+
+def _in_schema_case(payload: dict[str, Any], attributes: dict[str, str]) -> dict[str, Any]:
+    """*payload* with its attribute names as the schema spells them.
+
+    RFC 7643 §2.1 ignores their letter case, and a name that is not known is dropped: an
+    unread ``Active: false`` would create an active user, and an unread ``Members`` in a
+    ``PUT`` would revoke the role of the whole group. One given in two spellings is refused,
+    because which of them counts would be a guess.
+    """
+    read: dict[str, Any] = {}
+    for key, value in payload.items():
+        name = attributes.get(key.lower(), key)
+        if name in read:
+            raise _ScimError(400, f"{name!r} is given in more than one spelling", "invalidSyntax")
+        read[name] = value
+    return read
+
+
+def _names_below(payload: dict[str, Any], urn: str) -> list[str]:
+    """The keys of the object that *payload* has below the schema name *urn*, if any."""
+    return [
+        name
+        for key, value in payload.items()
+        if key.strip().lower() == urn.lower() and isinstance(value, dict)
+        for name in value
+    ]
+
+
+def _refuse_nested(payload: dict[str, Any], attributes: dict[str, str], urn: str) -> None:
+    """400 when a stored attribute is in an object below the resource's own schema name.
+
+    Only an extension is written that way (RFC 7643 §3.3). It would be dropped, and with it
+    an ``active: false`` or the members of the group.
+    """
+    for name in _names_below(payload, urn):
+        if name.lower() in attributes:
+            raise _ScimError(
+                400, f"{name!r} is below {urn!r}: write it at the top level", "invalidSyntax"
+            )
+
+
+def _refuse_misspelt(payload: dict[str, Any], name: str, form: str, urn: str) -> None:
+    """400 when *name* is absent and an unknown key ends in it (``groupMembers``, ``"active "``),
+    also one in an object below the resource's own schema name.
+
+    Dropping such a key would empty the group, or make the user active, and answer 2xx. The
+    text asks for *name* and its *form*, not for a new name: ``inactive: true`` renamed to
+    ``active`` is the opposite.
+    """
+    if name in payload:
+        return
+    for key in (*payload, *_names_below(payload, urn)):
+        if key.strip().lower().endswith(name):
+            raise _ScimError(
+                400,
+                f"unknown attribute {key[:64]!r}, and {name!r} is missing: "
+                f"send {name!r} as {form}",
+                "invalidSyntax",
+            )
+
+
+def _parse_user_payload(payload: Any, *, absent_active: bool | None = True) -> dict[str, Any]:
     """Extract the stored SCIM User subset from an inbound wire payload.
 
     Attributes outside the stored subset (enterprise extension, addresses,
     phoneNumbers, ...) are dropped, not rejected — per the spec, PII
     minimization is enforced at the storage layer while the wire stays
-    SCIM-conformant.
+    SCIM-conformant. The exceptions are names that could mean ``active``:
+    :func:`_refuse_nested` and :func:`_refuse_misspelt`.
     """
     if not isinstance(payload, dict):
         raise _ScimError(400, "Request body must be a SCIM User object", "invalidSyntax")
+    payload = _in_schema_case(payload, _USER_ATTRIBUTES)
+    _refuse_nested(payload, _USER_ATTRIBUTES, USER_URN)
+    _refuse_misspelt(payload, "active", "true or false", USER_URN)
     schemas = payload.get("schemas")
     if not isinstance(schemas, list) or USER_URN not in schemas:
         raise _ScimError(
@@ -267,9 +355,7 @@ def _parse_user_payload(payload: Any) -> dict[str, Any]:
     user_name = payload.get("userName")
     if not isinstance(user_name, str) or not user_name:
         raise _ScimError(400, "userName is required", "invalidValue")
-    active = payload.get("active", True)
-    if not isinstance(active, bool):
-        raise _ScimError(400, "active must be a boolean", "invalidValue")
+    active = _coerce_active(payload["active"]) if "active" in payload else absent_active
 
     external_id = payload.get("externalId")
     if external_id is not None and not isinstance(external_id, str):
@@ -286,7 +372,8 @@ def _parse_user_payload(payload: Any) -> dict[str, Any]:
         for entry in raw_emails:
             if not isinstance(entry, dict):
                 raise _ScimError(400, "emails entries must be objects", "invalidValue")
-            kept = {k: entry[k] for k in ("value", "primary") if k in entry}
+            entry = _in_schema_case(entry, _EMAIL_ATTRIBUTES)
+            kept: dict[str, Any] = {k: entry[k] for k in ("value", "primary") if k in entry}
             if kept:
                 emails.append(kept)
 
@@ -374,8 +461,10 @@ def _remove_memberships(user_name: str, actor: str, *, db_path: Path | None) -> 
         )
 
 
-def _get_user_or_404(user_id: str, *, db_path: Path | None) -> ScimUser:
-    user = scim_store.get_user(user_id, db_path=db_path)
+def _get_user_or_404(
+    user_id: str, *, need_emails: bool = True, db_path: Path | None
+) -> ScimUser:
+    user = scim_store.get_user(user_id, need_emails=need_emails, db_path=db_path)
     if user is None:
         raise _ScimError(404, f"User {user_id} not found", "invalidValue")
     return user
@@ -546,9 +635,21 @@ def _list_response(
 async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     payload = await _json_body(request)
     fields = _parse_user_payload(payload)
+    name = fields["user_name"]
+    roles_before = roles_after = sorted(rbac_store.get_roles(name, db_path=db_path))
+    taken, _ = scim_store.list_users(
+        filter_attr="userName", filter_value=name, count=0, db_path=db_path
+    )
+    if not fields["active"] and not taken:
+        # The new row refuses the credentials of this subject, who can have roles already:
+        # a de-provisioning like any other, so the last-admin guard comes first.
+        roles_before, roles_after = _revoke_all_roles(
+            name, oidc_configured=_oidc_configured(request), db_path=db_path
+        )
+        _remove_memberships(name, actor, db_path=db_path)
     try:
         user = scim_store.create_user(
-            fields["user_name"],
+            name,
             active=fields["active"],
             external_id=fields["external_id"],
             display_name=fields["display_name"],
@@ -557,14 +658,13 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
         )
     except DuplicateUserNameError as exc:
         raise _ScimError(409, str(exc), "uniqueness") from exc
-    roles = sorted(rbac_store.get_roles(user.user_name, db_path=db_path))
     scim_store.append_audit_event(
         actor=actor,
         operation="user.create",
         resource_type="User",
         subject=user.user_name,
-        roles_before=roles,
-        roles_after=roles,
+        roles_before=roles_before,
+        roles_after=roles_after,
         db_path=db_path,
     )
     return _scim_response(_user_resource(user), status_code=201)
@@ -572,7 +672,7 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
 
 @router.get(
     "/Users",
-    responses=_answers(200, ScimUserList, 400),
+    responses=_answers(200, ScimUserList, 400, 422),
     openapi_extra=_list_parameters(scim_store.FILTERABLE_ATTRIBUTES),
 )
 async def list_users(request: Request, _actor: _Actor, db_path: DbPath) -> JSONResponse:
@@ -590,13 +690,13 @@ async def list_users(request: Request, _actor: _Actor, db_path: DbPath) -> JSONR
     return _list_response(total, start_index, [_user_resource(u) for u in users])
 
 
-@router.get("/Users/{user_id}", responses=_answers(200, ScimUserResource, 404))
+@router.get("/Users/{user_id}", responses=_answers(200, ScimUserResource, 404, 422))
 async def get_user(user_id: str, _actor: _Actor, db_path: DbPath) -> JSONResponse:
     return _scim_response(_user_resource(_get_user_or_404(user_id, db_path=db_path)))
 
 
 def _coerce_active(value: Any) -> bool:
-    """Coerce a PATCH `active` value to bool (Entra ID sends "True"/"False")."""
+    """An `active` value as a bool: Entra ID sends the text "True" or "False" in a PATCH."""
     if isinstance(value, bool):
         return value
     if isinstance(value, str) and value.lower() in ("true", "false"):
@@ -620,7 +720,6 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
     if not isinstance(operations, list) or not operations:
         raise _ScimError(400, "Operations must be a non-empty array", "invalidValue")
 
-    supported = {"active", "displayName", "externalId"}
     changes: dict[str, Any] = {}
     for op in operations:
         if not isinstance(op, dict):
@@ -637,16 +736,17 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
                 raise _ScimError(
                     400, "PATCH without path requires an object value", "invalidValue"
                 )
-            for key, val in value.items():
-                if key not in supported:
+            for key, val in _in_schema_case(value, _PATCHABLE_ATTRIBUTES).items():
+                if key.lower() not in _PATCHABLE_ATTRIBUTES:
                     raise _ScimError(
                         400, f"Unsupported PATCH attribute {key!r}", "invalidPath"
                     )
                 changes[key] = val
         else:
-            if not isinstance(path, str) or path not in supported:
+            name = _PATCHABLE_ATTRIBUTES.get(path.lower()) if isinstance(path, str) else None
+            if name is None:
                 raise _ScimError(400, f"Unsupported PATCH path {path!r}", "invalidPath")
-            changes[path] = value
+            changes[name] = value
 
     if "active" in changes:
         changes["active"] = _coerce_active(changes["active"])
@@ -664,24 +764,10 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
 async def patch_user(
     user_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
-    user = _get_user_or_404(user_id, db_path=db_path)
     payload = await _json_body(request)
+    # Read after the body: while it arrives, another request can change the user.
+    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     changes = _parse_patch_operations(payload)
-
-    deactivating = changes.get("active") is False and user.active
-    reactivating = changes.get("active") is True and not user.active
-    operation = "user.update"
-    if deactivating:
-        # Revoke first: if the last-admin guard refuses, nothing has mutated
-        # (neither role assignments nor the stored user).
-        roles_before, roles_after = _revoke_all_roles(
-            user.user_name, oidc_configured=_oidc_configured(request), db_path=db_path
-        )
-        _remove_memberships(user.user_name, actor, db_path=db_path)
-        operation = "user.deactivate"
-    else:
-        roles_before = sorted(rbac_store.get_roles(user.user_name, db_path=db_path))
-        roles_after = roles_before
 
     store_changes: dict[str, Any] = {}
     if "active" in changes:
@@ -690,12 +776,80 @@ async def patch_user(
         store_changes["display_name"] = changes["displayName"]
     if "externalId" in changes:
         store_changes["external_id"] = changes["externalId"]
-    updated = scim_store.update_user(user_id, changes=store_changes, db_path=db_path)
+    return _change_user(request, user, store_changes, actor, db_path=db_path)
+
+
+@router.put(
+    "/Users/{user_id}",
+    responses=_answers(200, ScimUserResource, 400, 404, 409),
+    openapi_extra=_takes(ScimUserReplacement),
+)
+async def put_user(
+    user_id: str, request: Request, actor: _Actor, db_path: DbPath
+) -> JSONResponse:
+    """Replace a user (RFC 7644, section 3.5.1).
+
+    `externalId`, `displayName` and `emails` are cleared when they are absent. `active: false`
+    de-provisions the user as a `PATCH` does; without `active` the user stays as it is. The
+    `userName` cannot change: another one is a 400, except with `active: false`, which counts
+    and keeps the stored name. Upper and lower case in it are the same.
+    """
+    payload = await _json_body(request)
+    # Read after the body: while it arrives, another request can change the user.
+    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
+    # RFC 7644 lets the server choose what an absent attribute becomes. True would give an
+    # inactive user access again. It is not written at all, so that a deactivation that
+    # arrives at the same time stays.
+    fields = _parse_user_payload(payload, absent_active=None)
+    if fields["active"] is None:
+        del fields["active"]
+    named = fields.pop("user_name")
+    # The name is the subject of roles, tokens and keys, so a 200 would say that they moved.
+    # An IdP that renamed the user sends the new name for good: its deactivation must count.
+    renamed = named.casefold() != user.user_name.casefold()
+    if renamed and fields.get("active") is not False:
+        raise _ScimError(
+            400,
+            "userName cannot be changed: deactivate this user and create one with the new name",
+            "mutability",
+        )
+    return _change_user(request, user, fields, actor, db_path=db_path)
+
+
+def _change_user(
+    request: Request,
+    user: ScimUser,
+    changes: dict[str, Any],
+    actor: str,
+    *,
+    db_path: Path | None,
+) -> JSONResponse:
+    """Store *changes* (by column); ``active`` revokes or restores the roles of *user*.
+
+    ``active: false`` revokes for a user who is already inactive too: a role can have been
+    given since. No ``await`` between the caller's read of *user* and the write.
+    """
+    reactivating = changes.get("active") is True and not user.active
+    operation = "user.update"
+    if changes.get("active") is False:
+        # Revoke first: if the last-admin guard refuses, nothing has mutated
+        # (neither role assignments nor the stored user).
+        roles_before, roles_after = _revoke_all_roles(
+            user.user_name, oidc_configured=_oidc_configured(request), db_path=db_path
+        )
+        _remove_memberships(user.user_name, actor, db_path=db_path)
+        if user.active or roles_before:
+            operation = "user.deactivate"
+    else:
+        roles_before = sorted(rbac_store.get_roles(user.user_name, db_path=db_path))
+        roles_after = roles_before
+
+    updated = scim_store.update_user(user.id, changes=changes, db_path=db_path)
     if updated is None:  # pragma: no cover — row deleted between read and write
-        raise _ScimError(404, f"User {user_id} not found", "invalidValue")
+        raise _ScimError(404, f"User {user.id} not found", "invalidValue")
     if reactivating:
         # Group memberships granted nothing while inactive; restore them now.
-        _reconcile_member(request, user_id, actor, db_path=db_path)
+        _reconcile_member(request, user.id, actor, db_path=db_path)
         roles_after = sorted(rbac_store.get_roles(updated.user_name, db_path=db_path))
 
     scim_store.append_audit_event(
@@ -712,7 +866,7 @@ async def patch_user(
 
 @router.delete("/Users/{user_id}", status_code=204, responses=_answers(204, None, 404, 409))
 async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: DbPath) -> Response:
-    user = _get_user_or_404(user_id, db_path=db_path)
+    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     # De-provision before deleting: the last-admin guard can still refuse,
     # in which case the user row is untouched.
     roles_before, roles_after = _revoke_all_roles(
@@ -743,9 +897,30 @@ async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: Db
 _MEMBER_PATH_RE = re.compile(r'^members\[value eq "(?P<value>[^"]+)"\]\Z')
 
 
+def _member_ids(value: Any) -> list[str]:
+    """The member ids of one PATCH operation's ``value``: a list of members, or one member.
+
+    An entry that names nobody is refused, not skipped: a 200 would tell the identity
+    provider that the change was made.
+    """
+    entries = [value] if isinstance(value, dict) else value
+    if not isinstance(entries, list):
+        raise _ScimError(400, "members must be an array", "invalidValue")
+    ids: list[str] = []
+    for entry in entries:
+        uid = entry.get("value") if isinstance(entry, dict) else None
+        if not isinstance(uid, str):
+            raise _ScimError(400, "each member must be an object with a 'value'", "invalidValue")
+        ids.append(uid)
+    return ids
+
+
 def _parse_group_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise _ScimError(400, "Request body must be a SCIM Group object", "invalidSyntax")
+    payload = _in_schema_case(payload, _GROUP_ATTRIBUTES)
+    _refuse_nested(payload, _GROUP_ATTRIBUTES, GROUP_URN)
+    _refuse_misspelt(payload, "members", "an array", GROUP_URN)
     schemas = payload.get("schemas")
     if not isinstance(schemas, list) or GROUP_URN not in schemas:
         raise _ScimError(400, f"schemas must contain {GROUP_URN!r}", "invalidValue")
@@ -807,7 +982,7 @@ def _reconcile_member(request: Request, user_id: str, actor: str, *, db_path: Pa
     such a change before mutating (:func:`_refuse_stranding_the_last_admin`), so
     this is the backstop for a concurrent change.
     """
-    user = scim_store.get_user(user_id, db_path=db_path)
+    user = scim_store.get_user(user_id, need_emails=False, db_path=db_path)
     if user is None:
         return
     config: ServerConfig = request.app.state.config
@@ -853,7 +1028,7 @@ def _refuse_stranding_the_last_admin(
         raise _ScimError(
             409,
             f"refusing the group change: it would revoke the last admin role, from "
-            f"{subject!r}, and no other admin assignment remains and no OIDC issuer "
+            f"{subject!r}, and no other active admin assignment remains and no OIDC issuer "
             "is configured",
             "mutability",
         )
@@ -916,10 +1091,11 @@ async def get_group(group_id: str, _actor: _Actor, db_path: DbPath) -> JSONRespo
 async def patch_group(
     group_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
+    payload = await _json_body(request)
+    # Read after the body: while it arrives, another request can change the group.
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
-    payload = await _json_body(request)
     named = payload.get("schemas") if isinstance(payload, dict) else None
     if not isinstance(named, list) or PATCH_OP_URN not in named:
         raise _ScimError(400, f"schemas must contain {PATCH_OP_URN!r}", "invalidValue")
@@ -930,29 +1106,43 @@ async def patch_group(
     # Parse every operation before applying any, so a malformed one, or a
     # refusal below, leaves the group unchanged.
     changes: list[tuple[str, str]] = []  # (verb, member id), in request order
+    final = set(group.members)
     for op in operations:
         if not isinstance(op, dict):
             raise _ScimError(400, "each Operation must be an object", "invalidSyntax")
         verb = str(op.get("op", "")).lower()
         path = op.get("path")
         if verb == "add" and path == "members":
-            added = op.get("value") or []
-            if not isinstance(added, (list, dict, str)):
-                raise _ScimError(400, "members must be an array", "invalidValue")
-            for entry in added:
-                if isinstance(entry, dict) and isinstance(entry.get("value"), str):
-                    changes.append(("add", entry["value"]))
+            added = _member_ids(op.get("value"))  # RFC 7644 §3.5.2.1 requires one
+            changes.extend(("add", uid) for uid in added)
+            final.update(added)
+        elif verb == "remove" and path == "members":
+            # Entra ID names the members in ``value``; without one, RFC 7644 §3.5.2.2
+            # removes them all, those added earlier in this request included. A null
+            # ``value`` is refused: it can be a client's bug, and would revoke every role.
+            # So is another key in its place, such as ``Value``.
+            unknown = sorted(op.keys() - {"op", "path", "value"})
+            if "value" in op:
+                removed = _member_ids(op["value"])
+            elif unknown:
+                raise _ScimError(
+                    400,
+                    f"remove of members without a 'value' has the unknown key {unknown[0][:64]!r}",
+                    "invalidSyntax",
+                )
+            else:
+                removed = sorted(final)
+            changes.extend(("remove", uid) for uid in removed)
+            final.difference_update(removed)
         elif verb == "remove" and isinstance(path, str):
             match = _MEMBER_PATH_RE.match(path)
             if match is None:
                 raise _ScimError(400, f"unsupported patch path {path!r}", "invalidPath")
             changes.append(("remove", match.group("value")))
+            final.discard(match.group("value"))
         else:
             raise _ScimError(400, f"unsupported patch op {verb!r}", "invalidValue")
 
-    final = set(group.members)
-    for verb, uid in changes:
-        (final.add if verb == "add" else final.discard)(uid)
     if len(final) > len(group.members):
         _hold_group_size(len(final))
     affected = list(dict.fromkeys(uid for _, uid in changes))
@@ -995,10 +1185,11 @@ async def put_group(
     members lose only SCIM-owned grants (ADR-0190), and a revoke that would
     remove the last admin surfaces as a SCIM 409 (ADR-0060).
     """
+    payload = await _json_body(request)
+    # Read after the body: while it arrives, another request can change the group.
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
-    payload = await _json_body(request)
     fields = _parse_group_payload(payload)
 
     old_members = set(group.members)

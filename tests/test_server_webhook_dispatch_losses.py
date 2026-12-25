@@ -166,3 +166,34 @@ def test_one_webhook_that_cannot_be_logged_does_not_cost_the_others(
         if e.details.get("attempt") == 0
     ]
     assert [d["hook_id"] for d in lost] == ([] if failures == 1 else [first])
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+@pytest.mark.parametrize("stored", ["{not json", '{"capsule.created": 1}', '"text"', "[" * 100_000])
+def test_a_webhook_with_a_damaged_filter_does_not_cost_the_others(
+    tmp_path: Path, receiver: _Receiver, stored: str, disabled: bool
+) -> None:
+    """The damaged one is audited as lost, unless it is off and gets no event anyway."""
+    damaged = _hook(tmp_path, receiver.url("a"))
+    _hook(tmp_path, receiver.url("b"))
+    connection = sqlite3.connect(tmp_path / "r.db")
+    connection.execute(
+        "UPDATE webhooks SET event_types = ?, disabled = ? WHERE hook_id = ?",
+        (stored, int(disabled), damaged),
+    )
+    connection.commit()
+    connection.close()
+    dispatcher = _dispatcher(tmp_path, (0.0,))
+    event = _event()
+    try:
+        dispatcher.enqueue_event(event)
+        assert _wait_for(lambda: receiver.paths == ["/b"])
+    finally:
+        dispatcher.stop()
+    assert receiver.paths == ["/b"]
+    lost = [
+        e.details
+        for e in AuditLog(tmp_path / "a.jsonl").query(resource_id=event.event_id)
+        if e.details.get("attempt") == 0
+    ]
+    assert [d["hook_id"] for d in lost] == ([] if disabled else [damaged])

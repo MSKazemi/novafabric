@@ -37,8 +37,11 @@ present schema_ref into a recorded ``schema_validation`` verdict block
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -571,6 +574,36 @@ def _keep_undecided(verdict: dict[str, Any], stored: Any) -> bool | None:
     return rechecked
 
 
+class VerdictsNotWrittenError(Exception):
+    """The verdicts could not be stored; nothing was changed."""
+
+
+@contextmanager
+def _recorded_tool_call_change(capsule_dir: Path, annotated: int) -> Iterator[None]:
+    """Refuse a held capsule; else leave one audit entry for the change made in the block."""
+    from novafabric.audit._rewrite import (  # noqa: PLC0415 - capture never needs these
+        RewriteNotRecordableError,
+        recorded_rewrite,
+    )
+    from novafabric.capsule._held import replace_blocked  # noqa: PLC0415
+
+    blocked = replace_blocked(capsule_dir / "tool-calls.jsonl", capsule=capsule_dir)
+    if blocked is not None:
+        raise VerdictsNotWrittenError(f"{blocked} Nothing was changed.")
+    # The entry is filed under the directory's name, which ``.`` does not say.
+    capsule = capsule_dir if capsule_dir.name not in ("", "..") else capsule_dir.resolve()
+    old = read_capsule_file(capsule_dir, "tool-calls.jsonl", operation="nova validate --write")
+    try:
+        with recorded_rewrite(
+            capsule, command="nova validate --schemas --write", actor="cli-user"
+        ) as details:
+            details["replaced_tool_calls_sha256"] = hashlib.sha256(old).hexdigest()
+            details["records_annotated"] = annotated
+            yield
+    except RewriteNotRecordableError as exc:
+        raise VerdictsNotWrittenError(f"nothing was changed: {exc}") from exc
+
+
 def write_back_verdicts(capsule_dir: Path) -> int:
     """Persist computed verdicts into tool-calls.jsonl (``--write`` backfill).
 
@@ -584,7 +617,14 @@ def write_back_verdicts(capsule_dir: Path) -> int:
     unfinished) keeps its stored verdict and errors; a record with nothing newly
     established is not rewritten.
 
+    The change follows legal holds and WORM locks and leaves one ``capsule.rewrite`` audit
+    entry, as every change of a stored capsule in place does.
+
     Raises:
+        VerdictsNotWrittenError: a hold or lock covers the capsule or cannot be read, or
+            the audit log cannot take the entry.
+        RewriteUnrecordedError: the verdicts were written and the entry could not be; the
+            message holds the record.
         SealedCapsuleError: the capsule is NovaSeal-sealed; its tool calls are
             covered by ``evidence_digests`` and are never rewritten in place.
         CapsuleLinkError: ``tool-calls.jsonl`` is a symlink at write time; it
@@ -628,9 +668,12 @@ def write_back_verdicts(capsule_dir: Path) -> int:
     sandbox.close()
     if annotated:
         # Never through a link, even one planted after the read above.
-        with open_capsule_file_for_write(
-            capsule_dir, "tool-calls.jsonl", mode="w", operation="nova validate --write"
-        ) as fh:
+        with (
+            _recorded_tool_call_change(capsule_dir, annotated),
+            open_capsule_file_for_write(
+                capsule_dir, "tool-calls.jsonl", mode="w", operation="nova validate --write"
+            ) as fh,
+        ):
             fh.write(("\n".join(lines) + "\n").encode("utf-8"))
     return annotated
 

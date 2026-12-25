@@ -2907,8 +2907,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Analytics Summary
       tags:
       - analytics
@@ -2984,8 +2992,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: List Assets Endpoint
       x-nova-contract: pending
     post:
@@ -3134,8 +3150,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Get Asset By Id Endpoint
       x-nova-contract: pending
   /api/assets/{asset_id}/approvals:
@@ -3277,8 +3301,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Eval Asset By Id Endpoint
       x-nova-contract: pending
   /api/assets/{asset_id}/eval-history:
@@ -3378,8 +3410,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Promote Asset By Id Endpoint
       x-nova-contract: pending
   /api/assets/{name}/diff:
@@ -3432,8 +3472,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Asset Spec Diff Endpoint
       x-nova-contract: pending
   /api/assets/{name}/rollback:
@@ -3480,8 +3528,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Rollback Asset Endpoint
       x-nova-contract: pending
   /api/assets/{name}/{version}:
@@ -3536,8 +3592,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Unregister Asset Endpoint
       x-nova-contract: pending
     get:
@@ -3598,8 +3662,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Get Asset Endpoint
       x-nova-contract: pending
   /api/assets/{name}/{version}/eval:
@@ -3652,8 +3724,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Eval Asset Endpoint
       x-nova-contract: pending
   /api/assets/{name}/{version}/promote:
@@ -3712,8 +3792,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Promote Asset Endpoint
       x-nova-contract: pending
   /api/assure/{run_id}:
@@ -4278,8 +4366,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Erasure Status Endpoint
       x-nova-contract: pending
   /api/compliance/euaiact/export:
@@ -4873,8 +4969,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Compliance Pii Erase Endpoint
       x-nova-contract: pending
   /api/compliance/subject-proof:
@@ -6768,8 +6872,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Release Hold
       tags:
       - holds
@@ -7488,8 +7600,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Kg Entity Queue List Endpoint
       x-nova-contract: pending
   /api/kg/entity-queue/stats:
@@ -8688,6 +8808,42 @@ paths:
                 title: Response Capture Level Get Endpoint Api Policy Capture Level Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
@@ -8732,12 +8888,78 @@ paths:
                 title: Response Capture Level Set Endpoint Api Policy Capture Level Post
                 type: object
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body cannot be decoded, or its content is refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
+        '413':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body is over the size limit.
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Capture Level Set Endpoint
       x-nova-contract: pending
   /api/policy/check:
@@ -8793,12 +9015,78 @@ paths:
                 title: Response Policy Check Endpoint Api Policy Check Post
                 type: object
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body cannot be decoded, or its content is refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
+        '413':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body is over the size limit.
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Policy Check Endpoint
       x-nova-contract: pending
   /api/policy/explain:
@@ -8879,6 +9167,42 @@ paths:
                 title: Response Policy Explain Endpoint Api Policy Explain Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
@@ -8924,12 +9248,56 @@ paths:
                 title: Response Policy List Endpoint Api Policy List Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Policy List Endpoint
       x-nova-contract: pending
   /api/policy/recent-decisions:
@@ -8992,6 +9360,42 @@ paths:
                 title: Response Policy Recent Decisions Endpoint Api Policy Recent Decisions Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
@@ -9037,12 +9441,89 @@ paths:
                 title: Response Policy Sign Endpoint Api Policy Sign Post
                 type: object
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body cannot be decoded, or its content is refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
+        '409':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request would write into a sealed capsule.
+        '413':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body is over the size limit.
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Policy Sign Endpoint
       x-nova-contract: pending
   /api/policy/test:
@@ -9091,6 +9572,64 @@ paths:
                 title: Response Policy Test Endpoint Api Policy Test Post
                 type: object
           description: Successful Response
+        '400':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body cannot be decoded, or its content is refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
+        '413':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The request body is over the size limit.
         '422':
           content:
             application/json:
@@ -9891,8 +10430,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Report Run History
       x-nova-contract: pending
   /api/reports/seal-verification:
@@ -10162,8 +10709,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: List Runs
       x-nova-contract: pending
   /api/runs/cost-summary:
@@ -10337,8 +10892,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Search Runs Cursor
       x-nova-contract: pending
   /api/runs/stream:
@@ -10562,8 +11125,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Get Run
       x-nova-contract: pending
   /api/runs/{run_id}/children:
@@ -11911,12 +12482,56 @@ paths:
                 title: Response Seal Policy Endpoint Api Seal Policy Get
                 type: object
           description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: The bearer token is missing or not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Seal Policy Endpoint
       x-nova-contract: pending
   /api/seal/ratchet/init:
@@ -12316,8 +12931,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Seal Verify Endpoint
       x-nova-contract: pending
   /api/session:

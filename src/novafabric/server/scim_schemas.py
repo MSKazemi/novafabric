@@ -24,7 +24,14 @@ __all__ = [
     "ScimUserResource",
 ]
 
-_IGNORED = "Other attributes are accepted and not stored."
+
+def _ignored(name: str) -> dict[str, Any]:
+    return {
+        "description": (
+            f"Other attributes are accepted and not stored, but without `{name}` one whose name "
+            f"ends in `{name}` is a 400. Letter case does not count in attribute names."
+        )
+    }
 
 
 class ScimErrorBody(BaseModel):
@@ -178,7 +185,7 @@ class ScimServiceProviderConfig(BaseModel):
 class ScimUserRequest(BaseModel):
     """A user to create."""
 
-    model_config = ConfigDict(extra="allow", json_schema_extra={"description": _IGNORED})
+    model_config = ConfigDict(extra="allow", json_schema_extra=_ignored("active"))
 
     schemas: list[str] = Field(
         description="Must contain `urn:ietf:params:scim:schemas:core:2.0:User`."
@@ -190,10 +197,20 @@ class ScimUserRequest(BaseModel):
     emails: list[ScimEmail] | None = None
 
 
+class ScimUserReplacement(ScimUserRequest):
+    """A user to put in the place of the stored one."""
+
+    # A factory leaves the default out of the schema: here an absent ``active`` is not true.
+    active: bool = Field(
+        default_factory=lambda: True,
+        description="Without it the user stays active or inactive, as it is.",
+    )
+
+
 class ScimGroupRequest(BaseModel):
     """A group to create, or to put in the place of another."""
 
-    model_config = ConfigDict(extra="allow", json_schema_extra={"description": _IGNORED})
+    model_config = ConfigDict(extra="allow", json_schema_extra=_ignored("members"))
 
     schemas: list[str] = Field(
         description="Must contain `urn:ietf:params:scim:schemas:core:2.0:Group`."
@@ -214,7 +231,8 @@ class ScimPatchRequest(BaseModel):
 
     A user takes `add` and `replace` of `active`, `displayName` and `externalId`, by `path` or
     as an object `value`. A group takes `add` with the path `members`, and `remove` with the
-    path `members[value eq "<id>"]`.
+    path `members[value eq "<id>"]`, or with the path `members` and the members in `value`;
+    without a `value`, that removes them all.
     """
 
     schemas: list[str] = Field(

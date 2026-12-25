@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
+from novafabric._stored_record import reading_stored_record
 from novafabric.compliance._retention import retention_ends
 from novafabric.pii._private_sqlite import prepare_private_database
 
@@ -441,6 +442,8 @@ class DEKStore:
             KeyError: If no DEK exists for *subject_id*.
             ValueError: the window, given or from the variable, is not a whole number
                 of months from 0 to 1200. The DEK is kept.
+            StoredRecordError: the time the DEK was created cannot be read, so the window
+                cannot be checked. The DEK is kept.
         """
         from novafabric.pii.erasure_queue import (  # noqa: PLC0415 - it imports this module
             parse_retention_months,
@@ -496,10 +499,13 @@ class DEKStore:
                     ),
                 )
 
-            created_at = datetime.fromisoformat(row[3])
-            retention_cutoff = retention_ends(created_at, retention_months)
+            # No key in the error: it would put the subject's id in the server log.
+            with reading_stored_record("a stored subject key"):
+                created_at = datetime.fromisoformat(row[3])
+                retention_cutoff = retention_ends(created_at, retention_months)
+                deferred = now < retention_cutoff
 
-            if now < retention_cutoff:
+            if deferred:
                 # Within retention window — defer erasure.
                 reason = (
                     f"Capsule created at {created_at.isoformat()} is within the "

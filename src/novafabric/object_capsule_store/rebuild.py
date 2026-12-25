@@ -22,8 +22,15 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.object_capsule_store._failure import (
+    NO_ANSWERS_TO_STOP,
+    store_failure_text,
+    store_gave_no_answer,
+    store_is_failing,
+)
 from novafabric.object_capsule_store.cas import compute_sha256
 from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
 from novafabric.object_capsule_store.exceptions import ChainIntegrityError
@@ -36,6 +43,10 @@ from novafabric.object_capsule_store.models import (
 from novafabric.object_capsule_store.worm.base import WormAdapter
 
 log = logging.getLogger(__name__)
+
+
+class RebuildListingError(Exception):
+    """The store that holds the chain log could not be listed."""
 
 
 class RebuildSourceError(Exception):
@@ -77,6 +88,16 @@ def _prefix_components(prefix: str) -> tuple[str, ...]:
     return tuple(stripped.split("/")) if stripped else ()
 
 
+def _listed(adapter: WormAdapter, prefix: str) -> Iterator[str]:
+    """The keys under *prefix*; any failure of the store is a RebuildListingError."""
+    try:
+        yield from adapter.iter_objects(prefix)
+    except Exception as exc:  # network, credentials, no such bucket: SDK-specific types
+        raise RebuildListingError(
+            f"cannot list the chain log: {store_failure_text(exc)}"
+        ) from exc
+
+
 def rebuild_metadata_db(
     adapter: WormAdapter,
     prefix: str,
@@ -97,6 +118,9 @@ def rebuild_metadata_db(
 
     Returns:
         ``RebuildReport`` with counts and timing.
+
+    Raises:
+        RebuildListingError: the store could not be listed; *target_db* is not touched.
     """
     import sqlite3
 
@@ -106,6 +130,45 @@ def rebuild_metadata_db(
     failures = 0
 
     refuse_database_in_sealed_capsule(target_db)
+    # Discover unique (tenant, run_id) pairs by STREAMING the chain-log keys
+    # (ADR-0175). `iter_objects` yields page-by-page from the backend paginator,
+    # so peak memory is bounded by the number of distinct (tenant, run_id) pairs
+    # rather than the total key count — safe for namespaces with millions of
+    # capsules (OQ-028). (A checkpoint is no longer a read path: see the replay comment below.)
+    log_prefix = f"_capsule_log/{prefix}"
+    # The listing is a plain string prefix, so `_capsule_log/acme` also lists
+    # tenant `acme-eu`. Keep only keys whose tenant (and run_id, when given)
+    # equal the requested components, or a one-tenant rebuild writes another
+    # tenant's capsules into its database.
+    scope = _prefix_components(prefix)
+
+    pairs: set[tuple[str, str]] = set()
+    # A chain written before tenant and run_id had to be single key segments
+    # (a "/" in either) sits nested under another pair's prefix: tenant
+    # "acme/x" run "r" is listed as acme's run "x" with an extra segment.
+    # read_chain reads direct children only, so those commit files are never
+    # rebuilt under the key-path guess; count them here so the skip is reported.
+    nested: dict[tuple[str, str], int] = {}
+    for key in _listed(adapter, log_prefix):
+        parts = key.split("/")
+        if len(parts) >= 4 and tuple(parts[1 : 1 + len(scope)]) == scope:
+            pair = (parts[1], parts[2])
+            if len(parts) > 4:
+                nested[pair] = nested.get(pair, 0) + 1
+                # A commit that is not rebuilt is a capsule missing from the
+                # database; a nested checkpoint is only a cache.
+                if key.endswith(".json"):
+                    failures += 1
+            else:
+                pairs.add(pair)
+    for (tenant, run_id), count in sorted(nested.items()):
+        warnings.append(
+            f"{tenant}/{run_id}: skipped {count} commit file(s) nested under this "
+            "chain's key path (a legacy chain whose tenant or run_id holds '/'); "
+            "they were not rebuilt"
+        )
+
+    # Opened after the listing: a store that cannot be read leaves no empty database.
     conn = sqlite3.connect(target_db)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS capsules (
@@ -126,56 +189,35 @@ def rebuild_metadata_db(
     """)
     conn.commit()
 
-    # Discover unique (tenant, run_id) pairs by STREAMING the chain-log keys
-    # (ADR-0175). `iter_objects` yields page-by-page from the backend paginator,
-    # so peak memory is bounded by the number of distinct (tenant, run_id) pairs
-    # rather than the total key count — safe for namespaces with millions of
-    # capsules (OQ-028). (A checkpoint is no longer a read path: see the replay comment below.)
-    log_prefix = f"_capsule_log/{prefix}"
-    # The listing is a plain string prefix, so `_capsule_log/acme` also lists
-    # tenant `acme-eu`. Keep only keys whose tenant (and run_id, when given)
-    # equal the requested components, or a one-tenant rebuild writes another
-    # tenant's capsules into its database.
-    scope = _prefix_components(prefix)
-
-    pairs: set[tuple[str, str]] = set()
-    # A chain written before tenant and run_id had to be single key segments
-    # (a "/" in either) sits nested under another pair's prefix: tenant
-    # "acme/x" run "r" is listed as acme's run "x" with an extra segment.
-    # read_chain reads direct children only, so those commit files are never
-    # rebuilt under the key-path guess; count them here so the skip is reported.
-    nested: dict[tuple[str, str], int] = {}
-    for key in adapter.iter_objects(log_prefix):
-        parts = key.split("/")
-        if len(parts) >= 4 and tuple(parts[1 : 1 + len(scope)]) == scope:
-            pair = (parts[1], parts[2])
-            if len(parts) > 4:
-                nested[pair] = nested.get(pair, 0) + 1
-                # A commit that is not rebuilt is a capsule missing from the
-                # database; a nested checkpoint is only a cache.
-                if key.endswith(".json"):
-                    failures += 1
-            else:
-                pairs.add(pair)
-    for (tenant, run_id), count in sorted(nested.items()):
-        warnings.append(
-            f"{tenant}/{run_id}: skipped {count} commit file(s) nested under this "
-            "chain's key path (a legacy chain whose tenant or run_id holds '/'); "
-            "they were not rebuilt"
-        )
-
     # Per-(tenant, run_id): replay from the individual, hash-verified commit files. A
     # checkpoint is NOT trusted: it is not WORM-locked, so a forged one could put a wrong pin
     # into this DB with no warning (review storage-backup-03). Any disagreement between a
     # checkpoint and the verified commits becomes an integrity warning here.
     compactor = CheckpointCompactor(adapter)
-    for (tenant, run_id) in sorted(pairs):
+    ordered = sorted(pairs)
+    unanswered = 0  # runs in a row
+    store_lost = False
+    for number, (tenant, run_id) in enumerate(ordered):
         try:
             commits, problems = compactor.replay_checked(tenant, run_id)
         except Exception as exc:
-            warnings.append(f"Replay error for {tenant}/{run_id}: {exc}")
+            unanswered = unanswered + 1 if store_gave_no_answer(exc) else 0
+            if unanswered == NO_ANSWERS_TO_STOP:
+                # Not tried again for each run: every call to a store that is gone waits for
+                # a timeout. First in the list, which callers cut.
+                store_lost = True
+                left = len(ordered) - number
+                warnings.insert(
+                    0,
+                    f"the object store failed at {tenant}/{run_id}: {store_failure_text(exc)}; "
+                    f"{left + unanswered - 1} run(s) not rebuilt",
+                )
+                failures += left
+                break
+            warnings.append(f"Replay error for {tenant}/{run_id}: {store_failure_text(exc)}")
             failures += 1
             continue
+        unanswered = 0
         warnings.extend(f"{tenant}/{run_id}: {p}" for p in problems)
 
         # (tenant, run_id) above is a guess from the key path, and the chain
@@ -233,6 +275,7 @@ def rebuild_metadata_db(
         time_to_replay_seconds=elapsed,
         integrity_warnings=warnings,
         failures=failures,
+        store_lost=store_lost,
     )
 
 
@@ -406,7 +449,8 @@ def verify_capsule(
             capsule_uri=capsule_uri,
             ok=False,
             expected_sha256=expected_sha256,
-            error=f"Failed to download: {exc}",
+            error=f"Failed to download: {store_failure_text(exc)}",
+            no_answer=store_is_failing(exc),
         )
 
     observed = compute_sha256(data)

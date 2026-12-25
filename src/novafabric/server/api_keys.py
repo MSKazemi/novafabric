@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from novafabric._sqlite_util import add_column_if_missing
+from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 
 if TYPE_CHECKING:
     # Annotation only. novafabric.server.auth imports PyJWT, which ships with the
@@ -110,6 +111,10 @@ class InvalidRoleError(ValueError):
     """Raised when a requested role set is empty or outside the RBAC vocabulary."""
 
 
+class BlankWorkspaceError(ValueError):
+    """Raised when a key would be created with a workspace name that is empty."""
+
+
 class UnknownKeyError(KeyError):
     """Raised when a ``key_id`` is not present in the store."""
 
@@ -142,12 +147,33 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _text_or_bytes(raw: bytes) -> str | bytes:
+    """The text of a column; the bytes themselves when they are not UTF-8.
+
+    By default sqlite3 refuses the whole row then, which looks like a store that is down.
+    Text is never written as bytes, so a column that reads as bytes is a damaged one.
+    """
+    try:
+        return raw.decode()
+    except UnicodeDecodeError:
+        return raw
+
+
+def _require_text(key_id: object, row: sqlite3.Row) -> None:
+    """Raise :class:`StoredRecordError` when a column of *row* is not UTF-8 text."""
+    with reading_stored_record("a stored API key", key_id):
+        for column in row.keys():  # noqa: SIM118 -- a Row iterates over its values
+            if isinstance(row[column], bytes):
+                raise ValueError(f"the stored {column} is not UTF-8 text")
+
+
 def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
     from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
     resolved = db_path or get_db_path()
     conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
+    conn.text_factory = _text_or_bytes
     _ensure_schema(conn)
     return conn
 
@@ -198,6 +224,17 @@ def _lastused_interval_seconds(override: int | None) -> int:
         return _DEFAULT_LASTUSED_INTERVAL_S
 
 
+def _stored_time(text: Any) -> datetime:
+    """The time a row holds. ValueError or TypeError unless it is one with a time zone.
+
+    Without a zone it cannot be compared with the present, so it is as unreadable as a word.
+    """
+    time = datetime.fromisoformat(text)
+    if time.tzinfo is None:
+        raise ValueError("the stored time has no time zone")
+    return time
+
+
 def key_status(row: dict[str, Any], *, now: datetime | None = None) -> str:
     """Derive a coarse lifecycle status from a metadata row (never a secret).
 
@@ -208,12 +245,13 @@ def key_status(row: dict[str, Any], *, now: datetime | None = None) -> str:
     now = now or datetime.now(timezone.utc)
     if row.get("revoked_at"):
         return "revoked"
-    rotate_expires_at = row.get("rotate_expires_at")
-    if rotate_expires_at and now >= datetime.fromisoformat(rotate_expires_at):
-        return "revoked"
-    expires_at = row.get("expires_at")
-    if expires_at and now >= datetime.fromisoformat(expires_at):
-        return "expired"
+    with reading_stored_record("a stored API key", row.get("key_id")):
+        rotate_expires_at = row.get("rotate_expires_at")
+        if rotate_expires_at is not None and now >= _stored_time(rotate_expires_at):
+            return "revoked"
+        expires_at = row.get("expires_at")
+        if expires_at is not None and now >= _stored_time(expires_at):
+            return "expired"
     return "active"
 
 
@@ -368,8 +406,16 @@ def create_key(
     The full key string is returned ONCE here and never stored — only the
     sha256 of the secret is persisted. ``record`` is the secret-free metadata
     row (as :func:`list_keys` would return it).
+
+    Raises :class:`BlankWorkspaceError` for a *workspace* with an empty name, as an unset
+    variable gives. One that does not exist is taken: it may be created later.
     """
     role_list = _validate_roles(roles)
+    if workspace is not None and not workspace.strip():
+        raise BlankWorkspaceError(
+            "the workspace name is empty: name a workspace, or leave it out for a key "
+            "without one"
+        )
     now = datetime.now(timezone.utc)
     expires_at: str | None = None
     if expires_in_days is not None:
@@ -433,8 +479,11 @@ def _maybe_touch_last_used(
     request and ``/livez``. The next request tries again.
     """
     if stored_last_used is not None:
-        last = datetime.fromisoformat(stored_last_used)
-        if (now - last).total_seconds() < interval_seconds:
+        try:
+            last = _stored_time(stored_last_used)
+        except (ValueError, TypeError):
+            last = None  # it only informs: replaced below, and the key stays valid
+        if last is not None and (now - last).total_seconds() < interval_seconds:
             return
     try:
         conn.execute("PRAGMA busy_timeout = 0")
@@ -449,6 +498,18 @@ def _maybe_touch_last_used(
         logger.debug("last_used_at not updated: %s", exc)
 
 
+def _stored_roles(key_id: str, text: Any) -> list[str]:
+    """The roles a row holds. Raises :class:`StoredRecordError` unless a JSON list of strings.
+
+    ``list()`` of another type would invent roles: the names of an object's members.
+    """
+    with reading_stored_record("a stored API key", key_id):
+        roles: list[str] = stored_json(text, list)
+        if not all(isinstance(role, str) for role in roles):
+            raise TypeError("expected a list of role names")
+    return roles
+
+
 def verify_key(
     key: str,
     *,
@@ -458,8 +519,10 @@ def verify_key(
     """Resolve a full key string to its principal + roles, or None.
 
     None (never an exception) for: malformed keys, unknown key_ids, secret
-    mismatch, revoked keys, expired keys, and rotated predecessors whose
-    overlap window has elapsed (ADR-0193 D3). The secret comparison is
+    mismatch, revoked keys, expired keys, rotated predecessors whose
+    overlap window has elapsed (ADR-0193 D3), and keys whose stored roles are
+    not a list of strings, whose stored end is not a time with a zone or whose owner or
+    workspace is not UTF-8 text. The secret comparison is
     constant-time (``hmac.compare_digest`` over sha256 hex digests).
 
     On success, ``last_used_at`` is refreshed at most once per
@@ -485,19 +548,29 @@ def verify_key(
             # Equalize work for unknown key_ids; the result is always a reject.
             hmac.compare_digest(presented, presented)
             return None
-        if not hmac.compare_digest(presented, row["secret_sha256"]):
+        # As bytes: compare_digest raises on text that is not ASCII, which a damaged row can hold.
+        if not hmac.compare_digest(presented.encode(), str(row["secret_sha256"]).encode()):
             return None
         if row["revoked_at"] is not None:
             return None
         now = datetime.now(timezone.utc)
-        if row["expires_at"] is not None and now >= datetime.fromisoformat(
-            row["expires_at"]
-        ):
-            return None
-        # Rotated predecessor: valid only until the overlap window elapses.
-        if row["rotate_expires_at"] is not None and now >= datetime.fromisoformat(
-            row["rotate_expires_at"]
-        ):
+        # The second is a rotated predecessor's: valid only until the overlap window elapses.
+        for column in ("expires_at", "rotate_expires_at"):
+            try:
+                if row[column] is not None and now >= _stored_time(row[column]):
+                    return None
+            except (ValueError, TypeError):
+                logger.warning("API key %s refused: its stored %s cannot be read", key_id, column)
+                return None
+
+        for column in ("owner", "workspace", "roles"):
+            if isinstance(row[column], bytes):
+                logger.warning("API key %s refused: its stored %s is not text", key_id, column)
+                return None
+        try:
+            roles = _stored_roles(key_id, row["roles"])
+        except StoredRecordError:
+            logger.warning("API key %s refused: its stored roles cannot be read", key_id)
             return None
 
         _maybe_touch_last_used(
@@ -509,12 +582,11 @@ def verify_key(
         )
         from novafabric.server.auth import AuthContext  # noqa: PLC0415 — see the TYPE_CHECKING import
 
-        roles = json.loads(row["roles"])
         # ADR-0208: surface the key's workspace binding as attribution
         # context (metering consumes it; it is still not enforced).
         return AuthContext(
             subject=row["owner"],
-            roles=list(roles),
+            roles=roles,
             workspace=row["workspace"],
             inherits_subject_roles=False,  # the key's roles are its whole grant
         )
@@ -542,10 +614,32 @@ def list_keys(
         conn.close()
     out: list[dict[str, Any]] = []
     for row in rows:
+        _require_text(row["key_id"], row)
         d = dict(row)
-        d["roles"] = json.loads(d["roles"])
+        d["roles"] = _stored_roles(d["key_id"], d["roles"])
         out.append(d)
     return out
+
+
+def key_workspace(key_id: str, *, db_path: Path | None = None) -> str | None:
+    """The workspace *key_id* is bound to. Raises :class:`UnknownKeyError` if absent.
+
+    Reads nothing else, so a damaged row blocks no action on a key: revoking one must work
+    whatever its row, or another one, holds.
+    """
+    conn = _get_conn(db_path, read=True)
+    try:
+        row = conn.execute(
+            "SELECT workspace FROM api_keys WHERE key_id = ?", (key_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise UnknownKeyError(f"API key '{key_id}' not found")
+    workspace: str | bytes | None = row["workspace"]
+    if isinstance(workspace, bytes):  # shown escaped, so it is no workspace a caller is bound to
+        return workspace.decode(errors="backslashreplace")
+    return workspace
 
 
 def count_keys(*, db_path: Path | None = None) -> int:
@@ -611,7 +705,8 @@ def rotate_key(
     ``overlap_seconds`` window (default: ``NOVA_API_KEY_ROTATE_OVERLAP_S`` →
     24h); after it elapses the predecessor is auto-revoked at verify time (no
     background job). Raises :class:`UnknownKeyError` if the predecessor is
-    absent and :class:`RevokedKeyError` if it is already revoked or already
+    absent, :class:`~novafabric._stored_record.StoredRecordError` if its row cannot be
+    read, and :class:`RevokedKeyError` if it is already revoked or already
     rotated: a key rotates once, so a retried rotation can neither extend the
     predecessor's window nor orphan a still-valid successor. Raises
     :class:`RotateOverlapError`, before anything is written, when the window is
@@ -631,10 +726,17 @@ def rotate_key(
         ).fetchone()
         if pred is None:
             raise UnknownKeyError(f"API key '{key_id}' not found")
+        _require_text(key_id, pred)
         if pred["revoked_at"] is not None:
             raise RevokedKeyError(f"API key '{key_id}' is revoked; cannot rotate")
         if pred["rotated_to"] is not None:
             raise RevokedKeyError(_already_rotated(key_id, pred["rotated_to"]))
+        # Read before anything is written: the successor would copy the damage, and
+        # its secret would be lost with the error.
+        role_list = _stored_roles(key_id, pred["roles"])
+        with reading_stored_record("a stored API key", key_id):
+            if pred["expires_at"] is not None:
+                _stored_time(pred["expires_at"])
 
         successor_id = _insert_key(
             conn,
@@ -657,7 +759,6 @@ def rotate_key(
             conn.commit()
             raise RevokedKeyError(_already_rotated(key_id, None))
         conn.commit()
-        role_list = list(json.loads(pred["roles"]))
         record: dict[str, Any] = {
             "key_id": successor_id,
             "owner": pred["owner"],

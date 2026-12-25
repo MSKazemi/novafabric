@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import getpass
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, Optional
@@ -9,6 +8,7 @@ from typing import Any, Optional
 import typer
 from rich.console import Console
 
+from novafabric._oneline import question_text
 from novafabric._paths import promote_signers_path
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_writable_file
@@ -131,10 +131,11 @@ def _emit_slsa_provenance(
         promotion_provenance,
     )
     from novafabric.evidence.intoto import dsse_sign  # noqa: PLC0415
+    from novafabric.registry.service import stored_spec_sha256  # noqa: PLC0415
 
-    # Content-address the asset by the sha256 of its registered spec (authoritative content).
-    spec_json = result.get("spec_json") or ""
-    asset_sha256 = hashlib.sha256(spec_json.encode("utf-8")).hexdigest()
+    # Content-address the asset by the sha256 of its registered spec (authoritative content),
+    # read from the registry: an archived asset's record can hold replaced characters.
+    asset_sha256 = stored_spec_sha256(str(result["id"]))
     gate = "significance-gate/v1" if gated else None
     if ml_profile:
         # SLSA-for-ML (NF-057): bind the promoted model to the digest of the asset's
@@ -183,10 +184,9 @@ def _checked_slsa_path(out: Optional[Path], name: str, version: str) -> Path:
     out_path = out or Path(f"{name}-{version}.slsa.json")
     require_writable_file(out_path, "--slsa-out")
     if out is None:  # a named path is checked for every command
-        from novafabric.cli._sealed_output import refuse_sealed_output, warn_uncovered_output  # noqa: PLC0415
+        from novafabric.cli._sealed_output import check_chosen_output  # noqa: PLC0415
 
-        refuse_sealed_output(out_path, flag="--slsa-out")
-        warn_uncovered_output([out_path])
+        check_chosen_output(out_path, flag="--slsa-out")
     return out_path
 
 
@@ -265,7 +265,9 @@ def promote_direct_cmd(
     name, version = _parse_ref(asset_ref)
 
     if force:
-        confirmed = typer.prompt(f"Type the asset name '{name}' to confirm forced promotion")
+        confirmed = typer.prompt(
+            f"Type the asset name '{question_text(name)}' to confirm forced promotion"
+        )
         if confirmed != name:
             console.print("[red]Confirmation failed. Aborting.[/red]")
             raise typer.Exit(code=1)

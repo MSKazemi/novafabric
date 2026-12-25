@@ -36,7 +36,9 @@ from starlette.concurrency import run_in_threadpool
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleFileTooLargeError,
+    CapsuleLinkError,
     CapsuleRequiredFileError,
+    CapsuleSpecialFileError,
     read_required_capsule_member,
 )
 from novafabric._capsule_manifest import _MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
@@ -72,7 +74,11 @@ from novafabric.server.capsule_store import (
     CapsuleNotStoredError,
     CapsuleRejectedError,
     CapsuleStore,
+    CapsuleStoreError,
+    CapsuleStoreUnavailableError,
+    CapsuleUnreadableError,
     FilesystemCapsuleStore,
+    capsule_is_there,
 )
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import (
@@ -85,12 +91,14 @@ from novafabric.server.deps import (
     require_local_capsules,
 )
 from novafabric.server.errors import (
+    STORE_UNAVAILABLE,
     BadRequestError,
     ConflictError,
     NotFoundError,
     PayloadTooLargeError,
     StorageWriteError,
     ValidationError,
+    capsule_unreadable_text,
     error_response,
 )
 from novafabric.server.pagination import (
@@ -302,7 +310,7 @@ async def _flag_broken_seals(request: Request, items: list[dict[str, Any]]) -> N
             ),
             "headers": LEGACY_CURSOR_HEADERS,
         },
-        **error_responses(400, 401, 403),
+        **error_responses(400, 401, 403, 422),
     },
 )
 async def list_capsules(
@@ -788,7 +796,7 @@ def _delete_one(
     """The work of :func:`delete_capsule`."""
     if not capsule_delete.is_valid_run_id(run_id):
         raise BadRequestError("invalid run_id")
-    if not capsule_delete.capsule_exists(capsule_dir, run_id):
+    if not capsule_is_there(capsule_dir / run_id, run_id):
         stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
         if stranded:
             logger.error("capsule %r: the only copy is stranded at %s", run_id, stranded[0])
@@ -805,7 +813,7 @@ def _delete_one(
         _nothing_deleted_yet(run_id),
         capsule_delete.interrupted_delete_restored(capsule_dir, run_id),
     ):
-        if not capsule_delete.capsule_exists(capsule_dir, run_id):
+        if not capsule_is_there(capsule_dir / run_id, run_id):
             raise NotFoundError(f"Capsule '{run_id}' not found.")
         try:
             capsule_delete.check_deletable(
@@ -954,13 +962,13 @@ def _deletable_now(
         if not capsule_delete.is_valid_run_id(run_id):
             continue
         try:
-            if not capsule_delete.capsule_exists(capsule_dir, run_id):
+            if not capsule_is_there(capsule_dir / run_id, run_id):
                 continue
             if capsule_delete.inconsistent_tombstones(capsule_dir, run_id):
                 continue  # its delete is refused
             capsule_delete.check_deletable(capsule_dir, run_id, locations=locations)
             ready[run_id] = graph_entry(capsule_dir / run_id)
-        except (OSError, capsule_delete.DeleteBlockedError):
+        except (OSError, CapsuleStoreError, capsule_delete.DeleteBlockedError):
             continue
     return ready
 
@@ -1088,30 +1096,44 @@ def _bulk_delete(
                 results.append({"run_id": run_id, "outcome": "invalid_id"})
                 counts["invalid_id"] += 1
                 continue
-            if not capsule_delete.capsule_exists(capsule_dir, run_id):
-                stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
-                if stranded:
-                    logger.error(
-                        "capsule %r: the only copy is stranded at %s", run_id, stranded[0]
-                    )
-                    results.append({
-                        "run_id": run_id, "outcome": "error",
-                        "code": "delete_inconsistent_pending",
-                        "message": f"only copy stranded as {stranded[0].name}",
-                    })
-                    counts["errors"] += 1
-                    continue
             try:
+                if not capsule_is_there(capsule_dir / run_id, run_id):
+                    stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
+                    if stranded:
+                        logger.error(
+                            "capsule %r: the only copy is stranded at %s", run_id, stranded[0]
+                        )
+                        results.append({
+                            "run_id": run_id, "outcome": "error",
+                            "code": "delete_inconsistent_pending",
+                            "message": f"only copy stranded as {stranded[0].name}",
+                        })
+                        counts["errors"] += 1
+                        continue
                 # As DELETE /{run_id}: a killed delete's capsule is put back for
                 # the checks; a refusal (or a dry run) moves it aside again.
                 with capsule_delete.interrupted_delete_restored(
                     capsule_dir, run_id, keep=not body.dry_run
                 ):
-                    found = capsule_delete.capsule_exists(capsule_dir, run_id)
+                    found = capsule_is_there(capsule_dir / run_id, run_id)
                     if found:
                         capsule_delete.check_deletable(
                             capsule_dir, run_id, locations=locations
                         )
+            except CapsuleUnreadableError as exc:
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "capsule_file_unusable",
+                    "message": capsule_unreadable_text(exc),
+                })
+                counts["errors"] += 1
+                continue
+            except CapsuleStoreUnavailableError:  # logged where it is raised
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "capsule_store_unavailable",
+                    "message": STORE_UNAVAILABLE,
+                })
+                counts["errors"] += 1
+                continue
             except OSError as exc:
                 results.append({
                     "run_id": run_id, "outcome": "error", "code": "delete_failed",
@@ -1446,14 +1468,25 @@ def _load_manifest(cdir: Path) -> dict[str, Any]:
                 f"{MAX_MANIFEST_BYTES:,} bytes",
                 code="capsule_file_too_large",
             ) from exc
-        raise ConflictError(
-            f"capsule.yaml of {cdir.name} is present but cannot be used ({exc.reason})",
-            code="capsule_file_unusable",
-        ) from exc
+        unusable = f"capsule.yaml of {cdir.name} is present but cannot be used"
+        if isinstance(exc.__cause__, CapsuleLinkError | CapsuleSpecialFileError):
+            text = f"{unusable} ({exc.reason})"  # names capsule-relative files only
+        else:  # an OS error or a decoder's text can name a file of the server
+            text = client_error_text(exc, where="reading capsule.yaml", message=unusable)
+        raise ConflictError(text, code="capsule_file_unusable") from exc
     if text is None:
-        raise NotFoundError(f"capsule.yaml not found in {cdir}")
-    raw = _bounded_yaml.safe_load(text)
-    return dict(raw) if raw else {}
+        raise NotFoundError(f"capsule.yaml not found in capsule {cdir.name}")
+    unusable = f"capsule.yaml of {cdir.name} is present but cannot be used"
+    try:
+        raw = _bounded_yaml.safe_load(text)
+        if not isinstance(raw, dict):
+            raise TypeError(f"capsule.yaml holds a {type(raw).__name__}, not a mapping")
+    except _bounded_yaml.YamlLimitError:
+        raise  # 422 yaml_document_refused, a text of its own
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError) as exc:
+        answer = client_error_text(exc, where="reading capsule.yaml", message=unusable)
+        raise ConflictError(answer, code="capsule_file_unusable") from exc
+    return dict(raw)
 
 
 def _capsule_summary(manifest: dict[str, Any]) -> dict[str, Any]:

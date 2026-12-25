@@ -339,7 +339,8 @@ def _seed_shred_record(
         json.dumps(
             {
                 "subject_id": subject_id,
-                "erased_at": "2026-07-01T00:00:00+00:00",
+                # After the keys these tests make: a key made later is not the shredded one.
+                "erased_at": "2999-01-01T00:00:00+00:00",
                 "capsule_ids_affected": ["run-001"],
                 "method": "aes-256-gcm-dek-destruction",
                 "legal_basis": "GDPR Art.17",

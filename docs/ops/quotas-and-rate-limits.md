@@ -392,7 +392,8 @@ Off by default. When on, a request authenticated by an API key **with** a
 workspace binding gets `403`:
 
 - `workspace_binding_invalid` — the bound workspace does not exist (or the
-  workspace store cannot be read: fail closed), or the key manages keys,
+  workspace store cannot be read: fail closed), its name is empty (only a key
+  created without a workspace is unbound), or the key manages keys,
   webhooks or usage and its slug names a workspace in more than one
   organization;
 - `workspace_binding_mismatch` — the request declares another workspace via
@@ -425,10 +426,15 @@ Unbound keys and non-key credentials are unaffected. Each refusal is written
 to the audit log as `api_key.binding_refused` (refs only, never the key),
 at most once per (subject, reason, requested workspace, operation) per 60 s.
 
-Before turning it on, check what your bound keys are used for. A bound key that
-reads capsules back after an upload, exports evidence, runs replays, registers
-assets or scrapes `/metrics` stops working: give that job an unbound key with
-the narrowest role it needs. A webhook scoped to a workspace still receives no
+Before turning it on, run `nova server api-key list` and look for a name in
+quotes, such as `""`, in the `workspace` column: such a key is refused
+everywhere, and so is its successor when you rotate it. Create a new key in its
+place.
+
+Also check what your bound keys are used for. A bound key that reads capsules
+back after an upload, exports evidence, runs replays, registers assets or scrapes
+`/metrics` stops working: give that job an unbound key with the narrowest role it
+needs. A webhook scoped to a workspace still receives no
 `capsule.created` events (they are not attributed to a workspace).
 
 Env overrides: `NOVAFABRIC_SERVER_USAGE_{METERING_ENABLED,FLUSH_INTERVAL_S,`

@@ -59,12 +59,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
-import tarfile
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -74,10 +74,11 @@ from typing import IO, TYPE_CHECKING, Iterator, Optional, Sequence
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
 
-from novafabric._dsn import libpq_args
+from novafabric._dsn import connect_bounds, libpq_args
 from novafabric._oneline import printable
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
+from novafabric.backup._archive import open_set
 from novafabric.backup.coverage import (
     AUDIT_ARC,
     CAPSULE_DIR_ARC,
@@ -96,9 +97,11 @@ from novafabric.backup.create import (
     PG_DUMP_MEMBER as _PG_DUMP_MEMBER,
 )
 from novafabric.backup.create import (
+    _database_error_text,
     _dsn_from_env,
     _redact_dsn,
     _run_pg_dump,
+    _without_dsn,
     is_denied,
 )
 from novafabric.backup.models import (
@@ -131,6 +134,8 @@ from novafabric.retention.holds import (
 from novafabric.retention.models import PURGE_RESIDUE_REASON
 from novafabric.retention.worm_state import WormStateUnavailableError, read_worm_locks
 
+logger = logging.getLogger(__name__)
+
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
 
@@ -145,6 +150,9 @@ _ERASURE_EVENT = "erasure.request"
 #: The per-subject key store, under the home.
 DEK_DB = "dek.db"
 _FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+#: Reason of a shred record whose key an earlier shred had destroyed (``retention.actions``).
+_ALREADY_SHREDDED = "already_shredded"
 
 #: The directories every capsule must have, even when empty: ``nova validate``
 #: requires them, and the capture tamper sweep recreates the same set. A backup
@@ -642,7 +650,7 @@ def _reject_non_regular_members(set_path: Path, paths: list[str]) -> None:
     member's path and still pass the digest check. A set written by
     ``create_backup`` only ever holds regular-file members.
     """
-    with tarfile.open(set_path, "r:gz") as tar:
+    with open_set(set_path) as tar:
         for path in paths:
             try:
                 info = tar.getmember(path)
@@ -784,10 +792,26 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
         if pre_restore is None:
             pre_restore = _new_aside_dir(home)
         shutil.move(str(home / name), str(pre_restore / name))
+        if name in ("registry.db", *(f"registry.db{end}" for end in _DB_SIDECAR_SUFFIXES)):
+            _close_to_others(pre_restore / name)
     if pre_restore is not None:
         fsync_dir(home)
         fsync_dir(pre_restore)
     return pre_restore
+
+
+def _close_to_others(moved: Path) -> None:
+    """Take group and other permissions from a registry file that was moved aside.
+
+    It can hold webhook signing secrets, and the server's own check looks only at the live
+    file. For a link nothing is done: its target was not moved, and others may use it.
+    """
+    if moved.is_symlink():
+        return
+    try:
+        moved.chmod(moved.stat().st_mode & 0o700)
+    except OSError as exc:  # the data is moved already; the restore must go on
+        logger.warning("%s can hold webhook secrets and keeps its mode: %s", moved, exc)
 
 
 def _entries_to_move(home: Path, member_paths: list[str]) -> list[str]:
@@ -1014,7 +1038,7 @@ def _erased_since(
                 if member.origin != "audit" or member.path != AUDIT_ARC:
                     continue
                 copy = Path(tmp) / "audit.jsonl"
-                with tarfile.open(set_path, "r:gz") as tar:
+                with open_set(set_path) as tar:
                     fh = tar.extractfile(member.path)
                     if fh is not None:
                         with fh:
@@ -1180,7 +1204,7 @@ def _extract_members(
     """
     home_resolved = home.resolve()
     count = 0
-    with tarfile.open(set_path, "r:gz") as tar:
+    with open_set(set_path) as tar:
         for member in members:
             fh = tar.extractfile(member.path)
             if fh is None:  # verify guarantees presence; belt-and-suspenders
@@ -1200,7 +1224,9 @@ def _extract_members(
                 ratchet_dir.mkdir(mode=0o700)
             dst.parent.mkdir(parents=True, exist_ok=True)
             with fh:
-                _write_member_bytes(fh, dst, mode=0o600 if member.sensitive else 0o644)
+                # The registry can hold webhook signing secrets; no set marks it sensitive.
+                private = member.sensitive or member.kind == "registry"
+                _write_member_bytes(fh, dst, mode=0o600 if private else 0o644)
             count += 1
     ratchet_dir = home / "seal" / "ratchet"
     if ratchet_dir.is_dir():
@@ -1364,7 +1390,14 @@ def _replay_crypto_shreds(
     * **The receipt must be about the record**: a regular file (not a symbolic
       link) named ``<item_id>.receipt.json`` — the name every receipt writer uses
       (the retention executor and the erasure queue) — so a record cannot borrow
-      another erasure's receipt. Otherwise the record is unresolvable.
+      another erasure's receipt. Otherwise the record is unresolvable. The exception is
+      an ``already_shredded`` record: when one sweep shreds a subject with several
+      capsules, the later ones name the receipt of the first. It counts as a repeat when
+      a shred record in these logs owns that receipt; that record is replayed itself.
+    * **The key must be one the shred destroyed**: the receipt carries its fingerprint, or
+      it was made before the time in the receipt. A subject captured again has a new key,
+      which is kept. A key made between that time and the later one in the record may be
+      either: it is kept and the step fails, as when a time cannot be read.
     * **Erasures outside the sweep** (``nova pii erase``, the REST routes, the
       erasure queue) are logged as ``erasure.request``; a ``COMPLETED`` one carries
       ``dek_fingerprint``, a fingerprint of the destroyed key that never names the
@@ -1461,6 +1494,11 @@ def _replay_crypto_shreds(
     absent = 0
     re_shredded = 0
     noop = 0
+    repeats = 0
+    owned = {_own_receipt_ref(r) for r in records if r.get("reason") != _ALREADY_SHREDDED}
+    #: Subjects whose key was kept, until another record shows that it was destroyed.
+    newer: set[str] = set()
+    unclear: dict[str, str] = {}
     unresolved: list[str] = []
     held: list[str] = []
     destroy_errors: list[str] = []
@@ -1469,15 +1507,29 @@ def _replay_crypto_shreds(
         if record.get("reason") == "no_dek":
             noop += 1  # nothing was ever shredded for this record
             continue
-        subject_id = _resolve_subject(record, home)
-        if subject_id is None:
+        if record.get("reason") == _ALREADY_SHREDDED and _own_receipt_ref(record) is None:
+            ref = record.get("erasure_receipt_ref")
+            if isinstance(ref, str) and ref in owned:
+                repeats += 1  # the record that owns the receipt is replayed itself
+                continue
+        receipt = _shred_receipt(record, home)
+        if receipt is None:
             unresolved.append(str(record.get("record_id") or record.get("item_id")))
             continue
-        exists = _dek_exists(dek_db, subject_id)
-        if exists is None:
+        subject_id = str(receipt["subject_id"])
+        try:
+            key = _dek_row(dek_db, subject_id)
+        except sqlite3.Error:  # must not count as "already absent"
             destroy_errors.append(f"{record.get('item_id')}: DEK store unreadable")
             continue
-        if exists:
+        if key is not None:
+            shredded = _was_shredded(key, record, receipt)
+            if shredded is None:
+                unclear[subject_id] = str(record.get("item_id"))
+                continue
+            if not shredded:
+                newer.add(subject_id)
+                continue
             if hold_ids is None:
                 hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
             if hold_ids:
@@ -1488,6 +1540,8 @@ def _replay_crypto_shreds(
                 destroy_errors.append(f"{record.get('item_id')}: {error}")
                 continue
             re_shredded += 1
+            newer.discard(subject_id)
+            unclear.pop(subject_id, None)
         else:
             absent += 1
 
@@ -1515,11 +1569,18 @@ def _replay_crypto_shreds(
                 destroy_errors.append(f"erasure {fingerprint[:19]}: {error}")
                 continue
             erased_again += 1
+            newer.discard(subject_id)
+            unclear.pop(subject_id, None)
 
     detail = (
         f"{len(records)} applied crypto-shred record(s): {absent} already absent, "
         f"{re_shredded} resurrected DEK(s) re-destroyed, {noop} no-DEK no-op(s)"
     )
+    if repeats:
+        detail += f"; {repeats} further record(s) of the same shred"
+    newer.difference_update(unclear)
+    if newer:
+        detail += f"; {len(newer)} newer key(s) kept, made after the shred"
     if fingerprints or unfingerprinted:
         detail += erasure_note.replace(
             " erasure fingerprint(s)",
@@ -1548,6 +1609,23 @@ def _replay_crypto_shreds(
                 "exists again, "
                 "restore failed. Release the hold (or establish that it does not cover "
                 "these subjects) and restore again."
+            ),
+        )
+    if unclear:
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"{detail}; the key found for item(s) {', '.join(unclear.values())} cannot be told "
+                "from one made after the shred and was kept, restore failed. It was made between "
+                "the time in the erasure receipt and the time in the log, or a time is missing. "
+                "Compare when the subject's last shred was logged with when the set was taken "
+                "(created_at in its manifest.json). If the shred ran while the set was being made, "
+                "or the hosts' clocks differ, keep the key and decide by hand. Otherwise, a shred "
+                "logged after the set means this is the destroyed key: run nova pii erase for the "
+                "subject, with NOVAFABRIC_HOME set to the restored home and --retention-months 0. "
+                "A shred logged before the set means the key is in use: keep it. "
+                f"See {UNCLEAR_KEY_DOC}"
             ),
         )
     if unresolved:
@@ -1796,13 +1874,15 @@ def _resolve_object_store_adapter(
             "Restoring a manifest-only set requires an object-store backend — "
             "pass --backend (or set NOVA_OCS_BACKEND)"
         )
+    from novafabric.object_capsule_store._failure import store_failure_text
     from novafabric.object_capsule_store.backend_router import make_adapter
 
     try:
         return make_adapter(backend=resolved_backend)
     except Exception as exc:  # noqa: BLE001 — surface a legible restore error
         raise RestoreError(
-            f"Cannot initialise object-store backend {resolved_backend!r}: {exc}"
+            f"Cannot initialise object-store backend {resolved_backend!r}: "
+            f"{store_failure_text(exc)}"
         ) from exc
 
 
@@ -1839,7 +1919,8 @@ def _check_target_db(dsn: str, *, force: bool) -> int:
     import psycopg
 
     try:
-        with psycopg.connect(dsn) as conn:
+        # The first connection of a restore; the later ones go to a server that answered.
+        with psycopg.connect(dsn, **connect_bounds(dsn)) as conn:
             row = conn.execute(
                 "SELECT count(*) FROM information_schema.tables "
                 "WHERE table_schema = 'public'"
@@ -1847,8 +1928,8 @@ def _check_target_db(dsn: str, *, force: bool) -> int:
     except psycopg.Error as exc:
         raise RestoreError(
             "Cannot reach the target database "
-            f"({_redact_dsn(dsn)}): {str(exc).replace(dsn, '<dsn redacted>')}"
-        ) from exc
+            f"({_redact_dsn(dsn)}): {_database_error_text(exc, dsn)}"
+        ) from None
     count = int(row[0]) if row else 0
     if count and not force:
         raise RestoreError(
@@ -1920,7 +2001,7 @@ def _run_pg_restore(
 
     with tempfile.TemporaryDirectory(prefix="nova-restore-pg-") as tmp:
         dump_path = Path(tmp) / _PG_DUMP_MEMBER
-        with tarfile.open(set_path, "r:gz") as tar:
+        with open_set(set_path) as tar:
             fh = tar.extractfile(_PG_DUMP_MEMBER)
             if fh is None:
                 return RestoreStepResult(
@@ -1960,7 +2041,7 @@ def _run_pg_restore(
                 proc = retried
                 skew += _TRANSACTION_TIMEOUT_LEFT_OUT
     if proc.returncode != 0:
-        detail = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
+        detail = _without_dsn(proc.stderr or "no stderr", dsn).strip()
         return RestoreStepResult(
             name=name,
             ok=False,
@@ -2190,8 +2271,8 @@ def _schema_state(
     except psycopg.Error as exc:
         raise RestoreError(
             f"cannot read the target database's schemas ({_redact_dsn(dsn)}): "
-            f"{str(exc).replace(dsn, '<dsn redacted>')}"
-        ) from exc
+            f"{_database_error_text(exc, dsn)}"
+        ) from None
     grants: dict[str, list[tuple[str, str, bool]]] = {}
     heads: dict[str, tuple[str, bool, Optional[str]]] = {}
     for nspname, owner, default_acl, comment, grantee, privilege, grantable in rows:
@@ -2287,7 +2368,7 @@ def _prepare_replace(pg_restore: str, dump_path: Path, dsn: str) -> _ReplacePlan
     """
 
     def tool_error(what: str, proc: "subprocess.CompletedProcess[str]") -> RestoreError:
-        text = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
+        text = _without_dsn(proc.stderr or "no stderr", dsn).strip()
         return RestoreError(f"{what} exited {proc.returncode}: {text[:500]}")
 
     listing = subprocess.run(  # noqa: S603 — fixed binary, no shell
@@ -2335,7 +2416,7 @@ def _preflight_replace(set_path: Path, dsn: str) -> list[str]:
         )
     with tempfile.TemporaryDirectory(prefix="nova-restore-pg-") as tmp:
         dump_path = Path(tmp) / _PG_DUMP_MEMBER
-        with tarfile.open(set_path, "r:gz") as tar:
+        with open_set(set_path) as tar:
             fh = tar.extractfile(_PG_DUMP_MEMBER)
             if fh is None:
                 raise RestoreError(f"pg-dump set has no {_PG_DUMP_MEMBER} member")
@@ -2370,7 +2451,7 @@ def _replace_schemas_and_restore(
     psql = _require_psql()
 
     def failed(text: str) -> RestoreStepResult:
-        detail = text.replace(dsn, "<dsn redacted>").strip()
+        detail = _without_dsn(text, dsn).strip()
         return RestoreStepResult(
             name=name,
             ok=False,
@@ -2561,7 +2642,7 @@ def _verify_pg_counts(dsn: str, manifest: BackupManifest) -> RestoreStepResult:
         return RestoreStepResult(
             name=name,
             ok=False,
-            detail=f"count verification failed: {str(exc).replace(dsn, '<dsn redacted>')}",
+            detail=f"count verification failed: {_database_error_text(exc, dsn)}",
         )
     if mismatches:
         return RestoreStepResult(name=name, ok=False, detail="; ".join(mismatches))
@@ -2620,7 +2701,7 @@ def _verify_pg_rls(dsn: str) -> RestoreStepResult:
         return RestoreStepResult(
             name=name,
             ok=False,
-            detail=f"RLS verification failed: {str(exc).replace(dsn, '<dsn redacted>')}",
+            detail=f"RLS verification failed: {_database_error_text(exc, dsn)}",
         )
     bad = [t for t in _TENANT_TABLES if not forced.get(t) or not policies.get(t)]
     if bad:
@@ -3011,6 +3092,8 @@ def _subjects_with_fingerprints(
 #: Where an operator reads what a decision-log chain break means and what can be
 #: done about it (A98). Named in the refusal so the failure says how to recover.
 CHAIN_BREAK_DOC = "docs/ops/backup-restore.md#decision-log-chain-breaks"
+#: The same for a key that may be the shredded one or a newer one.
+UNCLEAR_KEY_DOC = "docs/ops/backup-restore.md#a-key-that-cannot-be-told-from-a-newer-one"
 
 _CHAIN_ERROR_LINE_RE = re.compile(r"^line (\d+): (.*)$", re.DOTALL)
 
@@ -3067,8 +3150,16 @@ def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str
         return [f"__unreadable__:{exc.__class__.__name__}"]
 
 
-def _resolve_subject(record: dict[str, object], home: Path) -> Optional[str]:
-    """Data-subject id for a shred record, via its erasure receipt.
+def _own_receipt_ref(record: dict[str, object]) -> Optional[str]:
+    """The record's receipt path when it is named after the record's item, else None."""
+    ref, item_id = record.get("erasure_receipt_ref"), record.get("item_id")
+    if not isinstance(ref, str) or not isinstance(item_id, str) or not item_id:
+        return None
+    return ref if Path(ref).name == f"{item_id}.receipt.json" else None
+
+
+def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, object]]:
+    """The erasure receipt of a shred record; its ``subject_id`` is a non-empty string.
 
     The receipt path comes from the log, so the receipt must belong to the record:
     a regular file (a symbolic link is refused) named ``<item_id>.receipt.json``,
@@ -3077,15 +3168,10 @@ def _resolve_subject(record: dict[str, object], home: Path) -> Optional[str]:
     there (another machine, another home) the same name is read from the restored
     home's ``evidence/erasure/``.
     """
-    receipt_ref = record.get("erasure_receipt_ref")
-    item_id = record.get("item_id")
-    if not isinstance(receipt_ref, str) or not receipt_ref:
-        return None
-    if not isinstance(item_id, str) or not item_id:
+    receipt_ref = _own_receipt_ref(record)
+    if receipt_ref is None:
         return None
     receipt_path = Path(receipt_ref)
-    if receipt_path.name != f"{item_id}.receipt.json":
-        return None
     if not os.path.lexists(receipt_path):
         receipt_path = home / "evidence" / "erasure" / receipt_path.name
     if receipt_path.is_symlink() or not receipt_path.is_file():
@@ -3097,24 +3183,48 @@ def _resolve_subject(record: dict[str, object], home: Path) -> Optional[str]:
     if not isinstance(receipt, dict):
         return None
     subject = receipt.get("subject_id")
-    return subject if isinstance(subject, str) and subject else None
+    return receipt if isinstance(subject, str) and subject else None
 
 
-def _dek_exists(dek_db: Path, subject_id: str) -> Optional[bool]:
-    """Whether *subject_id* has a DEK row; None when the store cannot be read.
+def _dek_row(dek_db: Path, subject_id: str) -> Optional[tuple[object, object]]:
+    """``(dek_hex, created_at)`` of the subject's key, or None when it has none."""
+    row = read_database(
+        dek_db,
+        lambda conn: conn.execute(
+            "SELECT dek_hex, created_at FROM data_subject_deks WHERE subject_id = ?",
+            (subject_id,),
+        ).fetchone(),
+    )
+    return None if row is None else (row[0], row[1])
 
-    None, not False: an unreadable store must not count as "already absent".
+
+def _was_shredded(
+    key: tuple[object, object], record: dict[str, object], receipt: dict[str, object]
+) -> Optional[bool]:
+    """Whether the shred of *record*, or one before it, destroyed *key*; None: unknown.
+
+    A subject has one key at a time, so every key made before the shred is gone by then.
+    The fingerprint alone does not show the opposite: a second shred of the same item
+    replaces the receipt of the first.
+
+    The record of a real destruction has a time too, but only after the key is gone, the
+    WAL emptied and the receipt written. A key made between the two times is either from
+    a capture in that moment, or was destroyed by a second shred whose receipt is lost
+    (the one here is then the first, from the set). Nothing tells which: unknown.
     """
-    try:
-        row = read_database(
-            dek_db,
-            lambda conn: conn.execute(
-                "SELECT 1 FROM data_subject_deks WHERE subject_id = ?", (subject_id,)
-            ).fetchone(),
-        )
-    except sqlite3.Error:
-        return None
-    return row is not None
+    from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
+
+    dek_hex, created_at = key
+    with contextlib.suppress(UnicodeEncodeError):
+        if isinstance(dek_hex, str) and dek_fingerprint(dek_hex) == receipt.get("dek_fingerprint"):
+            return True
+    created, erased = str(created_at), str(receipt.get("erased_at"))
+    if not _not_before(created, erased):
+        return True
+    times = [erased]
+    if record.get("reason") != _ALREADY_SHREDDED and "swept_at" in record:
+        times.append(str(record["swept_at"]))
+    return None if any(_not_before(shredded, created) for shredded in times) else False
 
 
 def _try_force_shred(dek_db: Path, subject_id: str) -> Optional[str]:

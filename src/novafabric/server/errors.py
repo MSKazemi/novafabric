@@ -9,7 +9,7 @@ from __future__ import annotations
 import errno
 import logging
 import sqlite3
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -18,7 +18,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._storage_full import is_full_volume
+from novafabric._stored_record import StoredRecordError
 from novafabric.capsule._manifest_write import SEALED_DIRECTORY_REFUSAL, SealedCapsuleError
+
+if TYPE_CHECKING:  # capsule_store imports this module
+    from novafabric.server.capsule_store import CapsuleUnreadableError
 
 _log = logging.getLogger(__name__)
 
@@ -189,13 +193,12 @@ async def unsupported_with_object_store_handler(
     return error_response(501, exc.code, str(exc))
 
 
+#: A fixed text: the cause can name hosts and buckets, and is logged where it is raised.
+STORE_UNAVAILABLE = "The capsule store did not answer or did not confirm the operation; retry."
+
+
 async def capsule_store_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
-    # A fixed text: the cause can name hosts and buckets, and is logged where it is raised.
-    answer = error_response(
-        503,
-        "capsule_store_unavailable",
-        "The capsule store did not answer or did not confirm the operation; retry.",
-    )
+    answer = error_response(503, "capsule_store_unavailable", STORE_UNAVAILABLE)
     answer.headers["Retry-After"] = "5"
     return answer
 
@@ -225,6 +228,20 @@ async def capsule_store_busy_handler(request: Request, exc: Exception) -> JSONRe
     answer = error_response(503, "server_busy", "The server is busy; retry.")
     answer.headers["Retry-After"] = "5"
     return answer
+
+
+def capsule_unreadable_text(exc: CapsuleUnreadableError) -> str:
+    """The same text as for a ``capsule.yaml`` that is there and cannot be read."""
+    from novafabric.serve.safe_errors import client_error_text  # noqa: PLC0415
+
+    message = f"capsule.yaml of {exc.run_id} is present but cannot be used"
+    return client_error_text(exc, where="reading capsule.yaml", message=message)
+
+
+async def capsule_unreadable_handler(
+    request: Request, exc: CapsuleUnreadableError
+) -> JSONResponse:
+    return error_response(409, "capsule_file_unusable", capsule_unreadable_text(exc))
 
 
 async def capsule_integrity_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -272,6 +289,18 @@ async def yaml_limit_handler(request: Request, exc: YamlLimitError) -> JSONRespo
     return error_response(422, "yaml_document_refused", str(exc))
 
 
+async def stored_record_handler(request: Request, exc: StoredRecordError) -> JSONResponse:
+    """422 with a fixed text. The parser's error, and which record it is, are logged only."""
+    from novafabric.serve.safe_errors import client_error_text  # noqa: PLC0415
+
+    message = client_error_text(exc, where="reading a stored record", message=str(exc))
+    if request.url.path.startswith("/scim/"):
+        from novafabric.server.routes.scim import scim_refusal  # noqa: PLC0415
+
+        return scim_refusal(422, message)
+    return error_response(422, "validation_error", message)
+
+
 async def sealed_capsule_handler(request: Request, exc: SealedCapsuleError) -> JSONResponse:
     # The message names server paths: logged, never returned.
     _log.warning("refused: %s", exc)
@@ -289,5 +318,6 @@ def register_handlers(app: Any) -> None:
     app.add_exception_handler(PreconditionFailedError, precondition_failed_handler)
     app.add_exception_handler(BadRequestError, bad_request_handler)
     app.add_exception_handler(ForbiddenError, forbidden_error_handler)
+    app.add_exception_handler(StoredRecordError, stored_record_handler)
     app.add_exception_handler(YamlLimitError, yaml_limit_handler)
     app.add_exception_handler(SealedCapsuleError, sealed_capsule_handler)

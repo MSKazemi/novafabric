@@ -19,6 +19,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
+from novafabric._stored_record import reading_stored_record, stored_json
 
 logger = logging.getLogger(__name__)
 
@@ -104,30 +105,29 @@ class HumanReviewQueueWriter:
 
     @staticmethod
     def _row_to_item(row: sqlite3.Row) -> ReviewItem:
-        import json as _json
-
         ctx: dict[str, Any] = {}
         raw_ctx = row["context"]
         if raw_ctx:
             try:
-                ctx = _json.loads(raw_ctx)
+                ctx = stored_json(raw_ctx, dict)
             except Exception:
                 ctx = {}
 
-        return ReviewItem(
-            item_id=row["item_id"],
-            alias=row["alias"],
-            entity_type=row["entity_type"],
-            context=ctx,
-            suggested_canonical=row["suggested_canonical"],
-            confidence=float(row["confidence"]),
-            status=row["status"],
-            created_at=datetime.fromisoformat(row["created_at"]),
-            resolved_at=datetime.fromisoformat(row["resolved_at"])
-            if row["resolved_at"]
-            else None,
-            resolved_by=row["resolved_by"],
-        )
+        with reading_stored_record("a stored review item", row["item_id"]):
+            return ReviewItem(
+                item_id=row["item_id"],
+                alias=row["alias"],
+                entity_type=row["entity_type"],
+                context=ctx,
+                suggested_canonical=row["suggested_canonical"],
+                confidence=float(row["confidence"]),
+                status=row["status"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+                resolved_at=datetime.fromisoformat(row["resolved_at"])
+                if row["resolved_at"]
+                else None,
+                resolved_by=row["resolved_by"],
+            )
 
     # ------------------------------------------------------------------
     # Public API

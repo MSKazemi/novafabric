@@ -72,7 +72,9 @@ uv run python examples/mlflow-trace-to-fix/check.py RECORDED BEFORE AFTER \
 
 - **That production is fixed.** One recorded input was replayed, with the tool results of that day.
 - **A fix that asks for something new.** If the fixed code makes a call that was not recorded, or
-  leaves one out, the mocked replay fails.
+  leaves one out, the mocked replay fails. By default, a `record.tool` function that was not recorded
+  is not run.
+  A plain function has no such protection: [it runs for real](../../docs/architecture/replay-modes.md#what-replay-does-not-do-today).
 - **That the expectation is right.** A person wrote it. Have somebody else review it.
 - **All the code that ran.** The digest covers one file, and the program states it itself. Imported
   modules and packages are not covered.

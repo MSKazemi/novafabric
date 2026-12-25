@@ -38,6 +38,7 @@ from novafabric.server.capsule_store import (
     CapsuleStoreBusyError,
     CapsuleStoreIntegrityError,
     CapsuleStoreUnavailableError,
+    CapsuleUnreadableError,
 )
 from novafabric.server.config import (
     ServerConfig,
@@ -50,6 +51,7 @@ from novafabric.server.errors import (
     capsule_integrity_handler,
     capsule_store_busy_handler,
     capsule_store_unavailable_handler,
+    capsule_unreadable_handler,
     register_handlers,
     unsupported_with_object_store_handler,
 )
@@ -378,6 +380,10 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.add_exception_handler(CapsuleStoreUnavailableError, capsule_store_unavailable_handler)
     app.add_exception_handler(CapsuleStoreIntegrityError, capsule_integrity_handler)
     app.add_exception_handler(CapsuleStoreBusyError, capsule_store_busy_handler)
+    app.add_exception_handler(
+        CapsuleUnreadableError,
+        capsule_unreadable_handler,  # type: ignore[arg-type]
+    )
 
     # Object capsule store (experimental, opt-in): built and checked now, so a
     # missing bucket or a store that would overwrite stops the start.
