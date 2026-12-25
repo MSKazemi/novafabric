@@ -431,6 +431,8 @@ def test_losing_the_race_for_the_column_is_no_error(
     answers = []
 
     def _look(c: sqlite3.Connection) -> bool:
+        if c is not conn:  # an index refresh that an earlier test left running, on its own file
+            return look(c)
         answers.append(look(c))
         if len(answers) == 1:
             _run_sql(db, "ALTER TABLE runs_cache ADD COLUMN manifest_stamp TEXT")
