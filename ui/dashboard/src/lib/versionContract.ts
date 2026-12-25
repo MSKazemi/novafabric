@@ -68,6 +68,14 @@ const CONSOLE_READ_LABELS: Readonly<Record<string, string>> = {
   console_read_embodied_sim2real_verify: 'Sim-to-real check',
   console_read_embodied_teleop_list: 'Teleoperation handoffs',
   console_read_embodied_timing_show: 'Clock timing record',
+  console_read_safety_control_show: 'AI-control decisions',
+  console_read_safety_signal_list: 'Alignment-risk signals',
+  console_read_safety_tripwire_list: 'Fired tripwires',
+  console_read_search: 'Run text search',
+  console_read_session_show: 'Session turns',
+  console_read_view_show: 'Saved view file',
+  console_read_trend: 'Metric trend',
+  console_read_mcp_card_show: 'MCP server card',
 };
 
 const forConsoleReads = (value: string): Record<string, string> =>

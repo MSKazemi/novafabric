@@ -14,10 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
+from novafabric._counts import MISSING_COUNTS_FIELD, stored_count
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
 from novafabric._time_bounds import lower_bound, upper_bound
+from novafabric._utf8 import encodable
 from novafabric.capsule._manifest_write import sealed_capsule_containing
+from novafabric.serve import capsule_access
 from novafabric.serve.aggregates import AggregateCondition, AggregateVerdict, refuse
 from novafabric.serve.audit import TailBudget
 from novafabric.serve.capsule_loader import (
@@ -506,6 +509,25 @@ def _state_seals(
     return stated, rows
 
 
+def _lacks_a_count(run: dict[str, Any]) -> bool:
+    """Whether a run summary holds no usable model or tool call count."""
+    return run.get("model_call_count") is None or run.get("tool_call_count") is None
+
+
+def _state_missing_counts(
+    columns: list[str], rows: list[dict[str, Any]]
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Say in each summed row how many of its runs have a count left out of it.
+
+    As :func:`_state_seals` does, the column is added only when a count is not zero.
+    """
+    if any(row.get(MISSING_COUNTS_FIELD) for row in rows):
+        return [*columns, MISSING_COUNTS_FIELD], rows
+    for row in rows:
+        row.pop(MISSING_COUNTS_FIELD, None)
+    return columns, rows
+
+
 def _newest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: _ts_str(r.get("created_at")), reverse=True)
 
@@ -538,7 +560,7 @@ def report_cost_burn(
                 out = aggregate_runs_by_agent(con, since=from_ts, until=to_ts)
                 groups = capsule_groups_in_window(con, since=from_ts, until=to_ts)
                 members = [(path, agent) for path, agent, _ in groups]
-                return _state_seals(COST_BURN_COLS, out, members, seals)
+                return _state_seals(*_state_missing_counts(COST_BURN_COLS, out), members, seals)
             except Exception:  # noqa: BLE001
                 pass  # fall through to the filesystem scan
             finally:
@@ -548,13 +570,17 @@ def report_cost_burn(
     buckets: dict[str, dict[str, Any]] = {}
     for r in rows:
         key = _agent_of(r)
-        b = buckets.setdefault(key, {"agent": key, "runs": 0, "model_calls": 0, "tool_calls": 0})
+        b = buckets.setdefault(
+            key,
+            {"agent": key, "runs": 0, "model_calls": 0, "tool_calls": 0, MISSING_COUNTS_FIELD: 0},
+        )
         b["runs"] += 1
-        b["model_calls"] += int(r.get("model_call_count") or 0)
-        b["tool_calls"] += int(r.get("tool_call_count") or 0)
+        b["model_calls"] += r.get("model_call_count") or 0
+        b["tool_calls"] += r.get("tool_call_count") or 0
+        b[MISSING_COUNTS_FIELD] += _lacks_a_count(r)
     out = sorted(buckets.values(), key=lambda x: x["runs"], reverse=True)
     scanned = [(r.get("capsule_path"), _agent_of(r)) for r in _newest_first(rows)]
-    return _state_seals(COST_BURN_COLS, out, scanned, seals)
+    return _state_seals(*_state_missing_counts(COST_BURN_COLS, out), scanned, seals)
 
 
 # ── 3. Throughput ─────────────────────────────────────────────────────────────
@@ -659,8 +685,9 @@ def report_executive_summary(
             "total_runs": total,
             "successes": successes,
             "failures": total - successes,
-            "model_calls": sum(int(r.get("model_call_count") or 0) for r in rows),
-            "tool_calls": sum(int(r.get("tool_call_count") or 0) for r in rows),
+            "model_calls": sum(r.get("model_call_count") or 0 for r in rows),
+            "tool_calls": sum(r.get("tool_call_count") or 0 for r in rows),
+            MISSING_COUNTS_FIELD: sum(map(_lacks_a_count, rows)),
         }
     period = f"{from_ts or 'all'} – {to_ts or 'now'}"
     # ADR-0234 D2: a success rate over zero runs has no denominator. It is
@@ -679,9 +706,12 @@ def report_executive_summary(
         "total_model_calls": totals["model_calls"],
         "total_tool_calls": totals["tool_calls"],
     }]
+    columns = list(EXECUTIVE_COLS)
+    if missing := totals.get(MISSING_COUNTS_FIELD):
+        out[0][MISSING_COUNTS_FIELD] = missing
+        columns.append(MISSING_COUNTS_FIELD)
     # The runs stay in the totals; the row says how many of them have a bad seal.
     counts = (seals or SealListing()).count(paths)
-    columns = list(EXECUTIVE_COLS)
     for column, value in (
         ("seal_invalid_runs", counts.invalid),
         ("seal_unchecked_runs", counts.unchecked),
@@ -861,6 +891,16 @@ CAPSULE_COMPARE_FIELDS = [
     "status", "duration_ms", "exit_code", "model_call_count",
     "tool_call_count", "novafabric_version",
 ]
+#: What a compared count reads as when the manifest holds something else there.
+NOT_A_COUNT = "(not a count)"
+
+
+def _compared_count(value: Any) -> int | str | None:
+    """A manifest count as a comparison answers it; ``inf`` or a list cannot be answered."""
+    if value is None:
+        return None
+    count = stored_count(value)
+    return NOT_A_COUNT if count is None else count
 
 def report_capsule_compare(
     capsule_dir: Path,
@@ -878,6 +918,7 @@ def report_capsule_compare(
     def _find(run_id: str) -> tuple[Path | None, dict[str, Any]]:
         for d in discover_capsule_dirs(capsule_dir):
             if d.name == run_id or d.name.startswith(run_id):
+                d = capsule_access.hold_capsule(d)
                 try:
                     return d, load_capsule_manifest(d, _read_manifest_for_index)
                 except ManifestTooLargeError as exc:
@@ -897,7 +938,11 @@ def report_capsule_compare(
         va, vb = ma.get(field), mb.get(field)
         # An unreadable manifest leaves nothing to compare: not "unchanged".
         changed = va != vb if ma and mb else None
-        out.append({"field": field, "value_a": va, "value_b": vb, "changed": changed})
+        if field in ("model_call_count", "tool_call_count"):
+            va, vb = _compared_count(va), _compared_count(vb)
+        # Compared as read: two different surrogates are both answered as U+FFFD.
+        row = {"field": field, "value_a": encodable(va), "value_b": encodable(vb)}
+        out.append({**row, "changed": changed})
     probes = [{"capsule_path": str(d)} for d in (dir_a, dir_b)]
     (seals or SealListing()).flag(probes)
     if any(p.get(SEAL_INVALID_FIELD) for p in probes):
@@ -1260,14 +1305,15 @@ def report_compliance_posture(
     def _find(rid: str) -> Path | None:
         candidate = capsule_dir / rid
         if candidate.is_dir() and (candidate / "capsule.yaml").exists():
-            return confined_capsule_root(candidate, capsule_dir)
+            confined = confined_capsule_root(candidate, capsule_dir)
+            return None if confined is None else capsule_access.hold_capsule(confined)
         for d in discover_capsule_dirs(capsule_dir):
             try:
                 m = load_capsule_manifest(d)
             except Exception:  # noqa: BLE001
                 continue
             if m.get("run_id") == rid:
-                return d
+                return capsule_access.hold_capsule(d)
         return None
 
     capsule_path = _find(run_id)

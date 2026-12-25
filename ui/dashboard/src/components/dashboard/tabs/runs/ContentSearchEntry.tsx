@@ -3,7 +3,7 @@
  * The panel itself is loaded when it is first opened. Its form and results are kept here, so
  * opening a run from a result and coming back shows the same results without a new request.
  */
-import { lazy, Suspense, useRef, useState } from 'react';
+import { lazy, Suspense, useId, useRef, useState } from 'react';
 import { Button } from '../../../ui/primitives';
 import type { SearchSession } from './ContentSearchPanel';
 
@@ -12,14 +12,15 @@ const ContentSearchPanel = lazy(() => import('./ContentSearchPanel'));
 export default function ContentSearchEntry({ onOpenRun }: { onOpenRun: (runId: string) => void }) {
   const [open, setOpen] = useState(false);
   const kept = useRef<SearchSession | null>(null);
+  const aboutId = useId();
+  const about = 'Finds text in what runs stored. The search box of the list matches ids and commands only.';
   return (
-    <div className="shrink-0 border-b border-[var(--color-border)] px-3 py-1.5">
-      <Button variant="secondary" size="sm" icon="search" onClick={() => setOpen(true)} aria-haspopup="dialog">
+    <>
+      <Button variant="secondary" size="sm" icon="search" onClick={() => setOpen(true)} aria-haspopup="dialog"
+        aria-describedby={aboutId} title={about} className="shrink-0">
         Search inside runs
       </Button>
-      <p className="mt-1 text-[10px] text-[var(--color-text-faint)]">
-        Finds text in what runs stored. The box above searches ids and commands only.
-      </p>
+      <span id={aboutId} className="sr-only">{about}</span>
       {open && (
         <Suspense fallback={null}>
           <ContentSearchPanel
@@ -33,6 +34,6 @@ export default function ContentSearchEntry({ onOpenRun }: { onOpenRun: (runId: s
           />
         </Suspense>
       )}
-    </div>
+    </>
   );
 }

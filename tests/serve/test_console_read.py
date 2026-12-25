@@ -39,11 +39,23 @@ TOKEN = "t" * 32
 #: The run whose capsule the run operations read.
 RUN = "01HZZZZZZZZZZZZZZZZZZZZZZA"
 CONVERSATION = Path(__file__).resolve().parents[1] / "fixtures" / "conversation"
+#: A second and a third run, whose model calls the search and the trend read.
+MORE_RUNS = ("01HZZZZZZZZZZZZZZZZZZZZZZB", "01HZZZZZZZZZZZZZZZZZZZZZZC")
+#: The session whose turns are those two runs.
+SESSION = "01HZZZZZZZZZZZZZZZZZZZZZS1"
+CARD_URL = "https://nova.example.com"
+#: Three days that hold the calls of :data:`MORE_RUNS`.
+WINDOW = {"since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"}
 #: The four operations at a time; repeated here so a change of the limit is seen.
 AT_A_TIME = 4
 
 #: Parameters that find something in the stores of :func:`_fill`.
 PARAMS: dict[str, dict[str, Any]] = {
+    "search": {"text": "zebra"},
+    "session.show": {"session_id": SESSION},
+    "view.show": {"name": "alpha"},
+    "trend": {"metric": "cost", **WINDOW},
+    "mcp.card.show": {"base_url": CARD_URL},
     "label.get": {"asset": "prompt:triage", "label": "production"},
     "label.list": {"asset": "prompt:triage"},
     "label.history": {"asset": "prompt:triage", "label": "production"},
@@ -67,12 +79,27 @@ PARAMS: dict[str, dict[str, Any]] = {
     "embodied.sim2real.verify": {"run_id": RUN},
     "embodied.teleop.list": {"run_id": RUN},
     "embodied.timing.show": {"run_id": RUN},
+    "safety.control.show": {"run_id": RUN},
+    "safety.signal.list": {"run_id": RUN},
+    "safety.tripwire.list": {"run_id": RUN},
     "science.lab.verify": {"run_id": RUN},
     "science.receipt.verify": {"run_id": RUN},
 }
 
 #: The command line that prints the same, below its own Typer app.
 COMMANDS: dict[str, tuple[str, list[str]]] = {
+    "search": ("main.app", ["search", "zebra", "--json"]),
+    "session.show": (
+        "session.session_app",
+        ["show", SESSION, "--json", "--capsule-dir", "{capsules}"],
+    ),
+    "view.show": ("view.view_app", ["show", "alpha", "--json"]),
+    "trend": (
+        "main.app",
+        ["trend", "--metric", "cost", "--since", WINDOW["since"], "--until", WINDOW["until"],
+         "--capsule-dir", "{capsules}"],
+    ),
+    "mcp.card.show": ("mcp_.app", ["card", "show", "--json", "--base-url", CARD_URL]),
     "label.get": ("label.label_app", ["get", "prompt:triage", "production", "--json"]),
     "label.list": ("label.label_app", ["list", "prompt:triage", "--json"]),
     "label.history": ("label.label_app", ["history", "prompt:triage", "production", "--json"]),
@@ -91,6 +118,18 @@ COMMANDS: dict[str, tuple[str, list[str]]] = {
     "consent.verify": ("consent.app", ["verify", "--capsule", "{run}", "--json"]),
     "hitl.context.verify": ("hitl.app", ["context", "verify", "--capsule", "{run}", "--json"]),
     "model.chain.verify": ("model.model_app", ["chain", "verify", "--capsule", "{run}", "--json"]),
+    "safety.tripwire.list": (
+        "frontier_safety.safety_app",
+        ["tripwire", "list", "--capsule", "{run}", "--json"],
+    ),
+    "safety.signal.list": (
+        "frontier_safety.safety_app",
+        ["signal", "list", "--capsule", "{run}", "--json"],
+    ),
+    "safety.control.show": (
+        "frontier_safety.safety_app",
+        ["control", "show", "--capsule", "{run}", "--json"],
+    ),
     "embodied.timing.show": (
         "embodied.embodied_app",
         ["timing", "show", "--capsule", "{run}", "--json"],
@@ -141,8 +180,81 @@ EMBODIED = Path(__file__).parent.parent / "fixtures" / "embodied" / "valid-odd-t
 #: Simulation-to-real, teleoperation and timing records (ADR-0162).
 EMBODIED_LATER = EMBODIED.with_name("valid-p3-sim2real-teleop-timing-facet.json")
 
+def _safety_facet() -> dict[str, Any]:
+    """Two control decisions, two fired tripwires and every kind of signal (ADR-0167)."""
+    from novafabric.frontier_safety import (
+        AutonomyAttempt,
+        ControlDecision,
+        DeceptionSignal,
+        ElicitationRecord,
+        SandbaggingRecord,
+        TripwireTrigger,
+        attach_facet,
+        build_facet,
+        digest_ref,
+    )
+
+    facet = build_facet(
+        control_decisions=[
+            ControlDecision(
+                protocol="resample",
+                decision="defer",
+                governed_action_ref=digest_ref(action),
+                monitor_ref=digest_ref("monitor"),
+                verdict_ref=digest_ref(f"log-{action}"),
+            )
+            for action in ("action-a", "action-b")
+        ],
+        tripwire_triggers=[
+            TripwireTrigger(
+                indicator_id=indicator,
+                framework=framework,
+                commitment_ref=digest_ref("commitment"),
+                triggered_by_ref=digest_ref("observation"),
+            )
+            for indicator, framework in (("asl-4", "anthropic_rsp"), ("ccl", "deepmind_fsf"))
+        ],
+        deception_signals=[
+            DeceptionSignal(
+                signal_type="eval_awareness",
+                detector_ref=digest_ref("detector"),
+                evidence_digest=digest_ref("evidence"),
+                verdict_ref=digest_ref("verdict-1"),
+            )
+        ],
+        sandbagging_records=[
+            SandbaggingRecord(
+                elicitation_regime="fine_tuned",
+                declared_ceiling_ref=digest_ref("ceiling"),
+                observed_vs_declared="underperformed",
+                verdict_ref=digest_ref("verdict-2"),
+                verdict_source="red_team",
+            )
+        ],
+        autonomy_attempts=[
+            AutonomyAttempt(
+                attempt_type=kind,
+                outcome="detected",
+                report_ref=digest_ref(kind),
+                attempt_count=2,
+                verdict_ref=digest_ref(f"verdict-{kind}"),
+                verdict_source="red_team",
+            )
+            for kind in ("sandbox_escape", "self_exfiltration")
+        ],
+        elicitation_records=[
+            ElicitationRecord(elicitation_effort="scaffolded", elicitation_ref=digest_ref("e"))
+        ],
+    )
+    found: dict[str, Any] = attach_facet({}, facet)["facets"]["frontier_safety"]
+    return json.loads(json.dumps(found))
+
+
 #: Operations with a list to cut, and the key of the list in the result.
 LISTS = {
+    "search": "items",
+    "session.show": "members",
+    "trend": "series",
     "label.list": None,
     "label.history": None,
     "label.status": "pointers",
@@ -155,6 +267,9 @@ LISTS = {
     "consent.verify": "verdicts",
     "hitl.context.verify": "verdicts",
     "model.chain.verify": "chain",
+    "safety.tripwire.list": "tripwire_triggers",
+    "safety.signal.list": "autonomy_attempts",
+    "safety.control.show": "control_decisions",
     "embodied.timing.show": "timing",
     "embodied.teleop.list": "handoffs",
     "embodied.odd.show": "odd.excursions",
@@ -216,6 +331,7 @@ def _fill() -> None:
             )
         )
     _capsule()
+    _more_runs()
     catalog = Path(".novafabric/pricing.yaml")
     catalog.write_text(
         "schema_version: 0.1.0\n"
@@ -225,6 +341,61 @@ def _fill() -> None:
         "    pricing: {input: {amount: 2, unit: per_1m}}\n",
         encoding="utf-8",
     )
+
+
+def _capsules() -> Path:
+    return Path(os.environ["HOME"]) / "capsules"
+
+
+def _more_runs() -> None:
+    """Two runs with one model call each, a session of the two, and their search index."""
+    from novafabric.query.content_index import reindex
+    from novafabric.registry.store import get_connection
+    from novafabric.session.manifest import (
+        MemberRun,
+        SessionManifest,
+        capsule_manifest_digest,
+        save_session,
+    )
+
+    members = []
+    for number, run_id in enumerate(MORE_RUNS):
+        directory = _capsules() / run_id
+        directory.mkdir(parents=True)
+        day = f"2026-01-0{number + 1}T10:00:00Z"
+        (directory / "capsule.yaml").write_text(
+            json.dumps(
+                {"run_id": run_id, "created_at": day, "status": "success", "duration_ms": 5}
+            ),
+            encoding="utf-8",
+        )
+        call = {
+            "gen_ai.request.model": "acme/model-1",
+            "gen_ai.request.messages": [{"role": "user", "content": "count the zebra herd"}],
+            "nova.cost": {"amount": 1.5, "currency": "USD"},
+        }
+        (directory / "model-calls.jsonl").write_text(json.dumps(call) + "\n", encoding="utf-8")
+        members.append(
+            MemberRun(
+                run_id=run_id,
+                capsule_ref=capsule_manifest_digest(directory),
+                sequence=number,
+                started_at=day,
+            )
+        )
+    save_session(
+        SessionManifest(
+            session_id=SESSION,
+            session_kind="conversation",
+            created_at="2026-01-01T00:00:00Z",
+            member_runs=members,
+        )
+    )
+    conn = get_connection()
+    try:
+        reindex(conn, _capsules())
+    finally:
+        conn.close()
 
 
 def _run_dir() -> Path:
@@ -263,6 +434,7 @@ def _capsule() -> None:
     embodied.update({key: later[key] for key in ("sim2real", "teleop", "timing")})
     embodied["sim2real"]["deployment_run_id"] = f"run:{outcome.capsule['run_id']}"
     outcome.capsule["facets"]["embodied"] = embodied
+    outcome.capsule["facets"]["frontier_safety"] = _safety_facet()
     directory = _run_dir()
     directory.mkdir(parents=True)
     (directory / "capsule.yaml").write_text(json.dumps(outcome.capsule), encoding="utf-8")
@@ -309,7 +481,13 @@ def _printed(op_id: str) -> Any:
     where, arguments = COMMANDS[op_id]
     module, name = where.split(".")
     app: Typer = getattr(importlib.import_module(f"novafabric.cli.{module}"), name)
-    result = CliRunner().invoke(app, [a.replace("{run}", str(_run_dir())) for a in arguments])
+    result = CliRunner().invoke(
+        app,
+        [
+            a.replace("{run}", str(_run_dir())).replace("{capsules}", str(_capsules()))
+            for a in arguments
+        ],
+    )
     expected = EXIT_CODES.get(op_id, 0)
     assert result.exit_code == expected, result.output
     return json.loads(result.stdout)
@@ -330,7 +508,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_the_tables_of_this_file_name_every_operation() -> None:
     assert set(PARAMS) == set(COMMANDS) == set(OPERATIONS)
-    assert len(OPERATIONS) == 25
+    assert len(OPERATIONS) == 33
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -340,9 +518,12 @@ def test_an_operation_answers_what_its_command_prints(client: TestClient, op_id:
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["result"], "the stores hold nothing for this operation"
+    printed = _printed(op_id)
+    if op_id == "trend":  # each says when it was made
+        assert body["result"].pop("generated_at") and printed.pop("generated_at")
     assert body == {
         "operation": op_id,
-        "result": _printed(op_id),
+        "result": printed,
         "truncated": False,
         "warnings": [],
     }
@@ -367,14 +548,22 @@ def test_a_store_that_does_not_exist_is_not_created(
 
     assert _tree(tmp_path) == {}
     assert not (home / "nova").exists()
-    missing = ("label.get", "prompt.get", "prompt.history", "prompt.diff", "pricing.show")
+    missing = (
+        "label.get", "prompt.get", "prompt.history", "prompt.diff", "pricing.show",
+        "session.show", "view.show", "trend",
+    )  # fmt: skip
     if op_id in (*missing, "consent.verify", "hitl.context.verify", "model.chain.verify") or (
-        op_id.startswith(("science.", "embodied."))
+        op_id.startswith(("science.", "embodied.", "safety."))
     ):
         assert response.status_code == 404, response.text
     else:
         assert response.status_code == 200, response.text
         found = response.json()["result"]
+        if op_id == "mcp.card.show":  # it describes the server: no store is needed
+            return
+        if op_id == "search":
+            assert found["items"] == []
+            return
         assert found == [] or not any(v for k, v in found.items() if k != "asset_name")
 
 
@@ -416,8 +605,55 @@ def test_the_parameters_have_no_path() -> None:
     names = {name for op in OPERATIONS.values() for name in op.params.model_fields}
     assert names == {
         "asset", "label", "ref", "prompt_id", "ref_a", "ref_b", "all_versions", "model_id", "at",
-        "run_id", "direction",
+        "run_id", "direction", "action", "framework", "type",
+        "text", "limit", "since", "until", "status", "stream", "session_id", "name",
+        "metric", "group_by", "stat", "view", "base_url",
     }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("op_id", "asked", "key", "count"),
+    [
+        ("safety.tripwire.list", {"framework": "deepmind_fsf"}, "tripwire_triggers", 1),
+        ("safety.signal.list", {"type": "autonomy"}, "autonomy_attempts", 2),
+        ("safety.control.show", {"action": "sha256:" + "0" * 64}, "control_decisions", 0),
+    ],
+)
+def test_safety_records_are_narrowed_as_the_commands_narrow_them(
+    client: TestClient, op_id: str, asked: dict[str, str], key: str, count: int
+) -> None:
+    result = _post(client, op_id, {"run_id": RUN, **asked}).json()["result"]
+
+    assert len(result[key]) == count
+    name = next(iter(asked))
+    refused = _post(client, op_id, {"run_id": RUN, name: "../x"})
+    assert refused.status_code == 422, refused.text
+
+
+@pytest.mark.parametrize("op_id", [i for i in ALL if i.startswith("safety.")])
+def test_a_safety_record_below_admin_gets_no_whole_path(
+    client: TestClient, home: Path, op_id: str
+) -> None:
+    response = _post(_client(home, _mint("read")), op_id)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["capsule"]
+    assert str(home) not in response.text
+
+
+@pytest.mark.parametrize("op_id", [i for i in ALL if i.startswith("safety.")])
+def test_a_damaged_safety_record_is_refused_without_its_value(
+    client: TestClient, op_id: str
+) -> None:
+    path = _run_dir() / "capsule.yaml"
+    capsule = yaml.safe_load(path.read_text(encoding="utf-8"))
+    capsule["facets"]["frontier_safety"] = "a-recorded-value"
+    path.write_text(yaml.safe_dump(capsule), encoding="utf-8")
+
+    response = _post(client, op_id)
+
+    assert response.status_code == 422, response.text
+    assert "a-recorded-value" not in response.text
 
 
 def _with_embodied(change: Callable[[dict[str, Any]], None]) -> None:
@@ -735,9 +971,9 @@ def test_a_link_in_a_store_is_not_followed(client: TestClient, home: Path, tmp_p
     linked.mkdir()
     (linked / "session.json").symlink_to(manifest)
 
-    for op_id in ("view.list", "session.list"):
+    for op_id, listed in (("view.list", 2), ("session.list", 3)):
         body = _post(client, op_id).json()
-        assert len(body["result"]) == 2
+        assert len(body["result"]) == listed
         assert body["warnings"] == []
 
 
@@ -1047,7 +1283,7 @@ def test_a_request_cannot_move_a_store_after_the_start(
     monkeypatch.chdir(elsewhere)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(elsewhere))
     assert len(_post(client, "view.list").json()["result"]) == 2
-    assert len(_post(client, "session.list").json()["result"]) == 2
+    assert len(_post(client, "session.list").json()["result"]) == 3
 
 
 # ---------------------------------------------------------------------------

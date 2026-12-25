@@ -45,6 +45,28 @@ def test_approve_rejects_unknown_role(client: TestClient) -> None:
     assert "unknown role" in resp.json()["error"]["message"].lower()
 
 
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("device/code", '{"server_url": "\\ud800"}'),
+        ("device/code", '{"server_url": "' + "x" * 3000 + '"}'),
+        ("approve", '{"user_code": "\\ud800"}'),
+        ("approve", '{"user_code": "A", "subject": "\\ud800"}'),
+        ("approve", '{"user_code": "A", "roles": 5}'),
+        ("approve", '{"user_code": "A", "roles": null}'),
+        ("approve", '{"user_code": "A", "roles": ["' + "x" * 3000 + '"]}'),
+    ],
+)
+def test_a_body_that_cannot_be_used_is_a_bad_request(
+    client: TestClient, path: str, body: str
+) -> None:
+    resp = client.post(
+        f"/v0/auth/{path}", content=body, headers={"content-type": "application/json"}
+    )
+    assert resp.status_code == 400
+    assert len(resp.content) < 1000
+
+
 class TestDeviceCodeEndpoint:
     def test_issue_device_code(self, client: TestClient) -> None:
         resp = client.post("/v0/auth/device/code", json={})

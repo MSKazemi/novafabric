@@ -13,7 +13,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from novafabric.registry.runs_cache import build_runs_index, ensure_runs_cache
+from novafabric.query.content_index import reindex
+from novafabric.registry.runs_cache import (
+    build_runs_index,
+    ensure_runs_cache,
+    query_runs_page,
+    upsert_run,
+)
+from novafabric.serve.capsule_watcher import CapsuleWatcher
 
 
 def _conn() -> sqlite3.Connection:
@@ -47,8 +54,6 @@ def _ids(conn: sqlite3.Connection) -> set[str]:
         pytest.param(b"run_id: \xff\xfe broken\n", id="not-utf8"),
         pytest.param(b"- just\n- a list\n", id="top-level-list"),
         pytest.param(b"plain scalar\n", id="top-level-scalar"),
-        pytest.param(b"run_id: x\nstatus: {nested: mapping}\n", id="unbindable-status"),
-        pytest.param(b"run_id: x\nexit_code: 99999999999999999999999\n", id="int-overflow"),
         pytest.param(b"run_id: [unclosed\n", id="yaml-error"),
     ],
 )
@@ -104,3 +109,139 @@ def test_missing_manifest_is_still_skipped_silently(
         assert build_runs_index(tmp_path, conn) == 1
 
     assert not [r for r in caplog.records if "not-a-capsule" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    ("raw", "listed_as", "field"),
+    [
+        (b"run_id: x\nstatus: {nested: mapping}\n", "x", "status"),
+        (b"run_id: x\ncreated_at: {nested: mapping}\n", "x", "created_at"),
+        (b"run_id: x\nexit_code: 99999999999999999999999\n", "x", "exit_code"),
+        (b"run_id: x\nduration_ms: [1]\n", "x", "duration_ms"),
+        (b"run_id: x\ncommand: !!binary aGk=\n", "x", "command_json"),
+        # An id the index cannot hold gives way to the name of the directory.
+        (b'run_id: "\\ud800"\n', "01BBB", "run_id"),
+    ],
+)
+def test_a_value_the_index_cannot_hold_lists_the_run_as_unreadable(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    raw: bytes,
+    listed_as: str,
+    field: str,
+) -> None:
+    _good(tmp_path, "01AAA")
+    _bad(tmp_path, "01BBB", raw)
+    _good(tmp_path, "01CCC")
+    conn = _conn()
+
+    with caplog.at_level(logging.WARNING, logger="novafabric.registry.runs_cache"):
+        assert build_runs_index(tmp_path, conn, incremental=False) == 3
+
+    assert _ids(conn) == {"01AAA", listed_as, "01CCC"}
+    row = conn.execute("SELECT * FROM runs_cache WHERE run_id = ?", (listed_as,)).fetchone()
+    assert row["status"] == "unreadable"
+    assert row["model_call_count"] is None  # not a run that made no calls
+    assert row["capsule_path"] == str((tmp_path / "01BBB").resolve())
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("01BBB" in m and "unreadable" in m and field in m for m in messages), messages
+
+
+#: An integer that YAML reads and ``str()`` refuses: hexadecimal has no digit limit.
+HUGE = "0x1" + "0" * 5000
+BINARY = "!!binary /w=="
+
+
+def _rows(conn: sqlite3.Connection) -> dict[str, object]:
+    return {r[0]: r[1] for r in conn.execute("SELECT run_id, status FROM runs_cache").fetchall()}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(f"run_id: {HUGE}", id="huge-run-id"),
+        pytest.param(f"run_id: [{HUGE}]", id="huge-in-run-id-list"),
+        pytest.param(f"run_id: {BINARY}", id="binary-run-id"),
+        pytest.param(f"created_at: {HUGE}", id="huge-created-at"),
+        pytest.param(f"finished_at: {HUGE}", id="huge-finished-at"),
+        pytest.param(f"status: {BINARY}", id="binary-status"),
+        pytest.param(f"created_at: {BINARY}", id="binary-created-at"),
+        pytest.param(f"novafabric_version: {BINARY}", id="binary-version"),
+    ],
+)
+def test_bytes_and_long_numbers_list_the_run_as_unreadable(
+    tmp_path: Path, line: str
+) -> None:
+    _good(tmp_path, "01AAA")
+    _bad(tmp_path, "01BBB", line.encode() + b"\n")
+    _good(tmp_path, "01CCC")
+    conn = _conn()
+
+    assert build_runs_index(tmp_path, conn, incremental=False) == 3
+    assert _rows(conn) == {"01AAA": "ok", "01BBB": "unreadable", "01CCC": "ok"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param(int(HUGE, 16), id="huge"), pytest.param(b"\xff", id="binary")],
+)
+@pytest.mark.parametrize("field", ["status", "created_at", "finished_at", "command"])
+def test_writing_one_row_keeps_no_value_the_index_cannot_hold(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    conn = _conn()
+    summary = {
+        "run_id": "01BBB",
+        "status": "ok",
+        field: [value] if field == "command" else value,
+        "capsule_path": str(tmp_path / "01BBB"),
+    }
+
+    assert upsert_run(conn, summary) is False
+    assert _rows(conn) == {"01BBB": "unreadable"}
+
+
+def test_a_stored_binary_value_is_answered_as_text(tmp_path: Path) -> None:
+    """A row an earlier release wrote: an incremental poll never reads its capsule again."""
+    conn = _conn()
+    conn.execute(
+        "INSERT INTO runs_cache (run_id, status, command_json, capsule_path) VALUES (?,?,?,?)",
+        ("01BBB", b"\xff", "[]", str(tmp_path)),
+    )
+    page = query_runs_page(conn)
+    assert page[0]["status"] == "\ufffd"
+
+
+@pytest.mark.parametrize("line", [f"run_id: {HUGE}", f"run_id: {BINARY}"], ids=["huge", "binary"])
+def test_reindexing_search_reads_past_a_run_id_it_cannot_spell(
+    tmp_path: Path, line: str
+) -> None:
+    _bad(tmp_path, "01AAA", line.encode() + b"\n")
+    _good(tmp_path, "01CCC")
+    conn = sqlite3.connect(":memory:")
+
+    stats = reindex(conn, tmp_path)
+
+    assert stats.indexed == 2
+    ids = {r[0] for r in conn.execute("SELECT run_id FROM capsule_index_state")}
+    assert ids == {"01AAA", "01CCC"}
+
+
+@pytest.mark.parametrize(
+    "line", [f"run_id: {HUGE}", f"status: {BINARY}"], ids=["huge-run-id", "binary-status"]
+)
+def test_the_watcher_lists_such_a_run_as_unreadable(tmp_path: Path, line: str) -> None:
+    store = tmp_path / "capsules"
+    database = tmp_path / "registry.db"
+    store.mkdir()
+    watcher = CapsuleWatcher(store, db_path=database, backend="polling")
+    try:
+        _bad(store, "01BBB", line.encode() + b"\n")
+        assert watcher._index_capsule(store / "01BBB")[0]
+    finally:
+        watcher.close()
+    conn = sqlite3.connect(database)
+    try:
+        assert _rows(conn) == {"01BBB": "unreadable"}
+    finally:
+        conn.close()

@@ -53,10 +53,13 @@ from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleRequiredFileError,
+    capsule_roots_held,
+    check_capsule_root_pins,
     open_capsule_file,
     open_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric._utf8 import encodable
 from novafabric.compliance._retention import retention_ends
 from novafabric.compliance.export._seal_guard import (
     ReportSeal,
@@ -407,15 +410,8 @@ class EuAiActExporter:
         if not self._capsules_dir.exists():
             return records
 
-        for capsule_dir in sorted(self._capsules_dir.iterdir()):
-            # A scan never lists a linked entry (novafabric._capsule_fs).
-            if capsule_dir.is_symlink() or not capsule_dir.is_dir():
-                continue
+        def add_record(capsule_dir: Path) -> None:
             manifest_path = capsule_dir / "capsule.yaml"
-            if not os.path.lexists(manifest_path):
-                if skipped is not None and not capsule_dir.name.startswith("."):
-                    skipped.append(capsule_dir.name)
-                continue
             # Present but unusable (a link, FIFO, directory) raises
             # CapsuleRequiredFileError: the Art.12 log never silently omits a run.
             try:
@@ -428,7 +424,7 @@ class EuAiActExporter:
                         "was not examined and its seal was not checked."
                     ),
                 })
-                continue
+                return
             try:
                 meta: dict[str, Any] = _bounded_yaml.safe_load(manifest_text or "") or {}
             except yaml.YAMLError:
@@ -447,14 +443,14 @@ class EuAiActExporter:
                         "run_id": capsule_dir.name,
                         "manifest_error": "capsule.yaml is not a readable YAML mapping",
                     })
-                continue
+                return
 
             created_at = _parse_capsule_created_at(meta)
             if created_at is not None:
                 if from_dt is not None and created_at < from_dt:
-                    continue
+                    return
                 if created_at > to_dt:
-                    continue
+                    return
 
             # What the seal does not cover is not evidence of what was logged; a
             # broken seal is said on the record, which is still listed (ADR-0197 I-2).
@@ -469,7 +465,7 @@ class EuAiActExporter:
                 )
                 pii_manifest = _presence(view, "redaction_manifest.json")
 
-            records.append({
+            record = {
                 **_seal_labels(seal),
                 **incomplete,
                 **({"not_examined": not_examined} if not_examined else {}),
@@ -489,9 +485,42 @@ class EuAiActExporter:
                     "secret_redaction_proof": _claim(_proof_presence(capsule_dir), seal),
                     "pii_redaction_manifest": _claim(pii_manifest, seal),
                 },
-            })
+            }
+            records.append(_writable(record, capsule_dir.name))
+
+        for capsule_dir in sorted(self._capsules_dir.iterdir()):
+            # A scan never lists a linked entry (novafabric._capsule_fs).
+            if capsule_dir.is_symlink() or not capsule_dir.is_dir():
+                continue
+            # Before the hold: nothing of it is read, and a closed one (lost+found) with
+            # no manifest cannot be opened to be checked.
+            if not os.path.lexists(capsule_dir / "capsule.yaml"):
+                if skipped is not None and not capsule_dir.name.startswith("."):
+                    skipped.append(capsule_dir.name)
+                continue
+            # One that changes while it is read fails the export: a record made from two
+            # directories is not a log of a run, and leaving the run out is silent.
+            with capsule_roots_held(capsule_dir):
+                add_record(capsule_dir)
+                check_capsule_root_pins(operation=_OPERATION)
 
         return records
+
+
+def _writable(record: dict[str, Any], directory: str) -> dict[str, Any]:
+    """*record* without what JSON cannot write (bytes, a surrogate, a number too long).
+
+    The record names the fields it changed: an Art. 12 log does not alter one silently.
+    """
+    clean: dict[str, Any] = encodable(record)
+    changed = [k for k, v in record.items() if clean[k] is not v and clean[k] != v]
+    if changed:
+        if "run_id" in changed:
+            clean["run_id"] = directory
+        clean["manifest_error"] = (
+            f"capsule.yaml has a value that cannot be written ({', '.join(changed)})"
+        )
+    return clean
 
 
 def _seal_labels(seal: ReportSeal) -> dict[str, str]:

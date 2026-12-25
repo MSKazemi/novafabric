@@ -162,7 +162,13 @@ def _lift_invocation_parameters(
         return
     for source, target in _INVOCATION_PARAM_MAP.items():
         if source in params and target not in out:
-            out[target] = params[source]
+            out[target] = _encodable(params[source])
+
+
+def _encodable(value: Any) -> Any:
+    """*value*, parsed from JSON text, with each unpaired surrogate as U+FFFD."""
+    text = json.dumps(value, ensure_ascii=False)
+    return json.loads(text.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
 
 
 def is_workflow_function(attrs: dict[str, Any]) -> bool:

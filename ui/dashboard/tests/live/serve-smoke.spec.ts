@@ -54,6 +54,8 @@ test.describe('live nova serve', () => {
     // A <button> inside a <button> is invalid HTML and breaks keyboard/AT use.
     await expect(page.locator('button button')).toHaveCount(0);
 
+    // The saved views are behind "More filters".
+    await page.getByRole('button', { name: 'More filters' }).click();
     await page.getByPlaceholder(/save current as/i).fill('live-e2e-view');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByRole('button', { name: /live-e2e-view/ }).first()).toBeVisible();

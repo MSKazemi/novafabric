@@ -37,7 +37,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from novafabric._capsule_fs import open_capsule_member_or_none
+from novafabric._capsule_fs import (
+    CapsuleRootChangedError,
+    capsule_roots_held,
+    check_capsule_root_pins,
+    open_capsule_member_or_none,
+)
 from novafabric._lines import MAX_JSONL_LINE_BYTES, iter_bounded_lines
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capture.secrets import SCAN_TARGETS
@@ -660,6 +665,8 @@ def index_capsule(
 ) -> IndexResult:
     """Extract + (re)index one capsule. Idempotent delete-then-insert."""
     docs, skipped = extract_docs(capsule_dir, run_id)
+    # A held capsule that changed while it was read: nothing of it is indexed.
+    check_capsule_root_pins(operation="content indexing")
     return index_docs(conn, run_id, docs, skipped=skipped, capsule_dir=capsule_dir)
 
 
@@ -749,6 +756,7 @@ def reindex(
     """
     import yaml  # noqa: PLC0415
 
+    from novafabric.registry.runs_cache import manifest_run_id  # noqa: PLC0415
     from novafabric.serve.capsule_loader import (  # noqa: PLC0415
         discover_capsule_dirs,
         load_manifest_for_index,
@@ -762,19 +770,21 @@ def reindex(
     present: set[str] = set()
     for d in discover_capsule_dirs(capsule_dir):
         try:
-            m = load_manifest_for_index(d)
-        except (FileNotFoundError, yaml.YAMLError):
-            continue
-        run_id = str(m.get("run_id", d.name))
-        present.add(run_id)
-        if not force and run_id in already:
-            continue
-        try:
-            result = index_capsule(conn, d, run_id)
+            with capsule_roots_held(d):
+                try:
+                    m = load_manifest_for_index(d)
+                except (FileNotFoundError, yaml.YAMLError):
+                    continue
+                check_capsule_root_pins(operation="content indexing")
+                run_id = manifest_run_id(m, d.name) or d.name
+                present.add(run_id)
+                if not force and run_id in already:
+                    continue
+                result = index_capsule(conn, d, run_id)
         except StreamNotAllowedError:
             raise
-        except ContentSearchError as exc:
-            stats.errors.append(f"{run_id}: {exc}")
+        except (ContentSearchError, CapsuleRootChangedError) as exc:
+            stats.errors.append(f"{d.name}: {exc}")
             continue
         stats.indexed += 1
         stats.skipped_docs += result.skipped
@@ -865,6 +875,41 @@ class PartialRuns:
         return {"total": self.total, "run_ids": self.run_ids}
 
 
+def has_content_index(conn: sqlite3.Connection) -> bool:
+    """Whether the index tables are there, for a caller that must not create them."""
+    return _tables_present(conn)
+
+
+def search_record(
+    hits: list[RunContentHits], truncated: bool, partial: PartialRuns
+) -> dict[str, Any]:
+    """What ``nova search --json`` prints for one search."""
+    return {
+        "items": [
+            {
+                "run_id": h.run_id,
+                "created_at": h.created_at,
+                "status": h.status,
+                "matches": [
+                    {
+                        "stream": m.stream,
+                        "ref": m.ref,
+                        "line_no": m.line_no,
+                        "snippet": m.snippet,
+                    }
+                    for m in h.matches
+                ],
+                "matches_truncated": h.matches_truncated,
+            }
+            for h in hits
+        ],
+        "truncated": truncated,
+        "snippet_markers": list(SNIPPET_MARKERS),
+        "incomplete": partial.total > 0,
+        "partly_indexed": partial.as_dict(),
+    }
+
+
 def has_indexed_runs(conn: sqlite3.Connection) -> bool:
     """False when no capsule was ever indexed, so an empty search says nothing."""
     ensure_content_index(conn)
@@ -877,16 +922,19 @@ def partly_indexed_runs(
     since: str | None = None,
     until: str | None = None,
     status: str | None = None,
+    create: bool = True,
 ) -> PartialRuns:
     """The partly indexed runs within the filters of a content search.
 
     A search over them can miss text, so its caller says the results are
-    incomplete rather than let an empty answer read as "not there".
+    incomplete rather than let an empty answer read as "not there". Without *create*
+    the tables must be there already (:func:`has_content_index`, ``runs_cache``).
     """
-    from novafabric.registry.runs_cache import ensure_runs_cache  # noqa: PLC0415
+    if create:
+        from novafabric.registry.runs_cache import ensure_runs_cache  # noqa: PLC0415
 
-    ensure_content_index(conn)
-    ensure_runs_cache(conn)
+        ensure_content_index(conn)
+        ensure_runs_cache(conn)
     from novafabric.serve.capsule_loader import UNREADABLE_STATUS  # noqa: PLC0415
 
     where, params = _run_filters(since, until, status)
@@ -918,18 +966,21 @@ def search_content(
     status: str | None = None,
     stream: str | None = None,
     max_matches_per_run: int = MAX_MATCHES_PER_RUN,
+    create: bool = True,
 ) -> list[RunContentHits]:
     """FTS5 content search, grouped by run in bm25 rank order.
 
     ``since``/``until``/``status`` filter on the joined ``runs_cache``
     columns; ``stream`` restricts the corpus stream. Raises
     :class:`ContentIndexUnavailableError` without FTS5 and
-    :class:`EmptyQueryError` for blank queries.
+    :class:`EmptyQueryError` for blank queries. Without *create* the tables must be
+    there already (:func:`has_content_index`, ``runs_cache``).
     """
-    from novafabric.registry.runs_cache import ensure_runs_cache  # noqa: PLC0415
+    if create:
+        from novafabric.registry.runs_cache import ensure_runs_cache  # noqa: PLC0415
 
-    ensure_content_index(conn)
-    ensure_runs_cache(conn)
+        ensure_content_index(conn)
+        ensure_runs_cache(conn)
     match = build_match_expression(query)
 
     run_where, run_params = _run_filters(since, until, status)

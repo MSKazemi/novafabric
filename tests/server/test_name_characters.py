@@ -48,13 +48,25 @@ FORBIDDEN = [
     "a\x00b", "a\x07", "a\nb", "a\tb", "a\x7f", "a\x85b", "a\ud800",
     "bob\u200b", "\ufeffbob", *(f"bo{control}b" for control in BIDI),
 ]
+#: Each looks like another name: invisible characters, a line or paragraph separator, a space
+#: that is not the ASCII one, a joiner or a direction mark that no script there needs.
+LOOKS_ALIKE = [
+    "ali\u2060ce", "ali\u00adce", "ali\u034fce", "alice\U000e0041", "ali\u3164ce", "al\u200cice",
+    "al\u200dice", "alice\u200e", "alice\u200f", "ali\u2028ce", "ali\u2029ce", "a\u00a0b",
+    "a\u2003b", "a\u202fb", "a\u3000b", "alice\u00a0",
+]
 #: Persian with a ZWNJ, Arabic, Hindi with a ZWJ, emoji sequences, and ordinary names.
 ORDINARY = [
     "bob", "Bob van Dyk", "O'Brien-Müller", "李", "علی", "می\u200cخواهم", "हिन्दी",
     "क्\u200dष", "\U0001f468\u200d\U0001f469\u200d\U0001f467", "❤\ufe0f team",
+    "...", ".env", "a.b", "J.", ". .",
+    "محمد رضا", "علی\u200cرضا", "مُحَمَّد", "प्रिया शर्मा", "\U0001f469\U0001f3fd\u200d\U0001f4bb ops",
+    "\U0001f3f3\ufe0f\u200d\U0001f308", "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f",
 ]
-#: One of each kind, for the routes.
-BAD = ["\u200c", "a\x00b", "bob\u200b", "bo\u202eb", "\ufeffbob"]
+#: One of each kind, for the routes. A browser takes "." and ".." out of a URL.
+BAD = [
+    ".", "..", "\u200c", "a\x00b", "bob\u200b", "bo\u202eb", "\ufeffbob", "ali\u2060ce", "a\u00a0b", "a\u2028b",
+]
 
 
 def make_client(db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
@@ -107,7 +119,7 @@ def _requests(org: str, ws: str, name: str) -> list[tuple[str, dict[str, Any], s
 # ── the rule ────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", NOTHING + FORBIDDEN, ids=ascii)
+@pytest.mark.parametrize("name", NOTHING + FORBIDDEN + LOOKS_ALIKE + [".", ".."], ids=ascii)
 def test_a_name_that_hides_something_is_refused(name: str) -> None:
     from novafabric._names import name_problem
 
@@ -204,7 +216,11 @@ def test_the_dashboard_refuses_the_subject(
 # ── names stored by an earlier version ──────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", ["a\x00b", "bo\u202eb", "bob\u200b"], ids=ascii)
+@pytest.mark.parametrize(
+    "name",
+    ["a\x00b", "bo\u202eb", "bob\u200b", "ali\u2060ce", "a\u00a0b", "a\u2028b", ".", ".."],
+    ids=ascii,
+)
 def test_a_stored_user_can_be_read_deactivated_and_deleted(
     client: TestClient, db: Path, name: str
 ) -> None:
@@ -245,8 +261,8 @@ def test_a_member_can_leave_a_stored_group(client: TestClient, db: Path) -> None
     assert client.delete(f"/scim/v2/Groups/{group.id}").status_code == 204
 
 
-def test_stored_names_can_be_read_and_removed(client: TestClient, db: Path) -> None:
-    name = "bo\u202eb"
+@pytest.mark.parametrize("name", ["bo\u202eb", "ali\u2060ce", "a\u00a0b"], ids=ascii)
+def test_stored_names_can_be_read_and_removed(client: TestClient, db: Path, name: str) -> None:
     org = workspace_store.create_org("acme", name, "test", db_path=db)
     default_org, ws = workspace_store.ensure_default(db_path=db)
     team = workspace_store.create_workspace(default_org, "team", name, "test", db_path=db)
@@ -266,3 +282,128 @@ def test_stored_names_can_be_read_and_removed(client: TestClient, db: Path) -> N
     ):
         answer = client.delete(path)
         assert answer.status_code == 200, (path, answer.text)
+
+
+def test_a_group_put_with_an_empty_name_still_removes_a_member(
+    client: TestClient, db: Path
+) -> None:
+    user = _post(client, "/scim/v2/Users", _user("bob")).json()["id"]
+    group = _post(client, "/scim/v2/Groups", _group("Data", user)).json()["id"]
+
+    # Nobody is removed: the empty name is refused, as in a create.
+    assert client.put(f"/scim/v2/Groups/{group}", json=_group("", user)).status_code == 400
+    assert _post(client, "/scim/v2/Groups", _group("")).status_code == 400
+
+    answer = client.put(f"/scim/v2/Groups/{group}", json=_group(""))
+
+    assert answer.status_code == 200, answer.text
+    assert (answer.json()["displayName"], answer.json().get("members", [])) == ("Data", [])
+
+
+# ── a name with a "/", which is sent as %2F and decoded before the route is matched ──
+
+#: The last one has a line break, which only an earlier version could store.
+IN_A_PATH = [
+    "team/alice", "https://idp.example/users/7", "/alice", "alice/", "a//b", "a/reader",
+    "50%/50", "100%", "who?", "c#", "a b", "a?b#c/d e%", "a\n/b",
+]
+
+
+def _role_path(prefix: str, name: str) -> str:
+    return f"{prefix}/{quote(name, safe='')}/reader"
+
+
+@pytest.mark.parametrize("name", IN_A_PATH, ids=ascii)
+def test_a_role_and_a_membership_of_the_name_can_be_removed(
+    client: TestClient, db: Path, name: str
+) -> None:
+    _, ws = workspace_store.ensure_default(db_path=db)
+    rbac_store.assign_role(name, "reader", "test", db_path=db)
+    workspace_store.add_membership(name, "workspace", ws, "reader", "test", db_path=db)
+    members = f"/v0/workspaces/{ws}/memberships"
+    assert [r["subject"] for r in client.get("/v0/admin/roles").json()["roles"]] == [name]
+    listed = client.get(f"/v0/workspaces/{ws}").json()["memberships"]
+    assert [m["principal"] for m in listed] == [name]
+
+    for path in (_role_path("/v0/admin/roles", name), _role_path(members, name)):
+        answer = client.delete(path)
+        assert answer.status_code == 200, (path, answer.text)
+
+    assert rbac_store.list_assignments(db_path=db) == []
+    assert client.get(f"/v0/workspaces/{ws}").json()["memberships"] == []
+
+
+@pytest.mark.parametrize("name", IN_A_PATH, ids=ascii)
+def test_the_dashboard_removes_a_role_of_the_name(
+    db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    dashboard = make_dashboard(db, tmp_path, monkeypatch)
+    # Where the dashboard's own role routes read and write.
+    rbac_store.assign_role(name, "reader", "test")
+
+    answer = dashboard.delete(_role_path("/api/admin/roles", name))
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["subject"] == name
+    assert dashboard.get("/api/admin/roles").json()["roles"] == []
+
+
+# ── a trailing slash is not redirected ──
+# The new URL would hold the decoded name, where "#" or "?" ends the path: another name's role.
+
+
+@pytest.mark.parametrize("name", ["bob/reader#", "bob/reader?", "bob#", "bob"], ids=ascii)
+@pytest.mark.parametrize("tail", ["/", "//", "%2F"])
+def test_a_delete_with_a_trailing_slash_removes_nothing(
+    client: TestClient, db: Path, name: str, tail: str
+) -> None:
+    _, ws = workspace_store.ensure_default(db_path=db)
+    for subject in {"bob", name}:
+        rbac_store.assign_role(subject, "reader", "test", db_path=db)
+        workspace_store.add_membership(subject, "workspace", ws, "reader", "test", db_path=db)
+    stored = len({"bob", name})
+
+    for prefix in ("/v0/admin/roles", f"/v0/workspaces/{ws}/memberships"):
+        path = _role_path(prefix, name) + tail
+        answer = client.delete(path, follow_redirects=False)
+        assert answer.status_code == 404, (path, answer.status_code, answer.headers)
+
+    assert len(rbac_store.list_assignments(db_path=db)) == stored
+    assert len(client.get(f"/v0/workspaces/{ws}").json()["memberships"]) == stored
+
+
+@pytest.mark.parametrize("name", ["bob/reader#", "bob/reader?", "bob"], ids=ascii)
+@pytest.mark.parametrize("tail", ["/", "//", "%2F"])
+def test_the_dashboard_delete_with_a_trailing_slash_removes_nothing(
+    db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, tail: str
+) -> None:
+    dashboard = make_dashboard(db, tmp_path, monkeypatch)
+    for subject in {"bob", name}:
+        rbac_store.assign_role(subject, "reader", "test")
+
+    path = _role_path("/api/admin/roles", name) + tail
+    answer = dashboard.delete(path, follow_redirects=False)
+
+    assert answer.status_code == 404, (path, answer.status_code, answer.headers)
+    assert len(rbac_store.list_assignments()) == len({"bob", name})
+
+
+def test_the_record_of_a_removal_encodes_the_principal(
+    client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve import audit
+
+    lines: list[str] = []
+    append = audit.append
+
+    def record(**entry: Any) -> Any:
+        lines.append(entry["cli_equivalent"])
+        return append(**entry)
+
+    monkeypatch.setattr(audit, "append", record)
+    _, ws = workspace_store.ensure_default(db_path=db)
+    workspace_store.add_membership("a/b c#", "workspace", ws, "reader", "test", db_path=db)
+    path = _role_path(f"/v0/workspaces/{ws}/memberships", "a/b c#")
+
+    assert client.delete(path).status_code == 200
+    assert lines == [f"DELETE /v0/workspaces/{ws}/memberships/a%2Fb%20c%23/reader"]

@@ -219,7 +219,7 @@ Each store behind the `serve` and `server` routes declares one of three classes 
 | Class | Stores |
 |---|---|
 | `aware` (can answer "only tenant X's rows") | `metadata_store`, `evidence_fabric`, `cost_store`, `object_capsule_store` |
-| `agnostic` (holds nothing of any caller, or isolated by the deployment) | `tsa_nonce_store`, `collector_health` |
+| `agnostic` (holds nothing of any caller, or isolated by the deployment) | `tsa_nonce_store`, `collector_health`, `server_config` |
 | `unsafe` (would mix tenants) | `capsule_dir`, `object_store_files`, `runs_cache`, `knowledge_graph`, `lineage_store`, `audit_log`, `events_log`, `dashboard_audit_log`, `issued_tokens`, `asset_registry`, `asset_labels`, `protected_labels`, `annotation_queues`, `score_configs`, `price_catalog`, `sessions`, `incident_store`, `hold_ledger`, `erasure_queue`, `redaction_subject_index`, `tool_permission_index`, `kg_review_queue`, `kg_alias_table`, `saved_views`, `dashboards`, `topology_store`, `score_store`, `evidence_bundle_dir`, `promotion_bundle_store`, `sigstore_bundle_store`, `api_key_store`, `promotion_policy_store`, `role_assignments`, `content_index`, `query_row_cache`, `backup_sets`, `ratchet_state`, `seal_log`, `kg_ingest_tracker`, `replay_results`, `worm_locks`, `otlp_resend_index`, `dek_store`, `topology_snapshots`, `export_dir`, `otlp_log_store`, `s3_capsule_store`, `workspace_store`, `scim_store`, `offline_token_audit`, `token_revocations`, `replay_jobs`, `webhook_store`, `usage_ledger` |
 
 The last stores in the list include ones that only `nova server` routes use. That

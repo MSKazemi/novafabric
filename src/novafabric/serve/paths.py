@@ -261,7 +261,10 @@ def confine(
     path = Path(raw)
     if len(path.parts) > MAX_PATH_SEGMENTS:
         raise InvalidRequestPathError(f"path has more than {MAX_PATH_SEGMENTS} segments")
-    path = path.expanduser()
+    try:
+        path = path.expanduser()
+    except RuntimeError as exc:  # ``~name`` of an account the system does not know
+        raise InvalidRequestPathError("path names a home directory that does not exist") from exc
     if ".." in path.parts:
         raise PathOutsideRootsError("path may not contain '..' segments")
     if not path.is_absolute():

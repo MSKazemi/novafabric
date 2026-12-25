@@ -57,6 +57,7 @@ recorded in the dashboard audit log.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,8 +69,10 @@ from pydantic import BaseModel, Field
 from novafabric._command_line import nova_command
 from novafabric.serve import refusal_descriptions as about_refusal
 from novafabric.serve.mutation_audit import refusal_recorder
+from novafabric.serve.reader_text import clean_record, clean_text, shows_all
 from novafabric.serve.reports import MAX_LISTED_ROWS
 from novafabric.serve.shown_paths import full_paths, shown_path, shown_record, shown_text
+from novafabric.support_bundle._redact import REDACTED
 
 #: Tag every dashboard-saved view carries, so `nova view list` shows its origin.
 DASHBOARD_TAG: Final[str] = "dashboard:runs"
@@ -84,6 +87,18 @@ _SORT_TO_DISPLAY: Final[dict[str, tuple[str, str]]] = {
 _DISPLAY_TO_SORT: Final[dict[tuple[str, str], str]] = {
     v: k for k, v in _SORT_TO_DISPLAY.items()
 }
+
+_FILTER_WITHHELD: Final = (
+    "the filter of this view holds text that is withheld for this credential"
+)
+
+#: How long one listing may be cleaned for, as each console read is bounded.
+CLEANING_SECONDS: float = 10.0
+
+_TOO_SLOW: Final = (
+    "the saved views took too long to check for this credential; "
+    "`nova view list` reads them"
+)
 
 _STATUS_CHIPS: Final[frozenset[str]] = frozenset(
     {"all", "running", "success", "failure", "error", "aborted"}
@@ -177,16 +192,20 @@ def build_saved_views_router(
     router = APIRouter(tags=["saved-views"])
     record_refusal = refusal_recorder(verify_token)
 
-    def _view_payload(view: Any) -> dict[str, Any]:
+    def _view_payload(
+        view: Any, *, full: bool, check: Callable[[], None] | None = None
+    ) -> dict[str, Any]:
         from novafabric.views import view_hash
+        from novafabric.views.model import view_definition
 
         state, reason = dashboard_state(view)
-        return {
+        document = view.to_document()  # JSON values only, unlike ``view.query``
+        payload = {
             "view_id": view.view_id,
             "name": view.name,
             "description": view.description,
             "tags": view.tags or [],
-            "query": view.query,
+            "query": document["query"],
             "created_at": view.created_at,
             "updated_at": view.updated_at,
             "view_hash": view_hash(view),
@@ -194,11 +213,26 @@ def build_saved_views_router(
             "dashboard_unavailable_reason": reason,
             "cli_equivalent": nova_command("nova view run", view.view_id),
         }
+        if full:
+            return payload
+        shown: dict[str, Any] = clean_record(payload, check=check)
+        if shown["dashboard"] != state or (state is None and shown["query"] != payload["query"]):
+            # A cleaned filter would select other runs than the view does, and
+            # the reason a query has no filter form can quote the query.
+            shown["dashboard"] = None
+            shown["dashboard_unavailable_reason"] = _FILTER_WITHHELD
+        display = {"display": document.get("display")}
+        if (
+            not shows_all(view_definition(document), shown, check=check)
+            or clean_record(display, check=check) != display  # hashed, not listed
+        ):
+            shown["view_hash"] = REDACTED  # it would confirm a guess of what is withheld
+        return shown
 
     @router.get(
         "/api/views",
         operation_id="dashboardListSavedViews",
-        responses={200: {"model": ViewsListResponse}},
+        responses={200: {"model": ViewsListResponse}, 504: {"description": _TOO_SLOW}},
         response_model=None,
         dependencies=[Depends(verify_token)],
     )
@@ -209,9 +243,23 @@ def build_saved_views_router(
         views, warnings = await asyncio.to_thread(list_views, base, most=MAX_LISTED_ROWS)
         full = full_paths(request)
         warnings = [shown_text(w, base, full=full) for w in warnings]
+        if not full:  # a warning about a file can quote what is in it
+            warnings = [clean_text(w) for w in warnings]
+        deadline = time.monotonic() + CLEANING_SECONDS
+
+        def check() -> None:
+            if time.monotonic() > deadline:
+                raise TimeoutError
+
+        try:
+            listed = await asyncio.to_thread(
+                lambda: [_view_payload(v, full=full, check=check) for v in views]
+            )
+        except TimeoutError as exc:
+            raise HTTPException(status_code=504, detail=_TOO_SLOW) from exc
         return {
             "views_dir": shown_path(base, full=full),
-            "views": [_view_payload(v) for v in views],
+            "views": listed,
             "warnings": warnings,
             "truncated": count_view_files(base) > MAX_LISTED_ROWS,
         }
@@ -300,7 +348,7 @@ def build_saved_views_router(
         return {
             "ok": True,
             "path": shown_path(path, full=full_paths(request)),
-            "view": _view_payload(load_view(view_id, base)),
+            "view": _view_payload(load_view(view_id, base), full=full_paths(request)),
         }
 
     @router.delete(

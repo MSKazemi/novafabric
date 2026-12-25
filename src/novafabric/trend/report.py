@@ -24,6 +24,7 @@ Design invariants (ADR-0131 D1–D6):
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _dist_version
@@ -44,7 +45,7 @@ from novafabric.query.model import Predicate
 from novafabric.query.parser import validate_query_object
 from novafabric.trend.errors import TrendError, TrendUsageError
 from novafabric.views.errors import ViewError
-from novafabric.views.store import load_view
+from novafabric.views.store import read_view_file, resolve_view_file
 
 TREND_SCHEMA_VERSION = "0.1.0"
 
@@ -108,11 +109,22 @@ def _time_buckets(
                 "narrow --since (or bucket by week)"
             )
         buckets.append((_bucket_label(group_by, cursor), cursor))
-        cursor += step
+        try:
+            cursor += step
+        except OverflowError as exc:
+            raise TrendUsageError(
+                f"the window reaches the last {group_by} of the calendar; use an earlier --until"
+            ) from exc
     return buckets
 
 
-def _scan_tolerant(base: Path, *, warnings: list[str]) -> tuple[IndexRows, int]:
+def _scan_tolerant(
+    base: Path,
+    *,
+    warnings: list[str],
+    name_errors: bool = True,
+    on_capsule: Callable[[Path], str | None] | None = None,
+) -> tuple[IndexRows, int]:
     """Scan every capsule under ``base``, skipping (never aborting on) bad ones.
 
     Lists the same entries :func:`novafabric.query.indexer.scan_capsule_dir`
@@ -134,11 +146,16 @@ def _scan_tolerant(base: Path, *, warnings: list[str]) -> tuple[IndexRows, int]:
         # or a directory pulled in from outside ``base`` (novafabric._capsule_fs).
         if child.is_symlink() or not child.is_dir():
             continue
+        if on_capsule is not None and (refused := on_capsule(child)) is not None:
+            skipped += 1
+            warnings.append(f"skipped capsule '{child.name}': {refused}")
+            continue
         try:
             scanned = scan_capsule(child)
         except UNUSABLE_CAPSULE_ERRORS as exc:
             skipped += 1
-            warnings.append(f"skipped unreadable capsule '{child.name}': {exc}")
+            why = f": {exc}" if name_errors else ""
+            warnings.append(f"skipped unreadable capsule '{child.name}'{why}")
             continue
         if scanned is None:
             continue
@@ -172,7 +189,12 @@ def _drop_foreign_costs(
 
 
 def _view_predicates(
-    view: str, views_dir: Path | None
+    view: str,
+    views_dir: Path | None,
+    *,
+    follow_links: bool = True,
+    most: int | None = None,
+    on_file: Callable[[], None] | None = None,
 ) -> tuple[str, tuple[Predicate, ...]]:
     """Resolve a saved view (ADR-0130) into its capsule-selection predicates.
 
@@ -181,7 +203,11 @@ def _view_predicates(
     that selection (ADR-0131 D3).
     """
     try:
-        saved = load_view(view, views_dir)
+        saved = read_view_file(
+            resolve_view_file(
+                view, views_dir, follow_links=follow_links, most=most, on_file=on_file
+            )
+        )
     except ViewError as exc:
         raise TrendError(str(exc)) from exc
     try:
@@ -199,25 +225,19 @@ def _reduce(metric: str, stat: str | None, values: list[float]) -> float | None:
     return _aggregate_values("avg", values)  # score:<name>
 
 
-def build_trend_report(
-    capsule_dir: str | Path,
+def check_trend_request(
     *,
     metric: str,
-    group_by: str = "day",
-    since: str | None = None,
-    until: str | None = None,
-    stat: str | None = None,
-    view: str | None = None,
-    views_dir: Path | None = None,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Compute a ``TrendReport`` over a local capsule directory, offline.
+    group_by: str,
+    since: str | None,
+    until: str | None,
+    stat: str | None,
+    now: datetime,
+) -> tuple[float | None, float, str | None, str, list[tuple[str, datetime]]]:
+    """Refuse a request that no capsule could answer; give its window and buckets.
 
-    Read-only end to end. Raises :class:`TrendUsageError` for an invalid
-    request (before touching any capsule) and :class:`TrendError` for runtime
-    failures (missing directory, unresolvable saved view). Per-capsule
-    problems never raise — they are tallied in ``skipped_count`` with a
-    warning (ADR-0131 D6).
+    Raises:
+        TrendUsageError: the metric, the grouping, the statistic or the window.
     """
     if not _METRIC_RE.match(metric):
         raise TrendUsageError(
@@ -233,14 +253,6 @@ def build_trend_report(
         raise TrendUsageError(
             f"unknown stat {stat!r}; expected one of {', '.join(LATENCY_STATS)}"
         )
-    resolved_stat = (stat or DEFAULT_STAT) if metric == "latency" else None
-
-    view_id: str | None = None
-    predicates: tuple[Predicate, ...] = ()
-    if view is not None:
-        view_id, predicates = _view_predicates(view, views_dir)
-
-    now = now or datetime.now(timezone.utc)
     try:
         since_epoch, until_epoch, since_iso, until_iso = resolve_time_window(
             since or DEFAULT_SINCE, until, now
@@ -263,9 +275,61 @@ def build_trend_report(
         # a pathological window is refused here, before any capsule is read.
         assert since_epoch is not None
         time_buckets = _time_buckets(group_by, since_epoch, until_epoch)
+    return since_epoch, until_epoch, since_iso, until_iso, time_buckets
+
+
+def build_trend_report(
+    capsule_dir: str | Path,
+    *,
+    metric: str,
+    group_by: str = "day",
+    since: str | None = None,
+    until: str | None = None,
+    stat: str | None = None,
+    view: str | None = None,
+    views_dir: Path | None = None,
+    now: datetime | None = None,
+    follow_view_links: bool = True,
+    name_errors: bool = True,
+    on_capsule: Callable[[Path], str | None] | None = None,
+    view_files_most: int | None = None,
+    on_view_file: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Compute a ``TrendReport`` over a local capsule directory, offline.
+
+    Read-only end to end. Raises :class:`TrendUsageError` for an invalid
+    request (before touching any capsule) and :class:`TrendError` for runtime
+    failures (missing directory, unresolvable saved view). Per-capsule
+    problems never raise — they are tallied in ``skipped_count`` with a
+    warning (ADR-0131 D6).
+
+    A server passes ``follow_view_links=False``, ``name_errors=False`` (a warning then
+    names a capsule and not why, which can hold a path) and *on_capsule*, which is
+    called with each capsule before it is read: it may raise to stop the scan, or give
+    a sentence that says why this capsule is left out. A view named by its ``name`` is
+    looked for in at most *view_files_most* files, with *on_view_file* before each.
+    """
+    now = now or datetime.now(timezone.utc)
+    since_epoch, until_epoch, since_iso, until_iso, time_buckets = check_trend_request(
+        metric=metric, group_by=group_by, since=since, until=until, stat=stat, now=now
+    )
+    resolved_stat = (stat or DEFAULT_STAT) if metric == "latency" else None
+
+    view_id: str | None = None
+    predicates: tuple[Predicate, ...] = ()
+    if view is not None:
+        view_id, predicates = _view_predicates(
+            view,
+            views_dir,
+            follow_links=follow_view_links,
+            most=view_files_most,
+            on_file=on_view_file,
+        )
 
     warnings: list[str] = []
-    rows, skipped = _scan_tolerant(Path(capsule_dir), warnings=warnings)
+    rows, skipped = _scan_tolerant(
+        Path(capsule_dir), warnings=warnings, name_errors=name_errors, on_capsule=on_capsule
+    )
     index = QueryIndex.build(rows)
     try:
         call_rows = index.fetch_calls(predicates, since_epoch, until_epoch)

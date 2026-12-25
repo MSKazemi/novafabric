@@ -39,6 +39,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
+from novafabric._counts import MISSING_COUNTS_FIELD
 from novafabric.serve.aggregates import (
     AggregateCondition,
     AggregateVerdict,
@@ -198,13 +199,16 @@ def build_analytics_router(
             )
 
         from novafabric.registry.runs_cache import (  # noqa: PLC0415
-            _window_where as window_where,
-        )
-        from novafabric.registry.runs_cache import (  # noqa: PLC0415
+            MISSING_COUNTS_SQL,
+            MODEL_COUNT_SQL,
+            TOOL_COUNT_SQL,
             aggregate_runs_daily,
             capsule_paths_in_window,
             durations_by_bucket,
             widen_page_cache,
+        )
+        from novafabric.registry.runs_cache import (  # noqa: PLC0415
+            _window_where as window_where,
         )
 
         def _connect() -> sqlite3.Connection:
@@ -239,7 +243,8 @@ def build_analytics_router(
                         f"""
                         SELECT COUNT(*), MAX(created_at),
                                SUM(CASE WHEN {_FAILED_STATUSES_SQL} THEN 1 ELSE 0 END),
-                               SUM(model_call_count), SUM(tool_call_count),
+                               SUM({MODEL_COUNT_SQL}), SUM({TOOL_COUNT_SQL}),
+                               SUM({MISSING_COUNTS_SQL}),
                                SUM(duration_ms), SUM(duration_ms * duration_ms),
                                MAX(duration_ms)
                         FROM runs_cache WHERE {where_sql}
@@ -285,6 +290,8 @@ def build_analytics_router(
                     "duration_ms_p95": _percentile(bucket_durations, 0.95),
                     "duration_ms_max": row["duration_ms_max"],
                 }
+                if row[MISSING_COUNTS_FIELD]:
+                    entry[MISSING_COUNTS_FIELD] = row[MISSING_COUNTS_FIELD]
                 buckets.append(entry)
                 totals["run_count"] += entry["run_count"]
                 totals["failed_count"] += entry["failed_count"]
@@ -327,6 +334,9 @@ def build_analytics_router(
         if small:
             notes["small_sample_buckets"] = small
             notes["min_percentile_samples"] = MIN_PERCENTILE_SAMPLES
+        missing_counts = sum(b.get(MISSING_COUNTS_FIELD, 0) for b in result["buckets"])
+        if missing_counts:
+            notes[MISSING_COUNTS_FIELD] = missing_counts
         missing_duration = sum(b["run_count"] - b["duration_samples"] for b in result["buckets"])
         if missing_duration:
             # Absent durations are skipped by the percentiles, never counted as 0.

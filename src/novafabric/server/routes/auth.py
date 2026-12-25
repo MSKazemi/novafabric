@@ -55,6 +55,22 @@ _DC_LOCK = threading.Lock()
 _DC_TTL = 300
 _INTERVAL = 5
 
+# Longest value taken from a request body: these are kept in memory, written to
+# the audit log and repeated in answers.
+_MAX_FIELD_CHARS = 2048
+
+
+def _bounded_text(field: str, value: object) -> str:
+    """*value* as text; 400 when it is too long or has no UTF-8 form."""
+    text = str(value)
+    if len(text) > _MAX_FIELD_CHARS:
+        raise BadRequestError(f"{field} is longer than {_MAX_FIELD_CHARS} characters")
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise BadRequestError(f"{field} is not valid Unicode text") from None
+    return text
+
 
 def _sign_in_id(device_code: str) -> str:
     """What the records of one device sign-in share. It does not give the code back."""
@@ -77,7 +93,7 @@ async def issue_device_code(body: dict[str, Any]) -> dict[str, Any]:
 
     Request body: ``{"server_url": "http://..."}`` (optional).
     """
-    server_url = str(body.get("server_url", "http://localhost:7433"))
+    server_url = _bounded_text("server_url", body.get("server_url", "http://localhost:7433"))
     device_code = str(uuid.uuid4())
     user_code = _generate_user_code()
     verification_uri = f"{server_url.rstrip('/')}/v0/auth/approve"
@@ -180,9 +196,12 @@ async def approve_device_code(body: dict[str, Any]) -> dict[str, Any]:
             "roles": ["reader"]
         }
     """
-    user_code = str(body.get("user_code", ""))
-    subject = str(body.get("subject", "device-user"))
-    roles = [str(r) for r in body.get("roles", ["reader"])]
+    user_code = _bounded_text("user_code", body.get("user_code", ""))
+    subject = _bounded_text("subject", body.get("subject", "device-user"))
+    sent_roles = body.get("roles", ["reader"])
+    if not isinstance(sent_roles, list) or len(sent_roles) > len(_VALID_ROLES):
+        raise BadRequestError(f"roles must be a list of at most {len(_VALID_ROLES)} roles")
+    roles = [_bounded_text("role", r) for r in sent_roles]
 
     if not user_code:
         raise BadRequestError("user_code is required")

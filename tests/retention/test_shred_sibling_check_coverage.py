@@ -456,6 +456,40 @@ def _while_it_runs(monkeypatch: pytest.MonkeyPatch, happens: Callable[[], object
     monkeypatch.setattr(cli_retention, "worm_hold", judge)
 
 
+_POLICY_FILE_CHANGES: dict[str, Callable[[Path], object]] = {
+    **{
+        name: lambda c, old=old, new=new: _edit(_policy_file(c), old, new)
+        for name, (old, new, _) in _POLICY_CHANGES.items()
+    },
+    "unreadable": lambda c: _policy_file(c).write_text("bindings: [\n"),
+    "gone": lambda c: _policy_file(c).unlink(),
+    "a second copy": lambda c: _second_policy(c),
+}
+
+
+def _second_policy(capsules: Path) -> None:
+    """A copy in the working directory, which the delete gates read too."""
+    copy = Path.cwd() / ".novafabric" / "registries" / "reg" / "retention-policy.yaml"
+    copy.parent.mkdir(parents=True)
+    copy.write_text(_policy_file(capsules).read_text())
+
+
+@pytest.mark.parametrize("change", sorted(_POLICY_FILE_CHANGES))
+def test_a_policy_that_changes_while_the_sweep_runs_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A binding may now hold a sibling, or cover it for longer: the plan no longer says."""
+    _capsule(capsules, "run-two")
+    _while_it_runs(monkeypatch, lambda: _POLICY_FILE_CHANGES[change](capsules))
+    _apply("--yes")
+
+    assert _key_is_live(capsules)
+    reasons = _reasons()
+    assert {outcome for outcome, _ in reasons.values()} == {"skipped"}
+    why = reasons["run-dev"][1] or ""
+    assert why.startswith(("retention_policy_changed", "retention_policy_unavailable")), why
+
+
 @pytest.mark.parametrize("env", ["prod", "dev"])
 def test_a_capsule_that_arrives_while_the_sweep_runs_keeps_the_key(
     capsules: Path, monkeypatch: pytest.MonkeyPatch, env: str

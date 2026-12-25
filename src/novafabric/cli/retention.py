@@ -76,11 +76,13 @@ from novafabric.retention.models import (
 )
 from novafabric.retention.sweep import (
     MANIFEST_YAML,
+    NO_LONGER_DUE,
     CapsuleInventory,
     HoldContext,
     UnreadableCapsule,
     arrived_since,
     capture_exclusion_notice,
+    changed_since_planned,
     enumerate_capsules,
     folder_marks,
     load_bindings,
@@ -100,7 +102,11 @@ from novafabric.retention.worm_state import (
     worm_db_paths,
     worm_hold,
 )
-from novafabric.storage._retention import RetentionPolicy, RetentionPolicyFileError
+from novafabric.storage._retention import (
+    RetentionPolicy,
+    RetentionPolicyFileError,
+    read_policy_text,
+)
 
 console = Console(emoji=False)
 
@@ -287,7 +293,10 @@ def _read_active_hold_ids(
 
 
 def _apply_time_hold_check(
-    registry: str, locations: HoldLocations, worm_db: Optional[Path]  # noqa: UP045
+    registry: str,
+    locations: HoldLocations,
+    worm_db: Optional[Path],  # noqa: UP045
+    policy_changed: Callable[[], Optional[str]],  # noqa: UP045
 ) -> Callable[[PlannedDecision], Optional[str]]:  # noqa: UP045
     """Re-read holds, WORM locks and ``deletion_mode`` right before each action (ADR-0134 D4).
 
@@ -301,6 +310,11 @@ def _apply_time_hold_check(
     invalid skips it as ``retention_policy_unavailable`` (the plan applies the
     same rule, :func:`_read_deletion_rules`). *locations* are the ones the plan was
     read from: storage that has gone away since then holds every item left.
+
+    Before a ``purge`` or ``expire-metadata``, *policy_changed* (see
+    :func:`_policy_change_check`) is asked for what the plan read in the bindings,
+    and the capsule is read again. A ``crypto-shred`` has its own checks: the
+    second plan and :func:`_shred_time_check`.
     """
     from novafabric.retention.holds import active_hold_ids
 
@@ -323,9 +337,73 @@ def _apply_time_hold_check(
         lock = worm_hold(locks, item.item_id, item.path, now=datetime.now(tz=timezone.utc))
         if lock is not None:
             return lock.reason(item.item_id)
+        if decision.action is RetentionAction.CRYPTO_SHRED:
+            return None
         if decision.action is RetentionAction.PURGE:
-            return _purge_refused_now(registry, locations, decision.item.created_at)
-        return None
+            refused = _purge_refused_now(registry, locations, decision.item.created_at)
+            if refused is not None:
+                return refused
+        changed = policy_changed()
+        if changed is None and changed_since_planned(decision.item):
+            changed = NO_LONGER_DUE
+        return changed
+
+    return check
+
+
+def _policy_texts(registry: str, locations: HoldLocations) -> list[tuple[Path, str]]:
+    """Every copy of the registry's retention policy, as it reads now.
+
+    Raises:
+        RegistryStateUnreadableError, OSError, ValueError: a copy cannot be looked for
+            or read.
+    """
+    paths = retention_policy_paths(registry, extra_roots=locations)
+    return [(path, read_policy_text(path)) for path in paths]
+
+
+def _policy_change_check(
+    registry: str, locations: HoldLocations
+) -> Callable[[], Optional[str]]:  # noqa: UP045
+    """Why the policy stops what a sweep has not destroyed yet, or None.
+
+    A binding added or changed while the sweep runs can hold an item, or cover it for
+    longer, and only a new plan can say which. So any change of a policy copy since this
+    call stops everything that is left, as does a copy that cannot be read. Make it
+    before the plan it guards.
+    """
+    try:
+        planned: Optional[list[tuple[Path, str]]] = _policy_texts(registry, locations)  # noqa: UP045
+    except (RegistryStateUnreadableError, OSError, ValueError):
+        planned = None  # never equal: the plan after this refuses such a policy
+
+    def changed() -> Optional[str]:  # noqa: UP045
+        try:
+            if _policy_texts(registry, locations) == planned:
+                return None
+        except Exception as exc:  # noqa: BLE001 — fail closed, never destroy on doubt
+            return f"{POLICY_UNAVAILABLE}: {exc}"
+        return "retention_policy_changed: run the command again to plan with the policy as it is"
+
+    return changed
+
+
+def _shred_time_check(
+    registry: str, locations: HoldLocations, worm_db: Optional[Path]  # noqa: UP045
+) -> Callable[[list[PlannedDecision]], dict[str, str]]:
+    """The last look before a key is destroyed: the WORM locks, then the policy.
+
+    See :func:`_policy_change_check`: make this before the plan it guards, too.
+    """
+    locked = _shred_time_lock_check(locations, worm_db)
+    changed = _policy_change_check(registry, locations)
+
+    def check(decisions: list[PlannedDecision]) -> dict[str, str]:
+        held = locked(decisions)
+        if held:
+            return held
+        why = changed()
+        return {} if why is None else {d.item.item_id: why for d in decisions}
 
     return check
 
@@ -629,7 +707,8 @@ def _build_plan(
 ) -> _Sweep:
     """Read policy, holds, locks and capsules, and plan the sweep.
 
-    *locations*: those of an earlier plan, when this one is made to check it.
+    *locations*: ones made before this call, so that what a caller read from them, or
+    an earlier plan did, is checked against the same places.
     """
     # Before anything else is read: what goes away from here on refuses.
     if locations is None:
@@ -882,10 +961,15 @@ def apply_cmd(
     capsule before its retention date (recorded `skipped: worm_hold`), and a
     legal hold placed with `nova hold` or through `POST /api/holds` holds every
     item. A lock or hold of any other registry also stops every purge and
-    crypto-shred it covers. Both are read again right before each action, and so
-    is, before a key is destroyed, any capsule whose directory is new or
-    replaced, or had a file added, removed or replaced. The policy, new seals and
-    a file written in place are not read again for a crypto-shred under way.
+    crypto-shred it covers. Both are read again right before each action. So are
+    the policy copies: after any change since the run began, the bindings too,
+    nothing more is done (`skipped: retention_policy_changed`); run the command
+    again. A crypto-shred instead takes a change made at its confirmation prompt
+    into a new plan. A purge or expire-metadata reads its capsule again as well
+    (`skipped: no_longer_due` when it reads differently). Before a key is
+    destroyed, so is any capsule whose directory is new or replaced, or had a
+    file added, removed or replaced. New seals and a file written in place are
+    not read again for a crypto-shred under way.
     Idempotent and fail-safe: re-runs are no-ops; a per-item failure is
     recorded `error` and the sweep continues.
 
@@ -953,8 +1037,11 @@ def apply_cmd(
     require_directory(capsule_dir, "--capsule-dir", must_exist=True)
     require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
+    locations = HoldLocations(resolved_dir)
+    policy_changed = _policy_change_check(registry, locations)  # before the plan it guards
     sweep = _build_plan(
-        registry, resolved_dir, worm_db, action, include_sealed=include_sealed
+        registry, resolved_dir, worm_db, action,
+        include_sealed=include_sealed, locations=locations,
     )
     plan = sweep.acted  # capture capsules only when the policy opts in
     due_count = sum(1 for d in plan if d.decision is Decision.DUE)
@@ -996,11 +1083,13 @@ def apply_cmd(
     dek_store: DEKStore | None = None
     marks: dict[str, tuple[int, ...]] = {}
     shred_unrecorded = False  # a key is gone, and this run cannot put that on record either
+    last_look = None  # asked only before a key is destroyed
     if not dry_run and needs_shred:
         # The question can wait for hours, and a key destroyed is destroyed for good: only
         # what is due by everything as it is now, too. A capsule that is not keeps the key.
         with suppress(OSError):  # without marks every capsule is read again before each key
             marks = folder_marks(resolved_dir)  # first: what changes from here on is seen
+        last_look = _shred_time_check(registry, sweep.locations, worm_db)  # before the plan
         again = _build_plan(
             registry, resolved_dir, worm_db, action,
             include_sealed=include_sealed, locations=sweep.locations,
@@ -1034,8 +1123,10 @@ def apply_cmd(
             dek_store=dek_store,
             receipt_dir=_nova_home() / "evidence" / "erasure",
             retention_months=retention_months,
-            hold_check=_apply_time_hold_check(registry, sweep.locations, worm_db),
-            hold_check_all=_shred_time_lock_check(sweep.locations, worm_db),
+            hold_check=_apply_time_hold_check(
+                registry, sweep.locations, worm_db, policy_changed
+            ),
+            hold_check_all=last_look,
             late_capsules=lambda: arrived_since(resolved_dir, known, sweep.items),
             hold_roots=sweep.locations,
             pepper=_pii_pepper(),

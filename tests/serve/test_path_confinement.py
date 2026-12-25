@@ -169,6 +169,24 @@ def test_confine_rejects_non_string_input(tmp_path: Path, bad: Any) -> None:
         confine(bad, [tmp_path.resolve()])
 
 
+#: ``~`` of an account that does not exist: ``Path.expanduser`` raises ``RuntimeError``.
+NO_SUCH_HOME = "~nova-no-such-account/x"
+
+
+def test_confine_rejects_the_home_of_an_unknown_account(tmp_path: Path) -> None:
+    with pytest.raises(InvalidRequestPathError):
+        confine(NO_SUCH_HOME, [tmp_path.resolve()])
+
+
+def test_the_home_of_an_unknown_account_is_a_400_not_a_500(env: Env) -> None:
+    res = env.client.post(
+        "/api/capsule-migrate",
+        headers=AUTH_HEADERS,
+        json={"source": NO_SUCH_HOME, "output": "x"},
+    )
+    assert res.status_code == 400, res.text
+
+
 def test_a_non_string_path_field_is_a_400_not_a_500(env: Env) -> None:
     res = env.client.post(
         "/api/capsule-migrate", headers=AUTH_HEADERS, json={"source": 123, "output": "x"}

@@ -114,6 +114,8 @@ export default defineConfig({
     // Runs → saved views bar: the record of a saved view opens with the keyboard and without
     // a request, and every control of a view is at least 24 x 24 px.
     'dashboard-saved-view-record.spec.ts',
+    // Runs → the room the list has at laptop sizes, and where the controls above it are.
+    'dashboard-runs-room.spec.ts',
     // Evidence → Media provenance of a run: the stored record with the keyboard only, one
     // bounded read and no write, a refused read shown as that, 1440 and 390 px.
     'dashboard-provenance-record.spec.ts',

@@ -23,7 +23,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    capsule_roots_held,
+    check_capsule_root_pins,
+)
 from novafabric._safe_path import is_reserved_store_name
 from novafabric.cost.pricing_catalog import (
     load_merged_catalog,
@@ -210,6 +214,8 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
         _mark_unread(run_id, mcalls_path, tenant_id)
         raise
 
+    # A held capsule that changed while it was read: nothing of it is sent.
+    check_capsule_root_pins(operation="cost ingest")
     client = _get_client()
     _clear_unread(client, run_id, tenant_id)
 
@@ -376,11 +382,17 @@ def ingest_all_capsules(
 
     results: dict[str, int] = {}
     for capsule_dir in sorted(capsules_root.iterdir()):
-        if not capsule_dir.is_dir() or is_reserved_store_name(capsule_dir.name):
+        # A scan never lists a linked entry (novafabric._capsule_fs).
+        if (
+            capsule_dir.is_symlink()
+            or not capsule_dir.is_dir()
+            or is_reserved_store_name(capsule_dir.name)
+        ):
             continue
         run_id = capsule_dir.name
         try:
-            n = ingest_capsule(run_id, capsule_dir, tenant_id=tenant_id)
+            with capsule_roots_held(capsule_dir):
+                n = ingest_capsule(run_id, capsule_dir, tenant_id=tenant_id)
             results[run_id] = n
         except Exception as exc:
             log.warning("cost: failed to ingest run %s: %s", run_id, exc)

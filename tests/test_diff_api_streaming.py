@@ -4,7 +4,8 @@ The response of a long comparison is large (95 MB at 100,000 calls per run), and
 building it as one ``bytes`` object added to the server's peak memory. The body
 is now produced piece by piece. Nothing a client can see may change: the bytes,
 the length and type headers, and the status of every refusal, including a value
-that cannot be serialized, which must still fail before the first byte.
+that cannot be serialized, which must still fail before the first byte. Half a
+surrogate pair, as a capsule file can hold, is sent as U+FFFD.
 """
 
 from __future__ import annotations
@@ -18,11 +19,17 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
+from pydantic_core import PydanticSerializationError
 
 from novafabric.diff._engine import DiffEngine
 from novafabric.serve.app import create_app
 from novafabric.serve.capsule_loader import load_full_capsule
-from novafabric.serve.json_stream import BATCH_ITEMS, CHUNK_BYTES, iter_json
+from novafabric.serve.json_stream import (
+    BATCH_ITEMS,
+    CHUNK_BYTES,
+    iter_json,
+    streamed_json_response,
+)
 
 TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
@@ -230,13 +237,20 @@ def test_refusals_keep_their_status(tmp_path: Path) -> None:
         assert client.get(url, headers=HEADERS).status_code == 422
 
 
-def test_a_value_that_cannot_be_serialized_fails_before_the_first_byte(tmp_path: Path) -> None:
-    """Late in a long body, so that a plain stream would already have answered 200."""
+def test_a_surrogate_late_in_a_long_body_is_sent_as_u_fffd(tmp_path: Path) -> None:
     runs = tmp_path / "runs"
     tools = [_tool(i) for i in range(1500)]
     _capsule(runs, "run-a", tools=_lines(tools))
     _capsule(runs, "run-b", tools=_lines(tools + [_tool(1500, tool_name="\ud800")]))
     with TestClient(_app(tmp_path), raise_server_exceptions=False) as client:
         res = client.get("/api/diff?run_a=run-a&run_b=run-b", headers=HEADERS)
-    assert res.status_code == 500
-    assert not res.content.startswith(b'{"run_a_id"')
+    assert res.status_code == 200
+    assert int(res.headers["content-length"]) == len(res.content)
+    assert "\ufffd" in res.text and res.json()["run_a_id"] == "run-a"
+
+
+def test_a_value_that_cannot_be_serialized_fails_before_the_first_byte() -> None:
+    """Late in a long body: it raises before there is a response to send."""
+    content = {"run_a_id": "run-a", "report": ["x"] * 100_000 + [object()]}
+    with pytest.raises(PydanticSerializationError):
+        asyncio.run(streamed_json_response(content))

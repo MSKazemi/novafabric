@@ -67,4 +67,4 @@ For a workload started through Run:ai, see the
 [comparison with the Run:ai records](../integrations/runai.md#compared-with-the-kubernetes-audit-log).
 No check compares the two statements.
 
-Limits: audit log 64 MiB and 50,000 lines (1 MiB each), trace 16 MiB. Split larger exports.
+Limits: audit log 64 MiB and 50,000 lines (1 MiB each), trace 16 MiB, 100,000 spans and 1,000,000 list items. Split larger exports.

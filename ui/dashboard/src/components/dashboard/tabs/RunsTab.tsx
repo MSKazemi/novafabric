@@ -34,6 +34,7 @@ import { useFilteredRuns } from './runs/useFilteredRuns';
 import { useRunDetail } from './runs/useRunDetail';
 import ContentSearchEntry from './runs/ContentSearchEntry';
 import { useRunFocus } from './runs/useRunFocus';
+import { useRunsOverview } from './runs/RunsOverview';
 import { useUrlState, URL_STATE_CHANGED, writeUrlParams, type HistoryMode } from '../../../lib/useUrlState';
 import type { DiffPair } from '../../../lib/diffUrlState';
 import { ignoreSingleKeyShortcut, isTypingTarget, modalDialogOpen } from '../../../lib/shortcuts';
@@ -401,6 +402,31 @@ export default function RunsTab({
     ? null
     : listState.whole ? 'hidden' : 'not-loaded';
 
+  const overview = useRunsOverview(selected !== null, (
+    <>
+      <AggregateStrip
+        since={since}
+        until={until}
+        filterText={filterText}
+        statusFilter={statusFilter}
+        search={search}
+        refreshTick={refreshTick}
+      />
+      {/* #268 — failed runs first, asked of the server, whatever page is loaded.
+          Only for the plain list: a status chip or a filter already is the selection. */}
+      {!filterActive && statusFilter === 'all' && (
+        <FailedRunsStrip
+          search={search}
+          since={since}
+          until={until}
+          refreshTick={refreshTick}
+          selectedId={selected?.run_id ?? null}
+          onOpen={r => openRun(r)}
+        />
+      )}
+    </>
+  ));
+
   if (error && runs === null) return <LoadError variant="bordered" what="the runs list" error={error} onRetry={refresh} />;
   if (runs === null) return <Loading />;
 
@@ -447,6 +473,7 @@ export default function RunsTab({
           filterText={filterText}
           filterScope={scope}
           applyFilter={(f, sc) => { setFilterText(f); setRawScope(parseScope(sc)); }}
+          contentSearch={<ContentSearchEntry onOpenRun={id => openRun(runs.find(r => r.run_id === id) ?? stubRun(id))} />}
           filterBar={
             <FilterBar
               value={filterText}
@@ -460,27 +487,7 @@ export default function RunsTab({
             />
           }
         />
-        <ContentSearchEntry onOpenRun={id => openRun(runs.find(r => r.run_id === id) ?? stubRun(id))} />
-        <AggregateStrip
-          since={since}
-          until={until}
-          filterText={filterText}
-          statusFilter={statusFilter}
-          search={search}
-          refreshTick={refreshTick}
-        />
-        {/* #268 — failed runs first, asked of the server, whatever page is loaded.
-            Only for the plain list: a status chip or a filter already is the selection. */}
-        {!filterActive && statusFilter === 'all' && (
-          <FailedRunsStrip
-            search={search}
-            since={since}
-            until={until}
-            refreshTick={refreshTick}
-            selectedId={selected?.run_id ?? null}
-            onOpen={r => openRun(r)}
-          />
-        )}
+        {overview.column}
         {truncation && !filterActive && (
           <p
             role="status"
@@ -552,7 +559,9 @@ export default function RunsTab({
         selectedEventKey={eventParam}
         onSelectEvent={selectEvent}
         onInvestigate={onInvestigate}
+        overview={overview.beside}
       />
+      {overview.portal}
 
       {/* v0.46.0 parity panels — span both grid columns, below the runs table area */}
       <div className={`${selected ? 'max-lg:hidden ' : ''}min-w-0 lg:col-span-2 space-y-4`}>

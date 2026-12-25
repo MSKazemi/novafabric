@@ -11,6 +11,7 @@ Everything here reads capsules; nothing writes them (one capsule, one writer).
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -141,8 +142,16 @@ def _calls_without_total(capsule_dir: Path) -> int:
     )
 
 
-def _resolve_one(member: MemberRun, session_dir: Path, capsule_base: Path | None) -> ResolvedMember:
-    candidates, digest = _candidate_dirs(member, session_dir, capsule_base)
+def _resolve_one(
+    member: MemberRun,
+    session_dir: Path,
+    capsule_base: Path | None,
+    locate: Callable[[MemberRun], list[Path]] | None = None,
+) -> ResolvedMember:
+    if locate is None:
+        candidates, digest = _candidate_dirs(member, session_dir, capsule_base)
+    else:
+        candidates, digest = locate(member), parse_capsule_ref(member.capsule_ref)[1]
     found: Path | None = None
     matched = False
     for candidate in candidates:
@@ -203,6 +212,8 @@ def resolve_members(
     manifest: SessionManifest,
     root: Path | None = None,
     capsule_base: Path | None = None,
+    *,
+    locate: Callable[[MemberRun], list[Path]] | None = None,
 ) -> list[ResolvedMember]:
     """Locate every member capsule of *manifest*, in sequence order.
 
@@ -211,12 +222,26 @@ def resolve_members(
     up as ``<capsule_base>/<run_id>``, and finally as the bundle-imported
     ``<session_dir>/capsules/<run_id>``. Missing/tampered members are reported,
     never raised.
+
+    *locate* replaces those places, for a caller that must not follow a recorded
+    location: it gives the directories that may hold a member.
     """
     session_dir = session_manifest_path(manifest.session_id, root).parent
     return [
-        _resolve_one(member, session_dir, capsule_base)
+        _resolve_one(member, session_dir, capsule_base, locate)
         for member in sorted(manifest.member_runs, key=lambda m: m.sequence)
     ]
+
+
+def session_record(
+    manifest: SessionManifest, resolved: list[ResolvedMember]
+) -> dict[str, Any]:
+    """What ``nova session show --json`` prints."""
+    return {
+        "session": manifest.to_json_dict(),
+        "members": [r.model_dump(exclude_none=True) for r in resolved],
+        "stats": session_stats(resolved).model_dump(exclude_none=True),
+    }
 
 
 def session_stats(resolved: list[ResolvedMember]) -> SessionStats:

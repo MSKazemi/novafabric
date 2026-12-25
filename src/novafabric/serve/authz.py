@@ -195,7 +195,7 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 257 entries at the time of writing: 179 ``read``,
+# router prefixes included. 265 entries at the time of writing: 187 ``read``,
 # 33 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
@@ -382,6 +382,11 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     # The console's read operations (`nova serve --console-read`, experimental). Each
     # entry repeats the scope declared in serve/console_read.py; the router refuses to be
     # built when the two differ.
+    ("POST", "/api/console/read/search"): Scope.read,
+    ("POST", "/api/console/read/session-show"): Scope.read,
+    ("POST", "/api/console/read/view-show"): Scope.read,
+    ("POST", "/api/console/read/trend"): Scope.read,
+    ("POST", "/api/console/read/mcp-card-show"): Scope.read,
     ("POST", "/api/console/read/annotate-queue-list"): Scope.read,
     ("POST", "/api/console/read/consent-verify"): Scope.read,
     ("POST", "/api/console/read/eval-score-config-list"): Scope.read,
@@ -407,6 +412,9 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/console/read/embodied-sim2real-verify"): Scope.read,
     ("POST", "/api/console/read/embodied-teleop-list"): Scope.read,
     ("POST", "/api/console/read/embodied-timing-show"): Scope.read,
+    ("POST", "/api/console/read/safety-control-show"): Scope.read,
+    ("POST", "/api/console/read/safety-signal-list"): Scope.read,
+    ("POST", "/api/console/read/safety-tripwire-list"): Scope.read,
     # ADR-0235/0236 Dashboards view: list/show/export the user's own widget
     # files and run a widget's stored, DSL-validated query. Nothing is written.
     # ADR-0232 D4: saved views are the ADR-0130 `nova view` files. Writes change
@@ -792,8 +800,12 @@ def build_authz_dependency(server_token: str) -> Callable[..., Any]:
             # that every mounted WebSocket route rejects a missing or wrong token.
             return
 
+        from novafabric._route_params import plain_template
+
         route = scope.get("route")
         path = getattr(route, "path", None)
+        if path is not None:
+            path = plain_template(path)
         method = str(scope.get("method", "")).upper()
 
         candidate = extract_bearer(authorization) or t

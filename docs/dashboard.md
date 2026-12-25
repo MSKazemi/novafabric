@@ -140,7 +140,7 @@ cannot serve sample data: sample mode exists only in the dashboard.
 
 The Commands tab has one form for each `nova` command. It writes a command line that you copy and run in
 your own terminal. It runs nothing, with one exception: on a server started with `--console-read`, the forms
-of twenty-five read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
+of thirty-three read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
 *(experimental)*.
 
 - **A missing value blocks Copy.** While a required argument, a required option or the command to capture
@@ -246,6 +246,25 @@ What is deliberately *not* in the URL: the half-finished Compare selection (ADR-
 checkboxes, unsubmitted filter text, and the *Replay result* view (it shows a result
 produced in your session, so a link to it would open on nothing).
 
+### Where the Runs controls are *(experimental)*
+
+The list column keeps its controls short, so that the runs are on screen: at 1280 x 720 and
+1440 x 768 at least five rows show without scrolling.
+
+| Control | Where it is |
+|---|---|
+| Search box, **Search inside runs** | top of the list column; the button is on the line under the box |
+| Filter bar and scope, status chips, sort | under the search box, in that order |
+| Date range (**From**, **To**) and saved views | behind **More filters**, beside the sort list |
+| Run aggregates and **Failed runs first** | from 1024 px wide with no run open: in the pane beside the list. Below 1024 px, or with a run open: behind **Failed runs and aggregates**, above the list |
+
+**More filters** starts closed. It opens by itself when a date comes into use (a link with
+`since` or `until`, a saved view, Back) and stays as you leave it; this browser remembers
+whether you opened or closed it. Closed while a date is on, it leaves the date on screen with
+**Clear dates**. **Failed runs and aggregates** starts closed on each visit to the Runs view. Both
+buttons work with the keyboard. In the tab order, the pane beside the list comes after the
+list. Covered by `tests/e2e/dashboard-runs-room.spec.ts`.
+
 ### Filter bar *(experimental — ADR-0232 D1/D3, ADR-0233)*
 
 Under the Runs search box. Type terms, press **Enter** to apply (a line under each of the two
@@ -276,7 +295,8 @@ status:error asset:"my agent"     # terms are ANDed; quote values with spaces
   `tree` scope the tree is also reported as partial.
 - While a filter is applied it owns the list: free-text search and the status chips are
   disabled (use `status:` in the bar). The date window still applies.
-- **Saved views are `nova view` files** (ADR-0232 D4, experimental). "Save current as" writes
+- **Saved views are `nova view` files** (ADR-0232 D4, experimental). They are behind
+  [**More filters**](#where-the-runs-controls-are-experimental). "Save current as" writes
   an ADR-0130 view that `nova view show` and `nova view run` read, into the same directory
   (`$NOVAFABRIC_VIEWS_DIR` or `./.novafabric/views`), through the same fail-closed parser;
   there is no second store. What is saved: the filter bar's predicates (the status chip
@@ -299,7 +319,10 @@ status:error asset:"my agent"     # terms are ANDed; quote values with spaces
 API (all `read` scope, token required): `GET /api/filter/parse?f=`,
 `GET /api/filter/runs?f=&scope=&since=&until=&limit=`, `GET /api/filter/suggest?dimension=&since=`.
 Saved views: `GET /api/views` (`read`), `POST /api/views` and `DELETE /api/views/{view_id}`
-(`operate`, audited).
+(`operate`, audited). Below `admin` the text of a view is cleaned of what looks like a secret, an
+e-mail address or a whole path ([API reference](api-reference.md#console-read-operations-experimental),
+"Sessions and saved views below `admin`"), and a view whose filter was changed by that is listed
+but cannot be applied. Its hash then reads `[REDACTED]`.
 
 ### Dashboards view *(experimental — ADR-0235 / ADR-0236)*
 
@@ -374,7 +397,8 @@ First slice of the failure-first Run Explorer. Everything here reads what the se
 already serves (`GET /api/runs/search`, `GET /api/runs/{id}`); nothing is replayed, verified
 or written.
 
-- **Failed runs first.** Above the run list, *Failed runs first* lists the newest runs whose
+- **Failed runs first.** *Failed runs first* (beside the run list, or behind a button in its
+  column: [where](#where-the-runs-controls-are-experimental)) lists the newest runs whose
   status is `failure`, `error` or `aborted`, asked of the server with the list's own search and date
   window, so they show up whatever page of the list is loaded. The counts are the server's
   `total_approx` and read "about N". Runs with status `partial` are not counted
@@ -1267,7 +1291,7 @@ alert feeds in server mode, linking an alert to the exact event inside a run, an
 ids to an existing incident.
 
 ### Search inside runs *(experimental — ADR-0204)*
-The Runs list has a **Search inside runs** button. It opens a panel that searches the text
+A **Search inside runs** button sits under the search box of the Runs list. It opens a panel that searches the text
 that runs stored, as `nova search <text>` does: model calls, tool calls, the trace and the
 run record, as stored. The search box of the list itself still matches run ids and commands
 only. The panel reads `GET /api/runs/search?scope=content`; it sends nothing before you
@@ -1325,7 +1349,8 @@ computable — instead of returning a zero or a partial total.
 - The ClickHouse branch of `/api/cost/report` does not read pricing coverage
   (`pricing_coverage_checked: false` in the notes); `/api/runs/cost-summary` does.
 
-**The Runs aggregate strip** sits above the run list: one bar per day over the current date
+**The Runs aggregate strip** ([where it is](#where-the-runs-controls-are-experimental)) shows one
+bar per day over the current date
 window, with a runs / failed / p95 toggle and the window's totals. It sends the Runs view
 state to the server, so with a filter, status chip or search applied the strip shows the
 refusal — *the run aggregate can only be narrowed by date…* — and its toggles are disabled
@@ -3146,11 +3171,11 @@ address (`?tab=commands&cmdview=coverage&cov=cli`), so a filtered view can be sh
 you to copy. A form whose command a server can also run says so in its row: "Runs on a server started
 with --console-read (experimental)".
 
-**Run on the server (experimental).** Twenty-five read commands can run on the server and show their result
+**Run on the server (experimental).** Thirty-three read commands can run on the server and show their result
 below the form: `nova label get`, `label list`, `label history`, `label status`, `prompt get`,
 `prompt history`, `prompt diff`, `annotate queue list`, `eval score config list`, `pricing show`,
-`session list`, `view list`, `consent verify`, `hitl context verify`, `model chain verify`, `science lab verify`, `science receipt verify`, `embodied trajectory verify`, `science instrument show`, `science lab show`, `embodied odd show`, `embodied sim2real show`, `embodied sim2real verify`, `embodied teleop list`, `embodied timing show`.
-All other commands stay copy only. For a command that reads a run, pick the run in the **capsule** field or type
+`session list`, `view list`, `consent verify`, `hitl context verify`, `model chain verify`, `science lab verify`, `science receipt verify`, `embodied trajectory verify`, `science instrument show`, `science lab show`, `embodied odd show`, `embodied sim2real show`, `embodied sim2real verify`, `embodied teleop list`, `embodied timing show`, `safety control show`, `safety signal list`, `safety tripwire list`, `search`, `session show`, `view show`, `trend` and
+`mcp card show`. All other commands stay copy only. For a command that reads a run, pick the run in the **capsule** field or type
 its id: the field suggests the newest 200 runs the server lists, and the server takes no directory. When that list
 cannot be read, the form says so.
 
@@ -3168,6 +3193,7 @@ cannot be read, the form says so.
 - **The same in a terminal.** Where Run is offered, the form's command line is the command that prints the
   same result, and **Copy** copies it: the switch for JSON output (`--json`, or `--output-format json` for
   `nova prompt diff`) is set and cannot be cleared.
+  `nova trend` needs none: it prints JSON by itself.
 - **The result.** A list is a table, one record is a list of fields, and every result can be read as the
   raw JSON. `consent verify` and `hitl context verify` show **Passed**, **Failed** with the reason for each
   failed entry, or **Nothing to check**, then a table of the checked entries; a check that was not made

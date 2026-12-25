@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -8,7 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from novafabric._capsule_fs import iter_capsule_dirs
+from novafabric._capsule_fs import capsule_roots_held, iter_capsule_dirs
 from novafabric._paths import default_capsule_dir
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._capsule_check import (
@@ -259,19 +260,27 @@ def aibom_generate_cmd(
         skipped = 0
         sealed = 0
         failed = 0
+        # Never a linked entry: it would read, and write aibom.json, outside the store.
+        # A manifest of any kind counts, so that capsule_problem or the read names one
+        # that is a link or a special file instead of the run dropping out of the batch.
         for entry in sorted(resolved_dir.iterdir()):
-            if not entry.is_dir() or not (entry / "capsule.yaml").exists():
-                continue
-            problem = capsule_problem(entry, "nova aibom generate", seal_checked=True)
-            if problem is not None:
-                failed += 1
-                console.print(f"[yellow]⚠[/yellow] {safe(problem)}")
+            if (
+                entry.is_symlink()
+                or not entry.is_dir()
+                or not os.path.lexists(entry / "capsule.yaml")
+            ):
                 continue
             try:
-                if _generate_one(entry):
-                    written += 1
-                else:
-                    skipped += 1
+                with capsule_roots_held(entry):
+                    problem = capsule_problem(entry, "nova aibom generate", seal_checked=True)
+                    if problem is not None:
+                        failed += 1
+                        console.print(f"[yellow]⚠[/yellow] {safe(problem)}")
+                        continue
+                    if _generate_one(entry):
+                        written += 1
+                    else:
+                        skipped += 1
             except _HeldError as exc:
                 failed += 1
                 console.print(f"[yellow]⚠[/yellow] {safe(entry.name)}: {safe(exc.message)}")
@@ -286,6 +295,8 @@ def aibom_generate_cmd(
             f"{written} written, {skipped} skipped (already present), "
             f"{sealed} sealed (not written), {failed} failed."
         )
+        if linked := _count_linked_capsules(resolved_dir):
+            console.print(f"[dim]{safe(linked)} linked capsule(s) not followed.[/dim]")
         if sealed:
             console.print(
                 "[dim]A sealed capsule takes no new file. Export its AI-BOM outside it: "

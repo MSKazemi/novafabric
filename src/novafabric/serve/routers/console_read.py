@@ -62,6 +62,7 @@ MAX_BODY_BYTES: Final = 64 * 1024
 MAX_IN_PROGRESS: Final = 4
 
 _PATHS_SHORTENED: Final = "server paths in this result are shortened for this credential"
+_TEXT_WITHHELD: Final = "some text of this record is withheld or shortened for this credential"
 
 
 class ConsoleReadResponse(BaseModel):
@@ -131,9 +132,14 @@ def _answer(op: ReadOperation, stores: ReadStores, params: BaseModel, full: bool
     where = f"the read operation {op.id}"
     try:
         found = op.run(stores, params, op.max_rows)
-        shown = _shown(op, found.result, full=full)
+        record = found.result
+        if not full and op.for_reader is not None:
+            record = op.for_reader(stores, record)
+        shown = _shown(op, record, full=full)
         warnings = list(found.warnings)
-        if shown != found.result:
+        if record != found.result:
+            warnings.append(_TEXT_WITHHELD)
+        if shown != record:
             warnings.append(_PATHS_SHORTENED)
         body = json.dumps(
             {

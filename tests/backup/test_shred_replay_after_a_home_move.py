@@ -66,11 +66,21 @@ def _key(home: Path, subject: str = "subj") -> str | None:
     return row[0] if row else None
 
 
-def _sweep(home: Path, *runs: str, subject: str = "subj", log: str = "audit.jsonl") -> None:
-    """One ``nova retention apply`` over the capsules *runs*, which all carry *subject*."""
+def _sweep(
+    home: Path, *runs: str, subject: str = "subj", log: str = "audit.jsonl", by_id: bool = False
+) -> None:
+    """One ``nova retention apply`` over the capsules *runs*, which all carry *subject*.
+
+    They name it by HMAC, or *by_id* as ``metadata.pii_subject_id``.
+    """
     created = datetime.now(timezone.utc) - timedelta(days=1)
     items = [
-        SweepItem(item_id=run, created_at=created, pii_subject_refs=[subject_ref(PEPPER, subject)])
+        SweepItem(
+            item_id=run,
+            created_at=created,
+            pii_subject_id=subject if by_id else None,
+            pii_subject_refs=[] if by_id else [subject_ref(PEPPER, subject)],
+        )
         for run in runs
     ]
     store = DEKStore(home / "dek.db")
@@ -509,3 +519,78 @@ def test_a_record_that_a_moved_aside_log_repeats_is_replayed_once(
     assert ok and replay.ok, replay.detail
     assert "2 applied crypto-shred record(s)" in replay.detail
     assert _key(target) is None
+
+
+def _shred_twice_and_lose_the_second_record(home: Path, *, by_id: bool) -> Path:
+    """Shred, capture again, back up, shred again unlogged, sweep the capsule once more."""
+    _capture(home)
+    _sweep(home, "run-one", by_id=by_id)
+    _capture(home)
+    archive = _backup(home)
+    _sweep(home, "run-one", log="lost.jsonl", by_id=by_id)
+    _sweep(home, "run-one", by_id=by_id)
+    assert _reasons(home) == [None, "already_shredded"]
+    return archive
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["by-hmac", "by-id"])
+@pytest.mark.parametrize("home_after", ["moved", "lost"])
+def test_a_shred_that_the_log_lost_does_not_bring_its_key_back(
+    first_home: Path, monkeypatch: pytest.MonkeyPatch, home_after: str, by_id: bool
+) -> None:
+    """The later sweep found no key after the set's key was made, so that key was destroyed.
+
+    The receipt in the set is the first shred's, and on its own calls the key newer.
+    """
+    archive = _shred_twice_and_lose_the_second_record(first_home, by_id=by_id)
+    if home_after == "moved":
+        _move(first_home, "second", monkeypatch)
+        target = first_home.parent / "restored"
+    else:  # the host is lost, and the set is restored at the same path
+        shutil.rmtree(first_home)
+        target = first_home
+
+    ok, replay = _restore(archive, target)
+
+    assert not ok and not replay.ok, replay.detail
+    assert "found no key" in replay.detail
+    assert "newer key(s) kept" not in replay.detail
+    assert _key(target) is not None
+
+
+def test_the_other_capsule_of_a_shred_by_id_shows_a_restore_nothing(
+    first_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit the restore guide states: the receipt is of the first capsule only."""
+    _capture(first_home)
+    _sweep(first_home, "run-one", "run-two", by_id=True)
+    _capture(first_home)
+    archive = _backup(first_home)
+    _sweep(first_home, "run-one", "run-two", by_id=True, log="lost.jsonl")
+    _sweep(first_home, "run-two", by_id=True)
+    assert _reasons(first_home) == [None, "no_dek", "no_dek"]
+    target = _move(first_home, "second", monkeypatch).parent / "restored"
+
+    ok, replay = _restore(archive, target)
+
+    assert ok and replay.ok, replay.detail
+    assert _key(target) is not None
+
+
+def test_a_key_made_after_a_later_sweep_is_kept_after_a_move(
+    first_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _capture(first_home)
+    _sweep(first_home, "run-one")
+    _sweep(first_home, "run-one")
+    _capture(first_home)
+    archive = _backup(first_home)
+    newer = _key(first_home)
+    second = _move(first_home, "second", monkeypatch)
+    target = second.parent / "restored"
+
+    ok, replay = _restore(archive, target)
+
+    assert ok and replay.ok, replay.detail
+    assert "1 newer key(s) kept" in replay.detail
+    assert _key(target) == newer

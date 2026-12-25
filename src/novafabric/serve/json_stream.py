@@ -13,7 +13,10 @@ from dataclasses import fields, is_dataclass
 from typing import Any
 
 from pydantic import TypeAdapter
+from pydantic_core import PydanticSerializationError
 from starlette.responses import StreamingResponse
+
+from novafabric._utf8 import encodable
 
 #: Pieces are gathered up to this size before they are sent.
 CHUNK_BYTES = 64 * 1024
@@ -69,8 +72,15 @@ async def streamed_json_response(content: dict[str, Any]) -> StreamingResponse:
     value that cannot be serialized raises here, while the response can still
     say so, and ``Content-Length`` is sent as before. *content* must not change
     until the response has been sent.
+
+    A surrogate, which a capsule file can hold, is sent as U+FFFD: only then is
+    *content* copied.
     """
-    length = await asyncio.to_thread(_length, content)
+    try:
+        length = await asyncio.to_thread(_length, content)
+    except PydanticSerializationError:
+        content = await asyncio.to_thread(encodable, content)
+        length = await asyncio.to_thread(_length, content)
     return StreamingResponse(
         iter_json(content),
         media_type="application/json",

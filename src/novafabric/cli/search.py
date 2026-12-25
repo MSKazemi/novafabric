@@ -21,40 +21,18 @@ from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, registry_db_path
 from novafabric.cli._path_arg import require_local_path, require_sqlite_database
 from novafabric.query.content_index import (
-    SNIPPET_MARKERS,
     ContentIndexUnavailableError,
     ContentSearchError,
     EmptyQueryError,
     PartialRuns,
-    RunContentHits,
     has_indexed_runs,
     partly_indexed_runs,
     reindex,
     search_content,
+    search_record,
 )
 
 _STREAMS = "model-call-messages|tool-call-arguments|trace|capsule-yaml"
-
-
-def _hits_to_items(hits: list[RunContentHits]) -> list[dict[str, object]]:
-    return [
-        {
-            "run_id": h.run_id,
-            "created_at": h.created_at,
-            "status": h.status,
-            "matches": [
-                {
-                    "stream": m.stream,
-                    "ref": m.ref,
-                    "line_no": m.line_no,
-                    "snippet": m.snippet,
-                }
-                for m in h.matches
-            ],
-            "matches_truncated": h.matches_truncated,
-        }
-        for h in hits
-    ]
 
 
 def _partial_runs_text(partial: PartialRuns) -> str:
@@ -229,13 +207,7 @@ def search_cmd(
         if json_output:
             typer.echo(
                 json.dumps(
-                    {
-                        "items": _hits_to_items(hits),
-                        "truncated": truncated,
-                        "snippet_markers": list(SNIPPET_MARKERS),
-                        "incomplete": partial.total > 0,
-                        "partly_indexed": partial.as_dict(),
-                    },
+                    search_record(hits, truncated, partial),
                     ensure_ascii=False,
                     indent=2,
                 )

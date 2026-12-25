@@ -36,8 +36,10 @@ from novafabric._capsule_incomplete import (
     capture_incomplete_note,
     manifest_marks_incomplete,
 )
+from novafabric._counts import stored_count
 from novafabric._decode_error import decode_utf8
 from novafabric._time_bounds import stored_time
+from novafabric._utf8 import encodable
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capsule._unseal import has_kept_seal
 from novafabric.capture.record_roles import split_model_calls
@@ -419,24 +421,33 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
 
 
 def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
+    from novafabric.registry.runs_cache import manifest_run_id  # noqa: PLC0415
+
     run_id = m.get("run_id", capsule_dir.name)
     created_at = stored_time(m.get("created_at"))
-    return {
+    named = manifest_run_id(m, capsule_dir.name)
+    if named is None:  # a surrogate is replaced below; anything else gives way to the name
+        named = run_id if isinstance(run_id, str) else capsule_dir.name
+    fields = {
         # Text, as the index stores it: a bare number here broke the text search.
-        "run_id": None if run_id is None else str(run_id),
+        "run_id": None if run_id is None else named,
         "status": m.get("status"),
         # A list or mapping is no time: one such capsule broke the sort of every list.
         "created_at": created_at if isinstance(created_at, str) else None,
         "finished_at": stored_time(m.get("finished_at")),
         "duration_ms": m.get("duration_ms"),
         "exit_code": m.get("exit_code"),
-        "model_call_count": m.get("model_call_count", 0),
-        "tool_call_count": m.get("tool_call_count", 0),
-        "mutating_tool_count": m.get("mutating_tool_count", 0),
-        "command": [str(t) for t in c] if isinstance(c := m.get("command", []), list) else c,
+        "model_call_count": stored_count(m.get("model_call_count", 0)),
+        "tool_call_count": stored_count(m.get("tool_call_count", 0)),
+        "mutating_tool_count": stored_count(m.get("mutating_tool_count", 0)),
+        "command": (
+            [str(t) for t in encodable(c)]
+            if isinstance(c := m.get("command", []), list) else c
+        ),
         "novafabric_version": m.get("novafabric_version"),
-        "capsule_path": str(capsule_dir.resolve()),
     }
+    # What no answer can carry is replaced. The path stays: it names a directory.
+    return {**encodable(fields), "capsule_path": str(capsule_dir.resolve())}
 
 
 #: The most capsules one request reads when no index answers it.
@@ -547,9 +558,24 @@ def list_run_summaries_bounded(
     return _summaries_of(dirs if cut is None else dirs[-cut.read :]), cut
 
 
+def _cannot_be_listed(capsule_dir: Path) -> bool:
+    """Whether no answer can carry the path of *capsule_dir*; the log names it.
+
+    Such a run is left out of a list, as the runs index leaves it out.
+    """
+    try:
+        capsule_dir.name.encode()
+    except UnicodeEncodeError:  # %r: the name itself cannot be written
+        _log.warning("run list: skipped %r: the directory name is not UTF-8", capsule_dir.name)
+        return True
+    return False
+
+
 def _summaries_of(dirs: list[Path]) -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
     for d in dirs:
+        if _cannot_be_listed(d):
+            continue
         try:
             m = load_capsule_manifest(d)
         except (FileNotFoundError, yaml.YAMLError):
@@ -566,16 +592,20 @@ def run_summaries_for(base: Path, run_ids: list[str]) -> list[dict[str, Any]]:
     A run id with no readable capsule is omitted rather than invented — the
     caller reports how many it asked for, so a gap is visible, not papered over.
     """
+    from novafabric.registry.runs_cache import manifest_run_id  # noqa: PLC0415
+
     wanted = set(run_ids)
     found: dict[str, dict[str, Any]] = {}
     for d in discover_capsule_dirs(base):
         if len(found) == len(wanted):
             break
+        if _cannot_be_listed(d):
+            continue
         try:
             m = load_capsule_manifest(d)
         except (FileNotFoundError, yaml.YAMLError):
             continue
-        rid = str(m.get("run_id") or d.name)
+        rid = (manifest_run_id(m, d.name) if m.get("run_id") else None) or d.name
         if rid in wanted and rid not in found:
             found[rid] = summarize_manifest(d, m)
     return [found[r] for r in run_ids if r in found]

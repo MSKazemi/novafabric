@@ -8047,6 +8047,10 @@ Schema conformance: the BOM follows the official CycloneDX 1.7 JSON schema, with
 `--citations` (works today). `nova aibom validate` checks required fields and NovaFabric bindings, not the full
 upstream schema.
 
+`--all` does not follow a linked entry in the capsule store and says how many it passed over
+(works today). A run whose directory is replaced, removed or made a link while it is read gets no
+`aibom.json`, is named and counted as failed (exit `1`).
+
 A sealed capsule takes no new file (works today). `nova aibom generate <capsule_dir>` exits `2`
 and writes nothing; with `--all` each sealed capsule that would be written is named and counted,
 the others are written, and the exit code is `1`. `nova aibom status` counts a sealed capsule
@@ -8497,6 +8501,10 @@ The Art. 50 transparency duties are separate and kept 2 August 2026.
 A run whose capture stopped part way (`metadata.capture_incomplete`) is listed with the status it
 had reached and a `capture_incomplete` field saying that it did not finish; `--pretty` and
 `--output` also print a notice, and the HTTP endpoint counts it in `incomplete_records`.
+
+A value of `capsule.yaml` that JSON cannot write (bytes, an unpaired surrogate, a number of
+thousands of digits) is replaced in the record, which names the field in `manifest_error` *(works
+today)*.
 
 A directory with no `capsule.yaml` gets no record. *(works today)* The command names such
 directories on stderr with their number (the first 20 names), and the HTTP endpoint answers
@@ -13662,10 +13670,9 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   rest of that run, also when the reason ends meanwhile; the next run judges it anew. Such a record says
   that this run destroyed no key for the capsule, not that a key exists: an earlier run or `nova pii erase`
   may have destroyed it.
-- **What is not read again after the second plan.** The policy (a longer window, `legal_hold: true`, a
-  binding that was disabled), and a file of a capsule that is written in place, which leaves its directory as it was. A change made to one of these
-  while the sweep is running counts from the next run on. To stop a sweep that is running, place a
-  legal hold.
+- **What is not read again after the second plan.** A file of a capsule that is written in place,
+  which leaves its directory as it was. Such a change made while the sweep is running counts from the
+  next run on. To stop a sweep that is running, place a legal hold.
 - **What it does not cover.** The key in `$NOVAFABRIC_HOME/dek.db` serves every capsule store of
   that home, and these are **not** looked at: capsules in another store (another `--capsule-dir`,
   `$NOVAFABRIC_HOME/runs`), capsules deeper than one folder, copies and exports. A capture folder that
@@ -13763,6 +13770,20 @@ the re-check itself fails
 in any other way, the item is `skipped` (`hold_check_failed`). A `crypto-shred` that the DEK store
 refuses under a hold is recorded `skipped` (`legal_hold_active`), never `applied`, so a later
 `nova restore` does not replay it.
+
+**The bindings and the capsule are read again, too.** Before each `purge` and `expire-metadata`, the
+registry's policy copies are compared with the ones read before the run made its plan. After any
+change, a comment too, such an item is `skipped` (`retention_policy_changed`): a binding added meanwhile,
+such as one with `legal_hold: true`, can hold it. So is an item whose capsule no longer reads as it did
+when the plan was made, or cannot be read (`no_longer_due`). What was done before the change stays done;
+run the command again to plan with things as they are. A purged run whose rows in an external store were
+not yet cleared keeps them: its record lists the store under `not_erased`.
+
+Before a `crypto-shred` destroys a key, the registry's policy copies are compared with the ones read
+when the plan was made again after the question (experimental). After any change, a comment too, every
+key that is left stays (`skipped`, `retention_policy_changed`): a binding added or changed meanwhile can
+hold another capsule of the subject, or cover it for longer. Run the command again to plan with the
+policy as it is. A copy that can no longer be read skips the same way, as `retention_policy_unavailable: …`.
 
 **A `crypto-shred` looks at every registry too** (experimental). The key serves capsules that belong to
 no registry, so a WORM lock or legal hold of **any** registry stops it (`worm_hold`,
@@ -14070,7 +14091,7 @@ make serve-topology-only
 | Flag | Default | Purpose |
 |---|---|---|
 | `--topology` | off | Enable topology endpoints + SPA. Automatically implies `--tv5`. Requires `--experimental`. |
-| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): twenty-five commands that only read, such as `nova label list` and `nova prompt history`. See [the API reference](api-reference.md#console-read-operations-experimental). |
+| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): thirty-three commands that only read, such as `nova label list` and `nova prompt history`. See [the API reference](api-reference.md#console-read-operations-experimental). |
 | `--topology-louvain-resolution FLOAT` | `1.0` (env `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution for the topology view: lower merges into fewer, larger clusters; higher splits further. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — material that is missing, unreadable, not PEM, encrypted or not a pair refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
 

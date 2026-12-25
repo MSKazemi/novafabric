@@ -34,6 +34,9 @@ _UNDECODABLE: dict[str, str] = {
     "big.yaml": "view_id: big\nn: " + _BIG_INT + "\n",
     "deep.json": "[" * _DEPTH + "]" * _DEPTH,
     "deep.yaml": "[" * _DEPTH + "]" * _DEPTH + "\n",
+    # These parse, but the loaded view has no JSON form.
+    "huge-hex.yaml": "view_id: huge\nname: huge\ncreated_at: '2026-07-15T10:00:00Z'\nquery: {a: 0x" + "f" * 8000 + "}\n",
+    "surrogate.json": '{"view_id": "lone", "name": "lone", "created_at": "2026-07-15T10:00:00Z", "query": {"a": "\\ud800"}}',
 }
 
 

@@ -234,3 +234,230 @@ def test_a_view_saved_by_the_cli_is_listed_and_removed_in_the_bar(
     r = client.delete("/api/views/from-the-cli", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     assert _listed_by_cli(views_dir) == []
+
+
+# ---------------------------------------------------------------------------
+# Below admin the text a user typed into a view is cleaned
+# ---------------------------------------------------------------------------
+
+#: Built from pieces so that no scanner takes this file for a leak.
+KEY = "sk-" + "proj-" + "Ab3dEf6hIj9k" * 4
+NEVER = ("erin@example.com", KEY, "/srv/team/secret-plan")
+
+
+def _private_view(views_dir: Path, view_id: str, where: list[str], **fields: object) -> None:
+    views_dir.mkdir(parents=True, exist_ok=True)
+    document = {
+        "schema_version": "0.1.0",
+        "view_id": view_id,
+        "name": view_id,
+        "created_at": "2026-01-01T00:00:00Z",
+        "query": {"select": ["count()"], "where": where},
+        **fields,
+    }
+    (views_dir / f"{view_id}.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+def _reader() -> dict[str, str]:
+    from novafabric.serve import token_store
+
+    secret = "issued-read-" + "k" * 20
+    token_store.issue("test-read", secret, "read")
+    return {**H, "Authorization": f"Bearer {secret}"}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"description": "ask erin@example.com"},
+        {"description": f"key {KEY}"},
+        {"description": "see /srv/team/secret-plan/p.md"},
+        {"tags": ["erin@example.com"]},
+        {"created_by": "erin@example.com"},
+    ],
+)
+def test_below_admin_a_listed_view_is_cleaned(
+    client: TestClient, views_dir: Path, fields: dict[str, object]
+) -> None:
+    _private_view(views_dir, "mine", ["model = gpt-4o"], **fields)
+
+    response = client.get("/api/views", headers=_reader())
+
+    assert response.status_code == 200, response.text
+    for never in NEVER:
+        assert never not in response.text
+    (view,) = response.json()["views"]
+    assert view["dashboard"]["f"] == "model:gpt-4o"
+
+
+@pytest.mark.parametrize(
+    "where",
+    ['asset = "erin@example.com"', f'tag = "{KEY}"', 'asset = "/srv/team/secret-plan/a"'],
+)
+def test_below_admin_a_filter_with_private_text_is_not_offered(
+    client: TestClient, views_dir: Path, where: str
+) -> None:
+    _private_view(views_dir, "mine", [where])
+
+    response = client.get("/api/views", headers=_reader())
+
+    for never in NEVER:
+        assert never not in response.text
+    (view,) = response.json()["views"]
+    # A cleaned filter would select other runs than the view does.
+    assert view["dashboard"] is None
+    assert "withheld" in view["dashboard_unavailable_reason"]
+
+
+def test_below_admin_a_reason_and_a_warning_repeat_no_private_text(
+    client: TestClient, views_dir: Path
+) -> None:
+    _private_view(views_dir, "mine", ['asset in ("erin@example.com")'])
+    _private_view(views_dir, "broken", [], created_at=["erin@example.com"])
+
+    response = client.get("/api/views", headers=_reader())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["warnings"], "the broken file is warned about"
+    assert "erin@" not in response.text
+
+
+def test_admin_keeps_a_listed_view_whole(client: TestClient, views_dir: Path) -> None:
+    _private_view(views_dir, "mine", [f'tag = "{KEY}"'], description="ask erin@example.com")
+
+    body = client.get("/api/views", headers=AUTH_HEADERS).json()
+
+    (view,) = body["views"]
+    assert view["description"] == "ask erin@example.com"
+    assert view["query"]["where"] == [f'tag = "{KEY}"']
+    assert KEY in view["dashboard"]["f"]
+
+
+def test_below_admin_a_saved_view_is_answered_cleaned(
+    client: TestClient, views_dir: Path
+) -> None:
+    from novafabric.serve import token_store
+
+    secret = "issued-operate-" + "k" * 20
+    token_store.issue("test-operate", secret, "operate")
+    headers = {**H, "Authorization": f"Bearer {secret}"}
+
+    response = client.post(
+        "/api/views", json={"name": "mine", "description": "ask erin@example.com"}, headers=headers
+    )
+
+    assert response.status_code == 200, response.text
+    assert "erin@" not in response.text
+    assert load_view("mine", views_dir).description == "ask erin@example.com"
+
+
+def _yaml_view(views_dir: Path, view_id: str, query: str, **more: str) -> None:
+    views_dir.mkdir(parents=True, exist_ok=True)
+    lines = [f"view_id: {view_id}", f"name: {view_id}", "created_at: '2026-01-01T00:00:00Z'"]
+    lines += [f"{key}: {value}" for key, value in more.items()]
+    (views_dir / f"{view_id}.yaml").write_text("\n".join([*lines, f"query: {query}", ""]))
+
+
+def _listed(c: TestClient, headers: dict[str, str]) -> dict[str, dict[str, object]]:
+    answer = c.get("/api/views", headers=headers)
+    assert answer.status_code == 200, answer.text
+    return {v["view_id"]: v for v in answer.json()["views"]}
+
+
+def test_keys_that_clean_to_one_text_are_numbered_in_linear_time(
+    client: TestClient, views_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve import reader_text
+
+    keys = ", ".join(f"a{n}@x.com: {n}" for n in range(700))
+    _yaml_view(views_dir, "many", f"{{select: ['count()'], x: {{{keys}}}}}")
+    calls: list[str] = []
+    clean = reader_text.clean_text
+    monkeypatch.setattr(reader_text, "clean_text", lambda v: calls.append(v) or clean(v))
+
+    shown = _listed(client, _reader())["many"]["query"]["x"]
+
+    assert len(shown) == 700 and set(shown.values()) == set(range(700))
+    assert len(calls) < 1000, "a colliding key is cleaned once, not once per earlier key"
+
+
+def test_a_listing_that_takes_too_long_to_clean_is_answered_504(
+    client: TestClient, views_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve.routers import saved_views
+
+    _yaml_view(views_dir, "one", "{select: ['count()']}")
+    monkeypatch.setattr(saved_views, "CLEANING_SECONDS", -1.0, raising=False)
+
+    late = client.get("/api/views", headers=_reader())
+
+    assert late.status_code == 504, late.text
+    assert client.get("/api/views", headers=AUTH_HEADERS).status_code == 200
+
+
+def test_yaml_values_that_are_no_json_are_cleaned_for_a_reader(
+    client: TestClient, views_dir: Path
+) -> None:
+    import base64
+
+    secret = "pass" + "word=" + "hunter2hunter2"
+    blob = base64.b64encode(secret.encode()).decode()
+    _yaml_view(
+        views_dir,
+        "odd",
+        "{select: ['count()'], extra: {1: a, 2026-01-02: b},"
+        f" blob: !!binary {blob}, who: !!set {{erin@example.com: null}},"
+        " raw: !!binary //4=}",
+    )
+
+    answer = client.get("/api/views", headers=_reader())
+
+    assert answer.status_code == 200, answer.text
+    assert "hunter2" not in answer.text and "erin@example.com" not in answer.text
+    assert blob not in answer.text
+
+
+def test_a_view_with_bytes_that_are_no_text_does_not_break_the_listing(
+    client: TestClient, views_dir: Path
+) -> None:
+    _yaml_view(views_dir, "good", "{select: ['count()']}")
+    _yaml_view(views_dir, "raw", "{select: ['count()'], x: !!binary //4=}")
+
+    answer = client.get("/api/views", headers=AUTH_HEADERS)
+
+    assert answer.status_code == 200, answer.text
+    assert [v["view_id"] for v in answer.json()["views"]] == ["good"]
+    assert any("raw.yaml" in w for w in answer.json()["warnings"])
+
+
+def test_a_reader_gets_no_reason_that_quotes_a_withheld_value(
+    client: TestClient, views_dir: Path
+) -> None:
+    _yaml_view(views_dir, "since", "{select: ['count()'], since: {x: '/srv/my team/plan'}}")
+
+    view = _listed(client, _reader())["since"]
+
+    assert "my team" not in str(view)
+    assert "withheld" in str(view["dashboard_unavailable_reason"])
+
+
+@pytest.mark.parametrize(
+    ("query", "more"),
+    [
+        ("{select: ['count()'], where: ['tag:erin@example.com']}", {}),
+        ("{select: ['count()']}", {"description": "ask erin@example.com"}),
+        ("{select: ['count()'], extra: {token: abc}}", {}),
+    ],
+)
+def test_a_reader_gets_no_hash_of_what_is_withheld(
+    client: TestClient, views_dir: Path, query: str, more: dict[str, str]
+) -> None:
+    _yaml_view(views_dir, "private", query, **more)
+    _save(client, name="Plain", f="model:gpt-4o")
+
+    shown = _listed(client, _reader())
+    whole = _listed(client, AUTH_HEADERS)
+
+    assert whole["private"]["view_hash"].startswith("sha256:")
+    assert shown["private"]["view_hash"] == "[REDACTED]"
+    assert shown["plain"]["view_hash"] == whole["plain"]["view_hash"]

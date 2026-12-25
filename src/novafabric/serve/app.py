@@ -50,6 +50,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, FailFast, Field, field_validator
 
 from novafabric import _paths as _nf_paths
+from novafabric import _route_params  # noqa: F401 — registers {…:name}
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
@@ -78,6 +79,7 @@ from novafabric._stored_record import (
     stored_json,
 )
 from novafabric._time_bounds import lower_bound, upper_bound
+from novafabric._utf8 import encodable, encodable_answer
 from novafabric.capsule._manifest_write import (
     SEALED_DIRECTORY_REFUSAL,
     SealedCapsuleError,
@@ -114,7 +116,7 @@ from novafabric.serve.auth import (
 )
 from novafabric.serve.authz import build_authz_dependency, record_scope
 from novafabric.serve.body_limits import BodyLimitMiddleware, max_body_bytes
-from novafabric.serve.body_types import require_types
+from novafabric.serve.body_types import require_types, require_utf8
 from novafabric.serve.browser_session import (
     SESSION_SCOPE_KEY,
     BrowserSessions,
@@ -2721,7 +2723,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=detail) from exc
         return {
             "total_capsules_analyzed": analyzed,
-            "suggestions": [
+            "suggestions": encodable([
                 {
                     "asset_type": s.asset_type,
                     "detected_name": s.detected_name,
@@ -2732,7 +2734,7 @@ def create_app(
                     "warnings": s.warnings,
                 }
                 for s in suggestions
-            ],
+            ]),
         }
 
     # ---------- per-run cost summary (DB-COST-2) ----------
@@ -4851,7 +4853,7 @@ def create_app(
             "ok": True,
             "run_id": run_id,
             "event_count": len(events),
-            "events": events,
+            "events": encodable(events),
             "skipped_lines": sum(skipped.values()),
             **seal.fields(),
         }
@@ -5475,6 +5477,7 @@ def create_app(
                 status_code=400,
                 detail="confirmation required (set confirmed=true)",
             )
+        require_utf8(spec_yaml=body.spec_yaml)
         import tempfile
 
         from novafabric.registry.service import (
@@ -6052,6 +6055,7 @@ def create_app(
         )
         from novafabric.spec.models import AssetStatus
 
+        require_utf8(**body.model_dump())
         try:
             target = AssetStatus(body.to_status)
         except ValueError:
@@ -6135,6 +6139,7 @@ def create_app(
                 status_code=400,
                 detail="confirmation required (set confirmed=true)",
             )
+        require_utf8(**body.model_dump())
         from novafabric.registry.service import (
             AssetNotFoundError,
             DirectPromotionDeniedError,
@@ -6227,6 +6232,7 @@ def create_app(
                 status_code=400,
                 detail="confirmation required (set confirmed=true)",
             )
+        require_utf8(**body.model_dump())
         from novafabric.registry.service import (
             ApprovalNoteTooLongError,
             AssetNotFoundError,
@@ -7160,7 +7166,7 @@ def create_app(
     async def manifest_chain_endpoint(
         limit: int = Query(default=20, ge=1, le=100),
     ) -> dict[str, Any]:
-        """Return the last N entries in the manifest chain."""
+        """Return the newest record of each of up to N manifest chains, newest first."""
         slot = chain_slots.take(MAX_CHAIN_READS)
         if slot is None:
             logger.warning("refused a manifest chain read: %d are running", MAX_CHAIN_READS)
@@ -7453,7 +7459,7 @@ def create_app(
             "assigned_by": f"local:{actor_fp}",
         }
 
-    @app.delete("/api/admin/roles/{subject}/{role}")
+    @app.delete("/api/admin/roles/{subject:name}/{role:last}")
     @record_refusal(
         "revoke_role",
         about_refusal.revoke_role,
@@ -7577,13 +7583,13 @@ def create_app(
             ) from exc
 
         complete_count = sum(1 for e in document.elements if e.completeness_flag == "complete")
-        return {
+        return encodable_answer({
             "run_id": run_id,
             "deployment_id": deployment_id,
             "complete_elements": complete_count,
             "total_elements": len(document.elements),
             "document": document.model_dump(),
-        }
+        })
 
     @app.get("/api/compliance/nis2", dependencies=[Depends(verify_token)])
     async def compliance_nis2_endpoint(
@@ -7627,13 +7633,13 @@ def create_app(
             ) from exc
 
         missing_count = sum(1 for e in report.completeness_summary if e.status == "missing")
-        return {
+        return encodable_answer({
             "run_id": run_id,
             "incident_id": incident_id,
             "phase": phase,
             "missing_fields": missing_count,
             "report": report.model_dump(),
-        }
+        })
 
     @app.get("/api/compliance/subject-proof", dependencies=[Depends(verify_token)])
     async def compliance_subject_proof_endpoint(subject_id: str) -> dict[str, Any]:
@@ -7776,7 +7782,7 @@ def create_app(
             if seal.broken
             else ""
         )
-        return {
+        return encodable_answer({
             **seal.fields(),
             "run_id": run_id,
             "vocabulary": vocabulary,
@@ -7789,7 +7795,7 @@ def create_app(
                 "To describe the system in full, run `nova classify run --input "
                 "<system.yaml>`."
             ),
-        }
+        })
 
     # ---------- Compliance audit (ComplianceTab — ADR-0061) ----------
 
@@ -9379,6 +9385,9 @@ def create_app(
                 status_code=400,
                 detail="confirmation required (set confirmed=true)",
             )
+        require_utf8(
+            subject_id=body.subject_id, reason=body.reason, capsule_ids=body.capsule_ids
+        )
         unavailable = _crypto_shred_unavailable()
         if unavailable is not None:
             # Fail-closed (ADR-0210 D6): an unavailable compliance surface is a
@@ -11051,10 +11060,10 @@ def create_app(
 
         return {
             "run_id": run_id,
-            "status": manifest.get("status"),
-            "exit_code": manifest.get("exit_code"),
+            "status": encodable(manifest.get("status")),
+            "exit_code": encodable(manifest.get("exit_code")),
             "child_count": len(children),
-            "children": children,
+            "children": encodable(children),
             "skipped_lines": scan.skipped_lines,
             **parent_seal.fields(),
         }
@@ -11969,7 +11978,9 @@ def create_app(
             # Off the event loop: the integrity check hashes every evidence file.
             report = await asyncio.to_thread(AssuranceChecker().check_all, cap)
             return shown_fields(
-                report.model_dump(mode="json"), "capsule_path", full=full_paths(request)
+                encodable(report.model_dump(mode="json")),
+                "capsule_path",
+                full=full_paths(request),
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="assurance check")}
@@ -12311,7 +12322,7 @@ def create_app(
             )
             partial = ("not_examined", "manifest_error", "capture_incomplete")
             incomplete = sum(1 for r in records if any(key in r for key in partial))
-            return {
+            return encodable_answer({
                 **({"incomplete_records": incomplete} if incomplete else {}),
                 **({"skipped_directories": skipped_summary(skipped)} if skipped else {}),
                 "ok": True,
@@ -12321,7 +12332,7 @@ def create_app(
                 "log_retention_floor_months": cfg.log_retention_floor_months,
                 "documentation_retention_months": cfg.documentation_retention_months,
                 "mode": "provider" if cfg.provider_mode else "deployer",
-            }
+            })
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
@@ -12480,12 +12491,12 @@ def create_app(
                 out_path = Path(tmp) / "c2pa-manifest.json"
                 export_c2pa(cap_dir, out_path, include_training_mining=include_training_mining)
                 manifest = json.loads(out_path.read_text())
-            return {
+            return encodable_answer({
                 "ok": True,
                 "run_id": run_id,
                 "manifest": manifest,
                 "note": "C2PA v2.3 — ADR-0074 / EU AI Act Art.50",
-            }
+            })
         except CapsuleSealInvalidError as exc:
             raise HTTPException(
                 status_code=409,
@@ -12546,14 +12557,14 @@ def create_app(
         try:
             exporter = GDPRRoPAExporter(operator_config=cfg)
             entry = exporter.build_ropa_entry(cap_dir)
-            return {
+            return encodable_answer({
                 "ok": True,
                 "run_id": run_id,
                 "document": entry.model_dump(mode="json"),
                 "completeness": entry.completeness,
                 "missing_fields": entry.missing_fields,
                 "note": "GDPR Art.30 Records of Processing Activities (RoPA)",
-            }
+            })
         except CapsuleSealInvalidError as exc:
             raise HTTPException(
                 status_code=409, detail=_seal_refusal_text(exc, "RoPA export")
@@ -12591,7 +12602,7 @@ def create_app(
         try:
             exporter = AIBOMExporter()
             doc = exporter.build_aibom(cap_dir)
-            return {
+            return encodable_answer({
                 "ok": True,
                 "run_id": run_id,
                 "bom_format": doc.bom_format,
@@ -12611,7 +12622,7 @@ def create_app(
                 ],
                 "generated_at": doc.generated_at.isoformat(),
                 "note": "CycloneDX 1.7 AI-SBOM (ML-BOM) — EU CRA SBOM duties from 2027-12-11",
-            }
+            })
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
@@ -12664,7 +12675,7 @@ def create_app(
         try:
             reporter = NISTAIRMFReporter()
             report = reporter.build_report(cap_dir)
-            return {
+            return encodable_answer({
                 "ok": True,
                 "run_id": run_id,
                 "overall_score": report.overall_score,
@@ -12673,7 +12684,7 @@ def create_app(
                 "missing_evidence": report.missing_evidence,
                 "generated_at": report.generated_at.isoformat(),
                 "note": "NIST AI RMF 1.0 (NIST AI 100-1) — cap-009",
-            }
+            })
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
@@ -13413,7 +13424,7 @@ def create_app(
             if all_capsules:
                 return {"ok": True, "indexed": watcher.ingest_all()}
             try:
-                found, is_new = watcher.ingest_confined(target)
+                found, is_new = watcher.ingest_confined(target, hold=hold_capsule)
             except RunIdConflictError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
         finally:
@@ -14635,7 +14646,7 @@ def create_app(
         try:
             from novafabric.diagnose import attribute_failure
 
-            attribution = _dump(attribute_failure(cap))
+            attribution = encodable(_dump(attribute_failure(cap)))
             if seal.broken:
                 attribution["note"] = (
                     "The capsule's seal does not verify, so what this diagnosis read "
@@ -14667,7 +14678,8 @@ def create_app(
             from novafabric.evidence.completeness import compute_completeness
 
             assertion = await asyncio.to_thread(compute_completeness, cap, run_id)
-            return {"ok": True, "run_id": run_id, "assertion": _dump(assertion), **seal.fields()}
+            body = encodable(_dump(assertion))
+            return {"ok": True, "run_id": run_id, "assertion": body, **seal.fields()}
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "run_id": run_id,

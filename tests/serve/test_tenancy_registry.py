@@ -137,7 +137,7 @@ def test_the_registry_has_not_collapsed_to_one_class() -> None:
 def test_an_agnostic_store_has_a_test_that_shows_why() -> None:
     """``agnostic`` does not block multi-tenant mode, so each one needs its own proof below."""
     agnostic = {n for n, d in STORE_TENANCY.items() if d.tenancy is TenancyClass.agnostic}
-    assert agnostic == {"collector_health", "tsa_nonce_store"}
+    assert agnostic == {"collector_health", "server_config", "tsa_nonce_store"}
 
 
 def test_the_nonce_store_keeps_nothing_of_a_caller(tmp_path: Path) -> None:
@@ -149,6 +149,22 @@ def test_the_nonce_store_keeps_nothing_of_a_caller(tmp_path: Path) -> None:
     with closing(sqlite3.connect(tmp_path / "tsa_nonces.db")) as conn:
         columns = [row[1] for row in conn.execute("PRAGMA table_info(nonces)")]
     assert columns == ["nonce", "seen_at"]
+
+
+def test_the_server_card_answers_nothing_of_a_caller(tmp_path: Path) -> None:
+    """The card picks the auth type and the issuer out of the file, and nothing else."""
+    from novafabric.mcp.servercard import live_server_card, server_card_record
+
+    config = tmp_path / "server.yaml"
+    config.write_text(
+        "oidc:\n  issuer_url: https://id.example.com\n  audience: blue-tenant\n",
+        encoding="utf-8",
+    )
+
+    card = server_card_record(live_server_card(None, config))
+
+    assert card["auth"] == {"type": "oidc", "issuer": "https://id.example.com"}
+    assert "blue-tenant" not in json.dumps(card)
 
 
 def test_the_collector_status_answers_nothing_of_a_caller(

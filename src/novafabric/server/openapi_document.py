@@ -16,6 +16,7 @@ from fastapi.routing import iter_route_contexts
 from pydantic.json_schema import models_json_schema
 
 from novafabric._admission_mark import ADMISSION_BUSY, ADMISSION_HEADER
+from novafabric._route_params import plain_template
 from novafabric.serve.admission import dependency_calls
 from novafabric.server.auth import verify_token
 from novafabric.server.deps import get_capsule_store, require_local_capsules
@@ -253,7 +254,7 @@ def _complete(app: FastAPI, document: dict[str, Any]) -> None:
         },
     }
     for route in iter_route_contexts(app.routes):
-        path = str(route.path)
+        path = plain_template(str(route.path))
         dependant = getattr(route, "dependant", None)
         if not path.startswith(("/v0/", "/scim/v2/")) or dependant is None:
             continue

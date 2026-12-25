@@ -17,8 +17,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import (
+    CapsuleRootChangedError,
+    capsule_roots_held,
+    check_capsule_root_pins,
+)
+from novafabric._counts import MAX_COUNT, MISSING_COUNTS_FIELD, stored_count
 from novafabric._stored_record import reading_stored_record, reading_stored_text
 from novafabric._time_bounds import lower_bound, stored_time, upper_bound
+from novafabric._utf8 import encodable
 from novafabric.registry._index_stamp import StampedRead, current_stamp, stamped_size
 
 logger = logging.getLogger(__name__)
@@ -64,6 +71,24 @@ _SUCCESS_SQL = (
 )
 
 
+def _count_sql(column: str) -> str:
+    """*column* where it holds a count by :func:`stored_count`'s rule, else NULL.
+
+    The write paths store nothing else; a row an earlier release wrote may, and
+    text, ``inf`` or a huge number there skewed or broke every ``SUM``.
+    """
+    return (
+        f"(CASE WHEN typeof({column}) = 'integer' AND {column} BETWEEN 0 AND {MAX_COUNT}"
+        f" THEN {column} END)"
+    )
+
+
+MODEL_COUNT_SQL = _count_sql("model_call_count")
+TOOL_COUNT_SQL = _count_sql("tool_call_count")
+#: 1 for a run of which a count is not in the sums above, else 0.
+MISSING_COUNTS_SQL = f"({MODEL_COUNT_SQL} IS NULL OR {TOOL_COUNT_SQL} IS NULL)"
+
+
 def ensure_runs_cache(conn: sqlite3.Connection) -> None:
     """Create runs_cache table + indexes if they do not exist. Idempotent."""
     conn.executescript(_DDL)
@@ -74,34 +99,99 @@ def widen_page_cache(conn: sqlite3.Connection) -> None:
     conn.execute(f"PRAGMA cache_size = -{PAGE_CACHE_KIB}")
 
 
-def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
+def _stored_text(value: Any) -> Any:
+    """A column value as SQLite can hold it: a surrogate in text is U+FFFD."""
+    return encodable(value) if isinstance(value, str) else value
+
+
+def _command_json(command: Any) -> str:
+    """*command* as the column holds it, without surrogates, which would be answered."""
+    text = json.dumps(command)
+    if "\\ud" in text:  # an escaped surrogate; the parsed copy has no cycles
+        text = json.dumps(encodable(json.loads(text)))
+    return text
+
+
+def _fits_column(value: object) -> bool:
+    """Whether the index keeps what the helpers above pass through: no mapping or list,
+    64 bits, and no bytes, which SQLite takes and no answer can carry."""
+    if isinstance(value, int):
+        return -(2**63) <= value < 2**63
+    return value is None or isinstance(value, str | float)
+
+
+def _unusable_columns(values: tuple[Any, ...]) -> list[str]:
+    """The names of the :data:`_COLUMNS` whose value in *values* the index cannot hold."""
+    return [
+        name
+        for name, value in zip(_COLUMNS.split(", "), values, strict=True)
+        if not _fits_column(value)
+    ]
+
+
+def _unreadable_values(run_id: str, capsule_path: object) -> tuple[Any, ...]:
+    """The row of a run that is listed with nothing read from its manifest."""
+    from novafabric.serve.capsule_loader import UNREADABLE_STATUS  # noqa: PLC0415
+
+    return (run_id, UNREADABLE_STATUS, *[None] * 9, capsule_path)
+
+
+def manifest_run_id(manifest: dict[str, Any], directory_name: str) -> str | None:
+    """The run_id *manifest* names, as text, else *directory_name*.
+
+    ``None`` when what it names cannot be text of the index: bytes, a surrogate
+    (replaced, the id would name no directory), or a number too long for ``str()``.
+    """
+    named = manifest.get("run_id", directory_name)
+    if isinstance(named, bytes):
+        return None
+    try:
+        text = str(named)
+    except (ValueError, RecursionError):
+        return None
+    return text if _stored_text(text) == text else None
+
+
+def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> bool:
     """Insert or replace a run summary row. ``summary`` is a dict from
     :func:`~novafabric.serve.capsule_loader.list_run_summaries`.
+
+    Returns ``False`` when a value cannot be held by the index: the run is then listed
+    with status ``unreadable`` and nothing else, as :func:`index_runs` lists it.
     """
     cmd = summary.get("command")
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO runs_cache (
-            run_id, status, created_at, finished_at, duration_ms,
-            exit_code, model_call_count, tool_call_count, mutating_tool_count,
-            command_json, novafabric_version, capsule_path
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (
-            summary.get("run_id"),
-            summary.get("status"),
-            stored_time(summary.get("created_at")),
-            stored_time(summary.get("finished_at")),
-            summary.get("duration_ms"),
-            summary.get("exit_code"),
-            summary.get("model_call_count", 0),
-            summary.get("tool_call_count", 0),
-            summary.get("mutating_tool_count", 0),
-            json.dumps(cmd) if cmd is not None else None,
-            summary.get("novafabric_version"),
-            summary.get("capsule_path"),
-        ),
+    unusable: list[str] = []
+    try:
+        command_json = _command_json(cmd) if cmd is not None else None
+    except (TypeError, ValueError, RecursionError):
+        command_json = None
+        unusable.append("command_json")
+    values: tuple[Any, ...] = (
+        summary.get("run_id"),
+        _stored_text(summary.get("status")),
+        _stored_text(stored_time(summary.get("created_at"))),
+        _stored_text(stored_time(summary.get("finished_at"))),
+        _stored_text(summary.get("duration_ms")),
+        _stored_text(summary.get("exit_code")),
+        stored_count(summary.get("model_call_count", 0)),
+        stored_count(summary.get("tool_call_count", 0)),
+        stored_count(summary.get("mutating_tool_count", 0)),
+        command_json,
+        _stored_text(summary.get("novafabric_version")),
+        summary.get("capsule_path"),
     )
+    unusable += _unusable_columns(values)
+    if unusable:
+        logger.warning(
+            "runs index: run listed as unreadable: a value the index cannot hold (%s)",
+            ", ".join(unusable),
+        )
+        values = _unreadable_values(values[0], values[-1])
+    conn.execute(
+        f"INSERT OR REPLACE INTO runs_cache ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        values,
+    )
+    return not unusable
 
 
 def drop_if_capsule_gone(conn: sqlite3.Connection, run_id: str, capsule_dir: Path) -> bool:
@@ -280,10 +370,10 @@ def index_runs(
 
     When ``incremental=True`` (default), only capsule directories not yet
     in the cache are scanned — making subsequent calls O(new_runs).
-    A capsule whose ``capsule.yaml`` is unreadable, not a mapping, or holds a
-    value SQLite cannot store is skipped with a logged warning; it never stops
-    the rest of the scan. One whose ``capsule.yaml`` is over the byte limit is
-    listed with status ``unreadable``.
+    A capsule whose ``capsule.yaml`` is unreadable or not a mapping is skipped
+    with a logged warning; it never stops the rest of the scan. One whose
+    ``capsule.yaml`` is over the byte limit, or holds a value SQLite cannot
+    store, is listed with status ``unreadable`` and no counts.
 
     One row per run_id, and the first capsule seen for it keeps the row: a
     later capsule whose ``capsule.yaml`` claims the same run_id is skipped,
@@ -341,16 +431,8 @@ def index_runs(
 
     inserted = 0
     conflicts = 0
-    for d in discover_capsule_dirs(capsule_dir):
-        # O(new) invariant (ADR-0206): an already-indexed capsule dir is
-        # skipped *before* its manifest is parsed. Dir name == run_id for
-        # every in-tree writer; the post-parse check below still covers the
-        # exotic mismatch case. A row for this name held by a capsule in a
-        # directory of another name is not this capsule's: parse it, so the
-        # run's own capsule can take the row back (below). A string compare,
-        # no stat, so a steady-state poll stays O(new).
-        if incremental and d.name in existing and _held_under_name(owners[d.name], d.name):
-            continue
+    def index_one(d: Path) -> None:
+        nonlocal inserted, conflicts
         manifest_file = os.path.join(d, "capsule.yaml")
         if kept:
             # A listed capsule directory is never a link, so this is d.resolve().
@@ -363,7 +445,7 @@ def index_runs(
                 inserted += 1
                 if index_content:
                     maybe_index_capsule(conn, d, unread)
-                continue
+                return
         # One unreadable capsule must not stop the index. Every caller (the
         # serve watcher's poll, the maintenance reindex, server startup) used
         # to get the exception, and the poll met the same capsule first on
@@ -373,23 +455,32 @@ def index_runs(
         try:
             m = load_manifest_for_index(d)
         except FileNotFoundError:
-            continue
+            return
         except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
             # ValueError covers a capsule.yaml that is not UTF-8.
             logger.warning(
                 "runs index: skipped capsule %s: capsule.yaml unreadable: %s", d.name, exc
             )
-            continue
+            return
         if not isinstance(m, dict):
             logger.warning(
                 "runs index: skipped capsule %s: capsule.yaml is a %s, not a mapping",
                 d.name,
                 type(m).__name__,
             )
-            continue
-        # str(): the column is TEXT, so a YAML integer id is stored as text.
-        run_id = str(m.get("run_id", d.name))
-        here = d.resolve()
+            return
+        # A held capsule that changed while it was read: nothing of it is indexed. One that
+        # was removed goes on to drop_if_capsule_gone, which takes an earlier row with it.
+        if os.path.lexists(d):
+            check_capsule_root_pins(operation="capsule ingest")
+        unusable: list[str] = []
+        # Text, as the column is TEXT: a YAML integer id is stored as text.
+        named = manifest_run_id(m, d.name)
+        if named is None:
+            unusable.append("run_id")
+        run_id = d.name if named is None else named
+        # Not d.resolve(): that would follow a link put at the name since it was listed.
+        here = Path(root) / d.name
         # True when this capsule replaces a row another (or a vanished) capsule held.
         moved = False
         if run_id in owners:
@@ -400,7 +491,7 @@ def index_runs(
                 conflicts += 1
                 if d.name != run_id or holder.name == run_id:
                     _warn_conflict(run_id, holder.name, d.name)
-                    continue
+                    return
                 # This capsule's directory is named after the run_id and the
                 # holder's is not: every in-tree writer names the directory
                 # after the run, so this is the run's own capsule. It takes the
@@ -409,27 +500,42 @@ def index_runs(
                 # moved), and a directory named to sort first would win it.
                 _warn_conflict(run_id, d.name, holder.name)
             elif incremental and run_id in existing and holder is not None:
-                continue  # this capsule's row is already there
+                return  # this capsule's row is already there
         cmd = m.get("command", [])
         try:
-            values = (
+            try:
+                command_json = _command_json(cmd) if cmd else None
+            except (TypeError, ValueError, RecursionError):
+                command_json = None
+                unusable.append("command_json")
+            values: tuple[Any, ...] = (
                 run_id,
-                m.get("status"),
-                stored_time(m.get("created_at")),
-                stored_time(m.get("finished_at")),
-                m.get("duration_ms"),
-                m.get("exit_code"),
-                m.get("model_call_count", 0),
-                m.get("tool_call_count", 0),
-                m.get("mutating_tool_count", 0),
-                json.dumps(cmd) if cmd else None,
-                m.get("novafabric_version"),
+                _stored_text(m.get("status")),
+                _stored_text(stored_time(m.get("created_at"))),
+                _stored_text(stored_time(m.get("finished_at"))),
+                _stored_text(m.get("duration_ms")),
+                _stored_text(m.get("exit_code")),
+                stored_count(m.get("model_call_count", 0)),
+                stored_count(m.get("tool_call_count", 0)),
+                stored_count(m.get("mutating_tool_count", 0)),
+                command_json,
+                _stored_text(m.get("novafabric_version")),
                 str(here),
             )
+            unusable += _unusable_columns(values)
+            if unusable:
+                # Listed, so that the run does not vanish, with nothing read from it.
+                logger.warning(
+                    "runs index: capsule %s listed as unreadable: capsule.yaml has a value "
+                    "the index cannot hold (%s)",
+                    d.name,
+                    ", ".join(unusable),
+                )
+                values = _unreadable_values(run_id, str(here))
             # Written only when it differs: the first write takes the registry's write
             # lock and the scan commits at its end, so a full pass over a store that did
             # not change would keep every other writer out for as long as it reads.
-            stamp = read.stamp() if stamping and m.get("status") != UNREADABLE_STATUS else None
+            stamp = read.stamp() if stamping and values[1] != UNREADABLE_STATUS else None
             if run_id not in owners or not _row_is(conn, values):
                 conn.execute(
                     f"INSERT OR REPLACE INTO runs_cache ({_COLUMNS})"
@@ -447,12 +553,11 @@ def index_runs(
             TypeError,
             ValueError,
         ) as exc:
-            # A field SQLite cannot store (a mapping where a status belongs, an
-            # integer past 64 bits, a command json cannot encode).
+            # A directory whose own name SQLite cannot store.
             logger.warning("runs index: skipped capsule %s: %s", d.name, exc)
-            continue
+            return
         if drop_if_capsule_gone(conn, run_id, d):
-            continue
+            return
         owners[run_id] = str(here)
         inserted += 1
         # ADR-0204 (experimental): content-index the redacted capsule text.
@@ -472,6 +577,22 @@ def index_runs(
                 )
         if index_content:
             maybe_index_capsule(conn, d, run_id)
+
+    for d in discover_capsule_dirs(capsule_dir):
+        # O(new) invariant (ADR-0206): an already-indexed capsule dir is
+        # skipped *before* its manifest is parsed. Dir name == run_id for
+        # every in-tree writer; the post-parse check below still covers the
+        # exotic mismatch case. A row for this name held by a capsule in a
+        # directory of another name is not this capsule's: parse it, so the
+        # run's own capsule can take the row back (below). A string compare,
+        # no stat, so a steady-state poll stays O(new).
+        if incremental and d.name in existing and _held_under_name(owners[d.name], d.name):
+            continue
+        try:
+            with capsule_roots_held(d):
+                index_one(d)
+        except CapsuleRootChangedError as exc:
+            logger.warning("runs index: skipped capsule %s: %s", d.name, exc)
     conn.commit()
     if to_stamp:
         _keep_stamps(conn, to_stamp)
@@ -614,8 +735,12 @@ def _row_summary(row: sqlite3.Row) -> dict[str, Any]:
     path cannot be one."""
     d = dict(row)
     cmd = d.pop("command_json", None)
+    for name in ("model_call_count", "tool_call_count", "mutating_tool_count"):
+        d[name] = stored_count(d.get(name))
+    # A row an earlier release wrote can hold bytes, which no answer carries.
+    d = {name: encodable(v) if isinstance(v, bytes) else v for name, v in d.items()}
     with reading_stored_record("a run in the runs index", d.get("run_id")):
-        d["command"] = json.loads(cmd) if cmd else []
+        d["command"] = encodable(json.loads(cmd)) if cmd else []
         if "\0" in str(d.get("capsule_path")):
             raise ValueError("the stored path holds a NUL, so no file can have it")
     return d
@@ -739,8 +864,9 @@ def aggregate_runs_daily(
         SELECT substr(created_at, 1, 10) AS bucket,
                COUNT(*) AS run_count,
                SUM(CASE WHEN {failed_predicate} THEN 1 ELSE 0 END) AS failed_count,
-               SUM(COALESCE(model_call_count, 0)) AS model_call_count,
-               SUM(COALESCE(tool_call_count, 0)) AS tool_call_count,
+               SUM(COALESCE({MODEL_COUNT_SQL}, 0)) AS model_call_count,
+               SUM(COALESCE({TOOL_COUNT_SQL}, 0)) AS tool_call_count,
+               SUM({MISSING_COUNTS_SQL}) AS {MISSING_COUNTS_FIELD},
                MAX(duration_ms) AS duration_ms_max
         FROM runs_cache
         WHERE {where_sql}
@@ -828,8 +954,9 @@ def aggregate_runs_by_agent(
         f"""
         SELECT {_AGENT_SQL} AS agent,
                COUNT(*) AS runs,
-               SUM(COALESCE(model_call_count, 0)) AS model_calls,
-               SUM(COALESCE(tool_call_count, 0)) AS tool_calls
+               SUM(COALESCE({MODEL_COUNT_SQL}, 0)) AS model_calls,
+               SUM(COALESCE({TOOL_COUNT_SQL}, 0)) AS tool_calls,
+               SUM({MISSING_COUNTS_SQL}) AS {MISSING_COUNTS_FIELD}
         FROM runs_cache
         WHERE {where_sql}
         GROUP BY agent
@@ -852,8 +979,9 @@ def runs_totals(
         f"""
         SELECT COUNT(*) AS total_runs,
                SUM(CASE WHEN {_SUCCESS_SQL} THEN 1 ELSE 0 END) AS successes,
-               SUM(COALESCE(model_call_count, 0)) AS model_calls,
-               SUM(COALESCE(tool_call_count, 0)) AS tool_calls
+               SUM(COALESCE({MODEL_COUNT_SQL}, 0)) AS model_calls,
+               SUM(COALESCE({TOOL_COUNT_SQL}, 0)) AS tool_calls,
+               SUM({MISSING_COUNTS_SQL}) AS {MISSING_COUNTS_FIELD}
         FROM runs_cache
         WHERE {where_sql}
         """,
@@ -861,13 +989,16 @@ def runs_totals(
     ).fetchone()
     total = int(row[0] or 0)
     successes = int(row[1] or 0)
-    return {
+    totals = {
         "total_runs": total,
         "successes": successes,
         "failures": total - successes,
         "model_calls": int(row[2] or 0),
         "tool_calls": int(row[3] or 0),
     }
+    if row[4]:
+        totals[MISSING_COUNTS_FIELD] = int(row[4])
+    return totals
 
 
 def get_run_summary(

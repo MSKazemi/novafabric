@@ -288,10 +288,17 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
         "one user file and one project file, for every caller",
         "the prices of /api/cost/pricing and /api/console/read/pricing-show",
     ),
+    "server_config": StoreTenancy(
+        module="novafabric.mcp.servercard",
+        tenancy=TenancyClass.agnostic,
+        discriminator=None,
+        evidence="/api/console/read/mcp-card-show answers the auth type and issuer of the "
+        "deployment from server.yaml, and nothing of any caller",
+    ),
     "sessions": _no_tenant_field(
         "novafabric.session.manifest",
         "one directory of session manifests, listed whole",
-        "/api/console/read/session-list",
+        "/api/console/read/session-list and session-show",
     ),
     "incident_store": _no_tenant_field(
         "novafabric.compliance.incident.store",

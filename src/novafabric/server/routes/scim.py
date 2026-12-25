@@ -975,6 +975,7 @@ def _member_ids(value: Any) -> list[str]:
 
 
 def _parse_group_payload(payload: Any) -> dict[str, Any]:
+    """The stored fields of a Group body. The caller decides about an empty displayName."""
     if not isinstance(payload, dict):
         raise _ScimError(400, "Request body must be a SCIM Group object", "invalidSyntax")
     payload = _in_schema_case(payload, _GROUP_ATTRIBUTES)
@@ -984,8 +985,8 @@ def _parse_group_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(schemas, list) or GROUP_URN not in schemas:
         raise _ScimError(400, f"schemas must contain {GROUP_URN!r}", "invalidValue")
     display_name = payload.get("displayName")
-    if not isinstance(display_name, str) or not display_name:
-        raise _ScimError(400, "displayName is required", "invalidValue")
+    if not isinstance(display_name, str):
+        raise _ScimError(400, _NO_GROUP_NAME, "invalidValue")
     external_id = payload.get("externalId")
     if external_id is not None and not isinstance(external_id, str):
         raise _ScimError(400, "externalId must be a string", "invalidValue")
@@ -999,6 +1000,9 @@ def _parse_group_payload(payload: Any) -> dict[str, Any]:
                 raise _ScimError(400, "each member needs a string 'value'", "invalidValue")
             member_ids.append(entry["value"])
     return {"display_name": display_name, "external_id": external_id, "member_ids": member_ids}
+
+
+_NO_GROUP_NAME = "displayName is required"
 
 
 def _hold_group_size(members: int) -> None:
@@ -1116,6 +1120,8 @@ def _refuse_stranding_the_last_admin(
 async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     payload = await _json_body(request)
     fields = _parse_group_payload(payload)
+    if not fields["display_name"]:
+        raise _ScimError(400, _NO_GROUP_NAME, "invalidValue")
     _refuse_bad_name(fields["display_name"], "displayName")
     _hold_group_size(len(set(fields["member_ids"])))
     group = scim_store.create_group(
@@ -1280,6 +1286,8 @@ async def put_group(
     if old_members - new_members and name_problem(fields["display_name"]):
         # The removal counts and the group keeps its name, as a user does who is deactivated.
         fields["display_name"] = group.display_name
+    elif not fields["display_name"]:
+        raise _ScimError(400, _NO_GROUP_NAME, "invalidValue")
     elif fields["display_name"] != group.display_name:
         _refuse_bad_name(fields["display_name"], "displayName")
     if len(new_members) > len(old_members):

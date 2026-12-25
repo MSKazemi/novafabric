@@ -33,6 +33,7 @@ const VIEWS = {
 async function open(page: Page) {
   await mockApi(page, { '/api/views': { body: VIEWS } });
   await gotoDashboard(page, 'tab=runs');
+  await page.getByRole('button', { name: 'More filters' }).click();
   await expect(page.getByRole('button', { name: 'Show view Errors this week' })).toBeVisible();
 }
 

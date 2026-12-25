@@ -479,6 +479,34 @@ class TestCapsules:
         assert detail["run_id"] == run_id
         assert detail["model_call_count"] == 0
 
+    def test_upload_and_get_answer_text_with_half_a_surrogate_pair(
+        self, client: TestClient
+    ) -> None:
+        """Python writes a non-UTF-8 argument like this; the answer cannot encode it."""
+        run_id = "01TEST00000000000000000009"
+        manifest = _make_capsule_yaml(run_id)
+        document = yaml.safe_dump(manifest | {"command": [], "status": "x"})
+        document = document.replace("status: x", 'status: "\\uDCFF"')
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("capsule.yaml", document)
+        buf.seek(0)
+
+        resp = client.post(
+            "/v0/capsules",
+            files={"capsule": ("capsule.zip", buf, "application/zip")},
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["status"] == "�"
+
+        get_resp = client.get(f"/v0/capsules/{run_id}")
+        assert get_resp.status_code == 200
+        assert get_resp.json()["status"] == "�"
+
+        listed = client.get("/v0/capsules")
+        assert listed.status_code == 200, listed.text
+        assert [(i["run_id"], i["status"]) for i in listed.json()["items"]] == [(run_id, "�")]
+
     def test_upload_duplicate_returns_409(
         self, client: TestClient, capsule_dir: Path
     ) -> None:

@@ -66,6 +66,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from novafabric._route_params import plain_template
 from novafabric._token_env import read_token_env
 from novafabric.buildinfo import detect_build, detect_build_sha
 
@@ -137,6 +138,7 @@ def resolve_route_template(scope: Mapping[str, Any]) -> str:
     template = getattr(scope.get("route"), "path", None)
     if not isinstance(template, str) or not template:
         return UNMATCHED_ROUTE
+    template = plain_template(template)
     prefix = included_router_prefix(scope)
     if prefix and not template.startswith(prefix):
         return prefix + template

@@ -316,6 +316,7 @@ def _reindex_capsule(
     from novafabric.lineage._store import remove_run_lineage  # noqa: PLC0415
     from novafabric.registry.runs_cache import (  # noqa: PLC0415
         drop_if_capsule_gone,
+        manifest_run_id,
         rival_holder,
         upsert_run,
     )
@@ -338,7 +339,7 @@ def _reindex_capsule(
     try:
         manifest = load_capsule_manifest(capsule_dir)
         summary = {
-            "run_id": manifest.get("run_id", capsule_id),
+            "run_id": manifest_run_id(manifest, capsule_id) or capsule_id,
             "status": manifest.get("status"),
             "created_at": manifest.get("created_at"),
             "finished_at": manifest.get("finished_at"),

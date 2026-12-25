@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +22,12 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._decode_error import without_document
 from novafabric.query.parser import validate_query_object
-from novafabric.views.errors import ViewExistsError, ViewNotFoundError, ViewParseError
+from novafabric.views.errors import (
+    ViewExistsError,
+    ViewNotFoundError,
+    ViewParseError,
+    ViewScanLimitError,
+)
 from novafabric.views.model import SavedView, is_valid_view_id
 
 logger = logging.getLogger(__name__)
@@ -66,7 +72,7 @@ def _now_iso() -> str:
 MAX_VIEW_BYTES = 2 * 1024 * 1024
 
 
-def _parse_view_file(path: Path) -> SavedView:
+def read_view_file(path: Path) -> SavedView:
     """Load one view file into a validated :class:`SavedView` (fail closed)."""
     try:
         if path.stat().st_size > MAX_VIEW_BYTES:
@@ -99,7 +105,12 @@ def _parse_view_file(path: Path) -> SavedView:
     if not isinstance(obj, dict):
         raise ViewParseError(f"view file {path} must contain a single saved-view object")
     try:
-        return SavedView.model_validate(obj)
+        view = SavedView.model_validate(obj)
+        # YAML can hold what JSON cannot (bytes that are no text, a number too
+        # large to print, a lone surrogate), and every listing hashes and sends
+        # the JSON form: one such file must not stop the others.
+        json.dumps(view.to_document(), ensure_ascii=False).encode()
+        return view
     except RecursionError as exc:
         raise ViewParseError(f"view file {path} is nested too deeply to validate") from exc
     except ValueError as exc:
@@ -126,24 +137,32 @@ def count_view_files(views_dir: Path, *, follow_links: bool = True) -> int:
     return len(_view_files(views_dir, follow_links=follow_links))
 
 
-def _files_for_id(views_dir: Path, view_id: str) -> list[Path]:
+def _files_for_id(views_dir: Path, view_id: str, *, follow_links: bool = True) -> list[Path]:
     """Existing files whose stem is ``view_id`` (any recognized suffix).
 
     A reference with a directory part (``../x``, ``/etc/x``) is not a file stem:
     it matches nothing here, so no lookup or delete leaves *views_dir*. It can
     still match a view's ``name`` in the scan of :func:`resolve_view_file`.
     """
-    if view_id != Path(view_id).name:
+    # A longer name is no file name: the system call would fail, not answer "no".
+    if view_id != Path(view_id).name or len(view_id.encode()) > 250:
         return []
     return [
         views_dir / f"{view_id}{suffix}"
         for suffix in VIEW_SUFFIXES
         if (views_dir / f"{view_id}{suffix}").is_file()
+        and (follow_links or not (views_dir / f"{view_id}{suffix}").is_symlink())
     ]
 
 
 def resolve_view_file(
-    ref: str, views_dir: Path | None = None, *, by_id_only: bool = False
+    ref: str,
+    views_dir: Path | None = None,
+    *,
+    by_id_only: bool = False,
+    follow_links: bool = True,
+    most: int | None = None,
+    on_file: Callable[[], None] | None = None,
 ) -> Path:
     """Find the file for a view referenced by ``view_id`` or ``name``.
 
@@ -155,20 +174,34 @@ def resolve_view_file(
     ``view_id``); otherwise every parseable view file is scanned for a matching
     ``view_id`` or ``name`` inside (``view_id`` inside the file wins over the
     filename). Corrupt files are skipped during the scan — they fail only their
-    own direct commands, never an unrelated lookup.
+    own direct commands, never an unrelated lookup. Without *follow_links* a file
+    that is a link is not there. At most *most* files are scanned, by name, and
+    *on_file* is called before each: it may raise to stop the lookup.
+
+    Raises:
+        ViewNotFoundError: no view has this id or name; :class:`ViewScanLimitError`
+            when there are more files than *most* and the rest were not read.
     """
     base = views_dir if views_dir is not None else default_views_dir()
-    direct = _files_for_id(base, ref)
+    direct = _files_for_id(base, ref, follow_links=follow_links)
     if direct:
         return direct[0]
-    for path in _view_files(base):
+    files = _view_files(base, follow_links=follow_links)
+    for path in files[:most]:
+        if on_file is not None:
+            on_file()
         try:
-            view = _parse_view_file(path)
+            view = read_view_file(path)
         except ViewParseError:
             continue
         if ref == view.view_id or (not by_id_only and ref == view.name):
             return path
-    stems = [p.stem for p in _view_files(base)]
+    if most is not None and len(files) > most:
+        raise ViewScanLimitError(
+            f"no saved view named {ref!r} in the first {most:,} view files of {base}; "
+            "ask for it by its file name"
+        )
+    stems = [p.stem for p in files]
     known = ", ".join(stems[:_KNOWN_SHOWN]) or "none"
     if len(stems) > _KNOWN_SHOWN:
         known += f" and {len(stems) - _KNOWN_SHOWN:,} more"
@@ -179,7 +212,7 @@ def resolve_view_file(
 
 def load_view(ref: str, views_dir: Path | None = None) -> SavedView:
     """Load a saved view by ``view_id`` or ``name`` (envelope-validated)."""
-    return _parse_view_file(resolve_view_file(ref, views_dir))
+    return read_view_file(resolve_view_file(ref, views_dir))
 
 
 def list_views(
@@ -198,7 +231,7 @@ def list_views(
     files = _view_files(base, follow_links=follow_links)
     for path in files[:most]:
         try:
-            views.append(_parse_view_file(path))
+            views.append(read_view_file(path))
         except ViewParseError as exc:
             warnings.append(str(exc))
     views.sort(key=lambda v: v.view_id)
@@ -243,7 +276,7 @@ def save_view(
         )
     if existing:
         try:
-            previous = _parse_view_file(existing[0])
+            previous = read_view_file(existing[0])
             view = view.model_copy(
                 update={"created_at": previous.created_at, "updated_at": _now_iso()}
             )

@@ -119,7 +119,9 @@ def _emit(node: Any, prefix: str) -> Iterator[RouteInfo]:
     path = getattr(node, "path", None)
     methods = getattr(node, "methods", None)
     if isinstance(path, str) and methods:
-        yield RouteInfo(prefix + path, frozenset(methods), node)
+        from novafabric._route_params import plain_template
+
+        yield RouteInfo(plain_template(prefix + path), frozenset(methods), node)
 
 
 def route_paths(app: Any) -> set[str]:

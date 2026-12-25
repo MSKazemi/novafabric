@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -19,6 +20,7 @@ from fastapi import Depends, FastAPI  # noqa: E402
 from fastapi.routing import iter_route_contexts  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric._route_params import plain_template  # noqa: E402
 from novafabric.serve.admission import dependency_calls  # noqa: E402
 from novafabric.server import api_keys, key_binding, webhooks, workspace_store  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
@@ -123,7 +125,7 @@ def _routes(app: FastAPI) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     without: set[tuple[str, str]] = set()
     for route in iter_route_contexts(app.router.routes):
         original = getattr(route, "original_route", route)
-        path = getattr(route, "path", None) or original.path
+        path = plain_template(getattr(route, "path", None) or original.path)
         dependant = getattr(route, "dependant", None)
         takes_key = dependant is not None and verify_token in dependency_calls(dependant)
         for method in getattr(route, "methods", None) or original.methods:
@@ -250,17 +252,19 @@ def test_a_bound_key_cannot_grant_a_membership(db: Path, spaces: dict[str, str])
     assert workspace_store.list_memberships(principal="eve", db_path=db) == []
 
 
+@pytest.mark.parametrize("principal", ["eve", "team/eve"])
 def test_a_bound_key_can_revoke_a_membership_of_its_workspace(
-    db: Path, spaces: dict[str, str]
+    db: Path, spaces: dict[str, str], principal: str
 ) -> None:
-    workspace_store.add_membership("eve", "workspace", spaces["ml"], "writer", "t", db_path=db)
+    workspace_store.add_membership(principal, "workspace", spaces["ml"], "writer", "t", db_path=db)
 
     response = _client(_app(db)).delete(
-        f"/v0/workspaces/{spaces['ml']}/memberships/eve/writer", headers=_auth(db, "ml")
+        f"/v0/workspaces/{spaces['ml']}/memberships/{quote(principal, safe='')}/writer",
+        headers=_auth(db, "ml"),
     )
 
     assert response.status_code == 200, response.text
-    assert workspace_store.list_memberships(principal="eve", db_path=db) == []
+    assert workspace_store.list_memberships(principal=principal, db_path=db) == []
 
 
 @pytest.mark.parametrize(

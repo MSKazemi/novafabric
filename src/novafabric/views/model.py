@@ -18,6 +18,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -106,6 +108,16 @@ def view_summary(view: SavedView) -> dict[str, Any]:
         "tags": view.tags or [],
         "view_hash": view_hash(view),
     }
+
+
+def view_record(view: SavedView, path: Path) -> dict[str, Any]:
+    """What ``nova view show --json`` prints."""
+    return {"view": view.to_document(), "view_hash": view_hash(view), "path": str(path)}
+
+
+def view_definition(document: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields of a view *document* that :func:`view_hash` covers."""
+    return {key: document[key] for key in _HASH_FIELDS if key in document}
 
 
 def view_hash(view: SavedView) -> str:

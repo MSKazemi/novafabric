@@ -955,6 +955,21 @@ def _match_digest(rule_id: str, matched: str) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _holds_chosen_value(findings: list[dict[str, Any]]) -> bool:
+    return any(f["rule_id"] in _GUESSABLE_RULES for f in findings)
+
+
+def _withheld_digest(digest: str) -> str:
+    """Stand for *digest*, the plain digest of bytes that held a value a person chose.
+
+    As for ``match_hash`` (:func:`_match_digest`), nothing kept in the capsule may let a
+    reader test candidates for such a value. Keyed with the same unwritten process key,
+    over the digest so that a later pass, which no longer has the bytes, can withdraw
+    one already recorded.
+    """
+    return "sha256:" + hmac.new(_digest_key(), digest.encode(), hashlib.sha256).hexdigest()
+
+
 def _count_by_severity(findings: list[dict[str, Any]]) -> dict[str, int]:
     by_severity: dict[str, int] = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     for f in findings:
@@ -968,13 +983,14 @@ def _fold_target(
     targets: list[dict[str, Any]],
     by_ref: dict[str, dict[str, Any]],
     target: dict[str, Any],
-    new_findings: int,
+    findings: list[dict[str, Any]],
 ) -> bool:
     """Fold a rescan ``target`` into ``targets`` in place.
 
     A target already recorded keeps its ``hash_before_redaction`` (the original
-    bytes -- ADR-0009 semantics); its ``hash_after_redaction`` moves to the bytes
-    as rescanned and ``findings_count`` grows by ``new_findings``. An unrecorded
+    bytes -- ADR-0009 semantics), unless this pass found a chosen value there
+    (:func:`_withheld_digest`); its ``hash_after_redaction`` moves to the bytes
+    as rescanned and ``findings_count`` grows by ``len(findings)``. An unrecorded
     one is appended. Returns True when a recorded target's bytes had changed
     since its scan with nothing found now -- a clean rewrite, e.g. by a masker.
     """
@@ -984,6 +1000,9 @@ def _fold_target(
         targets.append(target)
         by_ref[ref] = target
         return False
+    new_findings = len(findings)
+    if _holds_chosen_value(findings):
+        prior["hash_before_redaction"] = _withheld_digest(prior["hash_before_redaction"])
     reconciled = (
         new_findings == 0
         and prior["hash_after_redaction"] != target["hash_after_redaction"]
@@ -2796,17 +2815,19 @@ class SecretScannerV0:
         ref: str,
         *,
         bytes_scanned: int,
-        findings_count: int,
+        findings: list[dict[str, Any]],
         hash_before: str,
         hash_after: str,
         binary: bool = False,
         skip_reason: str | None = None,
     ) -> dict[str, Any]:
+        if _holds_chosen_value(findings):
+            hash_before = _withheld_digest(hash_before)
         target: dict[str, Any] = {
             "kind": kind,
             "ref": ref,
             "bytes_scanned": bytes_scanned,
-            "findings_count": findings_count,
+            "findings_count": len(findings),
             "skipped": skip_reason is not None,
             "binary": binary,
             "hash_before_redaction": hash_before,
@@ -2891,7 +2912,7 @@ class SecretScannerV0:
             self._target(
                 kind, safe_ref,
                 bytes_scanned=0,
-                findings_count=len(findings),
+                findings=findings,
                 hash_before=digest,
                 hash_after=_EMPTY_HASH,
             ),
@@ -2920,7 +2941,7 @@ class SecretScannerV0:
             self._target(
                 kind, ref,
                 bytes_scanned=0,
-                findings_count=0,
+                findings=[],
                 hash_before=_EMPTY_HASH,
                 hash_after=_EMPTY_HASH,
                 skip_reason=reason[:500],
@@ -2949,7 +2970,7 @@ class SecretScannerV0:
             # read the same text again and find nothing again. Any other byte is read.
             return (
                 self._target(
-                    kind, ref, bytes_scanned=len(original), findings_count=0,
+                    kind, ref, bytes_scanned=len(original), findings=[],
                     hash_before=hash_before, hash_after=hash_before,
                 ),
                 [],
@@ -2979,7 +3000,7 @@ class SecretScannerV0:
             self._target(
                 kind, ref,
                 bytes_scanned=len(original),
-                findings_count=len(findings),
+                findings=findings,
                 hash_before=hash_before,
                 hash_after=hash_before if redacted == original else _sha256(redacted),
             ),
@@ -3023,7 +3044,7 @@ class SecretScannerV0:
                 self._target(
                     kind, ref,
                     bytes_scanned=len(original),
-                    findings_count=0,
+                    findings=[],
                     hash_before=hash_before,
                     hash_after=hash_before,
                     binary=True,
@@ -3041,7 +3062,7 @@ class SecretScannerV0:
             self._target(
                 kind, ref,
                 bytes_scanned=len(original),
-                findings_count=len(findings),
+                findings=findings,
                 hash_before=hash_before,
                 hash_after=_EMPTY_HASH,
                 binary=True,
@@ -3078,7 +3099,7 @@ class SecretScannerV0:
         if not findings:
             return (
                 self._target(
-                    kind, ref, bytes_scanned=size, findings_count=0,
+                    kind, ref, bytes_scanned=size, findings=[],
                     hash_before=hash_before, hash_after=hash_before,
                 ),
                 [],
@@ -3101,7 +3122,7 @@ class SecretScannerV0:
         )
         return (
             self._target(
-                kind, ref, bytes_scanned=size, findings_count=len(findings),
+                kind, ref, bytes_scanned=size, findings=findings,
                 hash_before=hash_before, hash_after="sha256:" + after.hexdigest(),
             ),
             findings,
@@ -3155,7 +3176,7 @@ class SecretScannerV0:
         if not findings:
             return (
                 self._target(
-                    kind, ref, bytes_scanned=size, findings_count=0,
+                    kind, ref, bytes_scanned=size, findings=[],
                     hash_before=hash_before, hash_after=hash_before, binary=True,
                 ),
                 [],
@@ -3169,7 +3190,7 @@ class SecretScannerV0:
         )
         return (
             self._target(
-                kind, ref, bytes_scanned=size, findings_count=len(findings),
+                kind, ref, bytes_scanned=size, findings=findings,
                 hash_before=hash_before, hash_after=_EMPTY_HASH, binary=True,
             ),
             findings,
@@ -3252,7 +3273,7 @@ class SecretScannerV0:
         target = self._target(
             "capsule-yaml", "capsule.yaml",
             bytes_scanned=len(before.encode()),
-            findings_count=len(findings),
+            findings=findings,
             hash_before=_sha256(before.encode()),
             hash_after=_sha256(after.encode()),
         )
@@ -3333,7 +3354,7 @@ class SecretScannerV0:
             new_findings.extend(found)
             if found:
                 residual_refs.append(str(target["ref"]))
-            if _fold_target(targets, by_ref, target, len(found)):
+            if _fold_target(targets, by_ref, target, found):
                 reconciled_refs.append(str(target["ref"]))
 
         if residual_refs:
@@ -3389,7 +3410,7 @@ class SecretScannerV0:
         out = dict(proof)
         targets = [dict(t) for t in proof.get("targets", [])]
         by_ref = {t["ref"]: t for t in targets}
-        _fold_target(targets, by_ref, target, len(findings))
+        _fold_target(targets, by_ref, target, findings)
         all_findings = list(proof.get("findings", [])) + list(findings)
         out["targets"] = targets
         out["findings"] = all_findings
