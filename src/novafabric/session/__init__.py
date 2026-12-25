@@ -70,6 +70,7 @@ from novafabric.session.view import (
     ResolvedMember,
     SessionStats,
     resolve_members,
+    session_record,
     session_stats,
 )
 
@@ -117,6 +118,7 @@ __all__ = [
     "rebuild_index",
     "replay_session",
     "resolve_members",
+    "session_record",
     "save_session",
     "session_lock",
     "session_manifest_path",

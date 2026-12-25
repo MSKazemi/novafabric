@@ -1630,10 +1630,10 @@ def _replay_crypto_shreds(
     newer: dict[str, tuple[object, object, str, object]] = {}
     #: The subject of the receipt of each replayed record, by record id.
     subject_of: dict[str, str] = {}
-    #: ``(record id of the shred, swept_at, item_id)`` of the repeats. One is written by a sweep
-    #: that finds the subject's key already destroyed: for the next capsule it covers, or later
-    #: with a late receipt. A record with its own receipt name shows no such thing: up to v0.122.0
-    #: a sweep wrote one for any receipt of that name, also while the subject had a key.
+    #: ``(record id whose receipt names the subject, swept_at, item_id)`` of the records of
+    #: sweeps that found the subject's key already destroyed: for the next capsule a shred
+    #: covers, with a late receipt, or later (:func:`_named_receipt_may_be_old` says which
+    #: records with their own receipt name count).
     found_gone: list[tuple[str, object, str]] = []
     unclear: dict[str, str] = {}
     unresolved: list[str] = []
@@ -1666,6 +1666,10 @@ def _replay_crypto_shreds(
             continue
         subject_id = str(receipt["subject_id"])
         subject_of[str(record.get("record_id"))] = subject_id
+        if record.get("reason") == _ALREADY_SHREDDED and _named_receipt_may_be_old(record, home):
+            found_gone.append(
+                (str(record.get("record_id")), record.get("swept_at"), str(record.get("item_id")))
+            )
         try:
             key = _dek_row(dek_db, subject_id)
         except sqlite3.Error:  # must not count as "already absent"
@@ -3478,6 +3482,20 @@ def _shreds_repeated_by(
                 continue
         repeated.append(record_id)
     return repeated
+
+
+def _named_receipt_may_be_old(record: dict[str, object], home: Path) -> bool:
+    """Whether the receipt that *record* names may be of an earlier shred than it saw.
+
+    A later shred of a capsule replaces its receipt, and a set holds the one of its own time.
+    So when nothing is at the logged path, or only what this restore itself puts into *home*,
+    a key that the receipt calls newer may be one that a shred missing from the log destroyed.
+    A receipt at its logged path outside *home* is the deployment's present one: there, an
+    ``already_shredded`` record does not date a shred (up to v0.122.0 a sweep wrote one for
+    any receipt of that name, also while the subject had a key).
+    """
+    logged = Path(str(record.get("erasure_receipt_ref")))
+    return not os.path.lexists(logged) or logged.resolve().is_relative_to(home.resolve())
 
 
 def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, object]]:

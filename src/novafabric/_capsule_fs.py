@@ -111,6 +111,7 @@ __all__ = [
     "CapsuleSpecialFileError",
     "capsule_root_is_pinned",
     "capsule_root_pin_scope",
+    "capsule_roots_held",
     "check_capsule_root_pins",
     "copy_capsule_tree",
     "entry_kind",
@@ -291,6 +292,43 @@ def pin_capsule_root(root: Path, identity: tuple[int, int]) -> None:
     if pins is None:
         raise RuntimeError("pin_capsule_root() needs an active capsule_root_pin_scope()")
     pins[os.path.abspath(root)] = identity
+
+
+@contextmanager
+def capsule_roots_held(*roots: Path) -> Iterator[None]:
+    """Hold *roots*, taken from a listing of a store, while they are worked on.
+
+    For a scan that reads one run after another. As :func:`pin_capsule_root`, for the
+    directory each name means now. The scope is its own: a run refused here does not
+    refuse the next one, and an enclosing scope is still told of it.
+
+    Raises:
+        CapsuleRootChangedError: a root is not a real directory (any more).
+    """
+    identities: dict[str, tuple[int, int]] = {}
+    for root in roots:
+        try:
+            found = os.lstat(root)
+        except OSError as exc:
+            raise CapsuleRootChangedError(
+                f"capsule directory {root} was removed after it was listed"
+            ) from exc
+        if not stat.S_ISDIR(found.st_mode):
+            raise CapsuleRootChangedError(
+                f"capsule directory {root} was replaced after it was listed"
+            )
+        identities[os.path.abspath(root)] = (found.st_dev, found.st_ino)
+    outer = _ROOT_REFUSALS.get()
+    refusals: list[str] = []
+    pins_token = _ROOT_PINS.set(identities)
+    refusals_token = _ROOT_REFUSALS.set(refusals)
+    try:
+        yield
+    finally:
+        _ROOT_REFUSALS.reset(refusals_token)
+        _ROOT_PINS.reset(pins_token)
+        if outer is not None:
+            outer.extend(refusals)
 
 
 def _pinned_root_for(root: Path) -> tuple[str, tuple[int, int], tuple[str, ...]] | None:
@@ -478,9 +516,11 @@ def find_capsule_special_entries(root: Path) -> list[tuple[str, str]]:
 
 def _describe_link(path: Path, base: Path) -> str:
     target = Path(os.path.realpath(path))
+    # A held *base* keeps the name it was held by, which may lead through a link.
+    inside = Path(os.path.realpath(base))
     if not target.exists():
         where = "dangling"
-    elif target == base or base in target.parents:
+    elif target == inside or inside in target.parents:
         where = "points inside the capsule"
     else:
         where = "points outside the capsule"

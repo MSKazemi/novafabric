@@ -30,8 +30,8 @@ from novafabric.retention.models import (  # noqa: E402
     Decision,
     PlannedDecision,
     RetentionAction,
-    SweepItem,
 )
+from novafabric.retention.sweep import scan_capsules  # noqa: E402
 from novafabric.serve.app import create_app as create_dashboard  # noqa: E402
 from novafabric.server import capsule_delete, deps  # noqa: E402
 from novafabric.server.app import create_app as create_server  # noqa: E402
@@ -340,8 +340,8 @@ def test_a_healthy_capsule_is_purged_while_another_run_is_locked(home: Path) -> 
 
 
 def test_a_lock_placed_after_planning_is_found_by_the_manifest_run_id(home: Path) -> None:
-    capsule = _capsule(home)
-    item = SweepItem(item_id="dir1", created_at=OLD, path=capsule)
+    capsule = _capsule(home, manifest=f"run_id: run1\ncreated_at: {OLD.isoformat()}\n")
+    [item] = scan_capsules(capsule.parent).items  # as a plan reads it
     decision = PlannedDecision(
         item=item,
         binding_id="old",
@@ -350,7 +350,9 @@ def test_a_lock_placed_after_planning_is_found_by_the_manifest_run_id(home: Path
         due_at=OLD,
         decision=Decision.DUE,
     )
-    check = _apply_time_hold_check("prod", HoldLocations(home / "capsules"), None)
+    check = _apply_time_hold_check(
+        "prod", HoldLocations(home / "capsules"), None, lambda: None
+    )
     assert check(decision) is None
 
     _lock(home, "run1")

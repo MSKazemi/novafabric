@@ -46,7 +46,9 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   so are content keys on a tool or agent span, which no record carries. The capsule
   and the route's response count them and list the keys, redacted and bounded.
 - A file or protobuf export over :data:`MAX_OTLP_TRACES_BYTES` is refused before it
-  is parsed (:func:`read_otlp_export`); the number of spans is not bounded.
+  is parsed (:func:`read_otlp_export`). An export of more than :data:`MAX_SPANS`
+  spans or :data:`MAX_ELEMENTS` list items is refused too: a protobuf one before it
+  is decoded, a JSON one before any of its spans is read.
 - A NeMo Guardrails rail span or an OpenInference ``GUARDRAIL`` span that
   blocked, failed, or does not say it passed becomes a ``GuardrailEvaluated``
   record in ``guardrail_events.jsonl`` (names, a rail's type and outcome only),
@@ -115,7 +117,7 @@ import math
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import chain, repeat
@@ -198,8 +200,21 @@ CAPTURE_LEVEL = "ingested-otlp"
 #: the logs route applies (``logs_ingest.MAX_REQUEST_BYTES``, ADR-0293). Over it
 #: the route answers 413 before buffering the rest of the body. It is also the
 #: default bound of the Python import (:func:`read_otlp_export` and the protobuf
-#: functions). Neither bounds the number of spans.
+#: functions).
 MAX_OTLP_TRACES_BYTES = 16 * 1024 * 1024
+#: Most spans one export may hold (experimental). An empty span is three bytes on the
+#: wire and about a kilobyte once parsed, so the byte bound does not bound ingest.
+#: An OTel collector sends 8,192 spans in a batch by default. The server route has
+#: this bound and no setting; a Python caller can pass ``max_spans``.
+MAX_SPANS = 100_000
+#: Most list items one export may hold, spans included (experimental): resource and scope
+#: blocks, attributes, events, links and the values of an array. Each can be two bytes on
+#: the wire and many times that once parsed. 16 MiB of attributes that carry names and
+#: values holds fewer. The server route has this bound and no setting; a Python caller can
+#: pass ``max_elements``.
+MAX_ELEMENTS = 1_000_000
+#: Deeper than protobuf decodes: what nests below is not counted before the decoder refuses it.
+_MAX_WIRE_DEPTH = 200
 _READ_CHUNK = 1024 * 1024
 
 #: Server setting (ADR-0344, experimental): ``1`` writes one capsule per trace of
@@ -782,7 +797,7 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     ``ExportTraceServiceRequest``-shaped (``resourceSpans`` → ``scopeSpans`` →
     ``spans``).
     """
-    sender = ("raw", "scope", "service", "schema_url", "sent_by")
+    sender = ("raw", "scope", "sourced", "schema_url", "sent_by")
     return [
         {key: value for key, value in span.items() if key not in sender}
         for span in _parse_export(payload)
@@ -808,21 +823,62 @@ def _names_a_service(resource: Any) -> bool:
     return isinstance(name, str) and bool(name.strip())
 
 
-def _parse_export(payload: Any) -> list[dict[str, Any]]:
+def _too_many_spans(max_spans: int) -> OTLPIngestError:
+    return OTLPIngestError(
+        f"export carries more than {max_spans} spans, the limit of one export; "
+        "send it in smaller batches"
+    )
+
+
+def _too_many_elements(max_elements: int) -> OTLPIngestError:
+    return OTLPIngestError(
+        f"export carries more than {max_elements} elements (resource and scope blocks, spans, "
+        "attributes, events, links and array values), the limit of one export; "
+        "send it in smaller batches"
+    )
+
+
+def _check_element_count(resource_spans: list[Any], max_elements: int) -> None:
+    """Refuse a parsed export whose lists hold more than *max_elements* items in all."""
+    count = 0
+    # One iterator a level: a list of the items would cost as much as what is refused.
+    open_containers: list[Iterator[Any]] = [iter((resource_spans,))]
+    while open_containers:
+        for node in open_containers[-1]:
+            if isinstance(node, list):
+                count += len(node)
+                if count > max_elements:
+                    raise _too_many_elements(max_elements)
+                open_containers.append(iter(node))
+                break
+            if isinstance(node, dict):
+                open_containers.append(iter(node.values()))
+                break
+        else:
+            open_containers.pop()
+
+
+def _parse_export(
+    payload: Any, max_spans: int = MAX_SPANS, max_elements: int = MAX_ELEMENTS
+) -> list[dict[str, Any]]:
     """:func:`parse_otlp_json`, with what says who sent each span, and the span as sent.
 
-    ``scope`` is the instrumentation scope, ``service`` whether the resource names a
-    service, ``schema_url`` what the scope block states as its ``schemaUrl`` (``""``
-    without one; the resource's covers the resource only), ``raw`` the span as sent and
-    ``sent_by`` the resource and the scope it was sent under, as sent.
+    ``scope`` is the instrumentation scope, ``sourced`` whether the resource names a
+    service or the scope has a name, ``schema_url`` what the scope block states as its
+    ``schemaUrl`` (``""`` without one; the resource's covers the resource only), ``raw``
+    the span as sent and ``sent_by`` the resource and the scope it was sent under, as sent.
     """
     if not isinstance(payload, dict):
         raise OTLPIngestError("OTLP payload must be a JSON object")
     resource_spans = payload.get("resourceSpans")
     if not isinstance(resource_spans, list):
         raise OTLPIngestError("OTLP payload must carry a 'resourceSpans' array")
+    _check_element_count(resource_spans, max_elements)
 
     spans: list[dict[str, Any]] = []
+    # Equal scope text of two blocks is kept as one string: later sets of
+    # (scope, schema URL) then match it by identity, not by reading it per span.
+    shared: dict[str, str] = {}
     for block in resource_spans:
         if not isinstance(block, dict):
             raise OTLPIngestError("each resourceSpans entry must be an object")
@@ -830,10 +886,18 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
         for scope_block in _span_list(block, "scopeSpans"):
             if not isinstance(scope_block, dict):
                 raise OTLPIngestError("each scopeSpans entry must be an object")
-            scope = _scope_of(scope_block)
+            name, version = _scope_of(scope_block)
+            scope = shared.setdefault(name, name), shared.setdefault(version, version)
             url = scope_block.get("schemaUrl")
             schema_url = _utf8_text(url) if isinstance(url, str) else ""
-            for raw in _span_list(scope_block, "spans"):
+            schema_url = shared.setdefault(schema_url, schema_url)
+            # Once per block: stripping it for every span read it for every span.
+            sourced = service or bool(scope[0].strip())
+            block_spans = _span_list(scope_block, "spans")
+            # Before the first of them is read.
+            if len(spans) + len(block_spans) > max_spans:
+                raise _too_many_spans(max_spans)
+            for raw in block_spans:
                 if not isinstance(raw, dict):
                     raise OTLPIngestError("each span must be an object")
                 status = raw.get("status")
@@ -868,7 +932,7 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
                     "attributes": attributes,
                     "events": _parse_events(raw.get("events")),
                     "scope": scope,
-                    "service": service,
+                    "sourced": sourced,
                     "schema_url": schema_url,
                     "raw": raw,
                     "sent_by": (block.get("resource"), scope_block.get("scope")),
@@ -1126,9 +1190,7 @@ class _TraceCheck:
             self.reasons.add("span_start_invalid")
         if span["attributes_invalid"]:
             self.reasons.add("span_attributes_invalid")
-        if not (
-            span["service"] or span["scope"][0].strip() or attrs.get("novafabric.mapping_version")
-        ):
+        if not (span["sourced"] or attrs.get("novafabric.mapping_version")):
             self.reasons.add("source_missing")
         if _classify(attrs) != "tool" and any(
             key.startswith(_UNMAPPED_TOOL_CALL_PREFIXES) for key in attrs
@@ -1539,6 +1601,8 @@ def ingest_otlp_json(
     *,
     content: ContentMode | str | None = None,
     digest_key: bytes | None = None,
+    max_spans: int = MAX_SPANS,
+    max_elements: int = MAX_ELEMENTS,
 ) -> GenAIIngestResult:
     """Map an OTLP/HTTP JSON trace export to capsule event dicts.
 
@@ -1558,13 +1622,13 @@ def ingest_otlp_json(
     still withholds content; each digest is then ``null`` with a reason. Apart
     from reading the level and the key, a pure function.
 
-    Raises :class:`OTLPIngestError` on a malformed payload, and
-    :class:`ValueError` for a *content* value that is not a mode or a
-    *digest_key* that is not 32 bytes.
+    Raises :class:`OTLPIngestError` on a malformed payload or one of more than
+    *max_spans* spans or *max_elements* list items, and :class:`ValueError` for a *content*
+    value that is not a mode or a *digest_key* that is not 32 bytes.
     """
     mode = resolve_content_mode(content)
     # a malformed payload fails before the key is read
-    spans = _fold_ids(_parse_export(payload))
+    spans = _fold_ids(_parse_export(payload, max_spans, max_elements))
     return _map_spans(spans, mode, resolve_digester(digest_key), NameScan())
 
 
@@ -1770,6 +1834,8 @@ def ingest_otlp_json_by_trace(
     *,
     content: ContentMode | str | None = None,
     digest_key: bytes | None = None,
+    max_spans: int = MAX_SPANS,
+    max_elements: int = MAX_ELEMENTS,
 ) -> list[GenAIIngestResult]:
     """:func:`ingest_otlp_json`, with one result per trace of the export (ADR-0344).
 
@@ -1783,7 +1849,7 @@ def ingest_otlp_json_by_trace(
     single result covers all of it and names ``multiple_traces``.
     """
     mode = resolve_content_mode(content)
-    spans = _fold_ids(_parse_export(payload))
+    spans = _fold_ids(_parse_export(payload, max_spans, max_elements))
     digester = resolve_digester(digest_key)
     groups: dict[str, list[dict[str, Any]]] = {}
     for span in spans:
@@ -2035,7 +2101,103 @@ def _normalize_protobuf_ids(payload: dict[str, Any]) -> None:
                         sp[key] = _b64_to_hex(sp[key])
 
 
-def _protobuf_to_payload(data: bytes) -> dict[str, Any]:
+def _varint(data: bytes, pos: int) -> tuple[int, int]:
+    """The protobuf varint at *pos* and the position after it; ``(0, end)`` when cut off."""
+    value = 0
+    for shift in range(0, 70, 7):
+        if pos >= len(data):
+            break
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return value, pos
+    return 0, len(data)
+
+
+#: ``field number -> (repeated, table of the message or None, whether it is a span)``.
+_WireTable = dict[int, tuple[bool, "_WireTable | None", bool]]
+
+
+def _wire_table(message: Any, built: dict[str, _WireTable]) -> _WireTable:
+    """What :func:`_check_wire_counts` needs to know of *message* and those inside it."""
+    table = built.get(message.full_name)
+    if table is not None:
+        return table
+    table = built[message.full_name] = {}  # before its fields: an AnyValue holds itself
+    for spec in message.fields:
+        repeated = getattr(spec, "is_repeated", None)
+        if repeated is None:  # an older protobuf
+            repeated = spec.label == spec.LABEL_REPEATED
+        inner = spec.message_type
+        if repeated or inner is not None:
+            table[spec.number] = (
+                bool(repeated),
+                None if inner is None else _wire_table(inner, built),
+                inner is not None and inner.name == "Span",
+            )
+    return table
+
+
+def _check_wire_counts(data: bytes, request: Any, max_spans: int, max_elements: int) -> None:
+    """Refuse an ``ExportTraceServiceRequest`` of too many spans or elements, not decoded.
+
+    Decoded, each empty item already costs far more than its two bytes. *request* is the
+    message's descriptor, so every repeated field of the schema is counted. It stops
+    reading at bytes that are not protobuf: the decoder refuses those.
+    """
+    spans = elements = 0
+    table = _wire_table(request, {})
+    pos, end = 0, len(data)
+    outer: list[tuple[_WireTable, int, int]] = []
+    while True:
+        if pos >= end:
+            if not outer:
+                return
+            table, pos, end = outer.pop()
+            continue
+        tag = data[pos]
+        if tag < 0x80:
+            pos += 1
+        else:
+            tag, pos = _varint(data, pos)
+        wire = tag & 7
+        if wire == 2:
+            if pos < end and data[pos] < 0x80:
+                size, pos = data[pos], pos + 1
+            else:
+                size, pos = _varint(data, pos)
+            after = pos + size
+            found = table.get(tag >> 3)
+            if found is None:  # a scalar, or unknown to the schema: never objects
+                pos = after
+                continue
+            repeated, inner, is_span = found
+            if repeated:
+                elements += 1
+                if elements > max_elements:
+                    raise _too_many_elements(max_elements)
+            if is_span:
+                spans += 1
+                if spans > max_spans:
+                    raise _too_many_spans(max_spans)
+            if inner is None or len(outer) >= _MAX_WIRE_DEPTH:
+                pos = after
+                continue
+            outer.append((table, after, end))
+            table, end = inner, min(after, end)
+        elif wire == 0:
+            _, pos = _varint(data, pos)
+        elif wire in (1, 5):
+            pos += 8 if wire == 1 else 4
+        elif wire not in (3, 4):  # a group mark has no bytes of its own
+            pos = end = len(data)
+            outer.clear()
+
+
+def _protobuf_to_payload(
+    data: bytes, max_spans: int = MAX_SPANS, max_elements: int = MAX_ELEMENTS
+) -> dict[str, Any]:
     """Decode a binary OTLP ``ExportTraceServiceRequest`` into the OTLP/JSON dict shape."""
     try:
         from google.protobuf.json_format import MessageToDict
@@ -2048,6 +2210,7 @@ def _protobuf_to_payload(data: bytes) -> dict[str, Any]:
             "pip install 'novafabric[otlp]' (adds opentelemetry-proto, Apache-2.0)."
         ) from exc
 
+    _check_wire_counts(data, ExportTraceServiceRequest.DESCRIPTOR, max_spans, max_elements)
     req = ExportTraceServiceRequest()
     try:
         req.ParseFromString(data)
@@ -2079,16 +2242,25 @@ def ingest_otlp_protobuf(
     content: ContentMode | str | None = None,
     digest_key: bytes | None = None,
     max_bytes: int = MAX_OTLP_TRACES_BYTES,
+    max_spans: int = MAX_SPANS,
+    max_elements: int = MAX_ELEMENTS,
 ) -> GenAIIngestResult:
     """Map an OTLP/**protobuf** trace export to capsule events (ADR-0177).
 
     Binary sibling of :func:`ingest_otlp_json`; both converge on identical events
     for the same spans, and *content* and *digest_key* mean the same. *data* over
-    *max_bytes* is refused before it is decoded. Requires the ``otlp`` extra
-    (opentelemetry-proto).
+    *max_bytes*, or of more than *max_spans* spans or *max_elements* list items, is refused
+    before it is decoded.
+    Requires the ``otlp`` extra (opentelemetry-proto).
     """
     _check_size(len(data), max_bytes, "OTLP export")
-    return ingest_otlp_json(_protobuf_to_payload(data), content=content, digest_key=digest_key)
+    return ingest_otlp_json(
+        _protobuf_to_payload(data, max_spans, max_elements),
+        content=content,
+        digest_key=digest_key,
+        max_spans=max_spans,
+        max_elements=max_elements,
+    )
 
 
 def ingest_otlp_protobuf_by_trace(
@@ -2097,14 +2269,20 @@ def ingest_otlp_protobuf_by_trace(
     content: ContentMode | str | None = None,
     digest_key: bytes | None = None,
     max_bytes: int = MAX_OTLP_TRACES_BYTES,
+    max_spans: int = MAX_SPANS,
+    max_elements: int = MAX_ELEMENTS,
 ) -> list[GenAIIngestResult]:
     """Binary sibling of :func:`ingest_otlp_json_by_trace` (needs the ``otlp`` extra).
 
-    *max_bytes* means what it does for :func:`ingest_otlp_protobuf`.
+    *max_bytes*, *max_spans* and *max_elements* mean what they do for :func:`ingest_otlp_protobuf`.
     """
     _check_size(len(data), max_bytes, "OTLP export")
     return ingest_otlp_json_by_trace(
-        _protobuf_to_payload(data), content=content, digest_key=digest_key
+        _protobuf_to_payload(data, max_spans, max_elements),
+        content=content,
+        digest_key=digest_key,
+        max_spans=max_spans,
+        max_elements=max_elements,
     )
 
 

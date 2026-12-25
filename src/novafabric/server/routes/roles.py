@@ -17,6 +17,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
+from novafabric import _route_params  # noqa: F401 — registers {…:name}
 from novafabric._command_line import nova_command
 from novafabric._names import checked_name
 from novafabric.serve import audit
@@ -160,7 +161,7 @@ async def assign_role(
 
 
 @router.delete(
-    "/roles/{subject}/{role}",
+    "/roles/{subject:name}/{role:last}",
     dependencies=[Depends(require_step_up("role.revoke"))],
     responses={
         200: {"model": RoleRevoked},

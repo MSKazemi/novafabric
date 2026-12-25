@@ -237,7 +237,7 @@ export default function RunList({
             >
               <div className="flex items-start">
                 {/* Checkbox column (36px wide) */}
-                <div className="flex items-center justify-center w-9 shrink-0 pt-3">
+                <div className="flex items-center justify-center w-9 shrink-0 pt-2">
                   <input
                     type="checkbox"
                     checked={isChecked}
@@ -268,7 +268,7 @@ export default function RunList({
                     icon: '🔍',
                   });
                 }}
-                className="text-left px-3 py-2.5 hover:bg-[var(--color-bg-sunken)] transition-colors"
+                className="text-left px-3 py-1.5 hover:bg-[var(--color-bg-sunken)] transition-colors"
               >
                 {/* Row: status + id + duration */}
                 <div className="flex items-center gap-2 mb-0.5">
@@ -326,7 +326,7 @@ export default function RunList({
                 }}
                 title="Copy run ID"
                 aria-label={`Copy run ID ${r.run_id}`}
-                className="absolute top-2.5 right-[4.75rem] opacity-0 group-hover/run:opacity-100 focus-visible:opacity-100 transition-opacity text-[var(--color-text-faint)] hover:text-[var(--color-text)] px-0.5"
+                className="absolute top-1.5 right-[4.75rem] opacity-0 group-hover/run:opacity-100 focus-visible:opacity-100 transition-opacity text-[var(--color-text-faint)] hover:text-[var(--color-text)] px-0.5"
               >
                 {copiedId === r.run_id ? (
                   <span className="text-2xs font-mono text-[var(--color-status-success)]">Copied</span>
@@ -487,7 +487,7 @@ export default function RunList({
       )}
 
       {/* Honest truncation + cursor load-more (B-1 / ADR-0199) */}
-      <div className="shrink-0">
+      <div className="shrink-0 [&>div]:py-1">
         <TruncationNotice
           shown={visibleRuns.length}
           total={totalApprox}

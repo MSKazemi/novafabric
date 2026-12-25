@@ -290,18 +290,10 @@ def card_show(
     """
     import json as _json
 
-    from novafabric.mcp.servercard import build_server_card
+    from novafabric.mcp.servercard import live_server_card, server_card_record
 
-    config = None
-    try:
-        from novafabric.server.config import load_config  # noqa: PLC0415
-
-        config = load_config()
-    except Exception:  # noqa: BLE001 — no [server] extra / no config is fine
-        config = None
-
-    card = build_server_card(config, base_url=base_url)
-    payload = card.model_dump(mode="json", exclude_none=True)
+    card = live_server_card(base_url)
+    payload = server_card_record(card)
 
     if json_out:
         typer.echo(_json.dumps(payload, indent=2))

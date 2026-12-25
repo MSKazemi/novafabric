@@ -12,6 +12,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
+import shlex
 import socket
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +23,7 @@ import pytest
 from _help_assert import assert_flag_in_help
 from typer.testing import CliRunner
 
+from novafabric._command_line import nova_command
 from novafabric.audit import AuditEventType, AuditLog
 from novafabric.audit.siem_export import (
     KNOWN_SOURCES,
@@ -1347,3 +1350,31 @@ def test_follow_holds_a_multibyte_character_split_across_writes(tmp_path: Path) 
     assert result.entries_emitted == 1
     rendered = [json.loads(line) for line in buf.getvalue().splitlines()[1:]]
     assert [r["action"] for r in rendered] == ["café.write"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["a b", "a'b", 'a"b', "a; id", "$(id)", "a|b>c", "a=b\\c", "a\nb", "-r", "--force"],
+)
+def test_a_quoted_command_line_leaves_as_it_was_recorded(tmp_path: Path, value: str) -> None:
+    """No format may unquote, split or join a word of the stored ``cli_equivalent``."""
+    line = nova_command("nova unregister", value, options=["--force"])
+    path = tmp_path / "dashboard-audit.jsonl"
+    record = {"ts": "2026-07-10T10:00:00+00:00", "action": "probe", "cli_equivalent": line}
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    _result, jsonl = _export("dashboard", "jsonl", path)
+    _result, ocsf = _export("dashboard", "ocsf", path)
+    _result, cef = _export_cef("dashboard", path)
+    # cs1 is read up to the next key; _cef_parts would split inside a quoted value.
+    cs1 = re.search(r" cs1=(.*?) cs5Label=", cef[-1])
+    assert cs1 is not None
+    shown = [
+        jsonl[-1]["cli_equivalent"],
+        ocsf[-1]["unmapped"]["cli_equivalent"],
+        re.sub(r"\\(.)", r"\1", cs1[1]),
+    ]
+
+    assert shown == [line] * 3
+    if "\n" not in value:  # shlex does not read the $'…' of a control character
+        assert shlex.split(shown[0]) == list(line.words)

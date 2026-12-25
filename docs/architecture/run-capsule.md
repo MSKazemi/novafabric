@@ -454,7 +454,10 @@ file in the finished capsule before `evidence_digests` is computed, and the fina
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
 0.15.2, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
-- the SHA-256 of each scanned file before redaction and as finally written;
+- the SHA-256 of each scanned file before redaction and as finally written. Where a
+  value a person chose was found (such as a URL password), the value recorded for
+  "before" is opaque: it is keyed with a key that is never stored, so it cannot be
+  compared with a copy of the original file;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
   SHA-256 of the matched secret (never the secret itself);
 - the hash of the rule pack, and a `chain_hash` over the canonical proof;

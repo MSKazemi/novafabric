@@ -46,6 +46,7 @@ from novafabric.session import (
     resolve_members,
     save_session,
     session_lock,
+    session_record,
     session_stats,
     verify_session_bundle,
     write_session_replay_result,
@@ -452,12 +453,7 @@ def show_cmd(
     stats = session_stats(resolved)
 
     if json_output:
-        payload = {
-            "session": manifest.to_json_dict(),
-            "members": [r.model_dump(exclude_none=True) for r in resolved],
-            "stats": stats.model_dump(exclude_none=True),
-        }
-        emit_json(json.dumps(payload))
+        emit_json(json.dumps(session_record(manifest, resolved)))
         return
 
     # Manifest fields (user_ref, role, run status, ...) are free text a session

@@ -44,6 +44,7 @@ from novafabric.views import (
     save_view,
     slugify_view_name,
     view_hash,
+    view_record,
     view_summary,
 )
 from novafabric.views.store import resolve_view_file
@@ -421,11 +422,7 @@ def show_cmd(
     except ViewError as exc:
         _fail(str(exc), code=1)
     if json_output:
-        typer.echo(
-            json.dumps(
-                {"view": view.to_document(), "view_hash": view_hash(view), "path": str(path)}
-            )
-        )
+        typer.echo(json.dumps(view_record(view, path)))
         return
     typer.echo(yaml.safe_dump(view.to_document(), sort_keys=False).rstrip("\n"))
     typer.echo(f"# view_hash: {view_hash(view)}")

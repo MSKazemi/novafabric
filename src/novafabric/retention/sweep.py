@@ -60,7 +60,7 @@ from novafabric.retention.models import (
 )
 from novafabric.retention.windows import compute_due_at
 from novafabric.retention.worm_state import names_another_run, worm_hold
-from novafabric.storage._retention import _read_policy_text
+from novafabric.storage._retention import read_policy_text
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ def load_bindings(policy_path: Path) -> list[RetentionBinding]:
     """
     if not policy_path.exists():
         return []
-    data = _bounded_yaml.safe_load(_read_policy_text(policy_path))
+    data = _bounded_yaml.safe_load(read_policy_text(policy_path))
     if not isinstance(data, dict):
         return []
     raw = data.get("bindings") or []
@@ -137,7 +137,7 @@ def load_sweep_options(policy_path: Path) -> SweepOptions:
     """
     if not policy_path.exists():
         return SweepOptions()
-    data = _bounded_yaml.safe_load(_read_policy_text(policy_path))
+    data = _bounded_yaml.safe_load(read_policy_text(policy_path))
     if not isinstance(data, dict):
         return SweepOptions()
     try:
@@ -657,7 +657,19 @@ def _shred_facts(item: SweepItem) -> tuple[object, ...]:
     )
 
 
-#: A crypto-shred that was due when the plan was made and is not when it is applied.
+def changed_since_planned(item: SweepItem) -> bool:
+    """Whether the capsule of *item* no longer reads as it did when the plan was made.
+
+    A change can put it under a binding that holds it. One that cannot be read counts as
+    changed; one that is gone does not, as nothing of it is left to destroy.
+    """
+    if item.path is None or not item.path.exists():
+        return False
+    found = scan_capsules(item.path.parent, only=[item.path.name]).items
+    return not (found and _is_same(found[0], item))
+
+
+#: An action that was due when the plan was made and is not when it is applied.
 NO_LONGER_DUE = "no_longer_due: the capsule or the policy changed since the plan was made"
 
 
@@ -668,7 +680,8 @@ def shreds_due_in_both(
 
     The others are held, with the reason *again* gives when it has one. What is due only
     in *again* is left out: nobody was asked about it. The other actions stay as they are;
-    each is checked again right before it is done, and concerns one capsule only.
+    each is checked again right before it is done (the policy and the capsule too), and
+    concerns one capsule only.
     """
     later = {d.item.item_id: d for d in again}
     both = []

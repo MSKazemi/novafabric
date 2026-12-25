@@ -30,6 +30,8 @@ from server.test_routes_have_an_interface import (  # noqa: E402
     _serve_app,
 )
 
+from novafabric._route_params import plain_template  # noqa: E402
+
 _APPEND = "audit.append("
 
 WRITES_ITS_OWN = {
@@ -105,6 +107,14 @@ NOT_RECORDED = {
     "POST /api/console/read/embodied-sim2real-verify": _READS,
     "POST /api/console/read/embodied-teleop-list": _READS,
     "POST /api/console/read/embodied-timing-show": _READS,
+    "POST /api/console/read/safety-control-show": _READS,
+    "POST /api/console/read/safety-signal-list": _READS,
+    "POST /api/console/read/safety-tripwire-list": _READS,
+    "POST /api/console/read/search": _READS,
+    "POST /api/console/read/session-show": _READS,
+    "POST /api/console/read/view-show": _READS,
+    "POST /api/console/read/trend": _READS,
+    "POST /api/console/read/mcp-card-show": _READS,
     "POST /api/cost/attribute": _READS,
     "POST /api/cost/fairness": _READS,
     "POST /api/cost/usage-breakdown": _READS,
@@ -153,7 +163,7 @@ def _mutating(routes: list[Any], prefix: str = "") -> Iterator[tuple[str, Callab
             yield from _mutating(route.original_router.routes, prefix + included)
         elif getattr(route, "methods", None):
             for method in route.methods & {"POST", "PUT", "PATCH", "DELETE"}:
-                yield f"{method} {prefix}{route.path}", route.endpoint
+                yield plain_template(f"{method} {prefix}{route.path}"), route.endpoint
         elif getattr(route, "routes", None):
             yield from _mutating(route.routes, prefix + getattr(route, "path", ""))
 

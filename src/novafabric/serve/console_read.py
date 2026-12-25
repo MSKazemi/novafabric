@@ -32,19 +32,25 @@ import itertools
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, TypeVar
+from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.registry.read_only import RowLimit, read_registry
 from novafabric.serve.authz import Scope
+from novafabric.serve.reader_text import Position, clean_record, clean_text, shows_all
 from novafabric.serve.reports import MAX_LISTED_ROWS
 from novafabric.serve.tenancy import STORE_TENANCY
+from novafabric.support_bundle._redact import REDACTED
 
 __all__ = [
     "MAX_RESPONSE_BYTES",
@@ -96,6 +102,8 @@ class ReadStores:
     capsules: Path | None = None
     #: The ``time.monotonic()`` until which the answer is waited for.
     deadline: float | None = None
+    #: The ``nova server`` configuration that the server card describes.
+    server_config: Path | None = None
 
     @classmethod
     def of_this_server(
@@ -107,6 +115,13 @@ class ReadStores:
         from novafabric.session.manifest import sessions_root  # noqa: PLC0415
         from novafabric.views import default_views_dir  # noqa: PLC0415
 
+        try:
+            from novafabric.server.config import default_config_path  # noqa: PLC0415
+        except ImportError:  # without the [server] extra the card reads no file either
+            server_config = None
+        else:
+            server_config = default_config_path().absolute()
+
         return cls(
             registry=(db_path or get_db_path()).absolute(),
             sessions=sessions_root().absolute(),
@@ -114,6 +129,7 @@ class ReadStores:
             project=Path.cwd(),
             user_config=user_catalog_dir().absolute(),
             capsules=capsules.absolute() if capsules is not None else None,
+            server_config=server_config,
         )
 
 
@@ -142,11 +158,13 @@ class ReadOperation:
     #: Required: there is no default that would admit a caller by accident.
     scope: Scope | None = None
     #: The fields of its answer, at any depth, that can hold a path of the server. Only
-    #: ``admin`` gets such a path whole. Nothing else in an answer is changed.
+    #: ``admin`` gets such a path whole. Other text is changed only by ``for_reader``.
     path_fields: frozenset[str] = frozenset()
     #: Those that hold a location relative to a store, then ``@`` and a digest. Below
     #: ``admin`` only its last component is shown.
     name_fields: frozenset[str] = frozenset()
+    #: The result as a role below ``admin`` gets it, before the paths are shortened.
+    for_reader: Callable[[ReadStores, Any], Any] | None = None
     #: Of each list in the answer.
     max_rows: int = MAX_LISTED_ROWS
     timeout_seconds: float = 10.0
@@ -311,6 +329,24 @@ class RunParams(_Params):
 class TeleopParams(RunParams):
     direction: Literal["autonomy_to_human", "human_to_autonomy"] | None = Field(
         default=None, description="Only the handoffs in this direction"
+    )
+
+
+class ControlParams(RunParams):
+    action: Annotated[_Text, Field(max_length=128)] | None = Field(
+        default=None, description="Only the decisions whose governed_action_ref is this digest"
+    )
+
+
+class TripwireParams(RunParams):
+    framework: (
+        Literal["anthropic_rsp", "openai_preparedness", "deepmind_fsf", "other"] | None
+    ) = Field(default=None, description="Only the triggers of this framework")
+
+
+class SignalParams(RunParams):
+    type: Literal["deception", "sandbagging", "autonomy", "elicitation"] | None = Field(
+        default=None, description="Only this kind of signal"
     )
 
 
@@ -703,6 +739,76 @@ def _science_receipt_verify(stores: ReadStores, params: RunParams, most: int) ->
     return _cut_lists(record, most, "receipt_incomplete")
 
 
+#: Said when the reader of a frontier-safety facet withheld a stored value.
+_WITHHELD = "Fields that looked like captured content were withheld."
+
+
+def _frontier_facet(stores: ReadStores, run_id: str) -> tuple[str, Any, tuple[str, ...]]:
+    """The run's directory, its frontier-safety facet (or ``None``) and the warnings."""
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    from novafabric.frontier_safety import (  # noqa: PLC0415
+        FACET_NAME,
+        FrontierSafetyError,
+        facet_from_capsule,
+    )
+
+    manifest = _run_manifest(stores, run_id)
+    facets = manifest.data.get("facets")
+    block = facets.get(FACET_NAME) if isinstance(facets, dict) else None
+    if block is not None and not isinstance(block, dict):
+        raise ValueError("capsule.yaml cannot be used")  # damaged is not "nothing recorded"
+    try:
+        facet = facet_from_capsule(manifest.data)
+    except (FrontierSafetyError, ValidationError) as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    withheld = facet is not None and bool(facet.withheld_fields())
+    return str(manifest.capsule_dir), facet, (_WITHHELD,) if withheld else ()
+
+
+def _safety_control_show(stores: ReadStores, params: ControlParams, most: int) -> Answer:
+    from novafabric.cli.frontier_safety import control_show_record  # noqa: PLC0415
+    from novafabric.frontier_safety import decisions_for_action  # noqa: PLC0415
+
+    capsule, facet, warnings = _frontier_facet(stores, params.run_id)
+    decisions = facet.all_control_decisions() if facet else ()
+    if params.action is not None:
+        decisions = decisions_for_action(decisions, params.action)
+    record = control_show_record(capsule, decisions)
+    record["control_decisions"], truncated = _cut(record["control_decisions"], most)
+    return Answer(record, truncated, warnings)
+
+
+def _safety_tripwire_list(stores: ReadStores, params: TripwireParams, most: int) -> Answer:
+    from novafabric.cli.frontier_safety import tripwire_list_record  # noqa: PLC0415
+
+    capsule, facet, warnings = _frontier_facet(stores, params.run_id)
+    triggers = facet.all_tripwire_triggers() if facet else ()
+    if params.framework is not None:
+        triggers = tuple(t for t in triggers if t.framework == params.framework)
+    record = tripwire_list_record(capsule, triggers)
+    record["tripwire_triggers"], truncated = _cut(record["tripwire_triggers"], most)
+    return Answer(record, truncated, warnings)
+
+
+def _safety_signal_list(stores: ReadStores, params: SignalParams, most: int) -> Answer:
+    from novafabric.cli.frontier_safety import signal_list_record  # noqa: PLC0415
+
+    capsule, facet, warnings = _frontier_facet(stores, params.run_id)
+    record = signal_list_record(capsule, facet, params.type)
+    truncated = False
+    for key in (
+        "deception_signals",
+        "sandbagging_records",
+        "autonomy_attempts",
+        "elicitation_records",
+    ):
+        if key in record:
+            record[key], cut = _cut(record[key], most)
+            truncated = truncated or cut
+    return Answer(record, truncated, warnings)
+
+
 def _embodied_of_run(stores: ReadStores, run_id: str) -> tuple[dict[str, Any], Any]:
     """The run's manifest and its ``facets.embodied``; ``None`` when it recorded none."""
     manifest = _run_manifest(stores, run_id)
@@ -873,10 +979,471 @@ def _view_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
     return Answer(kept, cut or files > most, _unreadable(unreadable, "view file"))
 
 
+# ---------------------------------------------------------------------------
+# Search, trend, one session, one view and the MCP server card
+# ---------------------------------------------------------------------------
+
+
+def _searched(value: str) -> str:
+    if not value.strip():
+        raise ValueError("a search needs a text")
+    return value
+
+
+class SearchParams(_Params):
+    text: Annotated[_Text, AfterValidator(_searched)] = Field(
+        description="Words that must all be in a run; a trailing * makes a prefix"
+    )
+    limit: int = Field(default=20, ge=1, le=200, description="The most runs")
+    since: _Text | None = None
+    until: _Text | None = None
+    status: _Text | None = None
+    stream: (
+        Literal["model-call-messages", "tool-call-arguments", "trace", "capsule-yaml"] | None
+    ) = None
+
+
+class SessionParams(_Params):
+    session_id: str = Field(pattern=r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
+
+
+class ViewParams(_Params):
+    name: _Text = Field(description="The id or the name of a saved view")
+
+
+class TrendParams(_Params):
+    metric: _Text = Field(description="cost, latency, or score:<name>")
+    group_by: Literal["day", "week", "asset"] = "day"
+    since: _Text | None = None
+    until: _Text | None = None
+    stat: Literal["p50", "p95", "p99", "mean"] | None = None
+    view: _Text | None = None
+
+    @model_validator(mode="after")
+    def _answerable(self) -> TrendParams:
+        from novafabric.trend import TrendUsageError  # noqa: PLC0415
+        from novafabric.trend.report import check_trend_request  # noqa: PLC0415
+
+        try:
+            check_trend_request(
+                metric=self.metric,
+                group_by=self.group_by,
+                since=self.since,
+                until=self.until,
+                stat=self.stat,
+                now=datetime.now(timezone.utc),
+            )
+        except TrendUsageError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
+
+def _web_address(value: str) -> str:
+    parts = urlsplit(value)
+    if not value.isprintable() or " " in value:
+        raise ValueError("an http or https address is expected")
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("an http or https address is expected")
+    return value
+
+
+class CardParams(_Params):
+    base_url: Annotated[str, Field(max_length=_MAX_TEXT), AfterValidator(_web_address)] | None = (
+        Field(default=None, description="The public address the card names; it is not opened")
+    )
+
+
+def _check_time(stores: ReadStores) -> None:
+    if stores.deadline is not None and time.monotonic() > stores.deadline:
+        raise TimeoutError
+
+
+#: A recorded location: ``[<path>@]sha256:<hex>``.
+_REFERENCE: Final = re.compile(r"(?s)(.*?)(@?sha256:[0-9a-f]{64})?")
+
+
+def _as_recorded(value: str) -> str:
+    """A location of the server's: ``path_fields`` shortens it."""
+    return value
+
+
+def _reference_for_reader(value: str) -> str:
+    """A recorded location with its own name cleaned; ``name_fields`` then shows that."""
+    matched = _REFERENCE.fullmatch(value)
+    if matched is None:
+        return clean_text(value)
+    location, digest = matched[1], matched[2] or ""
+    cut = max(location.rfind("/"), location.rfind("\\")) + 1
+    return location[:cut] + clean_text(location[cut:]) + digest
+
+
+def _for_reader(
+    stores: ReadStores, record: Any, *, at: Mapping[Position, Callable[[str], str]] | None = None
+) -> Any:
+    """*record*, which a user wrote, as a role below ``admin`` gets it."""
+    return clean_record(record, at=at, check=lambda: _check_time(stores))
+
+
+def _trend_for_reader(stores: ReadStores, record: Any) -> Any:
+    # The one part of a report that a user wrote: the predicates of the saved view.
+    if "filters" not in record:
+        return record
+    return {**record, "filters": _for_reader(stores, record["filters"])}
+
+
+def _view_for_reader(stores: ReadStores, record: Any) -> Any:
+    from novafabric.views.model import view_definition  # noqa: PLC0415
+
+    shown = _for_reader(stores, record, at=_VIEW_PLACES)
+    check = partial(_check_time, stores)
+    if not shows_all(view_definition(record["view"]), shown["view"], check=check):
+        shown["view_hash"] = REDACTED  # it would confirm a guess of what is withheld
+    return shown
+
+
+def _view_list_for_reader(stores: ReadStores, record: Any) -> Any:
+    from novafabric.views import list_views, view_hash  # noqa: PLC0415
+    from novafabric.views.model import view_definition  # noqa: PLC0415
+
+    # A summary leaves the query out, so which hashes may be shown is read off the files.
+    views, _ = list_views(stores.views, most=MAX_LISTED_ROWS, follow_links=False)
+    whole = set()
+    for view in views:
+        definition = view_definition(view.to_document())
+        if _for_reader(stores, definition) == definition:
+            whole.add(view_hash(view))
+    shown = _for_reader(stores, record)
+    for item in shown:
+        if item["view_hash"] not in whole:
+            item["view_hash"] = REDACTED
+    return shown
+
+
+#: Where a record holds a location, and what is done there in place of the cleaning.
+_SESSION_PLACES: Final[dict[Position, Callable[[str], str]]] = {
+    ("members", "*", "capsule_dir"): _as_recorded,
+    ("members", "*", "member", "capsule_ref"): _reference_for_reader,
+    ("session", "member_runs", "*", "capsule_ref"): _reference_for_reader,
+}
+_SESSION_LIST_PLACES: Final[dict[Position, Callable[[str], str]]] = {
+    ("*", "member_runs", "*", "capsule_ref"): _reference_for_reader,
+}
+_VIEW_PLACES: Final[dict[Position, Callable[[str], str]]] = {("path",): _as_recorded}
+
+
+def _search(stores: ReadStores, params: SearchParams, most: int) -> Answer:
+    from novafabric.query.content_index import (  # noqa: PLC0415
+        PartialRuns,
+        fts5_available,
+        has_content_index,
+        partly_indexed_runs,
+        search_content,
+        search_record,
+    )
+    from novafabric.registry.runs_cache import ensure_runs_cache  # noqa: PLC0415
+
+    if not fts5_available():
+        raise ReadNotFoundError("content search needs SQLite FTS5, which this server lacks")
+
+    def query(conn: sqlite3.Connection) -> dict[str, Any]:
+        if not has_content_index(conn):
+            return search_record([], False, PartialRuns(0, []))
+        hits = search_content(
+            conn,
+            params.text,
+            limit=params.limit + 1,  # one past the limit shows whether the list was cut
+            since=params.since,
+            until=params.until,
+            status=params.status,
+            stream=params.stream,
+            create=False,
+        )
+        partial = partly_indexed_runs(
+            conn, since=params.since, until=params.until, status=params.status, create=False
+        )
+        return search_record(hits[: params.limit], len(hits) > params.limit, partial)
+
+    record = read_registry(stores.registry, (ensure_runs_cache,), query, deadline=stores.deadline)
+    record["items"], cut = _cut(record["items"], most)
+    record["truncated"] = record["truncated"] or cut
+    return Answer(record, cut)
+
+
+def _over_manifest_limits(directory: Path, names: tuple[str, ...]) -> bool:
+    """True when one of *names* is over the manifest limits of this request.
+
+    Each capsule is held to them on its own, as the lookup of a run by its id does.
+    """
+    from novafabric._capsule_fs import CapsuleEntryError  # noqa: PLC0415
+    from novafabric._capsule_manifest import SEALED_ENVELOPE  # noqa: PLC0415
+    from novafabric.diff._engine import (  # noqa: PLC0415
+        ComparisonTooLargeError,
+        ReadLimits,
+        manifest_reader,
+    )
+    from novafabric.diff._shape import (  # noqa: PLC0415
+        TooDeepError,
+        TooManyValuesError,
+        scan_json_line,
+    )
+    from novafabric.serve.capsule_access import manifest_limits  # noqa: PLC0415
+    from novafabric.trust.novaseal.envelope import (  # noqa: PLC0415
+        EnvelopeError,
+        extract_payload,
+    )
+
+    limits = manifest_limits()
+    if limits is None:
+        return False
+    values, depth, size = limits
+    bounds = ReadLimits(max_values=values, max_depth=depth, max_manifest_bytes=size)
+    for name in names:
+        try:
+            data = manifest_reader(bounds)(directory, name)
+            if name == SEALED_ENVELOPE:  # the manifest is encoded inside it
+                scan_json_line(extract_payload(data), values, depth)
+        except (ComparisonTooLargeError, TooManyValuesError, TooDeepError):
+            return True
+        except (
+            OSError,
+            CapsuleEntryError,
+            EnvelopeError,
+            # JSON that is not an envelope: a list, or a payload that is not text.
+            AttributeError,
+            TypeError,
+            ValueError,
+            KeyError,
+        ):
+            continue  # not usable: the read that follows says so
+    return False
+
+
+def _member_dirs(
+    stores: ReadStores, session_id: str, run_id: str, refused: set[str]
+) -> list[Path]:
+    """The directories of the server's stores that may hold a member of a session.
+
+    A location that the session records is not one of them. *refused* gets each run id
+    whose capsule is there and is not read.
+    """
+    from fastapi import HTTPException  # noqa: PLC0415
+
+    from novafabric.serve.capsule_access import (  # noqa: PLC0415
+        refuse_top_level_links,
+        resolve_capsule,
+    )
+
+    if not is_safe_path_segment(run_id):
+        refused.add(run_id)
+        return []
+    found: list[Path] = []
+    if stores.capsules is not None:
+        try:
+            found.append(resolve_capsule(run_id, stores.capsules))
+        except HTTPException as exc:
+            if exc.status_code == 409:  # the run changed while it was read
+                raise
+            if exc.status_code == 403:
+                refused.add(run_id)
+    bundled = stores.sessions / session_id / "capsules"  # of an imported session
+    own = bundled / run_id
+    if not bundled.is_symlink() and not own.is_symlink() and own.is_dir():
+        try:
+            found.append(refuse_top_level_links(own))
+        except HTTPException:
+            refused.add(run_id)
+    return found
+
+
+def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answer:
+    from novafabric.session.manifest import (  # noqa: PLC0415
+        SessionIntegrityError,
+        SessionNotFoundError,
+        load_session,
+        parse_capsule_ref,
+    )
+    from novafabric.session.view import resolve_members, session_record  # noqa: PLC0415
+
+    refused: set[str] = set()
+
+    def locate(member: Any) -> list[Path]:
+        _check_time(stores)
+        directories = _member_dirs(stores, params.session_id, member.run_id, refused)
+        if any(_over_manifest_limits(found, ("capsule.yaml",)) for found in directories):
+            raise ReadLimitError("a member's capsule.yaml is over the read limit")
+        return directories
+
+    try:
+        manifest = load_session(params.session_id, stores.sessions, follow_links=False)
+        resolved = resolve_members(manifest, stores.sessions, locate=locate)
+        recorded = any(
+            r.status == "missing" and parse_capsule_ref(r.member.capsule_ref)[0]
+            for r in resolved
+        )
+    except SessionNotFoundError as exc:
+        raise ReadNotFoundError("there is no session with this id") from exc
+    except SessionIntegrityError as exc:
+        raise ValueError("the session cannot be used") from exc
+
+    record = session_record(manifest, resolved)
+    record["members"], cut = _cut(record["members"], most)
+    record["session"]["member_runs"], listed_cut = _cut(record["session"]["member_runs"], most)
+    warnings = []
+    if refused:
+        warnings.append(
+            f"{len(refused)} member capsule(s) are not read: a link, a special file, "
+            "or a name that is no run id"
+        )
+    if recorded:
+        warnings.append(
+            "a recorded capsule location is not followed here; `nova session show` reads it"
+        )
+    return Answer(record, cut or listed_cut, tuple(warnings))
+
+
+def _past_the_cap(most: int) -> str:
+    return (
+        f"no saved view has this id or name in the first {most} view files; "
+        "ask for it by its file name"
+    )
+
+
+def _view_show(stores: ReadStores, params: ViewParams, most: int) -> Answer:
+    from novafabric.views.errors import (  # noqa: PLC0415
+        ViewNotFoundError,
+        ViewParseError,
+        ViewScanLimitError,
+    )
+    from novafabric.views.model import view_record  # noqa: PLC0415
+    from novafabric.views.store import read_view_file, resolve_view_file  # noqa: PLC0415
+
+    try:
+        path = resolve_view_file(
+            params.name,
+            stores.views,
+            follow_links=False,
+            most=most,
+            on_file=lambda: _check_time(stores),
+        )
+        view = read_view_file(path)
+    except ViewScanLimitError as exc:
+        raise ReadNotFoundError(_past_the_cap(most)) from exc
+    except ViewNotFoundError as exc:
+        raise ReadNotFoundError("no saved view has this id or name") from exc
+    except ViewParseError as exc:
+        raise ValueError("the saved view cannot be used") from exc
+    return Answer(view_record(view, path))
+
+
+def _trend(stores: ReadStores, params: TrendParams, most: int) -> Answer:
+    from novafabric._capsule_manifest import (  # noqa: PLC0415
+        MANIFEST_NAMES,
+        SEALED_ENVELOPE,
+        entry_exists,
+    )
+    from novafabric.trend import TrendError, build_trend_report  # noqa: PLC0415
+    from novafabric.views.errors import ViewNotFoundError, ViewScanLimitError  # noqa: PLC0415
+
+    if stores.capsules is None or not stores.capsules.is_dir():
+        raise ReadNotFoundError("this server has no capsule directory")
+    def admit(capsule: Path) -> str | None:
+        _check_time(stores)
+        sealed = entry_exists(capsule, SEALED_ENVELOPE)
+        if _over_manifest_limits(capsule, (SEALED_ENVELOPE,) if sealed else MANIFEST_NAMES):
+            return "its manifest is over this server's read limit"
+        return None
+
+    try:
+        report = build_trend_report(
+            stores.capsules,
+            **params.model_dump(),
+            views_dir=stores.views,
+            follow_view_links=False,
+            name_errors=False,
+            on_capsule=admit,
+            view_files_most=most,
+            on_view_file=lambda: _check_time(stores),
+        )
+    except TrendError as exc:
+        if isinstance(exc.__cause__, ViewScanLimitError):
+            raise ReadNotFoundError(_past_the_cap(most)) from exc
+        if isinstance(exc.__cause__, ViewNotFoundError):
+            raise ReadNotFoundError("no saved view has this id or name") from exc
+        raise ValueError("the saved view cannot be used") from exc
+    keys = [key for key in ("series", "warnings") if key in report]
+    return _cut_lists(report, most, *keys)
+
+
+def _mcp_card_show(stores: ReadStores, params: CardParams, most: int) -> Answer:
+    from novafabric.mcp.servercard import (  # noqa: PLC0415
+        live_server_card,
+        server_card_record,
+    )
+
+    card = live_server_card(params.base_url, stores.server_config)
+    return Answer(server_card_record(card))
+
+
+_MORE_OPERATIONS: Final = (
+    ReadOperation(
+        id="search",
+        slug="search",
+        command="nova search",
+        params=SearchParams,
+        scope=Scope.read,
+        stores=("content_index", "runs_cache"),
+        run=_search,
+    ),
+    ReadOperation(
+        id="session.show",
+        slug="session-show",
+        command="nova session show",
+        params=SessionParams,
+        scope=Scope.read,
+        stores=("sessions", "capsule_dir"),
+        path_fields=frozenset({"capsule_dir"}),
+        name_fields=frozenset({"capsule_ref"}),
+        for_reader=partial(_for_reader, at=_SESSION_PLACES),
+        run=_session_show,
+    ),
+    ReadOperation(
+        id="view.show",
+        slug="view-show",
+        command="nova view show",
+        params=ViewParams,
+        scope=Scope.read,
+        stores=("saved_views",),
+        path_fields=frozenset({"path"}),
+        for_reader=_view_for_reader,
+        run=_view_show,
+    ),
+    ReadOperation(
+        id="trend",
+        slug="trend",
+        command="nova trend",
+        params=TrendParams,
+        scope=Scope.read,
+        stores=("capsule_dir", "saved_views", "score_store"),
+        for_reader=_trend_for_reader,
+        run=_trend,
+    ),
+    ReadOperation(
+        id="mcp.card.show",
+        slug="mcp-card-show",
+        command="nova mcp card show",
+        params=CardParams,
+        scope=Scope.read,
+        stores=("server_config",),
+        run=_mcp_card_show,
+    ),
+)
+
+
 #: Every operation, by id. ``ROUTE_SCOPES`` repeats each scope, and the router refuses to
 #: be built when the two differ.
 OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
     [
+        *_MORE_OPERATIONS,
         ReadOperation(
             id="label.get",
             slug="label-get",
@@ -1043,6 +1610,36 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             run=_model_chain_verify,
         ),
         ReadOperation(
+            id="safety.control.show",
+            slug="safety-control-show",
+            command="nova safety control show",
+            params=ControlParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            path_fields=frozenset({"capsule"}),
+            run=_safety_control_show,
+        ),
+        ReadOperation(
+            id="safety.signal.list",
+            slug="safety-signal-list",
+            command="nova safety signal list",
+            params=SignalParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            path_fields=frozenset({"capsule"}),
+            run=_safety_signal_list,
+        ),
+        ReadOperation(
+            id="safety.tripwire.list",
+            slug="safety-tripwire-list",
+            command="nova safety tripwire list",
+            params=TripwireParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            path_fields=frozenset({"capsule"}),
+            run=_safety_tripwire_list,
+        ),
+        ReadOperation(
             id="science.instrument.show",
             slug="science-instrument-show",
             command="nova science instrument show",
@@ -1096,7 +1693,8 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             scope=Scope.read,
             stores=("sessions",),
             name_fields=frozenset({"capsule_ref"}),
-            run=_session_list,
+            for_reader=partial(_for_reader, at=_SESSION_LIST_PLACES),
+        run=_session_list,
         ),
         ReadOperation(
             id="view.list",
@@ -1105,7 +1703,8 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             params=NoParams,
             scope=Scope.read,
             stores=("saved_views",),
-            run=_view_list,
+            for_reader=_view_list_for_reader,
+        run=_view_list,
         ),
     ]
 )

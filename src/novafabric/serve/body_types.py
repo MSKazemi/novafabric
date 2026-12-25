@@ -16,7 +16,28 @@ from typing import Any
 
 from fastapi import HTTPException
 
-__all__ = ["require_types"]
+__all__ = ["require_types", "require_utf8"]
+
+
+def require_utf8(**fields: object) -> None:
+    """Refuse with ``422`` the first field whose text has no UTF-8 form.
+
+    A JSON ``\\ud800`` escape decodes to such a string: it passes a type check,
+    then fails wherever it is written or answered.
+
+    Raises:
+        HTTPException: the detail names the field, never its value.
+    """
+    for name, value in fields.items():
+        for text in value if isinstance(value, list) else [value]:
+            if not isinstance(text, str):
+                continue
+            try:
+                text.encode()
+            except UnicodeEncodeError:
+                raise HTTPException(
+                    status_code=422, detail=f"{name} is not valid Unicode text"
+                ) from None
 
 
 def _is_string_array(value: object) -> bool:

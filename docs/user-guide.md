@@ -262,8 +262,18 @@ anything is parsed. `ingest_otlp_protobuf` and `ingest_otlp_protobuf_by_trace` r
 bytes before they decode them; read a protobuf file with `read_otlp_export` too. For a larger
 export that you trust, pass `max_bytes=` to the function. It is a function argument only:
 there is no setting for it, and the route's limit does not change. `ingest_otlp_json` takes a
-value that is already parsed, so it cannot bound what reading it cost. Neither the route nor
-Python limits the number of spans.
+value that is already parsed, so it cannot bound what reading it cost.
+
+**Span limit (experimental).** One export holds at most 100,000 spans (`MAX_SPANS`), which is
+far above one batch of an exporter (an OTel collector sends 8,192 by default). The route answers
+400 and the Python functions raise `OTLPIngestError`; nothing is written. Split the export, or in
+Python pass `max_spans=` for one that you trust. No setting changes the route's limit.
+
+**Element limit (experimental).** One export also holds at most 1,000,000 list items
+(`MAX_ELEMENTS`): resource and scope blocks, spans, attributes, events, links and the values of
+an array. An empty one is two bytes on the wire and far larger once parsed. 16 MiB of attributes
+that carry names and values holds fewer. The answer and the error are those of the span limit;
+in Python pass `max_elements=` for an export that you trust.
 
 **Attributes that are left out (experimental).** A span attribute outside `gen_ai.*` and
 `novafabric.*` that the mapping does not read is not stored. `metadata.otlp.attributes_dropped`
@@ -752,7 +762,8 @@ time the request needs. A real remote TSA, concurrent requests, larger spans and
 were not measured.
 Reproduce with `uv run python benchmarks/otlp_split_latency.py`.
 
-**Size and time.** Both OTLP routes refuse a body over 16 MiB. Measured on one 12-thread
+**Size and time.** Both OTLP routes refuse a body over 16 MiB, and the trace route one of more
+than 100,000 spans or 1,000,000 list items. Measured on one 12-thread
 laptop (three runs per size, signing off): 1,000 spans (0.36 MiB) took 0.7 s; 10,000
 (3.6 MiB) 4.4 s; 40,000 (14.5 MiB) about 18 s and 99 MiB of extra memory, giving an 11 MiB
 capsule. An OTLP exporter's default timeout is 10 s, so keep batches well below the cap: a

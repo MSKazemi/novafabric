@@ -123,6 +123,9 @@ REVIEWED: dict[str, str] = {
     "serve/object_store_view.py::read_manifest_chain::BackendNotConfiguredError": (
         "our two sentences: the backend's kind and the names of the settings, no value"
     ),
+    "serve/console_read.py::_answerable::TrendUsageError": (
+        "what check_trend_request says of the caller's own parameters; it opens no store"
+    ),
     "serve/paths.py::confine::OSError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::RuntimeError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::ValueError": "replaced by the caller (_path_refusal_text)",

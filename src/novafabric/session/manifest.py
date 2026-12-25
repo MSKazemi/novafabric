@@ -275,7 +275,9 @@ def save_session(manifest: SessionManifest, root: Path | None = None) -> Path:
     return path
 
 
-def load_session(session_id: str, root: Path | None = None) -> SessionManifest:
+def load_session(
+    session_id: str, root: Path | None = None, *, follow_links: bool = True
+) -> SessionManifest:
     """Load and integrity-check one session manifest.
 
     Raises:
@@ -283,9 +285,12 @@ def load_session(session_id: str, root: Path | None = None) -> SessionManifest:
         SessionIntegrityError: *session_id* is not a ULID, the manifest is
             malformed or breaks ordering, or it declares a different
             ``session_id`` than the directory it was read from.
+
+    Without *follow_links* a session whose directory or manifest is a link is not found.
     """
     path = session_manifest_path(session_id, root)
-    if not path.is_file():
+    linked = not follow_links and (path.parent.is_symlink() or path.is_symlink())
+    if linked or not path.is_file():
         raise SessionNotFoundError(
             f"unknown session {session_id!r}: no {SESSION_MANIFEST_FILENAME} "
             f"under {path.parent.parent}"

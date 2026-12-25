@@ -52,13 +52,22 @@ def home(tmp_path: Path) -> Path:
 
 
 def _sweep(
-    home: Path, subject: str, *, made_with: bytes = PEPPER, pepper: bytes | None = PEPPER
+    home: Path,
+    subject: str,
+    *,
+    made_with: bytes = PEPPER,
+    pepper: bytes | None = PEPPER,
+    by_id: bool = False,
 ) -> RetentionActionRecord:
-    """A sweep of ``run-1``, a capsule of *subject*."""
+    """A sweep of ``run-1``, a capsule of *subject*.
+
+    The capsule names it by HMAC, or *by_id* as ``metadata.pii_subject_id``.
+    """
     item = SweepItem(
         item_id="run-1",
         created_at=datetime.now(timezone.utc) - timedelta(days=1),
-        pii_subject_refs=[subject_ref(made_with, subject)],
+        pii_subject_id=subject if by_id else None,
+        pii_subject_refs=[] if by_id else [subject_ref(made_with, subject)],
     )
     store = DEKStore(home / "dek.db")
     try:
@@ -103,12 +112,29 @@ def test_a_key_that_is_gone_for_another_reason_is_not_called_shredded(home: Path
     assert _said(_sweep(home, "alice")) == SHREDDED
 
 
-def test_the_receipt_of_each_subject_of_a_reused_name_is_found(home: Path) -> None:
-    done = {subject: _sweep(home, subject) for subject in ("alice", "bob")}
+@pytest.mark.parametrize("by_id", [False, True])
+def test_the_receipt_of_each_subject_of_a_reused_name_is_found(home: Path, by_id: bool) -> None:
+    done = {subject: _sweep(home, subject, by_id=by_id) for subject in ("alice", "bob")}
     for subject, record in done.items():
-        again = _sweep(home, subject)
+        again = _sweep(home, subject, by_id=by_id)
         assert _said(again) == SHREDDED
         assert again.erasure_receipt_ref == record.erasure_receipt_ref
+
+
+@pytest.mark.parametrize("pepper", [PEPPER, None])
+def test_a_subject_named_by_id_is_read_from_its_own_receipt(
+    home: Path, pepper: bytes | None
+) -> None:
+    first = _sweep(home, "alice", pepper=pepper, by_id=True)
+    again = _sweep(home, "alice", pepper=pepper, by_id=True)
+    assert _said(again) == SHREDDED
+    assert again.erasure_receipt_ref == first.erasure_receipt_ref
+
+
+def test_a_subject_named_by_id_that_no_receipt_names_has_no_key(home: Path) -> None:
+    _sweep(home, "alice", by_id=True)
+    record = _sweep(home, "carol", by_id=True)
+    assert _said(record) == ("applied", "no_dek") and record.erasure_receipt_ref is None
 
 
 @pytest.mark.parametrize("fingerprint", [True, False])

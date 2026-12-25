@@ -9,14 +9,11 @@ from __future__ import annotations
 
 import unicodedata
 
-from novafabric._oneline import _BLANK_LOOKING
+from novafabric._oneline import _BLANK_LOOKING, hidden_characters
 
-#: The bidi embeddings, overrides and isolates, which reorder the text around them, the
-#: zero-width space and the byte order mark. The joiners U+200C and U+200D are not here:
-#: Persian, several Indic scripts and emoji sequences are spelled with them.
-_HIDDEN = frozenset(
-    map(chr, (*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200B, 0xFEFF))
-)
+#: Refused wherever it stands. :func:`hidden_characters` allows the zero-width space between
+#: letters of a script written without spaces, where a name has no line to break.
+_ZERO_WIDTH_SPACE = "\u200b"
 
 
 def _shows(ch: str) -> bool:
@@ -31,10 +28,17 @@ def name_problem(name: str) -> str | None:
         return "holds a character that cannot be written as UTF-8"
     if not any(map(_shows, name)):
         return "must not be blank"
-    if "Cc" in categories or not _HIDDEN.isdisjoint(name):
+    if name in (".", ".."):  # a URL drops these segments, so a browser cannot remove them
+        return 'must not be "." or ".."'
+    if (
+        categories & {"Cc", "Zl", "Zp"}
+        or _ZERO_WIDTH_SPACE in name
+        or any(ch != " " and unicodedata.category(ch) == "Zs" for ch in name)
+        or next(hidden_characters(name), None) is not None
+    ):
         return (
-            "must not hold a control character, a bidirectional control, a zero-width space "
-            "or a byte order mark"
+            "must not hold a control character, an invisible character, a bidirectional "
+            "control, a line or paragraph separator, or a space other than the ASCII one"
         )
     return None
 

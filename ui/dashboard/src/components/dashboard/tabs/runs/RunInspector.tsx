@@ -5,7 +5,7 @@
  * waterfall, Thread and Swimlane tabs and the Events view share the selected event (`?event=`, #268 second and third slices). Extracted verbatim from the former RunsTab monolith —
  * behavior frozen.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import type { RunSummary, FullCapsule, RedactionProof, ForensicsTimeline } from '../../../../lib/api';
@@ -96,7 +96,15 @@ export interface RunInspectorProps {
   onClose?: () => void;
   /** #255 — open another tab (Lineage) on this run and event; without it the link is a page load. */
   onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
+  /** Shown above the hint while no run is open: the run aggregates and failed runs. */
+  overview?: ReactNode;
 }
+
+const SELECT_HINT = (
+  <>
+    Select a run · use <kbd className="font-mono text-[10px] px-1 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">j</kbd>/<kbd className="font-mono text-[10px] px-1 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">k</kbd> to navigate
+  </>
+);
 
 export default function RunInspector({
   selected,
@@ -121,6 +129,7 @@ export default function RunInspector({
   rest: runRest,
   onClose,
   onInvestigate,
+  overview,
 }: RunInspectorProps) {
   // The last part takes the button that asked for it away: keep the focus in the run.
   const askedMore = useRef(false);
@@ -174,13 +183,16 @@ export default function RunInspector({
           {' '}The open run and its selected event stay as they are.
         </p>
       )}
-      {!selected && (
-        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-12 text-center h-full flex items-center justify-center">
-          <p className="text-sm text-[var(--color-text-muted)]">
-            Select a run · use <kbd className="font-mono text-[10px] px-1 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">j</kbd>/<kbd className="font-mono text-[10px] px-1 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">k</kbd> to navigate
-          </p>
+      {!selected && (overview ? (
+        <div className="space-y-3">
+          {overview}
+          <p className="px-3 text-sm text-[var(--color-text-muted)]">{SELECT_HINT}</p>
         </div>
-      )}
+      ) : (
+        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-12 text-center h-full flex items-center justify-center">
+          <p className="text-sm text-[var(--color-text-muted)]">{SELECT_HINT}</p>
+        </div>
+      ))}
       {selected && !capsule && !detailError && <Loading />}
       {selected && !capsule && detailError && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-8 text-center h-full flex items-center justify-center">

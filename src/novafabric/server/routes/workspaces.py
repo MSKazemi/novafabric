@@ -9,10 +9,12 @@ database-enforced (RLS) isolation key (spec I1/I2).
 from __future__ import annotations
 
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, field_validator
 
+from novafabric import _route_params  # noqa: F401 — registers {…:name}
 from novafabric._names import checked_name
 from novafabric.serve import audit
 from novafabric.server import workspace_store
@@ -197,7 +199,7 @@ async def grant_membership(
 
 
 @router.delete(
-    "/{ws_id}/memberships/{principal}/{role}",
+    "/{ws_id}/memberships/{principal:name}/{role:last}",
     dependencies=[Depends(require_step_up("role.revoke"))],
     responses=answers(200, MembershipRevoked, 404),
 )
@@ -220,7 +222,9 @@ async def revoke_membership(
     audit.append(
         action="revoke_membership",
         args={"ws_id": ws_id, "principal": principal, "role": role},
-        cli_equivalent=f"DELETE /v0/workspaces/{ws_id}/memberships/{principal}/{role}",
+        cli_equivalent=(
+            f"DELETE /v0/workspaces/{ws_id}/memberships/{quote(principal, safe='')}/{role}"
+        ),
         actor_token_fp=_actor_fp(auth),
         result="ok",
     )

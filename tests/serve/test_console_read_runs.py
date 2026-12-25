@@ -31,6 +31,9 @@ ROUTES = (
     "/api/console/read/consent-verify",
     "/api/console/read/hitl-context-verify",
     "/api/console/read/model-chain-verify",
+    "/api/console/read/safety-tripwire-list",
+    "/api/console/read/safety-signal-list",
+    "/api/console/read/safety-control-show",
     "/api/console/read/embodied-timing-show",
     "/api/console/read/embodied-teleop-list",
     "/api/console/read/embodied-sim2real-verify",
@@ -62,6 +65,9 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 #: What each route answers for a run that recorded none of its records.
 NOTHING_RECORDED: dict[str, dict[str, Any]] = {
     "consent-verify": {"status": "empty"},
+    "safety-tripwire-list": {"tripwire_triggers": []},
+    "safety-signal-list": {"autonomy_attempts": [], "total_attempt_count": 0},
+    "safety-control-show": {"control_decisions": []},
     "embodied-timing-show": {"recorded": False},
     "embodied-teleop-list": {"recorded": False},
     "embodied-sim2real-verify": {"recorded": False, "ok": False},

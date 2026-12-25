@@ -7,17 +7,17 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **257 HTTP routes** and **2 WebSocket routes**: 211 in
+The `nova serve` dashboard server exposes **265 HTTP routes** and **2 WebSocket routes**: 211 in
 the generated tables, 16 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
-2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 25 in
+2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 33 in
 [Console read operations](#console-read-operations-experimental), and the 3 TV-5 HTTP routes plus both WebSockets in
 [Conditional routes](#conditional-routes-tv-5-and-websockets-experimental). That is every route
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`; `--console-read` adds
 `/api/console/read/*`. The authorization table
-classifies all 257 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 265 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -289,8 +289,9 @@ and a symlinked or special file in a *sibling* capsule is read as absent by ever
 See [Links inside a capsule are never followed](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
 
 A route that shows a run, its files or its records holds that directory until it has answered
-(works today). So do the RO-Crate export, `POST /api/evidence/{run_id}`, AI-BOM generation and a
-route that takes the run as `capsule_path`; the evidence cart export is not held this way. When the
+(works today). So do the RO-Crate export, `POST /api/evidence/{run_id}`, the evidence cart preview
+and export, AI-BOM generation, `POST /api/ingest-capsule` with a `run_id`, the capsule comparison and
+compliance posture reports, and a route that takes the run as `capsule_path`. When the
 directory is replaced, removed or made a link in the meantime, the answer is **409**
 `Not shown: run changed while reading, retry.` An evidence export then publishes no bundle, and no
 `aibom.json` is written to what took the run's place. A change inside the directory, such as a new
@@ -553,6 +554,8 @@ A damaged record does not block the actions that take access away:
 - A name that is not UTF-8 text does not fail the list it is in *(experimental)*: `GET /api/admin/roles`,
   `/v0/admin/roles`, `/v0/orgs`, `/v0/workspaces`, `/scim/v2/Users` and `/scim/v2/Groups` show it with
   escapes such as `\xed`. The SCIM routes for that one user or group answer 500. No route stores such a name; `POST /api/admin/roles` answers 422 to one.
+- A new name must show something and hold no hidden character, line break or unusual space *(experimental)*:
+  [what a name may hold](ops/server-deployment.md#what-a-name-may-hold-experimental).
 - A webhook whose event filter cannot be read gets no events. The audit log records each event it may have
   missed (`event not queued for delivery`), and the other webhooks get theirs. Set `event_types` with
   `PATCH /v0/webhooks/{hook_id}` to repair it.
@@ -684,6 +687,14 @@ tab offers **Run on the server** in the form of a command whose capability is li
 | `POST` | `/api/console/read/embodied-sim2real-verify` | `read` | `run_id` | `nova embodied sim2real verify --json` |
 | `POST` | `/api/console/read/embodied-teleop-list` | `read` | `run_id`, `direction` (optional) | `nova embodied teleop list --json` |
 | `POST` | `/api/console/read/embodied-timing-show` | `read` | `run_id` | `nova embodied timing show --json` |
+| `POST` | `/api/console/read/safety-control-show` | `read` | `run_id`, `action` (optional) | `nova safety control show --json` |
+| `POST` | `/api/console/read/safety-signal-list` | `read` | `run_id`, `type` (optional) | `nova safety signal list --json` |
+| `POST` | `/api/console/read/safety-tripwire-list` | `read` | `run_id`, `framework` (optional) | `nova safety tripwire list --json` |
+| `POST` | `/api/console/read/search` | `read` | `text`, optional `limit` (1–200), `since`, `until`, `status`, `stream` | `nova search --json` |
+| `POST` | `/api/console/read/session-show` | `read` | `session_id` | `nova session show --json` |
+| `POST` | `/api/console/read/view-show` | `read` | `name` (id or name) | `nova view show --json` |
+| `POST` | `/api/console/read/trend` | `read` | `metric`, optional `group_by`, `since`, `until`, `stat`, `view` | `nova trend` |
+| `POST` | `/api/console/read/mcp-card-show` | `read` | optional `base_url` (`http` or `https`) | `nova mcp card show --json` |
 
 The body is a JSON object with the parameters, `{}` when there are none, of at most 64 KiB. The answer is
 `{"operation", "result", "truncated", "warnings"}`, where `result` is what the command prints.
@@ -695,6 +706,20 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 - **No paths in, and none followed.** There is no option that names a file or directory; an unknown parameter, or a
   value that looks like a path, is **422**. The server reads its own stores, at the locations it had when it started. A
   session or view file that is a symbolic link is left out.
+- **Search reads the index, it does not build it.** There is no `reindex`; a registry without a content index answers
+  no runs. `nova serve` and `nova search --reindex` build the index. A search text that looks like a path is **422**
+  too.
+- **A session is read from the server's stores only.** A member is looked for by its run id in the capsule directory
+  and in the session's own `capsules/`; the location that the session records is not followed, so a member elsewhere
+  reads as `missing` with a warning, where `nova session show` reads it. A linked session, view file or capsule is not
+  followed. A session or a view that is not there is **404**.
+- **A trend reads every capsule** of the capsule directory, and **504** ends one that takes too long. Its warning about
+  an unreadable capsule names the capsule and not the reason. A capsule whose manifest is over the server's read limit
+  for your token is left out, with a warning; a session with such a member is **413**. A window that reaches the last
+  day or week of the calendar is **422**.
+- **A view is looked for by name in at most 500 view files**, in file-name order. One that is further on is **404**,
+  and the answer says to ask by its file name.
+- **The server card** describes the `server.yaml` of the server, with its authentication type and OIDC issuer.
 - **A run is named by its id.** `run_id` is found in the server's capsule directory the way every run route finds it:
   **400** for a value that is not one path segment, **403** for a capsule that holds a symbolic link or a special file
   or that resolves outside the directories the server reads, **404** when there is no such run. A `capsule.yaml` that
@@ -713,10 +738,20 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   The text names no path; the server log has the details under the reference in it.
 - **Server paths.** A credential below `admin` gets an absolute path shortened in `evidence_ref` and `policy_ref`
   (`label-status`) and `source` (`pricing-show`), and only the last component and the digest of a `capsule_ref`
-  (`session-list`); a warning says so. Everything else is returned as it is stored. That includes a prompt's
-  `template`, `variables` and `config`, so a prompt matches its `content_hash`, and the texts that users write: the
-  reason of a label move, notes, commit messages, session metadata and view descriptions. **A path that somebody wrote
-  in one of them is shown to a `read` token.**
+  (`session-list`, `session-show`), and `capsule_dir` (`session-show`) and `path` (`view-show`) shortened like the
+  other paths; a warning says so.
+- **Sessions and saved views below `admin`.** In `session-list`, `session-show`, `view-list`, `view-show`, the
+  `filters` of a `trend` of a saved view, and `GET /api/views`, text that a user wrote is cleaned for a credential below
+  `admin`: a secret that the redaction rules know, and the value under a `metadata` or `query` key that names one, is
+  redacted, an e-mail address reads `[MASKED:email]`, an absolute or Windows path is shortened, and a text over 16 KiB
+  is withheld, as is a YAML value that is no text (`!!binary`). A console read warns when something was;
+  `GET /api/views` offers no Runs-view form for a view whose filter was changed, and answers **504** when the cleaning
+  takes longer than 10 seconds. A view's `view_hash` reads `[REDACTED]` when anything the hash covers was changed or
+  left out (also in the display preferences, which the list does not show), so that it cannot confirm a guess. `admin` gets the record as it is stored. **Cleaning catches known shapes
+  only**: a secret, a name or a location written in another way is shown, and so are view and session ids.
+- **Everything else is returned as it is stored.** That includes a prompt's `template`, `variables` and `config`, so a
+  prompt matches its `content_hash`, and other texts that users write: the reason of a label move, notes and commit
+  messages. **A path that somebody wrote in one of them is shown to a `read` token.**
 - **Not audited.** A read writes no audit record, and neither does a **401**. A credential without the
   scope is **403** and writes `authz.denied`, as on every route.
 
@@ -784,7 +819,16 @@ that file and it still matches, `false` when the capsule is sealed and the seal 
 (edited since sealing, added after it, or a seal that does not verify), `null` when the capsule is
 not sealed or is a placeholder for a missing run, so nothing signed exists to check.
 
-The reports and the analytics summary refuse nothing either. Each field below is present only when
+A `model_call_count` or `tool_call_count` in a `capsule.yaml` that is not a whole number from 0 to
+2147483647 (text, a negative or larger number, `true`, a list, `.inf`, `null`) is added to no total.
+The run stays in the run counts, its count reads as `null` in the run list and run history, and
+`GET /api/reports/capsule-compare` answers it as `(not a count)`. `GET /api/reports/cost-burn` and
+`GET /api/reports/executive-summary` then carry a `runs_missing_counts` column, and
+`GET /api/analytics/summary` a `runs_missing_counts` in `aggregate.notes` and in each bucket it
+applies to: how many runs have a count that is not in the totals. It also counts a run whose
+`capsule.yaml` is over the index limit, which records no count. Absent when there is none.
+
+The reports and the analytics summary refuse nothing for an invalid seal either. Each field below is present only when
 it applies:
 
 | Route | With an invalid seal |
@@ -824,7 +868,11 @@ seals.
 `GET /v0/capsules/{run_id}` answers **413** `capsule_file_too_large` for a run whose `capsule.yaml`
 is over 16 MiB (works today). `GET /v0/capsules` lists a run whose `capsule.yaml` is over the index
 limit (`NOVA_INDEX_MAX_MANIFEST_KB`, default 4 MiB) with the status `unreadable`, also when it is
-paged with an old offset cursor.
+paged with an old offset cursor. A `capsule.yaml` with a value the runs index cannot hold (a
+mapping where text belongs, an exit code or duration past 64 bits, bytes (`!!binary`), a very
+long number, a `run_id` with an unpaired surrogate) is listed the same way,
+and the server log names the field. `POST /v0/capsules` answers **400** for a `run_id` that is not
+a string.
 
 **Large runs on `nova server`** *(works today)*. `POST /v0/evidence`, `POST /v0/replays`,
 `POST /v0/capsules/{run_id}/scores` and `GET /v0/runs/suggest-register` load capsule files whole, so
@@ -898,7 +946,7 @@ and counts the records as rejected (`partialSuccess`).
 | Method | Path | Summary |
 |---|---|---|
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
-| `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written. A request sent again gets the capsules it already made, with `received_again` (experimental). `schema_urls_unknown` and `schema_url_missing_spans`, present only when there is something to say, name the `schemaUrl` values the mapping does not know and count the spans that state none (experimental). The route has no rate limit; [what bounds it](operator-guide.md#request-bodies-in-hand-nova-serve). See "One capsule per trace" and "A request that is sent again" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
+| `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). A body over 16 MiB is a 413; more than 100,000 spans, or 1,000,000 list items (attributes, events, links and the rest), is a 400, and nothing is written (experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written. A request sent again gets the capsules it already made, with `received_again` (experimental). `schema_urls_unknown` and `schema_url_missing_spans`, present only when there is something to say, name the `schemaUrl` values the mapping does not know and count the spans that state none (experimental). The route has no rate limit; [what bounds it](operator-guide.md#request-bodies-in-hand-nova-serve). See "One capsule per trace" and "A request that is sent again" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
 | `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. Both OTLP routes take `Content-Encoding: gzip` (one member; experimental): the cap applies to the decompressed bytes too, and another encoding is a 415 that names it. A resource, scope or log record entry that is not an object is a 400, and nothing is stored (works today). |
 | `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
@@ -1176,8 +1224,10 @@ files a piece or a line at a time, so large files are examined completely. A ser
 (see above) passes over a line of `tool-calls.jsonl`, or an `evidence.json`, that is over them: the
 run's record then carries `not_examined`, naming the file and the limit, and its
 `logging_event_type` may lack an event type. A run whose `capsule.yaml` is over the manifest limit is
-listed with `manifest_error` and is neither filtered by date nor seal-checked. When any record is
-incomplete for either reason the answer carries `incomplete_records`, their number. `nova euaiact
+listed with `manifest_error` and is neither filtered by date nor seal-checked. A value of
+`capsule.yaml` that JSON cannot write (bytes, an unpaired surrogate, a number of thousands of
+digits) is replaced in the record, and its `manifest_error` names the field. When any record is
+incomplete for one of these reasons the answer carries `incomplete_records`, their number. `nova euaiact
 export` has no such limit. Directories with no `capsule.yaml` get no record: the answer counts and
 names them (at most 20 names) in `skipped_directories`.
 
@@ -1571,7 +1621,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | `POST` | `/api/admin/reindex-runs` | Confirm-gated (`{"confirmed": true}`, else 400), idempotent INSERT-OR-REPLACE rebuild of the `runs_cache` index from the capsule filesystem, reading every manifest — never deletes a capsule or a row with a still-existing capsule (ADR-0201 P8). Optional `{"prune": true}` (default false) also drops rows whose capsule directory is gone; response gains `pruned`. |
 | `GET` | `/api/admin/roles` | List role assignments (local mode). |
 | `POST` | `/api/admin/roles` | Assign a role to a subject (idempotent). Local-mode admin shortcut. |
-| `DELETE` | `/api/admin/roles/{subject}/{role}` | Revoke a role from a subject. 404 if not found, 409 if lockout would occur. |
+| `DELETE` | `/api/admin/roles/{subject}/{role}` | Revoke a role from a subject; send a `/` in the subject as `%2F`. 404 if not found, 409 if lockout would occur. |
 | `GET` | `/api/admin/tokens` | List issued local tokens (stored in ~/.novafabric/tokens.jsonl), newest-first. Each row reports the scope it is enforced with: a record written before ADR-0228 has none and is enforced as `admin`; a record whose `scope` is not recognised is reported as `none` and holds no scope. Bounded: `limit` (default 200, max 2000) + byte-offset `cursor`; adds `next_cursor`/`truncated` (ADR-0199 B2). A token with a lifetime leaves this list once it has ended and another token has been issued. Requires `admin` scope. |
 | `POST` | `/api/admin/tokens` | Issue a new local session token. The token is returned **once** and stored only as a `sha256:` digest (`0600`); it cannot be recovered from the file. It authenticates by `Authorization: Bearer`; `?token=` is refused with 401 ([since v0.111.0](#token-is-refused-on-plain-http-routes)), and it cannot open a WebSocket, which accepts only the server token. Optional `scope` — `read`, `operate`, `admin` (default) or `audit` (ADR-0228) — bounds what it may reach; the response echoes the scope it minted. Omitting it reproduces the pre-ADR-0228 behaviour, **the same full access as the dashboard token**. Requires `admin` scope. |
 | `DELETE` | `/api/admin/tokens/{fingerprint}` | Revoke a token by fingerprint. Revocation takes effect immediately: the next request with that token gets 401. |

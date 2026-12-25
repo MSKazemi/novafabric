@@ -1,11 +1,13 @@
 /**
  * Runs list header: title + freshness indicator, display-limit note, search
- * box, status chips, sort, date range, and the E2 saved-views preset bar.
+ * box with the way into "Search inside runs", filter bar, status chips, sort,
+ * and behind "More filters" the date range and the E2 saved-views preset bar.
  * Extracted from the former RunsTab monolith.
  */
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { clsx } from 'clsx';
 import RunsSavedViewsBar from './RunsSavedViewsBar';
+import MoreFilters from './MoreFilters';
 import FreshnessIndicator from '../../../ui/FreshnessIndicator';
 import type { LiveTracker } from '../../../../lib/freshness';
 import type { Tab } from '../../Sidebar';
@@ -41,6 +43,8 @@ export interface RunFiltersProps {
   setSince: (v: string) => void;
   until: string;
   setUntil: (v: string) => void;
+  /** "Search inside runs", on the line under the search box. */
+  contentSearch?: ReactNode;
   /** ADR-0232 filter bar, rendered under the search box. */
   filterBar?: ReactNode;
   /** When a filter-bar filter is applied it owns the list: search + status yield to it. */
@@ -70,6 +74,7 @@ export default function RunFilters({
   setSince,
   until,
   setUntil,
+  contentSearch,
   filterBar,
   filterActive = false,
   filterText = '',
@@ -101,7 +106,7 @@ export default function RunFilters({
     return () => clearTimeout(timer);
   }, [draft, search, applyDraft]);
   return (
-    <header className="px-3 py-2 border-b border-[var(--color-border)] space-y-2 shrink-0">
+    <header className="px-3 py-2 border-b border-[var(--color-border)] space-y-1 shrink-0">
       <div className="space-y-0.5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <h2 className="text-xs font-medium text-[var(--color-text)] whitespace-nowrap">
@@ -163,10 +168,13 @@ export default function RunFilters({
           placeholder="Search run_id or command…"
           className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none disabled:opacity-50`}
         />
-        {/* Text, not a longer placeholder: a placeholder is cut in this column and goes away on typing. */}
-        <p id={searchHintId} className="text-2xs text-[var(--color-text-muted)]">
-          {filterActive ? 'Off while a filter is applied: clear the filter to search.' : 'Searches as you type; Enter searches now.'}
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          {/* Text, not a longer placeholder: a placeholder is cut in this column and goes away on typing. */}
+          <p id={searchHintId} className="min-w-0 text-2xs leading-tight text-[var(--color-text-muted)]">
+            {filterActive ? 'Off while a filter is applied: clear the filter to search.' : 'Ids and commands, as you type; Enter searches now.'}
+          </p>
+          {contentSearch}
+        </div>
       </div>
       {filterBar}
       <div className="flex gap-2 flex-wrap" role="group" aria-label="Run status">
@@ -189,60 +197,66 @@ export default function RunFilters({
           </button>
         ))}
       </div>
-      <div className="flex items-center gap-2 text-[10px]">
-        <select aria-label="Sort runs" value={sort} onChange={e => setSort(e.target.value as RunSort)}
-          className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-sunken)] px-1.5 py-1 font-mono`}>
-          <option value="newest">newest first</option>
-          <option value="oldest">oldest first</option>
-          <option value="longest">longest first</option>
-          <option value="shortest">shortest first</option>
-        </select>
-      </div>
-      {/* Date filter. Tab also stops on a date input's calendar button, where the input
-          matches neither :focus nor :focus-visible and the global ring is not drawn:
-          draw the ring on :focus-within (#280). */}
-      <div className="flex gap-1.5 items-center flex-wrap text-[10px]">
-        <label htmlFor="runs-since" className="text-[var(--color-text-faint)]">From</label>
-        <input
-          id="runs-since"
-          type="date"
-          value={since}
-          onChange={e => setSince(e.target.value)}
-          onBlur={endUrlBrowse}
-          className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`}
-        />
-        <label htmlFor="runs-until" className="text-[var(--color-text-faint)]">To</label>
-        <input
-          id="runs-until"
-          type="date"
-          value={until}
-          onChange={e => setUntil(e.target.value)}
-          onBlur={endUrlBrowse}
-          className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`}
-        />
-        {(since || until) && (
-          <button
-            onClick={() => { setSince(''); setUntil(''); }}
-            className="px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
-          >
-            Clear
-          </button>
+      <MoreFilters
+        since={since}
+        until={until}
+        onClearDates={() => { setSince(''); setUntil(''); }}
+        sort={(
+          <select aria-label="Sort runs" value={sort} onChange={e => setSort(e.target.value as RunSort)}
+            className={`${FIELD_EDGE} min-w-0 flex-1 rounded bg-[var(--color-bg-sunken)] px-1.5 py-1 font-mono`}>
+            <option value="newest">newest first</option>
+            <option value="oldest">oldest first</option>
+            <option value="longest">longest first</option>
+            <option value="shortest">shortest first</option>
+          </select>
         )}
-      </div>
-      {/* E2 — saved views: persist the current filter set as a named preset */}
-      <RunsSavedViewsBar
-        current={{ search: draft, statusFilter, sort, since, until, filter: filterText, scope: filterScope }}
-        onApply={(v) => {
-          setDraft(v.search);
-          setSearch(v.search);
-          setStatusFilter(v.statusFilter);
-          setSort(v.sort);
-          setSince(v.since);
-          setUntil(v.until);
-          // Views saved before the filter bar existed carry no filter: clear it.
-          applyFilter?.(v.filter ?? '', v.scope ?? 'node');
-        }}
-      />
+      >
+        {/* Date filter. Tab also stops on a date input's calendar button, where the input
+            matches neither :focus nor :focus-visible and the global ring is not drawn:
+            draw the ring on :focus-within (#280). */}
+        <div className="flex gap-1.5 items-center flex-wrap text-[10px]">
+          <label htmlFor="runs-since" className="text-[var(--color-text-faint)]">From</label>
+          <input
+            id="runs-since"
+            type="date"
+            value={since}
+            onChange={e => setSince(e.target.value)}
+            onBlur={endUrlBrowse}
+            className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`}
+          />
+          <label htmlFor="runs-until" className="text-[var(--color-text-faint)]">To</label>
+          <input
+            id="runs-until"
+            type="date"
+            value={until}
+            onChange={e => setUntil(e.target.value)}
+            onBlur={endUrlBrowse}
+            className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`}
+          />
+          {(since || until) && (
+            <button
+              onClick={() => { setSince(''); setUntil(''); }}
+              className="px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        {/* E2 — saved views: persist the current filter set as a named preset */}
+        <RunsSavedViewsBar
+          current={{ search: draft, statusFilter, sort, since, until, filter: filterText, scope: filterScope }}
+          onApply={(v) => {
+            setDraft(v.search);
+            setSearch(v.search);
+            setStatusFilter(v.statusFilter);
+            setSort(v.sort);
+            setSince(v.since);
+            setUntil(v.until);
+            // Views saved before the filter bar existed carry no filter: clear it.
+            applyFilter?.(v.filter ?? '', v.scope ?? 'node');
+          }}
+        />
+      </MoreFilters>
     </header>
   );
 }

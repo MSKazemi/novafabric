@@ -15,8 +15,10 @@ evidenced shred), and a failing re-check fails closed.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -32,6 +34,7 @@ from novafabric.retention.models import (
     SweepItem,
     SweepOutcome,
 )
+from novafabric.server import capsule_delete
 
 runner = CliRunner()
 REGISTRY = "prod"
@@ -147,3 +150,121 @@ def test_cli_apply_honours_a_hold_placed_at_the_prompt(
     assert isinstance(res.exception, SystemExit) or res.exception is None, res.exception
     assert cap.is_dir(), res.output
     assert '"skipped"' in res.output
+
+
+# ---------------------------------------------------------------------------
+# Bindings and capsules are protections too
+# ---------------------------------------------------------------------------
+#
+# The bug: the re-check read holds, WORM locks, deletion_mode and retention_days,
+# but not the bindings. A `legal_hold: true` binding added after the plan was made
+# did not stop the purge.
+
+_HOLD_BINDING = """  - id: litigation
+    match:
+      tag: {tag}
+    window: P90D
+    action: purge
+    legal_hold: true
+"""
+
+
+def _policy(home: Path, text: str = _POLICY) -> Path:
+    path = home / "registries" / REGISTRY / "retention-policy.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _add_hold_binding(path: Path, tag: str = "trade") -> None:
+    path.write_text(path.read_text() + _HOLD_BINDING.format(tag=tag))
+
+
+def _apply(
+    monkeypatch: pytest.MonkeyPatch, at_prompt: Callable[[], object] = lambda: None
+) -> dict[str, tuple[str, str | None]]:
+    def confirm(*_: object, **__: object) -> bool:
+        at_prompt()
+        return True
+
+    monkeypatch.setattr("typer.confirm", confirm)
+    res = runner.invoke(app, ["retention", "apply", "--registry", REGISTRY, "--json"])
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.stdout[res.stdout.index("{") :])
+    return {
+        r["item_id"]: (r["outcome"], r.get("reason"))
+        for key in ("due", "held", "errors")
+        for r in payload.get(key, [])
+    }
+
+
+@pytest.mark.parametrize("action", ["purge", "expire-metadata"])
+def test_a_legal_hold_binding_added_at_the_prompt_holds_the_item(
+    home: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    cap = _capsule(home)
+    policy = _policy(home, _POLICY.replace("action: purge", f"action: {action}"))
+    outcomes = _apply(monkeypatch, lambda: _add_hold_binding(policy))
+    assert cap.is_dir() and not (cap / ".expired").exists()
+    outcome, reason = outcomes["cap-old"]
+    assert outcome == "skipped"
+    assert (reason or "").startswith("retention_policy_changed"), reason
+
+
+def test_a_legal_hold_binding_added_while_the_sweep_runs_holds_the_rest(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caps = [_capsule(home, run_id) for run_id in ("cap-a", "cap-b")]
+    policy = _policy(home)
+    real = capsule_delete.execute_delete
+
+    def delete_then_hold(*args: Any, **kwargs: Any) -> Any:
+        outcome = real(*args, **kwargs)
+        _add_hold_binding(policy)
+        return outcome
+
+    monkeypatch.setattr(capsule_delete, "execute_delete", delete_then_hold)
+    outcomes = _apply(monkeypatch)
+    assert [c.is_dir() for c in caps].count(True) == 1
+    assert sorted(o for o, _ in outcomes.values()) == ["applied", "skipped"]
+
+
+def test_a_policy_that_is_gone_after_the_prompt_stops_the_purge(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cap = _capsule(home)
+    policy = _policy(home)
+    outcomes = _apply(monkeypatch, policy.unlink)
+    assert cap.is_dir()
+    assert outcomes["cap-old"][0] == "skipped"
+
+
+def test_a_capsule_that_a_hold_binding_covers_after_the_prompt_is_kept(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The policy stays as it was; the capsule changes so that its hold binding matches."""
+    cap = _capsule(home)
+    _policy(home, _POLICY + _HOLD_BINDING.format(tag="dispute"))
+    manifest = cap / "capsule.json"
+
+    def retag() -> None:
+        data = json.loads(manifest.read_text())
+        data["metadata"]["tags"] = "trade,dispute"
+        manifest.write_text(json.dumps(data))
+
+    outcomes = _apply(monkeypatch, retag)
+    assert cap.is_dir()
+    outcome, reason = outcomes["cap-old"]
+    assert outcome == "skipped"
+    assert (reason or "").startswith("no_longer_due"), reason
+
+
+@pytest.mark.parametrize("damage", ["not json", "{}"])
+def test_a_capsule_that_cannot_be_read_after_the_prompt_is_kept(
+    home: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    cap = _capsule(home)
+    _policy(home)
+    outcomes = _apply(monkeypatch, lambda: (cap / "capsule.json").write_text(damage))
+    assert cap.is_dir()
+    assert outcomes["cap-old"][0] == "skipped"

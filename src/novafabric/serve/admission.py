@@ -22,6 +22,7 @@ from fastapi.routing import iter_route_contexts
 from starlette.routing import Match
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from novafabric._route_params import plain_template
 from novafabric.serve import authz
 
 __all__ = [
@@ -130,7 +131,7 @@ def install_serve_admission(app: FastAPI, verify_token: Callable[..., Any]) -> N
 
     async def authenticate(request: Request, route: Any) -> object:
         required = authz.effective_scope(
-            request.method, route.original_route.path, request.path_params
+            request.method, plain_template(route.original_route.path), request.path_params
         )
         if required is None or required is authz.Scope.public:
             return None

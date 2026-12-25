@@ -17,3 +17,7 @@ class ViewExistsError(ViewError):
 
 class ViewParseError(ViewError):
     """A view file is corrupt, unparseable, or fails envelope validation."""
+
+
+class ViewScanLimitError(ViewNotFoundError):
+    """The view was not among the files that the lookup may read."""

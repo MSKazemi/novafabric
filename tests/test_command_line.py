@@ -200,9 +200,9 @@ def _name(node: ast.Call) -> str:
     return getattr(node.func, "id", getattr(node.func, "attr", ""))
 
 
-def hand_made(code: str) -> list[str]:
-    """Every ``nova`` command line in *code* that takes a value without the helper."""
-    found: list[str] = []
+def hand_made(code: str) -> list[tuple[int, str]]:
+    """``(line, text)`` of each ``nova`` command line that takes a value without the helper."""
+    found: list[tuple[int, str]] = []
     inside: set[ast.AST] = set()
     for node in ast.walk(ast.parse(code)):
         if node in inside:
@@ -220,14 +220,14 @@ def hand_made(code: str) -> list[str]:
                 if not (
                     isinstance(command, ast.Constant) and str(command.value).startswith("nova ")
                 ):
-                    found.append(f"{_name(node)} with a name that is not written out")
+                    found.append((node.lineno, f"{_name(node)} with a name that is not written out"))
             elif _name(node) == "format" and isinstance(node.func, ast.Attribute):
                 text = re.sub(r"\{[^}]*\}", VALUE, _text(node.func.value))
             elif _name(node) == "of_field" and "flag" not in {k.arg for k in node.keywords}:
                 # It puts the field after the words it is given.
                 text = " ".join([*(_text(a) for a in node.args[1:]), VALUE])
         if hit := HAND_MADE.search(text):
-            found.append(hit[1])
+            found.append((node.lineno, hit[1]))
     return found
 
 
@@ -237,24 +237,24 @@ LOOSE_GAP = re.compile(
 )
 
 
-def loose_gaps(code: str) -> list[str]:
-    """Every line in *code* where a shell takes the end of a gap for a redirection."""
+def loose_gaps(code: str) -> list[tuple[int, str]]:
+    """``(line, text)`` of each place where a shell takes the end of a gap for a redirection."""
     tree = ast.parse(code)
     prose = {
         node.value for node in ast.walk(tree)
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
     }
-    texts = [_text(n) for n in ast.walk(tree)
+    texts = [(n.lineno, _text(n)) for n in ast.walk(tree)
              if isinstance(n, ast.Constant | ast.JoinedStr | ast.BinOp) and n not in prose]
-    return [hit[1] for text in texts if (hit := LOOSE_GAP.search(text))]
+    return [(line, hit[1]) for line, text in texts if (hit := LOOSE_GAP.search(text))]
 
 
 def test_no_gap_stands_unquoted_before_another_word() -> None:
-    assert [f"{path.relative_to(SRC)}: {text}" for path in FILES
-            for text in loose_gaps(path.read_text(encoding="utf-8"))] == []
-    assert loose_gaps('x = "nova diff <a> b"') == ["nova diff <a> b"]
-    assert loose_gaps('x = f"run `nova diff <a> {b}`"') == ["nova diff <a> ‹value›"]
-    assert loose_gaps('x = "nova seal sign <dir>/m.yaml"') == ["nova seal sign <dir>/m.yaml"]
+    assert [f"{path.relative_to(SRC)}:{line}: {text}" for path in FILES
+            for line, text in loose_gaps(path.read_text(encoding="utf-8"))] == []
+    assert loose_gaps('x = 1\ny = "nova diff <a> b"') == [(2, "nova diff <a> b")]
+    assert loose_gaps('x = f"run `nova diff <a> {b}`"') == [(1, "nova diff <a> ‹value›")]
+    assert loose_gaps('x = "nova seal sign <dir>/m.yaml"') == [(1, "nova seal sign <dir>/m.yaml")]
     assert loose_gaps("""x = "nova diff '<a>' <b>", "run `nova verify <b>` first" """) == []
 
 
@@ -262,11 +262,11 @@ def test_the_server_builds_every_line_with_the_helper() -> None:
     used, offenders = set(), []
     for path in FILES:
         file = path.relative_to(SRC).as_posix()
-        for text in hand_made(path.read_text(encoding="utf-8")):
+        for line, text in hand_made(path.read_text(encoding="utf-8")):
             allowed = [a for a in ALLOWED if a[0] == file and text.startswith(a[1])]
             used.update(allowed)
             if not allowed:
-                offenders.append(f"{file}: {text}")
+                offenders.append(f"{file}:{line}: {text}")
     assert offenders == []
     assert len(FILES) > 50
     assert ALLOWED - used == set(), "no longer needed in ALLOWED"
@@ -291,6 +291,11 @@ def test_the_server_builds_every_line_with_the_helper() -> None:
 )
 def test_a_line_written_by_hand_is_found(code: str) -> None:
     assert len(hand_made(code)) == 1
+
+
+def test_a_line_written_by_hand_is_reported_at_its_own_line() -> None:
+    code = 'import x\n\nanswer = {\n    "cli_equivalent": f"nova redact {cdir}",\n}'
+    assert hand_made(code) == [(4, "nova redact ‹value›")]
 
 
 @pytest.mark.parametrize(

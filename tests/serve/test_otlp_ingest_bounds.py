@@ -242,9 +242,9 @@ def test_a_trace_request_is_decoded_and_searched_off_the_event_loop(
     seen: dict[str, list[bool]] = {"decode": [], "search": []}
     parse, search = genai_ingest._parse_export, secrets.redact_secrets_in_text
 
-    def spy_parse(payload: Any) -> Any:
+    def spy_parse(*args: Any) -> Any:
         seen["decode"].append(_on_a_loop())
-        return parse(payload)
+        return parse(*args)
 
     def spy_search(text: str, strategy: str = "mask") -> str:
         seen["search"].append(_on_a_loop())

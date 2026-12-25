@@ -860,6 +860,12 @@ receipt leaves in place, so a shred may be missing from the log. If that record 
 deployment's, the key is the destroyed one: destroy it with the command below. If another deployment
 that writes to the same log made it, keep the key.
 
+A record of a later sweep of the same capsule counts this way when the receipt at its logged path is
+gone (the home was moved, or the host lost) or is inside the home being restored: the receipt that
+the restore then reads may be an older one from the set. A log written by v0.122.0 or earlier can
+hold such a record for a subject that had a key: up to that version a sweep took any receipt of the
+capsule's name. Then keep the key.
+
 The key stays, because a destroyed key cannot be brought back. The files of the set are in the home.
 **What to do:** compare two times.
 
@@ -943,10 +949,18 @@ capsule name. Then the restore also exits 0 while the key stays:
   at the same path and used another subject name.
 
 One deployment alone can meet this too: a subject is shredded, captured again (which makes a new
-key), backed up and shredded a second time; the log loses the record of the second shred; and a
-later sweep records the same capsule. After a move of the home, the restore reads the receipt of
-the first shred in the set, exits 0, and the second key comes back. Where a log may have lost
-entries, check the subject with `nova pii erase` again after the restore.
+key), backed up and shredded a second time, and the log loses the record of the second shred. If a
+later sweep records a capsule of that shred as `already_shredded`, the restore fails and keeps the
+key ([A key that cannot be told from a newer one](#a-key-that-cannot-be-told-from-a-newer-one)).
+The second key still comes back, and the restore exits 0, when no such record is left, or when a
+receipt of the first shred is at the logged path outside the home being restored and is taken to be
+current (an earlier restore copied it back there, or the second shred could not write its receipt
+under the capsule's name). For a subject that the capsule's manifest names by id
+(`metadata.pii_subject_id`), a later sweep records `already_shredded` only for the capsule that the
+shred's receipt names. The other capsules of the same shred still record `no_dek`, and a sweep of
+v0.122.0 or earlier recorded `no_dek` for all of them. A `no_dek` record shows the restore nothing:
+where the log holds no other record of the lost shred, the restore exits 0 and the key comes back.
+Where a log may have lost entries, check the subject with `nova pii erase` again after the restore.
 
 The restore cannot detect these cases.
 

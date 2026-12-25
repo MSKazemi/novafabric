@@ -546,9 +546,9 @@ def build_evidence_cart_router(
         # Two references (a run id and a capsule id) can name one directory;
         # the builder refuses a repeated subject, so collapse here and say so.
         unique: list[Path] = []
+        seen: set[Path] = set()
         refs: dict[Path, str] = {}
         roots: dict[Path, str] = {}
-        seen: set[Path] = set()
         for item in resolved.items:
             found = dirs.get((item.kind, item.ref))
             if item.digest is None or found is None:

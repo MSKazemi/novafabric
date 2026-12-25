@@ -45,7 +45,10 @@ def stored_time(value: object) -> object:
     if isinstance(value, date):  # a datetime is a date
         return value.isoformat()
     if isinstance(value, int | float):
-        return str(value)
+        try:
+            return str(value)
+        except ValueError:  # an integer past Python's digit limit: it names no time
+            return value
     return value
 
 

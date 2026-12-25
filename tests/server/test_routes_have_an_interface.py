@@ -45,6 +45,7 @@ from typer.testing import CliRunner  # noqa: E402
 
 import novafabric.cli.serve as cli_serve  # noqa: E402
 import novafabric.server.app as server_app  # noqa: E402
+from novafabric._route_params import plain_template  # noqa: E402
 from novafabric.cli.introspect import command_paths  # noqa: E402
 from novafabric.cli.main import app as nova_cli  # noqa: E402
 from novafabric.client import NovaFabricAPIError, NovaFabricClient  # noqa: E402
@@ -297,6 +298,14 @@ SERVE_CLI: dict[str, str] = {
     "POST /api/console/read/embodied-sim2real-verify": "nova embodied sim2real verify",
     "POST /api/console/read/embodied-teleop-list": "nova embodied teleop list",
     "POST /api/console/read/embodied-timing-show": "nova embodied timing show",
+    "POST /api/console/read/safety-control-show": "nova safety control show",
+    "POST /api/console/read/safety-signal-list": "nova safety signal list",
+    "POST /api/console/read/safety-tripwire-list": "nova safety tripwire list",
+    "POST /api/console/read/search": "nova search",
+    "POST /api/console/read/session-show": "nova session show",
+    "POST /api/console/read/view-show": "nova view show",
+    "POST /api/console/read/trend": "nova trend",
+    "POST /api/console/read/mcp-card-show": "nova mcp card show",
     # administration and operations
     "POST /api/admin/reindex-runs": "nova ingest-capsule",
     "POST /api/ingest-capsule": "nova ingest-capsule",
@@ -516,7 +525,7 @@ def _app() -> FastAPI:
 def _walk(routes: list[Any], prefix: str = "") -> Iterator[str]:
     """Each entry of a route tree. What has no route table is listed as ``ASGI``."""
     for route in routes:
-        path = prefix + getattr(route, "path", "")
+        path = plain_template(prefix + getattr(route, "path", ""))
         if hasattr(route, "original_router"):  # FastAPI >= 0.141: a lazy include
             included = getattr(route.include_context, "prefix", "") or ""
             yield from _walk(route.original_router.routes, prefix + included)

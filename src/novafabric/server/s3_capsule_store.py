@@ -613,16 +613,16 @@ class S3CapsuleStore:
         """Write the list row of *run_id*; False when it had to be written as unreadable."""
         where = f"s3://{self._objects.bucket}/{self._commit_key(run_id)}"
         try:
-            upsert_run(conn, capsule_index.summary_row(run_id, manifest, where))
+            if upsert_run(conn, capsule_index.summary_row(run_id, manifest, where)):
+                return True
         except sqlite3.OperationalError:
             raise  # the index is locked or cannot be written: that says nothing of the capsule
         except (sqlite3.Error, TypeError, ValueError, OverflowError):
             # A value the index cannot hold must not take the whole list down.
-            logger.warning("capsule_store_unindexable_manifest run_id=%r", run_id)
             unreadable = {"run_id": run_id, "status": UNREADABLE_STATUS}
             upsert_run(conn, capsule_index.summary_row(run_id, unreadable, where))
-            return False
-        return True
+        logger.warning("capsule_store_unindexable_manifest run_id=%r", run_id)
+        return False
 
     def _listed(
         self, run_id: str

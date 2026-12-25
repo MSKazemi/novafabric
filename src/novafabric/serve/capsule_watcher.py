@@ -25,11 +25,16 @@ import queue
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from novafabric._capsule_fs import is_capsule_regular_file
+from novafabric._capsule_fs import (
+    check_capsule_root_pins,
+    is_capsule_regular_file,
+    resolve_capsule_root,
+)
 from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
@@ -131,8 +136,16 @@ def resolve_watcher_settings(
 
 def _manifest_to_summary(capsule_path: Path, m: dict[str, Any]) -> dict[str, Any]:
     """Convert a capsule.yaml dict to a runs_cache-compatible summary dict."""
+    from novafabric.registry.runs_cache import manifest_run_id  # noqa: PLC0415
+    from novafabric.serve.capsule_loader import UNREADABLE_STATUS  # noqa: PLC0415
+
+    # A held capsule is checked and keeps its name, never where a link now leads.
+    path = str(resolve_capsule_root(capsule_path, operation="capsule ingest"))
+    run_id = manifest_run_id(m, capsule_path.name)
+    if run_id is None:  # listed under its directory, as index_runs lists it
+        return {"run_id": capsule_path.name, "status": UNREADABLE_STATUS, "capsule_path": path}
     return {
-        "run_id": m.get("run_id", capsule_path.name),
+        "run_id": run_id,
         "status": m.get("status"),
         "created_at": m.get("created_at"),
         "finished_at": m.get("finished_at"),
@@ -143,7 +156,7 @@ def _manifest_to_summary(capsule_path: Path, m: dict[str, Any]) -> dict[str, Any
         "mutating_tool_count": m.get("mutating_tool_count", 0),
         "command": m.get("command", []),
         "novafabric_version": m.get("novafabric_version"),
-        "capsule_path": str(capsule_path.resolve()),
+        "capsule_path": path,
     }
 
 
@@ -348,17 +361,18 @@ class WatchdogBackend:
                 continue
             except yaml.YAMLError:
                 continue
-            run_id = str(m.get("run_id", p.name))
+            summary = _manifest_to_summary(p, m)
+            run_id = summary["run_id"]
             holder = rival_holder(conn, run_id, p)
             if holder is not None:
                 _warn_conflict(run_id, holder.name, p.name)
                 continue
-            upsert_run(conn, _manifest_to_summary(p, m))
+            upsert_run(conn, summary)
             if drop_if_capsule_gone(conn, run_id, p):
                 continue
             # ADR-0204 (experimental): fail-open content indexing on ingest.
             from novafabric.query.content_index import maybe_index_capsule  # noqa: PLC0415
-            maybe_index_capsule(conn, p, str(m.get("run_id", p.name)))
+            maybe_index_capsule(conn, p, run_id)
             inserted += 1
         if self._refused and len(self._pending) < self.PENDING_MAX:
             # Room again after a refusal. The refused directory may still be
@@ -460,17 +474,24 @@ class CapsuleWatcher:
                 return False, False
         return self._index_capsule(p)
 
-    def ingest_confined(self, run_id_or_path: str | Path) -> tuple[bool, bool]:
+    def ingest_confined(
+        self,
+        run_id_or_path: str | Path,
+        *,
+        hold: Callable[[Path], Path] | None = None,
+    ) -> tuple[bool, bool]:
         """:meth:`ingest_one` for a value taken from a request.
 
         A bare name is looked up in the capsule directory. A path is followed
         only if :func:`novafabric.serve.paths.confine_read` accepts it (the
         server's read roots, minus its secrets). A refused one is ``(False,
-        False)``.
+        False)``. *hold* is given the directory before anything in it is read.
         """
         confined = self._confined_capsule(run_id_or_path)
         if confined is None:
             return False, False
+        if hold is not None and confined.is_dir():
+            confined = hold(confined)
         return self._index_capsule(confined)
 
     def _confined_capsule(self, run_id_or_path: str | Path) -> Path | None:
@@ -515,8 +536,9 @@ class CapsuleWatcher:
 
         conn = self._open_conn()
         try:
-            run_id = m.get("run_id", p.name)
-            holder = rival_holder(conn, str(run_id), p)
+            summary = _manifest_to_summary(p, m)
+            run_id = summary["run_id"]
+            holder = rival_holder(conn, run_id, p)
             if holder is not None:
                 raise RunIdConflictError(
                     f"run_id {run_id} is already held by capsule {holder.name}; not indexed"
@@ -526,13 +548,14 @@ class CapsuleWatcher:
                     "SELECT 1 FROM runs_cache WHERE run_id = ?", (run_id,)
                 ).fetchone()
             )
-            upsert_run(conn, _manifest_to_summary(p, m))
-            if drop_if_capsule_gone(conn, str(run_id), p):
+            check_capsule_root_pins(operation="capsule ingest")
+            upsert_run(conn, summary)
+            if drop_if_capsule_gone(conn, run_id, p):
                 conn.commit()
                 return False, False
             # ADR-0204 (experimental): fail-open content indexing on ingest.
             from novafabric.query.content_index import maybe_index_capsule  # noqa: PLC0415
-            maybe_index_capsule(conn, p, str(run_id))
+            maybe_index_capsule(conn, p, run_id)
             conn.commit()
         finally:
             conn.close()

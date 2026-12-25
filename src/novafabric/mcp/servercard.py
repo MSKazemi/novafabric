@@ -18,6 +18,7 @@ changes auth — it only describes it.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -148,6 +149,27 @@ def build_server_card(
         auth=auth,
         endpoints=endpoints,
     )
+
+
+def live_server_card(base_url: str | None = None, config_path: Path | None = None) -> ServerCard:
+    """The card of the server configuration at *config_path* (default: the usual place).
+
+    A configuration that cannot be read is no configuration: the card then describes a
+    default local ``nova serve``.
+    """
+    config = None
+    try:
+        from novafabric.server.config import load_config  # noqa: PLC0415
+
+        config = load_config(config_path)
+    except Exception:  # noqa: BLE001 — no [server] extra / no config is fine
+        config = None
+    return build_server_card(config, base_url=base_url)
+
+
+def server_card_record(card: ServerCard) -> dict[str, Any]:
+    """What ``nova mcp card show --json`` prints."""
+    return card.model_dump(mode="json", exclude_none=True)
 
 
 #: Fields SEP-1649 requires. Kept explicit so a validation failure names the

@@ -30,6 +30,9 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.serve.app import create_app
+from novafabric.serve.introspect import iter_routes
+from novafabric.serve.report_registry import REPORTS
+from novafabric.serve.routers.compliance_exports import EXPORT_KINDS
 from novafabric.trust.novaseal.merkle import MerkleLog
 
 _NAMES = re.compile(r"verify|export|assure|attest|audit|report|bundle|proof|check|radar|validate")
@@ -326,27 +329,38 @@ def test_every_server_route_leaves_the_capsule_and_log_as_they_were(
     server = create_app(
         token=TOKEN, capsule_dir=stack.base, db_path=tmp_path / "registry.db", static_dir=None
     )
+    # Router routes too: recent FastAPI does not list them in ``app.routes``.
     calls = sorted(
-        (method, route.path)
-        for route in server.routes
-        for method in getattr(route, "methods", None) or ()
-        if (method == "GET" and any(name in route.path for name in _IDS))
-        or (method in ("GET", "POST") and _NAMES.search(route.path))
+        (method, info.path)
+        for info in iter_routes(server)
+        for method in info.methods
+        if (method == "GET" and any(name in info.path for name in _IDS))
+        or (method in ("GET", "POST") and _NAMES.search(info.path))
     )
     assert ("POST", "/api/runs/{run_id}/verify") in calls
+    # One from a router: a sweep that lists only the app's own routes fails here.
+    assert ("POST", "/api/evidence/cart/export") in calls
+    choices = {"{kind}": sorted(EXPORT_KINDS), "{report_id}": sorted(REPORTS)}
+    item = {"kind": "run", "ref": stack.run, "added_at": "2027-01-02T10:00:00Z"}
     body = {"run_id": stack.run, "capsule_id": stack.run, "capsule_path": str(stack.cap)}
+    body |= {"items": [item], "confirmed": True}  # what the evidence cart routes take
     before = _protected(stack)
 
     changed = []
     client = TestClient(server, raise_server_exceptions=False)
+    requests = []
     for method, path in calls:
-        url = path.replace("{filepath:path}", "capsule.yaml")
+        urls = [path.replace("{filepath:path}", "capsule.yaml")]
         for name in _IDS:
-            url = url.replace(name, stack.run)
-        url = re.sub(r"\{[^}]+\}", "x", url)
+            urls = [url.replace(name, stack.run) for url in urls]
+        for name, values in choices.items():
+            if name in path:
+                urls = [url.replace(name, value) for url in urls for value in values]
+        requests += [(method, re.sub(r"\{[^}]+\}", "x", url)) for url in urls]
+    for method, path in requests:
         response = client.request(
             method,
-            url,
+            path,
             headers=HEADERS,
             params={"run_id": stack.run} if method == "GET" else None,
             json=body if method == "POST" else None,

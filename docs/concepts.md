@@ -699,6 +699,8 @@ Mistral) are not applied, so such a key placed there is not detected (**experime
 After scanning, `redaction-proof.json` is written. It records:
 
 - Which files were scanned, with each file's SHA-256 before redaction and as written
+  (where a value a person chose was found, such as a URL password, the value recorded
+  for "before" is opaque, so it cannot be compared with a copy of the original file)
 - Each finding: rule ID, offset, length, redaction strategy and the SHA-256 of the
   matched value (never the value itself)
 - The hash of the rule pack, and a `chain_hash` over the canonical proof (on its own

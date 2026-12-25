@@ -541,7 +541,9 @@ def _chars(value: Any) -> int:
 def _label(value: Any) -> str | None:
     """A short identifier-like string (role, finish reason, id, name), else ``None``."""
     if isinstance(value, str) and 0 < len(value) <= MAX_LABEL_CHARS:
-        return value
+        # A label parsed out of JSON text can hold an unpaired surrogate, which
+        # a capsule reader cannot encode. It becomes U+FFFD.
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     return None
 
 

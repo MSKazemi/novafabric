@@ -183,6 +183,45 @@ def _emit_json(payload: dict[str, Any]) -> None:
     typer.echo(json.dumps({"boundary": IN_MISSION_BOUNDARY, **payload}, indent=2))
 
 
+# ── Records (what ``--json`` prints; the console answers with the same) ────
+
+
+def control_show_record(capsule: str, decisions: tuple[ControlDecision, ...]) -> dict[str, Any]:
+    """The record ``control show --json`` prints."""
+    return {
+        "boundary": IN_MISSION_BOUNDARY,
+        "capsule": capsule,
+        "control_decisions": [d.model_dump(mode="json", exclude_none=True) for d in decisions],
+    }
+
+
+def tripwire_list_record(capsule: str, triggers: tuple[TripwireTrigger, ...]) -> dict[str, Any]:
+    """The record ``tripwire list --json`` prints."""
+    return {
+        "boundary": IN_MISSION_BOUNDARY,
+        "capsule": capsule,
+        "tripwire_triggers": [t.model_dump(mode="json", exclude_none=True) for t in triggers],
+    }
+
+
+def signal_list_record(
+    capsule: str, facet: FrontierSafetyFacet | None, only: str | None
+) -> dict[str, Any]:
+    """The record ``signal list --json`` prints, narrowed to the kind *only* when given."""
+    records = _signal_records(facet)
+    kinds = [SignalKind(only)] if only is not None else list(SignalKind)
+    record: dict[str, Any] = {
+        "boundary": IN_MISSION_BOUNDARY,
+        "capsule": capsule,
+        "types": [k.value for k in kinds],
+    }
+    for k in kinds:
+        record[_SIGNAL_KEYS[k]] = [r.model_dump(mode="json", exclude_none=True) for r in records[k]]
+    if SignalKind.autonomy in kinds:
+        record["total_attempt_count"] = total_attempts(records[SignalKind.autonomy])
+    return record
+
+
 # ── nova safety control show ──────────────────────────────────────────────
 
 
@@ -225,14 +264,7 @@ def control_show(
     if action is not None:
         decisions = decisions_for_action(decisions, action)
     if as_json:
-        _emit_json(
-            {
-                "capsule": str(capsule_dir),
-                "control_decisions": [
-                    d.model_dump(mode="json", exclude_none=True) for d in decisions
-                ],
-            }
-        )
+        _emit_json(control_show_record(str(capsule_dir), decisions))
         return
     console.print(IN_MISSION_BOUNDARY, markup=False, highlight=False)
     if not decisions:
@@ -307,14 +339,7 @@ def tripwire_list(
     if framework is not None:
         triggers = tuple(t for t in triggers if t.framework == framework.value)
     if as_json:
-        _emit_json(
-            {
-                "capsule": str(capsule_dir),
-                "tripwire_triggers": [
-                    t.model_dump(mode="json", exclude_none=True) for t in triggers
-                ],
-            }
-        )
+        _emit_json(tripwire_list_record(str(capsule_dir), triggers))
         return
     console.print(IN_MISSION_BOUNDARY, markup=False, highlight=False)
     if not triggers:
@@ -457,14 +482,8 @@ def signal_list(
     records = _signal_records(facet)
     kinds = [kind] if kind is not None else list(SignalKind)
     if as_json:
-        payload: dict[str, Any] = {"capsule": str(capsule_dir), "types": [k.value for k in kinds]}
-        for k in kinds:
-            payload[_SIGNAL_KEYS[k]] = [
-                r.model_dump(mode="json", exclude_none=True) for r in records[k]
-            ]
-        if SignalKind.autonomy in kinds:
-            payload["total_attempt_count"] = total_attempts(records[SignalKind.autonomy])
-        _emit_json(payload)
+        only = None if kind is None else kind.value
+        _emit_json(signal_list_record(str(capsule_dir), facet, only))
         return
     console.print(IN_MISSION_BOUNDARY, markup=False, highlight=False)
     if not any(records[k] for k in kinds):

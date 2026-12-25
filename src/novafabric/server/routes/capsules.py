@@ -46,6 +46,7 @@ from novafabric._command_line import gap, nova_command
 from novafabric._decode_error import without_document
 from novafabric._paths import dashboard_audit_path
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_reserved_store_name
+from novafabric._utf8 import encodable
 
 # Imported eagerly, unlike the rest of this module's novafabric.eval imports:
 # the route decorator needs the model at import time to describe the request
@@ -525,9 +526,11 @@ def _unpack_and_publish(
                 raise BadRequestError("capsule.yaml must be a YAML mapping.")
 
             run_id = manifest.get("run_id")
+            # As text, a list or a mapping made a capsule that no route could name.
+            if run_id is not None and not isinstance(run_id, str):
+                raise BadRequestError("capsule.yaml has an invalid run_id: it must be a string")
             if not run_id:
                 raise BadRequestError("capsule.yaml is missing run_id.")
-            run_id = str(run_id)
             # A store that is also a working directory would hand a capsule stored
             # as `.novafabric` to `nova` as that project's configuration.
             if is_reserved_store_name(run_id):
@@ -687,12 +690,10 @@ async def get_capsule(
 async def _capsule_detail(cdir: Path) -> dict[str, Any]:
     manifest = _load_manifest(cdir)
     detail = _capsule_summary(manifest)
-    detail["schema_version"] = manifest.get("schema_version")
-    detail["novafabric_version"] = manifest.get("novafabric_version")
-    detail["model_call_count"] = manifest.get("model_call_count", 0)
-    detail["tool_call_count"] = manifest.get("tool_call_count", 0)
-    detail["mutating_tool_count"] = manifest.get("mutating_tool_count", 0)
-    detail["capture_mode"] = manifest.get("capture_mode")
+    for name in ("schema_version", "novafabric_version", "capture_mode"):
+        detail[name] = encodable(manifest.get(name))
+    for name in ("model_call_count", "tool_call_count", "mutating_tool_count"):
+        detail[name] = encodable(manifest.get(name, 0))
     from novafabric.eval.score_store import seal_findings
 
     findings = await asyncio.to_thread(seal_findings, cdir)
@@ -1513,7 +1514,7 @@ def _load_manifest(cdir: Path) -> dict[str, Any]:
 
 
 def _capsule_summary(manifest: dict[str, Any]) -> dict[str, Any]:
-    return {
+    fields = {
         "run_id": manifest.get("run_id"),
         "status": manifest.get("status", "unknown"),
         "created_at": manifest.get("created_at"),
@@ -1522,6 +1523,7 @@ def _capsule_summary(manifest: dict[str, Any]) -> dict[str, Any]:
         "command": manifest.get("command"),
         "exit_code": manifest.get("exit_code"),
     }
+    return {name: encodable(value) for name, value in fields.items()}
 
 
 @contextmanager

@@ -11,6 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from novafabric._bounded_yaml import BoundedSafeLoader
 from novafabric._decode_error import without_document
+from novafabric._utf8 import unencodable_field
 from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetSpec, AssetStatus, AssetType, BaseAssetSpec
 
@@ -149,6 +150,13 @@ def validate_spec(yaml_path: Path) -> BaseAssetSpec:
         raise SpecValidationError(
             "YAML file must contain a mapping at the top level",
             hint="The file should start with key: value pairs, not a list or scalar.",
+        )
+
+    # The decoded values: an escape such as "\\uD800" is plain ASCII in the file.
+    if (field := unencodable_field(data)) is not None:
+        raise SpecValidationError(
+            f"Field '{field}' holds text that is not valid Unicode",
+            hint="Write the character itself instead of a surrogate escape.",
         )
 
     try:

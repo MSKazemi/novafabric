@@ -22,6 +22,7 @@ pytest.importorskip("httpx")
 from fastapi.routing import iter_route_contexts  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric._route_params import plain_template  # noqa: E402
 from novafabric.audit import AuditLog  # noqa: E402
 from novafabric.serve import audit  # noqa: E402
 from novafabric.server import api_keys, rbac_store, scim_store, workspace_store  # noqa: E402
@@ -516,22 +517,28 @@ def test_other_webhook_changes_need_the_log(server: Server, change: dict[str, An
 # ---------- the actor is text a caller can choose ----------------------------
 
 
-@pytest.mark.parametrize(
-    "subject", ["postgres://u:hunter2@db.internal/x", "hunter2 " * 3_000], ids=["password", "long"]
-)
-def test_a_sign_in_actor_is_masked_and_cut(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, subject: str
-) -> None:
+def test_a_sign_in_actor_is_masked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    subject = "postgres://u:hunter2@db.internal/x"
     server = Server(tmp_path, monkeypatch, demo_device_grant=True)
     codes = server.client.post("/v0/auth/device/code", json={}).json()
     approval = {"user_code": codes["user_code"], "subject": subject}
     assert server.client.post("/v0/auth/approve", json=approval).status_code == 200
     server.client.post("/v0/auth/token", json={"device_code": codes["device_code"]})
     record = server.one("issue_token")
-    actor = record["actor_token_fp"]
-    assert actor != subject and len(actor) < 4_300, actor[:200]
+    assert record["actor_token_fp"] != subject
     assert "u:hunter2@" not in server.log.read_text()
     assert record["args"]["subject_ref"].startswith("hmac-sha256:"), "which subject"
+
+
+def test_a_sign_in_subject_over_the_limit_issues_no_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Server(tmp_path, monkeypatch, demo_device_grant=True)
+    codes = server.client.post("/v0/auth/device/code", json={}).json()
+    approval = {"user_code": codes["user_code"], "subject": "a" * 2049}
+    assert server.client.post("/v0/auth/approve", json=approval).status_code == 400
+    answer = server.client.post("/v0/auth/token", json={"device_code": codes["device_code"]})
+    assert "access_token" not in answer.json()
 
 
 # ---------- the provisioning log: SCIM ---------------------------------------
@@ -560,7 +567,7 @@ def test_every_state_changing_route_is_recorded_or_listed(
     missing, listed = [], set()
     for route in iter_route_contexts(server.app.routes):
         for method in sorted(set(route.methods or ()) - {"GET", "HEAD", "OPTIONS"}):
-            operation = (method, str(route.path))
+            operation = (method, plain_template(str(route.path)))
             if operation in NO_RECORD_NEEDED:
                 listed.add(operation)
             elif not hasattr(route.endpoint, "__audit_action__"):

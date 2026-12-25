@@ -113,9 +113,16 @@ def test_another_slug_or_parameter_name_is_reported() -> None:
     assert "parameters ['model'] in the dashboard, ['at', 'model_id'] on the server" in found[1]
 
 
+#: Commands that print that JSON with no switch: their ``--json`` names a file.
+PRINTS_JSON = {"nova trend"}
+
+
 def test_each_entry_names_the_switch_that_makes_the_terminal_print_the_same() -> None:
     # The form shows the terminal command of the same result; without a switch it would
     # show the command that prints a table, which is not what Run returns.
     for command, entry in _dashboard_table().items():
         same = entry.get("sameAsCli")
+        if command in PRINTS_JSON:
+            assert same == {}, f"{command}: it prints JSON by itself"
+            continue
         assert isinstance(same, dict) and same, f"{command}: sameAsCli is missing or empty"

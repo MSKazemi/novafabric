@@ -24,7 +24,7 @@ class RetentionPolicyFileError(ValueError):
     """
 
 
-def _read_policy_text(path: Path) -> str:
+def read_policy_text(path: Path) -> str:
     """Read a policy file without blocking on a FIFO or reading without end.
 
     The registry gates return every entry named ``retention-policy.yaml``, a special
@@ -88,7 +88,7 @@ class RetentionPolicy(BaseModel):
             RetentionPolicyFileError: not a regular file, or too large.
             UnicodeDecodeError, yaml.YAMLError, pydantic.ValidationError: invalid content.
         """
-        data = _bounded_yaml.safe_load(_read_policy_text(path))
+        data = _bounded_yaml.safe_load(read_policy_text(path))
         return cls.model_validate(data)
 
 

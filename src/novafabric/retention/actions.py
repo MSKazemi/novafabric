@@ -224,7 +224,7 @@ class SweepExecutor:
         #: Records whose receipt is written: with the audit entry, nothing is left to do.
         self._receipt_written: set[str] = set()
         #: ``(capsule, subject HMAC)`` -> receipt with the name of its record; read once.
-        self._named_receipts: dict[tuple[str, str], Path] | None = None
+        self._named_receipts: dict[str, dict[str, Path]] | None = None
         #: After :meth:`execute`: the shreds of earlier sweeps that this one put on record.
         self.recorded_late: list[RetentionActionRecord] = []
         #: After :meth:`execute`: the items whose key is gone and whose receipt is not written.
@@ -729,6 +729,8 @@ class SweepExecutor:
         else:
             subject_ids = self._resolve_subject_refs(store, item.pii_subject_refs, self._pepper)
             if not subject_ids:
+                from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
+
                 # The store cannot tell "erased" from "wrong pepper / other dek.db":
                 # only this sweep's own receipt proves the shred already happened.
                 # A sibling capsule's shred earlier in this pass destroyed the
@@ -745,7 +747,8 @@ class SweepExecutor:
                         reason="already_shredded",
                         erasure_receipt_ref=earlier,
                     )
-                receipt = self._own_receipt(item, self._pepper)
+                pepper, refs = self._pepper, item.pii_subject_refs
+                receipt = self._own_receipt(item, lambda s: subject_ref(pepper, s) in refs)
                 if receipt is not None:
                     # Carry the receipt so a restore can still re-shred this subject.
                     return self._record(
@@ -1001,8 +1004,18 @@ class SweepExecutor:
         except _KeyStillNeededError as exc:
             return self._record(decision, SweepOutcome.SKIPPED, reason=str(exc))
         except KeyError:
-            # Already shredded or never registered: idempotent no-op (D2).
-            return self._record(decision, SweepOutcome.APPLIED, reason="no_dek")
+            # Already shredded or never registered: idempotent no-op (D2). A receipt of this
+            # capsule that names the subject shows the first, and a restore needs it: it
+            # skips ``no_dek``.
+            receipt = self._own_receipt(decision.item, subject_id.__eq__)
+            if receipt is None:
+                return self._record(decision, SweepOutcome.APPLIED, reason="no_dek")
+            return self._record(
+                decision,
+                SweepOutcome.APPLIED,
+                reason="already_shredded",
+                erasure_receipt_ref=str(receipt),
+            )
         if isinstance(result, ErasureReceipt):
             if result.key_text_may_remain:
                 self.key_text_left.append(item_id)
@@ -1077,18 +1090,17 @@ class SweepExecutor:
             return False
         return True
 
-    def _own_receipt(self, item: SweepItem, pepper: bytes) -> Path | None:
+    def _own_receipt(self, item: SweepItem, is_subject: Callable[[str], bool]) -> Path | None:
         """The receipt of a shred of *item* and of the subject it names, if there is one.
 
-        The one with the item's name can be of another subject, whose capsule had the name
-        before. One that cannot be read, or that was made with another pepper, shows nothing.
+        *is_subject* says whether a subject id is that subject. The receipt with the item's
+        name can be of another one, whose capsule had the name before. One that cannot be
+        read, or that was made with another pepper, shows nothing.
         """
-        from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
-
         path = self._receipt_path(item.item_id)
         with suppress(OSError):
             there = _receipt_at(path)
-            if there and subject_ref(pepper, there.subject_id) in item.pii_subject_refs:
+            if there and is_subject(there.subject_id):
                 return path
         if self._named_receipts is None:
             self._named_receipts = {}
@@ -1098,11 +1110,10 @@ class SweepExecutor:
                 with suppress(OSError):  # one that cannot be read shows nothing
                     receipt = None if path.is_symlink() else _receipt_at(path)
                 if receipt is not None:
-                    ref = subject_ref(pepper, receipt.subject_id)
                     for capsule in receipt.capsule_ids_affected:
-                        self._named_receipts[capsule, ref] = path
-        found = (self._named_receipts.get((item.item_id, r)) for r in item.pii_subject_refs)
-        return next(filter(None, found), None)
+                        self._named_receipts.setdefault(capsule, {})[receipt.subject_id] = path
+        named = self._named_receipts.get(item.item_id, {})
+        return next((path for subject, path in named.items() if is_subject(subject)), None)
 
     def _record_earlier_shreds(self) -> None:
         """Put on record the keys that earlier sweeps destroyed without saying so.

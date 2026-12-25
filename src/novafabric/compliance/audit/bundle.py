@@ -11,6 +11,8 @@ from pathlib import Path
 
 from novafabric._capsule_fs import (
     CapsuleFileTooLargeError,
+    capsule_roots_held,
+    check_capsule_root_pins,
     list_capsule,
     read_capsule_file,
 )
@@ -62,10 +64,22 @@ def collect_evidence(
     """
     if not capsules_root.is_dir():
         return []
+    wanted = contributing_capsules(report)
+    # Held from the seal check to the last read: one swapped in between has no seal checked.
+    with capsule_roots_held(
+        *(d for d in sorted(capsules_root.iterdir()) if d.name in wanted and d.is_dir())
+    ):
+        evidence = _read_evidence(capsules_root, wanted, max_bytes)
+        check_capsule_root_pins(operation=_OPERATION)
+    return evidence
+
+
+def _read_evidence(
+    capsules_root: Path, wanted: set[str], max_bytes: int | None
+) -> list[tuple[str, bytes]]:
     all_seals_valid_or_refuse(sorted(
         d for d in capsules_root.iterdir() if d.is_dir() and not is_reserved_store_name(d.name)
     ))
-    wanted = contributing_capsules(report)
     carried: list[tuple[str, Path, str]] = []  # archive name, capsule root, file
     for capsule_dir in sorted(capsules_root.iterdir()):
         if capsule_dir.name not in wanted or not capsule_dir.is_dir():
