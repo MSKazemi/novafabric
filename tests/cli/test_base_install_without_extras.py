@@ -128,6 +128,7 @@ def test_every_package_the_cli_imports_is_base_or_mapped() -> None:
     base = {
         "novafabric", "typer", "click", "pydantic", "yaml", "rich", "opentelemetry", "httpx",
         "jinja2", "ulid", "jsonschema", "deepdiff", "cryptography", "jcs", "networkx",
+        "pydantic_core",  # pydantic pins it and cannot be imported without it
     }
     unmapped = set()
     for source in (ROOT / "src" / "novafabric" / "cli").rglob("*.py"):

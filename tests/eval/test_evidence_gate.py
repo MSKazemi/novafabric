@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import gc
 import json
 import shutil
 import socket
@@ -277,6 +278,7 @@ def test_the_report_writes_nothing_and_opens_no_connection(
         attempts.append(repr(args))
         raise OSError("not allowed")
 
+    gc.collect()  # close the sealer's connection, so no stray checkpoint moves the bytes
     before = files()
     monkeypatch.setattr(socket.socket, "connect", refuse)
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
