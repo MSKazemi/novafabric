@@ -129,7 +129,8 @@ def test_a_capsule_that_claims_a_rank_fails_the_proof(captured: Bed) -> None:
 
 
 def test_a_missing_rank_fails_the_proof(captured: Bed, tmp_path: Path) -> None:
-    capsule = sorted((captured.base / "runs" / "ranks").iterdir())[0]
+    # Folders only: a publish leaves its hidden lock file beside each capsule, and that sorts first.
+    capsule = sorted(p for p in (captured.base / "runs" / "ranks").iterdir() if p.is_dir())[0]
     shutil.move(capsule, tmp_path / capsule.name)
     try:
         done = _publish(captured)
