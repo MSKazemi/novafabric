@@ -14,7 +14,7 @@ from novafabric.registry.service import (
     approve_asset,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 
 def approve_cmd(

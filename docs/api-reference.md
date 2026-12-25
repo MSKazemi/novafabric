@@ -7,17 +7,17 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **244 HTTP routes** and **2 WebSocket routes**: 211 in
+The `nova serve` dashboard server exposes **246 HTTP routes** and **2 WebSocket routes**: 211 in
 the generated tables, 16 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
-2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 12 in
+2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 14 in
 [Console read operations](#console-read-operations-experimental), and the 3 TV-5 HTTP routes plus both WebSockets in
 [Conditional routes](#conditional-routes-tv-5-and-websockets-experimental). That is every route
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`; `--console-read` adds
 `/api/console/read/*`. The authorization table
-classifies all 244 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 246 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -287,6 +287,13 @@ resolves inside the read roots; otherwise every `{run_id}` route answers **403**
 whose top level holds a symlink or a special file (FIFO, socket, device) is refused with **403**,
 and a symlinked or special file in a *sibling* capsule is read as absent by every scanning route.
 See [Links inside a capsule are never followed](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
+
+A route that shows a run, its files or its records holds that directory until it has answered
+(works today; the RO-Crate and evidence exports are not covered yet). When the directory is
+replaced, removed or made a link in the meantime, the answer is **409**
+`Not shown: run changed while reading, retry.` A change inside the directory, such as a new score
+or a redaction, is not a replacement. On a route that writes, a 409 can follow a write that already
+happened: read the run again before you repeat the request.
 
 A **read** never reaches the server's own secrets, even inside a root: the token stores
 (`tokens.jsonl`, `.serve-token`, `.server-token`), `.env`, the PII key store (`dek.db` and its
@@ -624,7 +631,7 @@ route table in `src/novafabric/serve/authz.py`.* User-facing behaviour is in
 | `GET` | `/api/filter/runs` | `read` | Runs matching a filter, with `scope` node, root or tree (ADR-0233); reports "N of M" and truncation. A capsule that cannot be indexed is left out, named in the optional `unusable_capsules: {total, capsule_ids}`, and `complete` is then `false`. |
 | `GET` | `/api/filter/suggest` | `read` | Observed values for one filterable dimension. `suggest` names skipped capsules in the same `unusable_capsules` field. On `runs` and `suggest`, a capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`; the capsule paths go to the server log only. |
 | `GET` | `/api/views` | `read` | List `nova view` files, each with its Runs-view form or the reason it has none (ADR-0232 D4). |
-| `POST` | `/api/views` | `operate` | Save the Runs view state as a `nova view` file; audited. |
+| `POST` | `/api/views` | `operate` | Save the Runs view state as a `nova view` file; audited. 409 (experimental) when `overwrite` would replace a file a legal hold or WORM lock keeps. |
 | `DELETE` | `/api/views/{view_id}` | `operate` | Remove one saved view; audited. |
 | `GET` | `/api/dashboards` | `read` | List dashboards and widgets under `$NOVAFABRIC_HOME/dashboards`; refused files are listed with the reason (ADR-0235). |
 | `GET` | `/api/dashboards/{dashboard_id}` | `read` | One dashboard (422 with the reason if the stored file is refused). |
@@ -662,6 +669,8 @@ tab offers **Run on the server** in the form of a command whose capability is li
 | `POST` | `/api/console/read/pricing-show` | `read` | `model_id`, optional `at` (`YYYY-MM-DD`) | `nova pricing show --json` |
 | `POST` | `/api/console/read/session-list` | `read` | none | `nova session list --json` |
 | `POST` | `/api/console/read/view-list` | `read` | none | `nova view list --json` |
+| `POST` | `/api/console/read/consent-verify` | `read` | `run_id` | `nova consent verify --json` |
+| `POST` | `/api/console/read/hitl-context-verify` | `read` | `run_id` | `nova hitl context verify --json` |
 
 The body is a JSON object with the parameters, `{}` when there are none, of at most 64 KiB. The answer is
 `{"operation", "result", "truncated", "warnings"}`, where `result` is what the command prints.
@@ -670,6 +679,11 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 - **No paths in, and none followed.** There is no option that names a file or directory; an unknown parameter, or a
   value that looks like a path, is **422**. The server reads its own stores, at the locations it had when it started. A
   session or view file that is a symbolic link is left out.
+- **A run is named by its id.** `run_id` is found in the server's capsule directory the way every run route finds it:
+  **400** for a value that is not one path segment, **403** for a capsule that holds a symbolic link or a special file
+  or that resolves outside the directories the server reads, **404** when there is no such run. A `capsule.yaml` that
+  cannot be used is **422**; one over the server's read limit for your token is **413**. Seals are not checked, as the
+  two commands do not check them.
 - **Limits.** Each list in a result stops at 500 rows, and the lists together at about 4 MiB; `truncated` is then
   `true`. A result that is not a list and is over 4 MiB, or a prompt version that is stored in more, is **413**. One
   operation that takes over 10 seconds, or that waits 2 seconds for a locked registry, is **504**.
@@ -1338,7 +1352,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/compliance/audit/map` | List evidence checkers for a compliance profile. |
 | `POST` | `/api/compliance/audit/report` | Run compliance audit against a capsule and return a coverage report. |
 | `POST` | `/api/compliance/audit/verify` | Validate the structure of an audit report JSON-LD (nova audit verify). Schema check only (`checked: "schema"`): `valid` means well-formed; the report is not signed, and `overall_score` and `claimed_evidence_seal_verified` are the report's own claims (`note`). |
-| `POST` | `/api/compliance/erasure/request` | **Experimental — works today (ADR-0210).** (Makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314.) Execute a GDPR Art.17 erasure request through the real DEK destruction machinery (`DEKStore.erase_subject`, same code path as `nova pii erase`). Safe-mutations gated: body must carry `confirmed: true` (400 otherwise, nothing mutated). Persists the request PENDING in `$NOVAFABRIC_HOME/erasure.db`, executes synchronously, returns the terminal state (`COMPLETED`/`DEFERRED`/`FAILED`/`HELD`) with a receipt + `receipt_sha256`. Optional `unreadable_keys`: the key was destroyed, and so many others whose subject cannot be read stay; each may be a further key of this subject. When the subject has no key, and a stored request that may be theirs cannot be read, the request ends `FAILED` with `error_class: "StoredRecordError"` (422): neither already erased nor unknown to this store. A key that cannot be read gives the same answer, as `POST /api/compliance/pii/erase` does. **Legal holds win (GDPR Art.17(3)(e)):** while any legal hold is active the DEK is kept and the request ends `HELD` → 409 `{error: "legal_hold_active", erased: false}` with an `ErasureHeldReceipt` naming the holds and held capsules. Gated on crypto-shredding's own prerequisite: when the DEK store cannot be loaded → 409 `{error: "crypto_shred_unavailable", reason}`. `NOVA_CAP003_ENABLED` (cap-003, the dual-object split) does **not** gate it; `cap003_enabled` is reported for information only. |
+| `POST` | `/api/compliance/erasure/request` | **Experimental — works today (ADR-0210).** (Makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314.) Execute a GDPR Art.17 erasure request through the real DEK destruction machinery (`DEKStore.erase_subject`, same code path as `nova pii erase`). Safe-mutations gated: body must carry `confirmed: true` (400 otherwise, nothing mutated). Persists the request PENDING in `$NOVAFABRIC_HOME/erasure.db`, executes synchronously, returns the terminal state (`COMPLETED`/`DEFERRED`/`FAILED`/`HELD`) with a receipt + `receipt_sha256`. Optional `unreadable_keys`: the key was destroyed, and so many others whose subject cannot be read stay; each may be a further key of this subject. Optional `key_text_may_remain: true` (also in the receipt and the audit entry): the key was destroyed while another program was reading `dek.db`, so its text can stay in the files of the store until every program that uses the home is stopped. When the subject has no key, and a stored request that may be theirs cannot be read, the request ends `FAILED` with `error_class: "StoredRecordError"` (422): neither already erased nor unknown to this store. A key that cannot be read gives the same answer, as `POST /api/compliance/pii/erase` does. When `dek.db` cannot first be rewritten without its free space (the file is in use, the disk is full), the key is kept and the request ends `FAILED` with `error_class: "KeyCopiesRemainError"` (500): send it again afterwards. **Legal holds win (GDPR Art.17(3)(e)):** while any legal hold is active the DEK is kept and the request ends `HELD` → 409 `{error: "legal_hold_active", erased: false}` with an `ErasureHeldReceipt` naming the holds and held capsules. Gated on crypto-shredding's own prerequisite: when the DEK store cannot be loaded → 409 `{error: "crypto_shred_unavailable", reason}`. `NOVA_CAP003_ENABLED` (cap-003, the dual-object split) does **not** gate it; `cap003_enabled` is reported for information only. |
 | `GET` | `/api/compliance/erasure/status` | **Experimental — works today (ADR-0210).** List persisted GDPR erasure requests from `erasure.db`, newest first (`?subject_id=` exact filter, `?limit=`, default 200). Rows are hash-only at top level (`subject_sha256`); receipts appear verbatim. Empty queue returns `requests: []` honestly. A request whose row cannot be read is listed with `state: "UNKNOWN"`, `null` for what is not known, and never a stored text: it may be in any state. `?subject_id=` leaves it out only when the row shows that it is of another subject. `unreadable` counts these rows, also those beyond `limit`. (An erasure concerns only PII captured with `--pii-subject`.) Optional `not_erased` when a listed request is `COMPLETED` and a [store that is not cleared](cli-reference.md#nova-capsule-delete-capsule-id) is configured or present. |
 | `POST` | `/api/compliance/euaiact/export` | Export EU AI Act Art.12 structured log records (ADR-0076). |
 | `GET` | `/api/compliance/euaiact/status` | Return EU AI Act Art.12 compliance configuration (ADR-0076). |
@@ -1352,7 +1366,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/compliance/export/ropa` | Export GDPR Art.30 Records of Processing Activities (RoPA) — nova export-ropa. A capsule whose `.seal` fails verification is refused: HTTP 409, `detail` = a message that names the run id and `nova verify`, never a server path (the path goes to the server log), and no document; an unsealed capsule still exports, unsigned. |
 | `POST` | `/api/compliance/export/{kind}` | Run one registry exporter — the same builder its CLI command calls. |
 | `GET` | `/api/compliance/nis2` | Build and return a NIS2 incident report as JSON. |
-| `POST` | `/api/compliance/pii/erase` | Destroy a data subject's DEK — nova pii erase (**experimental**: makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314). While any legal hold is active the DEK is kept: 409 `{error: "legal_hold_active", erased: false, receipt}` (GDPR Art.17(3)(e)). Optional `retention_months` must be an integer in `0..1200` (`0` = no Art.17(3)(b) window, as `nova pii erase --retention-months 0`); a negative, non-integer, boolean or string value is **422** and no key is touched. Without it the server's `NOVA_AI_ACT_RETENTION_MONTHS` applies, else 6; a value of that variable that is not a whole number from 0 to 1200 is **500** and nothing is erased. Optional `unreadable_keys` as for `POST /api/compliance/erasure/request`. The answer names the window as `retention_window: {months, source}`, where `source` is `request`, `NOVA_AI_ACT_RETENTION_MONTHS` or `default`. |
+| `POST` | `/api/compliance/pii/erase` | Destroy a data subject's DEK — nova pii erase (**experimental**: makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314). While any legal hold is active the DEK is kept: 409 `{error: "legal_hold_active", erased: false, receipt}` (GDPR Art.17(3)(e)). Optional `retention_months` must be an integer in `0..1200` (`0` = no Art.17(3)(b) window, as `nova pii erase --retention-months 0`); a negative, non-integer, boolean or string value is **422** and no key is touched. Without it the server's `NOVA_AI_ACT_RETENTION_MONTHS` applies, else 6; a value of that variable that is not a whole number from 0 to 1200 is **500** and nothing is erased. Optional `unreadable_keys` and `key_text_may_remain` as for `POST /api/compliance/erasure/request`. The answer names the window as `retention_window: {months, source}`, where `source` is `request`, `NOVA_AI_ACT_RETENTION_MONTHS` or `default`. When `dek.db` cannot first be rewritten without its free space (the file is in use, the disk is full), the key is kept and the answer is **500**; `detail` says that the key was kept, and the server log has the reason. Send the request again afterwards. The erasures of a server, by either route, run one at a time, and other requests are answered meanwhile. |
 | `GET` | `/api/compliance/subject-proof` | Return GDPR Art. 17 redaction proof for a data subject. |
 | `GET` | `/api/governance/classify` | Classify the AI system declared in a Run Capsule's `asset` block, as `nova classify from-capsule` does. Without `asset.domain` and `asset.description` the answer is a **422** that names them, never a tier; `nova capture` does not write that block. All three bundled vocabularies (EU AI Act, NIST AI RMF, OMB M-24-10) are applied on every call, whichever `vocabulary` is named. A `capsule.yaml` that is not a YAML mapping is a **400**. |
 | `POST` | `/api/governance/classify-manual` | Classify a manually described AI system — nova classify run. |
@@ -1365,7 +1379,8 @@ required/optional fields) that the dashboard's dynamic export panel renders;
 `POST /api/compliance/export/{kind}` runs the matching CLI-only exporter's own
 builder function given a JSON body instead of CLI flags, and every call is
 audit-logged with its `cli_equivalent` (a failed one with the error type, not its text,
-which can quote the body). A body key that is neither `run_id` nor
+which can quote the body). Since v0.124.0 each value in a `cli_equivalent` line is quoted
+for a shell; records written by v0.122.0 and earlier releases are not rewritten. A body key that is neither `run_id` nor
 one of the kind's catalog fields is refused with `400`, naming the key (the
 whistleblower kind passes extra keys to its builder, which refuses any
 source-identifying one). This complements — and does not

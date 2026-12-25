@@ -3,8 +3,10 @@ import { clsx } from 'clsx';
 import { commandParts, commandLineError, JOURNEY_LABELS, type CommandDef, type CommandField, type Journey } from './commandRegistry';
 import { publicSiteUrl } from '../../../lib/links';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
-import { READ_OPERATIONS, type ReadOperationEntry } from './consoleRead';
+import { READ_OPERATIONS, readOperationOf, type ReadOperationEntry } from './consoleRead';
 import RunOnServer from './RunOnServer';
+import RunIdInput from './RunIdInput';
+import { useCapabilityState, type CapabilityState } from '../../../lib/featureGate';
 
 const JOURNEY_BADGE: Record<Journey, string> = {
   debug:  'text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]',
@@ -24,19 +26,43 @@ function inWords(names: string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('');
 }
 
+const NOTHING_SET: Readonly<Record<string, string>> = {};
+
 // CommandsTab renders this with key={selected.id} so React remounts on command
 // change — no manual reset logic needed.
 export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
-  const [values, setValues] = useState<Record<string, string>>(() => initialValues(cmd));
+  // Undefined for a command no server can run: most of them.
+  const operation: ReadOperationEntry | undefined = READ_OPERATIONS[cmd.name];
+  return operation ? <ReadCommandForm cmd={cmd} operation={operation} /> : <CommandForm cmd={cmd} />;
+}
+
+/** The form of a command a server may run: it asks the server about that one operation. */
+function ReadCommandForm({ cmd, operation }: { cmd: CommandDef; operation: ReadOperationEntry }) {
+  const served = useCapabilityState(readOperationOf(cmd.name).capability);
+  return <CommandForm cmd={cmd} operation={operation} served={served.state} />;
+}
+
+function CommandForm({
+  cmd,
+  operation,
+  served,
+}: {
+  cmd: CommandDef;
+  operation?: ReadOperationEntry;
+  served?: CapabilityState['state'];
+}) {
+  const [typed, setValues] = useState<Record<string, string>>(() => initialValues(cmd));
   const [copied, setCopied] = useState(false);
+  // Where the server can run the command, its line must print what Run shows: the
+  // switches that make the terminal print that JSON are set, and shown as set.
+  const set = operation && served === 'available' ? operation.sameAsCli : NOTHING_SET;
+  const values: Record<string, string> = { ...typed, ...set };
 
   const parts = commandParts(cmd, values);
   const preview = parts.map((p) => p.text).join(' ');
   const error = commandLineError(cmd, values);
   const missing = parts.flatMap((p) => (p.missing ? [p.missing.label] : []));
   const blockedId = useId();
-  // Undefined for a command no server can run: most of them.
-  const operation: ReadOperationEntry | undefined = READ_OPERATIONS[cmd.name];
 
   const handleCopy = useCallback(async () => {
     try {
@@ -143,6 +169,7 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
               {field.type === 'select' && (
                 <select
                   id={`cmd-field-${field.key}`}
+                  disabled={field.key in set}
                   value={values[field.key] ?? field.defaultValue ?? ''}
                   onChange={(e) => setField(field.key, e.target.value)}
                   className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-raised)] px-3 py-1.5 text-sm text-[var(--color-text)] focus:outline-none`}
@@ -160,6 +187,7 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
                   <input
                     id={`cmd-field-${field.key}`}
                     type="checkbox"
+                    disabled={field.key in set}
                     checked={values[field.key] === 'true'}
                     onChange={(e) => setField(field.key, e.target.checked ? 'true' : '')}
                     className="accent-[var(--color-accent)] w-3.5 h-3.5"
@@ -171,6 +199,16 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
               )}
 
               {(field.type === 'text' || field.type === 'number') && (() => {
+                // A run id is picked from the runs the server lists, or typed.
+                if (served === 'available' && operation?.params.run_id === field.key) {
+                  return (
+                    <RunIdInput
+                      id={`cmd-field-${field.key}`}
+                      value={values[field.key] ?? ''}
+                      onChange={(value) => setField(field.key, value)}
+                    />
+                  );
+                }
                 const listId = field.type === 'text' && 'suggestions' in field && field.suggestions?.length
                   ? `datalist-${field.key}`
                   : undefined;
@@ -180,6 +218,7 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
                       id={`cmd-field-${field.key}`}
                       type={field.type}
                       list={listId}
+                      disabled={field.key in set}
                       value={values[field.key] ?? ''}
                       onChange={(e) => setField(field.key, e.target.value)}
                       placeholder={field.required ? '(required)' : '(optional)'}
@@ -196,7 +235,10 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
                 );
               })()}
 
-              <p className="mt-1 text-[11px] text-[var(--color-text-faint)]">{field.hint}</p>
+              <p className="mt-1 text-[11px] text-[var(--color-text-faint)]">
+                {field.hint}
+                {field.key in set && ' Set here, so that the command line prints what Run shows.'}
+              </p>
             </div>
           );
         })}
@@ -208,11 +250,13 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
       )}
 
       {/* Layer C: copy only, unless this server can run the command as a read (experimental). */}
-      {operation ? (
+      {operation && served ? (
         <RunOnServer
           cmd={cmd}
           values={values}
           operation={operation}
+          served={served}
+          command={preview}
           blocked={error !== null || missing.length > 0}
           blockedId={missing.length > 0 ? blockedId : undefined}
           copyOnly={copyOnly}

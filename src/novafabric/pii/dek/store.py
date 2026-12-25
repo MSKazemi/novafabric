@@ -136,15 +136,24 @@ class ErasureReceipt(BaseModel):
             "a further key of this subject. Left out of the JSON when there is none."
         ),
     )
+    key_text_may_remain: bool | None = Field(
+        default=None,
+        description=(
+            "True when another program was reading the store as the key was destroyed: the "
+            "text of the key can stay in the files of the store until every program that uses "
+            "it is stopped. Left out of the JSON otherwise."
+        ),
+    )
 
     model_config = {"frozen": True}
 
     @model_serializer(mode="wrap")
-    def _without_an_empty_count(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+    def _without_empty_warnings(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # The audit log holds the hash of this JSON: a receipt without the field stays as it was.
         data: dict[str, Any] = handler(self)
-        if self.unreadable_keys is None:
-            data.pop("unreadable_keys", None)
+        for name in ("unreadable_keys", "key_text_may_remain"):
+            if getattr(self, name) is None:
+                data.pop(name, None)
         return data
 
 
@@ -293,6 +302,13 @@ def unreadable_keys_notice(count: int) -> str:
     )
 
 
+#: What an erasure says when :attr:`ErasureReceipt.key_text_may_remain` is set.
+KEY_TEXT_NOTICE = (
+    "Another program was reading dek.db while the key was destroyed, so the text of the key may "
+    "still be in dek.db or dek.db-wal. Stop every program that uses this home to clear it"
+)
+
+
 def _readable_dek(row: tuple[object, ...]) -> DataSubjectDEK:
     """The key of a whole row.
 
@@ -328,6 +344,83 @@ def _read_subjects(conn: sqlite3.Connection) -> tuple[list[DEKSubjectRecord], in
             continue
         records.append(DEKSubjectRecord(**row.model_dump(exclude={"dek_hex"})))
     return records, damaged
+
+
+class KeyCopiesRemainError(sqlite3.OperationalError):
+    """The key store may still hold an older copy of a key, so the key was not destroyed."""
+
+
+def key_was_kept(exc: BaseException) -> bool:
+    """Whether *exc*, from :meth:`DEKStore.erase_subject`, says that the store was in use.
+
+    The key is destroyed in one transaction, which a store in use does not take. After any
+    other database error it is not certain here what the file holds.
+    """
+    busy = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return isinstance(exc, KeyCopiesRemainError) or (
+        isinstance(exc, sqlite3.OperationalError)
+        and getattr(exc, "sqlite_errorcode", 0) & 0xFF in busy  # without the extended part
+    )
+
+
+def drop_old_key_copies(conn: sqlite3.Connection) -> None:
+    """Rewrite the key store of *conn* without its free space; no transaction may be open.
+
+    A row that was changed without ``secure_delete`` (by hand, or by a release that did not
+    set it) leaves its old text, with the key, in free space. Destroying the row does not reach
+    that copy. Call this *before* the key is destroyed: what fails here can be tried again,
+    while a key that is gone leaves nothing to repeat the erasure for.
+
+    The whole file is copied, in memory and through the WAL: 0.2 s for 100,000 keys.
+
+    Raises:
+        KeyCopiesRemainError: the store is in use, or cannot be written.
+    """
+    try:
+        conn.execute("PRAGMA secure_delete=ON")
+        # Not a temporary file: it would hold the keys of all subjects.
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("VACUUM")
+        # The old pages stay in the main file until the WAL is folded in.
+        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+    except sqlite3.Error as exc:
+        why = str(exc)
+    else:
+        if not busy:
+            return
+        why = "another program is reading it"
+    raise KeyCopiesRemainError(
+        f"the key store could not be cleared of older copies of its keys ({why}). The key was "
+        "kept. Stop what is using dek.db, or free disk space, and try again"
+    )
+
+
+def _held_receipt(
+    subject_id: str, capsule_ids: list[str], holds: list[ErasureHold], now: datetime
+) -> ErasureHeldReceipt:
+    hold_ids = [h.hold_id for h in holds]
+    logger.info(
+        "dek_erasure_held",
+        extra={
+            "event": "dek_erasure_held",
+            "subject_sha256_prefix": _subject_hash_prefix(subject_id),
+            "hold_ids": hold_ids,
+            "capsule_count": len(capsule_ids),
+        },
+    )
+    return ErasureHeldReceipt(
+        subject_id=subject_id,
+        requested_at=now,
+        held_capsules=[HeldCapsule(capsule_id=c, hold_ids=hold_ids) for c in capsule_ids],
+        holds=holds,
+        reason=(
+            f"{len(holds)} active legal hold(s) ({', '.join(hold_ids)}) cover "
+            "this subject's data. Legal holds are registry-global and one DEK "
+            "protects all of the subject's capsules, so the DEK is retained "
+            "and nothing is erased (GDPR Art.17(3)(e)). Repeat the request "
+            "after the holds are released."
+        ),
+    )
 
 
 class DEKStore:
@@ -505,9 +598,10 @@ class DEKStore:
         (``retention_months``), returns an :class:`ErasureDeferredReceipt`
         without modifying the DEK.
 
-        Otherwise: overwrites the DEK bytes with ``os.urandom(32)``, then
-        deletes the row, and returns an :class:`ErasureReceipt`. Its ``unreadable_keys``
-        counts the keys that stay and may be this subject's too.
+        Otherwise: rewrites the store without its free space, where an older copy of the
+        DEK can be (:func:`drop_old_key_copies`), overwrites the DEK bytes with
+        ``os.urandom(32)``, deletes the row, and returns an :class:`ErasureReceipt`. Its
+        ``unreadable_keys`` counts the keys that stay and may be this subject's too.
 
         Args:
             subject_id: Data subject identifier.
@@ -517,7 +611,8 @@ class DEKStore:
                               ``NOVA_AI_ACT_RETENTION_MONTHS``, else 6, as in
                               ``nova pii erase``.
             before_destroy: Called right before the DEK is destroyed, with the receipt
-                            that is returned after it, and only then: not for a DEK that
+                            that is returned after it (which can have
+                            ``key_text_may_remain`` too), and only then: not for a DEK that
                             is held or deferred. What it raises keeps the DEK. The
                             ``(record_id, record_json)`` it returns is kept with the
                             receipt, in the transaction that deletes the DEK, until
@@ -536,6 +631,8 @@ class DEKStore:
             StoredRecordError: the subject has no readable row, and the store holds one whose
                 subject cannot be read. Or the DEK, or the time it was created, cannot be read,
                 so the receipt cannot name it or the window cannot be checked. The DEK is kept.
+            KeyCopiesRemainError: the store is in use or cannot be written, so an older copy
+                of the DEK could stay in the file. The DEK is kept.
         """
         from novafabric.pii.erasure_queue import (  # noqa: PLC0415 - it imports this module
             parse_retention_months,
@@ -569,31 +666,7 @@ class DEKStore:
             # a hold placed after the caller planned the erasure still wins.
             holds = active_erasure_holds(hold_roots)
             if holds:
-                hold_ids = [h.hold_id for h in holds]
-                logger.info(
-                    "dek_erasure_held",
-                    extra={
-                        "event": "dek_erasure_held",
-                        "subject_sha256_prefix": _subject_hash_prefix(subject_id),
-                        "hold_ids": hold_ids,
-                        "capsule_count": len(capsule_ids),
-                    },
-                )
-                return ErasureHeldReceipt(
-                    subject_id=subject_id,
-                    requested_at=now,
-                    held_capsules=[
-                        HeldCapsule(capsule_id=c, hold_ids=hold_ids) for c in capsule_ids
-                    ],
-                    holds=holds,
-                    reason=(
-                        f"{len(holds)} active legal hold(s) ({', '.join(hold_ids)}) cover "
-                        "this subject's data. Legal holds are registry-global and one DEK "
-                        "protects all of the subject's capsules, so the DEK is retained "
-                        "and nothing is erased (GDPR Art.17(3)(e)). Repeat the request "
-                        "after the holds are released."
-                    ),
-                )
+                return _held_receipt(subject_id, capsule_ids, holds, now)
 
             # No key in the error: it would put the subject's id in the server log.
             with reading_stored_record("a stored subject key"):
@@ -628,6 +701,13 @@ class DEKStore:
                     reason=reason,
                     retention_months=retention_months,
                 )
+
+            # No transaction is open: Python begins one at the first change of a row.
+            drop_old_key_copies(self._conn)
+            # That can wait for another program, and a hold placed meanwhile still wins.
+            holds = active_erasure_holds(hold_roots)
+            if holds:
+                return _held_receipt(subject_id, capsule_ids, holds, now)
 
             receipt = ErasureReceipt(
                 subject_id=subject_id,
@@ -666,7 +746,7 @@ class DEKStore:
         # still hold the old key bytes stay in dek.db-wal until a checkpoint, and an
         # idle second connection (nova serve, the erasure queue) keeps the WAL alive.
         # Fold the WAL into the main file and truncate it now. Best effort: a busy
-        # reader can defer it, so the result is logged, never raised.
+        # reader can defer it, so the receipt says so, and nothing is raised.
         try:
             busy, _log, _ckpt = self._conn.execute(
                 "PRAGMA wal_checkpoint(TRUNCATE)"
@@ -674,6 +754,7 @@ class DEKStore:
         except sqlite3.Error:
             busy = 1
         if busy:
+            receipt = receipt.model_copy(update={"key_text_may_remain": True})
             logger.warning(
                 "dek_erasure_wal_checkpoint_deferred",
                 extra={

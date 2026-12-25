@@ -487,6 +487,71 @@ def test_a_folder_that_becomes_a_capsule_while_the_sweep_runs_keeps_the_key(
     assert _key_is_live(capsules)
 
 
+def _of_bob(capsule: Path) -> Path:
+    entry = {"protection": "envelope", "subject_id_hmac": subject_ref(PEPPER.encode(), "bob")}
+    (capsule / "redaction_manifest.json").write_text(json.dumps({"entries": [entry]}))
+    return capsule
+
+
+@pytest.mark.parametrize("env", ["prod", "dev"])
+def test_a_capsule_that_takes_a_known_name_while_the_sweep_runs_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    _of_bob(_capsule(capsules, "run-two", env="prod"))
+
+    def swap() -> None:
+        shutil.rmtree(capsules / "run-two")
+        _capsule(capsules, "run-two", env=env)
+
+    _while_it_runs(monkeypatch, swap)
+    _apply("--yes")
+    assert _reasons()["run-dev"] == ("skipped", "subject_in_retained_capsule: run-two")
+    assert _key_is_live(capsules)
+
+
+def test_a_capture_that_names_its_subject_while_the_sweep_runs_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its manifest was there when the plans were made, and who it is about was not."""
+    listed = _capsule(capsules, "run-two", env="prod") / "redaction_manifest.json"
+    text = listed.read_text()
+    listed.unlink()
+    _while_it_runs(monkeypatch, lambda: listed.write_text(text))
+    _apply("--yes")
+    assert _reasons()["run-dev"] == ("skipped", "subject_in_retained_capsule: run-two")
+    assert _key_is_live(capsules)
+
+
+def test_a_capsule_that_takes_the_name_of_the_due_one_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def swap() -> None:
+        shutil.rmtree(capsules / "run-dev")
+        _capsule(capsules, "run-dev", days=1)
+
+    _while_it_runs(monkeypatch, swap)
+    _apply("--yes")
+    assert _reason() == f"inventory_incomplete: {capsules / 'run-dev'}"
+    assert _key_is_live(capsules)
+
+
+def test_a_known_folder_that_changes_and_reads_the_same_does_not_keep_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note beside the manifests, in the due capsule and in another one of the subject."""
+    _capsule(capsules, "run-two")
+    _of_bob(_capsule(capsules, "run-bob", env="prod"))
+
+    def touch() -> None:
+        for name in ("run-dev", "run-two", "run-bob"):
+            (capsules / name / "note.txt").write_text("x")
+
+    _while_it_runs(monkeypatch, touch)
+    _apply("--yes")
+    assert _reasons()["run-dev"] == ("applied", None)
+    assert not _key_is_live(capsules)
+
+
 def _unfinished(capsule: Path) -> None:
     (capsule / "capsule.yaml").unlink()
 
@@ -513,9 +578,9 @@ def test_a_store_that_goes_away_while_the_sweep_runs_keeps_the_key(
     capsules: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Moved at the last look at the folder: earlier, the hold check notices it.
-    def move_then_look(folder: Path, known: set[str]) -> Any:
+    def move_then_look(folder: Path, *known: Any) -> Any:
         shutil.move(folder, folder.parent / "elsewhere")
-        return sweep_mod.arrived_since(folder, known)
+        return sweep_mod.arrived_since(folder, *known)
 
     monkeypatch.setattr(cli_retention, "arrived_since", move_then_look)
     _apply("--yes")

@@ -1,0 +1,235 @@
+"""Secret values that are split, quoted oddly or joined to an escape (ruleset v22).
+
+Each form here left the placeholder, or a part of it, readable in a log line or in an
+exported record.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from novafabric.audit.siem_export import redact_record
+from novafabric.support_bundle import MASKING_LIMIT_LINES
+from novafabric.support_bundle._redact import (
+    REDACTED,
+    REDACTION_RULESET_VERSION,
+    mask_record_text,
+    redact_line,
+    redact_value,
+)
+
+#: Built from pieces: no scanner takes it for a real credential.
+_X = "Zq9x" + "Placehold3r"
+#: A backslash and an ``n`` as two characters, as a logger writes a line break.
+_NL = "\\" + "n"
+_TAB = "\\" + "t"
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _assert_masked(line: str) -> None:
+    for mask in (redact_line, mask_record_text):
+        out = mask(line)
+        assert _X not in out, f"{mask.__name__}: {out!r}"
+        assert REDACTED in out
+
+
+def _assert_unchanged(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"Bearer ab'{_X}",
+        f"Bearer abcdefghij'{_X}",
+        f"Bearer sk-'{_X}",
+        f"retry with Bearer ab'{_X} failed",
+    ],
+)
+def test_a_bearer_credential_with_an_apostrophe_is_masked_whole(line: str) -> None:
+    _assert_masked(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "the bearer token's owner",
+        "send 'Bearer ' + token",
+        "headers = {'x': 'Bearer abc', 'y': 1}",
+    ],
+)
+def test_text_around_bearer_is_unchanged(line: str) -> None:
+    _assert_unchanged(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"sk-ab'{_X}",
+        f"sk-'{_X}",
+        f"sk-proj-ab'{_X}",
+        f"api_key='sk-'{_X}",
+        f"provider rejected sk-ab'{_X} today",
+        f"x{_NL}sk-'{_X}",
+    ],
+)
+def test_a_key_split_by_an_apostrophe_is_masked(line: str) -> None:
+    _assert_masked(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "a key starts with 'sk-' and is long",
+        "if value.startswith('sk-'):",
+        "prefix = 'sk-' + generated",
+        "the task-'collector' step",
+        "disk-'Zq9xPlacehold3r' is full",
+    ],
+)
+def test_text_that_only_looks_like_a_split_key_is_unchanged(line: str) -> None:
+    _assert_unchanged(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"x{_NL}Cookie: a=1; sid={_X}",
+        f"x{_NL}Set-Cookie: a=1; sid={_X}",
+        f"x{_NL}Authorization: Token {_X}",
+        f"x{_TAB}Authorization: Token {_X}",
+        f"x%0ACookie: a=1; sid={_X}",
+        f"x\x1b[0mCookie: a=1; sid={_X}",
+        f"x{_NL}--token {_X}",
+        f"x{_NL}--api-key '{_X}'",
+        f"x{_TAB}--password {_X}",
+        f"x%0A--token {_X}",
+        f"x{_NL}-u bob:{_X}",
+        f"x{_NL}--user bob:{_X}",
+    ],
+)
+def test_a_secret_after_a_written_escape_is_masked(line: str) -> None:
+    _assert_masked(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [f"x{_NL}--auth {_X}", f"x{_NL}--session-cookie {_X}"],
+)
+def test_a_record_masks_a_record_only_flag_after_a_written_escape(line: str) -> None:
+    assert _X not in mask_record_text(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["a--token " + _X, "x_--token " + _X, "xAuthorization-free text", "name-u bob:pw"],
+)
+def test_a_word_that_only_ends_like_a_flag_or_header_is_unchanged(line: str) -> None:
+    _assert_unchanged(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'password=";{_X}"',
+        f"password=';{_X}'",
+        f'password=",{_X}"',
+        f'password = ";{_X}" next',
+        f'password => ";{_X}"',
+        f'api_key: ";{_X}", "n": 1',
+        f'(token=";{_X}")',
+    ],
+)
+def test_a_quoted_value_that_starts_with_a_delimiter_is_masked(line: str) -> None:
+    _assert_masked(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'login("password=", user, "x")',
+        'query = "token=";',
+        'x = "token=";print("done")',
+        'parts = ["token=",",x"]',
+    ],
+)
+def test_a_string_that_ends_after_the_name_is_unchanged(line: str) -> None:
+    _assert_unchanged(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"clientAssertion={_X}",
+        f"?clientAssertion={_X}&n=1",
+        f"client-assertion: {_X}",
+    ],
+)
+def test_a_camel_case_client_assertion_is_masked(line: str) -> None:
+    _assert_masked(line)
+
+
+def test_a_client_assertion_key_is_masked_and_its_type_is_kept() -> None:
+    assert redact_value({"clientAssertion": _X}) == {"clientAssertion": REDACTED}
+    kept = {"clientAssertionType": "jwt-bearer"}
+    assert redact_value(kept) == kept
+    _assert_unchanged("clientAssertionType=jwt-bearer")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"url": f"https://h/x?token=\"ab'{_X}\""},
+        {"url": f"https://h/x?token=ab/{_X}&n=1"},
+        {"token": f"ab/{_X}"},
+        {"apiKey": _X, "accessToken": _X, "clientSecret": _X, "clientAssertion": _X},
+        {"argv": ["--accessToken", _X, "--apiKey", _X]},
+    ],
+)
+def test_an_older_record_is_masked_when_exported(args: dict[str, object]) -> None:
+    out = redact_record({"args": args, "extra": args}, "dashboard")
+    assert _X not in repr(out)
+
+
+@pytest.mark.parametrize("line", [f"password=ab {_X}", f"password{_X}", f"-p{_X}"])
+def test_the_forms_the_rules_do_not_cover(line: str) -> None:
+    """Pinned so the documented limits stay true; masking more means editing the docs."""
+    assert _X in redact_line(line)
+
+
+def test_the_manifest_and_the_reference_state_the_limits() -> None:
+    text = " ".join(MASKING_LIMIT_LINES)
+    reference = " ".join((_ROOT / "docs" / "cli-reference.md").read_text("utf-8").split())
+    for phrase in ("without quotes is replaced only up to the space", "right after its name"):
+        assert phrase in text
+        assert phrase in reference
+
+
+def test_the_ruleset_version_says_so() -> None:
+    assert REDACTION_RULESET_VERSION == "v22"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "Bearer a'",
+        "a'",
+        "sk-'",
+        "sk-a'",
+        f"{_NL}--token ",
+        f"{_NL}cookie",
+        "%0A--token ",
+        'token=";',
+        'token=";a',
+        "token=\";a\" x",
+        "--",
+    ],
+)
+def test_long_hostile_lines_take_linear_time(unit: str) -> None:
+    started = time.process_time()
+    redact_line(unit * 20_000)
+    assert time.process_time() - started < 20

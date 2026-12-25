@@ -41,7 +41,7 @@ from novafabric.metadata_store._keyset import utc_if_naive
 from novafabric.metadata_store._signature_key import PG_KEY_BY_TENANT
 from novafabric.storage._migration import postgres_problem, source_read_problem
 
-console = Console()
+console = Console(emoji=False)
 
 # ---------------------------------------------------------------------------
 # Typer sub-app (mounted as `nova db` in main.py)

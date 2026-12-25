@@ -211,7 +211,7 @@ class SweepExecutor:
         )
         self._hold_check: HoldCheck = hold_check or self._registry_hold_check
         self._hold_check_all: HoldCheckAll = hold_check_all or self._check_one_by_one
-        #: The capsules that came after the plan's inventory; read before each key.
+        #: The capsules that came, or changed, after the plan's inventory; read before each key.
         self._late_capsules = late_capsules or (lambda: CapsuleInventory(items=[]))
         self._pepper = pepper
         self._include_sealed = include_sealed
@@ -229,6 +229,9 @@ class SweepExecutor:
         self.recorded_late: list[RetentionActionRecord] = []
         #: After :meth:`execute`: the items whose key is gone and whose receipt is not written.
         self.receipts_missing: list[str] = []
+        #: After :meth:`execute`: the items whose destroyed key may have left its text in the
+        #: files of the key store (``ErasureReceipt.key_text_may_remain``).
+        self.key_text_left: list[str] = []
         #: After :meth:`execute`: the notes of a destroyed key that say nothing usable.
         self.unusable_notes: list[str] = []
         #: What each retained capsule of the inventory carries, for the preview.
@@ -323,6 +326,7 @@ class SweepExecutor:
         group = 1 if dry_run else self._external.group_size()
         self.recorded_late = []
         self.receipts_missing = []
+        self.key_text_left = []
         self.unusable_notes = []
         self._named_receipts = None
         if not dry_run:
@@ -912,10 +916,11 @@ class SweepExecutor:
             raise _KeyStillNeededError("legal_hold_active")
 
     def _check_late(self, decision: PlannedDecision, subject_ids: list[str]) -> None:
-        """Refuse when a capsule that arrived since the plan needs the key, or may.
+        """Refuse when a capsule that arrived or changed since the plan needs the key, or may.
 
         Also one that a binding covers: nobody was asked about it. One whose subjects
-        cannot be read, or not be compared without the pepper, may need it.
+        cannot be read, or not be compared without the pepper, may need it. So may the one
+        that now has the name of the capsule this shred is for: the plan was about another.
 
         Raises:
             _KeyStillNeededError: the key must stay; it carries the reason to record.
@@ -929,7 +934,8 @@ class SweepExecutor:
             for item in late.items
             if item.path is not None
             and (
-                item.redaction_manifest_error is not None
+                item.item_id == decision.item.item_id
+                or item.redaction_manifest_error is not None
                 or (item.pii_subject_refs and self._pepper is None)
             )
         ]
@@ -998,6 +1004,8 @@ class SweepExecutor:
             # Already shredded or never registered: idempotent no-op (D2).
             return self._record(decision, SweepOutcome.APPLIED, reason="no_dek")
         if isinstance(result, ErasureReceipt):
+            if result.key_text_may_remain:
+                self.key_text_left.append(item_id)
             record = self._shredded(done[-1], result)
             self._emit_applied(record)
             return record

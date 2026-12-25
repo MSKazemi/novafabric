@@ -39,6 +39,7 @@ from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 from novafabric.cli.pii_erasure_queue import app as erasure_queue_app
 from novafabric.pii.dek import (
+    KEY_TEXT_NOTICE,
     ErasureDeferredReceipt,
     ErasureHeldReceipt,
     ErasureReceipt,
@@ -48,9 +49,9 @@ from novafabric.pii.dek import (
 from novafabric.pii.erasure_audit import audit_erasure
 from novafabric.pii.status import PIIStatusError, build_pii_status
 
-console = Console()
+console = Console(emoji=False)
 #: Human-readable lines go to stderr: stdout is the receipt JSON when no --output.
-err_console = Console(stderr=True)
+err_console = Console(emoji=False, stderr=True)
 
 #: ``nova pii erase`` exit code when a legal hold kept the DEK (GDPR Art.17(3)(e)):
 #: the request was valid but nothing was erased. Distinct from 1 (failure) and from
@@ -144,7 +145,9 @@ def erase_cmd(
 ) -> None:
     """Destroy the AES-256-GCM DEK for a data subject (experimental, ADR-0314).
 
-    Overwrites then deletes the per-subject Data Encryption Key from dek.db.
+    Overwrites then deletes the per-subject Data Encryption Key from dek.db, and
+    first rewrites that file, so no older copy of the key stays in its free space.
+    When that is not possible (the file is in use, the disk is full), the key is kept.
     PII captured with `nova capture --pii-subject <id>` is encrypted under this
     DEK and becomes unreadable. Only the Python reader novafabric.pii.envelope
     renders it as the placeholder 'erased'; nova diff, nova search, the API and
@@ -277,6 +280,10 @@ def erase_cmd(
             err_console.print(
                 f"[yellow]⚠[/yellow] {escape(unreadable_keys_notice(result.unreadable_keys))}.",
                 highlight=False, soft_wrap=True,
+            )
+        if result.key_text_may_remain:
+            err_console.print(
+                f"[yellow]⚠[/yellow] {escape(KEY_TEXT_NOTICE)}.", highlight=False, soft_wrap=True
             )
         if left:
             err_console.print(

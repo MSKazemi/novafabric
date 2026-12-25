@@ -65,7 +65,8 @@ describe('Admin token confirmations', () => {
     fail(new Error('refused'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(screen.getByText('refused')).toBeTruthy();
-    expect(document.activeElement).toBe(opener);
+    // Focus goes back in the dialog's effect cleanup, which can run after the DOM change seen above.
+    await waitFor(() => expect(document.activeElement).toBe(opener));
     expect(revokeToken).toHaveBeenCalledTimes(1);
   });
 

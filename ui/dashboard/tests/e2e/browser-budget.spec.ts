@@ -257,7 +257,7 @@ test('time to open a run, select an event and change a filter', { tag: '@timing'
     format: 'interaction-times/1',
     test: testInfo.titlePath.join(' › '),
     measuredAt: new Date().toISOString(),
-    machine: { ...machineFacts(), browser: `Chromium ${browser.version()}`, viewport: page.viewportSize(), workers: testInfo.config.workers },
+    machine: { ...machineFacts(), browser: `Chromium ${browser.version()}`, viewport: page.viewportSize() },
     notes: [
       '"until shown" is the time from the click to the first frame with the result; "delay" is from the click to the next paint',
       `"delay" is never below ${EVENT_FLOOR_MS} ms and rounded to 8 ms (Event Timing API); "longest task" is 0 when no task reached 50 ms`,

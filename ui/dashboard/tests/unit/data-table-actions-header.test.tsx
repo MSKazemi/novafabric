@@ -19,3 +19,23 @@ describe('DataTable actions header', () => {
     expect(label.parentElement).toHaveClass('relative');
   });
 });
+
+// A table with more rows than it shows scrolls up and down. With no clickable row nothing
+// inside it takes focus, so the box that scrolls must (WCAG 2.1.1).
+describe('DataTable keyboard scrolling', () => {
+  const rows = Array.from({ length: 40 }, (_, i) => ({ name: `r${i}` }));
+  const columns = [{ key: 'name', header: 'Name' }];
+  const body = (count: number, onRowClick?: () => void) =>
+    render(
+      <DataTable columns={columns} rows={rows.slice(0, count)} rowKey={(r) => r.name} onRowClick={onRowClick} />,
+    ).container.querySelector('[role="rowgroup"]');
+
+  it('puts the box that scrolls in the tab order when nothing in it takes focus', () => {
+    expect(body(40)).toHaveAttribute('tabindex', '0');
+  });
+
+  it('leaves it out when the rows fit, or when a row already takes focus', () => {
+    expect(body(3)).toHaveAttribute('tabindex', '-1');
+    expect(body(40, () => {})).toHaveAttribute('tabindex', '-1');
+  });
+});

@@ -18,7 +18,7 @@ from novafabric.lineage.analytics.export_interop import (
     to_graphml,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 
 class GraphExportFormat(str, Enum):

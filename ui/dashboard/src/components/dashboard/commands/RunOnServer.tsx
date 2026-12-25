@@ -8,9 +8,9 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '../../ui/primitives';
-import { useCapabilityState } from '../../../lib/featureGate';
-import { commandParts, type CommandDef, type CommandField } from './commandRegistry';
-import { readOperationOf, readParams, runConsoleRead, type ReadOperationEntry } from './consoleRead';
+import type { CapabilityState } from '../../../lib/featureGate';
+import type { CommandDef, CommandField } from './commandRegistry';
+import { FAILURE_TEXT, readParams, runConsoleRead, type ReadOperationEntry } from './consoleRead';
 import ResultView, { type ResultState } from './ResultView';
 
 /** The fields of the form whose value the operation would not use, and that hold one. */
@@ -25,20 +25,6 @@ export function ignoredFields(
     if (field.visibleWhen && values[field.visibleWhen.field] !== field.visibleWhen.value) return false;
     return (values[field.key] ?? '') !== (field.defaultValue ?? '');
   });
-}
-
-/**
- * The terminal command that prints the same result. Written by the form's own builder,
- * with the switch that makes the terminal print JSON.
- */
-export function sameAsCommand(
-  cmd: CommandDef,
-  values: Record<string, string>,
-  operation: ReadOperationEntry,
-): string {
-  return commandParts(cmd, { ...values, ...operation.sameAsCli })
-    .map((part) => part.text)
-    .join(' ');
 }
 
 function inWords(names: string[]): string {
@@ -56,6 +42,8 @@ export default function RunOnServer({
   cmd,
   values,
   operation,
+  served,
+  command,
   blocked,
   blockedId,
   copyOnly,
@@ -63,6 +51,10 @@ export default function RunOnServer({
   cmd: CommandDef;
   values: Record<string, string>;
   operation: ReadOperationEntry;
+  /** What the server says about this operation. */
+  served: CapabilityState['state'];
+  /** The command line of the form, which prints the same result as a run. */
+  command: string;
   /** A required value is missing, or the command line has an error: the reason Copy is off. */
   blocked: boolean;
   /** The element that says why, when a required value is missing. */
@@ -70,8 +62,6 @@ export default function RunOnServer({
   /** What the form shows when this server cannot run the command. */
   copyOnly: ReactNode;
 }) {
-  const { capability } = readOperationOf(cmd.name);
-  const served = useCapabilityState(capability);
   const [outcome, setOutcome] = useState<ResultState>(null);
   const [ran, setRan] = useState<Ran | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -81,7 +71,6 @@ export default function RunOnServer({
 
   const params = useMemo(() => readParams(cmd, values, operation.params), [cmd, values, operation]);
   const sent = JSON.stringify(params);
-  const command = sameAsCommand(cmd, values, operation);
   const ignored = ignoredFields(cmd, values, operation);
   const running = outcome?.state === 'loading';
 
@@ -113,15 +102,20 @@ export default function RunOnServer({
     setOutcome({ state: 'cancelled' });
   }, [stop]);
 
-  if (served.state === 'pending' || served.state === 'unknown') return <>{copyOnly}</>;
+  if (served === 'pending') return <>{copyOnly}</>;
 
-  if (served.state !== 'available') {
+  if (served !== 'available') {
     return (
       <>
         <p data-testid="run-unavailable" className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-          This server does not run this command. A server started with{' '}
-          <code className="font-mono text-[var(--color-text)]">nova serve --experimental --console-read</code> can run it and show the
-          result here.
+          {FAILURE_TEXT.unavailable.title} {FAILURE_TEXT.unavailable.next}
+          {served === 'not-enabled' && (
+            <>
+              {' '}
+              A server started with{' '}
+              <code className="font-mono text-[var(--color-text)]">nova serve --experimental --console-read</code> can run it.
+            </>
+          )}
         </p>
         {copyOnly}
       </>
@@ -157,18 +151,10 @@ export default function RunOnServer({
         </p>
       )}
 
-      <div
-        data-testid="run-note"
-        className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-4 py-3 text-xs text-[var(--color-text-muted)] leading-relaxed space-y-1.5"
-      >
-        <p>
-          <strong className="text-[var(--color-text)]">Run reads only</strong>: it runs on the server with the rights
-          of your token and changes nothing there. It shows what this command prints in a terminal:
-        </p>
-        <code data-testid="run-same-as" className="block font-mono text-[var(--color-text)] [overflow-wrap:anywhere]">
-          {command}
-        </code>
-      </div>
+      <p data-testid="run-note" className="text-xs text-[var(--color-text-muted)] leading-relaxed">
+        <strong className="text-[var(--color-text)]">Run reads only</strong>: it runs on the server with the rights of
+        your token and changes nothing there. It shows what the command line above prints in a terminal.
+      </p>
 
       {stale && (
         <p data-testid="run-stale" className="text-xs text-[var(--color-state-partial)] leading-relaxed">

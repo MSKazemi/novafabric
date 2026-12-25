@@ -21,6 +21,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, FailFast, Field, field_validator
 
+from novafabric._names import checked_name
 from novafabric.server import api_keys
 from novafabric.server.auth import AuthContext
 from novafabric.server.errors import BadRequestError, NotFoundError
@@ -50,9 +51,7 @@ class CreateApiKeyRequest(BaseModel):
     @field_validator("owner")
     @classmethod
     def _owner_names_someone(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must not be blank")
-        return value
+        return checked_name(value)
 
 
 def _db_path(request: Request) -> Path | None:

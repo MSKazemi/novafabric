@@ -39,7 +39,7 @@ def rewrite_manifest(capsule_dir: Path, text: str, *, force_unseal: bool, comman
     except RewriteUnrecordedError as exc:
         unrecorded = exc
     if sealed:
-        Console(stderr=True).print(
+        Console(emoji=False, stderr=True).print(
             UNSEAL_WARNING, style="bold red", markup=False, highlight=False, soft_wrap=True
         )
     if unrecorded is not None:

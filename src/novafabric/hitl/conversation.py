@@ -60,12 +60,22 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+from novafabric.capture._credential_names import STORED_CONTEXT, is_stored_read
 
 FACET_NAME = "conversation"
 SCHEMA_VERSION = "0.1.0"
@@ -89,6 +99,10 @@ _IDENTITY_RE = re.compile(r"^(?:human|agent|system):\S{3,}\Z")
 #: overwhelmingly likely to be inlined content someone routed through an
 #: attribution field.
 MAX_REF_LENGTH = 512
+
+#: The bound every record's ``turn_ref`` already has. A longer turn id could
+#: never be named by one.
+MAX_TURN_ID_LENGTH = 256
 
 #: role -> the identity-ref scheme that role's author must carry.
 _ROLE_SCHEME: dict[str, str] = {
@@ -123,6 +137,14 @@ class TurnContentError(ConversationError):
     """
 
 
+class TurnIdError(ConversationError):
+    """Raised when a turn id is empty, or is text rather than an opaque id (I-2).
+
+    The message never echoes the value: it may be the personal text the rule
+    exists to keep out, and the exception usually lands in a log.
+    """
+
+
 class TurnTimeError(ConversationError):
     """Raised when a turn timestamp cannot be parsed.
 
@@ -144,8 +166,12 @@ class DuplicateTurnError(ConversationError):
 # ── Validation helpers ────────────────────────────────────────────────────
 
 
-def _validate_identity_ref(value: object, *, field: str) -> str:
-    """Return ``value`` if it is an acceptable pseudonymous identity ref."""
+def _validate_identity_ref(value: object, *, field: str, stored: bool = False) -> str:
+    """Return ``value`` if it is an acceptable pseudonymous identity ref.
+
+    ``stored=True`` reads a sealed record: a ref with another form of the ``@``
+    (full-width, small) was accepted once and stays readable.
+    """
     if isinstance(value, (bytes, bytearray, memoryview)):
         raise IdentityRefError(f"{field} must be a text identity ref, not raw bytes")
     if not isinstance(value, str):
@@ -157,7 +183,7 @@ def _validate_identity_ref(value: object, *, field: str) -> str:
         )
     # Checked ahead of the shape regex so the error names the actual hazard:
     # `human:alice@example.com` is well-formed by shape and is still raw PII.
-    if "@" in value:
+    if "@" in (value if stored else unicodedata.normalize("NFKC", value)):
         raise IdentityRefError(
             f"{field} contains '@' and looks like an email address; identities "
             "must be pseudonymous refs (ADR-0021 §4, ADR-0009 — no raw PII in "
@@ -167,6 +193,40 @@ def _validate_identity_ref(value: object, *, field: str) -> str:
         raise IdentityRefError(
             f"{field} must be a scheme-prefixed pseudonymous ref "
             f"('human:…', 'agent:…', 'system:…'), got {value!r}"
+        )
+    return value
+
+
+def _validate_turn_id(value: str, *, field: str, stored: bool) -> str:
+    """Return ``value`` if it is a usable turn id.
+
+    A new turn id must be an opaque token: no ``@`` (an e-mail address), no
+    whitespace (a name or a sentence), at most :data:`MAX_TURN_ID_LENGTH`
+    characters. The last two are what a record's ``turn_ref`` already requires,
+    so an id refused here for either could never have been referenced.
+
+    ``stored=True`` reads a sealed thread: only an empty id is refused, as it
+    always was, because a sealed capsule cannot be rewritten and must stay
+    readable.
+    """
+    if not value.strip():
+        raise TurnIdError(
+            f"{field} must be non-empty; an empty id cannot be resolved by a "
+            "later facet's turn_ref (NF-181 spec §3.5)"
+        )
+    if stored:
+        return value
+    # NFKC folds the full-width and small forms of '@' onto the ASCII one.
+    if "@" in unicodedata.normalize("NFKC", value):
+        raise TurnIdError(
+            f"{field} contains '@' and looks like an email address; a turn id is "
+            "an opaque identifier and is printed as stored. Use a counter or a "
+            "random id."
+        )
+    if len(value) > MAX_TURN_ID_LENGTH or any(ch.isspace() for ch in value):
+        raise TurnIdError(
+            f"{field} must be an opaque identifier (no whitespace, <= "
+            f"{MAX_TURN_ID_LENGTH} chars); this looks like a name or inlined content"
         )
     return value
 
@@ -229,6 +289,8 @@ class Turn(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    #: Opaque, and printed as stored: a counter or a random id, never a name or
+    #: an address. See `_validate_turn_id` for what is refused.
     turn_id: str
     author: str
     role: Role
@@ -248,8 +310,8 @@ class Turn(BaseModel):
     # nothing about *why* bytes are forbidden here (I-2).
     @field_validator("author", mode="before")
     @classmethod
-    def _check_author(cls, v: object) -> str:
-        return _validate_identity_ref(v, field="author")
+    def _check_author(cls, v: object, info: ValidationInfo) -> str:
+        return _validate_identity_ref(v, field="author", stored=is_stored_read(info.context))
 
     @field_validator("content_digest", mode="before")
     @classmethod
@@ -258,13 +320,12 @@ class Turn(BaseModel):
 
     @field_validator("turn_id", "parent_turn_id")
     @classmethod
-    def _check_turn_id(cls, v: str | None) -> str | None:
-        if v is not None and not v.strip():
-            raise ConversationError(
-                "turn ids must be non-empty; an empty id cannot be resolved by a "
-                "later facet's turn_ref (NF-181 spec §3.5)"
-            )
-        return v
+    def _check_turn_id(cls, v: str | None, info: ValidationInfo) -> str | None:
+        if v is None:
+            return None
+        return _validate_turn_id(
+            v, field=info.field_name or "turn_id", stored=is_stored_read(info.context)
+        )
 
     @field_validator("at")
     @classmethod
@@ -423,6 +484,10 @@ def facet_from_capsule(capsule: dict[str, Any]) -> ConversationFacet | None:
 
     Returns None when the capsule has no facet — the overwhelmingly common
     case, and not an error (I-3).
+
+    The block is read as stored evidence: a turn id written before turn ids had
+    to be opaque is returned as it is, while building a new :class:`Turn` with
+    the same id is refused.
     """
     facets = capsule.get("facets")
     if not isinstance(facets, dict):
@@ -430,7 +495,7 @@ def facet_from_capsule(capsule: dict[str, Any]) -> ConversationFacet | None:
     block = facets.get(FACET_NAME)
     if not isinstance(block, dict):
         return None
-    return ConversationFacet.model_validate(block)
+    return ConversationFacet.model_validate(block, context={STORED_CONTEXT: True})
 
 
 # ── Resolution and verification ───────────────────────────────────────────

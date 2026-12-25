@@ -195,7 +195,7 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 244 entries at the time of writing: 166 ``read``,
+# router prefixes included. 246 entries at the time of writing: 168 ``read``,
 # 33 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
@@ -383,7 +383,9 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     # entry repeats the scope declared in serve/console_read.py; the router refuses to be
     # built when the two differ.
     ("POST", "/api/console/read/annotate-queue-list"): Scope.read,
+    ("POST", "/api/console/read/consent-verify"): Scope.read,
     ("POST", "/api/console/read/eval-score-config-list"): Scope.read,
+    ("POST", "/api/console/read/hitl-context-verify"): Scope.read,
     ("POST", "/api/console/read/label-get"): Scope.read,
     ("POST", "/api/console/read/label-history"): Scope.read,
     ("POST", "/api/console/read/label-list"): Scope.read,

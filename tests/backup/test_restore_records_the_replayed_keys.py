@@ -273,3 +273,53 @@ def test_the_replay_leaves_no_text_of_the_key(home: Path, open_beside: bool) -> 
     assert all(h.encode() in left for n, h in enumerate(hexes) if n != 7)
     if other is not None:
         other.close()
+
+
+@pytest.mark.parametrize("by_queue", [False, True])
+def test_a_key_whose_text_may_stay_in_the_file_is_on_record_as_such(
+    home: Path, monkeypatch: pytest.MonkeyPatch, by_queue: bool
+) -> None:
+    """Another program began to read the store after it was cleared of older copies."""
+    from novafabric.pii.dek import store as store_module
+
+    key = _capture(home, "subj-a")
+    archive = _backup(home)
+    if by_queue:
+        _erase_through_the_queue(home, "subj-a", logged=True)
+    else:
+        _shred(home, "subj-a", "run-a")
+    readers: list[sqlite3.Connection] = []
+    clear = store_module.drop_old_key_copies
+
+    def clear_then_read(conn: sqlite3.Connection) -> None:
+        clear(conn)
+        conn.execute("PRAGMA busy_timeout=50")
+        path = conn.execute("PRAGMA database_list").fetchone()[2]
+        reader = sqlite3.connect(path)
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM data_subject_deks").fetchone()
+        readers.append(reader)
+
+    monkeypatch.setattr(store_module, "drop_old_key_copies", clear_then_read)
+    result = _restore(archive, home)
+    for reader in readers:
+        reader.close()
+
+    assert len(readers) == 1
+    [entry] = _entries(home)
+    assert entry["details"]["outcome"] == "destroyed"
+    assert entry["details"]["dek_fingerprint"] == key
+    assert entry["details"]["key_text_may_remain"] is True
+    step = _step(result)
+    assert step.ok and "The text of 1 destroyed key(s) may still be in dek.db" in step.detail
+
+
+def test_a_key_that_is_gone_from_the_file_has_no_such_note(home: Path) -> None:
+    _capture(home, "subj-a")
+    archive = _backup(home)
+    _shred(home, "subj-a", "run-a")
+    result = _restore(archive, home)
+    [entry] = _entries(home)
+    assert entry["details"]["outcome"] == "destroyed"
+    assert "key_text_may_remain" not in entry["details"]
+    assert "may still be in" not in _step(result).detail

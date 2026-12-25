@@ -211,10 +211,12 @@ class BagItExporter:
             ValueError: ``data_dir`` is not the capsule *capsule_id*. Nothing is
                 written.
         """
+        from novafabric.capsule._held import check_held_output  # noqa: PLC0415
         from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
         check_export_directory(output_dir)
         output_path = output_dir / f"{self.capsule_id}-bag.zip"
+        check_held_output(output_path)
 
         # Never follow a link: a planted capsule.yaml -> ~/.ssh/id_rsa used to be
         # bagged as payload. Any link in the capsule refuses the export before

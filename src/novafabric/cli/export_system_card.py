@@ -13,7 +13,7 @@ from novafabric.cli._sealed_output import refuse_default_output
 from novafabric.compliance.system_card import SystemCardGenerator
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
-console = Console()
+console = Console(emoji=False)
 
 
 def _resolve_signer(key: Path | None) -> LocalSigner:

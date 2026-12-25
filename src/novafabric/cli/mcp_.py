@@ -26,7 +26,7 @@ class ScanThreshold(str, Enum):
 
 
 console = Console(emoji=False)  # a ":name:" in a manifest value stays text
-err_console = Console(stderr=True)
+err_console = Console(emoji=False, stderr=True)
 
 
 def _shown(value: str) -> str:

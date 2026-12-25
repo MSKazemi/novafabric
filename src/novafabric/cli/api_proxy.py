@@ -44,7 +44,7 @@ from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import ApiProxy
 from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
 
-_console = Console()
+_console = Console(emoji=False)
 
 
 def _parse_listen(spec: str) -> tuple[str, int]:

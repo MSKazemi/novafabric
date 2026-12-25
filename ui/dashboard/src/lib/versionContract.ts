@@ -55,6 +55,8 @@ const CONSOLE_READ_LABELS: Readonly<Record<string, string>> = {
   console_read_pricing_show: 'Model price',
   console_read_session_list: 'Session list',
   console_read_view_list: 'View file list',
+  console_read_consent_verify: 'Consent check',
+  console_read_hitl_context_verify: 'Decision context check',
 };
 
 const forConsoleReads = (value: string): Record<string, string> =>

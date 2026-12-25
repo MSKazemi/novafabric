@@ -47,7 +47,7 @@ from novafabric.compliance.incident.handover_check import (
 from novafabric.evidence.intoto import DSSE_PAYLOAD_TYPE, binds_empty_input, dsse_verify
 from novafabric.evidence.signing import signing_key_id
 
-console = Console()
+console = Console(emoji=False)
 
 
 class OutputFormat(str, enum.Enum):

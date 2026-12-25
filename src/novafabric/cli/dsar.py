@@ -23,8 +23,8 @@ from rich.console import Console
 from novafabric.cli._markup import safe as escape
 
 dsar_app = typer.Typer(help="Read-only subject-rights (DSAR) assembly over sealed evidence.")
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 #: The pseudonym ``nova subject-proof`` prints.
 _SUBJECT_HMAC = re.compile(r"sha256:[0-9a-f]{64}")

@@ -55,8 +55,8 @@ from novafabric.promote.verifier import (
     verify_sod,
 )
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 def _shown(value: object) -> str:

@@ -64,8 +64,8 @@ from novafabric.federation.trust_path import (
 
 __all__ = ["trust_path_app"]
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _MANIFEST_NAME = "capsule.yaml"
 #: Bounded reads: a capsule manifest and a PEM public key are small.

@@ -37,6 +37,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
+from novafabric._names import name_problem
 from novafabric.serve import audit
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server import rbac_store, scim_store, workspace_store
@@ -386,24 +387,24 @@ def _parse_user_payload(payload: Any, *, absent_active: bool | None = True) -> d
     }
 
 
-def _refuse_blank(name: str, attribute: str) -> None:
-    """400 for a new name of spaces only.
+def _refuse_bad_name(name: str, attribute: str) -> None:
+    """400 for a new name that shows nothing, or holds a character that hides or reorders text.
 
     Never where the request takes access away, and not for a stored name from an earlier
     version: a person removed in the identity provider would keep the role.
     """
-    if not name.strip():
-        raise _ScimError(400, f"{attribute} must not be blank", "invalidValue")
+    if problem := name_problem(name):
+        raise _ScimError(400, f"{attribute} {problem}", "invalidValue")
 
 
 def _refuse_new_user_name(name: str) -> None:
-    """400 for a blank name, or one with spaces around it.
+    """400 for a name that :func:`_refuse_bad_name` refuses, or one with spaces around it.
 
     ``"bob "`` would be a second account next to ``bob``. It is not trimmed: the name is
     compared with the subject of tokens as it is, so another one than was sent would be
     blocked or let through.
     """
-    _refuse_blank(name, "userName")
+    _refuse_bad_name(name, "userName")
     if name != name.strip():
         raise _ScimError(400, "userName must not start or end with a space", "invalidValue")
 
@@ -461,6 +462,30 @@ def _revoke_all_roles(
         except LastAdminError as exc:
             raise _ScimError(409, str(exc), "mutability") from exc
     return roles_before, sorted(rbac_store.get_roles(user_name, db_path=db_path))
+
+
+def _block_refused_name(
+    request: Request, name: str, actor: str, *, db_path: Path | None
+) -> None:
+    """De-provision *name*, which no user may be created under, before the create is refused.
+
+    A token or an API key can carry it, so refusing alone would keep access that the
+    identity provider takes away. No User is stored.
+    """
+    roles_before, roles_after = _revoke_all_roles(
+        name, oidc_configured=_oidc_configured(request), db_path=db_path
+    )
+    _remove_memberships(name, actor, db_path=db_path)
+    scim_store.block_user_name(name, db_path=db_path)
+    scim_store.append_audit_event(
+        actor=actor,
+        operation="user.deactivate",
+        resource_type="User",
+        subject=name,
+        roles_before=roles_before,
+        roles_after=roles_after,
+        db_path=db_path,
+    )
 
 
 def _remove_memberships(user_name: str, actor: str, *, db_path: Path | None) -> None:
@@ -662,10 +687,13 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
     taken, _ = scim_store.list_users(
         filter_attr="userName", filter_value=name, count=0, db_path=db_path
     )
-    if fields["active"] and not taken:
-        # A stored one is a 409, whatever it looks like. An inactive user is created under any
-        # name: that blocks a subject, who can have roles from another route.
-        _refuse_new_user_name(name)
+    if not taken:  # a stored one is a 409, whatever it looks like
+        try:
+            _refuse_new_user_name(name)
+        except _ScimError:
+            if not fields["active"]:
+                _block_refused_name(request, name, actor, db_path=db_path)
+            raise
     if not fields["active"] and not taken:
         # The new row refuses the credentials of this subject, who can have roles already:
         # a de-provisioning like any other, so the last-admin guard comes first.
@@ -1066,7 +1094,7 @@ def _refuse_stranding_the_last_admin(
 async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     payload = await _json_body(request)
     fields = _parse_group_payload(payload)
-    _refuse_blank(fields["display_name"], "displayName")
+    _refuse_bad_name(fields["display_name"], "displayName")
     _hold_group_size(len(set(fields["member_ids"])))
     group = scim_store.create_group(
         fields["display_name"],
@@ -1223,11 +1251,11 @@ async def put_group(
 
     old_members = set(group.members)
     new_members = set(fields["member_ids"])
-    if old_members - new_members and not fields["display_name"].strip():
+    if old_members - new_members and name_problem(fields["display_name"]):
         # The removal counts and the group keeps its name, as a user does who is deactivated.
         fields["display_name"] = group.display_name
     elif fields["display_name"] != group.display_name:
-        _refuse_blank(fields["display_name"], "displayName")
+        _refuse_bad_name(fields["display_name"], "displayName")
     if len(new_members) > len(old_members):
         _hold_group_size(len(new_members))
     _refuse_stranding_the_last_admin(

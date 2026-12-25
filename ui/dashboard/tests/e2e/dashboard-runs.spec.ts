@@ -8,6 +8,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { REPLAY_DEADLINE_MS } from '../../src/lib/api';
+import { pageLevelOverflow } from './fixtures/overflow';
 import {
   mockApi,
   gotoDashboard,
@@ -340,6 +341,12 @@ test.describe('the header of the run list', () => {
       expect(f.y, 'the state is under the title').toBeGreaterThanOrEqual(t.y + t.height);
       expect(Math.abs(f.x - t.x), 'and starts where the title starts').toBeLessThanOrEqual(1);
       expect(Math.abs(c.y - r.y), 'the two actions are on one line').toBeLessThanOrEqual(1);
+      for (const action of [c, r]) {
+        // WCAG 2.2 target size; the target-size spec measures wider screens only.
+        expect(Math.min(action.width, action.height), 'an action is at least 24 px each way').toBeGreaterThanOrEqual(24);
+      }
+      const overflow = await pageLevelOverflow(page);
+      expect(overflow.scrollWidth, overflow.offenders.join(' | ')).toBeLessThanOrEqual(overflow.clientWidth + 1);
 
       const search = main.getByRole('searchbox', { name: 'Search run_id or command' });
       const filter = main.getByRole('combobox', { name: 'Filter runs' });

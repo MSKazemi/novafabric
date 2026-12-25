@@ -360,7 +360,7 @@ def test_duplicate_turn_ids_are_refused() -> None:
 
 
 def test_empty_turn_id_is_refused() -> None:
-    with pytest.raises(ConversationError):
+    with pytest.raises(ConversationError, match="turn_id must be non-empty"):
         _turn(turn_id="   ")
 
 

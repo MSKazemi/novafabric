@@ -109,4 +109,6 @@ npm run test:e2e        # Playwright e2e
 npm run test:browser-gates  # after `npm run build`: DOM/heap budgets (browser-budget.json),
                             # proof status, keyboard-only journeys, axe, Runs list and shell in
                             # Chromium; the gate CI runs (`browser-gates` job in ci.yml)
+                            # (-- --project=timing --no-deps --repeat-each=3: only the times on
+                            # mocked data, three times; then node scripts/browser-budget-summary.mjs)
 ```

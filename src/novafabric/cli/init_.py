@@ -28,8 +28,8 @@ from novafabric._safe_path import atomic_write_bytes, fsync_dir, write_private_f
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import non_empty_path
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _SUBDIRS = ("capsules", "keys", "replays")
 

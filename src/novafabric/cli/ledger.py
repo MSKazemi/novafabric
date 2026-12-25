@@ -55,7 +55,7 @@ from novafabric.trust.ledger._verify import (
     verify_ledger,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 _SIGNING_KEY = "signing key"
 

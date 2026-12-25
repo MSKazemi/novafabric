@@ -18,8 +18,8 @@ from novafabric.cli._path_arg import (
 )
 from novafabric.policy._opa_engine import _get_bundle_default
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 def _resolve_policy_db(db: Optional[Path]) -> Path:

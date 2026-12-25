@@ -23,8 +23,8 @@ from rich.console import Console
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 def export_blob_cmd(
@@ -193,6 +193,7 @@ def export_blob_cmd(
       nova export-blob --dest ./out -c 01HX… --key ed25519.pem --public-key-out export.pub.pem
     """
     require_local_path(capsule_dir, "--capsule-dir")
+    from novafabric.capsule._held import check_held_output
     from novafabric.capsule._manifest_write import (
         SealedCapsuleError,
         check_export_directory,
@@ -279,6 +280,7 @@ def export_blob_cmd(
         # and the --dest option check does not read a file: URI.
         if isinstance(destination, LocalDirDestination):
             check_export_directory(destination.root)
+            check_held_output(destination.root / MANIFEST_FILENAME)
         result = export_batch(
             selection,
             destination,

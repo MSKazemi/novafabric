@@ -9,7 +9,7 @@ from rich.console import Console
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 
-console = Console()
+console = Console(emoji=False)
 
 
 def export_rocrate_cmd(

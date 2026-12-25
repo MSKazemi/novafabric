@@ -28,7 +28,7 @@ from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path, require_writable_file
 from novafabric.storage._migration import _TABLE_ORDER, MigrationSummary, run_migration
 
-console = Console()
+console = Console(emoji=False)
 
 
 def migrate_to_postgres_cmd(

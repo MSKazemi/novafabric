@@ -55,7 +55,7 @@ from novafabric.eval.annotation_queue import (
 )
 from novafabric.eval.score_config import ScoreConfigViolation
 
-console = Console()
+console = Console(emoji=False)
 
 annotate_app = typer.Typer(
     name="annotate",

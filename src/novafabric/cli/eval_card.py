@@ -85,8 +85,8 @@ from novafabric.eval.scores import (
 )
 from novafabric.trust.keyring import KeyNotFoundError, ensure_keypair, fingerprint_of
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 card_app = typer.Typer(name="card", help="Manage signed eval cards.", no_args_is_help=True)
 score_app = typer.Typer(

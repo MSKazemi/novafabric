@@ -21,7 +21,7 @@ from novafabric.cli._path_arg import (
     require_writable_file,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 collector_app = typer.Typer(
     help=(

@@ -9,8 +9,7 @@ import {
 } from '../../lib/frontierSafety';
 import { novaCommand, pathWord, type CommandOption } from '../../lib/shell';
 import EmptyState from '../ui/EmptyState';
-import StatusMark from '../ui/primitives/StatusMark';
-import { CommandLine, Mono, RecordTable, Short, malformed } from './recordParts';
+import { CommandLine, Mono, RecordTable, Short, Summary, count, malformed, plural } from './recordParts';
 
 // The line every `nova safety` command prints (frontier_safety/_common.py, IN_MISSION_BOUNDARY).
 export const IN_MISSION_BOUNDARY = 'Record-only: NovaFabric records external frontier-safety decisions by reference; it never runs a control protocol, never computes a verdict, and never blocks or gates the workload (fail-open, ADR-0167).';
@@ -33,8 +32,6 @@ export function safetyCommand(command: Command, capsulePath: string | null | und
   }
 }
 
-const count = (n: number) => n.toLocaleString('en-US');
-const plural = (n: number, one: string, many = `${one}s`) => `${count(n)} ${n === 1 ? one : many}`;
 const ref = (value: string | null) => (value === null ? 'none' : <span className="font-mono"><Short value={value} /></span>);
 const word = (value: string) => <Mono>{value}</Mono>;
 
@@ -216,13 +213,7 @@ export default function FrontierSafetySection({ view, runId, path }: {
   }
   return (
     <div role="region" aria-label={`Frontier safety of run ${runId}`} className="space-y-5">
-      <div className="space-y-1">
-        <p data-testid="safety-summary" className="flex items-start gap-2 text-sm font-medium text-[var(--color-text)]">
-          <StatusMark tone="neutral" size={12} className="mt-1" />
-          <span>{summary(view)}</span>
-        </p>
-        <p className="text-[11px] text-[var(--color-text-muted)] max-w-[80ch]">{IN_MISSION_BOUNDARY}</p>
-      </div>
+      <Summary testId="safety-summary" text={summary(view)} boundary={IN_MISSION_BOUNDARY} />
       <Control list={view.control} path={path} />
       <Tripwires list={view.tripwire} path={path} />
       <Signals view={view} path={path} />

@@ -67,7 +67,7 @@ from novafabric.evidence.sample_index import (
 from novafabric.evidence.selection import SelectionError
 from novafabric.evidence.signing import LocalSigner
 
-console = Console()
+console = Console(emoji=False)
 
 
 def _write_output(path: Path, text: str) -> None:

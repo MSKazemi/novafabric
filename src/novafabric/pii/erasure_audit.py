@@ -73,6 +73,8 @@ def audit_erasure(
             extra["dek_fingerprint"] = result.dek_fingerprint
         if result.unreadable_keys is not None:  # each may be a further key of the subject
             extra["unreadable_keys"] = result.unreadable_keys
+        if result.key_text_may_remain:
+            extra["key_text_may_remain"] = True
     elif isinstance(result, ErasureDeferredReceipt):
         state, extra = "DEFERRED", {"earliest_erasure_at": result.earliest_erasure_at.isoformat()}
     else:

@@ -595,7 +595,7 @@ class Urllib3Hook:
             started_at=started,
             finished_at=_now(),
             duration_ms=duration_ms,
-            status="success" if 0 < status_code < 400 else "error",
+            status="success" if 0 < status_code < 300 else "error",
         )
 
     def _write_plain(
@@ -754,7 +754,7 @@ def _defer_until_read(
     For a record that keeps none of the body. False to record now: an SDK call's
     transport record, an error status, a body already read, or a response whose
     methods are not ours to shadow."""
-    if response is None or not 0 < status_code < 400 or current_sdk_call_id() is not None:
+    if response is None or not 0 < status_code < 300 or current_sdk_call_id() is not None:
         return False
     if _buffered_body(response) is not None or not _can_shadow(response):
         return False

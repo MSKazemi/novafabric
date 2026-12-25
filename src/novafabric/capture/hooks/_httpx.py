@@ -436,7 +436,7 @@ class HttpxHook:
             started_at=started,
             finished_at=_now(),
             duration_ms=duration_ms,
-            status="success" if 0 < status_code < 400 else "error",
+            status="success" if 0 < status_code < 300 else "error",
         )
         if surface is None:
             record.update(extract_request_attributes(
@@ -474,7 +474,7 @@ class HttpxHook:
                            complete=complete)
             return
         acc = OllamaAccumulator(surface)
-        if error is not None or not 0 < status_code < 400:
+        if error is not None or not 0 < status_code < 300:
             # No response to record. The error block makes the record hold its
             # queue position, so mocked replay refuses it in order instead of
             # serving the next call's answer to it.
@@ -515,7 +515,7 @@ class HttpxHook:
         workload's read; False to record now (not Ollama, an error status, a
         body already buffered, or no wrappable stream).
         """
-        if response is None or not 0 < status_code < 400:
+        if response is None or not 0 < status_code < 300:
             return False
         surface = self._ollama_surface(url)
         if surface is None or _buffered_content(response) is not None:
@@ -580,7 +580,7 @@ class HttpxHook:
             started_at=started,
             finished_at=_now(),
             duration_ms=duration_ms,
-            status="success" if 0 < status_code < 400 else "error",
+            status="success" if 0 < status_code < 300 else "error",
         )
         record.update(extract_request_attributes(
             self._request_body(request), url=url,

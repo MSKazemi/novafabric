@@ -26,9 +26,29 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import get_args
 
+from typer.testing import CliRunner
+
+from novafabric.cli.consent import app as consent_app
+from novafabric.cli.embodied import embodied_app
+from novafabric.cli.hitl import NOTICE as HITL_NOTICE
+from novafabric.cli.hitl import app as hitl_app
+from novafabric.cli.insurance import IN_MISSION_BOUNDARY as LIABILITY_BOUNDARY
+from novafabric.cli.insurance import app as insurance_app
 from novafabric.cli.introspect import command_paths
+from novafabric.cli.model import model_app
+from novafabric.cli.science import app as science_app
+from novafabric.cli.trust_path import trust_path_app
+from novafabric.embodied import IN_MISSION_BOUNDARY as EMBODIED_BOUNDARY
+from novafabric.federation.trust_path import IN_MISSION_BOUNDARY as TRUST_BOUNDARY
 from novafabric.frontier_safety import IN_MISSION_BOUNDARY
+from novafabric.hitl.consent import CONSENT_NOTICE
+from novafabric.provenance.chain_report import BOUNDARY_LINE as MODEL_BOUNDARY
+from novafabric.provenance.model_provenance import CheckpointStage
+from novafabric.risk_transfer._guard import DETERMINATION_MARKERS
+from novafabric.risk_transfer.liability import LiabilityRole
+from novafabric.science.lab import LAB_BOUNDARY
 from novafabric.trust.provenance._honesty import HONESTY_LINE
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -179,7 +199,13 @@ def test_real_panel_api_is_backed_by_client_and_server() -> None:
 #: The panels that show HITL records read them from the run record; the commands below
 #: also re-check something (a context root, a signature, a delegation hop) that no panel does.
 _HITL_WITH_PANEL = ("thread show", "override list", "rationale show")
-_HITL_NEEDS_A_CHECK = ("context show", "context verify", "handoff list", "acted-as")
+_HITL_NEEDS_A_CHECK = ("context verify", "acted-as")
+#: Shown on the Evidence tab as stored: each limit names a check of the command that the
+#: page does not make.
+_HITL_SHOWN_AS_STORED = {
+    "context show": "whether the context root matches the items",
+    "handoff list": "shown as stored, not as verified",
+}
 
 
 def test_hitl_panel_claims_stop_at_what_the_panel_does() -> None:
@@ -190,6 +216,12 @@ def test_hitl_panel_claims_stop_at_what_the_panel_does() -> None:
         }, name
     for name in _HITL_NEEDS_A_CHECK:
         assert parity[f"nova hitl {name}"]["status"] == "builder-only", name
+    for name, not_checked in _HITL_SHOWN_AS_STORED.items():
+        entry = parity[f"nova hitl {name}"]
+        assert (entry["status"], entry["tab"], entry["api"]) == (
+            "real-panel", "evidence", "/api/runs/",
+        ), name
+        assert not_checked in entry["limited"], name
 
 
 def test_only_score_submit_has_the_score_panel() -> None:
@@ -270,6 +302,274 @@ def test_the_evidence_tab_shows_the_stored_frontier_safety_records_of_a_run() ->
 def test_the_page_repeats_the_boundary_line_the_safety_commands_print() -> None:
     panel = REPO_ROOT / "ui/dashboard/src/components/evidence/FrontierSafetySection.tsx"
     assert IN_MISSION_BOUNDARY in panel.read_text(encoding="utf-8")
+
+
+def test_the_evidence_tab_shows_the_stored_embodied_records_of_a_run() -> None:
+    parity = _parity()
+    for name, says in {
+        "odd show": "leaves the whole record out",
+        "sim2real show": "embodied sim2real verify",
+        "teleop list": "repeated direction",
+        "timing show": "sensor clock domain",
+    }.items():
+        entry = dict(parity[f"nova embodied {name}"])
+        limited = entry.pop("limited")
+        assert says in limited, name
+        assert "never refuses a run for its seal" in limited, name
+        assert "no JSON output" in limited, name
+        assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
+    # Both checks walk or hash evidence: no route does either.
+    for name in ("trajectory verify", "sim2real verify"):
+        assert parity[f"nova embodied {name}"] == {"status": "builder-only"}, name
+
+
+_EMBODIED_SENTENCES = (
+    "No ODD record in this capsule — nothing was recorded, which is not a finding about the "
+    "system's operating domain.",
+    "none recorded — not a finding that the system stayed inside its declared ODD",
+    "verdict: null — NovaFabric records declared bounds and observed excursions; the safety "
+    "judgement is the operator's assurance case.",
+    "No sim2real binding recorded in this capsule — which says nothing about where the policy "
+    "came from.",
+    "the policy's simulation origin is recorded but not pinned — recorded, not fatal",
+    "No teleop handoff recorded in this capsule — which is not a finding that no human took over.",
+    "Handoffs are recorded, not performed or evaluated; operator refs are pseudonymous.",
+    "No timing evidence recorded in this capsule — clock offsets and latencies are unrecorded.",
+    "Timing is declared/observed evidence; NovaFabric synchronized, steered or corrected no clock.",
+)
+
+
+def test_the_page_repeats_what_the_embodied_commands_print(tmp_path: Path) -> None:
+    digest = "sha256:" + "a" * 64
+    recorded = {
+        "odd": {"odd_ref": digest},
+        "sim2real": {"sim_env_ref": digest, "deployment_run_id": "R1"},
+        "teleop": [],
+        "timing": [],
+    }
+    printed = ""
+    for label, manifest in {
+        "none": {"run_id": "R1"},
+        "some": {"run_id": "R1", "facets": {"embodied": recorded}},
+    }.items():
+        capsule = tmp_path / label
+        capsule.mkdir()
+        # JSON is YAML, so this is a manifest the commands read.
+        (capsule / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+        for command in ("odd show", "sim2real show", "teleop list", "timing show"):
+            args = [*command.split(), "--capsule", str(capsule)]
+            result = CliRunner().invoke(embodied_app, args)
+            assert result.exit_code == 0, (command, result.output)
+            printed += " " + result.output
+    # The terminal wraps long lines; the words and their order are what is compared.
+    printed = " ".join(printed.split())
+    panel = (REPO_ROOT / "ui/dashboard/src/components/evidence/EmbodiedSection.tsx").read_text(
+        encoding="utf-8"
+    )
+    for sentence in (EMBODIED_BOUNDARY, *_EMBODIED_SENTENCES):
+        assert sentence in printed, sentence
+        assert sentence in panel, sentence
+
+
+def test_the_evidence_tab_shows_the_stored_lab_records_of_a_run() -> None:
+    parity = _parity()
+    for name, says in {
+        "lab show": "refuses the experiment and the instruments together",
+        "instrument show": "refuses the whole block",
+    }.items():
+        entry = dict(parity[f"nova science {name}"])
+        limited = entry.pop("limited")
+        assert says in limited, name
+        assert "looks only for common key shapes" in limited, name
+        assert "never refuses a run for its seal" in limited, name
+        assert "no JSON output" in limited, name
+        assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
+    # The verifiers compute and `build` can write: no route does either.
+    for name in ("lab verify", "receipt build", "receipt verify"):
+        assert parity[f"nova science {name}"] == {"status": "builder-only"}, name
+
+
+def test_the_page_repeats_what_the_science_commands_print(tmp_path: Path) -> None:
+    # JSON is YAML, so this is a manifest the commands read.
+    (tmp_path / "capsule.yaml").write_text(json.dumps({"run_id": "R1"}), encoding="utf-8")
+    printed = ""
+    for command in ("lab show", "instrument show"):
+        args = [*command.split(), "--capsule", str(tmp_path)]
+        result = CliRunner().invoke(science_app, args)
+        assert result.exit_code == 0, (command, result.output)
+        printed += " " + result.output
+    # The terminal wraps long lines; the words and their order are what is compared.
+    printed = " ".join(printed.split())
+    panel = (REPO_ROOT / "ui/dashboard/src/components/evidence/ScienceSection.tsx").read_text(
+        encoding="utf-8"
+    )
+    for sentence in (
+        LAB_BOUNDARY,
+        "No lab_experiment in this capsule.",
+        "No instrument_provenance in this capsule.",
+    ):
+        assert sentence in printed, sentence
+        assert sentence in panel, sentence
+
+
+def test_the_evidence_tab_shows_the_stored_conversation_records_of_a_run() -> None:
+    parity = _parity()
+    for name, says in {
+        "consent show": "no expiry is compared",
+        "hitl context show": "context root matches",
+        "hitl handoff list": "the signature check",
+    }.items():
+        entry = dict(parity[f"nova {name}"])
+        limited = entry.pop("limited")
+        assert says in limited, name
+        assert "added field of a record is not shown" in limited, name
+        assert "never refuses a run for its seal" in limited, name
+        assert "does not check the seal" in limited, name
+        assert "no JSON output" in limited, name
+        assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
+    # The verifiers compute and the other commands write: no route does either.
+    for name in (
+        "consent record",
+        "consent withdraw",
+        "consent verify",
+        "consent attest",
+        "consent verify-attestation",
+        "hitl context verify",
+    ):
+        assert parity[f"nova {name}"] == {"status": "builder-only"}, name
+
+
+def test_the_page_repeats_what_the_conversation_commands_print(tmp_path: Path) -> None:
+    receipt = {
+        "consent_id": "c1",
+        "subject_ref": "human:fp:9f2c4a1b7e0d5638",
+        "purpose": "dpv:ServiceProvision",
+        "action": ["dpv:Store"],
+        "given_at": "2026-12-01T09:00:00Z",
+        "withdrawable": True,
+        "receipt_digest": "sha256:" + "a" * 64,
+    }
+    printed = ""
+    for label, manifest in {
+        "none": {"run_id": "R1"},
+        "some": {"run_id": "R1", "facets": {"conversation": {"consent": [receipt]}}},
+        "broken": {"run_id": "R1", "facets": {"conversation": {"turns": "x"}}},
+    }.items():
+        capsule = tmp_path / label
+        capsule.mkdir()
+        # JSON is YAML, so this is a manifest the commands read.
+        (capsule / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+        where = ["--capsule", str(capsule)]
+        for app, args in (
+            (consent_app, ["show", *where]),
+            (hitl_app, ["context", "show", *where, "--turn", "t1"]),
+            (hitl_app, ["handoff", "list", *where]),
+        ):
+            printed += " " + CliRunner().invoke(app, args).output
+    # The terminal wraps long lines; the words and their order are what is compared.
+    printed = " ".join(printed.split())
+    panel = (REPO_ROOT / "ui/dashboard/src/components/evidence/ConversationSection.tsx").read_text(
+        encoding="utf-8"
+    )
+    for sentence in (
+        CONSENT_NOTICE,
+        HITL_NOTICE,
+        "Consent receipts: 0",
+        "Handoffs: 0",
+        "No decision-context receipt for turn",
+        "not withdrawn",
+        "facets.conversation is malformed",
+    ):
+        assert sentence in printed, sentence
+        assert sentence in panel, sentence
+
+
+def test_the_evidence_tab_shows_the_trust_and_liability_records_of_a_run() -> None:
+    parity = _parity()
+    for name, says in {
+        "model chain show": "intact, unbound, broken or absent) is not shown",
+        "trust-path show": "no signature is checked",
+        "insurance liability show": "not a finding of fault or of coverage",
+    }.items():
+        entry = dict(parity[f"nova {name}"])
+        limited = entry.pop("limited")
+        assert says in limited, name
+        assert "as the command refuses it" in limited, name
+        assert "never refuses a run for its seal" in limited, name
+        assert "does not check the seal" in limited, name
+        assert "no JSON output" in limited, name
+        assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
+    # The verifiers walk a chain or check signatures; no route does either.
+    for name in ("model chain verify", "trust-path verify"):
+        assert parity[f"nova {name}"] == {"status": "builder-only"}, name
+
+
+def test_the_page_repeats_what_the_trust_and_liability_commands_print(tmp_path: Path) -> None:
+    digest = "sha256:" + "a" * 64
+    hop = {
+        "from_org": "org:a",
+        "to_org": "org:b",
+        "statement_digest": digest,
+        "anchor_digest": digest,
+        "signature": "AAAA",
+        "subject_public_key": "BBBB",
+    }
+    facets = {
+        "model_provenance": {
+            "model_id": "m",
+            "checkpoint_chain": [
+                {"stage": "base", "checkpoint_id": "b", "checkpoint_digest": digest}
+            ],
+        },
+        "federation": {"trust_path": [hop]},
+        "risk_transfer": {"liability_chain": [{"role": "principal", "party_ref": digest}]},
+    }
+    printed = ""
+    for label, manifest in {"none": {"run_id": "R1"}, "some": {"facets": facets}}.items():
+        capsule = tmp_path / label
+        capsule.mkdir()
+        # JSON is YAML, so this is a manifest the commands read.
+        (capsule / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+        where = ["--capsule", str(capsule)]
+        for app, args in (
+            (model_app, ["chain", "show", *where]),
+            (trust_path_app, ["show", *where]),
+            (insurance_app, ["liability", "show", *where]),
+        ):
+            printed += " " + CliRunner().invoke(app, args).output
+    # The terminal wraps long lines; the words and their order are what is compared.
+    printed = " ".join(printed.split())
+    panel = (REPO_ROOT / "ui/dashboard/src/components/evidence/TrustSection.tsx").read_text(
+        encoding="utf-8"
+    )
+    for sentence in (
+        MODEL_BOUNDARY,
+        TRUST_BOUNDARY,
+        LIABILITY_BOUNDARY,
+        "Liability-attribution chain (evidence, not a fault finding)",
+        "UNVERIFIED; run `nova trust-path verify --anchor ORG=PUBKEY.pem` to walk it.",
+        "no checkpoint chain recorded",
+        "none (root)",
+        "No trust path recorded (facets.federation.trust_path absent).",
+        "No liability chain recorded (absent means not recorded — not that no party contributed).",
+    ):
+        assert sentence in printed, sentence
+        assert sentence in panel, sentence
+
+
+def test_the_page_holds_the_closed_lists_of_the_trust_and_liability_models() -> None:
+    reader = (REPO_ROOT / "ui/dashboard/src/lib/trustRecords.ts").read_text(encoding="utf-8")
+
+    def declared(name: str) -> list[str]:
+        found = re.search(rf"const {name} = \[(.*?)\];", reader)
+        assert found, name
+        return re.findall(r"'([a-z_]+)'", found.group(1))
+
+    assert declared("STAGES") == list(get_args(CheckpointStage))
+    assert declared("ROLES") == list(get_args(LiabilityRole))
+    markers = re.search(r"const DETERMINATION = /(.*?)/;", reader)
+    assert markers
+    assert markers.group(1).split("|") == list(DETERMINATION_MARKERS)
 
 
 def test_no_command_claims_the_dashboard_token_panel() -> None:

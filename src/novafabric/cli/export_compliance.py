@@ -58,7 +58,7 @@ from novafabric.compliance.export.provenance import (
     build_capsule_ref,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 export_compliance_app = typer.Typer(
     name="export-compliance",

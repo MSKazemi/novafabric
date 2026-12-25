@@ -38,16 +38,16 @@ On such a server the Commands tab can run those commands, also the ones marked
 |---|---:|---:|---:|---:|---:|
 | [Capture & replay](#capture--replay) | 27 | 7 | 15 | 5 | 2 |
 | [Inspect & compare](#inspect--compare) | 28 | 14 | 14 | 0 | 1 |
-| [Lineage & provenance](#lineage--provenance) | 46 | 27 | 18 | 1 | 4 |
-| [Trust & evidence](#trust--evidence) | 43 | 18 | 22 | 3 | 3 |
+| [Lineage & provenance](#lineage--provenance) | 46 | 28 | 17 | 1 | 4 |
+| [Trust & evidence](#trust--evidence) | 43 | 19 | 21 | 3 | 3 |
 | [Evaluation & assurance](#evaluation--assurance) | 59 | 7 | 52 | 0 | 2 |
 | [Registry & promotion](#registry--promotion) | 35 | 16 | 19 | 0 | 12 |
 | [Compliance & governance](#compliance--governance) | 50 | 40 | 10 | 0 | 0 |
-| [Sector & agent evidence](#sector--agent-evidence) | 32 | 6 | 26 | 0 | 0 |
-| [Data governance & retention](#data-governance--retention) | 30 | 11 | 19 | 0 | 0 |
+| [Sector & agent evidence](#sector--agent-evidence) | 32 | 15 | 17 | 0 | 0 |
+| [Data governance & retention](#data-governance--retention) | 30 | 12 | 18 | 0 | 0 |
 | [Server & operations](#server--operations) | 40 | 12 | 15 | 13 | 0 |
 | [Setup & diagnostics](#setup--diagnostics) | 5 | 3 | 0 | 2 | 0 |
-| **All** | 395 | 161 | 210 | 24 | 24 |
+| **All** | 395 | 173 | 198 | 24 | 24 |
 
 ## Capture & replay
 
@@ -164,7 +164,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova provenance show` | Print the `media_provenance` facet a capsule already carries. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova provenance verify` | Report `active_manifest_ok` / `hard_binding_ok` / `cert_chain_ok` per entry. | experimental | builder only | — | — |
 | `nova provenance watermark show` | Print recorded watermark-presence claims. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova model chain show` | Print the checkpoint ancestry recorded in a capsule, hop by hop. | experimental | builder only | — | — |
+| `nova model chain show` | Print the checkpoint ancestry recorded in a capsule, hop by hop. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova model chain verify` | Walk a capsule's checkpoint ancestry and check its recorded head. | experimental | builder only | — | — |
 | `nova dataset provenance-card` | Emit (and optionally sign) a dataset provenance card. | experimental | builder only | — | — |
 | `nova export-rocrate` | Export a capsule as an RO-Crate v1.1 ZIP archive. | experimental | panel (`compliance` tab) | `POST /api/compliance/export/rocrate` | — |
@@ -182,6 +182,8 @@ On such a server the Commands tab can run those commands, also the ones marked
 **Limited:** `nova provenance show` — The Evidence tab shows the stored media provenance record of a run by its id: each bound manifest with its stored checks. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent.
 
 **Limited:** `nova provenance watermark show` — The Evidence tab shows the watermark claims stored in a run, by its id. It cannot read claims from manifests (`--bind`) or write them (`--write`). The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent.
+
+**Limited:** `nova model chain show` — The Evidence tab shows the model id and the checkpoint chain stored in a run, by its id: stage, checkpoint id, digest and parents. It walks nothing: the chain status the command prints (intact, unbound, broken or absent) is not shown, and nova model chain verify stays in the CLI. The values that only --json prints (flags, findings, the recorded and computed chain head, the fingerprint results and attestation references) are not shown. It draws at most 200 checkpoints and 20 parents of each. A record that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
 
 ## Trust & evidence
 
@@ -219,7 +221,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova redact` | Re-scan a capsule and redact any detected secrets. | works today | panel (`runs` tab) | `POST /api/runs/{run_id}/redact` | — |
 | `nova redaction-xray` | Render a Redaction / Secret-scan X-Ray from a capsule's protection metadata. | experimental | panel (`seal` tab) | `GET /api/runs/{run_id}/redaction-xray` | — |
 | `nova trust-radar` | Render a Trust Attestation Radar from a capsule's verification output. | experimental | panel (`seal` tab) | `GET /api/runs/{run_id}/trust-radar` | — |
-| `nova trust-path show` | Print the recorded trust path, UNVERIFIED (no signature is checked). | experimental | builder only | — | — |
+| `nova trust-path show` | Print the recorded trust path, UNVERIFIED (no signature is checked). | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova trust-path verify` | Walk the recorded trust path offline against anchors you pin. | experimental | builder only | — | — |
 | `nova ledger anchor` | Build sidecar chains + sign a checkpoint for every `.jsonl` stream. | experimental | builder only | — | — |
 | `nova ledger status` | Show per-stream sidecar-chain heads (chain health). | experimental | builder only | — | — |
@@ -232,6 +234,8 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova mcp serve` | Run the read-only MCP evidence server over stdio. | experimental | CLI only | — | — |
 
 **Limited:** `nova seal sign` — Only Sigstore keyless signing works: the Seal tab, the route and `--backend sigstore`. The command's default, `--backend local`, is not implemented: it exits 2 and signs nothing.
+
+**Limited:** `nova trust-path show` — The Evidence tab shows the trust path stored in a run, by its id, unverified: no signature is checked, no statement digest is computed again and no anchor is matched (nova trust-path verify, with anchors you pin, stays in the CLI). A path that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
 
 **Limited:** `nova ledger verify` — The Spine tab checks structure only: it takes no `--pubkey` or `--root-pubkey`, so no signature is verified.
 
@@ -407,9 +411,9 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova passport issue` | Project a portable agent passport (green/amber/red) from component refs. | experimental | builder only | — | — |
 | `nova passport verify` | Re-derive the passport verdict offline and confirm it matches the document. | experimental | builder only | — | — |
 | `nova hitl acted-as` | Show the delegation hop a turn was acted under (no re-derivation). | experimental | builder only | — | — |
-| `nova hitl context show` | Show what the human saw when deciding at a turn, with an offline re-check. | experimental | builder only | — | — |
+| `nova hitl context show` | Show what the human saw when deciding at a turn, with an offline re-check. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova hitl context verify` | Re-perform every decision-context receipt offline (fail-closed). | experimental | builder only | — | — |
-| `nova hitl handoff list` | List responsibility handoffs, with an offline signature check. | experimental | builder only | — | — |
+| `nova hitl handoff list` | List responsibility handoffs, with an offline signature check. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova hitl override list` | List human overrides of agent actions, in stored order. | experimental | panel (`governance` tab) | — | — |
 | `nova hitl rationale show` | Show the agent's stated reason(s) surfaced to the human at a turn. | experimental | panel (`governance` tab) | — | — |
 | `nova hitl thread show` | Show the conversation thread: turns in order, pseudonymous authors. | experimental | panel (`governance` tab) | — | — |
@@ -418,26 +422,44 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova safety tripwire list` | List the published framework indicators that fired on a run. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova insurance coverage check` | Record exclusion-aware coverage-trigger facts — never whether the policy responds. | experimental | builder only | — | — |
 | `nova insurance insurability` | Classify recorded risk signals against a declared coverage map — decides nothing. | experimental | builder only | — | — |
-| `nova insurance liability show` | Show the liability-attribution chain — who was attributed, never who is at fault. | experimental | builder only | — | — |
+| `nova insurance liability show` | Show the liability-attribution chain — who was attributed, never who is at fault. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova insurance sla verify` | Compare an observed value to a declared SLA/warranty threshold. | experimental | builder only | — | — |
-| `nova science instrument show` | Print a capsule's declared instrument / calibration provenance. | experimental | builder only | — | — |
-| `nova science lab show` | Print a capsule's declared lab experiment and its instruments. | experimental | builder only | — | — |
+| `nova science instrument show` | Print a capsule's declared instrument / calibration provenance. | experimental | panel (`evidence` tab), **limited** | — | — |
+| `nova science lab show` | Print a capsule's declared lab experiment and its instruments. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova science lab verify` | Offline-verify a capsule's declared lab experiment. | experimental | builder only | — | — |
 | `nova science receipt build` | Build a reproducibility receipt — record-only, never re-executes. | experimental | builder only | — | — |
 | `nova science receipt verify` | Offline-verify a capsule's reproducibility receipt. | experimental | builder only | — | — |
 | `nova settlement chain` | Walk the A2A payment-provenance chain offline. | experimental | builder only | — | — |
-| `nova embodied odd show` | Show the declared ODD and observed excursions. | experimental | builder only | — | — |
-| `nova embodied sim2real show` | Show the sim-trained policy → real deployment binding. | experimental | builder only | — | — |
+| `nova embodied odd show` | Show the declared ODD and observed excursions. | experimental | panel (`evidence` tab), **limited** | — | — |
+| `nova embodied sim2real show` | Show the sim-trained policy → real deployment binding. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova embodied sim2real verify` | Walk the sim→real binding offline. | experimental | builder only | — | — |
-| `nova embodied teleop list` | List recorded autonomy↔human handoffs. | experimental | builder only | — | — |
-| `nova embodied timing show` | Show per-clock-domain offset and latency evidence. | experimental | builder only | — | — |
+| `nova embodied teleop list` | List recorded autonomy↔human handoffs. | experimental | panel (`evidence` tab), **limited** | — | — |
+| `nova embodied timing show` | Show per-clock-domain offset and latency evidence. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova embodied trajectory verify` | Walk the perception→actuation chain offline: acyclic, no broken parent. | experimental | builder only | — | — |
 
-**Limited:** `nova safety control show` — The Evidence tab shows the external AI-control-protocol decisions stored in a run, by its id, with the --action filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit.
+**Limited:** `nova hitl context show` — The Evidence tab shows the decision-context receipts stored in a run, by its id. It can narrow them to one deciding turn, as --turn does, and draws the first 20 shown items of a receipt. It does not show what the command works out: whether the turn is in the thread, whether the context root matches the items, whether an item was rendered after the decision, a second receipt for the turn and whether the decider wrote the turn (nova hitl context verify stays in the CLI). It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
 
-**Limited:** `nova safety signal list` — The Evidence tab shows the alignment-risk signals stored in a run, by its id, with the --type filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit.
+**Limited:** `nova hitl handoff list` — The Evidence tab shows the accountability handoffs stored in a run, by its id. It does not show what the command works out: the signature check, the key binding, the run binding and whether the turn is in the thread. A stored signature is shown as stored, not as verified. It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
 
-**Limited:** `nova safety tripwire list` — The Evidence tab shows the fired tripwires stored in a run, by its id, with the --framework filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit.
+**Limited:** `nova safety control show` — The Evidence tab shows the external AI-control-protocol decisions stored in a run, by its id, with the --action filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit.
+
+**Limited:** `nova safety signal list` — The Evidence tab shows the alignment-risk signals stored in a run, by its id, with the --type filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit.
+
+**Limited:** `nova safety tripwire list` — The Evidence tab shows the fired tripwires stored in a run, by its id, with the --framework filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit.
+
+**Limited:** `nova insurance liability show` — The Evidence tab shows the liability-attribution chain stored in a run, by its id. It attributes nothing and is not a finding of fault or of coverage. It shows only the stored chain: a chain file (--chain), --write and --force-unseal are not offered. A chain that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+
+**Limited:** `nova science instrument show` — The Evidence tab shows the declared instrument and calibration records stored in a run, by its id. It draws at most 200 rows. It computes no record digest again (nova science lab verify does). A record that does not fit the record shape is left out and counted; the command refuses the whole block, the lab experiment included, when any record in it does not fit. The commands run the secret scanner of the capture over every text; the page looks only for common key shapes. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+
+**Limited:** `nova science lab show` — The Evidence tab shows the declared lab experiment stored in a run, by its id, with its instrument records. It checks nothing (nova science lab verify stays in the CLI): no digest is computed again, no instrument reference is matched to a record and no calibration time is compared. It draws at most 200 instruments. A record that does not fit the record shape is left out; the command refuses the experiment and the instruments together when any one of them does not fit. The commands run the secret scanner of the capture over every text; the page looks only for common key shapes. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+
+**Limited:** `nova embodied odd show` — The Evidence tab shows the declared operating design domain and the observed excursions stored in a run, by its id. It draws at most 200 excursions. An excursion that does not fit the record shape is left out and counted; the command reports the whole record as defective. A record that carries a verdict, or whose own fields do not fit, leaves the whole record out. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+
+**Limited:** `nova embodied sim2real show` — The Evidence tab shows the simulation-to-real binding stored in a run, by its id. Checking it (nova embodied sim2real verify) stays in the CLI. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+
+**Limited:** `nova embodied teleop list` — The Evidence tab shows the autonomy and human handoffs stored in a run, by its id, with the --direction filter. It draws at most 200 rows. It does not work out the repeated direction warnings the command prints. A handoff that does not fit the record shape is left out and counted; the command reports the whole list as defective. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+
+**Limited:** `nova embodied timing show` — The Evidence tab shows the clock-domain timing entries stored in a run, by its id. It draws at most 200 rows. It does not compare the sensor clock domain names with the timing entries, so the command's warnings for a missing one are not shown. An entry that does not fit the record shape is left out and counted; the command reports the whole list as defective. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
 
 ## Data governance & retention
 
@@ -469,7 +491,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova dsar sla` | Compute a DSAR's turnaround against a deadline (default GDPR Art. 12(3), one month). | experimental | builder only | — | — |
 | `nova consent attest` | Sign an in-toto attestation over the capsule's consent receipts and withdrawals. | experimental | builder only | — | — |
 | `nova consent record` | Record a consent receipt into the capsule. | experimental | builder only | — | — |
-| `nova consent show` | Show stored consent receipts in stored order. | experimental | builder only | — | — |
+| `nova consent show` | Show stored consent receipts in stored order. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova consent verify` | Re-check every consent receipt offline (fail-closed). | experimental | builder only | — | — |
 | `nova consent verify-attestation` | Verify a consent attestation offline against the capsule (fail-closed). | experimental | builder only | — | — |
 | `nova consent withdraw` | Record that a stored consent was withdrawn. | experimental | builder only | — | — |
@@ -477,6 +499,8 @@ On such a server the Commands tab can run those commands, also the ones marked
 **Limited:** `nova erasure request` — The command refuses to run; use `nova pii erase`. The Compliance tab and this route do carry out an erasure request, which destroys the subject's key.
 
 **Limited:** `nova erasure status` — The command refuses to run. The Compliance tab and this route show the erasure queue, as `nova pii erasure-queue list` does.
+
+**Limited:** `nova consent show` — The Evidence tab shows the consent receipts stored in a run, by its id. It checks nothing (nova consent verify and nova consent verify-attestation stay in the CLI): no receipt digest is computed again and no expiry is compared with the time of day. It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. It does not show the error name of a refused entry. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
 
 ## Server & operations
 
@@ -543,13 +567,13 @@ On such a server the Commands tab can run those commands, also the ones marked
 
 - **Capture & replay:** `session add`, `session export`, `session import`, `session list`, `session new`, `session reindex`, `session replay`, `session show`, `session verify-bundle`, `capture-ui show`, `capture-ui verify`, `media list`, `collector rebuild`, `replay-equivalence check`, `replay-equivalence regime`
 - **Inspect & compare:** `view run`, `trend`, `insights`, `cost estimate`, `cost rollup`, `pricing add`, `pricing show`, `energy attest`, `energy probe`, `energy verify`, `toolschema conformance`, `toolschema deprecations`, `toolschema impact`, `toolschema track`
-- **Lineage & provenance:** `lineage export-graph`, `lineage metrics`, `lineage root-cause`, `lineage-store migrate`, `graph agent`, `memory lineage`, `memory trace`, `memstore access ledger`, `memstore derive`, `memstore provenance`, `kg build`, `kg build-provenance`, `provenance bind`, `provenance verify`, `model chain show`, `model chain verify`, `dataset provenance-card`, `export-rocrate-science`
-- **Trust & evidence:** `seal approve`, `seal propose`, `verify-envelope`, `merkle-tree`, `evidence attest-replay`, `evidence bind-custody`, `evidence check-admissibility`, `evidence export-selection`, `evidence runai import`, `evidence runai verify`, `evidence sample-index`, `evidence verify-sample`, `export`, `export-blob`, `import`, `trust-path show`, `trust-path verify`, `ledger anchor`, `ledger status`, `mcp card show`, `mcp card validate`, `mcp conformance`
+- **Lineage & provenance:** `lineage export-graph`, `lineage metrics`, `lineage root-cause`, `lineage-store migrate`, `graph agent`, `memory lineage`, `memory trace`, `memstore access ledger`, `memstore derive`, `memstore provenance`, `kg build`, `kg build-provenance`, `provenance bind`, `provenance verify`, `model chain verify`, `dataset provenance-card`, `export-rocrate-science`
+- **Trust & evidence:** `seal approve`, `seal propose`, `verify-envelope`, `merkle-tree`, `evidence attest-replay`, `evidence bind-custody`, `evidence check-admissibility`, `evidence export-selection`, `evidence runai import`, `evidence runai verify`, `evidence sample-index`, `evidence verify-sample`, `export`, `export-blob`, `import`, `trust-path verify`, `ledger anchor`, `ledger status`, `mcp card show`, `mcp card validate`, `mcp conformance`
 - **Evaluation & assurance:** `eval card new`, `eval card register`, `eval card show`, `eval card sign`, `eval card verify`, `eval contamination-check`, `eval cost`, `eval dataset-version verify`, `eval evidence-gate`, `eval export-inspect`, `eval import-inspect`, `eval inter-rater`, `eval offline`, `eval score add`, `eval score config add`, `eval score config get`, `eval score config list`, `eval score config show`, `eval score list`, `eval suite-chain verify`, `experiment compare`, `experiment list`, `experiment run`, `experiment show`, `annotate confirm`, `annotate next`, `annotate queue add`, `annotate queue create`, `annotate queue list`, `annotate queue populate`, `annotate queue show`, `annotate skip`, `annotate submit`, `comment add`, `comment list`, `comment thread`, `assure-case`, `assure-coverage`, `assure-baseline pin`, `assure-baseline verify`, `assure-run check`, `assure-run record`, `assure-impact report`, `assure-alarm check`, `assure-canary record`, `drift collect`, `drift detect`, `drift fingerprint`, `drift root-cause`, `drift silent-failure`, `safety-case export`, `safety-case verify`
 - **Registry & promotion:** `promote approve`, `promote keygen`, `promote propose`, `prompt compose`, `prompt diff`, `prompt get`, `prompt history`, `prompt list`, `prompt promote`, `prompt register`, `prompt tree`, `label approve-move`, `label get`, `label history`, `label list`, `label propose-move`, `label protect`, `label set`, `label status`
 - **Compliance & governance:** `incident handover`, `export-compliance genai-profile`, `export-compliance gpai53`, `export-compliance iso42001`, `export-compliance pmm`, `aibom validate`, `export-model-independence`, `export-retention`, `export-adverse-action`, `export-cat`
-- **Sector & agent evidence:** `a2a-card capture`, `a2a-card verify`, `a2a-objects map`, `a2a-objects roundtrip`, `passport issue`, `passport verify`, `hitl acted-as`, `hitl context show`, `hitl context verify`, `hitl handoff list`, `insurance coverage check`, `insurance insurability`, `insurance liability show`, `insurance sla verify`, `science instrument show`, `science lab show`, `science lab verify`, `science receipt build`, `science receipt verify`, `settlement chain`, `embodied odd show`, `embodied sim2real show`, `embodied sim2real verify`, `embodied teleop list`, `embodied timing show`, `embodied trajectory verify`
-- **Data governance & retention:** `retention apply`, `retention explain`, `retention plan`, `retention status`, `capsule import-temporal`, `preservation ltv append`, `preservation ltv verify`, `preservation reseal record`, `preservation reseal verify`, `migrate-format`, `pii status`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent show`, `consent verify`, `consent verify-attestation`, `consent withdraw`
+- **Sector & agent evidence:** `a2a-card capture`, `a2a-card verify`, `a2a-objects map`, `a2a-objects roundtrip`, `passport issue`, `passport verify`, `hitl acted-as`, `hitl context verify`, `insurance coverage check`, `insurance insurability`, `insurance sla verify`, `science lab verify`, `science receipt build`, `science receipt verify`, `settlement chain`, `embodied sim2real verify`, `embodied trajectory verify`
+- **Data governance & retention:** `retention apply`, `retention explain`, `retention plan`, `retention status`, `capsule import-temporal`, `preservation ltv append`, `preservation ltv verify`, `preservation reseal record`, `preservation reseal verify`, `migrate-format`, `pii status`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent verify`, `consent verify-attestation`, `consent withdraw`
 - **Server & operations:** `server api-key create`, `server api-key revoke`, `server api-key rotate`, `server flush-jwks-cache`, `server issue-token`, `server list-scim-events`, `server revoke-token`, `server saml-metadata`, `server scim-map-group`, `server usage export`, `server usage reconcile`, `jobs cancel`, `jobs list`, `jobs status`, `db upgrade`
 
 ### CLI only

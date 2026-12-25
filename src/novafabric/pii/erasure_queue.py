@@ -777,6 +777,12 @@ def _finalize_failed(
     return final
 
 
+def key_text_may_remain(record: ErasureRequestRecord | UnreadableErasureRequest) -> bool:
+    """Whether the receipt of *record* says that the text of the destroyed key may remain."""
+    receipt = record.receipt if isinstance(record, ErasureRequestRecord) else None
+    return bool(receipt and receipt.get("key_text_may_remain") is True)
+
+
 def execute_request(
     queue: ErasureQueue,
     record: ErasureRequestRecord,
@@ -824,7 +830,7 @@ def execute_request(
         except StoredRecordError as unreadable:
             return _finalize_failed(queue, record, type(unreadable).__name__, unreadable)
         if prior is not None:
-            receipt = {
+            receipt: dict[str, Any] = {
                 "kind": "already_erased",
                 "prior_request_id": prior.request_id,
                 "prior_receipt_sha256": prior.receipt_sha256,
@@ -833,6 +839,8 @@ def execute_request(
             fingerprint = (prior.receipt or {}).get("dek_fingerprint")
             if isinstance(fingerprint, str):
                 receipt["dek_fingerprint"] = fingerprint
+            if key_text_may_remain(prior):  # nothing shows that it was cleared since
+                receipt["key_text_may_remain"] = True
             final = queue.finalize(
                 record.request_id, state=STATE_COMPLETED, receipt=receipt
             )

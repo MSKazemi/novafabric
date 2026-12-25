@@ -21,8 +21,8 @@ from novafabric.evals._metric_checks import (
 from novafabric.evals._seal import broken_seal_finding, not_passed
 from novafabric.registry.service import AssetNotFoundError, latest_selector_note
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 eval_app = typer.Typer(

@@ -210,11 +210,16 @@ class DocumentRenderer:
         Raises:
             ImportError: If ``pdf=True`` and WeasyPrint is not installed.
         """
+        from novafabric.capsule._held import check_held_output  # noqa: PLC0415
         from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
         check_export_directory(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         safe_name = document.deployment_id.replace("/", "_").replace("\\", "_")
+
+        json_ld_path = output_dir / f"annex-iv-{safe_name}.jsonld"
+        pdf_path = output_dir / f"annex-iv-{safe_name}.pdf"
+        check_held_output(json_ld_path, *([pdf_path] if pdf else []))
 
         # --- JSON-LD ---
         json_ld = {
@@ -225,7 +230,6 @@ class DocumentRenderer:
                 mode="json",
             ),
         }
-        json_ld_path = output_dir / f"annex-iv-{safe_name}.jsonld"
         json_ld_path.write_text(
             json.dumps(json_ld, indent=2, ensure_ascii=False), encoding="utf-8"
         )
@@ -244,6 +248,5 @@ class DocumentRenderer:
             ) from exc
 
         html_str = _render_html(document)
-        pdf_path = output_dir / f"annex-iv-{safe_name}.pdf"
         HTML(string=html_str).write_pdf(str(pdf_path))
         return json_ld_path, pdf_path

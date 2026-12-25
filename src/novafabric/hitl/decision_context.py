@@ -41,8 +41,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
+from novafabric.capture._credential_names import is_stored_read
 from novafabric.evidence.merkle import _leaf, _merkle_root
 from novafabric.hitl._records import (
     AccountabilityRecordError,
@@ -183,8 +191,10 @@ class DecisionContextReceipt(BaseModel):
 
     @field_validator("decided_by", mode="before")
     @classmethod
-    def _check_decided_by(cls, v: object) -> str:
-        return check_human_ref(v, field_name="decided_by")
+    def _check_decided_by(cls, v: object, info: ValidationInfo) -> str:
+        return check_human_ref(
+            v, field_name="decided_by", stored=is_stored_read(info.context)
+        )
 
     @field_validator("context_root", mode="before")
     @classmethod

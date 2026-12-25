@@ -17,7 +17,7 @@ from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
 
-console = Console()
+console = Console(emoji=False)
 
 
 def export_cmd(

@@ -406,7 +406,7 @@ class RequestsHook:
             started_at=started,
             finished_at=_now(),
             duration_ms=duration_ms,
-            status="success" if 0 < status_code < 400 else "error",
+            status="success" if 0 < status_code < 300 else "error",
         )
         record.update(extract_request_attributes(
             body, url=url, gen_ai_system=self._registry.gen_ai_system(url),

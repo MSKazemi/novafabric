@@ -27,8 +27,8 @@ from novafabric.cli._path_arg import require_directory, require_local_path, requ
 if TYPE_CHECKING:
     from novafabric.compliance.export.finance.model_independence import MakerCheckerRecord
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _MARK = {"complete": "[green]✓[/green]", "partial": "[yellow]◐[/yellow]", "missing": "[red]✗[/red]"}
 

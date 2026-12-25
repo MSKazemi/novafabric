@@ -19,7 +19,7 @@ from novafabric.lineage.analytics.insights import (
     cost_source_problem,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 
 class InsightsOutputFormat(str, Enum):

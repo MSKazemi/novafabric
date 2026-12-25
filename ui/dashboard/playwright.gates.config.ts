@@ -147,8 +147,9 @@ export default defineConfig({
     },
     {
       // After every other test, with the processor to itself: it reports times (no budget).
-      // On its own: `--project=timing --no-deps`.
+      // On its own: `--project=timing --no-deps`; three times, one after the other: add `--repeat-each=3`.
       name: 'timing',
+      workers: 1,
       grep: /@timing/,
       dependencies: ['chromium'],
       use: { ...devices['Desktop Chrome'] },

@@ -14,6 +14,7 @@ const capability = vi.hoisted(() => ({
   asked: [] as string[],
 }));
 const consoleRead = vi.hoisted(() => vi.fn());
+const listRuns = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/featureGate', async (orig) => ({
   ...(await orig<typeof import('@/lib/featureGate')>()),
@@ -24,7 +25,7 @@ vi.mock('@/lib/featureGate', async (orig) => ({
 }));
 vi.mock('@/lib/api', async (orig) => {
   const real = await orig<typeof import('@/lib/api')>();
-  return { ...real, api: { ...real.api, consoleRead } };
+  return { ...real, api: { ...real.api, consoleRead, listRuns } };
 });
 
 import CommandBuilder from '@/components/dashboard/commands/CommandBuilder';
@@ -35,6 +36,8 @@ import { ServeApiError } from '@/lib/api';
 const byName = (name: string): CommandDef => COMMANDS.find((c) => c.name === name)!;
 const form = (name: string) => render(<CommandBuilder cmd={byName(name)} />);
 const runButton = () => screen.queryByRole('button', { name: 'Run on the server' });
+const line = () => screen.getByTestId('command-preview').textContent;
+const CANNOT = 'This server cannot run this command. Copy it and run it in a terminal.';
 const field = (key: string) => document.getElementById(`cmd-field-${key}`) as HTMLInputElement;
 const type = (key: string, value: string) => fireEvent.change(field(key), { target: { value } });
 
@@ -54,8 +57,15 @@ beforeEach(() => {
   capability.state = { state: 'available' };
   capability.asked = [];
   consoleRead.mockReset();
+  listRuns.mockReset();
+  listRuns.mockResolvedValue({ runs: [{ run_id: '01RUNALPHA' }, { run_id: '01RUNBRAVO' }] });
+  // The result table is the shared virtual DataTable: jsdom has no layout.
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(560);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('which forms offer Run', () => {
   it('a command the server cannot run has no Run button and stays copy only', () => {
@@ -77,31 +87,39 @@ describe('which forms offer Run', () => {
     expect(runButton()).toBeTruthy();
   });
 
-  it('a server started without the option offers no Run, and the form says how to get it', () => {
+  it.each([
+    ['a server started without the option', { state: 'not-enabled', flag: null }],
+    ['an older server', { state: 'not-served', serverVersion: '0.123.0', dashboardVersion: '0.125.0' }],
+    ['a server whose capability list cannot be read', { state: 'unknown' }],
+  ])('%s: no Run, the line that says so, and the form as it was', (_name, state) => {
+    capability.state = state;
+    form('nova label get');
+    expect(runButton()).toBeNull();
+    expect(screen.getByTestId('run-unavailable').textContent).toContain(CANNOT);
+    expect(screen.getByText('Copy only')).toBeTruthy();
+    // The line is the plain one of the form: nothing here prints a JSON result for the user.
+    type('asset', 'model:demo');
+    type('label', 'prod');
+    expect(line()).toBe('nova label get model:demo prod');
+    expect(field('json').disabled).toBe(false);
+  });
+
+  it('names the option that turns Run on, only to a server that has it', () => {
     capability.state = { state: 'not-enabled', flag: null };
     form('nova label get');
-    expect(runButton()).toBeNull();
-    const note = screen.getByTestId('run-unavailable');
-    expect(note.textContent).toContain('nova serve --experimental --console-read');
-    expect(screen.getByText('Copy only')).toBeTruthy();
-  });
-
-  it('an older server that does not know the operation offers no Run either', () => {
+    expect(screen.getByTestId('run-unavailable').textContent).toContain('nova serve --experimental --console-read');
+    cleanup();
     capability.state = { state: 'not-served', serverVersion: '0.123.0', dashboardVersion: '0.125.0' };
     form('nova label get');
-    expect(runButton()).toBeNull();
-    expect(screen.getByTestId('run-unavailable')).toBeTruthy();
+    expect(screen.getByTestId('run-unavailable').textContent).not.toContain('--console-read');
   });
 
-  it.each([{ state: 'pending' }, { state: 'unknown' }])(
-    'while the server has not answered ($state) the form shows no Run and no claim about it',
-    (state) => {
-      capability.state = state;
-      form('nova label get');
-      expect(runButton()).toBeNull();
-      expect(screen.queryByTestId('run-unavailable')).toBeNull();
-    },
-  );
+  it('while the server has not answered the form shows no Run and no claim about it', () => {
+    capability.state = { state: 'pending' };
+    form('nova label get');
+    expect(runButton()).toBeNull();
+    expect(screen.queryByTestId('run-unavailable')).toBeNull();
+  });
 });
 
 describe('what Run sends', () => {
@@ -179,21 +197,83 @@ describe('what Run sends', () => {
     expect(screen.queryByTestId('run-ignored-options')).toBeNull();
   });
 
-  it('names the terminal command that prints the same result, written by the form itself', () => {
+  it('the one command line is the line that prints the same result, and Copy copies it', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     form('nova label get');
     type('asset', 'model:demo');
     type('label', 'my label');
-    const same = screen.getByTestId('run-same-as');
-    expect(same.textContent).toBe("nova label get model:demo 'my label' --json");
+    expect(line()).toBe("nova label get model:demo 'my label' --json");
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy command to clipboard' }));
+    });
+    expect(writeText).toHaveBeenCalledWith("nova label get model:demo 'my label' --json");
+    // The switch that the line holds is shown as on, and cannot be taken out of it.
+    expect(field('json').checked).toBe(true);
+    expect(field('json').disabled).toBe(true);
   });
 
-  it('for a command whose JSON is an output format, the terminal command says that format', () => {
+  it('for a command whose JSON is an output format, the line and the field say that format', () => {
     form('nova prompt diff');
     type('ref-a', 'greet@1');
     type('ref-b', 'greet@2');
-    expect(screen.getByTestId('run-same-as').textContent).toBe(
-      'nova prompt diff greet@1 greet@2 --unified 3 --output-format json',
-    );
+    expect(line()).toBe('nova prompt diff greet@1 greet@2 --unified 3 --output-format json');
+    expect(field('output-format').value).toBe('json');
+    expect(field('output-format').disabled).toBe(true);
+  });
+});
+
+describe('a parameter that is a run id', () => {
+  const RUN_COMMANDS = Object.entries(READ_OPERATIONS)
+    .filter(([, op]) => 'run_id' in op.params)
+    .map(([name, op]) => [name, op.params.run_id!] as const);
+
+  it('is taken by the two verify commands', () => {
+    expect(RUN_COMMANDS.map(([name]) => name)).toEqual(['nova consent verify', 'nova hitl context verify']);
+  });
+
+  it.each(RUN_COMMANDS)('%s offers the run ids the server lists, and sends the one picked', async (name, key) => {
+    consoleRead.mockResolvedValue(answer({ status: 'empty', verdicts: [], defects: [] }));
+    await act(async () => {
+      form(name);
+    });
+    expect(listRuns).toHaveBeenCalledTimes(1);
+    fireEvent.focus(field(key));
+    fireEvent.click(screen.getByRole('button', { name: '01RUNBRAVO' }));
+    expect(field(key).value).toBe('01RUNBRAVO');
+    expect(line()).toBe(`${name} --capsule 01RUNBRAVO --json`);
+    await act(async () => {
+      fireEvent.click(runButton()!);
+    });
+    expect(consoleRead.mock.calls[0][1]).toEqual({ run_id: '01RUNBRAVO' });
+  });
+
+  it('takes a typed id that the list does not hold', async () => {
+    await act(async () => {
+      form('nova consent verify');
+    });
+    type('capsule', '01OLDERRUN');
+    expect(line()).toBe('nova consent verify --capsule 01OLDERRUN --json');
+    expect(runButton()).toHaveProperty('disabled', false);
+  });
+
+  it('says that the list could not be read, not that there are no runs, and the field still works', async () => {
+    listRuns.mockRejectedValue(new ServeApiError(500, 'index unreadable'));
+    await act(async () => {
+      form('nova consent verify');
+    });
+    expect(screen.getByTestId('load-failed').textContent).toContain('you can still type a value');
+    type('capsule', '01OLDERRUN');
+    expect(runButton()).toHaveProperty('disabled', false);
+  });
+
+  it('a server that cannot run the command is not asked for runs', async () => {
+    capability.state = { state: 'not-enabled', flag: null };
+    await act(async () => {
+      form('nova consent verify');
+    });
+    expect(listRuns).not.toHaveBeenCalled();
+    expect(field('capsule').getAttribute('type')).toBe('text');
   });
 });
 

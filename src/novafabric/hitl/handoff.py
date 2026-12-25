@@ -75,8 +75,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
+from novafabric.capture._credential_names import is_stored_read
 from novafabric.hitl._records import (
     AccountabilityRecordError,
     LoadedRecords,
@@ -174,8 +175,8 @@ def same_party(a: str, b: str) -> bool:
     return fa.startswith(fb) or fb.startswith(fa)
 
 
-def _check_party(value: object, *, field_name: str) -> str:
-    ref = _validate_identity_ref(value, field=field_name)
+def _check_party(value: object, *, field_name: str, info: ValidationInfo) -> str:
+    ref = _validate_identity_ref(value, field=field_name, stored=is_stored_read(info.context))
     if not ref.startswith(("human:", "agent:")):
         raise IdentityRefError(
             f"{field_name} must be a 'human:' or 'agent:' ref — responsibility "
@@ -231,18 +232,18 @@ class HandoffRecord(BaseModel):
 
     @field_validator("from_party", mode="before")
     @classmethod
-    def _check_from(cls, v: object) -> str:
-        return _check_party(v, field_name="from_party")
+    def _check_from(cls, v: object, info: ValidationInfo) -> str:
+        return _check_party(v, field_name="from_party", info=info)
 
     @field_validator("to_party", mode="before")
     @classmethod
-    def _check_to(cls, v: object) -> str:
-        return _check_party(v, field_name="to_party")
+    def _check_to(cls, v: object, info: ValidationInfo) -> str:
+        return _check_party(v, field_name="to_party", info=info)
 
     @field_validator("signer", mode="before")
     @classmethod
-    def _check_signer(cls, v: object) -> str | None:
-        return None if v is None else _check_party(v, field_name="signer")
+    def _check_signer(cls, v: object, info: ValidationInfo) -> str | None:
+        return None if v is None else _check_party(v, field_name="signer", info=info)
 
     @field_validator("at", mode="before")
     @classmethod

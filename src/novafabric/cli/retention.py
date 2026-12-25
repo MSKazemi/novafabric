@@ -26,6 +26,7 @@ import os
 import shlex
 import sqlite3
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,7 @@ from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.pii.dek import (
+    KEY_TEXT_NOTICE,
     DEKStore,
     count_unreadable_rows,
     has_unrecorded_erasures,
@@ -80,6 +82,7 @@ from novafabric.retention.sweep import (
     arrived_since,
     capture_exclusion_notice,
     enumerate_capsules,
+    folder_marks,
     load_bindings,
     load_sweep_options,
     matches,
@@ -99,7 +102,7 @@ from novafabric.retention.worm_state import (
 )
 from novafabric.storage._retention import RetentionPolicy, RetentionPolicyFileError
 
-console = Console()
+console = Console(emoji=False)
 
 app = typer.Typer(
     help=(
@@ -990,10 +993,13 @@ def apply_cmd(
             raise typer.Exit(code=1)
 
     dek_store: DEKStore | None = None
+    marks: dict[str, tuple[int, ...]] = {}
     shred_unrecorded = False  # a key is gone, and this run cannot put that on record either
     if not dry_run and needs_shred:
         # The question can wait for hours, and a key destroyed is destroyed for good: only
         # what is due by everything as it is now, too. A capsule that is not keeps the key.
+        with suppress(OSError):  # without marks every capsule is read again before each key
+            marks = folder_marks(resolved_dir)  # first: what changes from here on is seen
         again = _build_plan(
             registry, resolved_dir, worm_db, action,
             include_sealed=include_sealed, locations=sweep.locations,
@@ -1017,7 +1023,8 @@ def apply_cmd(
                 err=True,
             )
     executor: SweepExecutor | None = None
-    known = sweep.names()
+    names = sweep.names()  # a folder that held no capsule is looked into each time
+    known = {name: mark for name, mark in marks.items() if name in names}
     try:
         executor = SweepExecutor(
             registry=registry,
@@ -1028,7 +1035,7 @@ def apply_cmd(
             retention_months=retention_months,
             hold_check=_apply_time_hold_check(registry, sweep.locations, worm_db),
             hold_check_all=_shred_time_lock_check(sweep.locations, worm_db),
-            late_capsules=lambda: arrived_since(resolved_dir, known),
+            late_capsules=lambda: arrived_since(resolved_dir, known, sweep.items),
             hold_roots=sweep.locations,
             pepper=_pii_pepper(),
             include_sealed=include_sealed,
@@ -1040,11 +1047,13 @@ def apply_cmd(
     except (SealedCapsuleError, DatabaseUnusableError):
         raise  # main reports these
     except (OSError, sqlite3.Error) as exc:
+        _say_key_text_left(executor.key_text_left if executor else [])
         _sweep_stopped(exc, executor.unrecorded if executor else [])
     finally:
         if dek_store is not None:
             dek_store.close()
 
+    _say_key_text_left(executor.key_text_left)
     for late in executor.recorded_late:
         typer.echo(
             f"Note: an earlier run destroyed the key of {late.item_id} and did not record it. "
@@ -1137,6 +1146,14 @@ def apply_cmd(
         raise typer.Exit(code=1)
     if left:
         raise typer.Exit(code=EXIT_INCOMPLETE)
+
+
+def _say_key_text_left(items: list[str]) -> None:
+    """The notice of ``nova pii erase``, for the capsules whose key this sweep destroyed."""
+    if items:
+        typer.echo(
+            f"Warning: the key of {bounded_names(items)} is destroyed. {KEY_TEXT_NOTICE}.", err=True
+        )
 
 
 def _sweep_stopped(exc: Exception, unrecorded: list[RetentionActionRecord]) -> NoReturn:

@@ -46,7 +46,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 _TIER_COLOUR: dict[str, str] = {
     "prohibited": "red",

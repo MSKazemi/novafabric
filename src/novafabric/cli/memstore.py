@@ -90,8 +90,8 @@ access_app = typer.Typer(
 )
 memstore_app.add_typer(access_app, name="access")
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 #: Largest ``--ledger`` sidecar this command will parse. Capsule manifests are
 #: bounded by the shared manifest reader.

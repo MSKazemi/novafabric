@@ -929,7 +929,17 @@ refused with a `400`.
 
 **What a name may hold** (experimental):
 
-- A new `userName` or group `displayName` that is empty or only spaces is a `400` (`invalidValue`).
+- A new name of a SCIM user or group, an organization or a workspace, a new workspace membership
+  `principal`, role `subject` or API key `owner` is refused when it shows nothing (empty, only
+  spaces, joiners or blank-looking characters), or holds a control character (`NUL`, a tab and a
+  line break are ones), a bidirectional control (U+202A–U+202E, U+2066–U+2069), a zero-width space
+  (U+200B) or a byte order mark (U+FEFF). SCIM answers `400` (`invalidValue`), `/v0` routes and
+  `POST /api/admin/roles` answer `422`. The zero-width joiners U+200C and U+200D are accepted in a
+  name that shows something: Persian, several Indic scripts and emoji sequences are spelled with
+  them. Names that look alike in other ways are not told apart.
+  The left-to-right and right-to-left marks, a soft hyphen and other invisible characters are
+  accepted. The check is on HTTP requests: `nova server assign-role` and `nova server api-key
+  create` do not make it.
 - A new `userName` that starts or ends with a space is a `400` too. It is refused, not trimmed: the
   `userName` is compared with the subject of tokens as it is, and `"bob "` next to `bob` would be
   two accounts for one person. A group `displayName` is stored as it was sent, because the
@@ -938,9 +948,11 @@ refused with a `400`.
 - A user or group that an earlier version stored under such a name keeps working: you can read,
   update and delete it, and it stays in the lists. After a delete, such a `userName` stays blocked,
   and creating an active user with it is a `400`.
-- A name never stops access from being taken away. A create or a `PUT` with `active: false` is not
-  refused because of its `userName`. A group `PUT` with a blank new `displayName` that removes a
-  member is applied, and the group keeps its stored name.
+- A name never stops access from being taken away. A `PUT` or `PATCH` with `active: false` is not
+  refused because of a stored `userName`. A create with `active: false` under a refused `userName`
+  is a `400` and stores no user, but first it revokes the roles and memberships of that exact name
+  and blocks its tokens and API keys (`409` and no change for the last admin). A group `PUT` with a
+  refused new `displayName` that removes a member is applied, and the group keeps its stored name.
 - A stored name that is not UTF-8 text is shown with escapes such as `\xed` in the lists only:
   reading, changing or deleting that one user or group by its id answers `500`.
 

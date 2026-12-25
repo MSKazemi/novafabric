@@ -40,8 +40,8 @@ from novafabric.jobs.models import Job, JobState
 from novafabric.jobs.readonly import MAX_LIST_LIMIT, JobsDbUnreadable, read_job, read_jobs
 from novafabric.jobs.store import JobStore, JobStoreError, default_jobs_db_path
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 app = typer.Typer(
     help=(

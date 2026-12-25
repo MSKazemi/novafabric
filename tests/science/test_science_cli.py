@@ -309,6 +309,27 @@ def test_export_usage_errors_exit_2(capsule_factory: Callable[..., Path], extra:
     assert code == 2
 
 
+@pytest.mark.parametrize("suffix", [".science.rocrate.zip", ".fair-binding.json"])
+def test_export_does_not_replace_a_file_of_a_held_capsule(
+    capsule_factory: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+) -> None:
+    from novafabric.retention.holds import place_hold
+
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nf"))
+    capsule = capsule_factory()
+    shutil.rmtree(capsule / ".seal")  # about the hold; a seal refuses the directory first
+    kept = capsule / f"{RUN_ID}{suffix}"
+    kept.write_bytes(b"recorded earlier")
+    before = sorted(p.name for p in capsule.iterdir())
+    place_hold("other", "case 1", actor="t")
+    code, out = _invoke("export-rocrate-science", "--capsule", str(capsule), "--out", str(capsule))
+    assert code == 2, out
+    assert "legal hold" in _flat(out.replace("│", " ")), out
+    assert kept.read_bytes() == b"recorded earlier"
+    assert sorted(p.name for p in capsule.iterdir()) == before
+
+
 def test_export_unknown_capsule_exits_2(tmp_path: Path) -> None:
     code, _ = _invoke("export-rocrate-science", "--capsule", str(tmp_path / "a" / "b"))
     assert code == 2

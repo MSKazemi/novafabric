@@ -25,6 +25,7 @@ from rich.table import Table
 from novafabric._oneline import question_text
 from novafabric._paths import default_capsule_dir
 from novafabric._safe_path import capsule_ref_path
+from novafabric.capsule._held import check_held_output
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
@@ -137,8 +138,10 @@ def suggest_register_cmd(
     if output_dir is None:  # every branch below drafts into the default directory
         refuse_chosen_directory(Path(".novafabric/drafts"))
 
+    drafts = output_dir or Path(".novafabric/drafts")
+
     if draft_only:
-        _write_drafts(suggestions, output_dir or Path(".novafabric/drafts"))
+        _write_drafts(suggestions, drafts)
         return
 
     if auto:
@@ -148,6 +151,7 @@ def suggest_register_cmd(
                 f"[yellow]No suggestions with confidence ≥ {min_confidence:.1f}.[/yellow]"
             )
             return
+        _check_drafts(eligible, drafts, shared)
         auto_outcomes: Counter[Outcome] = Counter(
             _register_suggestion(s, output_dir, db_path, shared) for s in eligible
         )
@@ -158,7 +162,8 @@ def suggest_register_cmd(
         return
 
     # Interactive mode
-    draft_dir = output_dir or Path(".novafabric/drafts")
+    draft_dir = drafts
+    _check_drafts(suggestions, draft_dir, shared)
     draft_dir.mkdir(parents=True, exist_ok=True)
     outcomes: Counter[Outcome] = Counter()
     skipped = 0
@@ -224,8 +229,9 @@ def _print_summary_table(suggestions: list[RegistrationSuggestion]) -> None:
 def _write_drafts(
     suggestions: list[RegistrationSuggestion], output_dir: Path
 ) -> None:
-    output_dir.mkdir(parents=True, exist_ok=True)
     shared = _shared_names(suggestions)
+    _check_drafts(suggestions, output_dir, shared)
+    output_dir.mkdir(parents=True, exist_ok=True)
     for s in suggestions:
         path = _write_single_draft(s, output_dir, shared)
         console.print(f"  Draft: {_shown(path)}", soft_wrap=True)
@@ -248,31 +254,54 @@ def _write_single_draft(
     shared: set[tuple[str, str]] | None = None,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{s.asset_type}-{s.detected_name}"
-    if shared and (s.asset_type, s.detected_name) in shared:
-        stem = f"{stem}-{s.detected_version}"
-    filename = f"{stem.replace('/', '-')}.yaml"
-    path = output_dir / filename
+    path = _draft_path(s, output_dir, shared)
     _write_unless_edited(path, s.draft_spec_yaml.encode())
     return path
 
 
-def _write_unless_edited(path: Path, body: bytes) -> None:
-    """Write a draft, keeping an existing one that the user may have edited.
+def _draft_path(
+    s: RegistrationSuggestion, output_dir: Path, shared: set[tuple[str, str]] | None
+) -> Path:
+    stem = f"{s.asset_type}-{s.detected_name}"
+    if shared and (s.asset_type, s.detected_name) in shared:
+        stem = f"{stem}-{s.detected_version}"
+    return output_dir / f"{stem.replace('/', '-')}.yaml"
+
+
+def _check_drafts(
+    suggestions: list[RegistrationSuggestion],
+    output_dir: Path,
+    shared: set[tuple[str, str]],
+) -> None:
+    """Refuse, before the first is written, a draft that a hold keeps as it is."""
+    paths = ((_draft_path(s, output_dir, shared), s) for s in suggestions)
+    check_held_output(
+        *(path for path, s in paths if not _is_edited(path, s.draft_spec_yaml.encode()))
+    )
+
+
+def _is_edited(path: Path, body: bytes) -> bool:
+    """Whether *path* is a draft the user may have edited, which is left as it is.
 
     The first line records the digest of what was generated below it; only a file
     that still matches is replaced. A draft without that line counts as edited.
     """
-    if path.exists():
-        current = path.read_bytes()
-        first, _, rest = current.partition(b"\n")
-        if current != body and first != _digest_line(rest):
-            console.print(
-                f"  [yellow]Kept your draft[/yellow] {_shown(path)} "
-                "(delete it to generate it again)",
-                soft_wrap=True,
-            )
-            return
+    if not path.exists():
+        return False
+    current = path.read_bytes()
+    first, _, rest = current.partition(b"\n")
+    return current != body and first != _digest_line(rest)
+
+
+def _write_unless_edited(path: Path, body: bytes) -> None:
+    """Write a draft, keeping an existing one that the user may have edited."""
+    if _is_edited(path, body):
+        console.print(
+            f"  [yellow]Kept your draft[/yellow] {_shown(path)} "
+            "(delete it to generate it again)",
+            soft_wrap=True,
+        )
+        return
     path.write_bytes(_digest_line(body) + b"\n" + body)
 
 

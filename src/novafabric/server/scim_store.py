@@ -38,6 +38,7 @@ Schema:
 A tombstone keeps a hard-deleted subject blocked: without it a DELETE left no
 row for :func:`is_deprovisioned` to match, so the subject's offline tokens and
 API keys kept working. Re-creating a User with the same ``userName`` clears it.
+An inactive create that is refused for its name writes one too (:func:`block_user_name`).
 """
 
 from __future__ import annotations
@@ -422,6 +423,24 @@ def delete_user(user_id: str, *, db_path: Path | None = None) -> bool:
         cursor = conn.execute("DELETE FROM scim_users WHERE id = ?", (user_id,))
         conn.commit()
         return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def block_user_name(user_name: str, *, db_path: Path | None = None) -> None:
+    """Tombstone *user_name*, so that its credentials are refused, without storing a User.
+
+    For an inactive create under a name that no new user may have: offline tokens and API keys
+    can carry that subject all the same.
+    """
+    conn = _get_conn(db_path)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO scim_user_tombstones (user_name, user_id, deleted_at)"
+            " VALUES (?, ?, ?)",
+            (user_name, f"refused:{new_ulid()}", _now()),
+        )
+        conn.commit()
     finally:
         conn.close()
 

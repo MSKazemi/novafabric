@@ -43,8 +43,8 @@ from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 def _get_pepper() -> bytes:
@@ -170,12 +170,12 @@ def subject_proof_cmd(
     report_json = json.dumps(report, indent=2)
 
     if output is not None:
-        from novafabric.cli._sealed_output import refuse_renamed_output  # noqa: PLC0415
+        from novafabric.cli._sealed_output import refuse_chosen_output  # noqa: PLC0415
 
         # A new report removes or replaces the seal of the earlier one beside it. A
         # directory takes no report: the write below says so.
         if not output.is_dir():
-            refuse_renamed_output(output.with_suffix(".seal.json"))
+            refuse_chosen_output(output.with_suffix(".seal.json"))
         output.parent.mkdir(parents=True, exist_ok=True)
         with _proof_pair_lock(output.parent):
             _write_proof_report(output, report_json.encode("utf-8"))

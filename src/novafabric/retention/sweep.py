@@ -456,18 +456,58 @@ def enumerate_capsules(capsule_dir: Path) -> list[SweepItem]:
     return scan_capsules(capsule_dir).items
 
 
-def arrived_since(capsule_dir: Path, known: Collection[str]) -> CapsuleInventory:
-    """The capsules in the directories of *capsule_dir* whose names are not in *known*.
+def folder_marks(capsule_dir: Path) -> dict[str, tuple[int, ...]]:
+    """A mark of each entry of *capsule_dir*, by name.
 
-    Only what is new is read, so it can be asked before every key that a sweep destroys.
-    A *capsule_dir* that cannot be listed is ``unreadable`` itself, one that is gone too:
-    unlike :func:`scan_capsules`, this is asked about a store that was there.
+    It changes when another directory takes the name, and when a file is added to the
+    directory, removed or replaced; not when a file in it is written in place.
+
+    Raises:
+        OSError: *capsule_dir* cannot be listed.
+    """
+    marks: dict[str, tuple[int, ...]] = {}
+    with os.scandir(capsule_dir) as entries:
+        for entry in entries:
+            try:
+                found = entry.stat(follow_symlinks=False)
+            except OSError:  # gone meanwhile, or closed: without a mark it is looked into
+                marks[entry.name] = ()
+                continue
+            marks[entry.name] = (found.st_dev, found.st_ino, found.st_ctime_ns, found.st_mtime_ns)
+    return marks
+
+
+def arrived_since(
+    capsule_dir: Path, known: Mapping[str, tuple[int, ...]], items: Iterable[SweepItem] = ()
+) -> CapsuleInventory:
+    """The capsules in *capsule_dir* that are not the ones a sweep has read.
+
+    *known* has the :func:`folder_marks` of the capsules it read, made before it read them,
+    and *items* what it read. A name alone does not do: another capsule can take it, and a
+    capture that was not finished can add the subject.
+
+    Only a directory without the same mark is read, so this can be asked before every key that
+    a sweep destroys. A *capsule_dir* that cannot be listed is ``unreadable`` itself, one that
+    is gone too: unlike :func:`scan_capsules`, this is asked about a store that was there.
     """
     try:
-        new = sorted(set(os.listdir(capsule_dir)).difference(known))
+        marks = folder_marks(capsule_dir)
     except OSError as exc:
         return CapsuleInventory([], [UnreadableCapsule(capsule_dir, str(exc)[:200])])
-    return scan_capsules(capsule_dir, only=new) if new else CapsuleInventory(items=[])
+    new = sorted(name for name, mark in marks.items() if not mark or known.get(name) != mark)
+    if not new:
+        return CapsuleInventory(items=[])
+    found = scan_capsules(capsule_dir, only=new)
+    before = {item.item_id: item for item in items}
+    return CapsuleInventory(
+        [item for item in found.items if not _is_same(item, before.get(item.item_id))],
+        found.unreadable,
+    )
+
+
+def _is_same(item: SweepItem, before: SweepItem | None) -> bool:
+    """Whether *item* reads as it did *before*; the sweep itself may have marked it expired."""
+    return before is not None and item == before.model_copy(update={"expired": item.expired})
 
 
 def scan_capsules(

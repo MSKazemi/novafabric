@@ -413,6 +413,16 @@ credentials masked as in every event, and without a query or fragment. A hop on 
 host and port you asked for, and a retry, add no event. Strict `nova replay` refuses an unserved `POST` to such a redirect
 target (**works today**).
 
+A redirect answer your program gets back and the library does not follow
+(`follow_redirects=False`, `allow_redirects=False`, `redirect=False`) is not a model answer.
+These hooks keep the record and give it `status: "error"`, as they do for any answer with
+status 300 or above (**works today**); the network event keeps the HTTP status. A followed
+redirect is one call with the status of its last answer. Mocked replay serves a recorded
+redirect answer at its place without its `Location` header; on the Ollama surface it is
+refused there, like any other failed Ollama call. `nova api-proxy` does not follow
+redirects: it records a 3xx answer with `status: "error"` and passes it to your program,
+and a request your program then sends to the proxy is a record of its own.
+
 A `urllib3.PoolManager` call is recorded from the first URL-registry model host it reaches: if
 the program asked for another URL and was redirected there, the record names the model host.
 

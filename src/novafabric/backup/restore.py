@@ -1401,9 +1401,12 @@ class _ReplayedKeys:
         evidence: str,
         *,
         error: Optional[str],
+        text_left: bool,
         **details: object,
     ) -> None:
         outcome = "destroyed" if error is None else "failed"
+        if text_left:
+            details["key_text_may_remain"] = True
         self._note(
             subject, dek_hex, 5 if error is None else 4, evidence,
             {"outcome": outcome, **details},
@@ -1463,13 +1466,18 @@ def _record_replayed_keys(
         )
     outcomes = [details["outcome"] for _, details in found]
     failed = outcomes.count("failed")
+    text_left = sum("key_text_may_remain" in details for _, details in found)
+    still = (
+        f". The text of {text_left} destroyed key(s) may still be in dek.db, because another "
+        "program is reading it: stop every program that uses this home"
+    )
     return RestoreStepResult(
         name=name,
         ok=True,
         detail=(
             f"{outcomes.count('destroyed')} key(s) destroyed again and {outcomes.count('kept')} "
             f"kept{f', {failed} not destroyed' if failed else ''}: "
-            f"each has a restore.key_replay entry in {audit_log}"
+            f"each has a restore.key_replay entry in {audit_log}{still if text_left else ''}"
         ),
     )
 
@@ -1664,8 +1672,10 @@ def _replay_crypto_shreds(
                     record_id=record_id, hold_ids=hold_ids,
                 )
                 continue
-            error = _try_force_shred(dek_db, subject_id)
-            replayed.destroyed(subject_id, key[0], item_id, error=error, record_id=record_id)
+            error, text_left = _try_force_shred(dek_db, subject_id)
+            replayed.destroyed(
+                subject_id, key[0], item_id, error=error, text_left=text_left, record_id=record_id
+            )
             if error is not None:
                 destroy_errors.append(f"{record.get('item_id')}: {error}")
                 continue
@@ -1701,8 +1711,8 @@ def _replay_crypto_shreds(
                     name_in_store, dek_hex, "legal_hold_active", erasure, hold_ids=hold_ids
                 )
                 continue
-            error = _try_force_shred(dek_db, name_in_store)
-            replayed.destroyed(name_in_store, dek_hex, erasure, error=error)
+            error, text_left = _try_force_shred(dek_db, name_in_store)
+            replayed.destroyed(name_in_store, dek_hex, erasure, error=error, text_left=text_left)
             if error is not None:
                 destroy_errors.append(f"{erasure}: {error}")
                 continue
@@ -1904,8 +1914,10 @@ def _check_recorded_erasures(
                 request_id=request, hold_ids=hold_ids,
             )
             continue
-        error = _try_force_shred(dek_db, row.subject_id)
-        replayed.destroyed(subject, dek_hex, request, error=error, request_id=request)
+        error, text_left = _try_force_shred(dek_db, row.subject_id)
+        replayed.destroyed(
+            subject, dek_hex, request, error=error, text_left=text_left, request_id=request
+        )
         if error is not None:
             errors.append(f"{row.request_id}: {error}")
             continue
@@ -3447,31 +3459,39 @@ def _was_shredded(
     return None if any(_not_before(shredded, created) for shredded in times) else False
 
 
-def _try_force_shred(dek_db: Path, subject_id: Union[str, bytes]) -> Optional[str]:
-    """:func:`_force_shred_dek`, returning why it failed instead of raising."""
+def _try_force_shred(
+    dek_db: Path, subject_id: Union[str, bytes]
+) -> tuple[Optional[str], bool]:
+    """Why :func:`_force_shred_dek` failed, or None, and what it returned."""
     try:
-        _force_shred_dek(dek_db, subject_id)
+        return None, _force_shred_dek(dek_db, subject_id)
     except sqlite3.Error as exc:
-        return f"could not destroy ({type(exc).__name__})"
+        return f"could not destroy ({type(exc).__name__})", False
     except SealedCapsuleError as exc:
-        return f"could not destroy: {exc}"
-    return None
+        return f"could not destroy: {exc}", False
 
 
-def _force_shred_dek(dek_db: Path, subject_id: Union[str, bytes]) -> None:
+def _force_shred_dek(dek_db: Path, subject_id: Union[str, bytes]) -> bool:
     """Deterministically re-destroy a resurrected DEK (overwrite, then delete).
 
     This is the replay of an ALREADY-EVIDENCED shred (the decision log says it
     happened), so no retention-window deferral applies — the original erasure
     already cleared it. Mirrors ``DEKStore.erase_subject`` destruction
-    semantics: overwrite the key bytes, delete the row, and truncate the WAL, which
-    keeps the old bytes in the main file while another program has the store open. An
-    id that is not UTF-8 text is given as its bytes.
+    semantics: drop older copies of the key (a backup copies free space too), overwrite the
+    key bytes, delete the row, and truncate the WAL, which keeps the old bytes in the main
+    file while another program has the store open. An id that is not UTF-8 text is given as
+    its bytes.
+
+    Returns:
+        Whether the text of the key may still be in the file: another program began to read
+        the store meanwhile. SQLite clears it when the last program closes the store.
     """
+    from novafabric.pii.dek.store import drop_old_key_copies  # noqa: PLC0415
+
     refuse_database_in_sealed_capsule(dek_db)
     conn = sqlite3.connect(dek_db)
     try:
-        conn.execute("PRAGMA secure_delete=ON")
+        drop_old_key_copies(conn)  # sets secure_delete
         with conn:
             conn.execute(
                 "UPDATE data_subject_deks SET dek_hex = ? WHERE subject_id = CAST(? AS TEXT)",
@@ -3487,5 +3507,6 @@ def _force_shred_dek(dek_db: Path, subject_id: Union[str, bytes]) -> None:
             busy = 1
         if busy:
             logger.warning("%s is in use: the bytes of a destroyed key may stay in it", dek_db)
+        return bool(busy)
     finally:
         conn.close()

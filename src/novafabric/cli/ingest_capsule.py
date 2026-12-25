@@ -19,7 +19,7 @@ from novafabric._safe_path import is_safe_path_segment
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
-console = Console()
+console = Console(emoji=False)
 app = typer.Typer(add_completion=False, invoke_without_command=True)
 
 

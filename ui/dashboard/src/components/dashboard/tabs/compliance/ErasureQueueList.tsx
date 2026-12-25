@@ -1,5 +1,5 @@
 import type { ErasureRequestRow, ErasureStatus } from '../../../../lib/api';
-import NotErasedNotice, { unreadableKeysText } from '../../../ui/NotErasedNotice';
+import NotErasedNotice, { KEY_TEXT_MAY_REMAIN, unreadableKeysText } from '../../../ui/NotErasedNotice';
 import PartNotice from '../../../ui/PartNotice';
 
 /** What `GET /api/compliance/erasure/status` lists when it is asked for no number of rows. */
@@ -35,14 +35,15 @@ function meaning(r: ErasureRequestRow): string {
   }
 }
 
-function tone(r: ErasureRequestRow, keysLeft: number): string {
-  if (r.state === 'COMPLETED' && !keysLeft) return 'text-[var(--color-status-success)]';
+function tone(r: ErasureRequestRow, partial: boolean): string {
+  if (r.state === 'COMPLETED' && !partial) return 'text-[var(--color-status-success)]';
   if (r.state === 'FAILED') return 'text-[var(--color-status-failure)]';
   return 'text-[var(--color-status-warning)]';
 }
 
 function Request({ r, partial }: { r: ErasureRequestRow; partial: boolean }) {
   const keysLeft = unreadableKeysIn(r.receipt);
+  const textLeft = r.receipt?.key_text_may_remain === true;
   const facts: Array<[string, string | null]> = [
     ['Subject (SHA-256)', r.subject_sha256],
     ['Reason', r.reason],
@@ -54,13 +55,14 @@ function Request({ r, partial }: { r: ErasureRequestRow; partial: boolean }) {
   return (
     <li className="py-2 space-y-1">
       <p className="flex flex-wrap gap-x-2">
-        <strong className={`font-semibold ${tone(r, partial ? 1 : keysLeft)}`}>{r.state}</strong>{' '}
+        <strong className={`font-semibold ${tone(r, partial || keysLeft > 0 || textLeft)}`}>{r.state}</strong>{' '}
         <span className="break-all text-[var(--color-text)]">{r.request_id ?? 'request id not readable'}</span>
       </p>
       <p className="font-sans text-[var(--color-text)] [overflow-wrap:anywhere]">{meaning(r)}</p>
       {keysLeft > 0 && (
         <p className="font-sans text-[var(--color-status-warning)]">{unreadableKeysText(keysLeft)}</p>
       )}
+      {textLeft && <p className="font-sans text-[var(--color-status-warning)]">{KEY_TEXT_MAY_REMAIN}</p>}
       <dl className="text-2xs text-[var(--color-text-muted)]">
         {facts.map(([name, value]) => value !== null && (
           <div key={name}>

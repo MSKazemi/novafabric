@@ -9,7 +9,7 @@ from rich.console import Console
 from novafabric.cli._markup import safe as escape
 from novafabric.report.generator import generate_report, generate_report_pdf
 
-console = Console()
+console = Console(emoji=False)
 
 
 def _write_report(output: str, data: str | bytes) -> None:

@@ -75,6 +75,7 @@ from novafabric._safe_path import (
     require_path_segment,
     safe_child,
 )
+from novafabric.capsule._held import check_held_output
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.science.provenance import (
     ScienceNode,
@@ -709,6 +710,7 @@ def export_science_rocrate(
     run_id = _output_stem(manifest, capsule_dir)
     crate_path = _confined_output(out_dir, run_id, ".science.rocrate.zip")
     binding_path = _confined_output(out_dir, run_id, BINDING_SUFFIX)
+    check_held_output(crate_path, binding_path)
     _write_deterministic_zip(crate_path, members)
 
     unbound: list[str] = []

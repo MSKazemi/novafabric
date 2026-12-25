@@ -14,7 +14,7 @@ from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 
-console = Console()
+console = Console(emoji=False)
 
 media_app = typer.Typer(no_args_is_help=True)
 

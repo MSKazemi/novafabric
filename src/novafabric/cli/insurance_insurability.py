@@ -53,8 +53,8 @@ from novafabric import _bounded_yaml
 from novafabric.cli._markup import safe as escape
 from novafabric.cli.insurance import IN_MISSION_BOUNDARY, MAX_INPUT_BYTES, MAX_MANIFEST_BYTES
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _MANIFEST_NAME = "capsule.yaml"
 SIGNAL_SOURCE_DECLARED = "declared"

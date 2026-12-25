@@ -6,12 +6,14 @@
 //
 // The interaction times of the same spec (interaction-times.json) follow in a table of
 // their own, with the machine and the browser that took them. They have no budget.
+// Several runs (`--repeat-each=3`) share one table that shows how far they are apart.
 //
 // Usage: node scripts/browser-budget-summary.mjs [test-results-dir]   (default: test-results)
 // Always exits 0: the spec, not this script, is the gate.
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { spread, spreadTable, toTable } from '../tests/live/perf-report.ts';
 
 const root = resolve(process.argv[2] ?? 'test-results');
 
@@ -49,21 +51,25 @@ if (rows.length === 0) {
   console.log('\nBudgets: `ui/dashboard/browser-budget.json`.');
 }
 
+/** Runs that may be compared: the same browser, machine and commit. */
+const groups = new Map();
 for (const file of reports(root, 'interaction-times.json')) {
-  let times;
   try {
-    times = JSON.parse(readFileSync(file, 'utf8'));
+    const times = JSON.parse(readFileSync(file, 'utf8'));
+    const { browser, cpu, threads, memoryGB, os, commit } = times.machine;
+    const key = `${browser} · ${cpu}, ${threads} threads, ${memoryGB} GB · ${os} · commit ${commit}`;
+    groups.set(key, [...(groups.get(key) ?? []), times]);
   } catch (e) {
     console.log(`\nUnreadable interaction times: ${file} (${e})`);
-    continue;
   }
-  const { machine } = times;
+}
+
+const list = (items) => items.map((n) => `- ${n}`).join('\n');
+for (const [where, runs] of groups) {
+  runs.sort((a, b) => a.measuredAt.localeCompare(b.measuredAt));
   console.log('\n### Interaction times on mocked data (no budget)\n');
-  console.log(`${machine.browser} · ${machine.cpu}, ${machine.threads} threads, ${machine.memoryGB} GB · ${machine.os} · load ${machine.loadAverage.join(', ')} · commit ${machine.commit}\n`);
-  console.log('| Interaction | Unit | n | Median | p95 | Worst |');
-  console.log('|---|---|---:|---:|---:|---:|');
-  for (const m of times.metrics) {
-    console.log(`| ${m.metric} | ${m.unit} | ${m.n} | ${fmt(m.median)} | ${fmt(m.p95)} | ${fmt(m.worst)} |`);
-  }
-  console.log(`\n${times.notes.map((n) => `- ${n}`).join('\n')}\n\nNot measured:\n\n${times.notMeasured.map((n) => `- ${n}`).join('\n')}`);
+  console.log(where);
+  console.log(`\nLoad average (1, 5, 15 min) at the end of each run: ${runs.map((r) => r.machine.loadAverage.join(', ')).join(' · ')}\n`);
+  console.log(runs.length === 1 ? toTable(runs[0].metrics, []) : spreadTable(spread(runs.map((r) => r.metrics))));
+  console.log(`\n${list(runs[0].notes)}\n\nNot measured:\n\n${list(runs[0].notMeasured)}`);
 }

@@ -40,7 +40,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-err_console = Console(stderr=True)
+err_console = Console(emoji=False, stderr=True)
 
 
 def _say_unreadable(count: int, first: list[int], left_out_of: str) -> None:

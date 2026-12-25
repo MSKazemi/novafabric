@@ -21,7 +21,7 @@ from novafabric.cli._path_arg import non_empty_path, require_local_path
 from novafabric.promote.state_migration import uncopied_capsules
 from novafabric.storage import StorageInfo, get_backend
 
-console = Console()
+console = Console(emoji=False)
 
 #: Where each failing check's symptom → check → fix table lives, as a path in
 #: the source tree. ``docs/`` is not in the wheel, so the pointer also gives the

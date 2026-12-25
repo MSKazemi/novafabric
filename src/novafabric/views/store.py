@@ -231,6 +231,7 @@ def save_view(
     validate_query_object(view.query, source=f"saved view {view.view_id!r}")
 
     base = views_dir if views_dir is not None else default_views_dir()
+    from novafabric.capsule._held import check_held_output  # noqa: PLC0415
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(base)
@@ -250,13 +251,14 @@ def save_view(
             # The old file is corrupt — a forced save simply replaces it.
             logger.warning("overwriting corrupt view file %s", existing[0])
 
+    path = base / f"{view.view_id}.{'json' if as_json else 'yaml'}"
+    check_held_output(path, *existing)
+
     base.mkdir(parents=True, exist_ok=True)
     document = view.to_document()
     if as_json:
-        path = base / f"{view.view_id}.json"
         path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     else:
-        path = base / f"{view.view_id}.yaml"
         path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
     for old in existing:
         if old != path:

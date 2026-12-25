@@ -45,8 +45,8 @@ from novafabric import _bounded_yaml
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._markup import safe as escape
 
-console = Console(soft_wrap=True)
-err_console = Console(stderr=True, soft_wrap=True)
+console = Console(emoji=False, soft_wrap=True)
+err_console = Console(emoji=False, stderr=True, soft_wrap=True)
 # Every dynamic part of a printed line (paths, stored record fields, exception
 # text that repeats them) goes through rich.markup.escape: a value like "[/x]"
 # is otherwise parsed as markup and raises MarkupError, and "[bold]x" or

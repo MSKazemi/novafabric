@@ -24,7 +24,12 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import CapsuleEntryError, iter_capsule_dirs, read_capsule_file
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    iter_capsule_dirs,
+    list_capsule_dir_files,
+    read_capsule_file,
+)
 from novafabric._capsule_incomplete import (
     _MAX_MANIFEST_BYTES,
     capture_incomplete_note,
@@ -575,15 +580,8 @@ def run_summaries_for(base: Path, run_ids: list[str]) -> list[dict[str, Any]]:
 
 def _list_dir_files(capsule_dir: Path, subdir: str) -> list[dict[str, Any]]:
     """Return [{name, size_bytes}] for files directly inside a capsule subdirectory."""
-    d = capsule_dir / subdir
-    if d.is_symlink() or not d.is_dir():
-        return []
-    files: list[dict[str, Any]] = []
-    for f in d.iterdir():
-        st = f.lstat()  # a link is left out: its target's size is not capsule data
-        if stat.S_ISREG(st.st_mode):
-            files.append({"name": f.name, "size_bytes": st.st_size})
-    return sorted(files, key=lambda x: x["name"])
+    listed = list_capsule_dir_files(capsule_dir, subdir, operation="nova serve")
+    return [{"name": name, "size_bytes": size} for name, size in listed]
 
 
 #: Reads one JSONL file of a capsule: its records and the lines skipped.

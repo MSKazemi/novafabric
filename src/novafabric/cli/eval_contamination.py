@@ -38,7 +38,7 @@ from novafabric.cli._capsule_check import (
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 
-console = Console()
+console = Console(emoji=False)
 
 _STATUS_STYLE = {
     "contaminated": "red",

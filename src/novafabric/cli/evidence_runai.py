@@ -24,7 +24,7 @@ from novafabric.evidence.runai import (
 )
 from novafabric.evidence.signing import LocalSigner
 
-console = Console()
+console = Console(emoji=False)
 
 #: A statement repeats only allow-listed fields, so it cannot need more than the sources.
 _MAX_ENVELOPE_BYTES = 4 * MAX_SOURCE_BYTES

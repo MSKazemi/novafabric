@@ -117,6 +117,7 @@ __all__ = [
     "is_capsule_regular_file",
     "iter_capsule_dirs",
     "list_capsule",
+    "list_capsule_dir_files",
     "make_capsule_dir",
     "open_capsule_file",
     "open_capsule_file_for_write",
@@ -221,14 +222,36 @@ _ROOT_PINS: ContextVar[dict[str, tuple[int, int]] | None] = ContextVar(
 )
 
 
+#: The pinned directories refused since the outermost scope began; ``None`` outside one.
+_ROOT_REFUSALS: ContextVar[list[str] | None] = ContextVar(
+    "novafabric_capsule_root_refusals", default=None
+)
+
+
 @contextmanager
-def capsule_root_pin_scope() -> Iterator[None]:
-    """A scope for :func:`pin_capsule_root`; every pin made inside ends with it."""
-    token = _ROOT_PINS.set({})
+def capsule_root_pin_scope() -> Iterator[list[str]]:
+    """A scope for :func:`pin_capsule_root`; every pin made inside ends with it.
+
+    Yields the directories refused because they are no longer the pinned one. A
+    nested scope adds to the list of the outer one, so a caller that turns the
+    error into another answer cannot hide it.
+    """
+    outer = _ROOT_REFUSALS.get()
+    refusals: list[str] = [] if outer is None else outer
+    pins_token = _ROOT_PINS.set({})
+    refusals_token = _ROOT_REFUSALS.set(refusals)
     try:
-        yield
+        yield refusals
     finally:
-        _ROOT_PINS.reset(token)
+        _ROOT_REFUSALS.reset(refusals_token)
+        _ROOT_PINS.reset(pins_token)
+
+
+def _root_changed(base: str, message: str) -> CapsuleRootChangedError:
+    refusals = _ROOT_REFUSALS.get()
+    if refusals is not None:
+        refusals.append(base)
+    return CapsuleRootChangedError(message)
 
 
 def with_capsule_root_pins(fn: Callable[_P, _R]) -> Callable[_P, _R]:
@@ -284,17 +307,19 @@ def _open_root_fd(root: Path, operation: str, error: type[CapsuleLinkError]) -> 
         fd = os.open(base, _DIR_FLAGS | _NOFOLLOW)
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENOENT):
-            raise CapsuleRootChangedError(
+            raise _root_changed(
+                base,
                 f"capsule directory {base} was replaced or removed after it was "
-                f"pinned; {operation} reads and writes nothing there"
+                f"pinned; {operation} reads and writes nothing there",
             ) from exc
         raise
     try:
         st = os.fstat(fd)
         if (st.st_dev, st.st_ino) != identity:
-            raise CapsuleRootChangedError(
+            raise _root_changed(
+                base,
                 f"capsule directory {base} is no longer the directory capture "
-                f"created; {operation} reads and writes nothing there"
+                f"created; {operation} reads and writes nothing there",
             )
         rel_s = "/".join(rest)
         for part in rest:
@@ -305,6 +330,40 @@ def _open_root_fd(root: Path, operation: str, error: type[CapsuleLinkError]) -> 
         os.close(fd)
         raise
     return fd
+
+
+def list_capsule_dir_files(root: Path, subdir: str, *, operation: str) -> list[tuple[str, int]]:
+    """``(name, size)`` of the regular files directly in ``root/subdir``, by name.
+
+    Listed through a descriptor of *root*, so a pinned capsule is listed or
+    refused, never another directory. A link is not followed or reported; a
+    *subdir* that is absent, a link or not a directory lists nothing.
+    """
+    root_fd = _open_root_fd(root, operation, CapsuleLinkError)
+    try:
+        try:
+            fd = os.open(subdir, _DIR_FLAGS | _NOFOLLOW, dir_fd=root_fd)
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return []
+            raise
+        try:
+            found: list[tuple[str, int]] = []
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue  # removed during the listing
+                    if stat.S_ISREG(st.st_mode):
+                        found.append((entry.name, st.st_size))
+            return sorted(found)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(root_fd)
 
 
 def entry_kind(mode: int) -> str:

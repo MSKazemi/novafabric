@@ -66,8 +66,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from novafabric._command_line import nova_command
+from novafabric.serve import refusal_descriptions as about_refusal
+from novafabric.serve.mutation_audit import refusal_recorder
 from novafabric.serve.reports import MAX_LISTED_ROWS
-from novafabric.serve.shown_paths import full_paths, shown_path, shown_text
+from novafabric.serve.shown_paths import full_paths, shown_path, shown_record, shown_text
 
 #: Tag every dashboard-saved view carries, so `nova view list` shows its origin.
 DASHBOARD_TAG: Final[str] = "dashboard:runs"
@@ -173,6 +175,7 @@ def build_saved_views_router(
 
     resolve_dir = views_dir or default_views_dir
     router = APIRouter(tags=["saved-views"])
+    record_refusal = refusal_recorder(verify_token)
 
     def _view_payload(view: Any) -> dict[str, Any]:
         from novafabric.views import view_hash
@@ -219,11 +222,13 @@ def build_saved_views_router(
         responses={200: {"model": SaveViewResponse}},
         response_model=None,
     )
+    @record_refusal("view_save", about_refusal.save_view, say=about_refusal.refused_view)
     async def save_saved_view(
         request: Request,
         body: SaveViewRequest = Body(...),
         actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
+        from novafabric.capsule._held import HeldOutputError
         from novafabric.query import QueryParseError, parse_filter_bar
         from novafabric.views import (
             DisplayPrefs,
@@ -272,6 +277,9 @@ def build_saved_views_router(
         base = resolve_dir()
         try:
             path = save_view(view, base, force=body.overwrite)
+        except HeldOutputError as exc:  # may name a damaged hold or lock store by path
+            detail = shown_record(str(exc), full=full_paths(request))
+            raise HTTPException(status_code=409, detail=detail) from exc
         except ViewExistsError as exc:
             detail = shown_text(str(exc), base, full=full_paths(request))
             raise HTTPException(status_code=409, detail=detail) from exc
@@ -301,6 +309,7 @@ def build_saved_views_router(
         responses={200: {"model": DeleteViewResponse}},
         response_model=None,
     )
+    @record_refusal("view_delete", about_refusal.delete_view, say=about_refusal.refused_view)
     async def delete_saved_view(
         request: Request,
         view_id: str,

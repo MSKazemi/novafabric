@@ -43,7 +43,7 @@ from novafabric.spec.validator import (
     validate_spec,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 SCHEMA_DIR = Path(__file__).parents[2] / "novafabric" / "schemas"
 

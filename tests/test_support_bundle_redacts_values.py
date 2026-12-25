@@ -137,7 +137,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v21"
+    assert REDACTION_RULESET_VERSION == "v22"
 
 
 @pytest.mark.parametrize(("line", "expected"), [

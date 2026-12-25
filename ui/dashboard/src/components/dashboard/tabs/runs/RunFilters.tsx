@@ -114,12 +114,12 @@ export default function RunFilters({
             {onNavigate && (
               <button
                 onClick={() => onNavigate('commands')}
-                className="text-[10px] text-[var(--color-accent)] hover:underline"
+                className="inline-flex min-h-6 min-w-6 items-center text-[10px] text-[var(--color-accent)] hover:underline"
               >
                 ▶ Capture new run
               </button>
             )}
-            <button onClick={refresh} className="text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text)]">↻ refresh</button>
+            <button onClick={refresh} className="inline-flex min-h-6 min-w-6 items-center text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text)]">↻ refresh</button>
           </div>
         </div>
         {/* The filter bar's results come from a one-shot query, not the stream: no freshness claim. */}

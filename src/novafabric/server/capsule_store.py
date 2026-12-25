@@ -224,11 +224,12 @@ class FilesystemCapsuleStore:
     def index_published(
         self, db_path: Path | None, run_id: str, manifest: dict[str, Any]
     ) -> None:
-        conn = capsule_index.open_index(db_path)
-        try:
-            capsule_index.upsert_capsule(conn, self._root, run_id, manifest)
-        finally:
-            conn.close()
+        with capsule_index.upload_turn():
+            conn = capsule_index.open_index(db_path)
+            try:
+                capsule_index.upsert_capsule(conn, self._root, run_id, manifest)
+            finally:
+                conn.close()
 
     def sync_index(self, conn: sqlite3.Connection) -> None:
         capsule_index.sync_index(conn, self._root)

@@ -11,7 +11,7 @@ from rich.console import Console
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path
 
-console = Console()
+console = Console(emoji=False)
 
 lineage_store_app = typer.Typer(
     name="lineage-store",

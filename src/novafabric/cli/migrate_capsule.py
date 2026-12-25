@@ -16,7 +16,7 @@ from rich.console import Console
 from novafabric.capsule_migration._converter import CapsuleMigrationError, CapsuleMigrator
 from novafabric.cli._markup import safe as escape
 
-console = Console()
+console = Console(emoji=False)
 
 
 def migrate_capsule_cmd(

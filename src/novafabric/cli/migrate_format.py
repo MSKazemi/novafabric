@@ -57,7 +57,7 @@ from novafabric.preservation.format_migration import (
 )
 
 # soft_wrap: never hard-wrap paths or digests mid-token in error output.
-err_console = Console(stderr=True, soft_wrap=True)
+err_console = Console(emoji=False, stderr=True, soft_wrap=True)
 # Every dynamic part of a printed line (input values, stored record fields,
 # exception text that repeats them) goes through rich.markup.escape: a value
 # like "[/x]" is otherwise parsed as markup and raises MarkupError, and

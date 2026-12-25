@@ -10,8 +10,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, SegmentedControl } from '../../ui/primitives';
 import type { Segment } from '../../ui/primitives';
 import StatusMark from '../../ui/primitives/StatusMark';
+import DataTable from '../../ui/DataTable';
 import { FAILURE_TEXT, type ReadOutcome } from './consoleRead';
-import { cellText, resultShape, resultSummary, type ResultShape } from './resultShape';
+import { cellText, resultShape, resultSummary, verdictWord, type ResultShape, type Table } from './resultShape';
 
 export type ResultState = ReadOutcome | { state: 'loading' } | null;
 
@@ -24,7 +25,30 @@ const SHAPED_LABEL: Partial<Record<ResultShape['kind'], string>> = {
   verdict: 'Verdict',
 };
 
-const CELL = 'px-3 py-1.5 text-xs align-top';
+/** `none` is what a null cell says: in a check it means the check was not made. */
+function Rows({ columns, rows, label, none = '' }: Table & { label: string; none?: string }) {
+  return (
+    <DataTable
+      label={label}
+      // Narrower than this a value cannot be read; the table then scrolls in its own box.
+      minWidth={columns.length * 144}
+      rows={rows}
+      rowKey={(_row, index) => String(index)}
+      columns={columns.map((key) => ({
+        key,
+        header: key,
+        render: (row: Record<string, unknown>) => {
+          const text = row[key] === null ? none : cellText(row[key]);
+          return (
+            <span className="truncate font-mono" title={text}>
+              {text}
+            </span>
+          );
+        },
+      }))}
+    />
+  );
+}
 
 function Fields({ entries }: { entries: [string, unknown][] }) {
   if (entries.length === 0) return null;
@@ -41,40 +65,7 @@ function Fields({ entries }: { entries: [string, unknown][] }) {
 }
 
 function Shaped({ shape, command }: { shape: ResultShape; command: string }) {
-  if (shape.kind === 'table') {
-    return (
-      // The region scrolls sideways on its own, so it must be reachable by keyboard.
-      <div
-        role="region"
-        aria-label={`Result table of ${command}`}
-        tabIndex={0}
-        className="overflow-x-auto rounded-lg border border-[var(--color-border)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
-      >
-        <table aria-label={`Result of ${command}`} className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-[var(--color-border-strong)] text-[var(--color-text-muted)]">
-              {shape.columns.map((column) => (
-                <th key={column} scope="col" className={`${CELL} font-mono font-medium whitespace-nowrap`}>
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {shape.rows.map((row, index) => (
-              <tr key={index} className="border-b border-[var(--color-border)] last:border-b-0">
-                {shape.columns.map((column) => (
-                  <td key={column} className={`${CELL} font-mono text-[var(--color-text)] break-words`}>
-                    {cellText(row[column])}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
+  if (shape.kind === 'table') return <Rows columns={shape.columns} rows={shape.rows} label={`Result of ${command}`} />;
   if (shape.kind === 'list') {
     return (
       <ul className="space-y-1 text-xs font-mono text-[var(--color-text)]">
@@ -90,8 +81,8 @@ function Shaped({ shape, command }: { shape: ResultShape; command: string }) {
       <div className="space-y-3">
         <div data-testid="result-verdict" className="rounded-lg border border-[var(--color-border)] p-3 space-y-2">
           <p className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text)]">
-            <StatusMark tone={shape.passed ? 'success' : 'failure'} size={12} />
-            {shape.passed ? 'Passed' : 'Failed'}
+            <StatusMark tone={shape.passed === null ? 'neutral' : shape.passed ? 'success' : 'failure'} size={12} />
+            {verdictWord(shape.passed)}
           </p>
           {shape.reasons.length > 0 && (
             <ul className="list-disc pl-5 space-y-1 text-xs text-[var(--color-text)]">
@@ -101,6 +92,7 @@ function Shaped({ shape, command }: { shape: ResultShape; command: string }) {
             </ul>
           )}
         </div>
+        {shape.checked && <Rows {...shape.checked} label={`Checked by ${command}`} none="unchecked" />}
         <Fields entries={shape.entries} />
       </div>
     );

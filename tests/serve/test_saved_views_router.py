@@ -133,6 +133,22 @@ def test_an_existing_name_is_409_unless_overwriting(client: TestClient, views_di
     assert load_view("dup", views_dir).query["where"] == ["status = success"]
 
 
+def test_overwriting_a_view_a_hold_keeps_is_409(
+    client: TestClient, views_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.retention.holds import place_hold
+
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nf"))
+    assert _save(client, name="kept", f="status:error").status_code == 200  # type: ignore[attr-defined]
+    (views_dir / "capsule.yaml").write_text("run_id: r\n")  # the views lie in a capsule
+    before = (views_dir / "kept.yaml").read_bytes()
+    place_hold("other", "case 1", actor="t")
+    r = _save(client, name="kept", f="status:success", overwrite=True)
+    assert r.status_code == 409, r.text  # type: ignore[attr-defined]
+    assert "legal hold" in r.json()["detail"]  # type: ignore[attr-defined]
+    assert (views_dir / "kept.yaml").read_bytes() == before
+
+
 def test_search_text_is_not_part_of_the_contract(client: TestClient) -> None:
     r = _save(client, name="with search", q="abc")
     # Unknown body keys are ignored by the model; nothing about `q` is stored.
@@ -169,7 +185,8 @@ def test_delete_by_another_views_name_is_404_and_deletes_nothing(
     r = client.delete("/api/views/beta", headers=AUTH_HEADERS)
     assert r.status_code == 404
     assert (views_dir / "alpha.yaml").is_file()
-    assert "view_delete" not in [rec["action"] for rec in audit.read_recent(10)]
+    deletes = [rec for rec in audit.read_recent(10) if rec["action"] == "view_delete"]
+    assert [(rec["result"], rec["args"]) for rec in deletes] == [("error", {"view_id": "beta"})]
     assert client.delete("/api/views/alpha", headers=AUTH_HEADERS).status_code == 200
 
 
