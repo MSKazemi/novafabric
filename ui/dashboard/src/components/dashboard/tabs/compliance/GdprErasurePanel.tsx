@@ -1,10 +1,11 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 import NotErasedNotice from '../../../ui/NotErasedNotice';
-import { api } from '../../../../lib/api';
+import { api, type ErasureStatus } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import ConfirmDialog from '../../../ui/ConfirmDialog';
 import { useLocalMru } from './useLocalMru';
+import ErasureQueueList from './ErasureQueueList';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
@@ -19,17 +20,19 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
   // the subject is named in a confirmation first (review frontend-dashboard-13).
   const [confirming, setConfirming] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string; not_erased?: string[] } | null>(null);
+  const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string; not_erased?: string[]; unreadable_keys?: number } | null>(null);
   const [erasureSuggestions, pushErasureSubject] = useLocalMru('nova-erasure-subjects');
   const gate = useActionAvailability(FEATURE_CAPABILITY.erasureRequest);
 
   const [statusSubjectId, setStatusSubjectId] = useState('');
   const [statusLoading, setStatusLoading] = useState(false);
-  const [statusResult, setStatusResult] = useState<{ cap003_enabled: boolean; crypto_shred_available?: boolean; requests: Array<Record<string, unknown>>; not_erased?: string[] } | null>(null);
+  const [statusResult, setStatusResult] = useState<ErasureStatus | null>(null);
 
   const checkStatus = useCallback(async () => {
     setStatusLoading(true);
     setErr(null);
+    // An earlier answer under a failed or refused check would read as the answer to it.
+    setStatusResult(null);
     try { setStatusResult(await api.erasureStatus(statusSubjectId.trim() || undefined)); }
     catch (e) { setErr((e as Error).message); }
     finally { setStatusLoading(false); }
@@ -45,6 +48,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
     setConfirming(null);
     setSubmitting(true);
     setErr(null);
+    setResult(null);
     try {
       // ADR-0210: real execution — confirmed:true, terminal state + receipt hash.
       const r = await api.erasureRequest(id, reason);
@@ -52,6 +56,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
         state: r.request.state,
         erased: r.erased,
         not_erased: r.not_erased,
+        unreadable_keys: r.unreadable_keys,
         cap003_enabled: r.cap003_enabled,
         // A FAILED request still carries a receipt hash; show *why* it failed first,
         // otherwise the reason (e.g. subject_not_found) is hidden behind a hash.
@@ -159,19 +164,19 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 space-y-1.5">
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">state</span>
-            <span className={clsx('text-xs font-mono font-bold', result.not_erased?.length ? 'text-[var(--color-status-pending)]' : stateColor[result.state] ?? 'text-[var(--color-text)]')}>{result.state}</span>
+            <span className={clsx('text-xs font-mono font-bold', result.not_erased?.length || result.unreadable_keys ? 'text-[var(--color-status-pending)]' : stateColor[result.state] ?? 'text-[var(--color-text)]')}>{result.state}</span>
           </div>
           {!result.erased && (
             <p className="text-[10px] text-[var(--color-status-pending)]">Not erased yet — the request is {result.state}.</p>
           )}
-          <NotErasedNotice what="The data key was destroyed" stores={result.not_erased} />
+          <NotErasedNotice what="The data key was destroyed" stores={result.not_erased} unreadableKeys={result.unreadable_keys} />
           <p className="text-[10px] text-[var(--color-text-muted)]">{result.note}</p>
         </div>
       )}
 
       <div className="border-t border-[var(--color-border)] pt-3 space-y-2">
         <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Check Erasure Status</p>
-        <p className="text-[10px] text-[var(--color-text-faint)]">GET /api/compliance/erasure/status — the persisted queue (ADR-0210). There is no CLI equivalent: nova erasure status is not implemented.</p>
+        <p className="text-[10px] text-[var(--color-text-faint)]">GET /api/compliance/erasure/status — the persisted queue (ADR-0210). In a terminal: <code className="font-mono">nova pii erasure-queue list</code>. An erasure made with nova pii erase or with DEK Crypto-Shredding is not in this queue.</p>
         <div className="flex gap-2">
           <SuggestInput
             aria-label="Subject ID to check (leave blank for all)"
@@ -199,20 +204,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
           <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs font-mono space-y-1">
             <div>crypto-shred: {statusResult.crypto_shred_available === false ? 'unavailable (DEK store cannot be loaded)' : 'available'}</div>
             <div className="text-[var(--color-text-faint)]">cap-003 dual-object split (separate capability, does not gate erasure): {statusResult.cap003_enabled ? 'enabled' : 'disabled'}</div>
-            <div>Requests: {statusResult.requests.length}</div>
-            <NotErasedNotice
-              what="A request listed as COMPLETED destroyed its data key"
-              stores={statusResult.not_erased}
-            />
-            {statusResult.requests.length > 0 && (
-              <div className="space-y-0.5 mt-1">
-                {statusResult.requests.map((r, i) => (
-                  <div key={i} className="text-[10px] text-[var(--color-text-muted)]">
-                    {JSON.stringify(r)}
-                  </div>
-                ))}
-              </div>
-            )}
+            <ErasureQueueList status={statusResult} />
           </div>
         )}
       </div>

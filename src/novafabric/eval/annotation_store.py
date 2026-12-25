@@ -43,6 +43,7 @@ Workflow invariants (spec ``the private design/spec/annotation-queue-v0.md``, no
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -83,6 +84,7 @@ from novafabric.eval.scores import (
     ScoreSource,
     ScoreValueType,
 )
+from novafabric.registry.read_only import RowLimit, reading, stored_rows
 from novafabric.registry.signers import SignerVerificationError, load_signer_trust_list
 from novafabric.registry.store import get_connection, get_read_connection
 from novafabric.trust.keyring import KeyNotFoundError, ensure_keypair, sign_payload
@@ -101,6 +103,7 @@ __all__ = [
     "list_items",
     "list_queues",
     "queue_progress",
+    "queue_summaries",
     "skip_item",
     "submit_item",
 ]
@@ -268,24 +271,46 @@ def get_queue(ref: str, db_path: Path | None = None) -> AnnotationQueue:
         conn.close()
 
 
-def list_queues(db_path: Path | None = None) -> list[AnnotationQueue]:
-    """List every queue, ordered by name."""
+def _open_to_read(db_path: Path | None) -> sqlite3.Connection:
     conn = get_read_connection(db_path)
-    try:
-        _ensure_tables(conn)
-        rows = conn.execute(
-            "SELECT queue_json FROM annotation_queues ORDER BY name"
-        ).fetchall()
+    _ensure_tables(conn)
+    return conn
+
+
+def list_queues(
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
+) -> list[AnnotationQueue]:
+    """List every queue, ordered by name; the first ones with *limit*."""
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        rows = stored_rows(conn, "annotation_queues", "ORDER BY name", (), limit)
         return [_row_to_queue(r) for r in rows]
-    finally:
-        conn.close()
 
 
-def queue_progress(ref: str, db_path: Path | None = None) -> dict[str, int]:
+def queue_summaries(
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
+) -> list[dict[str, Any]]:
+    """Each queue of :func:`list_queues` as a record, with its ``progress``."""
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        return [
+            {
+                **json.loads(queue.model_dump_json(exclude_none=True)),
+                "progress": queue_progress(queue.queue_id, conn=conn),
+            }
+            for queue in list_queues(conn=conn, limit=limit)
+        ]
+
+
+def queue_progress(
+    ref: str, db_path: Path | None = None, *, conn: sqlite3.Connection | None = None
+) -> dict[str, int]:
     """Item counts per state for one queue (every state present, zero-filled)."""
-    conn = get_read_connection(db_path)
-    try:
-        _ensure_tables(conn)
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
         queue = _get_queue(conn, ref)
         counts = {state.value: 0 for state in ItemState}
         for row in conn.execute(
@@ -295,8 +320,6 @@ def queue_progress(ref: str, db_path: Path | None = None) -> dict[str, int]:
         ):
             counts[row["state"]] = row["n"]
         return counts
-    finally:
-        conn.close()
 
 
 # ── Items ──────────────────────────────────────────────────────────────────────

@@ -190,6 +190,89 @@ interactive session, a plugin enabled from your settings, and the CLI fallback.
 > chart packages are public. A 401/403 on pull means the package owner has to change
 > the GHCR package visibility.
 
+## Troubleshooting
+
+The commands below run in your shell, not inside a Claude Code session. They were run on
+2026-12-25 with Claude Code 2.1.358, uv 0.13.5 and NovaFabric 0.122.0, with a temporary home
+directory.
+
+### The plugin is not found, or its skills do not appear
+
+`claude plugin install novafabric@novafabric` fails with `Plugin "novafabric" not found in
+marketplace "novafabric"` when the marketplace has not been added. Check what Claude Code has,
+then add the marketplace, or refresh it if it is already listed:
+
+```bash
+claude plugin marketplace list                       # is "novafabric" listed?
+claude plugin marketplace add MSKazemi/novafabric    # if it is not
+claude plugin marketplace update novafabric          # if it is
+claude plugin install novafabric@novafabric
+claude plugin list                                   # novafabric@novafabric, enabled
+claude plugin details novafabric                     # lists the four skills
+```
+
+If a Claude Code session was open during the install, restart it. To move an installed plugin
+to a newer version, run `claude plugin update novafabric@novafabric` and restart.
+
+### `nova` is not found
+
+The plugin does not contain NovaFabric; the skills run the `nova` command from your machine.
+`command -v nova` prints nothing when it is not on `PATH`. With
+[uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```bash
+uv tool install novafabric        # installs the command for your user
+uv tool update-shell              # if uv warns that its directory is not on PATH
+nova --version                    # in a new terminal
+```
+
+That is enough for auditing, debugging and the MCP evidence server. To **capture** runs,
+NovaFabric must also be installed in the environment your agent runs in, because the capture
+hooks load inside that interpreter (Python 3.12 or later). In a uv project:
+
+```bash
+uv add novafabric
+uv run nova --version
+```
+
+For any other environment, ask Claude to add NovaFabric to your agent (the
+`novafabric-instrument` skill).
+
+### The MCP evidence server does not start
+
+The audit and debug skills use it, and it needs NovaFabric 0.110.0 or later. An older release
+stops with `No such command 'serve'` (seen with 0.109.0). Upgrade, then check:
+
+```bash
+uv tool install novafabric@latest     # for a uv tool install
+uv add 'novafabric>=0.110.0'          # instead, inside a uv project
+nova --version                        # in a project: uv run nova --version
+nova mcp serve --help
+```
+
+The plugin does not register the server. Register it with absolute paths (`command -v nova`
+prints the first one), then check that it connects:
+
+```bash
+claude mcp add novafabric-evidence -- /abs/path/to/nova mcp serve \
+  --scope /abs/path/to/capsules
+claude mcp list                       # novafabric-evidence ... Connected
+```
+
+If it reports `Failed to connect`, check both paths. The `--scope` directory must exist: the
+server exits with status 2 and `is not a directory` when it does not. To register it again,
+first run `claude mcp remove novafabric-evidence`.
+
+## Support
+
+- **Questions and ideas:** [GitHub Discussions](https://github.com/MSKazemi/novafabric/discussions).
+- **Bugs and feature requests:** [GitHub Issues](https://github.com/MSKazemi/novafabric/issues).
+  Include the output of `claude --version`, `claude plugin list` and `nova --version`. Do not
+  attach capsules or paste their contents: they can hold prompt and response text.
+- **Security vulnerabilities:** do not open a public issue. Use GitHub's
+  [private vulnerability reporting](https://github.com/MSKazemi/novafabric/security/advisories/new),
+  as [`SECURITY.md`](https://github.com/MSKazemi/novafabric/blob/main/SECURITY.md) describes.
+
 ## What is NovaFabric?
 
 Open-source (Apache-2.0), self-hosted replay and evidence infrastructure for AI agents.

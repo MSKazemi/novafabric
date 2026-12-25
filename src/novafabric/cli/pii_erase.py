@@ -43,6 +43,7 @@ from novafabric.pii.dek import (
     ErasureHeldReceipt,
     ErasureReceipt,
     open_dek_store,
+    unreadable_keys_notice,
 )
 from novafabric.pii.erasure_audit import audit_erasure
 from novafabric.pii.status import PIIStatusError, build_pii_status
@@ -272,6 +273,11 @@ def erase_cmd(
             f"({len(result.capsule_ids_affected)} capsule(s) affected). "
             f"method={result.method}"
         )
+        if result.unreadable_keys:
+            err_console.print(
+                f"[yellow]⚠[/yellow] {escape(unreadable_keys_notice(result.unreadable_keys))}.",
+                highlight=False, soft_wrap=True,
+            )
         if left:
             err_console.print(
                 f"[yellow]⚠[/yellow] Erasure is incomplete: copies may remain in "

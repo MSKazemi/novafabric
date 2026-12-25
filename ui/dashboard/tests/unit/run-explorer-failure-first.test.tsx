@@ -317,7 +317,7 @@ describe('FailedRunsStrip', () => {
     render(
       <FailedRunsStrip search="" since="" until="" refreshTick={0} selectedId={null} onOpen={() => {}} searchRuns={failing as never} />,
     );
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not load failed runs: server unreachable'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Could not load failed runs.*server unreachable/));
   });
 });
 

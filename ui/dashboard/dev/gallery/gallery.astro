@@ -1,0 +1,77 @@
+---
+// One theme at a time, on <html>, as in the console: the tints are computed on :root, so a light box
+// inside a dark page would show dark tints. "Side by side" is therefore two frames of this page.
+import '../../src/styles/global.css';
+import './gallery.css';
+import CodeBlock from '../../src/components/ui/CodeBlock.astro';
+import ComingSoon from '../../src/components/ui/ComingSoon.astro';
+import Pill from '../../src/components/ui/Pill.astro';
+import { ASTRO } from './astroStates';
+import Gallery from './Gallery';
+
+const components: Record<string, any> = {
+  'CodeBlock.astro': CodeBlock,
+  'ComingSoon.astro': ComingSoon,
+  'Pill.astro': Pill,
+};
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Component gallery (development)</title>
+    <script is:inline>
+      // ?theme=dark (default), light or both. The console's saved theme is neither read nor changed.
+      document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';
+    </script>
+  </head>
+  <body>
+    <header class="gallery-head">
+      <h1>Component gallery</h1>
+      <p>Every shared component in every state, with made-up values. This page exists on the dev server only.</p>
+      <nav aria-label="Theme">
+        <a href="?theme=dark" data-for="dark">Dark</a>
+        <a href="?theme=light" data-for="light">Light</a>
+        <a href="?theme=both" data-for="both">Side by side</a>
+      </nav>
+    </header>
+    <script is:inline>
+      (function () {
+        var theme = document.documentElement.dataset.theme;
+        var link = document.querySelector('.gallery-head [data-for="' + theme + '"]');
+        if (link) link.setAttribute('aria-current', 'page');
+        if (window.top !== window) document.querySelector('.gallery-head').remove();
+        if (theme !== 'both') return;
+        ['dark', 'light'].forEach(function (name) {
+          var frame = document.createElement('iframe');
+          frame.title = name + ' theme';
+          frame.src = '?theme=' + name + location.hash;
+          document.body.append(frame);
+        });
+      })();
+    </script>
+    <main>
+      <Gallery client:only="react" />
+      {Object.entries(ASTRO).map(([file, states]) => {
+        const Component = components[file];
+        return (
+          <section id={file} class="gallery-part" aria-labelledby={`${file}-name`}>
+            <h2 id={`${file}-name`}>{file}</h2>
+            <div class="gallery-states">
+              {Object.entries(states).map(([name, { props, slot }]) => (
+                <figure class="gallery-state" data-wide={file !== 'Pill.astro' || undefined}>
+                  <figcaption>{name}</figcaption>
+                  <div class="gallery-box"><Component {...props}>{slot}</Component></div>
+                </figure>
+              ))}
+            </div>
+          </section>
+        );
+      })}
+    </main>
+  </body>
+</html>

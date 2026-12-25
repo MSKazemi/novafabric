@@ -3,6 +3,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 // ---------- Subject Proof panel ----------
 
@@ -68,14 +69,14 @@ export default function SubjectProofPanel() {
         <button
           onClick={run}
           disabled={loading || !subjectId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           {loading ? '…' : 'Lookup'}
         </button>
       </div>
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
-        $ nova subject-proof {subjectId || '<subject_id>'}
+        $ {novaCommand('nova subject-proof', { args: [orPlaceholder(subjectId, 'subject_id')] })}
       </div>
 
       <div className="text-[10px] text-[var(--color-text-faint)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)] border border-[color-mix(in_oklab,var(--color-status-pending)_20%,transparent)] rounded px-2.5 py-1.5">

@@ -266,16 +266,14 @@ def test_one_record_replays_the_final_response_and_sends_nothing(
             assert summary["queues_fully_consumed"] is True, mode
 
 
-@pytest.mark.parametrize(("step", "records_written"), [
-    ("urllib3:/v1/flaky", 1),
-    ("urllib3:/v1/moved", 1),
-    ("manager:/v1/moved", 2),  # PoolManager follows above urlopen: a call per hop
-])
+@pytest.mark.parametrize(
+    "step", ["urllib3:/v1/flaky", "urllib3:/v1/moved", "manager:/v1/moved"]
+)
 def test_urllib3_without_a_recorded_response_sends_nothing_unless_permissive(
-    run: _Run, step: str, records_written: int,
+    run: _Run, step: str,
 ) -> None:
     capsule, _, records = run.capture(step)
-    assert len(records) == records_written
+    assert len(records) == 1
 
     summary, replayed = run.replay(capsule, "strict")
     assert run.hits == [] and replayed is None

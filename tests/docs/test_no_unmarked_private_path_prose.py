@@ -84,6 +84,7 @@ match, so neither is silent:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -111,6 +112,19 @@ EXEMPT_PREFIXES = (
 BINARY_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".pdf", ".woff2")
 
 
+#: Every match of PRIVATE_PATH holds one of these literally. A file with none of them is
+#: not searched: the optional backtick stops ``re`` from skipping ahead by itself.
+PRIVATE_PATH_NEEDLES = ("design/",)
+
+
+def _matches(
+    pattern: re.Pattern[str], needles: tuple[str, ...], text: str
+) -> Iterator[re.Match[str]]:
+    """``pattern.finditer(text)``, skipped when no match is possible."""
+    if any(needle in text for needle in needles):
+        yield from pattern.finditer(text)
+
+
 def _public_docs() -> list[str]:
     return [p for p in tracked_paths(REPO, "docs") if p.endswith(".md")]
 
@@ -121,7 +135,7 @@ def test_no_public_doc_names_a_private_path_without_saying_it_is_private() -> No
 
     for rel in _public_docs():
         text = (REPO / rel).read_text(encoding="utf-8", errors="ignore")
-        for match in PRIVATE_PATH.finditer(text):
+        for match in _matches(PRIVATE_PATH, PRIVATE_PATH_NEEDLES, text):
             start = max(0, match.start() - WINDOW)
             context = text[start : match.end() + WINDOW].lower()
             if any(marker in context for marker in MARKERS):
@@ -157,7 +171,7 @@ def test_no_published_schema_names_a_private_path_without_saying_it_is_private()
 
     for rel in _public_schemas():
         text = (REPO / rel).read_text(encoding="utf-8", errors="ignore")
-        for match in PRIVATE_PATH.finditer(text):
+        for match in _matches(PRIVATE_PATH, PRIVATE_PATH_NEEDLES, text):
             start = max(0, match.start() - WINDOW)
             context = text[start : match.end() + WINDOW].lower()
             if any(marker in context for marker in MARKERS):
@@ -191,7 +205,7 @@ def test_no_shipped_source_file_names_a_private_path_without_saying_it_is_privat
 
     for rel in _public_source():
         text = (REPO / rel).read_text(encoding="utf-8", errors="ignore")
-        for match in PRIVATE_PATH.finditer(text):
+        for match in _matches(PRIVATE_PATH, PRIVATE_PATH_NEEDLES, text):
             start = max(0, match.start() - WINDOW)
             context = text[start : match.end() + WINDOW].lower()
             if any(marker in context for marker in MARKERS):
@@ -233,7 +247,7 @@ def test_no_publicly_tracked_file_names_a_private_path_without_saying_it_is_priv
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        for match in PRIVATE_PATH.finditer(text):
+        for match in _matches(PRIVATE_PATH, PRIVATE_PATH_NEEDLES, text):
             start = max(0, match.start() - WINDOW)
             context = text[start : match.end() + WINDOW].lower()
             if any(marker in context for marker in MARKERS):
@@ -270,6 +284,9 @@ OTHER_PRIVATE_REF = re.compile(
     r"(?:\.claude/[A-Za-z0-9_./-]*|CLAUDE\.md|papers/[A-Za-z0-9_./-]*|site-config/[A-Za-z0-9_./-]*)"
 )
 
+#: One of these is in every match of OTHER_PRIVATE_REF (see PRIVATE_PATH_NEEDLES).
+OTHER_PRIVATE_NEEDLES = (".claude/", "CLAUDE.md", "papers/", "site-config/")
+
 #: The Claude Code plugin is a product: its docs may tell a *user* about the
 #: ``CLAUDE.md`` in the user's own project, which is not ours and not private.
 OTHER_EXEMPT_PREFIXES = (*EXEMPT_PREFIXES, "integrations/claude-plugin/")
@@ -293,7 +310,8 @@ def test_the_other_private_tree_sweep_is_not_vacuous() -> None:
     for rel in _everything_public():
         path = REPO / rel
         if path.is_file():
-            hits += len(OTHER_PRIVATE_REF.findall(path.read_text("utf-8", errors="ignore")))
+            text = path.read_text("utf-8", errors="ignore")
+            hits += sum(1 for _ in _matches(OTHER_PRIVATE_REF, OTHER_PRIVATE_NEEDLES, text))
     assert hits >= 5, hits  # .gitignore, .dockerignore, pyproject.toml, … name them
 
 
@@ -311,7 +329,7 @@ def test_no_publicly_tracked_file_names_another_private_tree_without_saying_so()
         if not path.is_file() or rel.startswith(OTHER_EXEMPT_PREFIXES):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        for match in OTHER_PRIVATE_REF.finditer(text):
+        for match in _matches(OTHER_PRIVATE_REF, OTHER_PRIVATE_NEEDLES, text):
             start = max(0, match.start() - WINDOW)
             context = text[start : match.end() + WINDOW].lower()
             if any(marker in context for marker in MARKERS):
@@ -326,3 +344,24 @@ def test_no_publicly_tracked_file_names_another_private_tree_without_saying_so()
         "repository. Inline what the reader needs, point at a public equivalent, "
         "or say plainly that it is private:\n  " + "\n  ".join(offenders)
     )
+
+
+@pytest.mark.parametrize(
+    ("pattern", "needles", "written"),
+    [
+        (PRIVATE_PATH, PRIVATE_PATH_NEEDLES, "see design/adr/x.md"),
+        (PRIVATE_PATH, PRIVATE_PATH_NEEDLES, "rows in `design/`"),
+        (OTHER_PRIVATE_REF, OTHER_PRIVATE_NEEDLES, "see .claude/plans/x.md"),
+        (OTHER_PRIVATE_REF, OTHER_PRIVATE_NEEDLES, "cp ./.claude/a ."),
+        (OTHER_PRIVATE_REF, OTHER_PRIVATE_NEEDLES, "as CLAUDE.md says"),
+        (OTHER_PRIVATE_REF, OTHER_PRIVATE_NEEDLES, "papers/04/x.tex"),
+        (OTHER_PRIVATE_REF, OTHER_PRIVATE_NEEDLES, "cp site-config/a.env ."),
+    ],
+)
+def test_control_the_shortcut_finds_what_the_pattern_finds(
+    pattern: re.Pattern[str], needles: tuple[str, ...], written: str
+) -> None:
+    """A planted reference, alone in a file, is found through the same call the sweeps use."""
+    text = f"first line\n{written}\n"
+    found = [m.span() for m in _matches(pattern, needles, text)]
+    assert found and found == [m.span() for m in pattern.finditer(text)]

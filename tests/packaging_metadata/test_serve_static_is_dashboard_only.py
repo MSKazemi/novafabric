@@ -83,6 +83,15 @@ def test_no_marketing_page_ships(name: str) -> None:
     assert not (STATIC / name).exists(), f"serve/static/{name} is a retired marketing page"
 
 
+def test_the_component_gallery_does_not_ship() -> None:
+    """The gallery of ``ui/dashboard/dev/gallery/`` is a page of the dev server only."""
+    marker = "novafabric-component-gallery"
+    assert marker in _text(REPO / "ui" / "dashboard" / "dev" / "gallery" / "Gallery.tsx")
+    files = [p for p in STATIC.rglob("*") if p.suffix in {".html", ".js", ".mjs", ".css"}]
+    assert len(files) > 20
+    assert not [p.name for p in files if marker in _text(p)]
+
+
 def test_every_asset_the_dashboard_shell_names_exists() -> None:
     shell = _text(STATIC / "dashboard" / "index.html")
     refs = set(re.findall(r"/_astro/([^\"'\s)]+)", shell))

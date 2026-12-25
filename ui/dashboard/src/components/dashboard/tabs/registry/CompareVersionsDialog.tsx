@@ -5,6 +5,7 @@
  */
 import type { AssetDiffResult } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand } from '../../../../lib/shell';
 
 export default function CompareVersionsDialog({
   assetName,
@@ -41,7 +42,7 @@ export default function CompareVersionsDialog({
         <div className="flex items-start justify-between">
           <div>
             <h2 className="text-sm font-semibold text-[var(--color-text)]">Compare versions — {assetName}</h2>
-            <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">CLI equivalent: <code className="font-mono">nova diff {assetName}@{fromVersion} {assetName}@{toVersion}</code></p>
+            <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">CLI equivalent: <code className="font-mono">{novaCommand('nova diff', { args: [`${assetName}@${fromVersion}`, `${assetName}@${toVersion}`] })}</code></p>
           </div>
           <button
             onClick={onClose}

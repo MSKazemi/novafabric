@@ -30,6 +30,8 @@ export interface AssetRecord {
   version: string;
   asset_type: 'model' | 'prompt' | 'tool' | 'dataset' | 'agent' | 'evaluation' | 'deployment';
   status: 'development' | 'promoted';
+  /** The lifecycle status as the registry recorded it (staging, archived, …), when it is known. */
+  recorded_status?: string;
   description: string;
   spec: Record<string, unknown>;
 }

@@ -16,8 +16,8 @@ retry or a redirect on the same pool is ``urlopen`` calling itself back, and tha
 nested call passes through (:func:`_own_reentry`). The record holds the final
 status; a redirect it sends to another scheme, host or port also gets a network
 event of its own (:mod:`._hops`). ``PoolManager`` follows redirects above
-``urlopen``, so there each hop to a model host is a call of its own, with its own
-status, and a hop to another host gets a network event (:class:`_Chain`).
+``urlopen``, one ``urlopen`` per hop, so its call is recorded when the manager
+returns, not when the first ``urlopen`` does (:class:`_Chain`).
 
 This is RFC-0001 Option C, sub-track C-3.2.
 
@@ -119,12 +119,29 @@ _recording: ContextVar[_Recording | None] = ContextVar(
 
 
 @dataclass
+class _Call:
+    """A call being recorded: what was asked, and the hops sent since."""
+
+    method: str
+    url: str
+    arguments: dict[str, Any]
+    trail: HopTrail
+    started: str
+    t0: float
+    #: Ends the call's :func:`begin_call`.
+    done: Callable[[], bool]
+    #: The hook that began the call, which records it.
+    hook: Urllib3Hook
+
+
+@dataclass
 class _Chain:
     """One ``PoolManager`` request and the redirects it follows, a ``urlopen`` each."""
 
     manager: Any
-    #: The first URL of the chain that was recorded as a call; ``None`` before one.
-    asked_url: str | None = None
+    #: The chain's one record, begun by its first hop to a model host and written when
+    #: the manager returns; ``None`` before such a hop.
+    call: _Call | None = None
     #: The manager is about to send: the next ``urlopen`` is its own hop, not a
     #: request the workload makes meanwhile.
     sending: bool = True
@@ -154,13 +171,12 @@ def _take_chain_hop() -> _Chain | None:
     return chain
 
 
-def _send_listed_hop(
-    asked_url: str, pool_self: Any, method: str, url_path: str,
+def _send_chain_hop(
+    trail: HopTrail, pool_self: Any, method: str, url_path: str,
     args: tuple[Any, ...], kwargs: dict[str, Any], original: Any,
 ) -> Any:
-    """Send a ``PoolManager`` redirect hop to a host that is not recorded as a call,
-    and give it a network event when it left *asked_url*'s origin."""
-    trail = HopTrail(asked_url)
+    """Send a ``PoolManager`` redirect hop of the call *trail* belongs to, and note on
+    it where the hop went and how it was answered."""
     with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
         trail.open(str(method), _build_url(pool_self, url_path))
     recording = _recording.set(_Recording(pool_self, trail))
@@ -172,7 +188,6 @@ def _send_listed_hop(
         _recording.reset(recording)
         trail.close(599 if response is None else getattr(response, "status", None),
                     safe_response_size(response))
-        record_hop_events(_LIBRARY, trail)
 
 
 def _own_reentry(
@@ -324,11 +339,20 @@ class Urllib3Hook:
         def patched_manager_urlopen(
             manager_self: Any, method: str, url: str, *args: Any, **kwargs: Any
         ) -> Any:
-            token = _chain.set(_enter_chain(manager_self, kwargs))
+            chain = _enter_chain(manager_self, kwargs)
+            follows = chain is _chain.get()  # the manager's own call back, for a hop
+            token = _chain.set(chain)
             try:
-                return original(manager_self, method, url, *args, **kwargs)
+                response = original(manager_self, method, url, *args, **kwargs)
+            except BaseException as exc:
+                if chain.call is not None and not follows:
+                    chain.call.hook._finish_call(chain.call, None, exc)
+                raise
             finally:
                 _chain.reset(token)
+            if chain.call is not None and not follows:
+                chain.call.hook._finish_call(chain.call, response, None)
+            return response
 
         poolmanager.PoolManager.urlopen = patched_manager_urlopen  # type: ignore[method-assign, assignment]
 
@@ -418,8 +442,6 @@ class Urllib3Hook:
                 if earlier is not None:
                     redirected = history[-1].redirect_location
                     return earlier.next_hop(url) if redirected else earlier
-                if chain is not None and chain.asked_url is not None:
-                    return None  # the call is recorded
             call = note_unlisted_model_call(
                 _LIBRARY, method, url, lambda: _named_arguments(args, kwargs).get("body"),
             )
@@ -452,6 +474,9 @@ class Urllib3Hook:
             raise RuntimeError("original urlopen function required")
 
         chain = _take_chain_hop()
+        if chain is not None and chain.call is not None and original is not None:
+            return _send_chain_hop(
+                chain.call.trail, pool_self, method, url_path, args, kwargs, original)
         full_url, counted = self._target_url(pool_self, url_path)
         if full_url is None:
             if original is not None:
@@ -461,47 +486,50 @@ class Urllib3Hook:
                         pool_self, method, url_path, args, kwargs, chain)
                 )
                 with answering(unlisted) as sent:
-                    if chain is not None and chain.asked_url is not None:
-                        sent.answer = _send_listed_hop(chain.asked_url, pool_self, method,
-                                                       url_path, args, kwargs, original)
-                    else:
-                        sent.answer = original(method, url_path, *args, **kwargs)
+                    sent.answer = original(method, url_path, *args, **kwargs)
                     return sent.answer
             raise RuntimeError("original urlopen function required")
 
-        if chain is not None and chain.asked_url is None:
-            chain.asked_url = full_url
-        call_done = begin_call(MODEL_CALLS)
-        started = _now()
-        t0 = time.monotonic()
+        # A server chose a redirect target: its query is not recorded (:mod:`._hops`).
+        kept_url = full_url
+        with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
+            if _is_redirect_hop(args, kwargs):
+                kept_url = url_without_query(full_url)
+        call = _Call(
+            method, kept_url, _named_arguments(args, kwargs), HopTrail(full_url),
+            _now(), time.monotonic(), begin_call(MODEL_CALLS), self,
+        )
+        if chain is not None:
+            chain.call = call
         response: Any = None
-        error_status: int | None = None
-        raised: BaseException | None = None
-        trail = HopTrail(full_url)
-        recording = _recording.set(_Recording(pool_self, trail))
+        recording = _recording.set(_Recording(pool_self, call.trail))
         try:
             if original is not None:
                 response = original(method, url_path, *args, **kwargs)
         except BaseException as exc:
-            # BaseException: a cancelled task (CancelledError) or Ctrl-C never got a
-            # response either; recording it as a success is review capture-runners-05.
-            error_status = 599
-            raised = exc
+            if chain is None:
+                self._finish_call(call, None, exc)
             raise
         finally:
             _recording.reset(recording)
-            # A server chose a redirect target: its query is not recorded (:mod:`._hops`).
-            kept_url = full_url
-            with fail_open(_LIBRARY, NETWORK_EVENTS_STREAM):
-                if _is_redirect_hop(args, kwargs):
-                    kept_url = url_without_query(full_url)
-            self._record(method, kept_url, _named_arguments(args, kwargs), response, started,
-                         int((time.monotonic() - t0) * 1000), error_status, raised, t0)
-            trail.close(error_status or getattr(response, "status", None),
-                        safe_response_size(response))
-            record_hop_events(_LIBRARY, trail)
-            call_done()
+        if chain is None:
+            self._finish_call(call, response, None)
         return response
+
+    def _finish_call(self, call: _Call, response: Any, raised: BaseException | None) -> None:
+        """Record *call* once, with the outcome the workload gets. Never raises."""
+        # Any BaseException: a cancelled task (CancelledError) or Ctrl-C never got a
+        # response either; recording it as a success is review capture-runners-05.
+        error_status = None if raised is None else 599
+        try:
+            self._record(
+                call.method, call.url, call.arguments, response, call.started,
+                int((time.monotonic() - call.t0) * 1000), error_status, raised, call.t0)
+            call.trail.close(error_status or getattr(response, "status", None),
+                             safe_response_size(response))
+            record_hop_events(_LIBRARY, call.trail)
+        finally:
+            call.done()
 
     def _record(
         self, method: str, full_url: str, kwargs: dict[str, Any], response: Any,

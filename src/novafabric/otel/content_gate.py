@@ -26,8 +26,9 @@ record-facade paths consult:
   description of their shape (type, item count, roles, finish reasons, part
   types, tool-call ids and names, character counts) and a keyed digest
   (:func:`ContentDigester.block`). The values are not written anywhere.
-  Of tool arguments and results (:data:`TOOL_CONTENT_KEYS`) only type, item count,
-  character count and digest are kept, and a number or a boolean is withheld too.
+  Of tool arguments and results (:data:`TOOL_CONTENT_KEYS`, and every dotted key
+  under one, see :func:`is_tool_content`) only type, item count, character count and
+  digest are kept, and a number or a boolean is withheld too.
 - ``forensic`` or ``air_gapped``: :attr:`ContentMode.FULL`. Values are stored as
   sent, after the usual credential scan at finalization (ADR-0009), and the
   same fields also get a keyed digest, under :data:`DIGESTS_RECORD_KEY`.
@@ -100,6 +101,7 @@ __all__ = [
     "canonical_content",
     "describe",
     "field_domain",
+    "is_tool_content",
     "keeps_value",
     "resolve_content_mode",
     "resolve_digester",
@@ -200,7 +202,10 @@ TOOL_CONTENT_KEYS: Final[frozenset[str]] = frozenset(
     {"gen_ai.tool.call.arguments", "gen_ai.tool.call.result"}
 )
 
-#: What :func:`describe` keeps of the shape of a :data:`TOOL_CONTENT_KEYS` value.
+#: A sender that flattens a payload puts its members under ``<key>.<member>``.
+_TOOL_CONTENT_PREFIXES: Final[tuple[str, ...]] = tuple(f"{key}." for key in TOOL_CONTENT_KEYS)
+
+#: What :func:`describe` keeps of the shape of an :func:`is_tool_content` value.
 _SIZE_KEYS: Final[tuple[str, ...]] = ("type", "count", "chars", "encoding")
 
 #: Key prefixes treated like :data:`STRUCTURAL_KEYS` (token counts and the like).
@@ -404,17 +409,22 @@ def _is_short_structural(value: Any) -> bool:
     return False
 
 
+def is_tool_content(key: str) -> bool:
+    """True when *key* holds tool arguments or a tool result, whole or in part."""
+    return key in TOOL_CONTENT_KEYS or key.startswith(_TOOL_CONTENT_PREFIXES)
+
+
 def keeps_value(key: str, value: Any) -> bool:
     """True when the value of an attribute with no typed field is kept by default.
 
-    Fail closed: a :data:`TOOL_CONTENT_KEYS` value is never kept. Of the others, a
+    Fail closed: an :func:`is_tool_content` value is never kept. Of the others, a
     number, a boolean or null is kept; a value under a structural
     key (:data:`STRUCTURAL_KEYS`, :data:`SOURCE_PROMPT_KEYS`, ``gen_ai.usage.*``) is
     kept when it is a short string or a short list of short strings. Every other
     string, array or map is withheld, so a content attribute this mapping does not
     know yet is not stored by default.
     """
-    if key in TOOL_CONTENT_KEYS:
+    if is_tool_content(key):
         return False
     if _is_number_or_flag(value):
         return True
@@ -576,9 +586,9 @@ def describe(name: str, value: Any, digester: ContentDigester) -> dict[str, Any]
     """What a record keeps of a withheld value: its shape and its digest block.
 
     The labels :func:`summarize` finds are those of a message. A tool payload has
-    none, so of a :data:`TOOL_CONTENT_KEYS` value only type and size are kept.
+    none, so of an :func:`is_tool_content` value only type and size are kept.
     """
     shape = summarize(value)
-    if name in TOOL_CONTENT_KEYS:
+    if is_tool_content(name):
         shape = {key: shape[key] for key in _SIZE_KEYS if key in shape}
     return {**shape, "digest": digester.block(name, value)}

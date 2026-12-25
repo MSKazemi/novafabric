@@ -34,7 +34,7 @@ import { AboutVersions, VersionNotice } from '@/components/dashboard/VersionDiag
 import KeyboardHelp from '@/components/ui/KeyboardHelp';
 
 const ALL = Object.keys(CAPABILITY_LABELS);
-const FLAGGED = ['topology', 'topology_live'];
+const FLAGGED = Object.keys(FLAG_HINTS);
 const ALWAYS = ALL.filter((c) => !FLAGGED.includes(c));
 
 function info(over: Record<string, unknown> = {}) {
@@ -117,6 +117,15 @@ describe('diagnoseContract', () => {
     expect(d.status).toBe('compatible');
   });
 
+  it('a server started with --console-read is not a newer one', () => {
+    const reads = ALL.filter((c) => c.startsWith('console_read_'));
+    expect(reads).toHaveLength(12);
+    const d = diagnoseContract(ok({ capabilities: [...ALWAYS, ...reads] }));
+    expect(d.unknownToDashboard).toEqual([]);
+    expect(d.status).toBe('compatible');
+    expect(shouldNotify(d)).toBe(false);
+  });
+
   it('a missing capability makes the server older and names it', () => {
     const d = diagnoseContract(ok({ capabilities: ALWAYS.filter((c) => c !== 'replay_workspace') }));
     expect(d.status).toBe('server-older');
@@ -132,13 +141,14 @@ describe('diagnoseContract', () => {
     // What novafabric 0.122.0 (contract 1.7) reports: it serves the routes the six
     // names of contract 1.9 stand for, and has no name for them.
     const named = ALWAYS.filter((c) => CAPABILITY_SINCE[c] !== '1.9');
-    const d = diagnoseContract(ok({ api_contract: '1.7', capabilities: named }));
+    const old = { api_contract: '1.7', flag_dependent: ['topology', 'topology_live'] };
+    const d = diagnoseContract(ok({ ...old, capabilities: named }));
     expect(d.status).toBe('server-older');
     expect(d.missing).toEqual([]);
-    expect(d.unreported).toEqual(ALWAYS.filter((c) => CAPABILITY_SINCE[c] === '1.9'));
-    expect(d.unreported).toHaveLength(6);
+    expect(d.unreported).toEqual(ALL.filter((c) => CAPABILITY_SINCE[c] === '1.9'));
+    expect(d.unreported).toHaveLength(18);
     // A name its contract does know is still missing.
-    const less = diagnoseContract(ok({ api_contract: '1.7', capabilities: named.filter((c) => c !== 'holds') }));
+    const less = diagnoseContract(ok({ ...old, capabilities: named.filter((c) => c !== 'holds') }));
     expect(less.missing).toEqual(['holds']);
     // And a server of this contract cannot be excused.
     expect(diagnoseContract(ok({ capabilities: named })).missing).toHaveLength(6);

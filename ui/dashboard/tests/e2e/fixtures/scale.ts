@@ -8,7 +8,8 @@
  * from a real capsule. The server is mocked with Playwright route
  * interception (see `fixtures/dashboard.ts`), so no `nova serve` runs.
  *
- * Measurements are counts and bytes, never wall-clock times:
+ * The measurements in this file are counts and bytes, never wall-clock times (those are in
+ * `interaction.ts`, and have no budget):
  * - mounted DOM elements, read from the live document;
  * - JS heap, DOM node and event-listener counts, read through the Chrome
  *   DevTools Protocol (`Performance.getMetrics`) right after a forced garbage
@@ -36,6 +37,7 @@ interface BudgetFile {
     runPageSize: number;
     eventsInOneCapsule: number;
     navigationCycles: number;
+    interactionRepeats: number;
     lineageNodeTotal: number;
     lineageEdgeLimit: number;
   };
@@ -69,9 +71,12 @@ export const BROWSER_BUDGET: BudgetFile = JSON.parse(
 
 const T0 = Date.UTC(2026, 10, 27, 10, 0, 0);
 
+/** Every seventh run of the synthetic population failed, the newest one included. */
+export const FAILED_EVERY = 7;
+
 /** One run of the synthetic population; index 0 is the newest. */
 export function scaleRun(i: number) {
-  const failed = i % 7 === 0;
+  const failed = i % FAILED_EVERY === 0;
   return {
     run_id: `run-${String(i).padStart(6, '0')}`,
     status: failed ? 'failure' : 'success',
@@ -93,14 +98,17 @@ export function scaleRun(i: number) {
  * keyset pages of `pageSize`, the cursor being the next offset, and the
  * approximate total on every page. A status-filtered query (the Run
  * Explorer's "Failed runs first" strip) gets an empty page: it is not what
- * this gate measures.
+ * the counts of this gate measure. With `failures`, `status=failure` is answered
+ * with the failed runs of the population, for a test that changes the filter.
  */
-export async function routeRunSearch(page: Page, total: number, pageSize: number): Promise<void> {
+export async function routeRunSearch(page: Page, total: number, pageSize: number, { failures = false } = {}): Promise<void> {
   await page.route(
     (url) => url.pathname === '/api/runs/search',
     (route) => {
       const url = new URL(route.request().url());
-      if (url.searchParams.get('status')) {
+      const status = url.searchParams.get('status');
+      const onlyFailed = failures && status === 'failure';
+      if (status && !onlyFailed) {
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -108,13 +116,15 @@ export async function routeRunSearch(page: Page, total: number, pageSize: number
         });
       }
       const offset = Number(url.searchParams.get('cursor') ?? '0') || 0;
-      const end = Math.min(offset + pageSize, total);
+      const step = onlyFailed ? FAILED_EVERY : 1;
+      const matching = Math.ceil(total / step);
+      const end = Math.min(offset + pageSize, matching);
       const items = [];
-      for (let i = offset; i < end; i++) items.push(scaleRun(i));
+      for (let i = offset; i < end; i++) items.push(scaleRun(i * step));
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ items, next_cursor: end < total ? String(end) : null, total_approx: total }),
+        body: JSON.stringify({ items, next_cursor: end < matching ? String(end) : null, total_approx: matching }),
       });
     },
   );

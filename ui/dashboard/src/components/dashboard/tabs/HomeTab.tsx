@@ -1,7 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api, getConnection, type CostAggregate, type RunSummary } from '../../../lib/api';
+import { isRefusal } from '../../../lib/freshness';
+import { useAnswerOrder } from '../../../lib/useOutage';
 import { authedFetch } from '../../../lib/authedFetch';
+import { isValidRunId } from '../../../lib/investigationContext';
 import { RESUME_KEY } from '../../../lib/signOutMemory';
 import { relativeTime } from '../../../lib/time';
 import { usePolling } from '../../../lib/usePolling';
@@ -9,6 +12,8 @@ import type { Tab } from '../Sidebar';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityStale, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
 import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
+import StatusMark, { type StatusTone } from '../../ui/primitives/StatusMark';
+import { toneFor } from '../../ui/primitives/StatusPill';
 
 // ── System Health types ───────────────────────────────────────────────
 
@@ -59,6 +64,36 @@ export function writeResumeItem(item: ResumeItem): void {
     const updated = [{ ...item, ts: new Date().toISOString() }, ...existing].slice(0, 3);
     localStorage.setItem(RESUME_KEY, JSON.stringify(updated));
   } catch { /* ignore */ }
+}
+
+// ── Return to the run that was opened ─────────────────────────────────
+
+/** `history.state` key: the run opened from the Home entry, so Back can focus its button. */
+const HOME_RUN_STATE_KEY = 'novafabricHomeRun';
+
+function historyState(): Record<string, unknown> {
+  const state: unknown = window.history.state;
+  return state && typeof state === 'object' ? (state as Record<string, unknown>) : {};
+}
+
+function readReturnRun(): string | null {
+  const value = historyState()[HOME_RUN_STATE_KEY];
+  return typeof value === 'string' ? value : null;
+}
+
+/** Note in the current entry which run is about to be opened; null removes the note. */
+function writeReturnRun(runId: string | null): void {
+  const { [HOME_RUN_STATE_KEY]: previous, ...rest } = historyState();
+  if (runId === null && previous === undefined) return;
+  window.history.replaceState(
+    runId === null ? rest : { ...rest, [HOME_RUN_STATE_KEY]: runId }, '', window.location.href,
+  );
+}
+
+/** Focus is nowhere the user chose: on the page, on the main region or on a removed element. */
+function focusIsFree(): boolean {
+  const active = document.activeElement;
+  return !active || active === document.body || !active.isConnected || active.id === 'main-content';
 }
 
 // ── Sub-components ────────────────────────────────────────────────────
@@ -119,10 +154,17 @@ function JourneyCard({
   );
 }
 
-function ActivityRow({ run }: { run: RunSummary }) {
+const STATUS_CHIP: Record<StatusTone, string> = {
+  success: 'bg-[var(--color-success-tint)] text-[var(--color-status-success)]',
+  failure: 'bg-[var(--color-danger-tint)] text-[var(--color-status-failure)]',
+  pending: 'bg-[var(--color-pending-tint)] text-[var(--color-status-pending)]',
+  neutral: 'bg-[var(--color-faint-tint)] text-[var(--color-text-faint)]',
+};
+
+function ActivityRow({ run, onOpen }: { run: RunSummary; onOpen?: (runId: string) => void }) {
   // #273: a capture that stopped part way is not a success, whatever status it recorded.
   const incomplete = run.capture_incomplete === true;
-  const ok = run.status === 'success' && !incomplete;
+  const tone = incomplete ? 'pending' : toneFor(run.status);
   const relTime = run.created_at
     ? (() => {
         const ms = Date.now() - new Date(run.created_at).getTime();
@@ -135,27 +177,31 @@ function ActivityRow({ run }: { run: RunSummary }) {
 
   return (
     <div className="flex items-center gap-2.5 px-4 py-2.5 border-b border-[var(--color-border)] last:border-0 text-xs">
-      <span
-        aria-hidden="true"
-        className={clsx(
-          'w-1.5 h-1.5 rounded-full shrink-0',
-          ok ? 'bg-[var(--color-status-success)]' : incomplete ? 'bg-[var(--color-status-pending)]' : 'bg-[var(--color-status-failure)]',
-        )}
-      />
+      <StatusMark tone={tone} />
       <span className="flex-1 min-w-0 font-mono text-[var(--color-text-muted)] truncate" title={run.command.join(' ')}>
         {run.command.join(' ')}
       </span>
       <span className="shrink-0 text-[var(--color-text-faint)]">{relTime}</span>
       <span className={clsx(
         'shrink-0 text-[9px] uppercase tracking-wider px-1.5 py-px rounded',
-        ok
-          ? 'bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] text-[var(--color-status-success)]'
-          : incomplete
-            ? 'bg-[color-mix(in_oklab,var(--color-status-pending)_12%,transparent)] text-[var(--color-status-pending)]'
-            : 'bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)]',
+        STATUS_CHIP[tone],
       )} title={incomplete ? `Capture incomplete; recorded status: ${run.status ?? 'none'}` : undefined}>
         {incomplete ? 'capture incomplete' : (run.status ?? '—')}
       </span>
+      {onOpen && (isValidRunId(run.run_id) ? (
+        // Named by the run ID, never the command: commands can repeat and can hold secrets.
+        <button
+          type="button"
+          data-open-run={run.run_id}
+          aria-label={`Open run ${run.run_id}, ${incomplete ? 'capture incomplete' : (run.status ?? 'status unknown')}`}
+          onClick={() => onOpen(run.run_id)}
+          className="shrink-0 min-h-6 px-2 rounded border border-[var(--color-border)] text-[10px] text-[var(--color-accent)] hover:border-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
+        >
+          Open
+        </button>
+      ) : (
+        <span className="shrink-0 text-[10px] text-[var(--color-text-faint)]">no usable run ID</span>
+      ))}
     </div>
   );
 }
@@ -269,7 +315,11 @@ const isStale = (ts: string | undefined) => ts ? Date.now() - new Date(ts).getTi
 
 // ── Main component ────────────────────────────────────────────────────
 
-export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void }) {
+export default function HomeTab({ onNavigate, onOpenRun }: {
+  onNavigate: (tab: Tab) => void;
+  /** Open exactly this run. Without it the recent rows are plain text. */
+  onOpenRun?: (runId: string) => void;
+}) {
   const [counts, setCounts] = useState<HomeCounts | null>(null);
   const [recentRuns, setRecentRuns] = useState<RunSummary[]>([]);
   const [resumeItems] = useState<ResumeItem[]>(readResume);
@@ -285,13 +335,25 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   const [healthTry, setHealthTry] = useState(0);
   const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null; costAtLeast: boolean; callsAtLeast: boolean; unchecked: boolean } | null>(null);
 
+  // The run whose button should have the focus: the one opened before Back, or
+  // the one focused when a refresh replaces the list.
+  const returnTo = useRef<string | null>(readReturnRun());
+  const activityRef = useRef<HTMLDivElement>(null);
+  const activityHeadingRef = useRef<HTMLHeadingElement>(null);
+
+  const inOrder = useAnswerOrder();
   const load = useCallback(async () => {
+    const take = inOrder();
     setError(null);
     try {
       const [statsRes, runsRes] = await Promise.all([
         api.getStats(),
         api.listRuns({ limit: 10 }),
       ]);
+      if (!take()) return;
+      setError(null);
+      const focused = (document.activeElement as HTMLElement | null)?.dataset.openRun;
+      if (focused !== undefined) returnTo.current = focused;
       setCounts({
         totalRuns: statsRes.run_count,
         failedRuns: statsRes.failed_run_count,
@@ -306,9 +368,32 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
       });
       setRecentRuns(runsRes.runs);
     } catch (e) {
+      if (!take()) return;
+      // A refusal (401, 403): what was shown before may no longer be read, so it goes.
+      if (isRefusal(e)) {
+        setCounts(null);
+        setRecentRuns([]);
+      }
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [inOrder]);
+
+  // After a list arrives, or cannot be read: give the focus back to that run's
+  // button, or to the section heading when the run is no longer listed.
+  useEffect(() => {
+    const runId = returnTo.current;
+    if (runId === null || (counts === null && error === null)) return;
+    returnTo.current = null;
+    writeReturnRun(null);
+    const button = Array.from(activityRef.current?.querySelectorAll<HTMLElement>('[data-open-run]') ?? [])
+      .find((el) => el.dataset.openRun === runId);
+    if (button !== document.activeElement && focusIsFree()) (button ?? activityHeadingRef.current)?.focus();
+  }, [recentRuns, counts, error]);
+
+  const openRun = onOpenRun && ((runId: string) => {
+    writeReturnRun(runId);
+    onOpenRun(runId);
+  });
 
   // Initial load on mount; recurring poll pauses while the tab is hidden.
   useEffect(() => { load(); }, [load]);
@@ -339,7 +424,10 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           examined: data.truncated ? data.bundles.length : total,
         });
       })
-      .catch((e) => setEvidenceError(e instanceof Error ? e.message : String(e)));
+      .catch((e) => {
+        if (isRefusal(e)) setEvidenceCount(null);
+        setEvidenceError(e instanceof Error ? e.message : String(e));
+      });
   }, [skipEvidence, evidenceTry]);
 
   // 7-day cost summary from ClickHouse (graceful no-op when not configured)
@@ -515,7 +603,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
             ]}
             cta="Go to Cost"
             onClick={() => onNavigate('cost')}
-            accentClass="bg-gradient-to-r from-green-600 to-emerald-500"
+            accentClass="bg-gradient-to-r from-[var(--color-edge-attested-by)] to-[var(--color-edge-evaluated-by)]"
           />
         )}
       </div>
@@ -542,9 +630,15 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
       {/* Bottom row: activity + resume */}
       <div className="grid gap-3 lg:grid-cols-2">
         {/* Recent activity */}
-        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
+        <div ref={activityRef} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
           <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--color-border)]">
-            <h2 className="text-xs font-semibold text-[var(--color-text-muted)]">Recent Activity</h2>
+            <h2
+              ref={activityHeadingRef}
+              tabIndex={-1}
+              className="text-xs font-semibold text-[var(--color-text-muted)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
+            >
+              Recent Activity
+            </h2>
             <button
               onClick={() => onNavigate('runs')}
               className="text-[10px] text-[var(--color-accent)] hover:underline"
@@ -553,7 +647,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
             </button>
           </div>
           {recentRuns.length > 0
-            ? recentRuns.map((r) => <ActivityRow key={r.run_id} run={r} />)
+            ? recentRuns.map((r, i) => <ActivityRow key={r.run_id ?? i} run={r} onOpen={openRun} />)
             : (
               <p className="px-4 py-6 text-xs text-[var(--color-text-faint)]">
                 {counts ? 'No runs yet.' : error ? 'Recent runs could not be loaded, so whether there are any is unknown.' : 'Loading…'}
@@ -582,7 +676,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
                     <span aria-hidden="true" className="text-base shrink-0">{item.icon}</span>
                     <div className="flex-1 min-w-0">
                       <div className="text-xs font-medium text-[var(--color-text-muted)] truncate">{item.label}</div>
-                      <div className="text-[10px] text-[var(--color-text-faint)] truncate">{item.meta}</div>
+                      <div className="text-[10px] text-[var(--color-text-faint)] truncate">{isStale(item.ts) && 'may be stale · '}{item.meta}</div>
                     </div>
                     <span aria-hidden="true" className="text-[var(--color-text-faint)] shrink-0">→</span>
                   </button>

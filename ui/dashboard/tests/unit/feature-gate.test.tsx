@@ -49,13 +49,13 @@ import {
   ENABLE_FLAG,
   FEATURE_CAPABILITY,
   HOLD_MAX_MS,
-  TAB_CAPABILITY,
   capabilityState,
   primeCapabilities,
   resetCapabilityStore,
   unavailableProps,
   type GatedFeature,
 } from '@/lib/featureGate';
+import { TAB_CAPABILITY } from '@/lib/tabRegistry';
 import { resetExtrasCache } from '@/lib/capabilities';
 import CapabilityGate, { TabCapabilityGate } from '@/components/ui/CapabilityGate';
 import TopologyLauncher, { requestTopology } from '@/components/dashboard/TopologyLauncher';

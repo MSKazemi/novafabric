@@ -3819,6 +3819,7 @@ all = [
     { name = "signxml" },
     { name = "sigstore" },
     { name = "sqlalchemy" },
+    { name = "urllib3" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "watchdog" },
     { name = "weasyprint" },
@@ -3883,6 +3884,7 @@ scale = [
     { name = "nats-py" },
     { name = "pyarrow" },
     { name = "pyiceberg" },
+    { name = "urllib3" },
 ]
 scale-kg = [
     { name = "cachetools" },
@@ -3939,6 +3941,7 @@ worm-gcs = [
 ]
 worm-s3 = [
     { name = "boto3" },
+    { name = "urllib3" },
 ]
 
 [package.dev-dependencies]
@@ -4050,6 +4053,8 @@ requires-dist = [
     { name = "sigstore", marker = "extra == 'sigstore'", specifier = ">=4.5.0" },
     { name = "sqlalchemy", marker = "extra == 'server'", specifier = ">=2.0" },
     { name = "typer", specifier = ">=0.27.1,<0.30" },
+    { name = "urllib3", marker = "extra == 'scale'", specifier = ">=2.3" },
+    { name = "urllib3", marker = "extra == 'worm-s3'", specifier = ">=2.3" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'serve'", specifier = ">=0.52.1" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.52.1" },
     { name = "watchdog", marker = "extra == 'watch'", specifier = ">=4.0.0" },

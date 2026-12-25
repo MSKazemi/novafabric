@@ -2,7 +2,7 @@
 
 [Architecture, as built](README.md) › Deployment topologies
 
-> Verified against code on 2026-11-27.
+> Verified against code on 2026-11-27; server, object storage and collector statements were updated on 2026-12-24.
 
 > **Local-first now. Distributed-ready always. Cluster-scale later.**
 
@@ -22,7 +22,8 @@ flowchart LR
     subgraph S["Server · experimental"]
         SV["nova server start<br/>FastAPI /v0"] --> SM[("registry.db<br/>SQLite")]
         SV -. "schema check only today" .-> SP2[("Postgres<br/>opt-in")]
-        SV --> SC[("capsule directory")]
+        SV --> SC[("capsule store<br/>directory, or S3 opt-in")]
+        SV -. "mocked replay: off by default" .-> SB["sandboxed command"]
     end
     subgraph C["Cluster-scale · experimental, partial"]
         CN["compute node<br/>nova capture --emit-spool"] --> SP[("node spool")]
@@ -45,7 +46,7 @@ This is the default and needs no setup beyond installing the package.
 | Home directory | `NOVAFABRIC_HOME`, default `~/.novafabric` | `_paths.py:nova_home` |
 | Capsules | `$NOVAFABRIC_HOME/capsules/<ULID>/` (or `NOVAFABRIC_CAPSULE_DIR`) | `_paths.py:default_capsule_dir` |
 | Registry and lineage index | `$NOVAFABRIC_HOME/registry.db`, SQLite in WAL mode (or `NOVAFABRIC_DB_PATH`) | `_paths.py:registry_db_path`, `registry/store.py` |
-| Runners | `local` (default), `docker`; `slurm` and `kubernetes` work today; `lsf` and `pbs` are experimental | `runners/_registry.py` |
+| Runners | `local` (default) works today; `docker`, `kubernetes`, `slurm`, `lsf` and `pbs` are experimental | `runners/_registry.py` |
 | Warm capture daemon | Opt-in on Linux, to cut per-run startup time | experimental; see [warm-capture-daemon.md](../warm-capture-daemon.md) |
 | Dashboard | `nova serve --experimental` binds to `127.0.0.1:4321`, requires a session token on every route, and is single-tenant | experimental; `serve/app.py`, see [dashboard.md](../dashboard.md) |
 
@@ -58,27 +59,29 @@ contacted only if `tsa_url` or `tsa_urls` is configured (see
 
 `nova server start` (`cli/server.py`) runs uvicorn with the FastAPI app from
 `server/app.py:create_app`. The API routes are under `/v0`; the exceptions are
-`/health`, `/metrics`, `/.well-known/mcp.json` and SCIM at `/scim/v2`. The default
+`/health`, `/livez`, `/readyz`, `/metrics`, `/.well-known/mcp.json`,
+`/openapi.json`, `/docs` and SCIM at `/scim/v2`. The default
 bind is `127.0.0.1:7433`. `--workers N` runs several worker processes and requires
 `--backend postgres`; with the SQLite metadata store it exits 2 (`cli/server.py`).
 
 | Component | As built | Maturity |
 |---|---|---|
-| Authentication | OIDC/JWKS when configured. Otherwise an auto-generated local bearer token. `--insecure-no-auth` is an explicit opt-out. | experimental |
+| Authentication | API keys; offline Ed25519 service-account tokens when an offline key is configured (revocable); then OIDC/JWKS when configured, otherwise an auto-generated local bearer token. `--insecure-no-auth` is an explicit opt-out ([request guards](server-data-plane.md#before-a-route-runs)). | experimental |
 | Authorization | RBAC, and API keys via `nova server api-key create / list / revoke / rotate` | experimental |
 | Identity provisioning | SCIM, and SAML behind an opt-in | experimental / partial |
 | Metadata store | SQLite (the `nova server start` default, `server/config.py:ServerConfig.backend`) or Postgres via `--backend postgres`; Postgres applies row-level security per transaction (`metadata_store/postgres.py`, `metadata_store/rls.py`). The packaged Compose file sets `postgres` (`deploy/docker/docker-compose.yml`). Whatever the backend, the `/v0` routes keep runs, assets, lineage and access data in the SQLite `registry.db`, which every worker writes (`server/deps.py:get_db_path`), and an upload adds no metadata-store row ([what is stored where](../ops/server-deployment.md#what-is-stored-where)) | experimental |
 | Capsule bytes | A filesystem directory on the server (`server/deps.py:get_capsule_dir`), filled by `POST /v0/capsules` (`server/ingest.py`) or by indexing a directory. Opt-in: an S3-compatible bucket for upload, get, list, evidence export and seal verification (`server/s3_capsule_store.py`, [S3 capsule store](../ops/server-deployment.md#s3-capsule-store-experimental)) | experimental |
 | Tenancy | **Single-tenant today.** The server refuses to start with more than one organization unless the operator explicitly accepts a shared capsule store (`server/config.py`). | experimental |
-| Packaging | `deploy/docker/` (Compose defaults to `nova serve`; `NOVA_MODE=server` selects the API server) and `deploy/helm/novafabric` (Helm defaults to authenticated `server` mode) | experimental |
+| Replay | `mocked` replay runs a capsule's recorded command on the server host: off by default, `admin` only, sandboxed ([server replay](server-data-plane.md#replay-on-the-server)) | experimental |
+| Packaging | `deploy/docker/` (Compose defaults to `nova serve`; `NOVA_MODE=server` selects the API server) and `deploy/helm/novafabric` (Helm defaults to authenticated `server` mode). Also shipped: `deploy/ansible/` (server under systemd on one host), `deploy/iac/` (OpenTofu templates for one server host) and `deploy/docker/release/` (single-host Compose bundle) | experimental |
 
 **Object storage.** `object_capsule_store/` implements an S3-compatible,
 content-addressed capsule store with a write-once put protocol. Backends: S3,
 MinIO, Ceph RGW, Azure Blob, GCS (`object_capsule_store/worm/gcs.py`, selectable
 as `gcs` in `object_capsule_store/backend_router.py`), and an in-memory `local`
 backend for tests. It is used today by backup, batch
-export and import, and rebuild. It is **not** wired into the server's capsule
-routes; the library is experimental. The server's opt-in
+export and import, rebuild, and the storage views of `nova serve`. It is **not**
+wired into the server's capsule routes; the library is experimental. The server's opt-in
 [S3 capsule store](../ops/server-deployment.md#s3-capsule-store-experimental) is
 a separate, smaller module (`server/s3_capsule_store.py`).
 
@@ -93,7 +96,7 @@ or graph.** They append to a local spool, and something else ingests it.
 | 2 | Node spool | `$NOVAFABRIC_HOME/spool` (or `NOVAFABRIC_SPOOL_DIR`) on the Python side; the Go forwarder has no default and exits 2 without `--spool` or `NOVAFABRIC_SPOOL_DIR`. It uses the Go `libnovaspool` when present (segments, checkpoints, dead-letter queue), otherwise a pure-Python fallback (`collector_cffi/spool.py`). | experimental |
 | 3 | `novafabric-spool-forwarder` (Go) | Drains the spool to the NATS JetStream stream `NOVA_EVIDENCE` on `nova.evidence.<run_id>` (`collector/cmd/novafabric-spool-forwarder/`) | experimental |
 | 4 | Consumers | `nova lineage consume` writes lineage edges into Kuzu (`--kuzu-path`, `cli/lineage_consume.py`). Its default subject is `novafabric.lineage.>`, which nothing in NovaFabric publishes to: the operator supplies a publisher, and feeding it from `nova.evidence.>` is not proven end to end; the evidence-fabric NATS consumer feeds an accumulator, an in-memory DuckDB one unless another (such as ClickHouse) is passed in (`evidence_fabric/nats_consumer.py`) | experimental |
-| — | Python collector app | `collector_app/app.py`: `POST /capsule` into an in-memory DuckDB accumulator, or ClickHouse when `NOVA_CLICKHOUSE_URL` is set; `GET /health` | experimental |
+| — | Python collector app | `collector_app/app.py`: `POST /capsule` into an in-memory DuckDB accumulator, or ClickHouse when `NOVA_CLICKHOUSE_URL` is set; `GET /health`. With `NOVA_COLLECTOR_TOKEN` set, every upload needs it in `X-Nova-Token`; without it only a caller that looks local is served, so set it behind any proxy | experimental |
 | — | `novafabric-verifier` (Go) | Offline check of NovaSeal Ed25519 batch signatures (`collector/cmd/novafabric-verifier/`) | experimental |
 | — | OTel collector with the NovaSeal processor | A custom build via the OpenTelemetry Collector Builder (`collector/ocb/builder-config.yaml`) | experimental |
 | — | HPC hub (central signing) | The binary exists in `collector/cmd/novafabric-hpc-hub/`, but it is a stub that exits with "not implemented"; the signing pipeline is not written. See `deploy/hpc/README.md`. | **future design** |

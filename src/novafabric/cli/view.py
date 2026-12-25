@@ -44,6 +44,7 @@ from novafabric.views import (
     save_view,
     slugify_view_name,
     view_hash,
+    view_summary,
 )
 from novafabric.views.store import resolve_view_file
 
@@ -387,20 +388,7 @@ def list_cmd(
     for warning in warnings:
         typer.echo(f"Warning: skipped unreadable view: {warning}", err=True)
     if json_output:
-        typer.echo(
-            json.dumps(
-                [
-                    {
-                        "view_id": v.view_id,
-                        "name": v.name,
-                        "description": v.description,
-                        "tags": v.tags or [],
-                        "view_hash": view_hash(v),
-                    }
-                    for v in views
-                ]
-            )
-        )
+        typer.echo(json.dumps([view_summary(v) for v in views]))
         return
     if not views:
         typer.echo("(no views)")

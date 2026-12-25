@@ -14,9 +14,11 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections.abc import Callable
-from typing import Any
+from os.path import commonprefix
+from typing import Any, Final
 from urllib.parse import unquote
 
+from novafabric._dsn import password_keyword_spans, url_credential_spans
 from novafabric._percent_names import decode_parameter_names
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
@@ -292,6 +294,9 @@ _NEXT_PARAM_RE = re.compile(r"(?:&(?:amp;)?|\\u0026)[A-Za-z0-9_.%\[\]\-]{1,128}+
 _NESTED_VALUE_RE = re.compile(
     r"""(?!')(?:[^&#\s"'\\]|\\(?!u0026)|""" + _inner_apostrophe("&#") + ")++"
 )
+#: Where such a value may stop, and the apostrophe it may pass: for :func:`_value_ends`.
+_VALUE_STOP_RE = re.compile(r"""[&#\s"']|\\(?=u0026)""")
+_VALUE_APOSTROPHE_RE = re.compile(_inner_apostrophe("&#"))
 
 #: Ruleset v19 — the parts of percent-encoded text, each escape encoded any number of times
 #: (``%26``, ``%2526``): a parameter separator, or a run of name characters and the ``=``
@@ -355,6 +360,32 @@ _FLAG_VALUE_RE = re.compile(
     r"""(?:(["'])(?:(?<=")[^"\r\n]+|(?<=')[^'\r\n]+)|(?![-\[<"'])(?:[^\s"',;]|"""
     + _inner_apostrophe()
     + "){4,})",
+    re.IGNORECASE,
+)
+
+#: A flag with what stands before its value, and the two forms of the value, as
+#: :data:`_FLAG_VALUE_RE` reads them: for :func:`_flag_value_spans`.
+_FLAG_GAP_RE = re.compile(_SECRET_FLAG + r"""(?:["']\s*,\s*|[ \t]+)""", re.IGNORECASE)
+_QUOTED_VALUE_RE = re.compile(r"""(["'])(?:(?<=")[^"\r\n]+|(?<=')[^'\r\n]+)""")
+_VALUE_PIECE_RE = re.compile(r"""[^\s"',;]++|""" + _inner_apostrophe(), re.IGNORECASE)
+
+#: Flags and bare names whose value a record masks and a log line keeps: a log holds them
+#: too often, before words that are no secret.
+_RECORD_FLAG = r"(?<![A-Za-z0-9_\-])--(?:[A-Za-z0-9_]{1,32}-){0,4}(?:credentials?|auth|cookie)"
+#: A name that says on its own that the next word is its value, as a word of a command.
+RECORD_SECRET_WORD_RE = re.compile(
+    rf"{_RECORD_FLAG}|password|passwd|passphrase", re.IGNORECASE
+)
+_RECORD_FLAG_VALUE_RE = re.compile(
+    _RECORD_FLAG + r"""(?:["']\s*,\s*|[ \t]+|=)"""
+    r"""(?:"([^"\r\n]+)|'([^'\r\n]+)|(?![-\[<])([^\s"',;]{4,}))""",
+    re.IGNORECASE,
+)
+#: ``password hunter2``: quoted, or a word that no sentence holds, with a digit or a sign.
+_BARE_PASSWORD_RE = re.compile(
+    r"""(?<![\w.\-])(?:password|passwd|passphrase)[ \t]+"""
+    r"""(?:"([^"\r\n]+)|'([^'\r\n]+)"""
+    r"""|(?![-\[<])(?=[A-Za-z.?!():\-]*+[^A-Za-z.?!():\-\s"',;])([^\s"',;]{4,}))""",
     re.IGNORECASE,
 )
 
@@ -561,28 +592,67 @@ def _nested_name_is_secret(name: str, value_chars: int = CODE_MIN_CHARS) -> bool
     )
 
 
-def _opens_a_form_body(name: str, value: re.Match[str]) -> bool:
+def _value_ends(line: str) -> Callable[[int], int]:
+    """``end(start)``: where :data:`_NESTED_VALUE_RE` ends a value of *line* at *start*.
+
+    *start* itself when there is none. A value that a rule refuses does not end the
+    search inside it, so one long run can hold the start of many. Each place a value may
+    stop is found once, and each apostrophe is passed once, so asking for every one of
+    them costs time in proportion to the length of *line*.
+    """
+    stops: list[int] | None = None
+    ends: dict[int, int] = {}  # from an apostrophe that was passed
+
+    def end(start: int) -> int:
+        nonlocal stops
+        if line.startswith("'", start):
+            return start
+        if stops is None:
+            stops = [found.start() for found in _VALUE_STOP_RE.finditer(line)]
+        passed: list[int] = []
+        at = start
+        while True:
+            index = bisect_left(stops, at)
+            stop = stops[index] if index < len(stops) else len(line)
+            if stop in ends:
+                stop = ends[stop]
+                break
+            found = _VALUE_APOSTROPHE_RE.match(line, stop) if line.startswith("'", stop) else None
+            if found is None:
+                break
+            passed.append(stop)
+            at = found.end()
+        for apostrophe in passed:
+            ends[apostrophe] = stop
+        return stop
+
+    return end
+
+
+def _opens_a_form_body(name: str, line: str, start: int, end: int) -> bool:
     """Whether ``name=value``, with no separator before it, is a parameter and not code.
 
     Another parameter follows it, or the capture rule for a value after its name takes the
     value for a secret (``user[password]=hunter2x9``).
     """
-    if _NEXT_PARAM_RE.match(value.string, value.end()):
+    if _NEXT_PARAM_RE.match(line, end):
         return True
     # The rule looks at the first characters of a value only.
-    return bool(_NAMED_SECRET_RE.search(f"{innermost_name(name)}={value[0][:200]}"))
+    value = line[start : min(end, start + 200)]
+    return bool(_NAMED_SECRET_RE.search(f"{innermost_name(name)}={value}"))
 
 
 def _nested_spans(
     line: str,
     pattern: re.Pattern[str],
-    is_parameter: Callable[[str, re.Match[str]], bool] = lambda _name, _value: True,
+    is_parameter: Callable[[str, str, int, int], bool] = lambda _name, _line, _start, _end: True,
 ) -> list[tuple[int, int]]:
     """Where the value after each secret nested name *pattern* finds in *line* is.
 
     A value under another name is not skipped: it may hold a URL with a secret of its own.
     """
     spans: list[tuple[int, int]] = []
+    value_end = _value_ends(line)
     done = 0
     for match in pattern.finditer(line):
         if match.start() < done:
@@ -590,14 +660,15 @@ def _nested_spans(
         name = unquote(match[1])
         if not _nested_name_is_secret(name):
             continue
-        value = _NESTED_VALUE_RE.match(line, match.end())
+        start = match.end()
+        end = value_end(start)
         if (
-            value is not None
-            and _nested_name_is_secret(name, len(value[0]))
-            and is_parameter(match[1], value)
+            end > start
+            and _nested_name_is_secret(name, end - start)
+            and is_parameter(match[1], line, start, end)
         ):
-            done = value.end()
-            spans.append((match.end(), done))
+            done = end
+            spans.append((start, done))
     return spans
 
 
@@ -960,6 +1031,129 @@ def redact_line(line: str) -> str:
     return _VALUE_SECRET_RE.sub(REDACTED, line)
 
 
+#: Characters that print as nothing and can split a name such as ``password``.
+INVISIBLE: Final[dict[int, None]] = dict.fromkeys(
+    (  # Unicode's default-ignorable code points
+        0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810),
+        *range(0x200B, 0x2010), *range(0x202A, 0x202F), *range(0x2060, 0x2070), 0x3164,
+        *range(0xFE00, 0xFE10), 0xFEFF, 0xFFA0, *range(0xFFF0, 0xFFF9),
+        *range(0x1BCA0, 0x1BCA4), *range(0x1D173, 0x1D17B), *range(0xE0000, 0xE1000),
+    )
+)
+
+
+def mask_record_text(text: str, *, cut: bool = False) -> str:
+    """*text* for a record that is kept for good, such as an audit log.
+
+    It shows nothing that :func:`redact_line` masks, and masks more: every place a rule
+    finds in *text* itself, so that no rule reads what another has masked, the URL
+    passwords of :func:`~novafabric._dsn.url_credential_spans` and the values of
+    :func:`~novafabric._dsn.password_keyword_spans`. A text is also read without the
+    characters that print as nothing. *cut* says that *text* was cut off.
+    """
+    visible = text.translate(INVISIBLE)
+    if visible == text:
+        return _mask_record_line(text, cut)
+    as_written, as_read = _mask_record_line(text, cut), _mask_record_line(visible, cut)
+    if as_read == visible:
+        return as_written
+    if as_written == text or as_written.translate(INVISIBLE) == as_read:
+        return as_read
+    return REDACTED  # each way of reading it finds something the other does not
+
+
+def _mask_record_line(text: str, cut: bool) -> str:
+    """:func:`redact_line` of *text* and of *text* with the further finds masked, combined.
+
+    Each of the two can miss what the other finds. Where they differ, only their common
+    start and common end are kept, with one mark between: whatever either of them masks
+    is not shown.
+    """
+    theirs = redact_line(text)
+    written_out = decode_parameter_names(text, _names_a_secret)  # nothing is masked yet
+    spans = _record_spans(written_out, cut)
+    if not spans:
+        return theirs
+    ours = redact_line(_mask_spans(written_out, spans))
+    if ours == theirs:
+        return theirs
+    start = len(commonprefix([ours, theirs]))
+    most = min(len(ours), len(theirs)) - start  # the two ends do not overlap
+    end = min(len(commonprefix([ours[::-1], theirs[::-1]])), most)
+    return ours[:start] + REDACTED + ours[len(ours) - end :]
+
+
+def _record_spans(text: str, cut: bool) -> list[tuple[int, int]]:
+    """Where the rules find secrets, each reading *text* itself."""
+    spans = [
+        *url_credential_spans(text, cut=cut),
+        *password_keyword_spans(text, cut=cut),
+        *_named_spans(text),
+        *_nested_spans(text, _NESTED_PARAM_RE),
+        *_nested_spans(text, _ENCODED_NESTED_RE),
+        *_nested_spans(text, _BODY_NAME_RE, _opens_a_form_body),
+    ]
+    spans += [
+        (m.end(2) if m.group(2) else m.end(1), m.end()) for m in _HEADER_SECRET_RE.finditer(text)
+    ]
+    for after_group in (
+        _BEARER_RE,
+        _BASIC_RE,
+        _QUERY_SECRET_RE,
+        _CLI_USER_PASSWORD_RE,
+        _WEBHOOK_URL_RE,
+    ):
+        spans += [(m.end(1), m.end()) for m in after_group.finditer(text)]
+    spans += _flag_value_spans(text)
+    for named in (_RECORD_FLAG_VALUE_RE, _BARE_PASSWORD_RE):
+        spans += [m.span(m.lastindex) for m in named.finditer(text) if m.lastindex]
+    for before_at in (_URL_USERINFO_RE, _URL_TOKEN_RE):
+        spans += [(m.end(1), m.end() - 1) for m in before_at.finditer(text)]
+    for whole in (_JWT_RE, _VALUE_SECRET_RE, _PEM_ORPHAN_BODY_RE):
+        spans += [m.span() for m in whole.finditer(text)]
+    spans += [
+        (m.end(1), m.start(3) if m.group(3) else m.end()) for m in _PEM_BLOCK_RE.finditer(text)
+    ]
+    return [(start, end) for start, end in spans if end > start]
+
+
+def _flag_value_spans(text: str) -> list[tuple[int, int]]:
+    """The value after each secret flag, also a flag inside the value of the one before.
+
+    An apostrophe before a name and its separator takes them into a value, so one value can
+    run over every flag that follows (``x'--token y``). Where a value ends from a place is
+    worked out once, so that the time follows the length of *text*.
+    """
+    spans: list[tuple[int, int]] = []
+    #: From the start of a piece of a bare value: where the value ends, and its length, to 4.
+    ends: dict[int, tuple[int, int]] = {}
+    for flag in _SECRET_FLAG_RE.finditer(text):
+        gap = _FLAG_GAP_RE.match(text, flag.start())
+        if gap is None:
+            continue
+        start = gap.end()
+        if quoted := _QUOTED_VALUE_RE.match(text, start):
+            spans.append((quoted.end(1), quoted.end()))
+            continue
+        if text.startswith(("-", "[", "<", '"', "'"), start):
+            continue
+        walked: list[tuple[int, int]] = []
+        at = start
+        while at not in ends and (piece := _VALUE_PIECE_RE.match(text, at)):
+            # A run counts its characters. An apostrophe with what it takes is enough on its
+            # own: the pattern tries shorter readings of it to reach four, and the longest
+            # one, masked here, covers them.
+            walked.append((at, 4 if text[at] == "'" else piece.end() - at))
+            at = piece.end()
+        end, length = ends.get(at, (at, 0))
+        for at, more in reversed(walked):
+            length = min(length + more, 4)
+            ends[at] = (end, length)
+        if length >= 4:
+            spans.append((start, end))
+    return spans
+
+
 def redact_private_key_blocks(text: str) -> str:
     """Replace the body of every PEM private-key block in *text* (ruleset v5).
 
@@ -975,7 +1169,13 @@ def redact_private_key_blocks(text: str) -> str:
 
 
 #: An END line written by a logger, so after a timestamp or level prefix.
-_PREFIXED_PEM_END_RE = re.compile(r"\S.*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+_PEM_END_MARK_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+
+
+def _has_prefixed_pem_end(line: str) -> bool:
+    """Whether an END marker of *line* has something other than space before it."""
+    first = len(line) - len(line.lstrip())
+    return _PEM_END_MARK_RE.search(line, first + 1) is not None
 
 #: The last whitespace-separated token of a line, when it is base64.
 _LAST_BASE64_TOKEN_RE = re.compile(r"(?<!\S)([A-Za-z0-9+/]+={0,2})[ \t\r]*$")
@@ -1007,7 +1207,7 @@ def _redact_prefixed_orphan_body(text: str) -> str:
         return text
     lines = text.split("\n")
     for end in range(len(lines)):
-        if not _PREFIXED_PEM_END_RE.search(lines[end]) or lines[end].startswith("-----END "):
+        if not _has_prefixed_pem_end(lines[end]) or lines[end].startswith("-----END "):
             continue
         for k in range(end - 1, -1, -1):
             match = _LAST_BASE64_TOKEN_RE.search(lines[k])

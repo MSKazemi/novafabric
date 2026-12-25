@@ -127,6 +127,93 @@ def test_a_docs_change_runs_all_of_tests_docs_and_every_test_naming_it(selected)
     assert "tests/cli/test_unrelated.py" not in tests, "'docs' matched inside an unrelated word"
 
 
+@pytest.mark.parametrize(
+    ("source", "named"),
+    [
+        ('REPO / "docs"', True),
+        ("REPO / 'docs'", True),
+        ("""mixed = "docs' and 'docs" """, True),
+        ('glob("docs/*.md")', True),
+        ('p = "docs/tutorials"', True),
+        ('p = "elsewhere/feature-tour.md"', True),
+        ("documentation docstring dockets", False),
+        ('"mydocs" docs', False),
+    ],
+)
+def test_each_way_of_naming_a_changed_path_is_recognised(
+    testsel, source: str, named: bool
+) -> None:
+    texts = {"tests/x/test_one.py": source, "tests/x/test_other.py": "nothing"}
+    paths = ["docs/tutorials/feature-tour.md", "README.md"]
+    assert testsel._mentioning(paths, texts) == ({"tests/x/test_one.py"} if named else set())
+
+
+def test_the_index_holds_each_test_files_whole_closure(
+    testsel, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two test files that share an import must both get everything it reaches."""
+    root = tmp_path.resolve()
+    src, tests = root / "src" / "novafabric", root / "tests"
+    for rel, body in {
+        "a.py": "import novafabric.b\n",
+        "b.py": "from novafabric import c\n",
+        "c.py": "",
+        "d.py": "",
+    }.items():
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_text(body, encoding="utf-8")
+    tests.mkdir()
+    (tests / "test_one.py").write_text("import novafabric.a\n", encoding="utf-8")
+    (tests / "test_two.py").write_text(
+        "import novafabric.a\nfrom novafabric.d import Symbol\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(testsel, "REPO", root)
+    monkeypatch.setattr(testsel, "SRC", src)
+    monkeypatch.setattr(testsel, "TESTS", tests)
+
+    chain = ["novafabric", "novafabric.a", "novafabric.b", "novafabric.c"]
+    assert testsel.build_index() == {
+        "tests/test_one.py": chain,
+        "tests/test_two.py": sorted([*chain, "novafabric.d", "novafabric.d.Symbol"]),
+    }
+
+
+def test_an_import_is_found_in_every_kind_of_block(testsel, tmp_path: pathlib.Path) -> None:
+    source = """
+import novafabric.a0
+def f():
+    from novafabric import a1
+class C:
+    async def g(self):
+        with x:
+            import novafabric.a2
+if x:
+    pass
+else:
+    import novafabric.a3
+for _ in x:
+    while x:
+        import novafabric.a4
+    else:
+        import novafabric.a5
+try:
+    import novafabric.a6
+except E:
+    import novafabric.a7
+else:
+    import novafabric.a8
+finally:
+    import novafabric.a9
+match x:
+    case 1:
+        import novafabric.b0
+"""
+    path = tmp_path / "m.py"
+    path.write_text(source, encoding="utf-8")
+    found = testsel._imported_modules(path) - {"novafabric"}
+    assert found == {f"novafabric.a{i}" for i in range(10)} | {"novafabric.b0"}
+
+
 def test_the_docs_tier_leaves_out_what_make_test_fast_leaves_out(selected) -> None:
     _, tests, _ = selected(["docs/tutorials/feature-tour.md"])
     assert "tests/integration/test_names_tour.py" not in tests, "tests/integration is CI-only"
@@ -227,7 +314,11 @@ def test_gate_mode_prints_a_known_tier_first(testsel) -> None:
         capture_output=True,
         text=True,
         check=False,
-        timeout=180,
+        # The selector parses every source and test file of the real tree. Measured
+        # 2026-12-25, alone, at load 29-35: 64-81 s of wall clock; 137 s before the selector
+        # was made cheaper. Inside a gate it shares the machine with every other test worker, and
+        # 180 s was not enough there.
+        timeout=600,
     )
     if out.returncode != 0 and "No such file" in out.stderr:
         pytest.skip("no .venv in this tree")

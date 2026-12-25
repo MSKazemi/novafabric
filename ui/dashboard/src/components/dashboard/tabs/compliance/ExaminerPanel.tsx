@@ -3,6 +3,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 
 // ---------- Examiner Export panel ----------
 
@@ -13,6 +14,25 @@ const EXAMINER_FORMATS = [
 ] as const;
 
 type ExaminerFormat = typeof EXAMINER_FORMATS[number]['value'];
+
+/** Each format is its own command with its own options. PCCP compares the run with itself, as the button does. */
+export function examinerLine(format: ExaminerFormat, runId: string): string {
+  const run = orPlaceholder(runId, 'run_id');
+  const store = placeholder('capsules_dir');
+  if (format === 'bagit') {
+    return novaCommand('nova export-examiner bagit', {
+      args: [run], options: [['--data-dir', placeholder('capsule_dir')], ['--output-dir', './out']],
+    });
+  }
+  if (format === 'pccp') {
+    return novaCommand('nova export-examiner pccp', {
+      options: [['--baseline', run], ['--proposed', run], ['--data-dir', store], ['--output', './out/pccp.json']],
+    });
+  }
+  return novaCommand('nova export-examiner iso42001', {
+    options: [['--data-dir', store], ['--period', { literal: '<YYYY-MM-DD>/<YYYY-MM-DD>' }], ['--output', './out/iso42001.zip']],
+  });
+}
 
 export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
   const [runId, setRunId] = useState('');
@@ -42,7 +62,7 @@ export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
     }
   }, [runId, format]);
 
-  const cliCmd = `nova export-examiner ${format} ${runId || '<capsule_dir>'} --output ./out/${runId || 'capsule'}-${format}.zip`;
+  const cliCmd = examinerLine(format, runId.trim());
   const selectedFmt = EXAMINER_FORMATS.find(f => f.value === format);
 
   return (
@@ -91,7 +111,7 @@ export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
         <button
           onClick={run}
           disabled={loading || !runId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
         >
           {loading ? '…' : 'Export'}
         </button>

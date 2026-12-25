@@ -50,4 +50,15 @@ describe('ProposalsPanel decision', () => {
     const verify = screen.getByRole('button', { name: 'Verify SoD chain' }) as HTMLButtonElement;
     expect(verify.disabled).toBe(!hasApproval);
   });
+
+  it('a failed read is not "no proposals" for the capsule read before it', async () => {
+    sealListProposals.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('scope read required'));
+    render(<ProposalsPanel runIds={[]} />);
+    fireEvent.change(screen.getByLabelText('Capsule ID'), { target: { value: 'run-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Load proposals' }));
+    expect(await screen.findByText(/No proposals found for capsule "run-1"/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Load proposals' }));
+    expect(await screen.findByText(/scope read required/)).toBeTruthy();
+    expect(screen.queryByText(/No proposals found/)).toBeNull();
+  });
 });

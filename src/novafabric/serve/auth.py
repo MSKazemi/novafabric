@@ -14,9 +14,10 @@ import secrets
 from pathlib import Path
 from typing import Final
 
+from novafabric._decode_error import without_document
 from novafabric._paths import serve_token_path
 from novafabric._safe_path import write_private_file
-from novafabric._token_env import read_token_env
+from novafabric._token_env import UnusableTokenError, check_header_token, read_token_env
 
 TOKEN_ENV: Final[str] = "NOVAFABRIC_SERVE_TOKEN"
 
@@ -86,6 +87,25 @@ def extract_bearer(authorization: str | None) -> str | None:
     return credentials or None
 
 
+def read_stored_token(path: Path) -> str:
+    """The token in *path* without surrounding space; ``""`` when the file is blank.
+
+    Raises:
+        OSError: the file cannot be read.
+        UnusableTokenError: it is not UTF-8, or no HTTP header can carry it. The message
+            names the file, never its content.
+    """
+    try:
+        stored = path.read_text(encoding="utf-8").strip()
+    except UnicodeDecodeError as exc:
+        without_document(exc)  # ``from None`` hides it, and would keep the whole token
+        raise UnusableTokenError(
+            f"{path} is not UTF-8 text (the value is not shown); delete it, or write a "
+            "token into it"
+        ) from None
+    return check_header_token(stored, str(path))
+
+
 def generate_token() -> str:
     """Return a token for nova serve.
 
@@ -94,13 +114,13 @@ def generate_token() -> str:
     2. Existing .serve-token file — survive process restarts without breaking browser sessions.
     3. Fresh cryptographically-random token.
     """
-    env_token = read_token_env(TOKEN_ENV)
+    env_token = read_token_env(TOKEN_ENV, header=True)
     if env_token:
         return env_token
     existing = serve_token_path()
     if existing.exists():
         try:
-            stored = existing.read_text().strip()
+            stored = read_stored_token(existing)
             if stored:
                 return stored
         except OSError:

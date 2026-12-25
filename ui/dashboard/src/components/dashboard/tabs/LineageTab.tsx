@@ -7,12 +7,16 @@ import type { LineageNode } from '../../../lib/lineage';
 import LineageExplorer from './lineage/LineageExplorer';
 import LineageInvestigationBar from './lineage/LineageInvestigationBar';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
-import { ErrorBox, Loading } from '../helpers';
+import { Loading } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
+import { novaCommand, orPlaceholder, pathWord } from '../../../lib/shell';
+import { readFailureText } from '../../../lib/capabilityState';
+import { isRefusal } from '../../../lib/freshness';
 
 const LIMIT_OPTIONS = [
   { label: '50', value: 50 },
@@ -109,11 +113,11 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
   };
 
   const cliEquiv: Record<QueryMode, string> = {
-    'provenance': `nova lineage provenance ${ref || '<ref>'} --depth ${depth}`,
-    'blast-radius': `nova lineage blast-radius ${ref || '<ref>'} --depth ${depth}`,
-    'replay-chain': `nova lineage replay-chain ${ref || '<run_id>'}`,
+    'provenance': novaCommand('nova lineage provenance', { args: [orPlaceholder(ref, 'ref')], options: [['--depth', String(depth)]] }),
+    'blast-radius': novaCommand('nova lineage blast-radius', { args: [orPlaceholder(ref, 'ref')], options: [['--depth', String(depth)]] }),
+    'replay-chain': novaCommand('nova lineage replay-chain', { args: [orPlaceholder(ref, 'run_id')] }),
     // The CLI flag is --asof (`nova lineage time-travel --help`), not --at.
-    'time-travel': `nova lineage time-travel ${ref || '<ref>'} --asof ${at || '<ISO-datetime>'}`,
+    'time-travel': novaCommand('nova lineage time-travel', { args: [orPlaceholder(ref, 'ref')], options: [['--asof', orPlaceholder(at, 'ISO-datetime')]] }),
   };
 
   const isTimeTravelQueryDisabled = loading || !ref.trim() || (mode === 'time-travel' && !at);
@@ -136,6 +140,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
           <button
             key={m}
             onClick={() => { setMode(m); setResult(null); setError(null); }}
+            aria-pressed={mode === m}
             className={[
               'px-2.5 py-1 text-[10px] rounded border transition-colors',
               mode === m
@@ -173,7 +178,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
         <button
           onClick={run}
           disabled={isTimeTravelQueryDisabled}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           {loading ? '…' : 'Query'}
         </button>
@@ -291,7 +296,7 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
     }
   }, [capsulePath]);
 
-  const cliCmd = `nova lineage import ${capsulePath || '<capsule_path>'}`;
+  const cliCmd = novaCommand('nova lineage import', { args: [pathWord(capsulePath, 'capsule_path')] });
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
@@ -428,9 +433,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
-  const cliCmd = runId.trim()
-    ? `nova lineage emit-openlineage ${runId.trim()}`
-    : 'nova lineage emit-openlineage <capsule_dir>';
+  const cliCmd = novaCommand('nova lineage emit-openlineage', { args: [pathWord(runId.trim())] });
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
@@ -567,7 +570,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
           type="button"
           onClick={handleExport}
           disabled={loading || !runId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
         >
           {loading ? 'Exporting…' : 'Export PROV-JSON'}
         </button>
@@ -607,7 +610,7 @@ export default function LineageTab({
   onInvestigate,
 }: {
   refreshTick: number;
-  onCountChange?: (n: number) => void;
+  onCountChange?: (n: number | undefined) => void;
   /** #255 — open the Runs views on the run this investigation is about. */
   onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
 }) {
@@ -628,7 +631,10 @@ export default function LineageTab({
   const onCountChangeRef = useRef(onCountChange);
   useEffect(() => { onCountChangeRef.current = onCountChange; }, [onCountChange]);
 
+  // Counts the refusals: an answer to a request sent before one must not bring the edges back.
+  const refusals = useRef(0);
   const refresh = useCallback(async () => {
+    const sentAt = refusals.current;
     setError(null);
     try {
       const [e, a] = await Promise.all([
@@ -636,13 +642,24 @@ export default function LineageTab({
         // The graph does not need the asset list, so a server without it still shows the edges.
         mayRead('registry').then(async ok => (ok ? (await api.listAssets()).assets : [])),
       ]);
+      if (sentAt !== refusals.current) return;
       setEdges(e.edges);
       setStoreTotal(typeof e.total === 'number' ? e.total : undefined);
       setTruncated(e.truncated === true);
       setAssets(a);
       onCountChangeRef.current?.(e.count);
     } catch (e) {
-      setError((e as Error).message);
+      if (sentAt !== refusals.current) return;
+      if (isRefusal(e)) {
+        refusals.current++;
+        setEdges(null);
+        setAssets(null);
+        setStoreTotal(undefined);
+        setTruncated(false);
+        setSelectedNode(null);
+        onCountChangeRef.current?.(undefined);
+      }
+      setError(readFailureText(e));
     }
   }, [limit]); // onCountChange intentionally excluded — accessed via ref
 
@@ -695,7 +712,7 @@ export default function LineageTab({
     });
   }, [adaptedEdges, edgeTypeFilter, nodeSearch]);
 
-  if (error && !edges) return <ErrorBox message={error} onRetry={refresh} />;
+  if (error && !edges) return <LoadError variant="bordered" what="the lineage edges" error={error} onRetry={refresh} />;
   if (!edges || !assets) return <Loading />;
 
   const edgeTypes = [...new Set(edges.map(e => e.edge_type))].sort();
@@ -708,13 +725,14 @@ export default function LineageTab({
       {error && (
         // A failed reload (refresh tick, or a new "Show" limit) keeps the last edges on
         // screen; without this the count and graph read as the answer to the new request.
-        <p
-          role="alert"
-          className="rounded border border-[var(--color-status-failure)] bg-[var(--color-danger-tint)] px-3 py-2 text-xs font-mono text-[var(--color-status-failure)]"
-        >
-          Reload failed ({error}). The edges below are from the last successful load
-          ({edges.length} edge{edges.length === 1 ? '' : 's'}) and may not match the current settings.
-        </p>
+        <LoadError
+          stale
+          variant="bordered"
+          what="the lineage edges"
+          error={error}
+          note={`The edges below are from the last successful load (${edges.length} edge${edges.length === 1 ? '' : 's'}) and may not match the current settings.`}
+          onRetry={refresh}
+        />
       )}
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -725,6 +743,7 @@ export default function LineageTab({
           </p>
           <button
             onClick={() => setShowQuery(q => !q)}
+            aria-expanded={showQuery}
             className={[
               'text-[10px] px-2 py-0.5 rounded border transition-colors',
               showQuery

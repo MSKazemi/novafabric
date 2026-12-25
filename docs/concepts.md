@@ -406,19 +406,18 @@ capture does not depend on your choice of HTTP client library.
 
 A transport hook writes one record per call your program makes, with the final status.
 Retries and redirects that the HTTP library handles inside that call (`urllib3` retries,
-`requests`, `httpx` and `aiohttp` redirects) are not listed as calls of their own. When
-`requests`, `urllib3`, `httpx`/`httpx2` or `aiohttp` follows a redirect to another scheme,
+`requests`, `httpx`, `aiohttp` and `urllib3.PoolManager` redirects) are not listed as calls of
+their own. When `requests`, `urllib3`, `httpx`/`httpx2` or `aiohttp` follows a redirect to another scheme,
 host or port, each such hop also gets a network event with its own URL and status, with URL
 credentials masked as in every event, and without a query or fragment. A hop on the scheme,
 host and port you asked for, and a retry, add no event. Strict `nova replay` refuses an unserved `POST` to such a redirect
 target (**works today**).
 
-`urllib3.PoolManager` follows a redirect with a new request per hop: a hop to a URL-registry
-model host is recorded as a call with its own status, and a hop from it to another origin
-gets a network event only.
+A `urllib3.PoolManager` call is recorded from the first URL-registry model host it reaches: if
+the program asked for another URL and was redirected there, the record names the model host.
 
 Some hops are still not listed: a redirect of a call whose first URL is not a URL-registry
-model host; a redirect you follow by hand (`next_request`, `response.next`); and hops made
+model host (for `urllib3.PoolManager`, the hops before one); a redirect you follow by hand (`next_request`, `response.next`); and hops made
 below the methods capture watches (an `httpx` release without its current redirect methods,
 an `aiohttp` connector whose `connect` does not call the base class).
 

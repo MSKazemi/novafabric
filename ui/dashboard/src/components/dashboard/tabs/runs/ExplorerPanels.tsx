@@ -29,6 +29,9 @@ import SkippedLineageNote from './SkippedLineageNote';
 import { totalOf } from './runPages';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
+import LoadError from '../../../ui/LoadError';
+import { novaCommand } from '../../../../lib/shell';
+import { readFailureText } from '../../../../lib/capabilityState';
 
 function fmtDuration(ms: number | null | undefined): string {
   if (ms == null) return '—';
@@ -371,7 +374,7 @@ export function LineageNeighbours({
     setState({ loading: true, edges: null, error: null });
     load(runId)
       .then(r => { if (!cancelled) setState({ loading: false, edges: r.edges as Edge[], error: null, skipped: r.skipped_lines, seal: r }); })
-      .catch(e => { if (!cancelled) setState({ loading: false, edges: null, error: (e as Error).message }); });
+      .catch(e => { if (!cancelled) setState({ loading: false, edges: null, error: readFailureText(e) }); });
     return () => { cancelled = true; };
   }, [runId, load, tick]);
 
@@ -380,11 +383,11 @@ export function LineageNeighbours({
       <header>
         <h3 className="text-xs font-medium text-[var(--color-text)]">Lineage neighbours</h3>
         <p className="text-[10px] text-[var(--color-text-faint)] font-mono mt-0.5">
-          nova run lineage {runId}
+          {novaCommand('nova run lineage', { args: [runId] })}
         </p>
       </header>
       {state.loading && <Loading />}
-      {state.error && <ErrorBox message={state.error} onRetry={() => setTick(t => t + 1)} />}
+      {state.error && <LoadError what="the lineage of this run" error={state.error} onRetry={() => setTick(t => t + 1)} />}
       <SealStatusNotice source={state.seal} />
       <SkippedLineageNote count={state.skipped} />
       {state.edges && state.edges.length === 0 && (

@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { inputClass, labelClass, type KGEdge, type MCPServerEdge, type ModelEdge, type ToolEdge } from './shared';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 function EdgeTable<T extends KGEdge>({
   title,
@@ -88,7 +89,7 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
     }
   }, [agentId]);
 
-  const cliCmd = `nova kg query ${agentId.trim() || '<agent-id>'} --output text`;
+  const cliCmd = novaCommand('nova kg query', { args: [orPlaceholder(agentId.trim(), 'agent-id')], options: [['--output', 'text']] });
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">

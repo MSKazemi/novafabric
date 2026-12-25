@@ -1,0 +1,9 @@
+---
+section: Added
+---
+
+- **The browser gate reports how long three interactions take** (experimental): open a run, select an
+  event and change the status filter, on mocked data with 100,000 runs and 5,000 events. The times are
+  in the job summary with the machine and the browser named, and have no budget. `npm run test:perf`,
+  which measures a real `nova serve`, now also times selecting an event, can run one part of the
+  measurement (`-g "interactions|report"`), and with `--repeat-each` shows how far the runs are apart.

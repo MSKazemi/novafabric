@@ -11,7 +11,7 @@ explain a version mismatch instead of failing on it:
   built for (``ui/dashboard/src/lib/versionContract.ts``);
 * **which capabilities does it actually serve** — derived on every request from
   the routes mounted on the running app (:data:`CAPABILITY_ROUTES`), so a route
-  that a flag leaves out (``--topology``, ``--tv5``) is reported absent and a
+  that a flag leaves out (``--topology``, ``--tv5``, ``--console-read``) is reported absent and a
   route that exists is never left off. Nothing here is a hand-written claim
   about what the server "supports".
 
@@ -48,6 +48,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric.serve.authz import held_credential, required_scope, satisfies
+from novafabric.serve.console_read import OPERATIONS
 from novafabric.serve.introspect import iter_routes
 from novafabric.serve.topology import TDP_STREAM_PATH, TDP_SUBPROTOCOL
 
@@ -97,11 +98,15 @@ CAPABILITY_ROUTES: Final[Mapping[str, tuple[str, str]]] = {
     # Mounted only when `nova serve` is started with a flag:
     "topology": ("GET", "/api/topology/snapshot"),  # --topology
     "topology_live": ("GET", "/api/tv5/windows"),  # --tv5 or --topology
+    # --console-read: one capability for each operation
+    **{op.capability: ("POST", op.path) for op in OPERATIONS.values()},
 }
 
 #: Capabilities that depend on how ``nova serve`` was started rather than on
 #: the release. Their absence is configuration, not a version difference.
-FLAG_DEPENDENT_CAPABILITIES: Final[frozenset[str]] = frozenset({"topology", "topology_live"})
+FLAG_DEPENDENT_CAPABILITIES: Final[frozenset[str]] = frozenset(
+    {"topology", "topology_live", *(op.capability for op in OPERATIONS.values())}
+)
 
 
 #: The shape of the ``identity`` block. It grows only by optional fields; a change

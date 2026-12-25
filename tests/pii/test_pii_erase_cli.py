@@ -283,7 +283,7 @@ def test_erase_status_and_queue_name_the_stores_not_cleared(
     assert ("Erasure is incomplete" in erased.stderr) is bool(url)
 
     queue = eq.ErasureQueue(eq.erasure_db_path())
-    queue.finalize(request.request_id, state=eq.STATE_COMPLETED, receipt=None)
+    queue.finalize(request.request_id, state=eq.STATE_COMPLETED, receipt={"kind": "test"})
     queue.close()
     listed = runner.invoke(app, ["pii", "erasure-queue", "list", "--json"])
 

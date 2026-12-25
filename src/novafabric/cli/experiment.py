@@ -37,6 +37,7 @@ from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import (
     non_empty_path,
     require_directory,
+    require_text,
     require_writable_directory,
     require_writable_file,
 )
@@ -305,10 +306,12 @@ def experiment_run_cmd(
     from novafabric.masking import MaskerRegistrationError, MaskingConfigError
 
     full_command = list(command) + list(ctx.args)
-    if not target.strip():
-        _fail("--target must not be empty")
-    if not metric.strip():
-        _fail("--metric must not be empty")
+    require_text(target, "--target")
+    require_text(metric, "--metric")
+    require_text(dataset_name, "--dataset-name")
+    require_text(dataset_version, "--dataset-version")
+    if target_label:
+        require_text(target_label, "--target-label")
     try:
         loaded = load_dataset(dataset, name=dataset_name, version=dataset_version)
     except DatasetError as exc:

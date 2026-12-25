@@ -70,24 +70,27 @@ export interface FreshnessBadgeProps {
 
 /**
  * The presentational part, shared with `PollFreshnessIndicator`: the state
- * word in a polite live region, the ageing detail outside it.
+ * word in a polite live region, the ageing detail outside it. In a narrow place
+ * the detail goes to a second line as a whole instead of breaking word by word.
  */
 export function FreshnessBadge({ text: f, phase, subject }: FreshnessBadgeProps) {
   return (
     <span
-      className="flex items-center gap-1 text-2xs font-mono"
+      className="flex flex-wrap items-center gap-x-1 text-2xs font-mono"
       data-freshness={phase}
       title={f.title}
     >
-      <span aria-hidden="true" className={clsx('w-1.5 h-1.5 rounded-full inline-block', DOT[f.tone])} />
-      <span
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className={TEXT[f.tone]}
-      >
-        <span className="sr-only">{subject}: </span>
-        {f.label}
+      <span className="flex items-center gap-1 min-w-0">
+        <span aria-hidden="true" className={clsx('w-1.5 h-1.5 rounded-full shrink-0', DOT[f.tone])} />
+        <span
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className={TEXT[f.tone]}
+        >
+          <span className="sr-only">{subject}: </span>
+          {f.label}
+        </span>
       </span>
       {f.detail && (
         <span className="text-[var(--color-text-faint)]">· {f.detail}</span>

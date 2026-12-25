@@ -21,11 +21,20 @@ without a request, after :data:`SESSION_TTL_S` in any case, when the server rest
 or when ``nova serve --end-sessions`` ends them all. A link stands for the server
 token, or, when it was made with ``--scope``, for an issued token of that scope
 (:mod:`novafabric.serve.link_files`).
+
+Signing out and ``--end-sessions`` also end the live streams that session opened, and
+signing out revokes the topology-viewer tokens it asked for (``--end-sessions`` revokes
+every such token). The time limits do neither: an open stream is not a request, so a page
+left on screen would lose it. Signing in again with the page key goes on with what the old
+sign-in left open, or, with another token, ends it. Without the key the server cannot tell
+that it is the same browser, and leaves it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
+import logging
 import secrets
 import threading
 import time
@@ -35,12 +44,13 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
 
 from starlette.datastructures import Headers
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from novafabric.serve import token_store
+from novafabric.serve import audit, token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
 from novafabric.serve.body_limits import BodyLimitMiddleware
 from novafabric.serve.download_tickets import DownloadTicketError, DownloadTicketStore
@@ -50,6 +60,8 @@ from novafabric.serve.link_files import (
     scoped_token,
     take_link,
 )
+
+logger = logging.getLogger(__name__)
 
 #: The header carrying the session's page key (any value when opening a session).
 SESSION_HEADER: Final = "x-nova-session"
@@ -76,6 +88,20 @@ class SessionRefusedError(Exception):
     """The ticket or token presented does not open a session."""
 
 
+@dataclass(eq=False)
+class _SignIn:
+    """What a session leaves open: its streams hold this, also once it has timed out."""
+
+    #: The audit fingerprint of the token the session stood for.
+    subject: str
+    #: That token's digest: signing in with it again goes on with this one.
+    token_digest: bytes = field(repr=False)
+    #: True after a sign-out or ``--end-sessions``, never by a time limit.
+    ended: bool = False
+    #: Digest of each viewer token the session asked for, and when that token expires.
+    viewer_tokens: dict[str, float] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class _Session:
     token: str = field(repr=False)
@@ -83,10 +109,11 @@ class _Session:
     subject: str
     expires_at: float
     used_at: float
+    sign_in: _SignIn
 
 
-def _digest(session_id: str) -> bytes:
-    return hashlib.sha256(session_id.encode("utf-8")).digest()
+def _digest(secret: str) -> bytes:
+    return hashlib.sha256(secret.encode("utf-8")).digest()
 
 
 def session_ref(page_key: str) -> str:
@@ -161,10 +188,18 @@ class BrowserSessions:
         self._link_dir = link_dir
         self.max_sessions = max_sessions
         self.clock = clock
+        #: Called when a sign-in was ended here, for the open streams to re-check at once.
+        self.on_sign_out: Callable[[], None] = lambda: None
         self._links = self._new_links()
         self._lock = threading.Lock()
         # Keyed by the session id's digest. Insertion order is opening order.
         self._sessions: OrderedDict[bytes, _Session] = OrderedDict()
+        # By session_ref(). An entry lasts as long as something holds its sign-in: its
+        # session, a stream it opened, or _holding_tokens.
+        self._sign_ins: WeakValueDictionary[str, _SignIn] = WeakValueDictionary()
+        # Sign-ins with an unexpired viewer token, so that signing out still revokes it
+        # after the session reached its time limit or newer ones pushed it out.
+        self._holding_tokens: set[_SignIn] = set()
         # What --end-sessions last wrote; an older mark ends nothing here.
         self._end_mark = read_end_mark(link_dir) if link_dir else b""
 
@@ -182,6 +217,8 @@ class BrowserSessions:
         if mark is None:
             return False
         if mark != self._end_mark:
+            for sign_in in list(self._sign_ins.values()):
+                sign_in.ended = True
             self._sessions.clear()
             self._links = self._new_links()
             self._end_mark = mark
@@ -222,15 +259,14 @@ class BrowserSessions:
 
     # ---------- sessions ----------
 
-    def open(
-        self, token: str, *, replaces: str | None = None, page_key: str = ""
-    ) -> tuple[str, str]:
+    def open(self, token: str, *, page_key: str = "") -> tuple[str, str]:
         """A new session standing for *token*: ``(cookie value, page key)``.
 
-        *replaces* names the session the browser already had. It ends only when
-        *page_key* is its key, so a replayed cookie cannot end it. If it also stood
-        for the same token the key is kept, so that other tabs of that browser stay
-        signed in.
+        *page_key* names the sign-in the page already had, whose session may have timed
+        out. With the same token that one goes on under its key, so that other tabs of
+        that browser stay signed in; with another token it is ended as by :meth:`end`.
+        Its cookie alone does neither, so a replayed one cannot end it. Call it on the
+        event loop of the streams.
 
         Raises:
             SessionRefusedError: neither the server token nor an active issued one.
@@ -248,21 +284,29 @@ class BrowserSessions:
                 raise SessionRefusedError("sessions cannot be checked on this server")
             now = self.clock()
             self._sweep(now)
-            old = self._sessions.get(_digest(replaces)) if replaces else None
-            if old is not None and token_matches(page_key, old.page_key):
-                del self._sessions[_digest(str(replaces))]
-            else:
+            old = self._sign_ins.get(session_ref(page_key))
+            if old is not None and old.ended:
                 old = None
-            if old is None or not token_matches(token, old.token):
+            if old is not None:
+                self._forget(old)
+            if old is not None and hmac.compare_digest(old.token_digest, _digest(token)):
+                sign_in, old = old, None
+            else:
                 page_key = secrets.token_urlsafe(32)
+                sign_in = _SignIn(subject, _digest(token))
+                self._sign_ins[session_ref(page_key)] = sign_in
+                if old is not None:
+                    old.ended = True
             mine = [k for k, s in self._sessions.items() if s.subject == subject]
             for key in mine[: max(0, len(mine) - MAX_SESSIONS_PER_SUBJECT + 1)]:
                 del self._sessions[key]
             while len(self._sessions) >= self.max_sessions:
                 self._sessions.popitem(last=False)
             self._sessions[_digest(session_id)] = _Session(
-                token, page_key, subject, now + SESSION_TTL_S, now
+                token, page_key, subject, now + SESSION_TTL_S, now, sign_in
             )
+        if old is not None:
+            self._close(old)
         return session_id, page_key
 
     def token_for(self, session_id: str, page_key: str) -> str | None:
@@ -285,23 +329,84 @@ class BrowserSessions:
     def is_live(self, ref: str) -> bool:
         """True while the session *ref* names has not ended. Not a use of it."""
         with self._lock:
-            if not self._follow_end():
+            return self._live(ref) is not None
+
+    def _live(self, ref: str) -> _SignIn | None:
+        """The sign-in of the live session *ref* names; call with the lock held."""
+        if not self._follow_end():
+            return None
+        self._sweep(self.clock())
+        return next(
+            (s.sign_in for s in self._sessions.values() if session_ref(s.page_key) == ref), None
+        )
+
+    def watch(self, ref: str) -> Callable[[], bool] | None:
+        """For a stream the live session *ref* opens: a function that says if it may go on.
+
+        It answers False once that session was signed out or ended by ``--end-sessions``,
+        and while the end mark cannot be read; a time limit does not change it. ``None``
+        when there is no such session now.
+        """
+        with self._lock:
+            sign_in = self._live(ref)
+        if sign_in is None:
+            return None
+
+        def may_go_on() -> bool:
+            with self._lock:
+                return self._follow_end() and not sign_in.ended
+
+        return may_go_on
+
+    def add_viewer_token(self, ref: str, token_digest: str, ttl_s: float) -> bool:
+        """Note a viewer token session *ref* asked for, so that signing out revokes it.
+
+        False when that session has ended: the caller then revokes the token.
+        """
+        with self._lock:
+            sign_in = self._live(ref)
+            if sign_in is None:
                 return False
-            self._sweep(self.clock())
-            return any(session_ref(s.page_key) == ref for s in self._sessions.values())
+            now = self.clock()
+            sign_in.viewer_tokens = {
+                held: ends for held, ends in sign_in.viewer_tokens.items() if ends > now
+            }
+            sign_in.viewer_tokens[token_digest] = now + ttl_s
+            self._holding_tokens.add(sign_in)
+        return True
 
     def end(self, session_id: str, page_key: str) -> bool:
-        """Forget a session. False, and nothing ends, when the key is not its own."""
+        """Sign out: forget a session, end its streams and revoke its viewer tokens.
+
+        *page_key* alone decides which, whatever session the cookie *session_id* is of by
+        now, and what a timed-out one left open ends too. Call it on the event loop of the
+        streams. False when the key ends nothing and *session_id* is still live.
+        """
         with self._lock:
             self._sweep(self.clock())
-            digest = _digest(session_id)
-            session = self._sessions.get(digest)
-            if session is None:
-                return True
-            if not token_matches(page_key, session.page_key):
-                return False
-            del self._sessions[digest]
+            sign_in = self._sign_ins.get(session_ref(page_key))
+            if sign_in is None or sign_in.ended:
+                return _digest(session_id) not in self._sessions
+            self._forget(sign_in)
+            sign_in.ended = True
+        self._close(sign_in)
         return True
+
+    def has(self, session_id: str) -> bool:
+        """True while the cookie value *session_id* is that of a session. Not a use of it."""
+        with self._lock:
+            self._sweep(self.clock())
+            return _digest(session_id) in self._sessions
+
+    def _forget(self, sign_in: _SignIn) -> None:
+        """Drop the session of *sign_in*, if it is live; call with the lock held."""
+        for key in [k for k, s in self._sessions.items() if s.sign_in is sign_in]:
+            del self._sessions[key]
+
+    def _close(self, sign_in: _SignIn) -> None:
+        """End what an ended *sign_in* left open; call without the lock."""
+        _revoke_viewer_tokens(sign_in)
+        self.on_sign_out()
 
     def _sweep(self, now: float) -> None:
         ended = [
@@ -311,6 +416,32 @@ class BrowserSessions:
         ]
         for key in ended:
             del self._sessions[key]
+        self._holding_tokens = {
+            sign_in
+            for sign_in in self._holding_tokens
+            if not sign_in.ended and any(ends > now for ends in sign_in.viewer_tokens.values())
+        }
+
+
+def _revoke_viewer_tokens(sign_in: _SignIn) -> None:
+    """Revoke and audit each. A failure is logged: the session itself has ended."""
+    for token_digest in sign_in.viewer_tokens:
+        try:
+            record = token_store.find_by_digest(token_digest)
+            if record is None or not token_store.revoke_digest(token_digest):
+                continue
+            audit.append(
+                action="revoke_topology_credential",
+                args={"fingerprint": record["fingerprint"]},
+                cli_equivalent="",
+                actor_token_fp=sign_in.subject,
+            )
+        except (OSError, UnicodeError):
+            logger.warning(
+                "a sign-in was ended, but revoking a token of a topology viewer, or recording it, "
+                "failed; the token expires within 15 minutes",
+                exc_info=True,
+            )
 
 
 class SessionCookieMiddleware:

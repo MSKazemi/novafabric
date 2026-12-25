@@ -41,8 +41,27 @@ export const DASHBOARD_BUILD_DIGEST: string =
     ? __NOVA_BUILD_DIGEST__
     : 'unknown';
 
+/** The read operations that `nova serve --experimental --console-read` mounts. A command form offers Run for each. */
+const CONSOLE_READ_LABELS: Readonly<Record<string, string>> = {
+  console_read_label_get: 'Asset label',
+  console_read_label_list: 'Asset label list',
+  console_read_label_history: 'Asset label history',
+  console_read_label_status: 'Asset label status',
+  console_read_prompt_get: 'Prompt version',
+  console_read_prompt_history: 'Prompt history',
+  console_read_prompt_diff: 'Prompt comparison',
+  console_read_annotate_queue_list: 'Annotation queue list',
+  console_read_eval_score_config_list: 'Score config list',
+  console_read_pricing_show: 'Model price',
+  console_read_session_list: 'Session list',
+  console_read_view_list: 'View file list',
+};
+
+const forConsoleReads = (value: string): Record<string, string> =>
+  Object.fromEntries(Object.keys(CONSOLE_READ_LABELS).map((name) => [name, value]));
+
 /**
- * Capabilities this dashboard uses, with the words shown to people. Every key
+ * Capabilities this dashboard knows, with the words shown to people. Every key
  * must be a key of `info.x-nova-capabilities` in `api/openapi-dashboard.yaml`
  * (unit-tested), i.e. a capability the server knows how to report.
  */
@@ -74,6 +93,7 @@ export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   cost_analysis: 'Cost analysis',
   topology: 'Live topology',
   topology_live: '3D topology (TV-5)',
+  ...CONSOLE_READ_LABELS,
 };
 
 /**
@@ -111,12 +131,14 @@ export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
   registry_write: '1.9',
   policy_actions: '1.9',
   cost_analysis: '1.9',
+  ...forConsoleReads('1.9'),
 };
 
 /** How to turn on a capability that depends on a `nova serve` flag. */
 export const FLAG_HINTS: Readonly<Record<string, string>> = {
   topology: 'start nova serve with --topology',
   topology_live: 'start nova serve with --tv5 (or --topology)',
+  ...forConsoleReads('start nova serve with --console-read'),
 };
 
 export function capabilityLabel(name: string): string {

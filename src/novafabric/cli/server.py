@@ -27,10 +27,13 @@ import typer
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
-from novafabric._token_env import check_header_token, read_token_env
+from novafabric._token_env import UnusableTokenError, check_header_token, read_token_env
 from novafabric.cli._path_arg import (
+    bind_host_problem,
     require_local_path,
     require_sqlite_database,
+    require_text,
+    require_utf8,
     sqlite_file_problem,
 )
 from novafabric.cli._port import EXIT_PORT_IN_USE, address_in_use
@@ -222,8 +225,8 @@ def start_cmd(
         raise typer.Exit(code=1)
 
     # Before the config, whose error would wrap this one in several lines.
-    for name in ("NOVAFABRIC_SERVER_TOKEN", "NOVAFABRIC_SCIM_TOKEN"):
-        read_token_env(name)
+    read_token_env("NOVAFABRIC_SERVER_TOKEN", header=True)
+    read_token_env("NOVAFABRIC_SCIM_TOKEN")
     read_token_env(SELF_TRACE_TOKEN_ENV, header=True)
 
     try:
@@ -307,7 +310,12 @@ def start_cmd(
                 token_fingerprint,
             )
 
-            token, token_path = ensure_local_token()
+            try:
+                token, token_path = ensure_local_token()
+            except UnusableTokenError as exc:
+                # Before --workers launches: no worker is started over it.
+                typer.echo(f"Refusing to start: {exc}", err=True)
+                raise typer.Exit(code=2) from None
             cfg.local_token = token
             # The secret is printed only when stderr is a terminal a human is
             # watching. Under nohup, systemd, Docker/Kubernetes, CI and every
@@ -386,15 +394,32 @@ def start_cmd(
         )
 
 
+def _libpq_can_read(dsn: str) -> bool:
+    """Whether *dsn* parses; nothing is connected. True when psycopg is not installed."""
+    try:
+        from psycopg import Error  # noqa: PLC0415
+        from psycopg.conninfo import conninfo_to_dict  # noqa: PLC0415
+    except ImportError:
+        return True
+    try:
+        conninfo_to_dict(dsn)
+    except (Error, UnicodeError):
+        return False
+    return True
+
+
 def _start_input_problem(cfg: "ServerConfig", log_format: str) -> Optional[str]:
     """Input the server used to start on, or fail on with a traceback."""
-    # An empty host binds every interface.
-    if not str(cfg.host).strip():
-        return "the bind host is empty; name one, e.g. 127.0.0.1."
+    if (host_problem := bind_host_problem(str(cfg.host))) is not None:
+        return host_problem
     if cfg.backend not in ("sqlite", "postgres"):
         return f"unknown backend {cfg.backend!r}; choose 'sqlite' or 'postgres'."
     if log_format.lower() not in ("text", "json"):
         return f"unknown --log-format {log_format!r}; choose 'text' or 'json'."
+    if cfg.backend == "postgres" and (dsn := (cfg.postgres_dsn or "").strip()):
+        if not _libpq_can_read(dsn):
+            # Not shown, nor is libpq's message: either may name the password.
+            return "NOVAFABRIC_POSTGRES_DSN is not a connection string libpq can read."
     return sqlite_file_problem(
         Path(cfg.db_path) if cfg.db_path else _nf_paths.registry_db_path()
     )
@@ -521,8 +546,13 @@ def issue_token_cmd(
     """
     from novafabric.server.offline_tokens import names_public_key_only, signing_key_path
 
+    require_text(subject, "--subject")
+    require_text(roles, "--roles")
     named_key = _resolve_key_path(key_path)
     role_list = [r.strip() for r in roles.split(",") if r.strip()]
+    if not role_list:
+        typer.echo("error: --roles names no role.", err=True)
+        raise typer.Exit(code=2)
     days = _parse_days(expires_in)
     # L22: NOVAFABRIC_OFFLINE_KEY_PATH may name the keypair's .pub file (what the
     # server needs). Sign with its private sibling; never generate a new keypair
@@ -829,6 +859,7 @@ def assign_role_cmd(
       nova server assign-role ci-bot writer --assigned-by admin@example.com
     """
     require_local_path(db_path, "--db-path")
+    require_text(user, "USER")
     valid_roles = {"reader", "writer", "admin", "auditor"}
     if role not in valid_roles:
         roles_str = ", ".join(sorted(valid_roles))
@@ -1008,6 +1039,8 @@ def scim_map_group_cmd(
         typer.echo("A group displayName is required unless --list is given.", err=True)
         raise typer.Exit(code=1)
     if not remove:
+        # --remove takes any name: an earlier version could write an empty one.
+        require_text(group, "GROUP")
         if role is None:
             typer.echo("A role is required unless --remove or --list is given.", err=True)
             raise typer.Exit(code=1)
@@ -1103,6 +1136,7 @@ def revoke_role_cmd(
       nova server revoke-role alice@example.com admin --config /etc/nova/server.yaml
     """
     require_local_path(db_path, "--db-path")
+    require_utf8(user, "USER")
     try:
         from novafabric.server.config import ServerConfigFileError, load_config
         from novafabric.server.rbac_store import LastAdminError, revoke_role
@@ -1163,6 +1197,7 @@ def flush_jwks_cache_cmd(
       nova server flush-jwks-cache
       nova server flush-jwks-cache --server https://nova.example.com --token $ADMIN_TOKEN
     """
+    require_text(server, "--server")
     import httpx
 
     server_url = server.rstrip("/")
@@ -1324,6 +1359,7 @@ def api_key_create_cmd(
       nova server api-key create --owner svc:ci-bot --roles reader,writer --expires-in 90d
     """
     require_local_path(db_path, "--db-path")
+    require_text(owner, "--owner")
     from novafabric.server.api_keys import BlankWorkspaceError, InvalidRoleError, create_key
 
     role_list = [r.strip() for r in roles.split(",") if r.strip()]
@@ -1437,6 +1473,7 @@ def api_key_revoke_cmd(
       nova server api-key revoke a1b2c3d4
     """
     require_local_path(db_path, "--db-path")
+    require_utf8(key_id, "KEY_ID")
     from novafabric.server.api_keys import UnknownKeyError, revoke_key
 
     try:
@@ -1489,6 +1526,7 @@ def api_key_rotate_cmd(
       nova server api-key rotate a1b2c3d4 --overlap-seconds 3600
     """
     require_local_path(db_path, "--db-path")
+    require_utf8(key_id, "KEY_ID")
     from novafabric.server.api_keys import (
         RevokedKeyError,
         RotateOverlapError,

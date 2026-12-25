@@ -13,9 +13,13 @@
   --color-text-muted: #a8a8b3;
   --color-text-faint: #8a8a96;
 
-  --color-accent: #c4f0a8;
-  --color-accent-hover: #d4f5be;
+  /* Where am I, what can I press. Never a result: green says "the check passed". */
+  --color-accent: #818cf8;
+  --color-accent-hover: #a5b4fc;
   --color-accent-fg: #0a0a0c;
+  /* Accent text on a tint of the accent. Differs from the accent only where that
+     would be under 4.5:1 on a 20% mix. */
+  --color-accent-on-tint: var(--color-accent);
 
   /* Focus on the lineage canvas, which is dark in both themes. */
   --color-focus-canvas: #c4f0a8;
@@ -37,6 +41,21 @@
   --color-status-warning: var(--color-status-pending);
   /* Label text on a SOLID status fill (danger buttons, hovered destructive actions). */
   --color-on-status: #0a0a0c;
+
+  /* One name per state a screen can say about its data. The colour follows the theme
+     through the token named here; only `proven` takes the colour of a passed check. The
+     word is always written too: several states share a colour. */
+  --color-state-loading: var(--color-text-muted);
+  --color-state-empty: var(--color-text-muted);
+  --color-state-error: var(--color-status-failure);
+  --color-state-denied: var(--color-status-failure);
+  --color-state-partial: var(--color-status-pending);
+  --color-state-stale: var(--color-status-pending);
+  --color-state-not-verified: var(--color-status-pending);
+  --color-state-captured: var(--color-text);
+  --color-state-derived: var(--color-text-muted);
+  --color-state-unknown: var(--color-text-faint);
+  --color-state-proven: var(--color-status-success);
 
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
@@ -76,7 +95,6 @@
   /* Dashboard sidebar */
   --sidebar-w: 13rem;
   --sidebar-w-collapsed: 2.75rem;
-  --row-h: 2rem;
 
   /* ── Tokens v2 (dashboard modernization) ────────────────────────────── */
 
@@ -88,7 +106,6 @@
   --shadow-2: 0 4px 12px rgb(0 0 0 / 0.45), 0 2px 4px rgb(0 0 0 / 0.3);
   --color-bg-overlay: rgb(0 0 0 / 0.6);
   --color-surface-hover: color-mix(in oklab, var(--color-bg-raised) 60%, transparent);
-  --color-surface-active: color-mix(in oklab, var(--color-bg-raised) 85%, transparent);
 
   /* Semantic tints — the tinted-background pattern used across the tabs */
   --color-accent-tint: color-mix(in oklab, var(--color-accent) 10%, transparent);
@@ -101,7 +118,6 @@
   /* Motion */
   --duration-fast: 120ms;
   --duration: 180ms;
-  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /*
@@ -123,9 +139,10 @@
   --color-text-muted: #4a4a55;        /* AAA contrast on bg-raised */
   --color-text-faint: #5e5e69;        /* AA contrast on bg-raised */
 
-  --color-accent: #2e6714;            /* white accent FG; >= 4.5:1 on its own tint, up to a 20% mix */
-  --color-accent-hover: #265411;
+  --color-accent: #4f46e5;            /* white accent FG; >= 4.5:1 on its own tint, up to a 15% mix */
+  --color-accent-hover: #4338ca;
   --color-accent-fg: #ffffff;
+  --color-accent-on-tint: #4338ca;    /* >= 4.5:1 on a 20% mix of the accent */
 
   --color-status-success: #1a6825;  /* ≥4.5:1 on its tint badges, up to a 20% mix */
   --color-status-failure: #a82329;
@@ -156,9 +173,10 @@
     --color-text-muted: #4a4a55;
     --color-text-faint: #5e5e69;
 
-    --color-accent: #2e6714;
-    --color-accent-hover: #265411;
+    --color-accent: #4f46e5;
+    --color-accent-hover: #4338ca;
     --color-accent-fg: #ffffff;
+    --color-accent-on-tint: #4338ca;
 
     --color-status-success: #1a6825;  /* ≥4.5:1 on its tint badges, up to a 20% mix */
     --color-status-failure: #a82329;
@@ -182,6 +200,8 @@
  * Dark variants are the default (overrides the :root baseline above).
  * Light variants target the explicit [data-theme='light'] attribute.
  * System/auto light mode variants are inside the media query below.
+ * Indigo is the default; its preset repeats the baseline for a page that has it chosen.
+ * The other light presets reset --color-accent-on-tint, which the light baseline sets.
  * ──────────────────────────────────────────────────────────────────────────── */
 
 /* dark-mode accent presets */
@@ -190,27 +210,22 @@
 [data-accent="cyan"]   { --color-accent: #a8e4f0; --color-accent-hover: #c0eef8; --color-accent-fg: #0a0a0c; }
 [data-accent="amber"]  { --color-accent: #f0d4a8; --color-accent-hover: #f5e0c0; --color-accent-fg: #0a0a0c; }
 [data-accent="rose"]   { --color-accent: #f0a8c4; --color-accent-hover: #f8c0d4; --color-accent-fg: #0a0a0c; }
+[data-accent="indigo"] { --color-accent: #818cf8; --color-accent-hover: #a5b4fc; --color-accent-fg: #0a0a0c; }
 
 /* explicit light-mode accent overrides */
-[data-theme='light'][data-accent="green"]  { --color-accent: #2e6714; --color-accent-hover: #265411; --color-accent-fg: #ffffff; }
-[data-theme='light'][data-accent="violet"] { --color-accent: #6b2fb3; --color-accent-hover: #5a269a; --color-accent-fg: #ffffff; }
-[data-theme='light'][data-accent="cyan"]   { --color-accent: #0b637b; --color-accent-hover: #0a576c; --color-accent-fg: #ffffff; }
-[data-theme='light'][data-accent="amber"]  { --color-accent: #7e5200; --color-accent-hover: #704a00; --color-accent-fg: #ffffff; }
-[data-theme='light'][data-accent="rose"]   { --color-accent: #a71e5b; --color-accent-hover: #961a50; --color-accent-fg: #ffffff; }
+[data-theme='light'][data-accent="green"]  { --color-accent: #2e6714; --color-accent-hover: #265411; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+[data-theme='light'][data-accent="violet"] { --color-accent: #6b2fb3; --color-accent-hover: #5a269a; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+[data-theme='light'][data-accent="cyan"]   { --color-accent: #0b637b; --color-accent-hover: #0a576c; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+[data-theme='light'][data-accent="amber"]  { --color-accent: #7e5200; --color-accent-hover: #704a00; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+[data-theme='light'][data-accent="rose"]   { --color-accent: #a71e5b; --color-accent-hover: #961a50; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+[data-theme='light'][data-accent="indigo"] { --color-accent: #4f46e5; --color-accent-hover: #4338ca; --color-accent-fg: #ffffff; --color-accent-on-tint: #4338ca; }
 
 /* system/auto light-mode accent overrides */
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme='dark'])[data-accent="green"]  { --color-accent: #2e6714; --color-accent-hover: #265411; --color-accent-fg: #ffffff; }
-  :root:not([data-theme='dark'])[data-accent="violet"] { --color-accent: #6b2fb3; --color-accent-hover: #5a269a; --color-accent-fg: #ffffff; }
-  :root:not([data-theme='dark'])[data-accent="cyan"]   { --color-accent: #0b637b; --color-accent-hover: #0a576c; --color-accent-fg: #ffffff; }
-  :root:not([data-theme='dark'])[data-accent="amber"]  { --color-accent: #7e5200; --color-accent-hover: #704a00; --color-accent-fg: #ffffff; }
-  :root:not([data-theme='dark'])[data-accent="rose"]   { --color-accent: #a71e5b; --color-accent-hover: #961a50; --color-accent-fg: #ffffff; }
-}
-
-/* ─── Compact density ────────────────────────────────────────────────────────
- * Set [data-density="compact"] on <html> to tighten vertical rhythm.
- * ──────────────────────────────────────────────────────────────────────────── */
-
-[data-density="compact"] {
-  --row-h: 1.625rem;
+  :root:not([data-theme='dark'])[data-accent="green"]  { --color-accent: #2e6714; --color-accent-hover: #265411; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+  :root:not([data-theme='dark'])[data-accent="violet"] { --color-accent: #6b2fb3; --color-accent-hover: #5a269a; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+  :root:not([data-theme='dark'])[data-accent="cyan"]   { --color-accent: #0b637b; --color-accent-hover: #0a576c; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+  :root:not([data-theme='dark'])[data-accent="amber"]  { --color-accent: #7e5200; --color-accent-hover: #704a00; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+  :root:not([data-theme='dark'])[data-accent="rose"]   { --color-accent: #a71e5b; --color-accent-hover: #961a50; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
+  :root:not([data-theme='dark'])[data-accent="indigo"] { --color-accent: #4f46e5; --color-accent-hover: #4338ca; --color-accent-fg: #ffffff; --color-accent-on-tint: #4338ca; }
 }

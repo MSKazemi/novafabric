@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type AnalyticsBucket, type AnalyticsSummary, type QueryPanelResult } from '../../../lib/api';
+import { isRefusal } from '../../../lib/freshness';
 import CapabilityGate from '../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { readFailureText } from '../../../lib/capabilityState';
@@ -444,7 +445,9 @@ export default function AnalyticsTab() {
       const summary = await api.analyticsSummary({ since: isoDaysAgo(days) });
       if (ticket === latestLoad.current) setLoaded({ days, data: summary });
     } catch (e) {
-      if (ticket === latestLoad.current) setError(e instanceof Error ? e.message : String(e));
+      if (ticket !== latestLoad.current) return;
+      if (isRefusal(e)) setLoaded(null);
+      setError(e instanceof Error ? e.message : String(e));
     }
   }, [days]);
 
@@ -474,6 +477,7 @@ export default function AnalyticsTab() {
             <button
               key={d}
               onClick={() => setDays(d)}
+              aria-pressed={days === d}
               className={`rounded border px-2 py-1 text-[10px] font-mono ${
                 days === d
                   ? 'border-[var(--color-accent)] text-[var(--color-accent)]'

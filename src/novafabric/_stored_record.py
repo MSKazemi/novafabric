@@ -21,6 +21,7 @@ __all__ = [
     "reading_stored_record",
     "reading_stored_text",
     "stored_json",
+    "text_or_bytes",
     "undecodable_column",
 ]
 
@@ -78,6 +79,17 @@ def reading_stored_text(what: str, key: object = None) -> Iterator[None]:
         if key is not None:
             error.add_note(f"the record is {key!r}")
         raise error from exc
+
+
+def text_or_bytes(raw: bytes) -> str | bytes:
+    """A ``text_factory`` for sqlite3: text that is not UTF-8 comes back as its bytes.
+
+    Without it sqlite3 refuses the whole query for one such text, and quotes it in the error.
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
 
 
 def stored_json[T](text: Any, kind: type[T]) -> T:

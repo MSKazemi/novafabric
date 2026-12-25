@@ -128,8 +128,11 @@ class JanusGraphLineageStore(AbstractLineageStore):
     # Connection management
     # ------------------------------------------------------------------
 
-    def _connect(self) -> None:
-        """Open the Gremlin WebSocket connection (idempotent)."""
+    def _connect(self, **transport: Any) -> None:
+        """Open the Gremlin WebSocket connection (idempotent).
+
+        *transport* goes to the driver's transport, such as ``read_timeout``.
+        """
         if self._g is not None:
             return
         from gremlin_python.driver import serializer
@@ -146,6 +149,7 @@ class JanusGraphLineageStore(AbstractLineageStore):
         self._conn = DriverRemoteConnection(
             self._endpoint, "g",
             message_serializer=serializer.GraphSONSerializersV3d0(),
+            **transport,
         )
         self._g = traversal().withRemote(self._conn)
 

@@ -32,12 +32,14 @@ from typer.testing import CliRunner
 
 from novafabric.audit import AuditLog
 from novafabric.cli.main import app
+from novafabric.pii.capture_stage import SubjectEnvelopeStage
 from novafabric.pii.dek import DEKStore
 from novafabric.pii.envelope import subject_ref
 from novafabric.retention import sweep as sweep_mod
 from novafabric.retention.actions import SweepExecutor
 from novafabric.retention.models import RetentionBinding, SweepOutcome
 from novafabric.retention.sweep import (
+    CapsuleInventory,
     HoldContext,
     enumerate_capsules,
     plan_sweep,
@@ -137,9 +139,16 @@ def _audit_reasons(tmp_path: Path) -> list[tuple[str, str | None]]:
         b'{"entries": [{"protection": "envelope"}]}',  # a key was used; whose?
         b'{"entries": [{"protection": "envelope", "subject_id_hmac": ""}]}',
         b'{"entries": [{"protection": "envelope", "subject_id_hmac": 7}]}',
+        b'{"entries": [{}]}',  # nothing says that no key was used
+        b'{"entries": [{"protection": "mask"}, {}]}',
+        b'{"entries": [{"protection": null}]}',
+        b'{"entries": [{"protection": ""}]}',
+        b'{"entries": [{"protection": "envelope-v2"}]}',
     ],
     ids=["torn", "not-json", "not-object", "entries-not-list", "not-utf8", "no-entries",
-         "null-entries", "entry-not-object", "no-hmac", "empty-hmac", "hmac-not-text"],
+         "null-entries", "entry-not-object", "no-hmac", "empty-hmac", "hmac-not-text",
+         "empty-entry", "empty-entry-after-mask", "null-protection", "empty-protection",
+         "unknown-protection"],
 )
 def test_a_corrupt_redaction_manifest_is_skipped_and_the_dek_survives(
     tmp_path: Path, content: bytes
@@ -331,11 +340,15 @@ def test_a_sibling_the_sweep_cannot_look_into_blocks_the_shred(
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
-def test_the_file_systems_own_closed_directory_blocks_nothing(tmp_path: Path) -> None:
+def test_the_file_systems_own_closed_directory_blocks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A store at the root of an ext4 volume always holds one; it is no capsule."""
     store = _store(tmp_path)
     capture_shaped(tmp_path / "capsules", "run-dev", [subject_ref(PEPPER, SUBJECT)])
     (tmp_path / "capsules" / "lost+found").mkdir(mode=0)
+    monkeypatch.setattr(sweep_mod, "_ROOT_UID", os.getuid())  # as mkfs makes it
+    monkeypatch.setattr(os.path, "ismount", lambda _: True)
 
     assert _sweep(tmp_path, store)["run-dev"][0] is SweepOutcome.APPLIED
     assert store.get_dek(SUBJECT) is None
@@ -355,13 +368,71 @@ def test_a_store_that_cannot_be_listed_is_reported(tmp_path: Path) -> None:
     assert [u.path for u in inventory.unreadable] == [capsules]
 
 
-def test_an_entry_that_used_no_key_needs_no_subject(tmp_path: Path) -> None:
-    """A masked span, or an entry from before envelopes, has no key to share."""
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+@pytest.mark.parametrize("is_dir", [Path.is_dir, os.path.isdir], ids=["pathlib", "3.14"])
+def test_a_store_that_cannot_be_looked_at_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_dir: Callable[[Path], bool]
+) -> None:
+    """``Path.is_dir`` raises for a denied look, and answers False since Python 3.14."""
+    monkeypatch.setattr(Path, "is_dir", lambda self, **_: is_dir(self))
+    storage = tmp_path / "storage"
+    capture_shaped(storage / "capsules", "run-dev", [subject_ref(PEPPER, SUBJECT)])
+    storage.chmod(0)
+    try:
+        inventory = scan_capsules(storage / "capsules")
+    finally:
+        storage.chmod(0o700)
+
+    assert inventory.items == []
+    assert [u.path for u in inventory.unreadable] == [storage / "capsules"]
+
+
+def test_a_store_that_is_not_there_holds_nothing(tmp_path: Path) -> None:
+    (tmp_path / "a-file").write_text("x")
+    for path in (tmp_path / "gone", tmp_path / "a-file", tmp_path / "a-file" / "capsules"):
+        assert scan_capsules(path) == CapsuleInventory(items=[])
+
+
+def test_a_masked_entry_needs_no_subject(tmp_path: Path) -> None:
+    """``mask`` says that no key was used."""
     d = capture_shaped(tmp_path / "capsules", "run-dev", [])
-    (d / "redaction_manifest.json").write_text('{"entries": [{"protection": "mask"}, {}]}')
+    (d / "redaction_manifest.json").write_text('{"entries": [{"protection": "mask"}]}')
 
     [item] = enumerate_capsules(tmp_path / "capsules")
     assert (item.pii_subject_refs, item.redaction_manifest_error) == ([], None)
+
+
+@pytest.mark.parametrize("protection", [{}, {"protection": None}, {"protection": "envelope-v2"}])
+def test_an_entry_that_does_not_say_masked_may_have_used_the_key_of_its_subject(
+    tmp_path: Path, protection: dict[str, str | None]
+) -> None:
+    ref = subject_ref(PEPPER, SUBJECT)
+    d = capture_shaped(tmp_path / "capsules", "run-dev", [])
+    (d / "redaction_manifest.json").write_text(
+        json.dumps({"entries": [{"subject_id_hmac": ref, **protection}]})
+    )
+
+    [item] = enumerate_capsules(tmp_path / "capsules")
+    assert (item.pii_subject_refs, item.redaction_manifest_error) == ([ref], None)
+
+
+def test_the_capture_stage_says_of_every_entry_how_it_is_protected(tmp_path: Path) -> None:
+    """Why the rule above costs no capture anything: the one writer never leaves it out."""
+    for name, reachable in (("run-envelope", True), ("run-mask", False)):
+        capsule = tmp_path / "capsules" / name
+        (capsule / "outputs").mkdir(parents=True)
+        (capsule / "outputs" / "stdout.txt").write_text(f"mail to {SUBJECT}")
+
+        def keys(reachable: bool = reachable) -> DEKStore:
+            if not reachable:
+                raise OSError("no key store")
+            return DEKStore(tmp_path / "dek.db")
+
+        SubjectEnvelopeStage(SUBJECT, pepper=PEPPER, dek_store_factory=keys).run(capsule, name)
+
+        [entry] = json.loads((capsule / "redaction_manifest.json").read_text())["entries"]
+        assert entry["protection"] == name.removeprefix("run-")
+        assert entry["subject_id_hmac"] == subject_ref(PEPPER, SUBJECT)
 
 
 def test_an_unfinished_capture_blocks_the_shred(tmp_path: Path) -> None:

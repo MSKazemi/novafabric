@@ -11,10 +11,12 @@
  */
 import { clsx } from 'clsx';
 import type { ForensicsTimeline } from '../../lib/api';
+import EmptyState from '../ui/EmptyState';
+import LoadError from '../ui/LoadError';
 
 const KIND_COLOR: Record<string, string> = {
   run: 'var(--color-accent)',
-  'model-call': 'var(--color-status-success)',
+  'model-call': 'var(--color-edge-attested-by)',
   'tool-call': 'var(--color-text-muted)',
 };
 
@@ -34,18 +36,7 @@ export default function ForensicsTimelinePanel({
   if (loading) {
     return <p className="text-sm text-[var(--color-text-muted)] py-6">Reconstructing timeline…</p>;
   }
-  if (error) {
-    // A refusal (lib/capabilityState.ts readFailureText) is said as one, not as a failure.
-    const refused = error.startsWith('Refused by the server');
-    return (
-      <p
-        role={refused ? 'note' : undefined}
-        className={`text-sm py-6 font-mono break-all ${refused ? 'text-[var(--color-text-muted)]' : 'text-[var(--color-status-failure)]'}`}
-      >
-        {error}
-      </p>
-    );
-  }
+  if (error) return <LoadError what="the timeline" error={error} />;
   if (!data) return null;
 
   return (
@@ -56,9 +47,7 @@ export default function ForensicsTimelinePanel({
       </p>
 
       {data.events.length === 0 ? (
-        <p className="text-sm text-[var(--color-text-muted)]">
-          No timestamped events could be reconstructed from this capsule.
-        </p>
+        <EmptyState variant="inline" message="No timestamped events could be reconstructed from this capsule." />
       ) : (
         <ol className="relative border-l border-[var(--color-border)] ml-2 space-y-3">
           {data.events.map((ev, i) => (
@@ -96,7 +85,7 @@ export default function ForensicsTimelinePanel({
                 key={i}
                 className={clsx(
                   'text-xs font-mono break-all pl-2 border-l-2',
-                  'border-[var(--color-status-warning,var(--color-accent))] text-[var(--color-text-muted)]',
+                  'border-[var(--color-status-warning)] text-[var(--color-text-muted)]',
                 )}
               >
                 {gap}

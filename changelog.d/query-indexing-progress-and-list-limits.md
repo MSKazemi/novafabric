@@ -21,5 +21,5 @@ section: Changed
   the start time in the run's manifest, and reads a run whose start time is not certain.
 - **Long request texts no longer hide other data** (works today). `POST /api/holds` answers 400 for a
   reason over 4,000 characters, and `GET /api/holds` shows an older, longer one cut. Audit records keep the
-  first 10,000 characters of each request text, and `GET /api/audit` shows a placeholder for an entry
+  first 4,096 characters of each request text, and `GET /api/audit` shows a placeholder for an entry
   over 8 MiB, which it passed over before.

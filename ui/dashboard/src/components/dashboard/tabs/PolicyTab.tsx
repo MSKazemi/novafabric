@@ -43,9 +43,10 @@ function CaptureLevelPanel() {
     }
   }, [selected, data]);
 
+  // How much is captured is a choice, not a result: no green, no accent.
   const levelColor: Record<string, string> = {
-    minimal:    'text-[var(--color-status-success)]',
-    standard:   'text-[var(--color-accent)]',
+    minimal:    'text-[var(--color-text)]',
+    standard:   'text-[var(--color-text)]',
     forensic:   'text-[var(--color-status-pending)]',
     air_gapped: 'text-[var(--color-status-failure)]',
   };
@@ -542,7 +543,7 @@ function PolicyTestPanel() {
         <button
           onClick={run}
           disabled={loading || !gate.enabled}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
         >
           {loading ? '…' : 'Run tests'}
         </button>
@@ -619,7 +620,8 @@ function PolicyExplainPanel() {
       <div>
         <h2 className="text-xs font-semibold text-[var(--color-text)]">Policy Explain</h2>
         <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-          Look up a decision by ID from the audit log — <code className="font-mono">nova policy explain &lt;decision_id&gt;</code>
+          Look up a decision by ID in the dashboard’s audit log. <code className="font-mono">nova policy explain &lt;decision_id&gt;</code> reads
+          the hash-chained audit log and may show more.
         </p>
       </div>
       <div className="flex gap-2">
@@ -635,7 +637,7 @@ function PolicyExplainPanel() {
         <button
           onClick={lookup}
           disabled={loading || !decisionId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
         >
           {loading ? '…' : 'Explain'}
         </button>
@@ -713,7 +715,7 @@ function PolicyInventoryPanel() {
         <button
           onClick={load}
           disabled={loading}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
         >
           {loading ? '…' : 'Load'}
         </button>

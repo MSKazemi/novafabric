@@ -1,26 +1,44 @@
-import { ServeApiError } from '../../lib/api';
+import type { ReactNode } from 'react';
+import { loadFailureHeadline, loadFailureReason } from '../../lib/loadFailure';
+import Button from './primitives/Button';
+
+interface LoadErrorProps {
+  /** What was read, as the end of "Could not load …": "the audit log", "tokens and roles". */
+  what: string;
+  /** The error, or the sentence a hook made of it. */
+  error: unknown;
+  /** The command that reads the same thing. */
+  cli?: string;
+  /** What the failure means for the rest of the view. */
+  note?: ReactNode;
+  /** An earlier read succeeded and its data is still on screen. */
+  stale?: boolean;
+  onRetry?: () => void;
+  /** `bordered` when it stands in place of a whole view. */
+  variant?: 'inline' | 'bordered';
+}
+
+const BOX = 'rounded border border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[var(--color-danger-tint)] p-4 ';
 
 /**
  * A read that was refused or failed, shown as that. An empty or "not configured"
  * state is a claim about the data, and only a successful answer can make it.
  */
-export default function LoadError({ what, error, cli }: { what: string; error: unknown; cli?: string }) {
-  const status = error instanceof ServeApiError ? error.status : null;
-  const headline =
-    status === 401 || status === 403
-      ? `Refused: ${what}`
-      : status === 404 || status === 501
-        ? `Not available on this server: ${what}`
-        : `Could not load ${what}`;
-  const reason = error instanceof Error ? error.message : String(error);
+export default function LoadError({
+  what, error, cli, note, stale = false, onRetry, variant = 'inline',
+}: LoadErrorProps) {
   return (
-    <div role="alert" className="text-xs leading-relaxed">
-      <p className="text-[var(--color-status-failure)]">{headline}</p>
-      <p className="text-[var(--color-text-muted)]">{reason}</p>
+    <div role="alert" className={`${variant === 'bordered' ? BOX : ''}text-xs leading-relaxed [overflow-wrap:anywhere]`}>
+      <p className="text-[var(--color-status-failure)]">{loadFailureHeadline(what, error, stale)}</p>
+      <p className="text-[var(--color-text-muted)]">{loadFailureReason(error)}</p>
+      {note && <p className="text-[var(--color-text-muted)]">{note}</p>}
       {cli && (
         <p className="text-[var(--color-text-faint)]">
           In a terminal: <code className="font-mono">{cli}</code>
         </p>
+      )}
+      {onRetry && (
+        <Button size="sm" className="mt-2" onClick={onRetry} aria-label={`Retry loading ${what}`}>Retry</Button>
       )}
     </div>
   );

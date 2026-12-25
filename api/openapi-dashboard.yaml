@@ -2090,6 +2090,18 @@ info:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
     backup_status: GET /api/infra/backups
+    console_read_annotate_queue_list: POST /api/console/read/annotate-queue-list
+    console_read_eval_score_config_list: POST /api/console/read/eval-score-config-list
+    console_read_label_get: POST /api/console/read/label-get
+    console_read_label_history: POST /api/console/read/label-history
+    console_read_label_list: POST /api/console/read/label-list
+    console_read_label_status: POST /api/console/read/label-status
+    console_read_pricing_show: POST /api/console/read/pricing-show
+    console_read_prompt_diff: POST /api/console/read/prompt-diff
+    console_read_prompt_get: POST /api/console/read/prompt-get
+    console_read_prompt_history: POST /api/console/read/prompt-history
+    console_read_session_list: POST /api/console/read/session-list
+    console_read_view_list: POST /api/console/read/view-list
     cost_analysis: POST /api/cost/attribute
     dashboards: GET /api/dashboards
     doctor_extras: GET /api/doctor
@@ -2237,7 +2249,10 @@ paths:
       x-nova-contract: pending
   /api/admin/flush-jwks-cache:
     post:
-      description: Flush the JWKS cache, forcing a re-fetch from the OIDC provider.
+      description: 'Clears no keys under `nova serve`, which checks no OIDC tokens and holds no JWKS cache.
+
+
+        To flush a running `nova server`, use `nova server flush-jwks-cache`.'
       parameters:
       - in: query
         name: token
@@ -4318,7 +4333,14 @@ paths:
       x-nova-contract: pending
   /api/compliance/erasure/status:
     get:
-      description: List persisted GDPR erasure requests from erasure.db (ADR-0210, read-only).
+      description: 'List persisted GDPR erasure requests from erasure.db (ADR-0210, read-only).
+
+
+        A request that cannot be read is listed in the state `UNKNOWN`: it may be in any
+
+        state, and `unreadable` counts all of them. With `subject_id`, each one that may be
+
+        of that subject is among them.'
       parameters:
       - in: query
         name: subject_id
@@ -4366,16 +4388,8 @@ paths:
           content:
             application/json:
               schema:
-                anyOf:
-                - $ref: '#/components/schemas/HTTPValidationError'
-                - properties:
-                    detail:
-                      type: string
-                  required:
-                  - detail
-                  type: object
-          description: The request does not match its schema (`detail` is a list), or its content or a
-            stored record that the route reads cannot be used (`detail` is a text).
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
       summary: Erasure Status Endpoint
       x-nova-contract: pending
   /api/compliance/euaiact/export:
@@ -8733,7 +8747,16 @@ paths:
 
         capsule appends one ``otlp.ingest.content_stored`` dashboard audit record
 
-        (counts and ids, never content); a default ingest appends none.'
+        (counts and ids, never content); a default ingest appends none.
+
+
+        ``schema_urls_unknown`` lists the scope blocks'' ``schemaUrl`` values other
+
+        than the mapped version (redacted and cut; at most 16 entries), and
+
+        ``schema_url_missing_spans`` counts the spans under none (experimental).
+
+        Each is absent when there is nothing to say.'
       parameters:
       - in: query
         name: token
@@ -12945,7 +12968,7 @@ paths:
       x-nova-contract: pending
   /api/session:
     delete:
-      description: End the session named by the cookie and clear it.
+      description: End the page's session, also when its cookie is an older one or gone.
       operationId: dashboardCloseSession
       parameters:
       - in: query

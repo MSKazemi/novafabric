@@ -193,7 +193,7 @@ def make_tv5_router(
             release()
             raise
         if stream_auth is not None:
-            # An issued token that is revoked or expires closes this socket (4401).
+            # A token that is revoked or expires, or a sign-out, closes this socket (4401).
             stop_watch = stream_auth.watch_socket(websocket, credential)
         _ws_clients.append(websocket)
         try:

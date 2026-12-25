@@ -1,0 +1,1 @@
+var e=`The dashboard API does not run schema migrations. Run this on the server host; --track, --backend and --revision choose what it migrates.`,t=`nova serve checks no OIDC tokens, so it holds no signing keys to flush. nova server caches them: run this against it, with an admin token (--token), after rotating keys.`;export{t as n,e as t};

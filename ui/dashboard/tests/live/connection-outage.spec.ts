@@ -11,11 +11,14 @@
  *
  * Skips and fails under the same rules as serve-smoke.spec.ts.
  */
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import { expectVisibleStop, readFocus, tabTo } from '../e2e/fixtures/keyboard';
 import { keepPictures } from '../e2e/fixtures/pictures';
-import { skipReason, startServer, type LiveServer } from './serve-fixture';
+import { offlineCliEnv, pythonBin, skipReason, startServer, type LiveServer } from './serve-fixture';
 
 let server: LiveServer;
 const reason = skipReason();
@@ -48,6 +51,22 @@ async function expectTokenNotKept(page: Page, token: string): Promise<void> {
   expect(page.url()).not.toContain(token);
   const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
   expect(stored.includes(token), 'the token is in browser storage').toBe(false);
+}
+
+/**
+ * Press "Copy nova support-bundle" with the keyboard and return what the browser's own
+ * clipboard then holds, with every request the page sent meanwhile.
+ */
+async function copySupportCommand(page: Page): Promise<{ command: string; sent: string[] }> {
+  const sent: string[] = [];
+  const record = (r: { method: () => string; url: () => string }) => sent.push(`${r.method()} ${r.url()}`);
+  page.on('request', record);
+  const copy = help(page).getByRole('button', { name: 'Copy nova support-bundle', exact: true });
+  await tabTo(page, copy, 'help: Copy nova support-bundle');
+  await page.keyboard.press('Enter');
+  await expect(help(page).getByRole('status')).toHaveText('nova support-bundle copied.');
+  page.off('request', record);
+  return { command: await page.evaluate(() => navigator.clipboard.readText()), sent };
 }
 
 test.describe('connection to a live nova serve', () => {
@@ -175,5 +194,49 @@ test.describe('connection to a live nova serve', () => {
     await page.keyboard.press('Enter');
     await expect(connection(page)).toHaveText('connected');
     await expect(help(page)).toHaveCount(0);
+  });
+
+  test('the copied support-bundle command runs, and copying it sends nothing', async ({ page, context }) => {
+    test.setTimeout(300_000);
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.base });
+    await page.goto(`${server.base}/dashboard?tab=ops`);
+    await expect(page.getByLabel('Session token')).toBeVisible();
+
+    await server.halt();
+    await connectWith(page, server.token);
+    await expect(help(page)).toContainText('The dashboard is not connected');
+    const offline = await copySupportCommand(page);
+    expect(offline).toEqual({ command: 'nova support-bundle', sent: [] });
+
+    await server.resume();
+    await connectWith(page, server.token, { again: true });
+    await expect(connection(page)).toHaveText('connected');
+    // A throwaway home has failed checks, so the Ops tab offers the handoff too.
+    await expect(help(page)).toContainText('A health check failed or could not complete');
+    const online = await copySupportCommand(page);
+    expect(online.command).toBe('nova support-bundle');
+    // The tab keeps reading in the background; copying must add no write and no upload.
+    expect(online.sent.filter((r) => !r.startsWith('GET ') || r.includes('support'))).toEqual([]);
+
+    // Run what was copied, as the user would: on the server's store, from an empty
+    // directory, with no configuration from this machine.
+    const root = mkdtempSync(join(tmpdir(), 'nova-support-e2e-'));
+    try {
+      const run = spawnSync(pythonBin(), ['-m', 'novafabric.cli.main', ...offline.command.split(' ').slice(1)], {
+        cwd: root,
+        env: { ...offlineCliEnv(root), NOVAFABRIC_HOME: server.home },
+        encoding: 'utf8',
+        timeout: 180_000,
+      });
+      expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
+      const archives = readdirSync(root).filter((n) => /^nova-support-bundle-.*\.tar\.gz$/.test(n));
+      expect(archives).toHaveLength(1);
+      const text = spawnSync('tar', ['-xzOf', join(root, archives[0])], { encoding: 'utf8' });
+      expect(text.status, text.stderr).toBe(0);
+      expect(text.stdout.length).toBeGreaterThan(0);
+      expect(text.stdout.includes(server.token), 'the session token is in the archive').toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

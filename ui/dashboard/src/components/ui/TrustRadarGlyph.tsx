@@ -80,8 +80,8 @@ export default function TrustRadarGlyph({
     >
       <defs>
         <radialGradient id={gradientId}>
-          <stop offset="0%" stopColor="var(--color-accent)" stopOpacity={0.35} />
-          <stop offset="100%" stopColor="var(--color-accent)" stopOpacity={0.12} />
+          <stop offset="0%" stopColor="var(--color-status-success)" stopOpacity={0.35} />
+          <stop offset="100%" stopColor="var(--color-status-success)" stopOpacity={0.12} />
         </radialGradient>
       </defs>
 
@@ -117,7 +117,7 @@ export default function TrustRadarGlyph({
         <polygon
           points={polygon}
           fill={`url(#${gradientId})`}
-          stroke="var(--color-accent)"
+          stroke="var(--color-status-success)"
           strokeWidth={1.5}
           strokeLinejoin="round"
         />

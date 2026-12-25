@@ -134,7 +134,7 @@ describe('FeatureUnavailable', () => {
         feature="Sigstore keyless signing"
         reason="the sigstore extra is not installed on this server"
         enable="pip install 'novafabric[sigstore]'"
-        cli="nova seal sign <capsule_dir>/capsule.yaml --backend sigstore"
+        cli="nova seal sign '<capsule_dir>/capsule.yaml' --backend sigstore"
       />,
     );
     const note = screen.getByRole('note', { name: /Sigstore keyless signing: not available here/ });
@@ -177,7 +177,7 @@ describe('Seal tab: Sigstore panels', () => {
     doctor.mockResolvedValue({ ok: true, checks: [] });
     render(<SigstoreSignPanel runIds={[]} />);
     // `nova capture` writes capsule.yaml; there is no manifest.json to sign.
-    expect(screen.getByText(/nova seal sign <capsule_dir>\/capsule\.yaml --backend sigstore/)).toBeInTheDocument();
+    expect(screen.getByText(/nova seal sign '<capsule_dir>\/capsule\.yaml' --backend sigstore/)).toBeInTheDocument();
   });
 });
 

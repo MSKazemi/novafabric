@@ -37,7 +37,7 @@ This guidance works locally and needs no additional server endpoint, cloud accou
 |---|---|---|---|
 | Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel, and offers the sample mode and the capture commands without a connection. It runs no health check |
 | Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel | shows the checks and, on a failure or a missing extra, the handoff panel |
-| Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open | the same, plus a separate **Flush JWKS cache** action |
+| Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open; marked stale while the server is unreachable and read again when it is back | the same, and the `nova server flush-jwks-cache` command to copy |
 | "Not available here" notices (`lib/capabilities.ts`) | `GET /api/doctor`, shared by every panel that needs it | only the `extras` list, in memory, re-read after 30 seconds when the window regains focus | names the extra to install. It reads no check result |
 | Command registry | never for these two commands | nothing | `nova doctor` is listed with the Ops tab as its panel; `nova support-bundle` is **CLI-only** |
 | CLI `nova doctor` | does not contact the dashboard server | nothing | runs only the checks you name with `--check-*` flags ([CLI reference](cli-reference.md#nova-doctor---check-extras---check-storage---check-scheduler---check-tokens---check-server---check-cves)) |
@@ -136,11 +136,43 @@ cannot serve sample data: sample mode exists only in the dashboard.
 
 ---
 
+## Command forms in the Commands tab *(works today)*
+
+The Commands tab has one form for each `nova` command. It writes a command line that you copy and run in
+your own terminal. It runs nothing, with one exception: on a server started with `--console-read`, the forms
+of twelve read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
+*(experimental)*.
+
+- **A missing value blocks Copy.** While a required argument, a required option or the command to capture
+  is empty, the preview shows it in its place as `‹name›` (`‹value›` after an option), **Copy** is off and
+  a sentence under the preview names what is missing: *Copy is off until you fill in: --suite.* A value of
+  only spaces counts as empty.
+- **Arguments keep their place.** `nova diff` takes two arguments. If only the second is filled, the form
+  asks for the first too, because the second would otherwise be read as the first.
+- **A value that starts with `-` stays a value.** `nova` reads such a word as an option unless it follows
+  `--`. When an argument starts with `-`, the form writes the options first, then `--`, then all the
+  arguments: `nova unregister -- --force` names an asset `--force` and does not switch the option on. The
+  value of an option needs no `--`.
+  Command lines on the other screens, and those the server writes in its answers and in the audit log,
+  follow the same rule and quote every value. A value with a control character is written as `$'…'` with
+  an escape for it, which bash and zsh read: a terminal would act on the character itself.
+  `nova mcp serve` refuses a scope that starts with `-`, so the form writes `./-name`.
+- **A required choice starts on "Choose a value"**, so the form never shows a choice that the command
+  does not contain.
+- **Options that are on by default** (`capture --daemon`, `aibom generate --include-datasets`,
+  `kg build --validate`, `kg build-provenance --validate`) start ticked. Clearing one writes its off flag,
+  for example `--no-daemon`.
+
+The form knows what the `nova` parser requires, and a few values the curated forms mark as required. It
+does not know rules between options, such as *a capsule directory or `--all`*: there the command itself
+says what is missing when you run it.
+
+---
+
 ## Dashboard tabs (complete inventory)
 
 The dashboard ships **30 tabs** in **7 balanced workflow groups** (Overview, Runs & Debug, Govern & Promote, Provenance & Trust, Compliance, Platform, Reports & Export). Every tab has a stable two-key navigation shortcut — press `g` then the tab's key (shown on hover or keyboard focus at the end of the sidebar row, after any badge or count and never over it, and in the `?` overlay). **Since v0.98.3 the sidebar groups start collapsed** (each showing its tab count); arriving at a tab opens its group, and that group can still be collapsed afterwards (a marker on the collapsed header shows where the active tab is); manual expand/collapse persists per browser in `novafabric.sidebar-groups`. Below **1024px** the sidebar auto-collapses to the icon rail (v0.97.0); expanding it explicitly wins for the rest of the session. (Source of truth:
-`ui/dashboard/src/components/dashboard/Sidebar.tsx`; verified by count against
-`NAV_GROUPS` in that file.)
+`ui/dashboard/src/lib/tabRegistry.ts`, one line per tab.)
 
 **Deep links.** Every tab is addressable as `?tab=<id>`, and the Compliance tab is a hub
 whose five panel groups are addressable as `?tab=compliance&sub=<group>`
@@ -160,6 +192,24 @@ Opening another run this way is a browser-history entry, as it is from the run l
 so **Back** returns to where you were. Results for
 assets and incidents currently navigate to their sections and do not claim to
 open a specific selected record.
+
+**Every `nova` command in the command palette (experimental).** Press Ctrl/⌘+K and type a command
+(`nova seal init`, or only `seal init`), a pasted line with its arguments, or words of the command's
+description. Each command says where it lives, in words, and `Enter` goes there:
+
+| Shown | `Enter` opens |
+|---|---|
+| "On a screen: *view*" | that view |
+| "Form: copy the command" | the form of that command in the Commands tab |
+| "CLI only", with the recorded reason | the form too: it writes the line to copy |
+
+The palette runs no command. It lists up to 20 commands and says how many it left out ("20 of 30
+commands shown. Add a word to narrow the list."). For a plain word, views stand above commands; after
+`nova …`, commands stand first. The names, places and reasons come from the same file as the
+[Coverage view](#parity-classification-adr-0200-shipped-v0640). The list is loaded when the palette
+opens, not with the page. When it cannot be loaded, the palette says so and still finds views and runs.
+The open form is in the address (`?tab=commands&cmd=nova+seal+init`), so it can be shared and survives
+a reload; the values typed into it are not.
 
 **Runs view state in the URL** *(experimental, since v0.103.0 — ADR-0232 D2)*. The whole Runs
 view is in the URL, so a pasted link reproduces exactly what you were looking at:
@@ -182,17 +232,24 @@ keys, or typing a date, adds one entry for the whole move: Back returns to what 
 before it, not to every step. Search text, sort and the inspector view replace the entry.
 Back and Forward also bring the keyboard focus along: to the row of the run when focus was on
 a row, else into the open run (its event list in the Events view). A search box or another
-control you are using keeps it. Unknown values fall back to the default
-rather than rendering a state the UI cannot show. Switching to another tab drops these keys,
+control you are using keeps it. On the Home tab *(experimental)*, each row of *Recent Activity*
+has an **Open** button that opens that run by its ID, as a new history entry. Back returns the
+focus to the button, or to the *Recent Activity* heading when a refresh no longer lists the run.
+A row without a usable run ID has no button, and **View all** still opens the whole list.
+Unknown values fall back to the default rather than rendering a state the UI cannot show. Switching to another tab drops these keys,
 except that the investigation links below carry `run` and `event` into the Lineage view
 ([Shared investigation context](#shared-investigation-context-the-same-run-in-runs-evidence-and-lineage-experimental--issue-255)).
+A filter change never closes the open run or moves its selected event. When the filtered list does not hold that
+run, a line above the run says that the filter hides it. When only a part of the filtered list is loaded, the line
+says that the run may also be further down.
 What is deliberately *not* in the URL: the half-finished Compare selection (ADR-0036),
 checkboxes, unsubmitted filter text, and the *Replay result* view (it shows a result
 produced in your session, so a link to it would open on nothing).
 
 ### Filter bar *(experimental — ADR-0232 D1/D3, ADR-0233)*
 
-Under the Runs search box. Type terms, press **Enter** to apply:
+Under the Runs search box. Type terms, press **Enter** to apply (a line under each of the two
+fields says what **Enter** does there):
 
 ```text
 status:error                      # dimension = value
@@ -228,8 +285,16 @@ status:error asset:"my agent"     # terms are ANDed; quote values with spaces
   the bar says so. A view saved from the CLI is offered back when the bar can express it, and
   listed disabled with the reason when it cannot (an `IN` or comparison predicate); it is
   never approximated. If the server routes are unavailable the bar falls back to
-  browser-local views and says so. Verify from the CLI: `nova view show <id>`,
-  `nova view run <id>`.
+  browser-local views and says so. The bar lists, saves and removes the same views as
+  `nova view list`, `save` and `rm`. The small arrow next to a view's name shows what the
+  view stores, as `nova view show <id>` prints it (experimental): id, name, description,
+  tags, dates, hash and the stored query, and whether the run list can apply the view, with
+  the reason when it cannot. It reads the list the bar already has and sends no request. It
+  does not show the display settings, who created the view or its file: for those, and to
+  run the view's query, use the CLI: `nova view show <id>`, `nova view run <id>`. A
+  browser-local view has no such record. Covered by `tests/unit/saved-view-details.test.tsx`
+  and `tests/e2e/dashboard-saved-view-record.spec.ts` (which also checks that every control
+  of a view is at least 24 x 24 px).
 
 API (all `read` scope, token required): `GET /api/filter/parse?f=`,
 `GET /api/filter/runs?f=&scope=&since=&until=&limit=`, `GET /api/filter/suggest?dimension=&since=`.
@@ -345,7 +410,9 @@ or written.
   `[REDACTED:<rule>]` marker in the record; no marker does not mean the record holds no
   secret. Related calls are joined on the ids the records carry (`agent_call_id`,
   `tool_choice_call_ids`, the logical call id) and open with one click; a join is not a claim
-  that one call caused another. **Show record as stored** shows the raw record (its first
+  that one call caused another. ↑/↓ or j/k move through the listed events; if **Failed events
+  only** hides the selected event, they go to the nearest failed event after or before it in
+  recorded order, and do nothing when there is none. **Show record as stored** shows the raw record (its first
   65,536 characters). The view also lists evidence gaps it can see: capsule files missing on disk,
   untimed records, calls whose content was not all stored, replay calls that ran live.
 - **Damaged or altered evidence is said above every view of the run** *(experimental)*. When the
@@ -464,8 +531,8 @@ example with the disk full) leaves a `capsule.yaml` that still carries
 `GET /api/runs`, `GET /api/runs/search` and `GET /api/runs/{id}`, and `nova validate` and
 `nova verify` fail it. The dashboard shows it in the Runs and Home views:
 
-- **Run list.** The row reads **Capture incomplete** in text, in place of the status dot, so a
-  run whose manifest recorded `success` never shows a green "success" dot. Screen readers hear
+- **Run list.** The row reads **Capture incomplete** in text, in place of the status mark, so a
+  run whose manifest recorded `success` never shows a green "success" check. Screen readers hear
   "Capture incomplete (recorded status: success; not a finished capture)".
 - **Run detail.** The header shows the same badge next to the run id, the summary's *Status*
   shows it instead of the recorded status, and a *Capture incomplete* block explains what it
@@ -753,7 +820,7 @@ CLI does not re-check would read *No CLI equivalent* rather than borrow a generi
 the summary and the JSON export carry it too.
 
 For an Evidence Bundle you exported with `nova export-evidence`, the panel and the summary also
-show `nova verify <bundle>.zip` with a copy button *(works today)*: replace `<bundle>.zip` with
+show `nova verify '<bundle>.zip'` with a copy button *(works today)*: replace `<bundle>.zip` with
 your bundle file. The per-check `--json` commands are for capsule directories; `nova verify`
 refuses `--json` and `--strict` on a `.zip` (exit 2). A test runs every command the panel shows
 on a real sealed capsule and on the bundle exported from it.
@@ -935,7 +1002,7 @@ is selected.
   | Refused (HTTP 401/403) | *the server refused access to this run, so nothing from it is shown* | `GET /api/runs/{id}` |
   | Any other failure | the server's error message | `GET /api/runs/{id}` |
 
-  Each message keeps the server's own text and starts with *Could not load run detail:*. In the
+  Each message keeps the server's own text under the line *Could not load run detail*, or *Refused: run detail* when the server refused. In the
   Lineage tab a malformed `?run=` is reported and ignored, and no links are offered.
 - **Nothing here verifies anything.** Opening a run, its events or its lineage shows what its
   capsule recorded. Whether its seal checks out appears only after **Verify seal** in Evidence
@@ -946,6 +1013,71 @@ call, and adds no backend route, schema or CLI change. Not in this slice: links 
 Registry, Risk, Storage or Spine, which still use their own `run_id` keys; a compare-run
 context. A tab switch still replaces the URL, as before, so it adds no history entry; the one
 exception is a jump from an alert's triage panel (below), which Back undoes.
+
+### When the metadata rebuild is offered
+
+*(works today)* The Storage tab shows **Rebuild metadata DB** only when `rebuild_source` in
+`GET /api/storage/stats` says `configured: true`. The dialog then names the kind of store that the rebuild
+reads. In every other case the tab has no button: it says why, and gives
+`nova rebuild-metadata-db --backend <kind>` to copy.
+
+| The server's settings | The tab shows |
+|---|---|
+| `NOVA_OCS_BACKEND` is `s3`, with `NOVA_S3_BUCKET` | the button |
+| `NOVA_OCS_BACKEND` is `minio` or `ceph_rgw`, with `NOVA_S3_BUCKET` and `NOVA_S3_ENDPOINT_URL` | the button |
+| `NOVA_OCS_BACKEND` is unset or `local` (the default) | the command: the `local` backend is in memory and holds no chain log |
+| one of the three kinds without its settings, `gcs`, `azure_blob`, or an unknown name | the command, and what is missing in general terms |
+| the statistics could not be read, or an older server that does not send the field | the command: the server did not say |
+
+`rebuild_source` holds `configured` and the backend kind, never a bucket, URL, path or key; an unknown name is
+sent as `null`. It looks at the settings only: it does not connect to the store, so a rebuild that is offered can
+still fail. It is also no permission. `POST /api/admin/rebuild-metadata-db` makes its own checks and refuses the
+`local` backend whatever the page shows.
+
+### Where the manifest chain comes from
+
+*(works today)* The Storage tab and the Infra **Object Capsule Store** card show the chain that the object
+capsule store writes, one row per tenant and run: that chain's newest record. `nova serve` reads it from the
+store that `NOVA_OCS_BACKEND` names (`s3`, `minio` or `ceph_rgw`, with the same `NOVA_S3_*` settings as the
+rebuild above) and writes nothing there. No chain is kept in a folder on the server's host.
+
+*(works today)* **No `nova` command writes this chain.** `nova capture` does not upload to the object
+store. A store has a chain only where your own Python code calls `ObjectCapsuleStore.put_capsule()`
+(see the [developer guide](./developer-guide.md)), and both views say so. The chunk statistics are
+likewise about files that NovaFabric does not write, so a dash there is usual.
+
+| The server's settings or store | The view shows |
+|---|---|
+| a readable store with chains | the rows, newest first: 50 on the Storage tab, 20 on the Infra card |
+| a readable store with no chain | *No manifest entries yet* |
+| no `NOVA_OCS_BACKEND`, `local`, `azure_blob`, `gcs`, or a missing setting | why the chain is not read here, and the command where one exists |
+| a store that cannot be listed or read | *Manifest chain unknown* |
+| a record that is damaged or that the store refuses, more than 100,000 objects under the chain log, or a read that reaches its time limit (20 s) | the rows that could be read, and a line saying what is left out |
+| four chain reads already running (429) | that the read was not made, with a request to try again; the Infra card keeps its statistics and the rows it had |
+
+Anyone with a `read` token sees the tenant, run id, operation and time of every chain under
+`_capsule_log/` in that bucket, so deployments that share one bucket see each other's.
+
+The rows are not a verification: the links between the records of a chain are checked by
+`nova rebuild-metadata-db`, not here. On the Storage tab the statistics above the chain say which lines are
+about the local folder and which about the store that the settings name.
+
+### Admin writes that ask first
+
+In the Admin tab, **Migrate capsule**, **Ingest** (one run or all), **Assign** and **Revoke** open a dialog
+before anything is sent. It says what changes, where the result is written, and the `nova` command that does
+the same. Cancel or Escape sends nothing, and the keyboard focus goes back to the button.
+
+| Button | Written to | Command |
+|---|---|---|
+| **Migrate capsule** | the output path; a relative one goes under `$NOVAFABRIC_HOME/exports` | `nova migrate SOURCE --output OUTPUT` |
+| **Ingest** | the runs index in the server's registry database | `nova ingest-capsule RUN_ID` or `--all` |
+| **Assign**, **Revoke** | the role assignments in the server's registry database | `nova server assign-role USER ROLE`, `nova server revoke-role USER ROLE` |
+
+The dialog is a step of this page only. The routes behind these buttons do not ask for `confirmed: true`, so a
+direct API call takes effect at once. Issuing and revoking a token ask first as well.
+
+Covered by `tests/unit/admin-writes-confirm.test.tsx` and `tests/e2e/dashboard-admin-writes.spec.ts`.
 
 ### Incident status changes are previewed and confirmed *(experimental — issue #276)*
 **→ reported** and **→ closed** in the Incidents tab open a dialog before anything is sent. It
@@ -965,12 +1097,55 @@ A line above the list names the read it came from (`GET /api/incidents`), when i
 time range the listed incidents span, by when they occurred, in UTC. The request takes no time
 filter, and the line says so. It says "all" only when the server reported that nothing was left out;
 a capped list says how many of the total it shows, and with a server that does not report a cap the
-line says that is unknown. A failed read shows the error and no range.
+line says that is unknown. A failed read with no rows to keep shows the error and no range.
+
+### One incident's record and every reporting deadline, by id *(experimental)*
+The Incidents tab shows what `nova incident status <id>` prints. A row's **Triage** button opens
+it for a listed incident. The **Incident id** field above the list opens it for any incident,
+also one the list does not hold (the list is the newest incidents only); a link with
+`?tab=incidents&incident=<id>` does the same. A listed incident needs no request; any other is
+read with `GET /api/incidents/{incident_id}`.
+
+The panel's **Record and reporting deadlines** section shows the id, title, classification,
+severity, status, the time of occurrence and of awareness (*Not set* when the record has none:
+the clock then uses the time of occurrence), the linked runs and the attestation. Under it is
+one row per reporting deadline the server computed, not only the nearest one: the obligation
+with the basis the server gave under it, when it is due, and its state. The table fits a phone
+without scrolling sideways. For an open incident the state is
+*Overdue by …* or *Due in …*, measured from the page's clock; for a reported one *Report
+filed*; for a closed one *Closed, not marked reported* or, when the record has no history,
+*Closed, filing unknown*. The note that deadlines are operational aids, not legal advice
+(ADR-0088) is always shown.
+
+An id the server does not know is answered with HTTP 200 and `ok: false`: the tab then says
+that no incident was opened for the id and gives the server's message, and opens nothing. A
+token the server refuses is named as a refusal. When a newer id is asked for before the first
+answers, the older answer is dropped. The section reads only: it sends no write.
+Covered by `tests/unit/incident-record.test.tsx` and `tests/e2e/dashboard-incident-record.spec.ts`.
+
+### Alert and incident states *(experimental)*
+Both tabs name a state only when the API's answer supports it:
+
+| State | Incidents | Alerts |
+|---|---|---|
+| **active** | the record's status is `open` or `reported` | never shown: the feed reports no lifecycle state |
+| **closed** | the record's status is `closed`. It does not say the problem was resolved: a wrongly opened incident is closed too | never shown |
+| **unknown** | a status this dashboard does not know, or none | every current row: whether the condition is active or resolved is not reported, and *delivered* is about the notification |
+| **stale** | a refresh failed; the rows of the last good read are kept | a refresh failed, or none has succeeded for longer than the refresh interval allows (paused, background tab) |
+| **incomplete** | the server capped the list, or does not say whether it did | the counts are lower bounds (see below) |
+
+No state reads *resolved*, because neither API reports it. **stale** and **incomplete** describe the
+read, not the record, and can appear together. A refused refresh (HTTP 401 or 403) removes the rows instead
+of marking them stale. After a failed or refused Incidents read the sidebar shows no open count, and
+an older read that answers late is ignored. In the Incidents deadline column, a closed incident reads *✓ filed* only when
+its history records the move to `reported`; otherwise it reads *not marked reported*, or *filing
+unknown* when there is no history. The time range and the query behind each list are in the line
+above the table. Covered by `tests/unit/alert-incident-states.test.tsx`.
 
 ### Alert and incident triage panel *(experimental — issue #276)*
 From a row in **Alerts** or **Incidents**, the **Triage** button opens a side panel — read-only
 apart from the one alert action described below — (a dialog: focus moves into it, **Esc** closes it and returns focus to the button). It answers
-three questions without leaving the page:
+three questions without leaving the page, and for an incident it also shows the record:
 - **Which run?** For an incident, the runs its `run_ids` name. Each is loaded with
   `GET /api/runs/{id}` (at most 5; the rest are listed by id) and shows its status, creation
   time and capsule directory, with an **Open run** link to the Runs tab (a normal link:
@@ -986,6 +1161,9 @@ three questions without leaving the page:
   the delivery time), the endpoint, attempts and outcome; for an incident, occurrence,
   awareness, when the record was opened, every status/attestation transition, and the next
   Art. 73 deadline while it is open (an operational aid, not legal advice).
+- **Record and reporting deadlines** (incidents only). The full record and every Art. 73
+  deadline with its basis, as `nova incident status <id>` prints them. See
+  [One incident's record and every reporting deadline, by id](#one-incidents-record-and-every-reporting-deadline-by-id-experimental).
 - **What next?** Copyable CLI commands, each with what it does and whether it writes
   anything. For a seal alert: `nova verify <failed-capsule-dir> --json` — the capsule that
   failed, never the claimed run — and `nova audit-log export --since <time>`. For an incident:
@@ -1026,7 +1204,7 @@ API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsul
 | View | What a figure is | What cannot be opened |
 |---|---|---|
 | Ops | `GET /api/doctor` rows; whether the daemon socket accepts a connection now | nothing behind a row's detail text; no daemon history |
-| Storage and Infra, object store | chunk count and total size of the local chunk files (not an S3 bucket's contents) | no per-chunk list. The WORM score, chain head and put p99 are not collected, so neither view has a tile for them (`GET /api/storage/stats` still returns the three keys as `null`). The manifest chain below lists only the newest entries |
+| Storage and Infra, object store | chunk count and total size of chunk files in the local store folder (NovaFabric does not write them, so a dash is usual; never a count of an S3 bucket's contents) | no per-chunk list. The WORM score, chain head and put p99 are not collected, so neither view has a tile for them (`GET /api/storage/stats` still returns the three keys as `null`). The manifest chain below lists only the newest record of the newest chains |
 | Storage and Infra, collector | the summary an external writer put in the health file | the events behind spool lag, signing p99 and events/sec |
 
 The Infra **Backups** card lists the backup sets its count covers, and says when that list is truncated. Covered by `tests/unit/metric-limits.test.tsx`.
@@ -1087,6 +1265,37 @@ Not in this slice — **future design** (tracked in issue #276, not implemented)
 alert feeds in server mode, linking an alert to the exact event inside a run, and adding run
 ids to an existing incident.
 
+### Search inside runs *(experimental — ADR-0204)*
+The Runs list has a **Search inside runs** button. It opens a panel that searches the text
+that runs stored, as `nova search <text>` does: model calls, tool calls, the trace and the
+run record, as stored. The search box of the list itself still matches run ids and commands
+only. The panel reads `GET /api/runs/search?scope=content`; it sends nothing before you
+choose **Search**, and it sends no write.
+
+- **The form.** The text, and optionally a status, a first and a last day, and the most runs
+  to return (20, at most 200). All words must match, and a word that ends in `*` matches the
+  start of a word. Under the form is the `nova search …` line of the same search, to copy.
+- **The results.** For each run: its id (a link that opens the run; the panel closes), its time
+  and status, and its matches. A match names the stream, the record and the line, and shows a
+  piece of the text with the matched words marked. That piece is shown as text and is never
+  read as markup. Opening the panel again shows the same results without a new request.
+- **What the results do not cover.** When more runs match than the limit, the panel says so:
+  there is no next page, so raise the limit or narrow the search. A run with more matches than
+  the eight returned says so. When runs within the filters are only partly in the index, a
+  note gives their count and the first ids, and an empty result reads *No match in the
+  indexed text*, not *No run matches*. A run whose seal does not verify is badged
+  *seal invalid*.
+- **Failures.** A query the server refuses, a server whose SQLite has no full-text index
+  (HTTP 501), a token the server refuses and a failed request each have their own message.
+  None of them is shown as no match. A new search cancels the one on its way, and a late
+  answer is dropped.
+- **Limits.** The panel cannot restrict the search to one stream (`--stream`) and does not
+  rebuild the index (`--reindex`): both stay in the CLI. The searched text is not put in the
+  address bar. A remote `nova server` has no content search yet (**planned**, no target
+  version).
+
+Covered by `tests/unit/run-content-search.test.tsx` and `tests/e2e/dashboard-run-search.spec.ts`.
+
 ### Honest aggregates and the Runs aggregate strip *(experimental — ADR-0234)*
 
 Every run aggregate the dashboard serves now carries an `aggregate` verdict. When the number
@@ -1128,7 +1337,7 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Home | Overview | v0.8 | Journey cards, status bar, resume session |
 | Analytics | Overview | v0.62.0 | Time-bucketed run analytics from the runs index: volume + failure stacked bars, duration p50/p95 lines, stat tiles, 7/30/90-day ranges, chart/table toggle (`/api/analytics/summary`) |
 | Alerts | Platform | v0.63.0 | Operational alerts feed (quota/rate-limit/policy/drift/seal/backup) + delivery outcomes from the audit log; severity badges, stat tiles, live refresh (`/api/alerts/recent`, ADR-0192); per-row **Triage** panel (experimental, see [triage panel](#alert-and-incident-triage-panel-experimental--issue-276)) |
-| Runs | Runs & Debug | v0.7 | Run list, search/filter, inspect capsule, validate, replay, verify; capsule tree, run lineage edges, secret scan (v0.46.0); **v0.64.0:** per-run **Forensics** timeline view (`/api/runs/{id}/forensics-timeline`, P5) + saved filter presets (E2); **v0.103.0 (experimental):** filter bar (`/api/filter/*`, ADR-0232/0233), full view state in the URL, capsule explorer with summary strip + **Integrity** and **Lineage** views — see [Runs view state](#dashboard-tabs-complete-inventory) |
+| Runs | Runs & Debug | v0.7 | Run list, search/filter, **Search inside runs** (the stored text, experimental), inspect capsule, validate, replay, verify; capsule tree, run lineage edges, secret scan (v0.46.0); **v0.64.0:** per-run **Forensics** timeline view (`/api/runs/{id}/forensics-timeline`, P5) + saved filter presets (E2); **v0.103.0 (experimental):** filter bar (`/api/filter/*`, ADR-0232/0233), full view state in the URL, capsule explorer with summary strip + **Integrity** and **Lineage** views — see [Runs view state](#dashboard-tabs-complete-inventory) |
 | Diff | Runs & Debug | v0.7 | N-run comparison (2–5), word-level diff, mutation badges; **experimental:** aligned A/B comparison with the first divergent step and the selected pair's fields side by side (see [Aligned comparison](#aligned-comparison-and-first-divergence-experimental)) |
 | Registry | Govern & Promote | v0.7 | Asset lifecycle: eval, promote, rollback, register, suggest-register, unregister |
 | Governance | Govern & Promote | v0.16.0 | Classify (EU AI Act/NIST/OMB), audit (6 profiles), export-examiner, policy sign. The audit, examiner, Annex IV and OWASP assurance panels name the run each result is for and show it only while the run field names that run. **Experimental:** human-oversight records of one run (`hitl thread show`, `hitl override list`, `hitl rationale show`), read-only; signatures, context receipts and delegation hops are checked only by the CLI |
@@ -1139,20 +1348,20 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Dashboards | Overview | v0.103.0 (experimental) | Portable ADR-0235 dashboards and widgets from `$NOVAFABRIC_HOME/dashboards`, `ratio()` (ADR-0236), validate-and-save editor; `g 4` (see [Dashboards view](#dashboards-view-experimental--adr-0235--adr-0236)) |
 | Cost | Overview | v0.17.0 | Cost report, pricing, burn analysis (ClickHouse-backed); **v0.64.0:** cost-analytics tools trio — attribution / fairness / usage-breakdown (`/api/cost/{attribute,fairness,usage-breakdown}`, P6) |
 | Schema | Compliance | v0.17.0 | Schema registry (JSON Schema + proto3) |
-| Evidence | Provenance & Trust | v0.9 | Bundle list, server-side verification (the `nova verify <bundle>.zip` verifier + TSR + Merkle), download |
+| Evidence | Provenance & Trust | v0.9 | Bundle list, server-side verification (the `nova verify <bundle>.zip` verifier + TSR + Merkle), download. **Experimental:** the records a run stored about itself, by run id: media provenance (`provenance show`, `provenance output`, `provenance watermark show`) and frontier safety (`safety control show`, `safety tripwire list`, `safety signal list`), read-only and not checked again |
 | Audit | Provenance & Trust | v0.7 | Dashboard mutation audit log, action-type filter |
 | Holds | Govern & Promote | v0.11 | Place/release legal holds, sidebar badge count |
-| Policy | Govern & Promote | v0.11 | Interactive OPA/Rego check, ALLOW/DENY badge, explain trace. **Policy Explain** reports a missing audit log as an error, and says "No entries found" only when the whole log was searched; a search that stopped early says older entries were not searched |
+| Policy | Govern & Promote | v0.11 | Interactive OPA/Rego check, ALLOW/DENY badge, explain trace. **Policy Explain** searches the dashboard's audit log, not the hash-chained log `nova policy explain` reads by default. It reports a missing audit log as an error, and says "No entries found" only when the whole log was searched; a search that stopped early says older entries were not searched |
 | Seal | Provenance & Trust | v0.13.0 | NovaSeal verify, Sigstore sign/verify, linked-envelope proposals, bypass; **v0.98.0:** trust-surface views — **Trust Radar** SVG glyph (ADR-0173) and **Redaction X-Ray** heat overlay + coverage meter (ADR-0174), reading `/api/runs/{run_id}/{trust-radar,redaction-xray}`. An unverifiable guarantee renders `n/a` (hollow tick, excluded from the claim polygon), never `fail`; the X-Ray shows paths and states only — never a field value |
 | Spine | Provenance & Trust | v0.56.0 | Accountability Spine: per-run energy receipts + conservation check (ADR-0093), append-only ledger verify (ADR-0094), structured safety case (ADR-0095) — read-only (`/api/runs/{id}/{energy,ledger,safety-case}`). Each card names the run it was loaded for and is hidden while the Run ID field names another run; the first 20 energy receipts are listed and the card says how many more there are |
 | Compliance | Compliance | v0.15.2 | GDPR RoPA, AI-SBOM, NIST RMF, CRA coverage, erasure, audit bundle/verify (8+ panels). The C2PA, RoPA, tool-permission and NIS2 panels name the run each result is for and show it only while the run field names that run |
-| Incidents | Compliance | v0.55.0 | EU AI Act Art. 73 incident records with a live reporting-deadline clock; open/list/transition (previewed and confirmed)/export (AIM, NIS2); per-row **Triage** panel (experimental). A failed incident-store read is shown as an error, never as "No incidents recorded"; a list capped by the server says how many incidents exist |
+| Incidents | Compliance | v0.55.0 | EU AI Act Art. 73 incident records with a live reporting-deadline clock; open/list/transition (previewed and confirmed)/export (AIM, NIS2); per-row **Triage** panel (experimental); the full record and every reporting deadline of one incident, by id (experimental). A failed incident-store read is shown as an error, never as "No incidents recorded"; a list capped by the server says how many incidents exist |
 | Capture | Runs & Debug | v0.7 | Capture matrix (4 runners + distributed + MCP/API proxies), adapters, recent capsules (a failed read of them is shown as a failure, not hidden) |
 | Infra | Platform | v0.12.6 | Phase 0–6 component status cards (NovaSeal, Collector, OCS, MetaDB, Lineage, …); **v0.64.0:** **Backups** card (`/api/infra/backups`, P7 — read-only manifest listing) + **Maintenance** card of idempotent confirm-gated safe mutations (reindex-runs / topology re-seed / KG rebuild, P8-P10). **Storage Operations** names the bucket and endpoint an Object Lock result is for, and the run an inspection is for; each result shows only while its fields still hold those values |
-| Storage | Platform | v0.55.0 | WORM object-store stats/validate/inspect, manifest chain, collector status, gated DB upgrade + rebuild-metadata-db, system-card export (confirmed first: it signs with `$NOVAFABRIC_HOME/keys/ed25519.pem`, created if missing, and the server keeps no card file; after signing, the tab offers the signed card and the public key for download and shows the `nova verify-envelope` command that checks them; every attempt is audit-logged as `export_system_card`). A passing check of the two downloads does not show who holds the key: compare against the id from [`nova export-system-card --show-key-id`](./cli-reference.md#nova-export-system-card-capsule_dir) with `nova verify-envelope --expected-key-id` |
-| Ops | Platform | v0.55.0 | Installation diagnostics (`doctor`), warm-daemon liveness (read-only), JWKS flush |
-| Admin | Platform | v0.7 | Token management, role management (API v0.14.3; UI partial), JWKS flush, new-run-id, DB ops. A failed reload keeps the tab (and an open issue-token dialog) under a "Refresh failed" warning; only a failed first load shows the error box |
-| Commands | Platform | v0.8 | 13 hand-curated command builders at launch; **v0.60.0:** now mirrors the **complete** CLI (every `nova` command, 374 today — the `// Commands:` header of `generatedCommands.ts`) via an auto-generated registry — see the CLI-parity row below |
+| Storage | Platform | v0.55.0 | WORM object-store stats/validate/inspect, manifest chain, collector status, the `nova db upgrade` command to copy (the dashboard API does not run schema migrations), gated rebuild-metadata-db (**limited**: the button sends no source, target or prefix; it uses the backend in the server's `NOVA_OCS_BACKEND`, and is offered only when the server can open that store ([details](#when-the-metadata-rebuild-is-offered)); it writes `$NOVAFABRIC_HOME/exports/nova-metadata-rebuild.db`, shows that path, leaves the live database as it is, and every confirmed attempt is audit-logged as `rebuild_metadata_db`), system-card export (confirmed first: it signs with `$NOVAFABRIC_HOME/keys/ed25519.pem`, created if missing, and the server keeps no card file; after signing, the tab offers the signed card and the public key for download and shows the `nova verify-envelope` command that checks them; every attempt is audit-logged as `export_system_card`). A passing check of the two downloads does not show who holds the key: compare against the id from [`nova export-system-card --show-key-id`](./cli-reference.md#nova-export-system-card-capsule_dir) with `nova verify-envelope --expected-key-id` |
+| Ops | Platform | v0.55.0 | Installation diagnostics (`doctor`), warm-daemon liveness (read-only). No JWKS flush: `nova serve` checks no OIDC tokens, so the tab gives the `nova server flush-jwks-cache` command |
+| Admin | Platform | v0.7 | Token management, role management (API v0.14.3; UI partial), new-run-id, capsule migration. Schema upgrade and JWKS flush are commands to copy, not buttons. Migrating a capsule, indexing runs, and assigning or revoking a role ask first ([details](#admin-writes-that-ask-first)). A failed reload keeps the tab (and an open issue-token dialog) under a *Stale: could not refresh tokens and roles* notice; only a failed first load replaces the tab |
+| Commands | Platform | v0.8 | 13 hand-curated command builders at launch; **v0.60.0:** now mirrors the **complete** CLI (every `nova` command, 395 today — the `// Commands:` header of `generatedCommands.ts`) via an auto-generated registry — see the CLI-parity row below |
 | Reports | Reports & Export | v0.17.0+ | 9 report templates (see below) |
 | Export | Reports & Export | v0.64.0 | Export Center hub (E1) — the server-catalog-driven registry export panel (`/api/compliance/export/kinds`) plus a jump-link directory to the evidence / lineage / reports / compliance export surfaces |
 
@@ -1216,6 +1425,7 @@ Notable flags:
 | `--no-browser` | off | Don't auto-open a browser tab. |
 | `--topology` | off | Enable the live topology dashboard (`/topology/`). |
 | `--tv5` | off | Enable the experimental 3D topology view (implied by `--topology`). |
+| `--console-read` | off | Mount the console's [read operations](api-reference.md#console-read-operations-experimental), `POST /api/console/read/*` (**experimental**). The Commands tab then offers **Run on the server** in the form of each of these commands. |
 | `--topology-louvain-resolution` | `1.0` (or `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution. Lower values merge into fewer/larger clusters; higher values split further. |
 | `--tls-cert` / `--tls-key` | off (or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`) | Serve HTTPS directly (ADR-0241, first-party TLS). Both are required together; the key file must be mode 600. |
 
@@ -1242,6 +1452,12 @@ decluttered — only large, hovered, or selected nodes are labeled — so the
 full-graph view stays legible at scale. Clusters whose only member is a single
 agent (e.g. runs with no captured model calls) are collapsed into one "misc"
 super-node rather than scattered as visual noise.
+
+**The 3D code is loaded on demand** *(works today)*. Opening the page does not download Three.js: the browser fetches it when you open the 3D
+view for the first time. Until it is there the view says that it is loading. If it cannot be
+fetched, the view gives the reason and a **Retry** button, and the other views stay usable. If
+Retry does not help, reload the page: after an upgrade of the server, a page opened before it
+asks for a file that is no longer there.
 
 **Without WebGL** *(works today)*. The Cluster, Call-graph and 3D views draw with WebGL.
 A browser that gives the page no WebGL context does not draw them. This happens when
@@ -1272,9 +1488,10 @@ does not do this yet)*. The viewer keeps the last good data on screen and says w
 
 The viewer reads the clusters again by itself when the server regroups them and when a
 dropped topology stream reconnects. Such a reload closes clusters that you had expanded.
+This also happens while the Treemap, Table or 3D view is open: the hidden graph is not drawn then, and
+it shows the newest data when you go back to it.
 
-**Where the clusters stand** *(works today on the server; keeping an expanded cluster's members in
-their own area needs the rebuilt viewer bundle)*. The server lays out the clusters, not every node,
+**Where the clusters stand** *(works today)*. The server lays out the clusters, not every node,
 so a graph of any size needs no extra package. The same graph always gets the same places, and no two
 clusters share one. Up to 400 clusters, linked clusters pull each other closer; above that they
 stand on a spiral, linked clusters one after the other. The members of a cluster that you expand
@@ -1308,7 +1525,7 @@ takes the answer only from the window that opened it and only from a dashboard o
 cross-origin dashboard from), or its own. Another page that opens `/topology/` cannot
 give it a token. A page you serve on one of those two ports is trusted as a dashboard.
 What the dashboard answers with is not its own token: it asks the server for a
-read-only credential that ends after 15 minutes (`POST /api/topology/credential`, *experimental*,
+read-only credential that ends after 15 minutes, or when the session that asked for it signs out (`POST /api/topology/credential`, *experimental*,
 since v0.121.0) and passes that on, so a viewer on another origin can
 read the topology but change nothing, and what it holds stops working by itself. A server without
 that route gives the dashboard nothing to pass on, and the viewer says its token is missing; update
@@ -1367,10 +1584,10 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Inspect a single capsule | *(no direct CLI equivalent; `nova validate <capsule-dir>` checks it)* | ✅ Runs tab → click row | File-tree + YAML pane + expandable JSONL rows + in-browser Ajv validate. |
 | Validate a capsule against its schema | `nova validate <capsule>` | ✅ Capsule view → "Validate" button | Same `run-capsule.schema.json` compiled in-browser via Ajv. |
 | List registered assets | `nova list [--type] [--status]` | ✅ Registry tab | A status filter and a name/type/version search narrow the loaded rows in the browser; they do not pass `type`/`status` to `/api/assets`. |
-| Get a single asset | `nova inspect <name@version>` | ✅ Registry tab → click row | Eval results for the selected asset are lazy-fetched. |
+| Get a single asset | `nova inspect <name@version>` | ✅ Registry tab → click row | Eval results for the selected asset are lazy-fetched. `GET /api/assets/{name}/{version}` resolves a reference as the command does and refuses an unknown version with the same message. |
 | Lineage queries | `nova lineage provenance / blast-radius / replay-chain` | ✅ Lineage tab | DAG render via React Flow + dagre, bounded per zoom level with a scoped-neighbourhood view and a table alternative (see [Lineage explorer](#lineage-explorer-zoom-levels-scoped-neighbourhoods-and-a-table-view-experimental), experimental). Click (or double-click) a node to see incoming/outgoing edges. **v0.12.6:** interactive QueryPanel — type a ref, pick mode (provenance / blast-radius / replay-chain), hit Run; results appear as a sortable table; CLI equivalent preview updates live. **v0.12.7:** ref input autocompletes `name@version` (provenance/blast-radius) or `run_id` (replay-chain) from loaded data. **v0.12.9 (DU-3):** when a node is selected, a breadcrumb row above the graph shows the full ancestry chain (root → … → parent → **selected**); each ancestor is clickable. **v0.13.4:** `zoomOnDoubleClick` disabled; double-clicking a node selects it (identical to single-click) instead of triggering zoom-to-fit. When a reload fails (a new **Show** limit, **refresh**, or the global refresh), the last edges stay on screen under a "Reload failed … may not match the current settings" warning. |
 | Cluster-scale infrastructure status | *(no single command — consult each Phase 0–6 component separately)* | ✅ Infra tab (v0.12.6) | 10 component cards: NovaSeal, Collector, Object Store, Metadata DB, Lineage at Scale, Parent/Child Capsule, Server Mode, Eval Suites, Policy Gates, Run Capsule — each with a `shipped / partial / placeholder / planned` status badge plus the relevant CLI commands. Lets operators confirm which Phase 0–6 components are active without leaving the dashboard. |
-| CLI command reference with live preview | *(all `nova` sub-commands)* | ✅ Commands tab | **v0.8:** 13 command builders for core capture, registry, and replay. **v0.12.6:** expanded to 35 hand-curated builders across 4 journey tracks. **v0.60.0:** now mirrors the **complete** CLI — every `nova` command (374 today) has a fillable form. Hand-curated builders still provide richer copy for the most-used commands; the rest are auto-generated from the live Typer app (`ui/dashboard/scripts/gen-command-registry.py` → `generatedCommands.ts`), so the tab stays in sync as commands are added/removed (guarded by `tests/serve/test_command_registry_coverage.py`). Fields, choices, defaults and flags come from the CLI's own parameter metadata. Each builder renders a live command preview with a copy button; a filter box and per-group counts navigate the full surface. Copy-only (Layer C, ADR-0027) — the dashboard never executes commands. |
+| CLI command reference with live preview | *(all `nova` sub-commands)* | ✅ Commands tab | **v0.8:** 13 command builders for core capture, registry, and replay. **v0.12.6:** expanded to 35 hand-curated builders across 4 journey tracks. **v0.60.0:** now mirrors the **complete** CLI — every `nova` command (395 today) has a fillable form. Hand-curated builders still provide richer copy for the most-used commands; the rest are auto-generated from the live Typer app (`ui/dashboard/scripts/gen-command-registry.py` → `generatedCommands.ts`), so the tab stays in sync as commands are added/removed (guarded by `tests/serve/test_command_registry_coverage.py`). Fields, choices, defaults and flags come from the CLI's own parameter metadata. Each builder renders a live command preview with a copy button; a filter box and per-group counts navigate the full surface. Copy-only (Layer C, ADR-0027) — the dashboard never executes commands. |
 | Structural diff | `nova diff <run-a> <run-b>` | ✅ Diff tab | **Experimental:** aligned A/B comparison with the first divergent step and a copy-the-CLI button ([details](#aligned-comparison-and-first-divergence-experimental)). Aligned with `diff-report.schema.json`; renders environment / model_calls / tool_calls / outputs sections. **v0.9 additions:** 'Compare against…' in CapsuleInspector, word-level diff for model responses, mutation badge on tool call pairs. **v0.12 addition (C-4):** Multi-select checkboxes in RunsTab — check any 2 rows, click "Compare selected ⊕", jumps directly to Diff tab with both IDs pre-filled and diff auto-triggered; no copy-paste. See [ADR-0036](./decisions.md). **v0.12.7:** both run A and run B inputs autocomplete from the loaded runs list. **v0.12.9 (DU-4):** navigating away and back restores the previous two-run comparison. **Changed in v0.114.0:** only the two run ids are kept in `sessionStorage`, and the comparison is asked from the server again ([details](#aligned-comparison-and-first-divergence-experimental)). **v0.13.3 (C-5):** Checkbox cap lifted 2→5; selecting 3–5 runs triggers N-run mode — first run is the baseline, N-1 parallel diffs fire via `runMultiDiff`, results shown as stacked collapsible `MultiDiffCard` panels with change-count badges. URL format migrated from `?run_a=&run_b=` to `?run_ids=a,b,c` (old params still parsed for backward compat). |
 | Read evidence bundle | *(no read-only command — open the ZIP)* | ✅ Evidence tab (v0.9) | Lists all bundles from the evidence directory (`$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence/`), shows DSSE statement, ZIP download; the Verify button shows the server verifier's verdict (below). See [ADR-0037](./decisions.md). |
 | Verify evidence bundle cryptographic integrity | `nova verify <bundle>.zip` (`--public-key` to pin the signer) | ✅ Evidence tab → Verify button (v0.11) | `POST /api/evidence/{id}/verify` — the same verifier as `nova verify <bundle>.zip` (digests, `manifest_hash`, every DSSE signature, signed subjects) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Inline `valid`/`invalid`, `content`, `signer`, `sig`, `tsr`, `log` badges. `signer unanchored` (neutral) when the server has no evidence trust list; `log –` when NovaSeal is not configured locally. The local log check opens configured logs read-only and never creates a Merkle log. |
@@ -1570,14 +1787,13 @@ the server answers. Disconnecting forgets the list, so the next credential is as
 | Tab | Controls | Scope |
 |---|---|---|
 | Incidents | **Open incident**, **→ reported**, **→ closed** | `operate` |
-| Ops | **Flush JWKS cache** | `admin` |
 | Holds | Place a hold; release a hold | `operate`; `admin` |
 | Infra → Maintenance | **Re-seed topology**, **Rebuild knowledge graph**; **Reindex runs cache** | `operate`; `admin` |
 | Seal | SoD bypass, Sigstore sign, key ratchet init and rotate | `admin` |
 | Evidence | Bind evidence | `operate` |
 | Evidence cart | **Export cart** (and its preview) | `admin` |
 | Dashboards | The editor's **Save**; **Validate** needs only `read` | `operate` |
-| Storage | Metadata database upgrade and rebuild, system-card signing | `admin` |
+| Storage | Metadata database rebuild, system-card signing | `admin` |
 | Eval | Run a suite, submit a score | `operate` |
 | Governance, Compliance | Manual classification, AIBOM generation; GDPR erasure (both buttons) | `operate`; `admin` |
 | KG | Ingest, ingest all, alias, entity review; schema init | `operate`; `admin` |
@@ -1607,8 +1823,8 @@ or *Method Not Allowed*, the dashboard says that the server has no route for the
 two releases may differ. An answer that names what is missing (a run, an asset) is shown as it is.
 
 The command palette (**Ctrl/Cmd+K**) shows a view's CLI equivalent beside it when the table above
-lists one, and typing that command (for example `nova list`) finds the view. The sidebar does not
-mark unavailable tabs yet.
+lists one, and typing that command (for example `nova list`) finds the view, below the command itself.
+The sidebar does not mark unavailable tabs yet.
 
 ## Version diagnostics and "About this console" *(experimental — issues #263, #283, first slice)*
 
@@ -1621,7 +1837,8 @@ server (one started with [development CORS](api-reference.md#cross-origin-dashbo
 server's `novafabric` `version`, its `build_sha` and `build_sha_source` (`stamp` for the commit a release wheel or image was stamped with, `git` for a source checkout's commit, which is not a release build, `unknown` for an installed wheel without a stamp), the
 dashboard API contract it speaks (`api_contract`, `MAJOR.MINOR`), and the `capabilities` it serves.
 The capability list is read off the routes the running server has mounted, so a capability that needs a
-`nova serve` flag (`topology` needs `--topology`; `topology_live` needs `--tv5` or `--topology`) is
+`nova serve` flag (`topology` needs `--topology`; `topology_live` needs `--tv5` or `--topology`;
+the `console_read_*` names need `--console-read`) is
 listed only when the server was started with it. `flag_dependent` names those capabilities. An
 optional `identity` block names the Run Capsule schema version and the topology wire protocols
 ([API reference](api-reference.md#the-identity-block-of-get-apiversion)); the dashboard does not read
@@ -1716,7 +1933,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **In-browser schema validation.** The Validate button compiles `run-capsule.schema.json` via Ajv in the browser and reports timing. Useful as a sanity check before sharing a capsule.
 - **In-browser ed25519 verification — showcase page only.** The static `/showcase/evidence` demo checks a bundled fixture with `SubtleCrypto.verify('Ed25519', …)` and has a tamper toggle that flips a byte. The live Evidence tab no longer verifies in the browser: a single DSSE signature check there ignored every member digest, so its Verify button shows the server verifier's verdict instead.
 - **Server-side bundle verification (v0.11).** `POST /api/evidence/{id}/verify` runs the same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every attestation's DSSE signature, signed subjects recomputed from the bundle's content), plus the RFC 3161 TSR and NovaSeal Merkle log inclusion, and returns structured per-check results with `signer_trust`. To pin the signer offline, run `nova verify <bundle>.zip --public-key <pem>`.
-- **Single-pane audit log.** Every dashboard mutation appends to `~/.novafabric/dashboard-audit.jsonl`; the Audit tab shows recent entries newest-first with the equivalent CLI command. The CLI does not have an equivalent unified audit log for its own invocations (each command logs its own outputs). **v0.12.9 (DU-6):** action-type filter dropdown — derived dynamically from loaded entries — narrows the list to a single action type (promote / eval / rollback / approve / register / …).
+- **Single-pane audit log.** Dashboard actions that change something, and exports, append to `~/.novafabric/dashboard-audit.jsonl` ([what is recorded](#what-is-recorded)); the Audit tab shows recent entries newest-first with the equivalent CLI command. The CLI does not have an equivalent unified audit log for its own invocations (each command logs its own outputs). **v0.12.9 (DU-6):** action-type filter dropdown — derived dynamically from loaded entries — narrows the list to a single action type (promote / eval / rollback / approve / register / …).
 - **Context-aware autocomplete on all ref inputs (v0.12.7).** Every text input that accepts a database reference — lineage query ref, diff run A/B, holds registry name, policy resource ref — shows a live-filtered dropdown populated from data already on the page. Focus the field to browse the top eight items; type to filter. The CLI has shell-level completion (Tab) but no live database-backed suggestions.
 - **Staleness indicator on Home tab resume cards (v0.12.9, DU-7).** Resume cards older than 24 hours show an amber border and a "Last updated X — may be stale" tooltip. Useful for detecting runs that started but never completed.
 - **Copy a capsule path from the Capture tab.** The "Recent capsules" panel lists the 5 most recent runs; when `capsule_path` is present, **Copy path** puts that directory's path on the clipboard. The path is on the server's machine, and the dashboard does not open it (a page cannot open a `file://` link).
@@ -1730,7 +1947,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **Browser security headers** *(works today)*. Every response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` — the last so that nothing in a page URL (a link ticket, or a `?token=` someone types) leaks to a linked site through the `Referer` header. Every response also carries a `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`. Capsule-derived text (run labels, commands) is rendered as text, never as markup. An unhandled server error (500) carries the same headers, and its body is only `Internal Server Error` *(experimental, v0.124.0)*.
 - **What a browser keeps** *(experimental, v0.124.0)*. An answer to a request that carries a token or a session, and names no cache policy of its own, is sent with `Cache-Control: private, no-store`. The polled reads that a browser may keep name the credential headers in `Vary`, so an answer cached for one token or session is not reused for another.
 - **Script and connection policy** *(works today, issue #278)*. Every response except `/api/docs` also carries `default-src 'self'`, `script-src 'self' 'sha256-…'`, `worker-src 'self'`, `connect-src`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob:` and `font-src 'self' data:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'` for scripts: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. There is no `'unsafe-eval'` either: the run inspector still validates a capsule in the browser against the JSON Schema, with validators that Ajv compiles when the dashboard is built. Workers load only from the serving origin: the topology view's layout worker comes from `/topology/assets/`, and its 3D text renderer typesets on the main thread. `connect-src` allows the page's own origin and any port on `127.0.0.1` and `localhost` over `http`, `https`, `ws` and `wss`: the connect screen accepts a server URL other than the page's own, and every `nova serve` answers only a loopback `Host`, so that is the whole set the dashboard can reach; the browser refuses a connection to any other host. Styles may be inline (Astro inlines small stylesheets; styles cannot run script), images may be `data:`/`blob:` (the chart PNG export), and fonts are the bundled ones. `/api/docs` is a page without script that links to the OpenAPI document (it replaces the Swagger UI page, which loaded its script from a CDN); it is served with `default-src 'none'; script-src 'none'` and the base directives.
-- **The dashboard link holds no token** *(experimental)*. `nova serve` prints and opens links with a single-use `?ticket=` that expires after 10 minutes. The dashboard removes it from the address bar and exchanges it for an HttpOnly, SameSite=Strict session cookie whose session the server ends after 30 minutes without a request and after 8 hours in any case, and stores no token in the browser, only the page key that the cookie needs beside it. A link that carries the token itself (`?token=`) no longer signs in. Reloads and further tabs use the session; **Disconnect** ends it; revoking an issued token or restarting the server ends it too, and `nova serve --end-sessions` ends every session without a restart. `nova serve --new-link --scope read` (or `operate`) makes a link with less than admin rights. A link works once: `nova serve --new-link` prints another for the running server, or paste the token into the connect form. A token you paste into the connect form is not stored either: the form exchanges it for the same cookie session and keeps only the page key, and a token an earlier version had stored is removed when the dashboard starts. Where there can be no cookie session (the form points at a server on another origin, or that server does not open one) the token is held in the page's memory, so a reload asks for it again. Details: [Browser sessions](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie).
+- **The dashboard link holds no token** *(experimental)*. `nova serve` prints and opens links with a single-use `?ticket=` that expires after 10 minutes. The dashboard removes it from the address bar and exchanges it for an HttpOnly, SameSite=Strict session cookie whose session the server ends after 30 minutes without a request and after 8 hours in any case, and stores no token in the browser, only the page key that the cookie needs beside it. A link that carries the token itself (`?token=`) no longer signs in. Reloads and further tabs use the session; **Disconnect** ends it, with the live streams it has open; revoking an issued token or restarting the server ends it too, and `nova serve --end-sessions` ends every session without a restart. `nova serve --new-link --scope read` (or `operate`) makes a link with less than admin rights. A link works once: `nova serve --new-link` prints another for the running server, or paste the token into the connect form. A token you paste into the connect form is not stored either: the form exchanges it for the same cookie session and keeps only the page key, and a token an earlier version had stored is removed when the dashboard starts. Where there can be no cookie session (the form points at a server on another origin, or that server does not open one) the token is held in the page's memory, so a reload asks for it again. Details: [Browser sessions](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie).
 - **What the browser forgets** *(experimental)*. **Disconnect** removes what you worked on from the browser: the Home tab's resume list, the evidence cart and the last compared pair. Other tabs on the same server go back to the connect form and forget the same. A session that merely ran out keeps those three on purpose, so that you can go on after signing in again. They hold names and ids only, but the next person at the same browser can read them: on a shared computer, use **Disconnect**. Every view ends an expired session the same way: when the server no longer accepts the sign-in, the dashboard goes back to the connect form. The values suggested by the compliance forms (data-subject, incident and deployment ids) stay in the page's memory: they are never stored, and are gone on a reload or when the sign-in ends. Values that an earlier version stored are removed when the dashboard starts. Interface settings and saved views are kept, and so is the page address, which can name a run.
 - **Share links carry no token** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. The dashboard already removes `?token=` and `?ticket=` from the address bar when it starts. It now does that even if saving the token fails, and also removes `access_token`, these names in capitals, and any of them given as a parameter of the fragment (`#token=`). The run summary's **Copy link** and the evidence cart's `added_from` (which is written into the exported bundle) also remove `token` and `access_token` from the query and the fragment themselves.
 - **Token in a header, not in request URLs** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, or relies on the session cookie, so the token is not part of those request URLs. The `/api/runs/stream` event stream (`EventSource`) cannot set a header, so each connection carries a single-use [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks). The **Topology** button sends none either, on any origin: the viewer reads the dashboard's stored connection, or asks the dashboard tab for the token and keeps it in memory only (since v0.115.0; see the topology viewer's token handling above). The evidence bundle **Download** buttons send neither: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). Since v0.111.0 the server refuses `?token=` on plain HTTP routes, and since v0.117.0 on the live streams too ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if dashboard code puts a token into a URL.
@@ -1742,6 +1959,16 @@ A short list, for completeness — the dashboard is not strictly a subset:
   erasure status view shows the same notice when the server sends `not_erased`. A capsule delete
   that left bytes on the server's disk (`residue`) is shown the same way. Store names:
   [what is not erased](cli-reference.md#nova-capsule-delete-capsule-id).
+- **What could not be read is not shown as erased** *(experimental).* When an erasure leaves keys whose subject
+  cannot be read (`unreadable_keys`), both erasure panels say *Erasure may be incomplete*, how many keys stay,
+  and that text encrypted with them may still be readable (only runs captured with `--pii-subject` encrypt text
+  per subject). **Check Erasure Status** lists each request in words
+  instead of JSON, without the receipt, which names the subject. A request in the state `UNKNOWN` reads *This
+  record cannot be read. The request may be in any state*, and a notice gives the number of such requests
+  (`unreadable`), also those that are not in the list. What to do:
+  [an erasure request that cannot be read](ops/backup-restore.md#an-erasure-request-that-cannot-be-read),
+  [a key that cannot be read](ops/backup-restore.md#a-key-that-cannot-be-read). Covered by
+  `tests/unit/erasure-unreadable.test.tsx`.
 - **Partial totals and comparisons are marked** *(experimental).* A cost total that may leave
   runs out, or that has unpriced calls, is shown with `≥` or a "may be incomplete" note. An eval
   pair the server cannot compare shows "not judged" instead of a per-metric verdict.
@@ -1775,19 +2002,29 @@ A short list, for completeness — the dashboard is not strictly a subset:
 
   **Not yet:** roles assigned through `POST /api/admin/roles` are *not* read back as scopes — that surface is now `admin`-gated, which is what closes the cross-mode escalation, but per-request consultation of `role_assignments` arrives with tenant scoping (ADR-0229). WebSocket subscriptions (`/api/tv5/ws`, `/topology/stream`) still check host and token only, not scope.
 
-- **Tenancy posture** *(experimental, ADR-0229).* Authorization says what a credential may do; tenancy says whose data it may see. `nova serve` reads **eight** stores and they do not share a tenancy model:
+- **Tenancy posture** *(experimental, ADR-0229).* Authorization says what a credential may do; tenancy says whose data it may see. The stores behind the `nova serve` and `nova server` routes do not share a tenancy model:
 
   | Store | Class | Why |
   |---|---|---|
   | metadata store · evidence fabric · cost store · object capsule store | **aware** | each carries a real tenant discriminator — RLS + `begin_tenant_context()`, a `tenant` column, a `tenant_id` column, and the `capsules/<tenant>/…` object key respectively |
-  | capsule directory | **agnostic** | isolation is supplied by the deployment via `--capsule-dir`, not by the store |
-  | runs index · knowledge graph · lineage store | **unsafe** | no tenant discriminator at all, so they cannot answer "show me only tenant X" |
+  | capsule directory · object store files read by the storage routes · runs index · knowledge graph · lineage store · audit log · events log · dashboard audit log · issued tokens · asset registry · asset labels · protected labels · annotation queues · score configs · price catalog · sessions · incidents · legal holds · erasure queue · redaction subject index · tool permission index · entity review queue · entity aliases · saved views · dashboards · topology store · scores · evidence bundle folder · promotion proposals and approvals · Sigstore bundles · API keys · promotion policies · role assignments · content search index · query row cache · backup sets · ratchet state · seal log · KG ingest tracker · recorded replays · WORM locks · OTLP resend index · subject keys · replay jobs · S3 capsule store · organizations and workspaces · SCIM users and groups · offline token records and revocations · webhooks · usage ledger | **unsafe** | no route can scope them by tenant, so they cannot answer "show me only tenant X" |
 
-  Because three stores are unsafe — including the runs index behind `/api/runs` — **multi-tenant mode is refused rather than served**. Setting `NOVAFABRIC_SERVE_TENANCY=multi` makes `nova serve` exit before binding a socket, naming every blocking store and why:
+  Because stores are unsafe — including the runs index behind `/api/runs` — **multi-tenant mode is refused rather than served**. Setting `NOVAFABRIC_SERVE_TENANCY=multi` makes `nova serve` exit before binding a socket, naming every blocking store and why (a direct `create_app()` call raises the same message):
 
   ```
-  NOVAFABRIC_SERVE_TENANCY=multi was requested, but 3 store(s) in the serve read
-  path cannot answer a tenant-scoped question:
+  NOVAFABRIC_SERVE_TENANCY=multi was requested, but 51 store(s) behind the serve
+  and server routes cannot answer a tenant-scoped question:
+    - annotation_queues: no tenant field, so
+      /api/console/read/annotate-queue-list would span every tenant
+    - api_key_store: keys carry a workspace, which nova serve does not filter on,
+      so /api/admin/api-keys and the key inventory report would list every
+      tenant's keys
+    - asset_labels: no tenant field, so the label operations of /api/console/read
+      would span every tenant
+    - asset_registry: no tenant field, so /api/assets would span every tenant
+    - audit_log: no tenant field, so the alert rows of /api/alerts/recent and the
+      alert digest would span every tenant
+    …
     - knowledge_graph: KuzuDB has no RLS analogue and the graph schema carries no
       tenant property; a tenancy model for it needs its own ADR (ADR-0229 OQ-2)
     - lineage_store: the SQLite lineage schema carries no tenant column, …
@@ -1797,7 +2034,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 
   This is deliberately blunter than ADR-0229 D2's per-endpoint 503: refusing only the KG and lineage panels would keep serving `/api/runs` unscoped, and an operator watching some panels refuse would reasonably conclude the rest were scoped. **`nova server` is not a multi-tenant alternative today**: it is the multi-user REST API, but its capsule store is shared and an upload registers no tenant rows in the metadata store ([server admin guide §4](ops/server-admin-guide.md#4-tenancy-and-isolation)). For more than one tenant, run a separate deployment, with its own capsule directory and databases, for each.
 
-  `GET /api/doctor` reports the posture in **both** modes under the `tenancy_posture` check. Single-tenant is a correct posture, so the check reports `ok`; read the `blocking` list, not the flag.
+  `GET /api/doctor` reports the posture of every store under the `tenancy_posture` check. Single-tenant is a correct posture, so the check reports `ok`; read the `blocking` list, not the flag.
 
 - **Server-side paths are confined** *(works today)*. Several actions take a server-side path in the request body: the evidence export's output and signing key, capsule migration's source and output, policy signing's key, cert and DB, the KG and lineage `capsule_path`, the policy-test bundle, and the metadata rebuild target. Each path is resolved (`~` expanded, symlinks followed) and must land inside an allowlisted root. **Writes** go only to `$NOVAFABRIC_HOME/exports`, `$NOVAFABRIC_HOME/evidence` or `$NOVAFABRIC_EVIDENCE_DIR`. **Reads** may also use `$NOVAFABRIC_HOME` and the server's capsule directory. A `..` segment or a path outside the roots gets 403. Reads never reach the server's own secrets: the token stores, `.env`, `dek.db`, the ratchet state, `config.yaml`, the audit logs, or (for a source path) key material and `*.pem`/`*.key` files; a directory containing one, such as `$NOVAFABRIC_HOME` itself, is refused too (403). A relative path is taken from `$NOVAFABRIC_HOME` (reads) or `$NOVAFABRIC_HOME/exports` (writes). To use another directory, for example a mounted volume, list it in `NOVAFABRIC_SERVE_PATH_ROOTS` (absolute paths, separated by `:` on Linux and macOS) before starting `nova serve`. The former denylist and its `NOVAFABRIC_SERVE_ALLOW_ANY_PATH` opt-out are gone; `nova serve` warns if that variable is still set.
 - **Dashboard promotion follows the CLI gate** *(works today, ADR-0312)*. The Registry tab's Promote button is a single-actor `nova promote direct`, and it is gated the same way: `production` is refused (403) unless an OPA policy explicitly allows the `promote_direct` action, and **force** does not bypass that. Use `nova promote propose` + `nova promote approve` to reach production.
@@ -1810,13 +2047,13 @@ A short list, for completeness — the dashboard is not strictly a subset:
 
 ## Audit log
 
-Every Layer B mutation appends a JSONL record to `~/.novafabric/dashboard-audit.jsonl` (override with `NOVAFABRIC_DASHBOARD_AUDIT_FILE`). Each record has:
+`nova serve` appends JSONL records to `~/.novafabric/dashboard-audit.jsonl` (override with `NOVAFABRIC_DASHBOARD_AUDIT_FILE`). [What is recorded](#what-is-recorded) lists the calls that write one. Each record has:
 
 - `audit_id` — UUID
 - `ts` — ISO 8601 timestamp
 - `action` — e.g. `register_asset`, `eval_asset`, `promote_asset`, `forensic_replay`, `redact`, `export_evidence`
 - `args` — the action-specific arguments (no secrets — the YAML body of `register_asset` is recorded only as a length, not the content)
-- `cli_equivalent` — the `nova …` command a human could re-run
+- `cli_equivalent` — the `nova …` command a human could re-run; empty when there is none, as for issuing or revoking a dashboard token
 - `actor_token_fp` — the acting subject. On action records it is a fingerprint of the credential: for the server token, 12 hex characters of a domain-separated SHA-256 (stable, and never a prefix of the token); for an issued token, the start of its listed fingerprint. On `authz.denied` records it is `local` for the server token, the issued token's fingerprint, or `anonymous`. Never the token itself, nor any part of it. Records written before this fix carried the token's first 8 characters; rotate the serve token if those records left the machine
 - `result` — `ok`, `error`, or `denied`
 - `error` — present only on failures
@@ -1836,6 +2073,38 @@ Records also carry, since ADR-0231:
 
 The file is append-only with mode 0600. To read it: `cat ~/.novafabric/dashboard-audit.jsonl | jq` or use the dashboard's **Audit** tab.
 
+### What is recorded
+
+These calls write a record. Where the last column says yes, a refused or failed attempt is recorded too; some of the other calls refuse a request before writing anything.
+
+| What | `action` | Refusals and failures |
+|---|---|---|
+| Rebuild, indexes, migration | `rebuild_metadata_db`, `reindex_runs`, `ingest_capsule`, `lineage_import`, `capsule_migrate`, `topology_seed` | yes |
+| Knowledge graph changes | `kg_init`, `kg_ingest`, `kg_ingest_all`, `kg_alias_register`, `kg_entity_approve`, `kg_entity_reject` | yes |
+| Signing | `policy_sign`, `sigstore_sign`, `ratchet_init`, `ratchet_rotate` | yes |
+| Compliance exports | `export_aibom`, `export_c2pa`, `export_hipaa_proof`, `export_nist_rmf`, `export_rocrate`, `export_ropa`, `export_audit_bundle`, `export_examiner`, `export_euaiact`, `export_prov`, `aibom_generate` | yes |
+| Assets | `register_asset`, `eval_asset`, `approve_asset`, `promote_asset`, `rollback_asset`, `unregister_asset` | not all |
+| Runs | `forensic_replay`, `dry_run_replay`, `semantic_replay`, `exact_replay`, `redact`, `score_submit`, `capsule_delete` (also `_refused`, `_failed`) | not all |
+| Other exports | `export_evidence`, `export_system_card`, `evidence_cart_export`, and `export_<kind>` for the other Compliance exports | not all |
+| Administration | `issue_token`, `revoke_token`, `issue_topology_credential`, `revoke_topology_credential`, `assign_role`, `revoke_role`, `dashboard_apply`, `view_save`, `view_delete`, `incident_open`, `incident_transition`, `erasure_request`, `seal_bypass` | not all |
+
+A call that needs `confirmed: true` and does not have it attempts nothing and is not recorded. Neither is a request the server cannot read at all (no token, a body that is not JSON).
+
+**When the log cannot be written.** The calls of the first four rows check the log before they act: when it cannot be opened for appending, the answer is `503` with `the dashboard audit log cannot be written, so nothing was done`. When the write fails only after the action, the answer is the action's own with `audit_recorded: false` added, a refusal keeps its status, and the server log names the action. Do not repeat a call answered that way: it has already run. The other calls in the table do not do this yet, and can answer `500` after having acted.
+
+Not written to this log:
+
+- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain.
+- **Reading and checking** (queries, verify, validate, compare, cost, knowledge graph searches, the audit report) stores nothing. A refused policy check is recorded as `authz.denied`.
+- **Signing in** and the short-lived stream and download tickets. Signing out records each viewer token it revokes.
+- **OTLP ingest** is a collector's traffic, not a dashboard action. Trace ingest is recorded only when the server is set to store content.
+
+The records name what a call was about by identifiers and paths. They hold no key material, no knowledge graph names and no list of policy subjects, only how many; `export_evidence` records the path of its signing key.
+
+A credential sent inside a value, such as a connection string in a path field, is replaced by `[REDACTED]` before the record is written. The rules find known forms (URL passwords, `password=`, token shapes, and the value after `--auth`, `--cookie`, `--credential` or `password`); they cannot find a secret that looks like an ordinary word, such as `password` followed by letters only. A URL password is taken to run to the last `@`, so more than the password can be masked. A record keeps the first 4,096 characters of a value and reads at most 8,192 of them for credentials; a longer one loses its last, broken word, and the record says how long it was. For a long unbroken value of up to 32,768 characters in which no secret shows, it also gives the SHA-256. One metadata database rebuild runs at a time: while one does, another request is answered `409` and recorded, not queued. A rebuild that never ends is cleared by restarting the server. Records written by an earlier version keep what they hold.
+
+Where the mask takes a part of a role subject (such as `api_key:name`), the record also carries `subject_ref`, an HMAC of the subject under the installation's content-digest key. The same subject gives the same reference. To check a known subject, compare with `keyed_digest(load_digest_key(), subject, domain="dashboard-audit-subject")` from `novafabric.capture.content_digest`, in lower case after `hmac-sha256:`.
+
 ---
 
 ## Trace viewer (v0.7.1)
@@ -1850,7 +2119,9 @@ Renders the `trace.jsonl` span tree as an indented Gantt chart.
 - **Agent label column** — shows the `nova.agent.id` of the span's owning agent
   (or the nearest non-root ancestor name when the attribute is absent).
 - **Outcome coloring** — bar colour encodes outcome: green = success/ok, red = any
-  error status. Span type is readable from the span name, not the bar colour.
+  error status. Span type is readable from the span name, not the bar colour. The mark before
+  the name says the outcome without colour: a check (ok), a cross (failed) or an open ring
+  (unknown).
 - **Wall-clock concurrency** — each span's bar starts at its true wall-clock offset;
   concurrent spans overlap visually as they did at runtime.
 - **Timeline ruler** — 6-tick ruler across the full run duration.
@@ -1920,7 +2191,9 @@ evidence-gathering phases visible at a glance.
 - **Lane per agent** — inferred or explicit via `nova.agent.id`.
 - **Bar per call** — model calls and tool calls appear as bars; width encodes
   duration, x-position encodes wall-clock start offset.
-- **Outcome colours** — green = success, red = error/failure. Hover for details.
+- **Outcome colours** — green = success, red = error/failure, grey = outcome unknown. A cross
+  above the bar marks a failed call and an open ring an unknown one, so the outcome does not
+  depend on the colour. Hover for details.
 - **Graceful degradation** — when no agent attribution is available, all calls
   appear in a single "root" lane with a hint linking to ADR-0035.
 - **Selection** *(experimental, #268)* — in the run inspector, each bar is a button that
@@ -1981,6 +2254,93 @@ A bundle is `valid` when all non-null checks pass. `valid` with `signer unanchor
 
 <a id="download-button"></a>**Download** — saves the raw ZIP for offline verification (`openssl ts -verify`) or sharing. *(In the bundled `nova serve` dashboard since v0.110.0.)* The button first asks the server for a single-use download ticket (`POST /api/evidence/{bundle_id}/download-ticket`, sent with the `Authorization` header, `read` scope), then navigates to `/api/evidence/{bundle_id}/download?ticket=…`. The token never enters the download URL; the ticket that does is valid once, for 60 seconds, for that bundle only, so a copy left in browser history or a log is already spent or expired. The ZIP is sent with `Cache-Control: private, no-store`. If the ticket cannot be minted (an expired session, a missing bundle, or an older server without the ticket route), the button shows the error next to it and nothing is downloaded. Once the ticket is minted the browser takes over: if the server then refuses it (the ticket was already spent, expired, or evicted because more tickets were minted meanwhile, or the token or browser session that minted it has ended), the refusal appears as a **failed download in the browser's download list**, not as a message in the dashboard. A ticket works once, so retrying or resuming a download (including the browser's own *Resume* or *Retry*) needs a new click on **Download**.
 
+
+### Records of a run *(experimental)*
+
+Below the bundle list, **Records of a run** shows what a run stored about itself. Type a run id
+and press **Read record** (or Enter). The page asks the server for the run record once, with a
+one-line record page (`GET /api/runs/{run_id}?limit=1`), so the records of a long run are not
+fetched. It writes nothing. Then choose the **kind of record**; each kind shows how many entries
+it holds, `none`, or `unreadable` for a malformed block. A capsule that is not on disk, and a
+read that fails, are shown as errors, never as "no record". A finding of the server about the
+seal stands above the records.
+
+#### Media provenance
+
+What a run recorded about its images, audio and video: the record that `nova provenance show`,
+`nova provenance output` and `nova provenance watermark show` print.
+
+**These are stored results. The page compares nothing again.** To compare again, use
+`nova provenance verify`; the page shows that command for the run.
+
+- **The first line says what the record holds**, with a mark and in words: how many bindings
+  failed when they were recorded, that all matched, or how many declare no hash binding.
+- **Manifests bound to content** — one row for each manifest: the content hash, whether it is an
+  input or an output of the run, the manifest kind and digest, the signer, and the stored checks.
+  *Active manifest resolved* or *did not resolve*; *Hash binding matched*, *did not match*, or
+  *No hash binding declared* (a missing claim is not a failed one); *Certificate chain not
+  checked*, because no offline certificate chain verifier ships. A row also says whether the
+  comparison used the stored bytes or only the recorded hash, and whether the manifest bytes
+  were kept.
+- **Output receipts** — the rows for outputs of the run: the producing model and run, whether
+  an AI marking was claimed (`yes`, `no` or `unknown`) and the receipt digest.
+- **Watermark claims** — *Claimed present*, *Claimed absent* or *Nothing claimed*, with the method and
+  the source of the claim. A claim is recorded; no detector is run. *Nothing claimed* is not a claim
+  of absence.
+- **Media files that were not read** when the record was made (they leave the capsule, go
+  through a link, or are too large) are listed in a note: those parts were compared with the
+  recorded hash, not the bytes.
+
+What differs from the CLI:
+
+- The page never refuses a run for its seal. When the seal of the run does not verify, the
+  server's finding stands above the record. The commands refuse a capsule whose seal cannot be
+  read.
+- An entry that does not fit the record shape is left out and named by its position only; the
+  commands print a block with such an entry as if the run had none.
+- At most 200 rows of each list are shown; the counts are of the whole record.
+- `nova provenance watermark show --bind` (read claims from manifests, and `--write` them),
+  `nova provenance verify` and `nova provenance bind` stay in the CLI: the page shows the
+  command to copy.
+- A run without the record says so and shows the `nova provenance bind` line that looks for
+  manifests without changing the capsule.
+
+#### Frontier safety
+
+What `nova safety control show`, `nova safety tripwire list` and `nova safety signal list` print,
+from the run's `facets.frontier_safety` block, with the same columns:
+
+- **Control-protocol decisions**: protocol, decision, governed action, monitor, verdict
+  reference and C4 guardrail reference. A field takes a governed-action digest, as `--action`
+  does.
+- **Fired tripwires**: indicator, framework, commitment, what triggered it and the verdict
+  reference, filtered by framework as `--framework` does. A fired tripwire is reported; it is
+  never drawn as a failure of the run.
+- **Alignment-risk signals**: deception signals, sandbagging records, autonomy attempts (with
+  the reported total) and elicitation records, filtered by type as `--type` does.
+
+The page prints the boundary line the commands print: NovaFabric records external decisions by
+reference, computes no verdict and blocks nothing. A run with nothing recorded is **not
+evaluated: neither safe nor unsafe**. The filters work on the record already read, and the copy
+line of each table carries the filter.
+
+These records hold references (digests, URIs, ids), never content. An entry that does not fit
+the record shape (a missing field, a value that is not a digest or a reference where one is
+required, or inlined content) is **never printed**: it is counted and named by its position.
+
+What differs from the CLI:
+
+- The commands refuse the whole block (exit 2) when any record in it does not fit; the page
+  shows the records that fit. The page does not read the threshold evaluation or the commitment
+  binding, which these three commands do not print either.
+- The page never refuses a run for its seal; the commands refuse a capsule whose seal cannot be
+  read.
+- At most 200 rows of each list are drawn, and there is no `--json` output.
+
+At 390 px each row stacks: the first column first, then the rest. Tests:
+`tests/unit/media-provenance-record.test.tsx`, `tests/unit/run-records-frontier-safety.test.tsx`,
+`tests/e2e/dashboard-provenance-record.spec.ts` and `tests/e2e/dashboard-run-records.spec.ts`
+(keyboard only, one read and no write, 1440 and 390 px).
 ---
 
 ## Cross-run comparison (v0.9)
@@ -2048,7 +2408,7 @@ The **Infra** sidebar entry (under the Platform group) shows the operational sta
 | Server Mode (v0.7) | `shipped` | `nova server start` |
 | Eval Suites (v0.9) | `shipped` | `nova eval run <capsule>` |
 
-Badge colours: **shipped** (green), **partial** (accent), **placeholder** (amber), **planned** (muted). Each card shows the CLI command(s) for that component so operators can investigate from the terminal without navigating away.
+Badge colours: **shipped** (green), **partial UI** (amber), **CLI only** (neutral text with a border), **planned** (faint). Each card shows the CLI command(s) for that component so operators can investigate from the terminal without navigating away.
 
 > **Corrected 2026-08-01.** This table previously named three commands that do not
 > exist: `nova store status` (the group is `nova storage`, exposing `validate` and
@@ -2084,7 +2444,7 @@ report is shown as not available, never as `0`. The count from the metrics endpo
 
 **Works today** (shipped v0.9; see [ADR-0038](./decisions.md)) — the sparkline + history panel below are live in the Registry tab.
 
-**Per-asset eval sparkline.** Every row in the Registry tab gains an 8×32px inline SVG bar chart showing the last 10 eval results for that asset — green bars for pass, red for fail. The sparkline is lazy-loaded via `IntersectionObserver` so it does not block initial table render.
+**Per-asset eval sparkline.** Every row in the Registry tab gains an 8×32px inline SVG bar chart showing the last 10 eval results for that asset — green bars for pass, red bars with a cross for fail. The sparkline is lazy-loaded via `IntersectionObserver` so it does not block initial table render.
 
 **Eval history panel.** Clicking the "EVAL" button for an asset opens an expanded history panel (above the trigger form) showing the last 20 eval results in a table: suite name, score, pass/fail, and relative timestamp (e.g. "3 days ago"). The panel is fetched on demand and cached for the session.
 
@@ -2145,9 +2505,10 @@ keep working either way.
   is the exception: its button leaves with the Runs view, so focus moves to the main region, where
   the Diff view opens (the next `Tab` reaches its first control).
 - **Command palette.** The search field is a combobox over a listbox of commands. The highlighted
-  entry is announced as you press `↑`/`↓`, and the number of results ("12 results", "No
-  matches.") is a polite live region. Focus stays inside the palette and returns to where you
-  were when it closes.
+  entry is announced as you press `↑`/`↓` (for a `nova` command: its name, its place, what it does and,
+  when it is CLI only, why), and the number of results ("12 results", "No matches.") is a polite live
+  region. Results that arrive late do not move the highlight to another entry. Focus stays inside the
+  palette and returns to where you were when it closes.
 - **Dialogs** (confirmations, keyboard reference) are named by their title, take focus when they
   open, keep `Tab` inside, and give focus back on close.
 - **Toasts** are a polite live region. Each is spoken with its tone in words ("Error: …",
@@ -2160,10 +2521,24 @@ keep working either way.
   announced and focus returns to that bundle's row.
 - **Form fields** in every view have an accessible name; a unit test (`form-control-names`) scans
   every tab for unnamed inputs, selects and text areas.
-- **Status dots are named.** The small coloured dot beside a run in the run list, beside an
-  event in a run's **Events** list and in the event detail heading is announced as "Status:
-  *failure*" (or *success*, *unknown*, …). Before, its name sat on a plain `<span>`, which
-  screen readers do not read, so the colour was the only signal (WCAG 1.1.1, 1.4.1).
+- **Status marks have a shape and a name.** The small mark beside a run in the run list, beside
+  an event in a run's **Events** list, in the event detail heading, on a waterfall row, on a
+  lineage node and in the *Compare to…* run picker is a check (success), a cross (failure), three
+  dots (pending) or an open ring (unknown), not a dot that differs only in colour. It is
+  announced as "Status: *failure*" (or *success*, *unknown*, …) unless the text beside it
+  already says so (WCAG 1.1.1, 1.4.1).
+- **Other states that were colour only now have words or a mark.** The Registry list writes each
+  asset's recorded status (*staging*, *archived*, …) under its name; a failed run is crossed out
+  in the eval trend and reads *fail* in the eval history; an eval run's metrics read *passed* or
+  *failed*, and a significant change in an eval comparison reads *significant*; an old entry under
+  **Resume Last Session** reads *may be stale*.
+- **A selected control has a bar and says that it is selected.** The chosen filter, view, time range,
+  file, report, asset, version or run carries a bar on its bottom edge, the same one in every view
+  and in the sidebar, and a screen reader hears it as pressed, selected or current (WCAG 1.4.1, 4.1.2). The bar is
+  drawn from that announced state, takes the text colour, moves nothing, and stays in
+  forced-colours mode, where it takes the system's highlight colour. The buttons that open
+  **Compare against…** and the Lineage query panel say whether the panel is open. Not covered: the
+  live topology viewer, a separate package.
 - **Names start with the visible text** (WCAG 2.5.3), so speech-input users can say what they
   see: the replay workspace's start button reads "Run in dashboard: *mode* (asks for
   confirmation)" or "… (not permitted)", and the triage panel's claimed-run link reads "Open
@@ -2192,17 +2567,35 @@ keep working either way.
   dark theme ≥ 5.5:1 for the faintest text, light theme ≥ 5.7:1. Tinted status badges
   and accent chips are measured too; see the token table below.
 
+### Appearance: theme, accent and density *(works today)*
+
+**Appearance**, at the bottom of the sidebar, sets the theme (light, dark or as the system), the accent
+colour, the density and the single-key shortcuts. The choice is kept in this browser.
+
+The default accent is **indigo**. It marks where you are and what you can press: the selected tab, links,
+main buttons and the focus ring. To choose another, open **Appearance** and pick a colour under
+**Accent**: Indigo, Green, Violet, Cyan, Amber or Rose. Green was the default before; a browser that has
+it saved keeps it. The panel saves all its settings together, so a browser where only the theme or the
+density was changed has green saved too: pick **Indigo** there to get the new default.
+
+**Green means that a check passed** or an action succeeded. It is not used for "selected" or for a
+button, so with the default accent a green mark is a result. With the green accent the two look alike again; the word next to a
+result says which it is. A level or a category (a capture level, the kind of an event, a chart series)
+has no green either. Some stages and low risk levels still do: *production* in the registry, *Minimal
+Risk* and *Low* in the risk panels.
+
 ### Colour tokens and measured contrast *(works today)*
 
 The colour tokens live in `ui/dashboard/src/styles/tokens.css`. The dashboard ships two themes,
-**dark** (default) and **light** (manual, or the system setting), each with five accent presets;
-there is **no high-contrast theme** and no `forced-colors` styling yet. A unit test
+**dark** (default) and **light** (manual, or the system setting), each with six accent presets in
+the Appearance panel (indigo is the default);
+there is **no high-contrast theme** and only a little `forced-colors` styling (see *Forced colors* below). A unit test
 (`tests/unit/design-token-contrast.test.ts`) parses that file and checks every pairing listed in
-its table (the rows below) in both themes and all five accents: **4.5:1** for text (WCAG 2.x SC 1.4.3) and **3:1** for focus
+its table (the rows below) in both themes and all six accents: **4.5:1** for text (WCAG 2.x SC 1.4.3) and **3:1** for focus
 indicators, form-field borders and lineage edge strokes (SC 1.4.11). A token that is in no pairing and not on the
 test's explicit not-gated list fails the test, so a new token has to be classified.
 
-Ratios are the **lowest** over the page, raised and sunken backgrounds (and over the five accents
+Ratios are the **lowest** over the page, raised and sunken backgrounds (and over the six accents
 where the token depends on the accent). Translucent tints are composited over the surface they
 sit on: status tints over all three backgrounds, the accent and faint tints over the raised one.
 
@@ -2212,12 +2605,13 @@ sit on: status tints over all three backgrounds, the accent and faint tints over
 | `--color-text-muted` | secondary text | 8.00 | 7.89 |
 | `--color-text-faint` | labels, captions, placeholders | 5.53 | 5.78 |
 | `--color-text-faint` on `--color-faint-tint` | faint chip | 4.79 | 5.41 |
-| `--color-accent` | links and accent text | 9.16 | 6.12 |
-| `--color-accent` | focus ring and focused-field border (needs 3:1) | 9.16 | 6.12 |
-| `--color-accent` on `--color-accent-tint` | accent badge | 7.78 | 5.85 |
-| `--color-accent` on a 20 % accent mix | hovered accent button (all three backgrounds) | 6.25 | 4.55 |
+| `--color-accent` | links and accent text | 6.32 | 5.67 |
+| `--color-accent` | focus ring and focused-field border (needs 3:1) | 6.32 | 5.67 |
+| `--color-accent` on `--color-accent-tint` | accent badge | 5.57 | 5.41 |
+| `--color-accent` on a 15 % accent mix | selected filter or view (all three backgrounds) | 5.15 | 4.55 |
+| `--color-accent-on-tint` on a 20 % accent mix | hovered accent button (all three backgrounds) | 4.72 | 4.55 |
 | `--color-text-muted` on a 14 % accent mix | quiet text in a selected row (all three backgrounds) | 5.73 | 6.27 |
-| `--color-accent-fg` on `--color-accent` / `-hover` | button label | 9.61 | 6.79 |
+| `--color-accent-fg` on `--color-accent` / `-hover` | button label | 6.63 | 6.29 |
 | `--color-on-status` on a solid status fill | danger-button and hovered destructive-action label | 10.24 | 6.87 |
 | `--color-text` on `--color-accent-tint-strong` | highlighted text | 9.59 | 13.49 |
 | `--color-status-success` | success text / on its tint / on a 20 % badge mix | 14.70 / 11.79 / 8.73 | 6.21 / 5.37 / 4.61 |
@@ -2230,7 +2624,7 @@ sit on: status tints over all three backgrounds, the accent and faint tints over
 | `--color-border-strong` | dividers, hover outlines (**not gated**) | 1.32–1.43 | 1.86–2.06 |
 
 Accent text sits on tints of its own colour, up to 20 % on a hovered button. In the light theme
-that was below 4.5:1 for four of the five accents, so they were darkened in HSL lightness only: green
+that was below 4.5:1 for four of the five accents offered at that time, so they were darkened in HSL lightness only: green
 `#2f6a14` → `#2e6714` (4.44 → 4.60:1 on the 20 % mix), cyan `#0d7490` → `#0b637b` (3.69 → 4.55:1),
 amber `#8a5a00` → `#7e5200` (4.05 → 4.57:1), rose `#b02060` → `#a71e5b` (4.24 → 4.55:1). Violet needed no
 change. In the dark theme, faint text on a selected row's accent tint was 3.95–4.43:1; inside such a row it now
@@ -2282,6 +2676,43 @@ field's edge. Warnings use `--color-status-warning` everywhere; the
 Cost tab's *unpriced calls* notice used an undeclared `--color-warning` with a hard-coded
 fallback colour and now uses it too.
 
+### State names and the indigo accent *(works today; most views do not use the state names yet)*
+
+Each state that a screen can say about its data has one name and one token, `--color-state-<name>`.
+The token follows the theme. Several states share a colour, so the word is always written as well.
+
+| Name | Means | Colour of | Dark | Light |
+|---|---|---|---|---|
+| `loading` | the answer has not arrived | `--color-text-muted` | 8.00 / 6.64 | 7.89 / 6.56 |
+| `empty` | the answer arrived and holds nothing | `--color-text-muted` | 8.00 / 6.64 | 7.89 / 6.56 |
+| `error` | the read or the action failed | `--color-status-failure` | 9.76 / 7.90 | 6.45 / 5.30 |
+| `denied` | the server refused it | `--color-status-failure` | 9.76 / 7.90 | 6.45 / 5.30 |
+| `partial` | only a part is shown or was checked | `--color-status-pending` | 14.30 / 10.89 | 6.20 / 5.22 |
+| `stale` | it was read earlier and could not be refreshed | `--color-status-pending` | 14.30 / 10.89 | 6.20 / 5.22 |
+| `not-verified` | no check has given a result | `--color-status-pending` | 14.30 / 10.89 | 6.20 / 5.22 |
+| `captured` | recorded in the capsule | `--color-text` | 15.14 / 11.41 | 16.55 / 12.92 |
+| `derived` | computed from what was recorded | `--color-text-muted` | 8.00 / 6.64 | 7.89 / 6.56 |
+| `unknown` | cannot be told; not zero and not a failure | `--color-text-faint` | 5.53 / 4.79 | 5.78 / 4.91 |
+| `proven` | a check ran and passed | `--color-status-success` | 14.70 / 11.15 | 6.21 / 5.21 |
+
+The two numbers are the lowest contrast on the three backgrounds, and on a 12 % mix of the state's own
+colour over them. The contrast test also fails when a state other than `proven` takes the colour of a
+passed check.
+
+The *partial UI* badges of the Infra tab and the *derived* tags of the event inspector take their
+colour from these names. The other views write the same colours through the tokens in the third column.
+
+Indigo is `#818cf8` in the dark theme and `#4f46e5` in the light one. Lowest contrast, dark / light:
+accent text 6.32 / 5.67, button label 6.63 / 6.29, accent text on a 20 % accent mix 4.72 / 5.30. The
+last light value is for `--color-accent-on-tint` (`#4338ca`); the light accent itself reaches only 4.22
+there, so text on a mix above 15 % uses that token, and a test refuses the plain accent. In every other
+preset the token equals the accent. The same test fails when the default accent and
+`--color-status-success` have the same value in any theme.
+
+The series of the dashboard charts use six of the lineage edge colours. They leave out the accent,
+which the user can change, and the edge colours that equal the green of a passed check or the pending
+amber in the dark theme.
+
 ### Token adoption guard *(works today; issue #267, second slice)*
 
 `ui/dashboard/src/styles/tokens.css` is the one place colour and type size are defined. A unit
@@ -2309,18 +2740,23 @@ token defines, `#10b981`, on a 15 % tint of itself; it now uses `--color-status-
 **Not done (planned).** The guard does not yet cover spacing or radius tokens, `text-[10px]`
 written instead of `text-2xs` (902 places), 11 px text (no token), or the 92 existing sub-10 px
 classes and 12 SVG font sizes listed in the test's baseline; those migrations change layout and
-need the visual baselines on a browser VM first. Component states, density, a component gallery
-and the screenshot matrix of the issue are **planned**.
+need the visual baselines on a browser VM first. Density and the screenshot matrix of the issue are
+**planned**. Every shared component in every state is on a
+[page of the development server](developer-guide.md#component-gallery) (works today); it is not part of
+the dashboard that `nova serve` serves.
 
 ### How this is checked
 
 - **Unit tests** (vitest, run in CI): `tests/unit/a11y-keyboard-and-announcements.test.tsx`
   (shortcut guard, focus trap, palette semantics, toasts, Evidence verdict text),
-  `tests/unit/form-control-names.test.ts`, `tests/unit/a11y-new-views.test.tsx` (status dots,
+  `tests/unit/form-control-names.test.ts`, `tests/unit/a11y-new-views.test.tsx` (status marks,
   label-in-name in the replay workspace and triage panel, triage load announcements) and
   `tests/unit/lineage-overview-graph-a11y.test.tsx` (overview text alternative, no dead tab
   stops); `tests/unit/lineage-explorer.test.tsx` covers the disabled-control descriptions and
   `tests/unit/copy-button-announce.test.tsx` the copy-button announcements;
+  `tests/unit/states-not-by-colour.test.tsx` fails when two states of a mark differ only in colour;
+  `tests/unit/selected-state.test.ts` fails when a control takes a selected look and has no state
+  that says so (it reads the source, so a class passed in from another file is not seen);
   `tests/unit/design-token-contrast.test.ts` computes the contrast of every colour-token pairing
   listed in its table,
   and `tests/unit/design-token-adoption.test.ts` fails when a component hardcodes a colour,
@@ -2352,7 +2788,8 @@ and the screenshot matrix of the issue are **planned**.
   by eye in a real high-contrast session.
 - **Keyboard-only journeys in a real browser** *(experimental, runs in CI)*:
   `tests/e2e/keyboard-journeys.spec.ts`, part of the `browser-gates` job of `ci.yml` (Chromium,
-  mocked server). It connects, opens a run from the list, opens an event in **Events**, verifies the seal in
+  mocked server). It finishes onboarding (connects, opens and leaves the sample mode, copies the capture
+  command and reads it back from the clipboard), opens a run from the list, opens an event in **Events**, verifies the seal in
   **Integrity**, opens and closes a confirmation dialog, and compares two runs in **Diff** with Tab,
   Shift+Tab, Enter, Space, Escape and the arrow keys only. It fails when a Tab stop on the way is off
   screen or has no focus indicator (an outline, a ring or an accent border), when focus does not move
@@ -2362,9 +2799,11 @@ and the screenshot matrix of the issue are **planned**.
   `tests/e2e/connection-journeys.spec.ts` (same job, mocked server) goes through a server that is not there, one
   that never answers, a refused token, a refused request, a failing `nova doctor` report and a server
   that stops and comes back, at 390, 768 and 1440 px in the light and dark themes: keyboard only, with
-  focus, announcements, sideways overflow and axe (serious/critical) checked in each. One more test
-  checks reduced motion. `tests/live/connection-outage.spec.ts` stops and restarts a real `nova serve`
-  under an open page.
+  focus, announcements, sideways overflow and axe (serious/critical) checked in each. Two more tests
+  check reduced motion, and that copying `nova support-bundle` while disconnected sends no request.
+  `tests/live/connection-outage.spec.ts` stops and restarts a real `nova serve` under an open page. It
+  also copies `nova support-bundle` through the browser's clipboard, then runs the copied command on
+  the test server's store and checks that the session token is not in the archive.
 - **Evidence for a review, in one run** *(experimental, not in CI; not run in a browser yet)*:
   `npm run build:dashboard`, then `npm run test:audit` in `ui/dashboard/`. It starts a real
   `nova serve` on made-up data in a temporary home and opens the connect screen, all 30 sidebar
@@ -2381,18 +2820,23 @@ and the screenshot matrix of the issue are **planned**.
 
 ### Known gaps
 
-- **Live Topology has no table alternative** *(future design)*. It is a canvas/SVG/3D view with
-  no structured table of nodes and edges for screen readers or keyboard-only use. The Lineage
-  view does have one: its **Table** view *(experimental)*, see the Lineage explorer section.
+- **Live Topology's table stops at the clusters** *(a table of nodes and edges is future design)*. Its
+  **Table** view lists each cluster with its number of agents and links; the nodes inside a
+  cluster and the edges between them are only drawn, with no structured table for screen readers or
+  keyboard-only use. The Lineage view does have one: its **Table** view *(experimental)*, see the
+  Lineage explorer section.
 - **No manual screen-reader or zoom verification** *(not done)*: NVDA/VoiceOver output, a
   manual 200 % zoom review (the automated reflow check above is not one), Windows high-contrast
   (`forced-colors`) mode in a real session. Real-screen-reader results are NOT_RUN.
-- **Only part of the 30 views was audited by reading the code** (shell, sidebar, dialogs,
+- **Colour-only state was checked by reading the code, not by a person.** Every use of a status
+  colour in the dashboard's components was read, and the places found were fixed (see *Status
+  marks have a shape and a name* above). Not covered: the live topology viewer, a separate package;
+  and the series of the dashboard charts, which are matched to their legend by colour (the name
+  also shows on hover).
+- **The other accessibility checks cover only part of the 30 views** (shell, sidebar, dialogs,
   palette, toasts, Evidence list, data table, form labels everywhere; then the run **Events**
   view and failed-runs strip, the per-check verification list, the replay workspace, the
-  alert/incident triage panel, the lineage explorer and the investigation links). Status pills,
-  charts and panels in other views may still carry state by colour alone; the Registry list's
-  status dot, for one, is still colour plus a hover title.
+  alert/incident triage panel, the lineage explorer and the investigation links).
 - **Details live in `title` tooltips** in places (e.g. the error list behind an *invalid*
   badge), which keyboard and screen-reader users often cannot reach.
 - **Shared data tables** (Audit, Alerts, Incidents, Storage) expose ARIA table, row, column-header
@@ -2418,7 +2862,8 @@ and the screenshot matrix of the issue are **planned**.
   the file's own import, up to three levels deep. Checkboxes and radios are skipped; the command
   palette's search box is the one listed exception. A class the scan cannot read (passed in as a
   prop or through spread props, or built by another package) is not checked.
-- **No high-contrast theme and no `forced-colors` styling** *(not done)*.
+- **No high-contrast theme** *(not done)*; `forced-colors` styling covers focus, control borders, status
+  pills and the bar of a selected control only.
 - **3D view labels in a browser without WebGL text rendering** *(known limit)*. The Live
   Topology 3D view draws its labels with WebGL. When the browser cannot generate the label
   glyphs that way, the text library falls back to a `blob:` worker, which the page's
@@ -2507,6 +2952,41 @@ command lands unclassified — parity can no longer regress silently. Destructiv
 operations staying `cli-only` *with a recorded reason* is the intended honest
 end-state, not a gap.
 
+**Coverage view (works today).** The Commands tab has two views, **Forms** and **Coverage**. Coverage
+shows this classification in the dashboard: one row per `nova` command with its place, in plain words:
+"On a screen" (with a link that opens that tab), "Form: copy the command" (with a link that opens the
+form), or "CLI only" (with the recorded reason, and the form that builds the command). The first line
+gives the three counts. You can filter by place, by command family and by text; the filters are in the
+address (`?tab=commands&cmdview=coverage&cov=cli`), so a filtered view can be shared. The view reads
+`commandParity.json` and holds no second list. It runs no command: a form builds a command line for
+you to copy. A form whose command a server can also run says so in its row: "Runs on a server started
+with --console-read (experimental)".
+
+**Run on the server (experimental).** Twelve read commands can run on the server and show their result
+below the form: `nova label get`, `label list`, `label history`, `label status`, `prompt get`,
+`prompt history`, `prompt diff`, `annotate queue list`, `eval score config list`, `pricing show`,
+`session list` and `view list`. All other commands stay copy only.
+
+- **When it is offered.** Only when the server was started with `nova serve --experimental --console-read`
+  and lists the operation of that command in `GET /api/version`. On any other server the form says how to
+  get it and stays copy only. While the server has not answered, the form shows no Run button and makes no
+  claim.
+- **What it sends.** Only the values the operation takes, to `POST /api/console/read/<name>` (see
+  [Console read operations](api-reference.md#console-read-operations-experimental)). It reads only; nothing
+  is written on the server. It runs with the rights of your token (scope `read`).
+- **A value the server does not take.** A path option such as `--pricing-catalog` or `--session-dir`, and a
+  switch that changes something such as `--rebuild-index`, exist only in the terminal. When one is set, Run
+  is off and the form names the option. Clear it, or copy the command.
+- **The same in a terminal.** Under the button the form shows the terminal command that prints the same
+  result (with `--json`, or `--output-format json` for `nova prompt diff`).
+- **The result.** A list is a table, one record is a list of fields, and every result can be read as the
+  raw JSON. The line above it gives the row count and the time. When the server cut a long list, the view
+  says so. When the form changed after a run, the view says that the result is of the earlier values.
+- **When it does not work.** Each ending has its own words: refused by the token, nothing with that name,
+  a value the server refused (with the server's reason), a result that is too large, a busy server, a
+  timeout, and a server that cannot run the command. None of them is shown as an empty result.
+  **Cancel** stops a run; the answer of a cancelled run is not shown, even when it arrives later.
+
 ## Live data, freshness and limits (experimental)
 
 The Runs list is the dashboard's one live list: it loads a page from
@@ -2516,7 +2996,7 @@ auto-refresh every 30 s, a few cards more often; polling pauses while the browse
 tab is hidden) and replace their data on each poll. The Audit and Registry tabs
 grow only when you press **Load more**, and both stop at a display limit (below).
 
-**Freshness, in words.** The Runs list header says how current the list is:
+**Freshness, in words.** The line under the Runs list title says how current the list is:
 
 | Shown | Meaning |
 |---|---|
@@ -2526,7 +3006,7 @@ grow only when you press **Load more**, and both stop at a display limit (below)
 | `reconnected — refreshing…` | The stream is back and the list is reloading (see below). Not yet current. |
 | `offline — showing data from HH:MM` | The server has not answered the stream for 30 s or more. The list shows what was loaded before, and the time it was last known to be current. |
 | `update failed — showing data from HH:MM` | Reloading the list failed while the stream was open. Press **↻ refresh** to retry. |
-| `Access refused (…)` in place of the list | The server refused a reload, a **Load more** page or the live stream's handshake with HTTP 403. The runs listed so far are **cleared**: the list and this header are replaced by the refusal, the server's reason and a **Retry** button. The stream keeps reconnecting with backoff; its next open reloads the list, and any successful load restores it. |
+| `Access refused (…)` in place of the list | The server refused a reload or a **Load more** page (HTTP 401 or 403), or the live stream's handshake (HTTP 403). The runs listed so far are **cleared**: the list and this header are replaced by the refusal, the server's reason and a **Retry** button. The stream keeps reconnecting with backoff; its next open reloads the list, and any successful load restores it. |
 | `Loading runs failed (…)` above the list | A reload or a **Load more** page failed (not a refusal). The runs already listed stay; the line goes away when a reload or a retried page answers. |
 
 Only `live` uses the green dot. The state word is in a polite live region
@@ -2600,34 +3080,38 @@ button (it refreshes every 15 s):
 | `loading…` | The first load has not finished. |
 | `live` · `last updated less than a minute ago` | The last refresh succeeded within the refresh window. |
 | `paused — showing data from HH:MM` | Auto-refresh is paused; the table is as of that time. |
-| `update failed — showing data from HH:MM` | The last refresh failed or got no answer within 30 s. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button (which starts a fresh request), and refreshes continue with backoff. |
-| `access refused — nothing shown` | The server refused the refresh with HTTP 403 (the token's scope no longer covers this panel, for example after it was changed or replaced). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 that the credential check confirms (see *Auto-bounce on 401*) ends the session and returns to the connect screen. |
+| `update failed — showing data from HH:MM` | The last refresh failed or got no answer within 30 s. The table keeps the last good rows, a notice above it (*Stale: could not refresh alerts*) gives the error and a **Retry** button (which starts a fresh request), and refreshes continue with backoff. |
+| `access refused — nothing shown` | The server refused the refresh with HTTP 401 or 403 (for example, the token's scope was changed and no longer covers this panel). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 that the credential check confirms (see *Auto-bounce on 401*) ends the session and returns to the connect screen. |
 | `not updated since HH:MM` | No refresh has succeeded for more than two intervals plus 5 s (for example right after the tab returns from the background); `refreshing…` while the catch-up refresh runs. |
 
 As for the Runs list, only `live` uses the green dot, and only the state word
 is in the polite live region; a panel that keeps failing does not re-announce,
 because the words do not change until the state does.
 
-**A refusal (HTTP 403) is handled the same way on every data-loading path**
-*(works today)*. A 403 means the token is valid but its scope may not read what
-the panel shows, so keeping the old rows on screen as "stale" would go on
+**A refusal (HTTP 401 or 403) is handled the same way on every path below**
+*(works today)*. It means the token may not read what the panel shows, or may no
+longer, so keeping the old rows on screen as "stale" would go on
 showing data the token can no longer read. Every path therefore drops the data
 it holds and shows the server's reason in one wording, *Access refused
 (reason). What was shown before was cleared; ask for a token whose scope can
 read …*:
 
-| Path | Panels | What a 403 does | How the data comes back |
+| Path | Panels | What a refusal does | How the data comes back |
 |---|---|---|---|
 | Polled (`useLivePoll`) | Alerts | Clears the rows; `access refused — nothing shown` | Polling goes on with backoff; the next success |
 | One-shot loads (`useQuery`) | Dashboards list, an open dashboard, each dashboard widget | Clears the panel; the refusal replaces it | The next load that succeeds (**Retry**, the refresh tick, or a write that re-reads) |
 | Paged loads (`usePaginatedQuery`) | Shared list hook | Clears every page held, not only the refused one; no further page is offered | The next successful first page |
-| Runs list and its live stream | Runs | Clears the list on a refused reload, **Load more** page or stream handshake; the refusal replaces it | The stream's next open reloads the list; any successful load (**Retry**) |
+| Runs list and its live stream | Runs | Clears the list and the count in the sidebar on a refused reload, **Load more** page or stream handshake; the refusal replaces it | The stream's next open reloads the list; any successful load (**Retry**) |
+| Own loading code | Admin (tokens, session fingerprint, roles), Holds, Lineage, Registry | Clears what was read and shows *Refused: …*; in Admin the rest of the tab stays, with an open one-time-token dialog. Holds, Lineage and Registry also drop the count in the sidebar, and an answer to a request sent before the refusal is ignored in all four | **Retry** or the next reload that succeeds |
+| Own loading code | Audit | Clears the entries, the open entry, the action names offered as a filter and the count in the sidebar, on a refused reload or **Load more** page, and shows *Refused: the audit log*. The chosen filters stay | **Retry** or the next reload that succeeds |
+| Own loading code | Home (counts, recent runs), Evidence, Analytics, Reports, the totals above the Runs list, AI-SBOM coverage, KG status and topology, evaluation trends, a run or comparison read in parts, suggestion lists | Clears what was read and shows the server's reason. A refused part takes away the parts shown before it; in a comparison of several runs, only the refused one | **Retry**, or the next read that succeeds |
 
 Everything else is unchanged: a confirmed 401 (see *Auto-bounce on 401*) ends the session and returns to the connect
 screen, and network errors, timeouts and 5xx answers keep the last good data,
-labelled as not current. Panels that load their data with their own code rather
-than these shared paths (for example Home and the Infrastructure cards) do not
-follow this rule yet.
+labelled as not current. A test (`tests/unit/refused-read-guard.test.ts`) reads the
+source of every view and fails when a request puts its answer in the view and neither
+the failure nor the start of the request replaces it; what it lets pass is listed there
+with a reason. It cannot see data kept outside the view's state.
 
 **Failed and stale reads in panels with their own loading code.** Two rules apply
 to the panels below. **A failed read says so**: a network error, a 5xx answer, or a
@@ -2635,6 +3119,12 @@ to the panels below. **A failed read says so**: a network error, a 5xx answer, o
 or "not found". **A result names what it was for**: a result made for one input (a
 run, a bucket, a level, a decision id) names that input and is shown only while the
 field still holds it, so it never passes for an answer about the value typed after it.
+
+Most views say it with the same three lines, whatever the tab: *Could not load …* for a failed read,
+*Refused: …* when the server answered 401 or 403, *Not available on this server: …* for a route it does not
+have. The server's reason follows. When an earlier answer is still on screen, the line is
+*Stale: could not refresh …* and says what the rows below are. A refused refresh never keeps them. Some panels still word it themselves,
+mostly the compliance exports and the policy checks.
 
 | Tab → panel | A failed read | A result kept on screen |
 |---|---|---|
@@ -2645,20 +3135,30 @@ field still holds it, so it never passes for an answer about the value typed aft
 | Registry → **Trend** | *unknown, retry* in the cell; a blank cell means the asset has no evaluations | After a good read, *not current, retry* beside the earlier trend |
 | Reports → charts | *Could not load the report charts (…)* with **Retry**; a server without the chart list (404) shows none | — |
 | Runs → **Load more** | *Loading runs failed (…)* above the list; cleared by the next successful page | — |
-| Admin → tokens | A failed reload shows *Refresh failed (…)* with a retry button; an open one-time-token dialog stays open. While the new token is on screen, `Esc`, a click outside and `Ctrl+K` do nothing: only **Done** closes the window | — |
+| Admin → tokens | A failed reload shows *Stale: could not refresh tokens and roles* with the reason and **Retry**; an open one-time-token dialog stays open. While the new token is on screen, `Esc`, a click outside and `Ctrl+K` do nothing: only **Done** closes the window | — |
+| Audit | A failed reload or **Load more** keeps the entries and says *Stale: could not refresh the audit log* with the reason and **Retry** | — |
 | Holds | A failed refresh keeps the list and says it is from the last successful load | — |
 | Lineage | A failed reload keeps the graph and says how many edges it shows from the last successful load | — |
-| Risk | A failed vocabulary read says *Could not load the vocabularies (…)*, not that there are none | Each check's card names the run it ran for and shows only while that run is entered |
+| Risk | A failed vocabulary read says *Could not load the vocabularies* with the reason, not that there are none | Each check's card names the run it ran for and shows only while that run is entered |
 | Compliance → AI-SBOM export, HIPAA proof, NIST RMF, RO-Crate, C2PA, RoPA, tool permissions, NIS2, audit, Annex IV, assurance, examiner | An error is shown only for the run it was for | Each result names its run (and, where it applies, the profile, deployment, incident or phase) and shows only while the fields still hold them |
-| Compliance → run pickers | *Could not load the run list (…)*; pickers list only the runs already known to the page | A capped list says how many runs exist |
-| Incidents | An `ok: false` answer is an error, not "No incidents recorded", and the sidebar count is left alone | A capped list says how many incidents exist |
+| Compliance → run pickers | *Could not load the run list (…)* with **Retry**; pickers list only the runs already known to the page | A capped list says how many runs exist |
+| Incidents | An `ok: false` answer is an error, not "No incidents recorded", and the sidebar shows no open count | A capped list says how many incidents exist |
 | Policy → **Policy Explain** | A missing audit log is an error | "No entries found" only after a whole-log search; a search that stopped early says older entries were not searched |
 | Policy → **Capture Level Policy** | — | The restart command names its level and shows only while that level is selected |
 | KG → **Multi-Layer Topology** | An `ok: false` answer without a reason still says the query failed | A failed refresh says the counts shown are from the last successful load |
 | Topology (3D view) | *Failed to load snapshot … — still showing window …* | The header names the window on the canvas; only the newest requested snapshot is applied |
-| Infra → **Collector** | A 404 says the server does not report the collector; any other failure says the check failed | After a good check, a failed one says the status shown is from the last successful check |
+| Infra → **Collector** | A 404 says the server does not report the collector; any other failure says the check failed | After a good check, a failed one marks the card stale and the status reads *Unknown*, never *Detected*; the figures shown are from the last successful check |
+| Infra → **Backups**, **Object Capsule Store** | *Could not load …* with the reason. A manifest chain that could not be read says why; "No manifest entries yet" is only said after a read of an [object store's chain](#where-the-manifest-chain-comes-from) that found none | A failed refresh keeps the last figures and marks them stale (*signed* loses its success colour, *live* is replaced) |
+| Ops → **daemon status** | A failed request, or an `ok: false` answer, reads *Status unknown*, not *Not running* | — |
 | Infra → **Storage Operations** | — | The Object Lock result names its bucket and endpoint, and an inspection its run; each shows only while the fields still hold them |
-| Capture → **Recent capsules** | *Could not load the recent capsules (…)* instead of hiding the section | — |
+| Capture → **Recent capsules** | *Could not load the recent capsules* with the reason, instead of hiding the section | — |
+
+**Server unreachable** *(experimental)*. When the dashboard's health check stops answering, the
+Ops tab and the Infra tab's **Collector**, **Backups** and **Object Capsule Store** cards mark what
+they show as stale: no *Running*, *Detected*, pass count or success colour remains from before.
+When the server is back they read again, and stay stale until that read answers. On a refused read
+(HTTP 401 or 403) the three Infra cards remove what they showed. Covered by
+`tests/unit/ops-infra-unknown.test.tsx`.
 
 **Limits.** In-memory lists have a named maximum and drop their oldest entries,
 so a tab left open for hours does not grow without bound:
@@ -2684,8 +3184,7 @@ Not covered yet: freshness words on polled panels other than Alerts (Home,
 Infrastructure cards, Incidents, the global auto-refresh). The stream pushes every new run into the list, even one that
 does not match the current search or status filter, until the next reload.
 A panel on the shared polling hook (`useLivePoll`, Alerts today) clears its data
-when a refresh is refused (403); panels that load through other hooks, and the runs
-stream, are not covered by that rule yet. A measured memory baseline for a
+when a refresh is refused, as do the paths in the refusal table above. A measured memory baseline for a
 long-running session is not part of this work yet.
 
 ## Scale characteristics and known limits
@@ -2787,6 +3286,11 @@ result on any runner.
     (`Performance.getMetrics`) right after a forced garbage collection. Heap,
     node and listener *growth* is measured over the last ten switches, after two
     warm-up switches.
+    Its last test *(experimental)* times three interactions on the same mocked data: open a run,
+    select an event, change the status filter. It runs after the other tests, alone, and writes the
+    median, p95 and worst time to the job summary with the machine and the browser named. The times
+    have **no budget**, and none is recorded here yet. The server is mocked and answers at once, so
+    they are not the times of a real server with 100,000 runs, and they say nothing about frame rate.
   - `tests/e2e/proof-status.spec.ts` checks that a tampered capsule (the signature
     verifies, an evidence file does not), a server that returns no verdict, and a
     failed verify request, and a `valid: true` verdict sent with a failed signature
@@ -2817,7 +3321,8 @@ result on any runner.
   `src/novafabric/serve/static/`), then `npm run test:live`.
 
 Interaction latency (INP), long tasks, frame rate, the size of network responses and graphs of
-1,000+ nodes have no budget and no CI gate: they depend on the machine and its load. A script
+1,000+ nodes have no budget and no CI gate: they depend on the machine and its load. CI reports the
+time of three interactions on mocked data (above) and never fails because one was slow. A script
 measures them on a real `nova serve` *(experimental; no result recorded yet)*: see
 [Measure interaction delay, frame rate, bytes and memory](ops/dashboard-scale.md#measure-interaction-delay-frame-rate-bytes-and-memory).
 
@@ -2837,6 +3342,25 @@ See [Database, storage and broker inventory](./installation.md#database-storage-
 | NovaSeal policy + Merkle log | `$NOVAFABRIC_HOME/novaseal-merkle.db` (SQLite; or `merkle_db:` in `novaseal.yaml`) | `NOVAFABRIC_SEAL_DB_PATH=postgresql://…` (`PostgresMerkleLog`, Scale-S4, shipped v0.38.0) |
 
 ---
+
+## KG tab → Analyse a run's lineage (works today)
+
+One panel runs three read-only analyses of a run's lineage in the browser. Nothing is written.
+
+| Analysis | You give | You get | Same as |
+|---|---|---|---|
+| **Anomaly scan** | a run, and how many findings (1 to 50) | the most unusual lineage edges, each with a score, an ATT&CK technique id and the reason | `nova kg detect` |
+| **Attack path** | a run, a from and a to entity (`kind:ref`), a greatest depth | whether a path exists and how many hops it has; an entity the lineage does not name is said by name | `nova kg attack-path` |
+| **Blast radius** | a run, an entity, a direction, a greatest depth | what the entity affects, or what it comes from, as a list of kind and name; a search cut at its depth says so | `nova kg blast-radius` |
+
+- The panel shows the command line of the analysis, ready to copy. The panel takes a run id (or a capsule
+  folder inside the server's capsule directory); in a terminal the command takes the capsule folder.
+- The anomaly scan always learns what is normal from the run itself. `--baseline`, `--json` and `--output`
+  are CLI only.
+- The panel reads the lineage of a capsule, not the KG store, so it stays usable when KuzuDB is not
+  installed. The attack path and the blast radius need the `spkg` extra on the server; without it the panel
+  shows the server's message and the install line. The anomaly scan needs no extra.
+- A token with the `read` scope is enough.
 
 ## KG topology vs. Live Topology
 

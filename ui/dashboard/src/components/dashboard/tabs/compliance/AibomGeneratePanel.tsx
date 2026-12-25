@@ -4,6 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { novaCommand } from '../../../../lib/shell';
 
 // ---------- AIBOM generate panel (nova aibom generate — cap-008) ----------
 
@@ -58,7 +59,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
           type="button"
           onClick={handleGenerate}
           disabled={loading || (!all && !runId.trim()) || !gate.enabled}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
         >
           {loading ? 'Generating…' : 'Generate'}
         </button>
@@ -136,7 +137,10 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
           )}
 
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ nova aibom generate{all ? ' --all' : runId.trim() ? ` ${runId.trim()}` : ''}{force ? ' --force' : ''}
+            $ {novaCommand('nova aibom generate', {
+              args: !all && runId.trim() ? [runId.trim()] : [],
+              options: [all && '--all', force && '--force'],
+            })}
           </p>
         </div>
       )}

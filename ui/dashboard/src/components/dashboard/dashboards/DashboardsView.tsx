@@ -25,11 +25,13 @@ import Button from '../../ui/primitives/Button';
 import Icon from '../../ui/primitives/Icon';
 import EmptyState from '../../ui/EmptyState';
 import { SkeletonRows } from '../../ui/Skeleton';
-import { ErrorBox, Loading } from '../helpers';
+import LoadError from '../../ui/LoadError';
+import { Loading } from '../helpers';
 import DashboardEditor from './DashboardEditor';
 import WidgetCard, { UnavailableWidget } from './WidgetCard';
 import { downloadBlob, orderedRefs, spanOf } from './model';
 import { QUIET_TEXT_ON_TINT } from '../../../lib/quietText';
+import { novaCommand } from '../../../lib/shell';
 
 type Selection = { kind: 'dashboard'; id: string } | { kind: 'widget'; id: string } | null;
 
@@ -102,7 +104,7 @@ function DashboardDetail({
   const q = useQuery(() => api.getDashboard(id), [id, refreshTick]);
 
   if (q.loading && !q.data) return <Loading />;
-  if (q.error) return <ErrorBox message={q.error} onRetry={q.reload} />;
+  if (q.error) return <LoadError variant="bordered" what="this dashboard" error={q.error} onRetry={q.reload} />;
   if (!q.data) return null;
   const { dashboard, widgets } = q.data;
   const problems = dashboard.unresolved_widgets.length + dashboard.invalid_widgets.length;
@@ -189,7 +191,7 @@ function StandaloneWidget({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-2xs font-mono text-[var(--color-text-faint)]">$ nova dashboard show {summary.id}</p>
+        <p className="text-2xs font-mono text-[var(--color-text-faint)]">$ {novaCommand('nova dashboard show', { args: [summary.id] })}</p>
         <Button onClick={() => onEdit('widget', summary.id)} aria-label={`Edit ${summary.title} widget JSON`}>
           Edit JSON
         </Button>
@@ -246,7 +248,7 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
   }, [list.data, selection]);
 
   if (list.loading && !list.data) return <SkeletonRows rows={4} />;
-  if (list.error) return <ErrorBox message={list.error} onRetry={list.reload} />;
+  if (list.error) return <LoadError variant="bordered" what="the dashboards" error={list.error} onRetry={list.reload} />;
   const data = list.data;
   if (!data) return null;
 

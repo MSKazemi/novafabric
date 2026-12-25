@@ -110,7 +110,7 @@
   "nova audit map": {
     "status": "real-panel",
     "tab": "compliance",
-    "api": "/api/compliance/audit/map"
+    "api": "/api/compliance/audit/report"
   },
   "nova audit report": {
     "status": "real-panel",
@@ -129,7 +129,8 @@
   "nova audit-log tail": {
     "status": "real-panel",
     "tab": "audit",
-    "api": "/api/audit"
+    "api": "/api/audit",
+    "limited": "The Audit tab shows the dashboard's own audit log, which the command reads with `--source dashboard`. By default the command reads the other, hash-chained log."
   },
   "nova backup create": {
     "status": "cli-only",
@@ -271,9 +272,7 @@
     "reason": "One-shot local SQLite-to-Postgres migration run by an operator."
   },
   "nova db upgrade": {
-    "status": "real-panel",
-    "tab": "admin",
-    "api": "/api/db/upgrade"
+    "status": "builder-only"
   },
   "nova diagnose": {
     "status": "real-panel",
@@ -346,12 +345,14 @@
   "nova erasure request": {
     "status": "real-panel",
     "tab": "compliance",
-    "api": "/api/compliance/erasure/request"
+    "api": "/api/compliance/erasure/request",
+    "limited": "The command refuses to run; use `nova pii erase`. The Compliance tab and this route do carry out an erasure request, which destroys the subject's key."
   },
   "nova erasure status": {
     "status": "real-panel",
     "tab": "compliance",
-    "api": "/api/compliance/erasure/status"
+    "api": "/api/compliance/erasure/status",
+    "limited": "The command refuses to run. The Compliance tab and this route show the erasure queue, as `nova pii erasure-queue list` does."
   },
   "nova euaiact export": {
     "status": "real-panel",
@@ -364,7 +365,9 @@
     "api": "/api/compliance/euaiact/status"
   },
   "nova eval agent": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "registry",
+    "api": "/eval"
   },
   "nova eval card new": {
     "status": "builder-only"
@@ -733,8 +736,8 @@
   },
   "nova inspect": {
     "status": "real-panel",
-    "tab": "runs",
-    "api": "/api/runs/"
+    "tab": "registry",
+    "api": "/api/assets/"
   },
   "nova insurance coverage check": {
     "status": "builder-only"
@@ -760,21 +763,32 @@
   "nova kg alias list": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/aliases"
+    "api": "/api/kg/aliases",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg alias register": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/aliases"
+    "api": "/api/kg/aliases",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg attack-path": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "kg",
+    "api": "/api/kg/attack-path",
+    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a capsule folder on the machine where it runs. The server needs the `spkg` extra."
   },
   "nova kg audit": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "kg",
+    "api": "/v1/kg/audit",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg blast-radius": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "kg",
+    "api": "/api/kg/blast-radius",
+    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a capsule folder on the machine where it runs. The server needs the `spkg` extra."
   },
   "nova kg build": {
     "status": "builder-only"
@@ -783,45 +797,58 @@
     "status": "builder-only"
   },
   "nova kg detect": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "kg",
+    "api": "/api/kg/detect",
+    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a capsule folder on the machine where it runs. The panel always learns what is normal from the run itself: `--baseline`, `--json` and `--output` are CLI only."
   },
   "nova kg entity-queue approve": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/entity-queue"
+    "api": "/api/kg/entity-queue",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg entity-queue list": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/entity-queue"
+    "api": "/api/kg/entity-queue",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg entity-queue reject": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/entity-queue"
+    "api": "/api/kg/entity-queue",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg entity-queue stats": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/entity-queue/stats"
+    "api": "/api/kg/entity-queue/stats",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg ingest": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/ingest"
+    "api": "/api/kg/ingest",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg init": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/init"
+    "api": "/api/kg/init",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg query": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "kg",
+    "api": "/v1/kg/query",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova kg status": {
     "status": "real-panel",
     "tab": "kg",
-    "api": "/api/kg/status"
+    "api": "/api/kg/status",
+    "limited": "The KG tab keeps its graph, alias table and review queue under the capsule directory, while `nova kg` defaults to `.nova/kg/` in the current directory. Unless `NOVA_KG_PATH`, `NOVA_KG_ALIAS_DB` and `NOVA_KG_QUEUE_DB` point both at the same files, they read different ones."
   },
   "nova label approve-move": {
     "status": "builder-only"
@@ -854,7 +881,10 @@
     "status": "builder-only"
   },
   "nova ledger verify": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "spine",
+    "api": "/ledger",
+    "limited": "The Spine tab checks structure only: it takes no `--pubkey` or `--root-pubkey`, so no signature is verified."
   },
   "nova lineage blast-radius": {
     "status": "real-panel",
@@ -1032,7 +1062,8 @@
   "nova policy explain": {
     "status": "real-panel",
     "tab": "policy",
-    "api": "/api/policy/explain"
+    "api": "/api/policy/explain",
+    "limited": "The Policy tab searches the dashboard's own audit log. The command reads the other, hash-chained log, so a decision recorded only there, such as one from `nova promote`, is not found in the tab."
   },
   "nova policy list": {
     "status": "real-panel",
@@ -1073,9 +1104,7 @@
     "status": "builder-only"
   },
   "nova promote approve": {
-    "status": "real-panel",
-    "tab": "registry",
-    "api": "/approve"
+    "status": "builder-only"
   },
   "nova promote direct": {
     "status": "real-panel",
@@ -1086,9 +1115,7 @@
     "status": "builder-only"
   },
   "nova promote propose": {
-    "status": "real-panel",
-    "tab": "registry",
-    "api": "/promote"
+    "status": "builder-only"
   },
   "nova prompt compose": {
     "status": "builder-only"
@@ -1118,21 +1145,36 @@
     "status": "builder-only"
   },
   "nova provenance output": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab lists the output receipts of the stored media provenance record of a run by its id. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent."
   },
   "nova provenance show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the stored media provenance record of a run by its id: each bound manifest with its stored checks. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent."
   },
   "nova provenance verify": {
     "status": "builder-only"
   },
   "nova provenance watermark show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the watermark claims stored in a run, by its id. It cannot read claims from manifests (`--bind`) or write them (`--write`). The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent."
   },
   "nova query": {
     "status": "real-panel",
     "tab": "analytics",
     "api": "/api/query"
+  },
+  "nova rebuild-metadata-db": {
+    "status": "real-panel",
+    "tab": "storage",
+    "api": "/api/admin/rebuild-metadata-db",
+    "limited": "The button sends no source, target or prefix: the server takes the object-store backend from NOVA_OCS_BACKEND and refuses when that is unset or local."
   },
   "nova redact": {
     "status": "real-panel",
@@ -1152,7 +1194,8 @@
   "nova replay": {
     "status": "real-panel",
     "tab": "runs",
-    "api": "/replay/forensic"
+    "api": "/replay/forensic",
+    "limited": "The Runs tab runs the checks that execute nothing (forensic, dry run, exact, semantic). The `mocked` and `intervention` modes, which re-run the workload, are command line only."
   },
   "nova replay-equivalence check": {
     "status": "builder-only"
@@ -1207,13 +1250,22 @@
     "api": "/validate-distributed"
   },
   "nova safety control show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the external AI-control-protocol decisions stored in a run, by its id, with the --action filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
   },
   "nova safety signal list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the alignment-risk signals stored in a run, by its id, with the --type filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
   },
   "nova safety tripwire list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the fired tripwires stored in a run, by its id, with the --framework filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
   },
   "nova safety-case build": {
     "status": "real-panel",
@@ -1296,7 +1348,10 @@
     "api": "/api/seal/ratchet/status"
   },
   "nova seal sign": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "seal",
+    "api": "/api/seal/sigstore/sign",
+    "limited": "Only Sigstore keyless signing works: the Seal tab, the route and `--backend sigstore`. The command's default, `--backend local`, is not implemented: it exits 2 and signs nothing."
   },
   "nova seal verify": {
     "status": "real-panel",
@@ -1304,16 +1359,17 @@
     "api": "/api/seal/"
   },
   "nova search": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "runs",
+    "api": "/api/runs/search",
+    "limited": "The Runs tab searches the stored text with a status, a time range and a limit. It cannot restrict the search to one stream (`--stream`), and it does not rebuild the index (`--reindex`)."
   },
   "nova serve": {
     "status": "cli-only",
     "reason": "Starts the dashboard server process itself."
   },
   "nova server api-key create": {
-    "status": "real-panel",
-    "tab": "admin",
-    "api": "/api/admin/api-keys"
+    "status": "builder-only"
   },
   "nova server api-key list": {
     "status": "real-panel",
@@ -1321,14 +1377,10 @@
     "api": "/api/admin/api-keys"
   },
   "nova server api-key revoke": {
-    "status": "real-panel",
-    "tab": "admin",
-    "api": "/api/admin/api-keys"
+    "status": "builder-only"
   },
   "nova server api-key rotate": {
-    "status": "real-panel",
-    "tab": "admin",
-    "api": "/api/admin/api-keys"
+    "status": "builder-only"
   },
   "nova server assign-role": {
     "status": "real-panel",
@@ -1336,14 +1388,10 @@
     "api": "/api/admin/roles"
   },
   "nova server flush-jwks-cache": {
-    "status": "real-panel",
-    "tab": "admin",
-    "api": "/api/admin/flush-jwks-cache"
+    "status": "builder-only"
   },
   "nova server issue-token": {
-    "status": "real-panel",
-    "tab": "admin",
-    "api": "/api/admin/tokens"
+    "status": "builder-only"
   },
   "nova server list-scim-events": {
     "status": "builder-only"
@@ -1354,9 +1402,7 @@
     "api": "/api/admin/roles/"
   },
   "nova server revoke-token": {
-    "status": "real-panel",
-    "tab": "admin",
-    "api": "/api/admin/tokens/"
+    "status": "builder-only"
   },
   "nova server saml-metadata": {
     "status": "builder-only"
@@ -1473,19 +1519,28 @@
     "status": "builder-only"
   },
   "nova view list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "runs",
+    "api": "/api/views"
   },
   "nova view rm": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "runs",
+    "api": "/api/views"
   },
   "nova view run": {
     "status": "builder-only"
   },
   "nova view save": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "runs",
+    "api": "/api/views"
   },
   "nova view show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "runs",
+    "api": "/api/views",
+    "limited": "The Runs tab shows a saved view's id, name, description, tags, dates, hash and stored query. It does not show the display settings, who created the view or its file, which `nova view show` also prints."
   },
   "nova capsule import-temporal": {
     "status": "builder-only"

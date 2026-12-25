@@ -59,7 +59,6 @@ import {
 } from '@/lib/versionContract';
 import {
   FEATURE_CAPABILITY,
-  TAB_CAPABILITY,
   primeCapabilities,
   resetCapabilityStore,
   revalidateCapabilities,
@@ -81,7 +80,7 @@ import TrustRadarPanel from '@/components/dashboard/tabs/seal/TrustRadarPanel';
 import { CustomQueryPanel } from '@/components/dashboard/tabs/AnalyticsTab';
 import CommandPalette from '@/components/ui/CommandPalette';
 import { navPaletteCommands } from '@/components/dashboard/paletteCommands';
-import { NAV_GROUPS } from '@/components/dashboard/Sidebar';
+import { NAV_GROUPS, TAB_CAPABILITY } from '@/lib/tabRegistry';
 import { AboutVersions } from '@/components/dashboard/VersionDiagnostics';
 import { GENERATED_COMMANDS } from '@/components/dashboard/commands/generatedCommands';
 import { frontendDigest } from '../../scripts/frontend-digest.mjs';

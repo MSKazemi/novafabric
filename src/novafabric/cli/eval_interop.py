@@ -24,12 +24,14 @@ dependency.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
 
+from novafabric._oneline import printable
 from novafabric.cli._capsule_check import echo_skipped_lines, require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
@@ -189,21 +191,39 @@ def export_inspect_cmd(
     ],
     output: Annotated[
         Optional[Path],
-        typer.Option("--output", "-o", help="Write the Inspect JSON log here (default: stdout)."),
+        typer.Option(
+            "--output",
+            "-o",
+            help=(
+                "Write the Inspect log here: a name ending .eval gets an .eval archive, "
+                "any other a JSON log (default: JSON on stdout)."
+            ),
+        ),
     ] = None,
 ) -> None:
     """Export a capsule's scores.jsonl as an Inspect-compatible JSON log (NF-024).
 
-    A capsule without scores exports a valid empty log; an empty directory or a
-    damaged capsule.yaml exits 2. If the capsule was
-    itself imported from Inspect, the preserved header (task/model/run id)
-    is restored.
+    A run that NovaFabric captured itself is written as one sample, also when it
+    has no scores. A capsule with no scores and no recorded outcome exports a
+    valid empty log; an empty directory or a damaged capsule.yaml exits 2. If
+    the capsule was itself imported from Inspect, the preserved header
+    (task/model/run id) is restored.
+
+    What the log leaves out or does not know is named on stderr and in the log's
+    eval.metadata. An .eval output that already exists is left as it is (exit 2).
 
     \b
     Examples:
       nova eval export-inspect ./my-capsule -o inspect-log.json
+      nova eval export-inspect ./my-capsule -o logs/run.eval
     """
-    from novafabric.eval.inspect_interop import IMPORT_RECORD_PATH, export_inspect_log
+    from novafabric.eval.inspect_eval_log import EVAL_LEDGER_PATH, export_eval_archive
+    from novafabric.eval.inspect_interop import (
+        EXPORT_NOTES_KEY,
+        IMPORT_RECORD_PATH,
+        InspectLogError,
+        export_inspect_log,
+    )
 
     if not capsule.is_dir():
         raise typer.BadParameter(f"not a capsule directory: {capsule}")
@@ -212,12 +232,40 @@ def export_inspect_cmd(
         capsule,
         "nova eval export-inspect",
         code=2,
-        records=("scores.jsonl", str(IMPORT_RECORD_PATH)),
+        records=("scores.jsonl", str(IMPORT_RECORD_PATH), EVAL_LEDGER_PATH),
         seal_checked=True,
     )
     skipped: dict[str, int] = {}
-    log = export_inspect_log(capsule, skipped=skipped)
+    notes: list[str] = []
+    # Inspect picks its reader by the file name, so the name picks the format.
+    archive = output is not None and output.name.endswith(".eval")
+    try:
+        if output is not None and archive:
+            # It may be the log this capsule was imported from, which holds more.
+            if os.path.lexists(output):
+                typer.echo(
+                    f"error: {printable(output)} already exists; nothing was written", err=True
+                )
+                raise typer.Exit(code=2)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            original = export_eval_archive(capsule, output, skipped=skipped, notes=notes)
+        else:
+            log = export_inspect_log(capsule, skipped=skipped)
+            notes = log["eval"]["metadata"][EXPORT_NOTES_KEY]
+    except InspectLogError as exc:
+        typer.echo(f"error: {printable(exc)}", err=True)
+        raise typer.Exit(code=2) from exc
     echo_skipped_lines(capsule, skipped, "the Inspect log")
+    for note in notes:
+        # A model name comes from the capsule, so it is not sent to the terminal raw.
+        typer.echo(f"note: {printable(note)}", err=True)
+    if output is not None and archive:
+        console.print(f"Wrote Inspect .eval log to {safe(output)}")
+        if original:
+            console.print(
+                "It is the imported archive, byte for byte, with its prompts and responses."
+            )
+        return
     payload = json.dumps(log, indent=2)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)

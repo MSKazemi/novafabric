@@ -3,9 +3,12 @@
 import { useCallback, useState } from 'react';
 import { api } from '../../../../lib/api';
 import EmptyState from '../../../ui/EmptyState';
+import { Button } from '../../../ui/primitives';
 import { inputClass } from './shared';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { readFailureText } from '../../../../lib/capabilityState';
 
 export default function EntityQueuePanel() {
   const [loading, setLoading] = useState(false);
@@ -28,7 +31,7 @@ export default function EntityQueuePanel() {
     } catch (e) {
       setStats(null);
       setItems([]);
-      setLoadError((e as Error).message);
+      setLoadError(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -84,11 +87,7 @@ export default function EntityQueuePanel() {
       {actionResult && (
         <p className="text-[10px] font-mono text-[var(--color-text-muted)]">{actionResult}</p>
       )}
-      {loadError !== null && (
-        <p role="alert" className="text-[10px] font-mono text-[var(--color-status-failure)]">
-          Could not load the queue: {loadError}
-        </p>
-      )}
+      {loadError !== null && <LoadError what="the queue" error={loadError} />}
       {!stats && !loading && loadError === null && (
         <p className="text-xs text-[var(--color-text-faint)]">Click Refresh to load queue.</p>
       )}
@@ -110,16 +109,20 @@ export default function EntityQueuePanel() {
                     onChange={(e) => setApproveInputs((prev) => ({ ...prev, [id]: e.target.value }))}
                     className={`flex-1 min-w-[12rem] ${inputClass}`}
                   />
-                  <button
+                  <Button
+                    variant="primary"
+                    size="sm"
                     onClick={() => handleApprove(id)}
                     disabled={!gate.enabled}
-                    className="text-[10px] font-mono px-2 py-1 rounded border border-[color-mix(in_oklab,var(--color-status-success)_50%,transparent)] text-[var(--color-status-success)] hover:bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] transition-colors"
-                  >Approve</button>
-                  <button
+                    className="font-mono"
+                  >Approve</Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
                     onClick={() => handleReject(id)}
                     disabled={!gate.enabled}
-                    className="text-[10px] font-mono px-2 py-1 rounded border border-[color-mix(in_oklab,var(--color-status-failure)_50%,transparent)] text-[var(--color-status-failure)] hover:bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] transition-colors"
-                  >Reject</button>
+                    className="font-mono"
+                  >Reject</Button>
                 </div>
               </div>
             );

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type AlertRow, type AlertSeverity } from '../../../lib/api';
 import TabShell from './TabShell';
 import DataTable, { type Column } from '../../ui/DataTable';
@@ -6,9 +6,12 @@ import TruncationNotice from '../../ui/TruncationNotice';
 import Badge from '../../ui/primitives/Badge';
 import Button from '../../ui/primitives/Button';
 import { useLivePoll } from '../../../lib/useLivePoll';
-import { refusalText } from '../../../lib/freshness';
+import { FRESHNESS_TICK_MS, refusalText } from '../../../lib/freshness';
+import { staleAfterMs } from '../../../lib/pollFreshness';
 import PollFreshnessIndicator from '../../ui/PollFreshnessIndicator';
+import LoadError from '../../ui/LoadError';
 import TriagePanel from '../triage/TriagePanel';
+import StateBadge, { DataStateBadge } from '../triage/StateBadge';
 import { alertTriage } from '../triage/triageModel';
 import { ALERTING_OFF_REASON, alertCounts, alertWindow, type CountValue } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
@@ -74,7 +77,15 @@ function relativeTime(iso: string): string {
   return `${Math.floor(secs / 86400)}d ago`;
 }
 
-const COLUMNS: Column<AlertRow>[] = [
+/** The condition behind an alert is never reported, so a current row reads `unknown`. */
+function columns(stale: boolean): Column<AlertRow>[] {
+  return [
+  {
+    key: 'state',
+    header: 'state',
+    className: 'w-24',
+    render: () => <StateBadge state={stale ? 'stale' : 'unknown'} />,
+  },
   {
     key: 'severity',
     header: 'severity',
@@ -123,7 +134,8 @@ const COLUMNS: Column<AlertRow>[] = [
     ),
     sortValue: (row) => row.timestamp,
   },
-];
+  ];
+}
 
 export interface AlertsTabProps {
   /** Opens a run view in the app from the triage panel's evidence links (#276). */
@@ -146,6 +158,19 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
   // server's answer proves nothing was left unread, otherwise "at least N".
   const counts = useMemo(() => (data ? alertCounts(data, ALERTS_LIMIT) : null), [data]);
   const windowInfo = useMemo(() => (data ? alertWindow(data, ALERTS_LIMIT) : null), [data]);
+  // Rows kept from an earlier read are stale: a refresh failed, or none has succeeded for longer
+  // than the interval allows (paused, background tab). The tick ages them while nothing is polled.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), FRESHNESS_TICK_MS);
+    return () => clearInterval(t);
+  }, []);
+  const lastSuccessAt = query.tracker.lastSuccessAt;
+  const stale =
+    data !== null &&
+    (query.error !== null ||
+      (lastSuccessAt !== null && Date.now() - lastSuccessAt > staleAfterMs(ALERTS_POLL_MS)));
+  const tableColumns = useMemo(() => columns(stale), [stale]);
   const shownCaption = (value: CountValue) => {
     if (value.text === 'unknown') return 'alerting is off';
     return value.exact ? undefined : `of the ${counts?.shown ?? 0} shown`;
@@ -157,7 +182,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
       icon="alerts"
       subtitle="Operational alerts (quota, rate-limit, policy, drift, seal, backup) and their delivery outcomes"
       cli={['nova audit-log export', 'nova events emit']}
-      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192), and while it is off the built-in sources record no alert, so an empty feed is not an all-clear. The feed is a bounded read of the newest log entries: a count is exact only when the server reports it read everything, otherwise it reads “at least N” and says why. Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. Its one action, Open incident from this alert, opens the incident form with the claimed run prefilled and marked unverified (needs the operate scope; audited). Acknowledge, silence and assign are not offered here — they belong to your alert receiver. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them and says access was refused."
+      help="Read-only feed from the hash-chained audit log + ops.* events. The feed reports no active or resolved state, so a row reads “unknown”; it reads “stale” when it is kept from an earlier refresh, and “incomplete” marks a feed the server did not prove it read in full. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192), and while it is off the built-in sources record no alert, so an empty feed is not an all-clear. The feed is a bounded read of the newest log entries: a count is exact only when the server reports it read everything, otherwise it reads “at least N” and says why. Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. Its one action, Open incident from this alert, opens the incident form with the claimed run prefilled and marked unverified (needs the operate scope; audited). Acknowledge, silence and assign are not offered here — they belong to your alert receiver. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them and says access was refused."
       actions={
         <>
           <PollFreshnessIndicator tracker={query.tracker} intervalMs={ALERTS_POLL_MS} subject="Alerts" />
@@ -180,14 +205,25 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
           </div>
         )}
         {data && query.error && (
-          <div className="flex items-center justify-between gap-3 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 text-[11px] font-mono text-[var(--color-text-muted)]">
+          <LoadError
+            stale
+            what="alerts"
+            error={query.error}
+            note="The rows below are from the last successful refresh and are not current."
+            onRetry={() => void query.refresh()}
+          />
+        )}
+        {counts && (
+          <div
+            data-testid="alert-data-state"
+            className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--color-text-muted)]"
+          >
+            {stale && <DataStateBadge state="stale" />}
+            {counts.reasons.length > 0 && <DataStateBadge state="incomplete" />}
             <span>
-              Refresh failed ({query.error}). The rows below are from the last successful refresh
-              and are not current.
+              Active or resolved: unknown. The feed records that an alert was raised and how its delivery
+              went, not whether the condition still holds.
             </span>
-            <Button size="sm" variant="ghost" onClick={() => void query.refresh()}>
-              Retry now
-            </Button>
           </div>
         )}
         {counts && (
@@ -234,7 +270,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
           </p>
         )}
         <DataTable
-          columns={COLUMNS}
+          columns={tableColumns}
           rows={data?.alerts ?? []}
           rowKey={(row) => row.id}
           loading={query.loading && !data}
@@ -249,7 +285,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
           }
           onRetry={() => void query.refresh()}
           rowHeight={36}
-          minWidth={860}
+          minWidth={960}
           rowActions={(row) => (
             <Button
               size="sm"

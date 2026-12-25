@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from novafabric.serve import audit
 from novafabric.server import workspace_store
@@ -40,6 +40,13 @@ _SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
 class CreateOrgRequest(BaseModel):
     slug: str = Field(..., min_length=1, max_length=64, pattern=_SLUG_PATTERN)
     name: str = Field(..., min_length=1, max_length=256)
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 def _actor_fp(auth: AuthContext) -> str:
@@ -99,7 +106,9 @@ async def list_orgs(
     db_path: DbPath,
 ) -> dict[str, Any]:
     """List all organizations (admin only)."""
-    rows = workspace_store.list_orgs(db_path=db_path, limit=MAX_LIST_ROWS + 1)
+    rows = workspace_store.list_orgs(
+        db_path=db_path, limit=MAX_LIST_ROWS + 1, for_display=True
+    )
     return {"orgs": rows[:MAX_LIST_ROWS], "truncated": len(rows) > MAX_LIST_ROWS}
 
 

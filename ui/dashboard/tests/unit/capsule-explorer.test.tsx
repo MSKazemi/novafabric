@@ -128,8 +128,8 @@ describe('LineageNeighbours', () => {
     const load = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue({ count: 0, edges: [] });
     const user = userEvent.setup();
     render(<LineageNeighbours runId="R1" onOpen={() => {}} load={load} />);
-    expect(await screen.findByText('Error: boom')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the lineage of this run.*boom/);
+    await user.click(screen.getByRole('button', { name: 'Retry loading the lineage of this run' }));
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
   });
 });

@@ -29,7 +29,6 @@ import {
   VERIFY_JSON_FIELDS,
   buildTrustChecks,
   redactLocalPaths,
-  shellQuote,
   summaryFilename,
   summaryValue,
   trustSummary,
@@ -41,6 +40,7 @@ import {
 import TrustChecks from '@/components/dashboard/trust/TrustChecks';
 import { IntegrityPanel } from '@/components/dashboard/tabs/runs/ExplorerPanels';
 import { GENERATED_COMMANDS } from '@/components/dashboard/commands/generatedCommands';
+import { quotePath } from '@/lib/shell';
 
 const CHECK_IDS = [
   'signature', 'timestamp-token', 'timestamp-trust', 'log-inclusion', 'sealer-log',
@@ -251,12 +251,12 @@ describe('buildTrustChecks — one row per nova verify check', () => {
 
 describe('offline nova verify commands', () => {
   it('quotes a capsule path for the shell', () => {
-    expect(shellQuote('/capsules/run-1')).toBe('/capsules/run-1');
-    expect(shellQuote("/data/my run's")).toBe(`'/data/my run'\\''s'`);
-    expect(shellQuote('$(rm -rf ~)')).toBe(`'$(rm -rf ~)'`);
+    expect(quotePath('/capsules/run-1')).toBe('/capsules/run-1');
+    expect(quotePath("/data/my run's")).toBe(`'/data/my run'\\''s'`);
+    expect(quotePath('$(rm -rf ~)')).toBe(`'$(rm -rf ~)'`);
     // A home-relative path, as a non-admin receives it: the shell must still expand "~/".
-    expect(shellQuote('~/.novafabric/runs/run-1')).toBe('~/.novafabric/runs/run-1');
-    expect(shellQuote('~/my runs/run-1')).toBe(`~/'my runs/run-1'`);
+    expect(quotePath('~/.novafabric/runs/run-1')).toBe('~/.novafabric/runs/run-1');
+    expect(quotePath('~/my runs/run-1')).toBe(`~/'my runs/run-1'`);
   });
 
   it('uses nova verify flags that exist and a placeholder without a path', () => {
@@ -317,7 +317,7 @@ describe('shareable verification summary', () => {
     expect(summaryRows(text)).toHaveLength(CHECK_IDS.length);
     expect(summaryRows(text).every(l => l.endsWith(': Passed'))).toBe(true);
     expect(text).toContain('   In nova verify --json: signature_ok, pae_encoding, signing_intent');
-    expect(text).toContain('   Check offline: nova verify --json --ca-bundle <ca-bundle.pem> <capsule_dir>');
+    expect(text).toContain("   Check offline: nova verify --json --ca-bundle '<ca-bundle.pem>' <capsule_dir>");
     expect(text).toMatch(/not that their content is correct, compliant or certified/);
   });
 
@@ -552,7 +552,7 @@ describe('IntegrityPanel + per-check list', () => {
     await user.click(screen.getByRole('button', { name: 'Verify seal' }));
     expect(await screen.findByTestId('integrity-verdict')).toHaveTextContent('not every check is established');
     expect(screen.getByTestId('trust-check-signer-identity')).toHaveAttribute('data-status', 'not_established');
-    expect(screen.getByTestId('trust-check-signer-identity')).toHaveTextContent('--ca-bundle <ca-bundle.pem> /c/R1');
+    expect(screen.getByTestId('trust-check-signer-identity')).toHaveTextContent("--ca-bundle '<ca-bundle.pem>' /c/R1");
     expect(screen.getByTestId('trust-verdict')).toHaveTextContent('Partially established');
   });
 

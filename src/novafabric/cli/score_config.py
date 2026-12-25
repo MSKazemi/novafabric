@@ -49,6 +49,7 @@ from novafabric.eval.score_config import (
 )
 from novafabric.eval.score_config_catalog import (
     ScoreConfigNotFoundError,
+    config_record,
     find_config_for_score,
     get_config,
     list_configs,
@@ -172,8 +173,7 @@ def config_list(
     """List score configurations (latest version per name by default)."""
     configs = list_configs(all_versions=all_versions)
     if as_json:
-        payload = [json.loads(c.model_dump_json(exclude_none=True)) for c in configs]
-        emit_json(json.dumps(payload))
+        emit_json(json.dumps([config_record(c) for c in configs]))
         return
     table = Table(title=f"score configs ({len(configs)})")
     for col in ("name", "version", "value_type", "shape", "content_digest", "description"):

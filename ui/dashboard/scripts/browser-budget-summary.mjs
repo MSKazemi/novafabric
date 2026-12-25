@@ -4,6 +4,9 @@
 // into its Playwright output directory. CI appends this table to the job summary,
 // so every run shows the measured values next to the budgets, passing or not.
 //
+// The interaction times of the same spec (interaction-times.json) follow in a table of
+// their own, with the machine and the browser that took them. They have no budget.
+//
 // Usage: node scripts/browser-budget-summary.mjs [test-results-dir]   (default: test-results)
 // Always exits 0: the spec, not this script, is the gate.
 
@@ -12,17 +15,17 @@ import { join, resolve } from 'node:path';
 
 const root = resolve(process.argv[2] ?? 'test-results');
 
-function* reports(dir) {
+function* reports(dir, file) {
   if (!existsSync(dir)) return;
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) yield* reports(p);
-    else if (name === 'budget-measurements.json') yield p;
+    if (statSync(p).isDirectory()) yield* reports(p, file);
+    else if (name === file) yield p;
   }
 }
 
 const rows = [];
-for (const file of reports(root)) {
+for (const file of reports(root, 'budget-measurements.json')) {
   try {
     const { test, measurements } = JSON.parse(readFileSync(file, 'utf8'));
     for (const m of measurements ?? []) rows.push({ test, ...m });
@@ -44,4 +47,23 @@ if (rows.length === 0) {
     console.log(`| \`${r.metric}\` | ${fmt(r.value)} | ${fmt(r.budget)} | ${r.unit} | ${ok} | ${r.test} |`);
   }
   console.log('\nBudgets: `ui/dashboard/browser-budget.json`.');
+}
+
+for (const file of reports(root, 'interaction-times.json')) {
+  let times;
+  try {
+    times = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    console.log(`\nUnreadable interaction times: ${file} (${e})`);
+    continue;
+  }
+  const { machine } = times;
+  console.log('\n### Interaction times on mocked data (no budget)\n');
+  console.log(`${machine.browser} · ${machine.cpu}, ${machine.threads} threads, ${machine.memoryGB} GB · ${machine.os} · load ${machine.loadAverage.join(', ')} · commit ${machine.commit}\n`);
+  console.log('| Interaction | Unit | n | Median | p95 | Worst |');
+  console.log('|---|---|---:|---:|---:|---:|');
+  for (const m of times.metrics) {
+    console.log(`| ${m.metric} | ${m.unit} | ${m.n} | ${fmt(m.median)} | ${fmt(m.p95)} | ${fmt(m.worst)} |`);
+  }
+  console.log(`\n${times.notes.map((n) => `- ${n}`).join('\n')}\n\nNot measured:\n\n${times.notMeasured.map((n) => `- ${n}`).join('\n')}`);
 }

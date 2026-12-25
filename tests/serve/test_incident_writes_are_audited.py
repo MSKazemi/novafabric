@@ -93,7 +93,7 @@ def test_opening_an_incident_writes_exactly_one_audit_record(client: TestClient)
     assert record["args"] == {"severity": "high", "run_id_count": 1}
     assert record["current"] == {"status": "open"}
     assert record["prior"] is None
-    assert record["cli_equivalent"] == "nova incident open"
+    assert record["cli_equivalent"].startswith("nova incident open --title ")
     assert record["actor_token_fp"]
     assert SERVER_TOKEN not in json.dumps(record)
 

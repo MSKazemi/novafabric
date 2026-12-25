@@ -20,7 +20,7 @@ import {
   StorageOpsCard,
 } from './infra';
 
-export default function InfraTab() {
+export default function InfraTab({ serverReachable = true }: { serverReachable?: boolean } = {}) {
   const runs = useRunIdSuggestions();
   const shipped = COMPONENTS.filter(c => c.badge === 'shipped').length;
   const partial = COMPONENTS.filter(c => c.badge === 'partial').length + 3; // +3 for live cards (Collector, DockerRunner, ObjectStore)
@@ -40,11 +40,11 @@ export default function InfraTab() {
             {shipped} full dashboard UI
           </span>
           <span className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-            <span className="w-2 h-2 rounded-full bg-[var(--color-accent)]" />
+            <span className="w-2 h-2 rounded-full bg-[var(--color-state-partial)]" />
             {partial} partial UI
           </span>
           <span className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-            <span className="w-2 h-2 rounded-full bg-[var(--color-status-pending)]" />
+            <span className="w-2 h-2 rounded-full border border-[var(--color-text-muted)]" />
             {cliOnly} CLI only
           </span>
         </div>
@@ -52,11 +52,11 @@ export default function InfraTab() {
 
       {/* Live cards first, then static cards */}
       <div className="grid grid-cols-1 gap-3">
-        <CollectorCard />
-        <BackupCard />
+        <CollectorCard serverReachable={serverReachable} />
+        <BackupCard serverReachable={serverReachable} />
         <MaintenanceCard />
         <DockerRunnerCard />
-        <ObjectStoreCard />
+        <ObjectStoreCard serverReachable={serverReachable} />
         <SuggestionsNotice what="run suggestions" suggestions={runs} />
         <StorageOpsCard runIds={runs.values} />
         <LineageStoreProfilePanel />

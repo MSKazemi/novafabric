@@ -4,6 +4,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand, pathWord } from '../../../../lib/shell';
 
 // ---------- GDPR RoPA export panel (nova export-ropa — cap-007) ----------
 
@@ -81,7 +82,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
           type="button"
           onClick={handleExport}
           disabled={loading || !runId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
         >
           {loading ? 'Exporting…' : 'Export RoPA'}
         </button>
@@ -116,7 +117,10 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
             {JSON.stringify(result.document, null, 2)}
           </pre>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ nova export-ropa {resultFor} --output ropa.json{controllerName ? ` --controller-name "${controllerName}"` : ''}
+            $ {novaCommand('nova export-ropa', {
+              args: [pathWord(resultFor)],
+              options: [['--output', 'ropa.json'], controllerName ? ['--controller-name', controllerName] : null],
+            })}
           </p>
         </div>
       )}

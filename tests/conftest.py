@@ -262,6 +262,10 @@ def _apply_hermetic_env(
         if key.startswith("NOVA_") and key.endswith(_NOVA_SINK_SUFFIXES):
             if key not in _NOVA_TEST_OPT_INS:
                 monkeypatch.delenv(key, raising=False)
+    # Databases a capsule delete connects to, and with an opt-in deletes from. By name:
+    # other ``NOVA_*_DSN`` and ``_URL`` names are how a live test gets its server.
+    for key in ("NOVA_DSN", "NOVA_JANUSGRAPH_URL"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home / ".nova-home-hermetic"))
     # ``TestClient``'s host name. An ``insecure_no_auth`` server answers only listed names.
     monkeypatch.setenv("NOVAFABRIC_SERVER_ALLOWED_HOSTS", "testserver")

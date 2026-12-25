@@ -377,6 +377,51 @@ export interface RollbackVersion {
   archived_by_operator: boolean | null;
 }
 
+/** One edge the anomaly scan ranks as unusual (`POST /api/kg/detect`). */
+export interface KgAnomalyFinding {
+  finding_id: string;
+  /** `spkg:edge:<source>-><target>`. */
+  subject_ref: string;
+  score: number;
+  method?: string;
+  detector_id?: string;
+  explanation?: { attack_technique_id?: string; rationale?: string };
+}
+
+/** `ok: false` with `error` and `note` when the server lacks an optional extra. */
+interface KgAnalysisRefusal {
+  ok: boolean;
+  error?: string;
+  note?: string;
+}
+
+export interface KgDetectAnswer extends KgAnalysisRefusal {
+  count?: number;
+  findings?: KgAnomalyFinding[];
+  capsule_path?: string;
+}
+
+export interface KgAttackPathAnswer extends KgAnalysisRefusal {
+  from_entity?: string;
+  to_entity?: string;
+  max_depth?: number;
+  path_found?: boolean;
+  hops?: number | null;
+  /** Entities of the request that the lineage does not name. */
+  unknown_entities?: string[];
+}
+
+export interface KgBlastRadiusAnswer extends KgAnalysisRefusal {
+  entity?: string;
+  direction?: 'upstream' | 'downstream';
+  max_depth?: number;
+  entity_known?: boolean;
+  /** The search stopped at `max_depth` with more beyond it. */
+  truncated?: boolean;
+  count?: number;
+  entities?: Array<{ kind: string; ref: string }>;
+}
+
 export class ServeApiError extends Error {
   /** `body`: the refusal's JSON body, when a caller needs more of it than the message. */
   constructor(public status: number, message: string, public retryAfterS?: number, public body?: unknown) {
@@ -762,6 +807,12 @@ async function deleteRequest<T>(path: string, query: Record<string, string> = {}
   return res.json() as Promise<T>;
 }
 
+/** `rebuild_source` of `GET /api/storage/stats`; `backend` is null for a name the server does not know. */
+export interface RebuildSource {
+  configured: boolean;
+  backend: string | null;
+}
+
 /** `GET /api/version` (#263): release, API contract and served capabilities.
  *  Read through lib/versionContract.ts; absent (404) on servers that predate it. */
 export interface ServerVersionInfo {
@@ -1067,6 +1118,31 @@ export interface SealBypassResponse {
 
 // ---------- Admin: token + role management (DD-8) ----------
 
+/** One row of the erasure queue. In the state `UNKNOWN` the row cannot be read, and null is "not known". */
+export interface ErasureRequestRow {
+  request_id: string | null;
+  subject_sha256: string | null;
+  state: string;
+  reason: string | null;
+  requested_at: string | null;
+  executed_at: string | null;
+  capsule_ids: string[] | null;
+  /** Names the subject: not for display. */
+  receipt: Record<string, unknown> | null;
+  receipt_sha256: string | null;
+  error_class: string | null;
+  error_detail: string | null;
+}
+
+export interface ErasureStatus {
+  cap003_enabled: boolean;
+  crypto_shred_available?: boolean;
+  requests: ErasureRequestRow[];
+  /** How many rows cannot be read, also those that are not in `requests`. Absent on an older server. */
+  unreadable?: number;
+  not_erased?: string[];
+}
+
 export interface TokenRecord {
   label: string;
   fingerprint: string;
@@ -1115,6 +1191,39 @@ export interface RunSearchPage {
   total_approx: number;
   /** Present only when capsules were left unread: the items and `total_approx` are partial. */
   truncation?: RunListTruncation;
+}
+
+/** One place where the searched text is in a run (`GET /api/runs/search?scope=content`). */
+export interface ContentMatch {
+  stream: string;
+  ref: string;
+  line_no: number | null;
+  /** A piece of the stored text; the matched words stand between `snippet_markers`. Text, never HTML. */
+  snippet: string;
+}
+
+export interface ContentSearchItem {
+  run_id: string;
+  created_at: string | null;
+  status: string | null;
+  matches: ContentMatch[];
+  /** The run has more matches than `matches` holds. */
+  matches_truncated: boolean;
+  /** Present and true when the run's seal does not verify. */
+  seal_invalid?: boolean;
+}
+
+/** The answer of a content search (experimental, ADR-0204). It has no cursor. */
+export interface ContentSearchPage {
+  items: ContentSearchItem[];
+  next_cursor: null;
+  total_approx: number;
+  /** More runs matched than `limit`. */
+  truncated: boolean;
+  snippet_markers?: string[];
+  /** A run within the filters is only partly in the index: no match does not mean absent. */
+  incomplete: boolean;
+  partly_indexed: { total: number; run_ids: string[] };
 }
 
 // ---------- B-4: stats with approximate flag ----------
@@ -1971,6 +2080,15 @@ export interface CostAggregate {
 }
 
 export const api = {
+  /**
+   * One read operation of the console (experimental): `POST /api/console/read/<slug>`.
+   * A server started without `--console-read` has no such route and answers 404.
+   */
+  consoleRead: (slug: string, params: Record<string, unknown>, signal?: AbortSignal) =>
+    postJson<{ operation: string; result: unknown; truncated: boolean; warnings: string[] }>(
+      `/api/console/read/${encodeURIComponent(slug)}`, params, signal,
+    ),
+
   listRuns: (q: { limit?: number; offset?: number; since?: string; until?: string; status?: string; q?: string } = {}) =>
     request<{ count: number; total: number; has_more: boolean; limit: number; offset: number; capsule_dir: string; runs: RunSummary[] }>('/api/runs', q as Record<string, unknown>),
 
@@ -1984,6 +2102,12 @@ export const api = {
     if (q.until) params.until = q.until;
     return request<RunSearchPage>('/api/runs/search', params);
   },
+
+  /** `nova search <text>`: the stored text of runs, by relevance. Experimental (ADR-0204). */
+  searchRunContent: (
+    q: { q: string; limit?: number; status?: string; since?: string; until?: string },
+    signal?: AbortSignal,
+  ) => request<ContentSearchPage>('/api/runs/search', { scope: 'content', ...q }, signal),
 
   /** A run and its records, or one page of each record list. */
   getRun: (run_id: string, page?: { limit: number; offset?: number }) =>
@@ -2250,12 +2374,29 @@ export const api = {
       worm_score?: number | null;
       manifest_chain_head?: string | null;
       last_put_p99_ms?: number | null;
+      /** Whether this server can open the store a metadata rebuild reads. Absent on older servers. */
+      rebuild_source?: RebuildSource;
       error?: string;
     }>('/api/storage/stats'),
   storageManifestChain: (limit = 20) =>
     request<{
       configured: boolean;
-      entries: Array<{ hash: string; run_id: string; timestamp: string; size_bytes: number }>;
+      /** `false`: this server has no chain it can read, which is not an empty one. */
+      available?: boolean;
+      unavailable_reason?: string;
+      /** The command that reads the chain where its store is configured. */
+      command?: string;
+      /** The newest record of each chain; `size_bytes` is that record's, not the capsule's. */
+      entries: Array<{
+        hash: string; run_id: string; timestamp: string; size_bytes: number;
+        tenant?: string; version?: number; operation?: string;
+      }>;
+      /** Records that were not readable: the chain shown is shorter than the store's. */
+      unreadable_entries?: number;
+      /** The listing of the store was cut: newer entries may be missing. */
+      truncated?: boolean;
+      /** The read stopped at its time limit: entries are missing. */
+      timed_out?: boolean;
       error?: string;
     }>('/api/storage/manifest-chain', { limit }),
 
@@ -2446,11 +2587,11 @@ export const api = {
     // active legal hold kept the DEK, GDPR Art.17(3)(e)) is a 409 `legal_hold_active` of the same
     // shape, so postJson throws ServeApiError (shown by GdprErasurePanel). A resolved value is therefore ok:true; `erased` is true
     // only for COMPLETED (a DEFERRED retention-window request erases nothing yet).
-    postJson<{ ok: true; erased: boolean; not_erased?: string[]; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
+    postJson<{ ok: true; erased: boolean; not_erased?: string[]; unreadable_keys?: number; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
       '/api/compliance/erasure/request', { subject_id, reason, confirmed }
     ),
   erasureStatus: (subject_id?: string) =>
-    request<{ cap003_enabled: boolean; crypto_shred_available?: boolean; requests: Array<Record<string, unknown>>; not_erased?: string[] }>(
+    request<ErasureStatus>(
       '/api/compliance/erasure/status', subject_id ? { subject_id } : {}
     ),
 
@@ -2517,6 +2658,14 @@ export const api = {
     postJson<{ ok: boolean; ingested: number; skipped: number; written: number; novaseal_verified?: boolean; capsule_path: string; kg_path: string; note: string; error?: string }>(
       '/api/kg/ingest', { capsule_path }
     ),
+  // Read-only analyses of one run's lineage. They mirror `nova kg detect`, `nova kg attack-path`
+  // and `nova kg blast-radius`; a run id resolves in the server's capsule directory.
+  kgDetect: (capsule_path: string, top = 5) =>
+    postJson<KgDetectAnswer>('/api/kg/detect', { capsule_path, top }),
+  kgAttackPath: (args: { capsule_path: string; from_entity: string; to_entity: string; max_depth: number }) =>
+    postJson<KgAttackPathAnswer>('/api/kg/attack-path', args),
+  kgBlastRadius: (args: { capsule_path: string; entity: string; upstream: boolean; max_depth: number }) =>
+    postJson<KgBlastRadiusAnswer>('/api/kg/blast-radius', args),
   kgIngestAll: (capsule_base?: string) =>
     postJson<{ ok: boolean; total: number; newly_ingested: number; skipped: number; failed: number; capsule_base?: string; error?: string }>(
       '/api/kg/ingest-all', capsule_base ? { capsule_base } : {}
@@ -2720,7 +2869,7 @@ export const api = {
       force ? { force: 'true' } : {},
     )),
 
-  // ---------- v0.27.0: admin completions (assign/revoke-role, flush-jwks, db-upgrade, capsule-migrate) ----------
+  // ---------- v0.27.0: admin completions (assign/revoke-role, capsule-migrate) ----------
   assignRole: (subject: string, role: string) =>
     postJson<{ ok: boolean; subject: string; role: string; assigned_by?: string }>(
       '/api/admin/roles', { subject, role }
@@ -2729,14 +2878,6 @@ export const api = {
   revokeRole: (subject: string, role: string) =>
     deleteRequest<{ ok: boolean; subject: string; role: string }>(
       `/api/admin/roles/${encodeURIComponent(subject)}/${encodeURIComponent(role)}`, {}
-    ),
-
-  flushJwksCache: () =>
-    postJson<{ ok: boolean; note: string }>('/api/admin/flush-jwks-cache', {}),
-
-  dbUpgrade: (revision = 'head') =>
-    postJson<{ ok: boolean; revision: string; output?: string; note: string }>(
-      '/api/db/upgrade', { revision }
     ),
 
   capsuleMigrate: (source: string, output: string) =>
@@ -2873,6 +3014,8 @@ export const api = {
     postJson<{
       ok: boolean; subject_id: string; erased: boolean;
       receipt: object; note: string; error?: string; not_erased?: string[];
+      /** Other keys that stay: their subject cannot be read, so each may be this subject's. */
+      unreadable_keys?: number;
       retention_window?: { months: number; source: string };
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 

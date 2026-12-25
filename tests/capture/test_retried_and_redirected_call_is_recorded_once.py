@@ -191,12 +191,56 @@ def test_urllib3_exhausted_retries_are_one_failed_call(tmp_path: Path) -> None:
         assert cap.network() == [("/v1/down", 503), ("/v1/down", 599)]
 
 
-def test_urllib3_pool_manager_records_each_redirect_hop(tmp_path: Path) -> None:
-    """``PoolManager`` follows redirects above ``urlopen``: two calls, two statuses."""
+@pytest.mark.parametrize("preload", [True, False])
+@pytest.mark.parametrize("path,answer", [("/v1/moved", 200), ("/v1/gone", 503)])
+def test_urllib3_pool_manager_redirect_is_one_call(
+    tmp_path: Path, path: str, answer: int, preload: bool,
+) -> None:
+    """``PoolManager`` follows redirects above ``urlopen``: still one call, with the
+    status of the last answer and not of the redirect."""
     with _captured(tmp_path) as cap:
-        response = urllib3.PoolManager().request("POST", cap.base + "/v1/moved", body=BODY)
-        assert response.status == 200
-        assert cap.network() == [("/v1/moved", 307), ("/v1/ok", 200)]
+        response = urllib3.PoolManager().request(
+            "POST", cap.base + path, body=BODY, preload_content=preload)
+        response.read()
+        assert response.status == answer
+        assert len(_Handler.seen) == 2
+        assert cap.calls() == ["success" if answer == 200 else "error"]
+        assert cap.network() == [(path, answer)]
+
+
+def test_urllib3_pool_manager_giving_up_on_redirects_is_a_failed_call(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        with pytest.raises(urllib3.exceptions.MaxRetryError):
+            urllib3.PoolManager().request(
+                "POST", cap.base + "/v1/moved", body=BODY, retries=Retry(redirect=0))
+        assert cap.calls() == ["error"]
+        assert cap.network() == [("/v1/moved", 599)]
+
+
+def test_urllib3_pool_manager_records_two_calls_as_two(tmp_path: Path) -> None:
+    """The second reuses the ``Retry`` of the first, with a redirect in its history."""
+    with _captured(tmp_path) as cap:
+        manager = urllib3.PoolManager()
+        first = manager.request("POST", cap.base + "/v1/moved", body=BODY)
+        manager.request("POST", cap.base + "/v1/moved", body=BODY, retries=first.retries)
+        assert cap.calls() == ["success", "success"]
+        assert cap.network() == [("/v1/moved", 200), ("/v1/moved", 200)]
+
+
+def test_urllib3_pool_manager_call_made_during_a_redirect_is_still_recorded(
+    tmp_path: Path,
+) -> None:
+    with _captured(tmp_path) as cap:
+        manager = urllib3.PoolManager()
+
+        class _Refreshing(Retry):
+            def increment(self, *args: Any, **kwargs: Any) -> Retry:
+                manager.request("POST", cap.base + "/v1/other", body=BODY)
+                return super().increment(*args, **kwargs)
+
+        manager.request("POST", cap.base + "/v1/moved", body=BODY, retries=_Refreshing(3))
+        assert cap.calls() == ["success", "success"]
+        assert cap.network() == [("/v1/other", 200), ("/v1/moved", 200)]
 
 
 def test_urllib3_request_made_while_retrying_is_still_recorded(tmp_path: Path) -> None:
@@ -414,9 +458,9 @@ def test_urllib3_pool_manager_lists_hops_to_hosts_outside_the_registry(
 ) -> None:
     with _captured(tmp_path) as cap:
         assert _manager_post(cap.base + "/v1/far") == 200
-        assert cap.calls() == ["success"]  # one call record: the registry hop's 307
+        assert cap.calls() == ["success"]
         assert cap.network() == [
-            ("/v1/far", 307), (cap.other + "/v1/moved", 307), (cap.other + "/v1/ok", 200),
+            ("/v1/far", 200),(cap.other + "/v1/moved", 307), (cap.other + "/v1/ok", 200),
         ]
 
 
@@ -427,17 +471,21 @@ def test_urllib3_pool_manager_redirect_to_an_unreachable_host_lists_it(
         _Handler.other = "http://127.0.0.1:1"
         with pytest.raises(urllib3.exceptions.MaxRetryError):
             _manager_post(cap.base + "/v1/far")
-        assert cap.network() == [("/v1/far", 307), ("http://127.0.0.1:1/v1/moved", 599)]
+        assert cap.calls() == ["error"]
+        assert cap.network() == [("/v1/far", 599),("http://127.0.0.1:1/v1/moved", 599)]
 
 
-def test_urllib3_pool_manager_records_a_followed_model_host_without_its_query(
-    tmp_path: Path,
+@pytest.mark.parametrize("first", ["base:/v1/here", "other:/v1/back2"])
+def test_urllib3_pool_manager_redirect_to_a_model_host_is_one_call_without_its_query(
+    tmp_path: Path, first: str,
 ) -> None:
-    """Such a hop is a call of its own: neither its record nor its event keeps the query."""
+    """Also when the call starts outside the registry: its record is then of the first
+    model host it reaches, and the redirect after that adds none."""
     with _captured(tmp_path) as cap:
-        assert _manager_post(cap.base + "/v1/here") == 200
-        assert cap.calls() == ["success", "success"]
-        assert cap.network() == [("/v1/here", 307), ("/v1/ok", 200)]
+        server, _, path = first.partition(":")
+        assert _manager_post(getattr(cap, server) + path) == 200
+        assert cap.calls() == ["success"]
+        assert cap.network() == [("/v1/here", 200)]
         assert not any(value in cap.written() for value in _UNLISTED)
 
 

@@ -42,7 +42,8 @@ describe('RiskTab vocabularies', () => {
   it('a failed read says it failed, never "No vocabularies loaded."', async () => {
     governanceVocabularies.mockRejectedValue(new Error('503 Service Unavailable'));
     render(<RiskTab />);
-    expect(await screen.findByText(/Could not load the vocabularies \(503 Service Unavailable\)/)).toBeTruthy();
+    expect(await screen.findByText('Could not load the vocabularies')).toBeTruthy();
+    expect(screen.getByRole('alert')).toHaveTextContent('503 Service Unavailable');
     expect(screen.queryByText('No vocabularies loaded.')).toBeNull();
   });
 

@@ -313,6 +313,7 @@ More answers, covering evaluation, troubleshooting and trust, are in the [FAQ](d
 | If you want to… | Read |
 |---|---|
 | Get started | [Getting Started](docs/getting-started.md) · [Concepts](docs/concepts.md) · [Tutorials](docs/tutorials/README.md) |
+| See what it can do | [Capabilities](docs/capabilities.md): every command, its dashboard panel, HTTP route and Python entry point |
 | Look up a command or API | [CLI reference](docs/cli-reference.md) · [Python API](docs/python-api.md) · [REST API](docs/api-reference.md) |
 | Evaluate NovaFabric for a team | [For platform teams](docs/for-platform-teams.md) · [Support policy](docs/support-policy.md) · [Security policy](SECURITY.md) |
 | Run it in production | [Operator guide](docs/operator-guide.md) · [Server deployment](docs/ops/server-deployment.md) · [Air-gapped install](docs/ops/air-gapped-install.md) |

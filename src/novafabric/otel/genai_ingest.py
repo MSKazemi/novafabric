@@ -36,12 +36,17 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   ``NOVA_CAPTURE_LEVEL=forensic`` (or ``air_gapped``) stores the values and
   lists their digests under ``otlp.content_digests``. Content is carried over
   only when present in the span; nothing is fabricated.
+- A scope block whose ``schemaUrl`` is not :data:`SCHEMA_URL`, or that has none, is
+  read with the same names; the capsule's metadata says so.
 - A model span's Langfuse prompt name and version (``content_gate.SOURCE_PROMPT_KEYS``)
   are carried under ``otlp.unmapped`` as the sender stated them. Nothing checks them.
 - Unknown ``gen_ai.*`` / ``novafabric.*`` attributes that are kept are carried
   under the event's ``otlp.unmapped`` key and enumerated in the result;
   attributes of any other namespace are dropped but their keys are enumerated, and
-  so are content keys on a tool or agent span, which no record carries.
+  so are content keys on a tool or agent span, which no record carries. The capsule
+  and the route's response count them and list the keys, redacted and bounded.
+- A file or protobuf export over :data:`MAX_OTLP_TRACES_BYTES` is refused before it
+  is parsed (:func:`read_otlp_export`); the number of spans is not bounded.
 - A NeMo Guardrails rail span or an OpenInference ``GUARDRAIL`` span that
   blocked, failed, or does not say it passed becomes a ``GuardrailEvaluated``
   record in ``guardrail_events.jsonl`` (names, a rail's type and outcome only),
@@ -53,11 +58,13 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   status is ``partial`` (model) or ``error`` (tool, whose schema has no
   ``partial``) with ``error.type: OTLPOutcomeUnknown``. The run is ``partial``,
   with fixed codes in ``metadata.otlp.status_reasons``, when any span in the
-  export failed, the export shows that something is missing, repeated or mixed, or
-  nothing in it says who sent a span (see :class:`_TraceCheck`). A span the exporter
-  left out without a trace of it cannot be noticed.
-- A span delivered again unchanged in one request is one call, and the copies are
-  counted. Spans that share an id and differ are all kept and marked: ingest has
+  export failed, the export shows that something is missing, repeated, mixed or
+  unreadable, or nothing in it says who sent a span (see :class:`_TraceCheck`). A span
+  the exporter left out without a trace of it cannot be noticed.
+- Span events (but for their severity) and span links are not recorded; the capsule
+  says how many there were.
+- A span delivered again unchanged, by the same sender, in one request is one call, and
+  the copies are counted. Spans that share an id and differ are all kept and marked: ingest has
   no ground to choose one (:func:`_drop_repeats`).
 - When one capsule holds several traces, ``trace.jsonl`` gets a span per trace and
   each call's ``parent_span_id`` names it, so the runs can be told apart.
@@ -108,7 +115,7 @@ import math
 import os
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import chain, repeat
@@ -166,6 +173,9 @@ if TYPE_CHECKING:
 #: GenAI semantic-convention version whose attribute names a model-call record
 #: uses, as for a natively captured one. Not the version the exporter used.
 SEMCONV_VERSION = "1.30.0"
+#: The OTLP ``schemaUrl`` that states :data:`SEMCONV_VERSION`. A scope block with
+#: another one, or none, is imported all the same and named in the capsule.
+SCHEMA_URL = f"https://opentelemetry.io/schemas/{SEMCONV_VERSION}"
 
 #: Required tool-record fields a span says nothing about, where the schema has a
 #: value for "not known" or "none declared". The other required ones
@@ -185,8 +195,11 @@ CAPTURE_LEVEL = "ingested-otlp"
 
 #: Largest ``POST /api/otlp/v1/traces`` body accepted (bytes) -- the same bound
 #: the logs route applies (``logs_ingest.MAX_REQUEST_BYTES``, ADR-0293). Over it
-#: the route answers 413 before buffering the rest of the body.
+#: the route answers 413 before buffering the rest of the body. It is also the
+#: default bound of the Python import (:func:`read_otlp_export` and the protobuf
+#: functions). Neither bounds the number of spans.
 MAX_OTLP_TRACES_BYTES = 16 * 1024 * 1024
+_READ_CHUNK = 1024 * 1024
 
 #: Server setting (ADR-0344, experimental): ``1`` writes one capsule per trace of
 #: a request instead of one per request. Off by default, and read from the server's
@@ -218,6 +231,9 @@ _SCOPES_WITH_A_FIXED_VERSION = frozenset({"nat"})
 _OWN_EMITTER = "novafabric-mapping"
 #: Most producers named in the manifest; the label covers all of them.
 MAX_PRODUCERS = 16
+#: Most attribute keys named in one list of the manifest or the response. The count
+#: of the left-out ones covers all of them.
+MAX_DROPPED_KEYS = 32
 
 #: A trace or span id as OTLP/JSON writes it.
 _HEX_ID = re.compile(r"[0-9a-fA-F]+")
@@ -459,6 +475,38 @@ _FLAT_REQUEST = re.compile(
 # ── OTLP JSON decoding ────────────────────────────────────────────────────────
 
 
+def _check_size(size: int, max_bytes: int, source: str) -> None:
+    if size > max_bytes:
+        raise OTLPIngestError(
+            f"{source}: larger than {max_bytes} bytes, the limit of this import; "
+            "split the export, or pass max_bytes to raise the limit"
+        )
+
+
+def read_otlp_export(path: Path, *, max_bytes: int = MAX_OTLP_TRACES_BYTES) -> bytes:
+    """The bytes of the export file at *path*, read no further than *max_bytes*.
+
+    Use it in place of ``Path.read_bytes`` before :func:`ingest_otlp_json` (after
+    ``json.loads``) or :func:`ingest_otlp_protobuf`: a file of any size, or a
+    pipe without an end, costs no more memory than the limit before it is
+    refused, and nothing is parsed.
+
+    Raises :class:`OTLPIngestError` over the limit and :class:`OSError` when the
+    file cannot be read.
+    """
+    chunks: list[bytes] = []
+    size = 0
+    with Path(path).open("rb") as handle:
+        # One byte past the limit shows that there is more; nothing is read after it.
+        while size <= max_bytes and (
+            chunk := handle.read(min(_READ_CHUNK, max_bytes + 1 - size))
+        ):
+            chunks.append(chunk)
+            size += len(chunk)
+    _check_size(size, max_bytes, Path(path).name)
+    return b"".join(chunks)
+
+
 def _utf8_text(text: str) -> str:
     """*text* with each unpaired surrogate as U+FFFD, as a UTF-8 encoder writes it.
 
@@ -531,6 +579,18 @@ def _decode_any_value(value: Any, depth: int = 0) -> Any:
         }
     # a plain dict (e.g. emitted by genai_emitter): keys kept, values still checked
     return {_utf8_text(str(k)): _decode_any_value(v, depth + 1) for k, v in value.items()}
+
+
+def _attributes_invalid(raw: Any) -> bool:
+    """True when something in a span's ``attributes`` cannot be read as an attribute.
+
+    :func:`_decode_attributes` leaves it out. Absent and JSON ``null`` mean empty.
+    """
+    if raw is None or isinstance(raw, dict):
+        return False
+    return not isinstance(raw, list) or not all(
+        isinstance(kv, dict) and "key" in kv for kv in raw
+    )
 
 
 def _decode_attributes(raw: Any) -> dict[str, Any]:
@@ -711,7 +771,8 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     Pure function. Each returned dict has ``name``, ``trace_id``, ``span_id``,
     ``parent_span_id``, ``start_unix_nano``, ``end_unix_nano``, ``flags``,
     ``error`` (status ``ERROR`` or an ``error.type`` attribute), ``status_error``,
-    ``start_malformed`` (see :func:`_span_time`),
+    ``start_malformed`` (see :func:`_span_time`), ``attributes_invalid``
+    (see :func:`_attributes_invalid`),
     ``unknown`` (reason codes, see :func:`_unknown_outcome`), ``status_message``,
     a decoded ``attributes`` mapping and ``events`` (the
     severity-bearing view of the span's events, see :func:`_parse_events`).
@@ -720,8 +781,9 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     ``ExportTraceServiceRequest``-shaped (``resourceSpans`` → ``scopeSpans`` →
     ``spans``).
     """
+    sender = ("raw", "scope", "service", "schema_url", "sent_by")
     return [
-        {key: value for key, value in span.items() if key not in ("raw", "scope", "service")}
+        {key: value for key, value in span.items() if key not in sender}
         for span in _parse_export(payload)
     ]
 
@@ -749,7 +811,9 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
     """:func:`parse_otlp_json`, with what says who sent each span, and the span as sent.
 
     ``scope`` is the instrumentation scope, ``service`` whether the resource names a
-    service, and ``raw`` the span as sent.
+    service, ``schema_url`` what the scope block states as its ``schemaUrl`` (``""``
+    without one; the resource's covers the resource only), ``raw`` the span as sent and
+    ``sent_by`` the resource and the scope it was sent under, as sent.
     """
     if not isinstance(payload, dict):
         raise OTLPIngestError("OTLP payload must be a JSON object")
@@ -766,6 +830,8 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
             if not isinstance(scope_block, dict):
                 raise OTLPIngestError("each scopeSpans entry must be an object")
             scope = _scope_of(scope_block)
+            url = scope_block.get("schemaUrl")
+            schema_url = _utf8_text(url) if isinstance(url, str) else ""
             for raw in _span_list(scope_block, "spans"):
                 if not isinstance(raw, dict):
                     raise OTLPIngestError("each span must be an object")
@@ -783,6 +849,7 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
                     "end_unix_nano": end,
                     # Says nothing about the outcome, so not part of ``unknown``.
                     "start_malformed": start_malformed,
+                    "attributes_invalid": _attributes_invalid(raw.get("attributes")),
                     "flags": _to_nanos(raw.get("flags")),
                     # OTel sets error.type on an operation that ended in an error.
                     # Langfuse says so with a level, which its SDK repeats as the status.
@@ -801,7 +868,9 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
                     "events": _parse_events(raw.get("events")),
                     "scope": scope,
                     "service": service,
+                    "schema_url": schema_url,
                     "raw": raw,
+                    "sent_by": (block.get("resource"), scope_block.get("scope")),
                 })
     return spans
 
@@ -847,6 +916,13 @@ class GenAIIngestResult:
     unmapped_keys: list[str] = field(default_factory=list)
     #: other-namespace span-attribute keys not ingested (enumerated, not silent).
     dropped_keys: list[str] = field(default_factory=list)
+    #: attributes left out under ``dropped_keys``, once for each span that had one.
+    dropped_attributes: int = 0
+    #: ``dropped_keys`` as a capsule or a response lists them: redacted and cut
+    #: like names, at most :data:`MAX_DROPPED_KEYS`.
+    dropped_keys_safe: list[str] = field(default_factory=list)
+    #: further keys, not in ``dropped_keys_safe``.
+    dropped_keys_unlisted: int = 0
     #: what was kept of message content (``ContentMode`` value); ``None`` when the
     #: result was not built by :func:`ingest_otlp_json`.
     content_mode: str | None = None
@@ -861,6 +937,16 @@ class GenAIIngestResult:
     status_reasons: list[str] = field(default_factory=list)
     #: spans that repeated another one unchanged and were not counted again.
     spans_repeated: int = 0
+    #: span events and span links of the spans: no record holds them.
+    span_events_not_kept: int = 0
+    span_links_not_kept: int = 0
+    #: schema URLs of scope blocks other than :data:`SCHEMA_URL`, redacted and cut
+    #: like names: the sender's text. At most :data:`MAX_PRODUCERS`.
+    schema_urls_unknown: list[str] = field(default_factory=list)
+    #: further such URLs, not in ``schema_urls_unknown``.
+    schema_urls_unlisted: int = 0
+    #: spans whose scope block states no schema URL.
+    schema_url_missing_spans: int = 0
     #: names stored as their length only, because they were not searched for secrets
     #: (:class:`~novafabric.otel.content_gate.NameScan`).
     names_withheld: int = 0
@@ -1013,11 +1099,12 @@ class _TraceCheck:
     """What the export as a whole says about whether the run's outcome is known.
 
     Every span counts, recorded or not. The reason codes: a span failed or has an
-    unknown outcome; a span names a parent the export does not hold; different spans
-    share a span id (an exact repeat was dropped before); the export mixes traces or
-    sessions; a model requested a tool call that no tool span reports; a span
-    reports a tool call in attributes ingest does not map; or nothing says who sent a
-    span, neither a service, nor an instrumentation scope, nor our own emitter's mark.
+    unknown outcome; a span's attributes cannot all be read; a span names a parent the
+    export does not hold; different spans share a span id (an exact repeat was dropped
+    before); the export mixes traces or sessions; a model requested a tool call that no
+    tool span reports; a span reports a tool call in attributes ingest does not map; or
+    nothing says who sent a span, neither a service, nor an instrumentation scope, nor
+    our own emitter's mark.
     """
 
     reasons: set[str] = field(default_factory=set)
@@ -1027,6 +1114,8 @@ class _TraceCheck:
     sessions: dict[str, set[str]] = field(default_factory=dict)
     requested: list[tuple[str | None, str | None]] = field(default_factory=list)
     executed: list[tuple[str | None, str]] = field(default_factory=list)
+    #: by call id, the tool names its spans state; ``None`` for a span that states none.
+    answered: dict[str, set[str | None]] = field(default_factory=dict)
 
     def span(self, span: dict[str, Any], attrs: dict[str, Any]) -> None:
         if span["error"]:
@@ -1034,6 +1123,8 @@ class _TraceCheck:
         self.reasons.update(span["unknown"])
         if span["start_malformed"]:
             self.reasons.add("span_start_invalid")
+        if span["attributes_invalid"]:
+            self.reasons.add("span_attributes_invalid")
         if not (
             span["service"] or span["scope"][0].strip() or attrs.get("novafabric.mapping_version")
         ):
@@ -1066,7 +1157,12 @@ class _TraceCheck:
     def call(self, kind: str, attrs: dict[str, Any], tool_name: str) -> None:
         if kind == "tool":
             call_id = attrs.get("gen_ai.tool.call.id")
-            self.executed.append((call_id if isinstance(call_id, str) else None, tool_name))
+            call_id = call_id if isinstance(call_id, str) else None
+            self.executed.append((call_id, tool_name))
+            if call_id:
+                name = attrs.get("gen_ai.tool.name")
+                stated = name if isinstance(name, str) and name else None
+                self.answered.setdefault(call_id, set()).add(stated)
             return
         calls, truncated = _requested_tool_calls(attrs)
         self.requested += calls
@@ -1074,10 +1170,18 @@ class _TraceCheck:
             self.reasons.add("tool_requests_truncated")
 
     def _tool_outcome_missing(self) -> bool:
-        """A request is matched by call id, or without one by tool name."""
-        ids = {call_id for call_id, _ in self.requested if call_id}
-        if ids - {call_id for call_id, _ in self.executed}:
-            return True
+        """A request is matched by call id, or without one by tool name.
+
+        A call id on a span that states another tool's name answers nothing.
+        """
+        ids = set()
+        for call_id, name in self.requested:
+            if not call_id:
+                continue
+            found = self.answered.get(call_id)
+            if found is None or (name and not found & {name, None}):
+                return True
+            ids.add(call_id)
         by_name = Counter(name for call_id, name in self.executed if call_id not in ids)
         wanted = Counter(name for call_id, name in self.requested if not call_id)
         return any(name is None or count > by_name[name] for name, count in wanted.items())
@@ -1467,12 +1571,22 @@ def _drop_repeats(spans: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], in
 
     An exporter or a collector that retries can put one span into a request twice,
     and counted twice its tokens and cost double. Only a span with a trace id and a
-    span id, sent again with the same content, is a repeat. The whole span as sent
+    span id, sent again with the same content under the same resource and scope, is a
+    repeat: two services that report one id are not one span. The whole span as sent
     is compared, not only what ingest reads, and any difference keeps both.
     """
     delivered = Counter(map(_span_key, spans))
     seen: set[tuple[str, str, bytes]] = set()
     kept = []
+    # One hash per resource and scope block, however many spans it holds.
+    blocks: dict[int, str] = {}
+
+    def block_hash(part: Any) -> str:
+        if id(part) not in blocks:
+            text = json.dumps(part, sort_keys=True)
+            blocks[id(part)] = hashlib.sha256(text.encode()).hexdigest()
+        return blocks[id(part)]
+
     for span in spans:
         trace_id, span_id = key = _span_key(span)
         if delivered[key] > 1 and trace_id.strip("0") and span_id.strip("0"):
@@ -1483,7 +1597,8 @@ def _drop_repeats(spans: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], in
                 "parentSpanId": span["parent_span_id"],
             }
             # JSON text, not ==: Python takes true, 1 and 1.0 for one value.
-            content = hashlib.sha256(json.dumps(sent, sort_keys=True).encode()).digest()
+            whole = [*map(block_hash, span["sent_by"]), sent]
+            content = hashlib.sha256(json.dumps(whole, sort_keys=True).encode()).digest()
             if (*key, content) in seen:
                 continue
             seen.add((*key, content))
@@ -1549,6 +1664,77 @@ def _producers(
     return listed, label
 
 
+def _cut_list(values: list[str], limit: int, scan: NameScan) -> tuple[list[str], int]:
+    """The first of *values*, redacted and cut like names, and how many are not listed.
+
+    With more than *limit*, one place is left for the line that says how many.
+    """
+    kept = values if len(values) <= limit else values[: limit - 1]
+    # Redacted before the cut: part of a secret matches no rule.
+    return [scan.bound(value, search_short=True) for value in kept], len(values) - len(kept)
+
+
+def _merged_list(lists: Sequence[list[str]], unlisted: int, limit: int) -> list[str]:
+    """Several :func:`_cut_list` results as one, at most *limit* entries."""
+    values = [value for one in lists for value in one]
+    if len(lists) > 1:
+        values = sorted(set(values))
+    if unlisted or len(values) > limit:
+        unlisted += max(0, len(values) - (limit - 1))
+        values = [*values[: limit - 1], f"and {unlisted} more"]
+    return values
+
+
+def _schema_urls(spans: list[dict[str, Any]], scan: NameScan) -> tuple[list[str], int, int]:
+    """The schema URLs of *spans* other than :data:`SCHEMA_URL`.
+
+    Those listed, how many more there are, and the spans with none.
+    """
+    sent = [span["schema_url"] for span in spans]
+    unknown = sorted({url for url in sent if url and url != SCHEMA_URL})
+    listed, unlisted = _cut_list(unknown, MAX_PRODUCERS, scan)
+    return listed, unlisted, sent.count("")
+
+
+def schema_urls_listed(results: Sequence[GenAIIngestResult]) -> list[str]:
+    """The unknown schema URLs of *results*, as a capsule or a response lists them.
+
+    At most :data:`MAX_PRODUCERS` entries; the last then says how many more. For
+    several results a URL they share is named once, and one that a result left
+    unlisted is counted once per result that did.
+    """
+    return _merged_list(
+        [result.schema_urls_unknown for result in results],
+        sum(result.schema_urls_unlisted for result in results),
+        MAX_PRODUCERS,
+    )
+
+
+def dropped_keys_listed(results: Sequence[GenAIIngestResult]) -> list[str]:
+    """The left-out attribute keys of *results*, as a capsule or a response lists them.
+
+    At most :data:`MAX_DROPPED_KEYS` entries, with the rules of
+    :func:`schema_urls_listed`.
+    """
+    return _merged_list(
+        [result.dropped_keys_safe for result in results],
+        sum(result.dropped_keys_unlisted for result in results),
+        MAX_DROPPED_KEYS,
+    )
+
+
+def attribute_keys_listed(keys: Iterable[str]) -> list[str]:
+    """*keys*, the sender's attribute names, as a response lists them.
+
+    Each once, in order, searched for secrets and cut like names, at most
+    :data:`MAX_DROPPED_KEYS` entries, the last of which then says how many more.
+    A :class:`GenAIIngestResult` holds keys as sent: pass them through this
+    before they are shown or returned.
+    """
+    listed, unlisted = _cut_list(sorted(set(keys)), MAX_DROPPED_KEYS, NameScan())
+    return _merged_list([listed], unlisted, MAX_DROPPED_KEYS)
+
+
 def split_traces_enabled() -> bool:
     """True when the server's :data:`ENV_SPLIT_TRACES` is ``1``."""
     return os.environ.get(ENV_SPLIT_TRACES, "").strip() == "1"
@@ -1607,6 +1793,11 @@ def _keep_finish_reasons(
     attach_provider_finish_reasons(event, sent, known)
 
 
+def _listed(spans: list[dict[str, Any]], key: str) -> int:
+    """How many entries the *key* lists of *spans* hold, as sent."""
+    return sum(len(value) for s in spans if isinstance(value := s["raw"].get(key), list))
+
+
 def _map_spans(
     spans: list[dict[str, Any]], mode: ContentMode, digester: ContentDigester, names: NameScan
 ) -> GenAIIngestResult:
@@ -1619,7 +1810,10 @@ def _map_spans(
     result.spans_seen = len(spans)
     withheld_before = names.withheld
     result.producers, result.producer_support = _producers(spans, names)
+    sent = spans  # repeats included: each is a span of its block
     spans, result.spans_repeated = _drop_repeats(spans)
+    result.span_events_not_kept = _listed(spans, "events")
+    result.span_links_not_kept = _listed(spans, "links")
     origins, result.trace_count = _origins(spans)
     check = _TraceCheck()
     framework_tools = _framework_tool_spans(spans)
@@ -1764,9 +1958,19 @@ def _map_spans(
 
     # Appended per span and made unique once: a search per key was quadratic.
     result.unmapped_keys = sorted(set(result.unmapped_keys))
+    result.dropped_attributes = len(result.dropped_keys)
     result.dropped_keys = sorted(set(result.dropped_keys))
     result.withheld_keys = sorted(set(result.withheld_keys))
     result.status_reasons = check.finish()
+    # After the records, whose names get the request's search budget first.
+    (
+        result.schema_urls_unknown,
+        result.schema_urls_unlisted,
+        result.schema_url_missing_spans,
+    ) = _schema_urls(sent, names)
+    result.dropped_keys_safe, result.dropped_keys_unlisted = _cut_list(
+        result.dropped_keys, MAX_DROPPED_KEYS, names
+    )
     result.names_withheld = names.withheld - withheld_before
     return result
 
@@ -1846,13 +2050,16 @@ def ingest_otlp_protobuf(
     *,
     content: ContentMode | str | None = None,
     digest_key: bytes | None = None,
+    max_bytes: int = MAX_OTLP_TRACES_BYTES,
 ) -> GenAIIngestResult:
     """Map an OTLP/**protobuf** trace export to capsule events (ADR-0177).
 
     Binary sibling of :func:`ingest_otlp_json`; both converge on identical events
-    for the same spans, and *content* and *digest_key* mean the same. Requires
-    the ``otlp`` extra (opentelemetry-proto).
+    for the same spans, and *content* and *digest_key* mean the same. *data* over
+    *max_bytes* is refused before it is decoded. Requires the ``otlp`` extra
+    (opentelemetry-proto).
     """
+    _check_size(len(data), max_bytes, "OTLP export")
     return ingest_otlp_json(_protobuf_to_payload(data), content=content, digest_key=digest_key)
 
 
@@ -1861,8 +2068,13 @@ def ingest_otlp_protobuf_by_trace(
     *,
     content: ContentMode | str | None = None,
     digest_key: bytes | None = None,
+    max_bytes: int = MAX_OTLP_TRACES_BYTES,
 ) -> list[GenAIIngestResult]:
-    """Binary sibling of :func:`ingest_otlp_json_by_trace` (needs the ``otlp`` extra)."""
+    """Binary sibling of :func:`ingest_otlp_json_by_trace` (needs the ``otlp`` extra).
+
+    *max_bytes* means what it does for :func:`ingest_otlp_protobuf`.
+    """
+    _check_size(len(data), max_bytes, "OTLP export")
     return ingest_otlp_json_by_trace(
         _protobuf_to_payload(data), content=content, digest_key=digest_key
     )
@@ -2044,8 +2256,21 @@ def write_ingest_capsule_finalized(
     }
     if result.request_digest is not None:
         metadata["otlp.request_digest"] = result.request_digest
+    if result.span_events_not_kept:
+        metadata["otlp.span_events_not_kept"] = str(result.span_events_not_kept)
+    if result.span_links_not_kept:
+        metadata["otlp.span_links_not_kept"] = str(result.span_links_not_kept)
+    if result.schema_url_missing_spans:
+        metadata["otlp.schema_url_missing_spans"] = str(result.schema_url_missing_spans)
+    if urls := schema_urls_listed([result]):
+        # The sender's text, as ASCII JSON: no control or bidi character is printed.
+        metadata["otlp.schema_urls_unknown"] = json.dumps(urls)
     if result.names_withheld:
         metadata["otlp.names_withheld"] = str(result.names_withheld)
+    if result.dropped_attributes:
+        metadata["otlp.attributes_dropped"] = str(result.dropped_attributes)
+        # The sender's text, as ASCII JSON, like the schema URLs above.
+        metadata["otlp.dropped_attribute_keys"] = json.dumps(dropped_keys_listed([result]))
     if result.trace_count > 1:
         metadata["otlp.trace_count"] = str(result.trace_count)
     if result.producer_support is not None:

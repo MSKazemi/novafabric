@@ -14,6 +14,7 @@ export interface CompactExtra {
   argv?: true;
   defaultValue?: string;
   options?: readonly string[];
+  offFlag?: string;
 }
 
 /** `--flag` for an option, the bare name for a positional; '' for the stock hint. */
@@ -27,10 +28,11 @@ export type CompactCommand = readonly [
   fields: readonly CompactField[],
 ];
 
-function expandField([name, hint, extra]: CompactField): CommandField {
+/** `clash`: an option has the name of this argument, and a form holds one value per key. */
+function expandField([name, hint, extra]: CompactField, clash: boolean): CommandField {
   const positional = !name.startsWith('--');
   const own = positional
-    ? { key: name, hint: hint || `Positional argument <${name.replaceAll('-', '_')}>.`, positional: true }
+    ? { key: clash ? `${name}-argument` : name, hint: hint || `Positional argument <${name.replaceAll('-', '_')}>.`, positional: true }
     : { key: name.slice(2), hint: hint || `Option ${name}.`, flag: name };
   return { label: name, type: 'text', ...own, ...extra } as CommandField;
 }
@@ -41,12 +43,13 @@ export function expandCommands(
 ): readonly CommandDef[] {
   return commands.map(([rest, journey, description, fields]) => {
     const name = `nova ${rest}`;
+    const options = new Set(fields.map(([field]) => field));
     return {
       id: name.replaceAll(' ', '-'),
       name,
       journey,
       description,
-      fields: fields.map(expandField),
+      fields: fields.map((f) => expandField(f, options.has(`--${f[0]}`))),
       docsPath: shared.docsPath,
       generated: true,
     };

@@ -25,14 +25,14 @@ describe('CaptureTab recent capsules', () => {
   it('a failed read says so instead of hiding the section', async () => {
     listRuns.mockRejectedValue(new Error('502 Bad Gateway'));
     render(<CaptureTab />);
-    expect(await screen.findByText(/Could not load the recent capsules \(502 Bad Gateway\)/)).toBeTruthy();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the recent capsules.*502 Bad Gateway/);
     expect(screen.getByText('Recent capsules')).toBeTruthy();
   });
 
   it('an ok:false body is a failed read too', async () => {
     listRuns.mockResolvedValue({ ok: false, error: 'store unavailable' });
     render(<CaptureTab />);
-    expect(await screen.findByText(/Could not load the recent capsules \(the server reported a failure\)/)).toBeTruthy();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the recent capsules.*the server reported a failure/);
   });
 
   it('a good read lists the runs and shows no failure', async () => {

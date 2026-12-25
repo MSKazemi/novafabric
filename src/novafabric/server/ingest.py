@@ -21,6 +21,7 @@ import errno
 import io
 import logging
 import lzma
+import os
 import shutil
 import tempfile
 import time as _time
@@ -34,6 +35,7 @@ from typing import IO, Any
 
 from fastapi import UploadFile
 
+from novafabric.serve.paths import MAX_PATH_CHARS
 from novafabric.server.config import IngestConfig
 from novafabric.server.errors import (
     BadRequestError,
@@ -293,6 +295,69 @@ async def spool_upload(
 
 
 # --------------------------------------------------------------------------- #
+# Member-name length and depth
+# --------------------------------------------------------------------------- #
+
+#: The most segments a member name may have. NovaFabric writes at most four (the
+#: capsule's folder, then ``scores/<run>/<seal>.jsonl``), and each level costs work
+#: for every member below it.
+MAX_MEMBER_SEGMENTS = 32
+
+#: How much of a refused name the answer carries.
+_SHOWN_NAME_CHARS = 120
+
+
+def check_member_names(names: Iterable[str]) -> None:
+    """Refuse a member name too long or too deep, before any path is built from it.
+
+    The length limit is that of a request path; the depth limit is lower.
+    """
+    for name in names:
+        chars = len(name)
+        segments = name.strip("/").count("/") + 1
+        if chars > MAX_PATH_CHARS:
+            limit, observed, unit = MAX_PATH_CHARS, chars, "characters"
+        elif segments > MAX_MEMBER_SEGMENTS:
+            limit, observed, unit = MAX_MEMBER_SEGMENTS, segments, "segments"
+        else:
+            continue
+        shown = name[:_SHOWN_NAME_CHARS]
+        raise _guard_violation(
+            REASON_UNSAFE_MEMBER_NAME,
+            f"Archive member name starting '{shown}' has more than {limit} {unit}.",
+            limit,
+            observed,
+            member=shown,
+        )
+
+
+def check_directory_count(names: Iterable[str], limits: IngestConfig) -> None:
+    """Refuse an archive that implies more directories than it may have entries.
+
+    A directory counts whether or not it is listed. Call after
+    :func:`check_member_names`, which bounds the work done for each name here.
+    """
+    limit = limits.zip_max_entries
+    if not limit:
+        return
+    seen: set[str] = set()
+    for name in names:
+        prefix = ""
+        for part in name.split("/")[:-1]:
+            if part in ("", "."):
+                continue
+            prefix = f"{prefix}/{part}"
+            seen.add(prefix)
+        if len(seen) > limit:
+            raise _guard_violation(
+                REASON_ENTRY_COUNT,
+                f"Archive names more than zip_max_entries ({limit}) directories.",
+                limit,
+                len(seen),
+            )
+
+
+# --------------------------------------------------------------------------- #
 # Step 3 — central-directory prechecks (advisory; step 5 re-measures)
 # --------------------------------------------------------------------------- #
 
@@ -308,6 +373,8 @@ def precheck_central_directory(zf: zipfile.ZipFile, limits: IngestConfig) -> Non
             limits.zip_max_entries,
             len(infos),
         )
+    check_member_names(i.filename for i in infos)
+    check_directory_count((i.filename for i in infos), limits)
     if limits.zip_max_uncompressed_bytes:
         declared = sum(i.file_size for i in infos)
         if declared > limits.zip_max_uncompressed_bytes:
@@ -555,10 +622,15 @@ def extract_archive(
     surface as an unhandled ``OSError`` (a 500). An encrypted or corrupt
     member raises :class:`BadRequestError` (400).
     """
-    resolved_root = tmp_root.resolve()
+    resolved_root = str(tmp_root.resolve())
+    # Compared as text: ``is_relative_to`` builds a path for each level.
+    under_root = os.path.join(resolved_root, "")
     state = _GuardState(limits=limits)
+    check_member_names(m.filename for m in zf.infolist())
+    check_directory_count((m.filename for m in zf.infolist()), limits)
     strip_top = archive_strip_top(m.filename for m in zf.infolist())
     claimed: set[Path] = set()
+    checked: set[Path] = set()  # parents already found inside the root
     for member in zf.infolist():
         state.add_entry()
         rel = safe_member_relpath(member.filename, strip_top=strip_top)
@@ -568,7 +640,11 @@ def extract_archive(
             raise _member_clash(member.filename, rel, "another member extracts to the same path")
         claimed.add(rel)
         out_path = tmp_root / rel
-        if not out_path.resolve().is_relative_to(resolved_root):
+        # Once for each parent: the root is fresh and no member makes a link.
+        parent = out_path.parent
+        if parent not in checked and not os.path.join(str(parent.resolve()), "").startswith(
+            under_root
+        ):
             # Defense in depth: unreachable while safe_member_relpath rejects
             # every `..` segment and absolute name (we also never create
             # symlinks), but kept as the normative spec check.
@@ -580,6 +656,7 @@ def extract_archive(
                 0,
                 member=member.filename,
             )
+        checked.add(parent)
         member_compressed = max(member.compress_size, 1)
         produced = 0
         with _open_member(zf, member) as src, _create_member_file(

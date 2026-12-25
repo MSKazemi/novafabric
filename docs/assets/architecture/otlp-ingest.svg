@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 693" width="980" height="693" role="img" aria-labelledby="t d">
 <title id="t">OTLP ingest: traces become a new capsule, logs go to a sidecar</title>
-<desc id="d">Two OTLP routes on nova serve. Trace exports that carry OTel GenAI spans are written as a brand-new run capsule. Log exports are appended to a sidecar log store outside every capsule; a sealed capsule is observed, never written. Step 1: Traces: the exporter POSTs to /api/otlp/v1/traces; the route needs a token holding scope operate. Step 2: Only spans carrying a gen_ai.* attribute become events; the rest are counted as skipped, never guessed at. Step 3: write_ingest_capsule creates a new capsule under a fresh ULID; no existing capsule is ever opened for writing. Step 4: Logs: the exporter POSTs to /api/otlp/v1/logs (scope operate); over 16 MiB or 10,000 records is a 400 and nothing is written. Step 5: Each record is routed by link key: novafabric.run_id, else a valid traceId, else the UTC day of the record. Step 6: A run-linked record gets the capsule's observed state (sealed, unsealed or absent) stamped on it. The capsule is never written. Step 7: Lines are appended with O_APPEND under flock; records past a stream's 64 MiB cap are rejected and counted in partialSuccess.</desc>
+<desc id="d">Two OTLP routes on nova serve. Trace exports that carry OTel GenAI spans are written as a brand-new run capsule. Log exports are appended to a sidecar log store outside every capsule; a sealed capsule is observed, never written. Step 1: Traces: the exporter POSTs to /api/otlp/v1/traces; the route needs a token holding scope operate. Step 2: GenAI spans (gen_ai.*, or mapped from OpenInference or Langfuse) become events; the rest are counted as skipped. Step 3: write_ingest_capsule_finalized creates a new capsule under a fresh ULID; no record is ever added to an existing one. Step 4: Logs: POST /api/otlp/v1/logs (scope operate); a body over 16 MiB is a 413, more than 10,000 records a 400. Step 5: Each record is routed by link key: novafabric.run_id, else a valid traceId, else the UTC day of the record. Step 6: A run-linked record gets the capsule's observed state (sealed, unsealed or absent) stamped on it. The capsule is never written. Step 7: Lines are appended with O_APPEND under flock; records past a stream's 64 MiB cap are rejected and counted in partialSuccess.</desc>
 <style>
 svg{--bg:#111114;--card:#1c1c22;--card2:#24242c;--stroke:#3a3a44;--fg:#ececf1;--muted:#a8a8b3;--line:#6b6b78;--cap:#7dd3fc;--seal:#c4b5fd;--rep:#5eead4;--ver:#c4f0a8;--amb:#fcd34d;--warn:#fda4af}
 @media (prefers-color-scheme:light){svg{--bg:#fafaf9;--card:#ffffff;--card2:#f1f1f3;--stroke:#d4d4d8;--fg:#18181b;--muted:#52525b;--line:#a1a1aa;--cap:#0369a1;--seal:#6d28d9;--rep:#0f766e;--ver:#3f6212;--amb:#a16207;--warn:#be123c}}
@@ -66,13 +66,13 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="card" x="402" y="80" width="210" height="104" rx="10"/>
 <rect class="f-rep" x="402" y="80" width="210" height="4" rx="2"/>
 <text class="h" x="414" y="104" text-anchor="start">Trace ingest</text>
-<text class="t" x="414" y="126" text-anchor="start">keeps gen_ai.* spans</text>
+<text class="t" x="414" y="126" text-anchor="start">keeps GenAI spans</text>
 <text class="t" x="414" y="143" text-anchor="start">others: counted as skipped</text>
 <text class="t" x="414" y="160" text-anchor="start">none: no capsule</text>
 <rect class="card" x="648" y="80" width="310" height="104" rx="10"/>
 <rect class="f-ver" x="648" y="80" width="310" height="4" rx="2"/>
 <text class="h" x="660" y="104" text-anchor="start">New capsule  capsules/&lt;new ULID&gt;/</text>
-<text class="t" x="660" y="126" text-anchor="start">one per export; never an existing run</text>
+<text class="t" x="660" y="126" text-anchor="start">per export or trace; none for a resend</text>
 <text class="t" x="660" y="143" text-anchor="start">secret-scanned (ADR-0009)</text>
 <text class="t" x="660" y="160" text-anchor="start">capture_mode: otel-import</text>
 <rect class="card" x="402" y="236" width="210" height="116" rx="10"/>
@@ -159,15 +159,15 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="k lit f-rep" x="30" y="541" width="920" height="20" rx="5" style="animation-delay:3.4s"/>
 <circle class="f-rep" cx="48" cy="551" r="8"/>
 <text class="num" x="48" y="555" style="fill:var(--bg)">2</text>
-<text class="t" x="64" y="555" text-anchor="start">Only spans carrying a gen_ai.* attribute become events; the rest are counted as skipped, never guessed at.</text>
+<text class="t" x="64" y="555" text-anchor="start">GenAI spans (gen_ai.*, or mapped from OpenInference or Langfuse) become events; the rest are counted as skipped.</text>
 <rect class="k lit f-ver" x="30" y="562" width="920" height="20" rx="5" style="animation-delay:6.8s"/>
 <circle class="f-ver" cx="48" cy="572" r="8"/>
 <text class="num" x="48" y="576" style="fill:var(--bg)">3</text>
-<text class="t" x="64" y="576" text-anchor="start">write_ingest_capsule creates a new capsule under a fresh ULID; no existing capsule is ever opened for writing.</text>
+<text class="t" x="64" y="576" text-anchor="start">write_ingest_capsule_finalized creates a new capsule under a fresh ULID; no record is ever added to an existing one.</text>
 <rect class="k lit f-amb" x="30" y="583" width="920" height="20" rx="5" style="animation-delay:10.2s"/>
 <circle class="f-amb" cx="48" cy="593" r="8"/>
 <text class="num" x="48" y="597" style="fill:var(--bg)">4</text>
-<text class="t" x="64" y="597" text-anchor="start">Logs: the exporter POSTs to /api/otlp/v1/logs (scope operate); over 16 MiB or 10,000 records is a 400 and nothing is written.</text>
+<text class="t" x="64" y="597" text-anchor="start">Logs: POST /api/otlp/v1/logs (scope operate); a body over 16 MiB is a 413, more than 10,000 records a 400.</text>
 <rect class="k lit f-amb" x="30" y="604" width="920" height="20" rx="5" style="animation-delay:13.6s"/>
 <circle class="f-amb" cx="48" cy="614" r="8"/>
 <text class="num" x="48" y="618" style="fill:var(--bg)">5</text>

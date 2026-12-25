@@ -1555,6 +1555,10 @@ The clock is computed against the current time, so with these July 2026 example 
 every deadline already reads `OVERDUE`. Use an `--aware-at` close to today to see
 `N day(s) remaining` instead.
 
+The dashboard shows the same record (experimental): in the **Incidents** tab, type the id into
+**Incident id** and choose **Open record**, or open **Triage** on a listed row. See
+[One incident's record and every reporting deadline, by id](../dashboard.md#one-incidents-record-and-every-reporting-deadline-by-id-experimental).
+
 Deadlines anchor at `--aware-at` (fallback `--occurred-at`). The classification
 selects the clock: 15 days standard (Art. 73(2)), 10 days for a death (Art. 73(4)),
 **2 days** for widespread infringement or critical infrastructure (Art. 73(3)) —

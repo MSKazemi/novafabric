@@ -7,6 +7,9 @@ import { usePolling } from '../../../../lib/usePolling';
 import { BADGE_COLOR } from './badges';
 import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { DataStateBadge } from '../../triage/StateBadge';
+import { useAnswerOrder, useOutage } from '../../../../lib/useOutage';
+import { isRefusal } from '../../../../lib/freshness';
 
 type BackupData = Awaited<ReturnType<typeof api.backupStatus>>;
 
@@ -27,29 +30,43 @@ function fmtBytes(n: number | null | undefined): string {
  * #283: the card reads GET /api/infra/backups only when the server may serve it
  * (`backup_status` in /api/version); otherwise the shared "not available here" state.
  */
-export default function BackupCard() {
+export default function BackupCard({ serverReachable = true }: { serverReachable?: boolean } = {}) {
   return (
     <CapabilityGate gate={FEATURE_CAPABILITY.backupStatus}>
-      <BackupCardBody />
+      <BackupCardBody serverReachable={serverReachable} />
     </CapabilityGate>
   );
 }
 
-function BackupCardBody() {
+function BackupCardBody({ serverReachable }: { serverReachable: boolean }) {
   const [data, setData] = useState<BackupData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
+  const inOrder = useAnswerOrder();
   const doFetch = () => {
+    const take = inOrder();
     setLoading(true);
     api.backupStatus()
-      .then((d) => { setData(d); setError(null); })
-      .catch(setError) // an earlier listing stays, under the reason it is not current
+      .then((d) => {
+        if (!take()) return;
+        outage.answered();
+        setData(d);
+        setError(null);
+      })
+      .catch((e: unknown) => {
+        if (!take()) return;
+        // An earlier listing stays, marked stale, unless the read was refused.
+        if (isRefusal(e)) setData(null);
+        setError(e);
+      })
       .finally(() => setLoading(false));
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { doFetch(); }, []);
   usePolling(doFetch, 15000);
+  const outage = useOutage(serverReachable, doFetch);
+  const stale = data !== null && (error != null || outage.outdated);
 
   const backups = data?.backups ?? [];
 
@@ -81,6 +98,13 @@ function BackupCardBody() {
       </p>
 
       {error != null && <LoadError what="the backup listing" error={error} cli="nova backup --help" />}
+
+      {stale && (
+        <p role="status" className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--color-text-muted)]">
+          <DataStateBadge state="stale" />
+          What follows is from the last successful read and is not current.
+        </p>
+      )}
 
       {data == null ? (
         error != null ? null : <p className="text-[11px] text-[var(--color-text-faint)]">Checking backups…</p>
@@ -123,7 +147,7 @@ function BackupCardBody() {
                         <td className="px-2 py-1 text-right text-[var(--color-text-muted)]">{b.member_count}</td>
                         <td className="px-2 py-1 text-right text-[var(--color-text-muted)]">{fmtBytes(b.archive_bytes)}</td>
                         <td className="px-2 py-1">
-                          <span className={b.signing_status === 'signed' ? 'text-[var(--color-status-success)]' : 'text-[var(--color-text-faint)]'}>
+                          <span className={!stale && b.signing_status === 'signed' ? 'text-[var(--color-status-success)]' : 'text-[var(--color-text-faint)]'}>
                             {b.signing_status}
                           </span>
                         </td>

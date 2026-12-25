@@ -13,6 +13,7 @@ vi.mock("../../src/renderer/renderer.js", () => ({
     fit(): void {}
     destroy(): void {}
     restoreForceLayout(): void {}
+    graphReplaced(): void {}
   },
 }));
 vi.mock("../../src/tdp/client.js", () => ({

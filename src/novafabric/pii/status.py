@@ -93,7 +93,8 @@ class SubjectDEKStatus(BaseModel):
         ...,
         description=(
             "'active' = live DEK found; 'erased' = no DEK (crypto-shredded or "
-            "dek.db absent); 'unknown' = NOVA_PII_PEPPER unavailable, cannot correlate"
+            "dek.db absent); 'unknown' = NOVA_PII_PEPPER unavailable or a damaged key row, "
+            "cannot correlate"
         ),
     )
     dek_created_at: datetime | None = Field(
@@ -234,18 +235,18 @@ def _resolve_capsule(
 def _active_subject_hmacs(
     dek_db_path: Path,
     pepper: bytes,
-) -> dict[str, DEKSubjectRecord]:
+) -> tuple[dict[str, DEKSubjectRecord], int]:
     """Map subject HMAC → key-free DEK record for every live DEK in *dek_db_path*.
+
+    With the number of rows that cannot be read: each can be the key of any subject.
 
     Opens the existing store read-only in spirit (SQLite connection only;
     no rows are written). The caller must ensure the file already exists.
     """
     store = DEKStore(dek_db_path)
     try:
-        return {
-            _hmac_subject(pepper, record.subject_id): record
-            for record in store.list_subjects()
-        }
+        records, damaged = store.read_subjects()
+        return {_hmac_subject(pepper, record.subject_id): record for record in records}, damaged
     finally:
         store.close()
 
@@ -313,8 +314,9 @@ def build_pii_status(
     pepper_available = pepper is not None
 
     active_by_hmac: dict[str, DEKSubjectRecord] = {}
+    damaged = 0
     if dek_store_present and pepper is not None:
-        active_by_hmac = _active_subject_hmacs(dek_db_path, pepper)
+        active_by_hmac, damaged = _active_subject_hmacs(dek_db_path, pepper)
     manifest_hmacs = {f.subject_id_hmac for f in fields}
     # Review compliance-privacy-09: live DEKs exist, yet none matches any subject
     # of this manifest — the pepper is wrong (rotated, mistyped, another
@@ -330,7 +332,7 @@ def build_pii_status(
         state: Literal["active", "erased", "unknown"]
         if record is not None:
             state = "active"
-        elif dek_store_present and (not pepper_available or pepper_unproven):
+        elif dek_store_present and (not pepper_available or pepper_unproven or damaged):
             state = "unknown"
         else:
             # Either the DEK was crypto-shredded, or dek.db is absent entirely —

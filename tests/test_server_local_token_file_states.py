@@ -4,7 +4,8 @@
 file was empty, without writing it: the start-up message sent the operator to an
 empty file, and every server worker held a different secret. Several workers
 starting with no file each wrote a token of their own, so only the last one's
-token was on disk. A non-UTF-8 file raised ``UnicodeDecodeError`` at start-up.
+token was on disk. A non-UTF-8 file raised ``UnicodeDecodeError`` at start-up, and was then
+answered with a token of each process's own that was on no disk: it is refused.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from novafabric._paths import server_token_path
+from novafabric._token_env import UnusableTokenError
 from novafabric.server import local_token
 from novafabric.server.local_token import (
     TOKEN_ENV,
@@ -93,16 +95,39 @@ def test_a_filesystem_without_hard_links_still_gets_the_token_file(
     assert path.read_text(encoding="utf-8").strip() == token
 
 
-def test_a_non_utf8_token_file_does_not_crash_and_is_kept() -> None:
+@pytest.mark.parametrize(
+    "content", [b"\xff\xfesecretpart", b"a\x01secretpart\n", b"one\nsecretpart\n"]
+)
+def test_an_unusable_token_file_is_refused_named_and_kept(content: bytes) -> None:
     path = _token_file()
-    path.write_bytes(b"\xff\xfe\x00garbage")
+    path.write_bytes(content)
 
-    token = generate_token()
-    resolved, _ = ensure_local_token()
+    for read in (generate_token, ensure_local_token):
+        with pytest.raises(UnusableTokenError) as caught:
+            read()
+        message = str(caught.value)
+        assert str(path) in message and TOKEN_ENV in message and "delete" in message
+        assert "secretpart" not in message and "\n" not in message
 
-    assert token
-    assert resolved
-    assert path.read_bytes() == b"\xff\xfe\x00garbage"
+    assert path.read_bytes() == content
+
+
+def test_a_token_file_that_cannot_be_read_is_refused() -> None:
+    _token_file().mkdir()
+
+    with pytest.raises(UnusableTokenError, match="cannot be read"):
+        ensure_local_token()
+
+
+def test_the_environment_token_is_used_over_an_unusable_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = _token_file()
+    path.write_bytes(b"\xff\xfe")
+    monkeypatch.setenv(TOKEN_ENV, "pinned-token")
+
+    assert ensure_local_token()[0] == "pinned-token"
+    assert path.read_bytes() == b"\xff\xfe"
 
 
 def test_a_stored_token_is_still_reused_unchanged() -> None:

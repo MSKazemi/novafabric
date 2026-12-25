@@ -1,19 +1,21 @@
-"""Remove a purged run from two configured stores outside the local SQLite files.
+"""Remove a purged run from the configured stores outside the local SQLite files.
 
 Experimental. Covers the PostgreSQL metadata store, for the tenant named in
-:data:`TENANT_ENV`, and the KuzuDB lineage file of ``nova lineage consume``.
+:data:`TENANT_ENV`; the KuzuDB lineage file of ``nova lineage consume``; and, only when
+:data:`SHARED_LINEAGE_ENV` is ``1``, the lineage tables of a PostgreSQL registry and a
+JanusGraph lineage graph.
 
 The capsule is going whatever these stores do, so nothing here raises: a store
 that is busy, unreachable or refuses is simply not reported as cleared, and
 :func:`novafabric.retention.derived.not_erased` then names it. Waits are short, and
 a store that keeps failing is left alone for the rest of the pass.
 
-**Several capsule stores can share these two.** No list of the other capsule stores
-exists, and neither store says which one a row came from: a copy of the run kept in
+**Several capsule stores can share these stores.** No list of the other capsule stores
+exists, and none of them says which one a row came from: a copy of the run kept in
 another capsule store is not seen, and its rows go too. What is checked: another
 capsule of the same store with the run id, and every legal hold and WORM lock in the
 registries this process can see. Give each capsule store its own metadata tenant and
-lineage file.
+lineage store.
 """
 
 from __future__ import annotations
@@ -35,14 +37,22 @@ log = logging.getLogger(__name__)
 
 POSTGRES_METADATA = "postgresql-metadata-store"
 KUZU_LINEAGE = "kuzudb-lineage"
+POSTGRES_LINEAGE = "postgresql-lineage"
+JANUSGRAPH_LINEAGE = "janusgraph-lineage"
 
 #: The tenant whose metadata rows a delete without a signed-in tenant may remove.
 TENANT_ENV = "NOVAFABRIC_METADATA_TENANT_ID"
+#: ``1`` lets a delete remove the run from the PostgreSQL and JanusGraph lineage stores.
+#: Their rows name no tenant and no capsule store, so an address alone is not enough.
+SHARED_LINEAGE_ENV = "NOVAFABRIC_PURGE_SHARED_LINEAGE"
 
 #: Bounds for one run. A lock held by another transaction counts as a statement.
 _CONNECT_TIMEOUT_S = 5
 _STATEMENT_TIMEOUT_MS = 5_000
 _KUZU_TIMEOUT_S = 30.0
+#: Longer than for metadata: not every column these look in has an index.
+_LINEAGE_STATEMENT_TIMEOUT_MS = 15_000
+_JANUSGRAPH_TIMEOUT_S = 30.0
 #: Failures in a row after which a store is not tried again in this pass.
 _MAX_FAILURES = 3
 #: Deletes after which a batch purges. One KuzuDB worker, about two seconds, serves
@@ -62,6 +72,39 @@ def kuzu_lineage_paths() -> list[Path]:
     if profile and Path(profile).resolve() != paths[0].resolve():
         paths.append(Path(profile))
     return paths
+
+
+def postgres_lineage_dsns() -> list[str]:
+    """The databases that may have the registry's lineage tables: its own, or a copy."""
+    named = (os.environ.get(n, "").strip() for n in ("NOVAFABRIC_POSTGRES_DSN", "NOVA_DSN"))
+    return list(dict.fromkeys(dsn for dsn in named if dsn))
+
+
+def postgres_registry_selected() -> bool:
+    """Whether a setting selects the PostgreSQL registry backend."""
+    names = ("NOVAFABRIC_BACKEND", "NOVAFABRIC_SERVER_BACKEND")
+    return any(os.environ.get(name, "").strip().lower() == "postgres" for name in names)
+
+
+def _purges_shared_lineage() -> bool:
+    return os.environ.get(SHARED_LINEAGE_ENV, "").strip() == "1"
+
+
+def _is_metadata_database(dsn: str) -> bool:
+    """Whether *dsn* names the configured metadata store, which is reported by itself."""
+    from psycopg.conninfo import conninfo_to_dict  # noqa: PLC0415
+
+    metadata = os.environ.get("NOVAFABRIC_METADATA_DSN", "")
+    if os.environ.get("NOVAFABRIC_METADATA_BACKEND", "").lower() != "postgres" or not metadata:
+        return False
+    one, other = conninfo_to_dict(dsn), conninfo_to_dict(metadata)
+    keys = ("host", "hostaddr", "port", "dbname", "service")
+    return all(one.get(k) == other.get(k) for k in keys)
+
+
+def janusgraph_url() -> str:
+    """The Gremlin endpoint in the settings; empty when there is none."""
+    return os.environ.get("NOVA_JANUSGRAPH_URL", "").strip()
 
 
 def _bounded_dsn(dsn: str) -> str:
@@ -105,7 +148,8 @@ class ExternalStores:
     while it can still be undone, and the caller calls :meth:`purge` with the runs
     whose delete stands. Purge a batch together, every :meth:`group_size` deletes.
 
-    *actor* goes into the audit entry of removed metadata rows. Set
+    *actor* goes into the audit entries of removals from the metadata and shared
+    lineage stores. Set
     *caller_deletes_metadata* when the caller removes its own tenant's rows: those of
     the tenant in the settings are then not touched. *locations* is where the caller
     looks for legal holds and WORM locks; what lies beside the capsule stores is
@@ -125,11 +169,16 @@ class ExternalStores:
         self._failures: dict[str, int] = {}
         self._queued: dict[str, _Queued] = {}
         self._cleared: dict[str, list[str]] = {}
+        self._found: dict[str, list[str]] = {}
+        #: The shared lineage stores that the running purge asked to remove.
+        self._asked: list[str] = []
 
     def present(self) -> bool:
         """Whether there is a store to purge. Opens nothing."""
-        return self._metadata_target() is not None or any(
-            path.exists() for path in kuzu_lineage_paths()
+        return (
+            self._metadata_target() is not None
+            or (_purges_shared_lineage() and bool(postgres_lineage_dsns() or janusgraph_url()))
+            or any(path.exists() for path in kuzu_lineage_paths())
         )
 
     def group_size(self) -> int:
@@ -139,6 +188,13 @@ class ExternalStores:
     def cleared(self, run_id: str) -> list[str]:
         """The stores :meth:`purge` cleared of *run_id*, for ``not_erased``."""
         return self._cleared.get(run_id, [])
+
+    def found(self, run_id: str) -> list[str]:
+        """Stores no setting names, found by :meth:`purge`, that may hold *run_id*.
+
+        For ``not_erased``: they were not cleared.
+        """
+        return self._found.get(run_id, [])
 
     def add(self, run_id: str, capsule_path: Path, *, run_id_known: bool = True) -> None:
         """Queue *run_id*, the directory name of the capsule at *capsule_path*.
@@ -165,25 +221,61 @@ class ExternalStores:
         wanted = {i: queued[i] for i in deleted if i in queued}
         for run_id in wanted:
             self._cleared.pop(run_id, None)  # an earlier delete of the same id
+            self._found.pop(run_id, None)
         runs = self._free(wanted) if wanted and self.present() else {}
         if not runs:
             return
-        lineage: set[str] = set()
-
-        def _lineage() -> bool:
-            lineage.update(self._purge_kuzu(sorted(runs)))
-            return True
-
-        self._try(KUZU_LINEAGE, _lineage)
-        self._mark(KUZU_LINEAGE, lineage, runs)
+        self._purge_lineage(KUZU_LINEAGE, self._purge_kuzu, runs)
+        self._asked = []
+        try:
+            self._purge_lineage(POSTGRES_LINEAGE, self._purge_postgres_lineage, runs)
+            self._purge_lineage(JANUSGRAPH_LINEAGE, self._purge_janusgraph, runs)
+        finally:  # an interrupt can end the wait after rows are already gone
+            self._audit_shared_lineage(runs)
         for run_id in runs:
             if self._try(POSTGRES_METADATA, lambda i=run_id: self._purge_metadata(i)):  # type: ignore[misc]
                 self._mark(POSTGRES_METADATA, [run_id], runs)
+
+    def _purge_lineage(
+        self, store: str, purge: Callable[[list[str]], set[str]], runs: dict[str, _Queued]
+    ) -> None:
+        """Remove all *runs* from one lineage *store*; *purge* returns those it cleared."""
+        cleared: set[str] = set()
+
+        def _all() -> bool:
+            cleared.update(purge(sorted(runs)))
+            return True
+
+        self._try(store, _all)
+        self._mark(store, cleared, runs)
 
     def _mark(self, store: str, cleared: Iterable[str], runs: dict[str, _Queued]) -> None:
         for run_id in cleared:
             if runs[run_id].run_id_known:
                 self._cleared.setdefault(run_id, []).append(store)
+
+    def _audit_shared_lineage(self, runs: Iterable[str]) -> None:
+        """One audit entry for each run that a shared lineage store was asked to remove.
+
+        A store under ``may_remain`` can have lost part of the run's rows all the same.
+        """
+        if not self._asked:
+            return
+        from novafabric.server.capsule_delete import audit_index_event  # noqa: PLC0415
+
+        for run_id in runs:
+            cleared = self._cleared.get(run_id, [])
+            audit_index_event(
+                False,
+                self._actor,
+                run_id,
+                {
+                    "scope": "shared_lineage",
+                    "cleared": [s for s in self._asked if s in cleared],
+                    "may_remain": [s for s in self._asked if s not in cleared],
+                    "via": "capsule_delete",
+                },
+            )
 
     def _free(self, runs: dict[str, _Queued]) -> dict[str, _Queued]:
         """The *runs* that nothing protects now. None when that cannot be told."""
@@ -207,11 +299,9 @@ class ExternalStores:
         }
         if len(free) < len(runs):
             log.warning(
-                "%d deleted run(s) keep their rows in %s and %s: a legal hold or WORM lock "
-                "may cover them, or the capsule is back",
+                "%d deleted run(s) keep their rows in the configured metadata and lineage "
+                "stores: a legal hold or WORM lock may cover them, or the capsule is back",
                 len(runs) - len(free),
-                POSTGRES_METADATA,
-                KUZU_LINEAGE,
             )
         return free
 
@@ -223,7 +313,7 @@ class ExternalStores:
         except Exception as exc:  # noqa: BLE001 — not_erased names the store instead
             self._failures[store] = self._failures.get(store, 0) + 1
             # The type only: a driver's message can carry the DSN or the statement.
-            log.warning("%s: nothing was removed (%s)", store, type(exc).__name__)
+            log.warning("%s: the run may still be there (%s)", store, type(exc).__name__)
             return False
         self._failures[store] = 0
         return cleared
@@ -286,3 +376,46 @@ class ExternalStores:
         if not found or any(path not in found for path in paths[1:]):
             return set()
         return set(run_ids) - refused
+
+    def _purge_postgres_lineage(self, run_ids: list[str]) -> set[str]:
+        """Remove the runs from each database; return those that none may still hold."""
+        dsns = postgres_lineage_dsns()
+        if not dsns or not _purges_shared_lineage():
+            return set()
+        from novafabric.lineage import _postgres_erase  # noqa: PLC0415
+
+        self._asked.append(POSTGRES_LINEAGE)
+        in_doubt: set[str] = set()
+        for dsn in dsns:
+            erased = _postgres_erase.forget_runs(
+                _bounded_dsn(dsn),
+                run_ids,
+                statement_timeout_ms=_LINEAGE_STATEMENT_TIMEOUT_MS,
+                lock_timeout_ms=_STATEMENT_TIMEOUT_MS,
+            )
+            in_doubt |= erased.in_doubt
+            if erased.has_metadata and not _is_metadata_database(dsn):
+                self._found.update((run_id, [POSTGRES_METADATA]) for run_id in run_ids)
+        # A copy was cleared, but where the registry itself is, no setting says.
+        if postgres_registry_selected() and not os.environ.get(
+            "NOVAFABRIC_POSTGRES_DSN", ""
+        ).strip():
+            return set()
+        return self._certain(POSTGRES_LINEAGE, run_ids, in_doubt)
+
+    def _purge_janusgraph(self, run_ids: list[str]) -> set[str]:
+        """Remove the runs from the graph; return those that it cannot still hold."""
+        url = janusgraph_url()
+        if not url or not _purges_shared_lineage():
+            return set()
+        from novafabric.lineage import _janusgraph_erase  # noqa: PLC0415
+
+        self._asked.append(JANUSGRAPH_LINEAGE)
+        in_doubt = _janusgraph_erase.forget_runs(url, run_ids, timeout_s=_JANUSGRAPH_TIMEOUT_S)
+        return self._certain(JANUSGRAPH_LINEAGE, run_ids, in_doubt)
+
+    @staticmethod
+    def _certain(store: str, run_ids: list[str], in_doubt: set[str]) -> set[str]:
+        if in_doubt:
+            log.warning("%s: %d run(s) may still have lineage there", store, len(in_doubt))
+        return set(run_ids) - in_doubt

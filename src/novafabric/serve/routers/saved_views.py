@@ -65,6 +65,7 @@ from typing import Any, Final, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from novafabric._command_line import nova_command
 from novafabric.serve.reports import MAX_LISTED_ROWS
 from novafabric.serve.shown_paths import full_paths, shown_path, shown_text
 
@@ -138,9 +139,10 @@ def dashboard_state(view: Any) -> tuple[dict[str, Any] | None, str | None]:
         elif pred.op == "!=" and pred.value is not None:
             terms.append(f"-{pred.dimension}:{_quote(pred.value)}")
         else:
+            command = nova_command("nova view run", view.view_id)
             return None, (
                 f"predicate '{pred.normalized()}' has no filter-bar form; "
-                f"run it with `nova view run {view.view_id}`"
+                f"run it with `{command}`"
             )
     sort = "newest"
     display = getattr(view, "display", None)
@@ -187,7 +189,7 @@ def build_saved_views_router(
             "view_hash": view_hash(view),
             "dashboard": state,
             "dashboard_unavailable_reason": reason,
-            "cli_equivalent": f"nova view run {view.view_id}",
+            "cli_equivalent": nova_command("nova view run", view.view_id),
         }
 
     @router.get(
@@ -281,7 +283,7 @@ def build_saved_views_router(
         audit_append(
             action="view_save",
             args={"view_id": view_id, "query": query, "overwrite": body.overwrite},
-            cli_equivalent=f"nova view show {view_id}",
+            cli_equivalent=nova_command("nova view show", view_id),
             actor_token_fp=actor_fp,
             resource=f"view:{view_id}",
         )
@@ -318,7 +320,7 @@ def build_saved_views_router(
         audit_append(
             action="view_delete",
             args={"view_id": view_id},
-            cli_equivalent=f"nova view rm {view_id}",
+            cli_equivalent=nova_command("nova view rm", view_id),
             actor_token_fp=actor_fp,
             resource=f"view:{view_id}",
         )

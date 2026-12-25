@@ -44,6 +44,8 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.capture.key_notice import Warn, credential_warning, log_warning
+from novafabric.registry.read_only import reading, stored_bytes
+from novafabric.registry.spec_diff import spec_field_diff
 from novafabric.registry.store import (
     get_connection,
     get_read_connection,
@@ -76,6 +78,10 @@ _NON_FINITE = (float("nan"), float("inf"), float("-inf"))
 
 class PromptNotFoundError(Exception):
     """No prompt version matches the requested ``prompt_id[@version]``."""
+
+
+class PromptTooLargeError(Exception):
+    """A stored prompt version is over the size the caller can take."""
 
 
 class PromptRegistrationError(Exception):
@@ -242,6 +248,11 @@ def _record_from_row(row: sqlite3.Row) -> dict[str, Any]:
             f"Prompt '{row['name']}@{row['version']}' failed its integrity check: the "
             "stored record is nested too deeply to read."
         ) from None
+    if not isinstance(record, dict):
+        raise PromptIntegrityError(
+            f"Prompt '{row['name']}@{row['version']}' failed its integrity check: the "
+            "stored record is not an object."
+        )
     record["status"] = row["status"]
     return record
 
@@ -438,46 +449,143 @@ def register_prompt_version(
         conn.close()
 
 
+def _open_to_read(db_path: Path | None) -> sqlite3.Connection:
+    conn = get_read_connection(db_path)
+    init_schema(conn)
+    return conn
+
+
+def split_prompt_ref(ref: str, *, require_version: bool = False) -> tuple[str, int | None]:
+    """Split ``<prompt_id>[@<version>]`` into ``(prompt_id, version)``.
+
+    Raises:
+        ValueError: the version is missing but required, or is not an integer.
+    """
+    if "@" not in ref:
+        if require_version:
+            raise ValueError(f"Invalid prompt ref {ref!r}: expected <prompt_id>@<version>")
+        return ref, None
+    prompt_id, _, raw_version = ref.rpartition("@")
+    try:
+        version = int(raw_version)
+    except ValueError:
+        raise ValueError(
+            f"Invalid prompt version {raw_version!r}: expected an integer"
+        ) from None
+    return prompt_id, version
+
+
+def _version_rowids(conn: sqlite3.Connection, prompt_id: str) -> list[tuple[int, int]]:
+    """``(version, rowid)`` of each managed version, ascending, without its content.
+
+    Raises:
+        PromptNotFoundError: there is none.
+    """
+    found: list[tuple[int, int]] = []
+    for rowid, version in conn.execute(
+        "SELECT rowid, version FROM assets WHERE name = ? AND asset_type = 'prompt'",
+        (prompt_id,),
+    ):
+        try:
+            found.append((int(version), rowid))
+        except (TypeError, ValueError):
+            continue  # not a managed version, as in _prompt_version_rows
+    if not found:
+        raise PromptNotFoundError(f"Prompt '{prompt_id}' not found.")
+    return sorted(found)
+
+
+def _read_version(conn: sqlite3.Connection, rowid: int) -> dict[str, Any] | None:
+    """One version record; ``None`` when it was unregistered since it was listed."""
+    row = conn.execute("SELECT * FROM assets WHERE rowid = ?", (rowid,)).fetchone()
+    return None if row is None else _record_from_row(row)
+
+
 def get_prompt_version(
     prompt_id: str,
     version: int | None = None,
     db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    most_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """Fetch one prompt version record (latest when ``version`` is None)."""
-    conn = get_read_connection(db_path)
-    init_schema(conn)
-    try:
-        rows = _prompt_version_rows(conn, prompt_id)
-        if not rows:
-            raise PromptNotFoundError(f"Prompt '{prompt_id}' not found.")
-        for v, row in reversed(rows):
-            if version is None or v == version:
-                record = _record_from_row(row)
+    """Fetch one prompt version record (latest when ``version`` is None).
+
+    Raises:
+        PromptTooLargeError: the stored record is over *most_bytes*. It is not read.
+    """
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        for found, rowid in reversed(_version_rowids(conn, prompt_id)):
+            if version is not None and found != version:
+                continue
+            if most_bytes is not None and stored_bytes(conn, "assets", rowid) > most_bytes:
+                raise PromptTooLargeError(
+                    f"Prompt '{prompt_id}@{found}' is over {most_bytes} bytes."
+                )
+            if (record := _read_version(conn, rowid)) is not None:
                 require_content_hash(record)
                 return record
         raise PromptNotFoundError(f"Prompt '{prompt_id}@{version}' not found.")
-    finally:
-        conn.close()
 
 
 def list_prompt_versions(
     prompt_id: str,
     status: str | None = None,
     db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> list[dict[str, Any]]:
     """All versions of one prompt, ascending; optional lifecycle filter."""
-    conn = get_read_connection(db_path)
-    init_schema(conn)
-    try:
-        rows = _prompt_version_rows(conn, prompt_id)
-        if not rows:
-            raise PromptNotFoundError(f"Prompt '{prompt_id}' not found.")
-        records = [_record_from_row(row) for _, row in rows]
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        records = [
+            record
+            for _, rowid in _version_rowids(conn, prompt_id)
+            if (record := _read_version(conn, rowid)) is not None
+        ]
         if status:
             records = [r for r in records if r["status"] == status]
         return records
-    finally:
-        conn.close()
+
+
+def first_prompt_versions(
+    prompt_id: str, conn: sqlite3.Connection, *, most: int, most_bytes: int
+) -> tuple[list[dict[str, Any]], bool]:
+    """The first versions of one prompt, ascending, and whether there are more.
+
+    At most *most* of them, and *most_bytes* of stored records together. No other
+    record is read.
+    """
+    rowids = _version_rowids(conn, prompt_id)
+    records: list[dict[str, Any]] = []
+    for _, rowid in rowids[:most]:
+        most_bytes -= stored_bytes(conn, "assets", rowid)
+        if most_bytes < 0:
+            break
+        if (record := _read_version(conn, rowid)) is not None:
+            records.append(record)
+    return records, len(records) < len(rowids)
+
+
+def prompt_body(record: dict[str, Any]) -> dict[str, Any]:
+    """The content of a version record that a diff compares."""
+    return {key: record[key] for key in ("template", "variables", "config")}
+
+
+def prompt_diff_record(
+    ref_a: str, ref_b: str, record_a: dict[str, Any], record_b: dict[str, Any]
+) -> dict[str, Any]:
+    """The field-level difference between two version records."""
+    added, removed, changed = spec_field_diff(
+        prompt_body(record_a), prompt_body(record_b), expand_lists=True
+    )
+    return {
+        "ref_a": ref_a,
+        "ref_b": ref_b,
+        "identical": not (added or removed or changed),
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+    }
 
 
 def list_prompts(

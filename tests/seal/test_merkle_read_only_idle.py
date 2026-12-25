@@ -210,8 +210,8 @@ class _CoarseClock:
 def coarse(monkeypatch: pytest.MonkeyPatch) -> _CoarseClock:
     clock, real = _CoarseClock(), _sqlite_snapshot._idle_state
 
-    def stamped(db: Path) -> object:
-        state = real(db)
+    def stamped(db: Path, limit: _sqlite_snapshot.CopyLimit) -> object:
+        state = real(db, limit)
         return state and state._replace(
             modified_ns=clock.file_time(), changed_ns=clock.file_time()
         )

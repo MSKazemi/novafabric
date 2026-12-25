@@ -6,7 +6,7 @@
  * scrolls sideways.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { gotoDashboard, mockApi, urlParam } from './fixtures/dashboard';
+import { RUNS, gotoDashboard, mockApi, runSearchPage, urlParam } from './fixtures/dashboard';
 
 const TOOLS = ['read_file', 'parse_table', 'send_email', 'write_report_with_a_rather_long_tool_name'];
 const capsule = (id: string) => ({
@@ -63,6 +63,66 @@ test('Back and Forward return to the run and the event, with focus', async ({ pa
   await expect(opened(page, 'run-001')).toBeVisible();
   await expect(selected(page)).toContainText('parse_table');
   await expect(events(page)).toBeFocused();
+});
+
+test.describe('a filter change while a failed event is read', () => {
+  const chip = (page: Page, name: string) =>
+    page.getByRole('group', { name: 'Run status' }).getByRole('button', { name, exact: true });
+  const hidden = (page: Page) => detail(page).getByText(/The current filter hides this run/);
+
+  test.beforeEach(async ({ page }) => {
+    // The server's answer per status: run-001 is an error, the others succeeded.
+    await page.route((url) => url.pathname === '/api/runs/search', (route) => {
+      const status = new URL(route.request().url()).searchParams.get('status');
+      const items = RUNS.filter((r) => !status || status === (r.run_id === 'run-001' ? 'error' : 'success'));
+      return route.fulfill({ json: runSearchPage({ items }) });
+    });
+    await gotoDashboard(page, 'tab=runs&run=run-001&view=events');
+    await events(page).getByRole('option', { name: /read_file/ }).click();
+    await page.getByRole('button', { name: 'Jump to first failure' }).click();
+    await expect.poll(() => urlParam(page, 'event')).toBe('tool:T3');
+    await expect(selected(page)).toContainText('send_email');
+  });
+
+  test('keeps the event when the run stays in the list, and through Back and Forward', async ({ page }) => {
+    await chip(page, 'error').click();
+    await expect(row(page, 2)).toHaveCount(0);
+    await expect(row(page, 1)).toBeVisible();
+    const reading = async (status: string | null) => {
+      await expect.poll(() => ['run', 'event', 'status'].map((k) => urlParam(page, k)))
+        .toEqual(['run-001', 'tool:T3', status]);
+      await expect(opened(page, 'run-001')).toBeVisible();
+      await expect(selected(page)).toContainText('send_email');
+      await expect(hidden(page)).toHaveCount(0);
+    };
+    await reading('error');
+    await page.goBack();
+    await expect(row(page, 2)).toBeVisible();
+    await reading(null);
+    await page.goForward();
+    await expect(row(page, 2)).toHaveCount(0);
+    await reading('error');
+  });
+
+  test('says that the filter hides the run, and keeps showing that run and event', async ({ page }) => {
+    await chip(page, 'success').click();
+    await expect(row(page, 1)).toHaveCount(0);
+    await expect(row(page, 2)).toBeVisible();
+    await expect(hidden(page)).toBeVisible();
+    await expect(opened(page, 'run-001')).toBeVisible();
+    await expect(selected(page)).toContainText('send_email');
+    expect([urlParam(page, 'run'), urlParam(page, 'event')]).toEqual(['run-001', 'tool:T3']);
+
+    await page.goBack();
+    await expect(row(page, 1)).toBeVisible();
+    await expect(hidden(page)).toHaveCount(0);
+    await expect(selected(page)).toContainText('send_email');
+
+    await page.goForward();
+    await expect(hidden(page)).toBeVisible();
+    await expect(selected(page)).toContainText('send_email');
+    expect(urlParam(page, 'status')).toBe('success');
+  });
 });
 
 test('keys through the events add one entry, and Back returns to the event chosen before', async ({ page }) => {
@@ -165,5 +225,35 @@ for (const width of [390, 320]) {
     await expect(detail(page).locator(':focus').or(detail(page).and(page.locator(':focus')))).toHaveCount(1);
     await page.goForward();
     await expect(row(page, 1)).toBeFocused();
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`Home opens the chosen run, and Back returns the focus to its button: ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoDashboard(page);
+    const open = (id: string) => page.getByRole('button', { name: new RegExp(`^Open run ${id},`) });
+
+    for (const [id, key] of [['run-002', 'Enter'], ['run-003', 'Space']] as const) {
+      await open(id).focus();
+      await page.keyboard.press(key);
+      await expect.poll(() => urlParam(page, 'run')).toBe(id);
+      await expect(opened(page, id)).toBeVisible();
+      await expect(page.getByRole('main')).toBeFocused();
+
+      await page.goBack();
+      await expect.poll(() => urlParam(page, 'run')).toBeNull();
+      await expect(open(id)).toBeFocused();
+
+      await page.goForward();
+      await expect(opened(page, id)).toBeVisible();
+      await page.goBack();
+      await expect(open(id)).toBeVisible();
+    }
+
+    await page.getByRole('button', { name: 'View all →' }).click();
+    await expect.poll(() => urlParam(page, 'tab')).toBe('runs');
+    expect(urlParam(page, 'run')).toBeNull();
+    await expect(detail(page).locator('header h2')).toHaveCount(0); // no run is chosen
   });
 }

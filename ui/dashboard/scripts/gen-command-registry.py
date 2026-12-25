@@ -28,7 +28,7 @@ from pathlib import Path
 
 import click
 
-from novafabric.cli.introspect import root_command, subcommands
+from novafabric.cli.introspect import walk_commands
 
 OUT = (
     Path(__file__).resolve().parent.parent
@@ -36,6 +36,9 @@ OUT = (
 )
 
 DOCS_PATH = "/docs/cli-reference/"
+
+# Options the CLI keeps only to refuse them (command, parameter): no form offers one.
+REFUSED_OPTIONS = {("nova rebuild-metadata-db", "data_dir")}
 
 # First token after `nova` -> journey bucket. NOTE: these 4 journeys group
 # commands INSIDE the Commands tab; they are unrelated to (and need not track)
@@ -140,7 +143,7 @@ def stringify_default(default) -> str | None:
 
 
 def make_field(p: click.Parameter) -> dict | None:
-    if p.name in {"help", "version"}:
+    if p.name == "help":
         return None
     kind = getattr(p, "param_type_name", "option")
     ftype = field_type(p)
@@ -187,6 +190,13 @@ def make_field(p: click.Parameter) -> dict | None:
     if getattr(p, "required", False):
         field["required"] = True
 
+    # A default-on flag is switched off by its second name (--no-x); without it a
+    # cleared checkbox would leave the option on.
+    if ftype == "toggle" and p.default is True:
+        off = next((o for o in p.secondary_opts if o.startswith("--")), None)
+        if off:
+            field["offFlag"] = off
+
     if ftype == "select":
         choices = choices_of(p) or []
         dv = stringify_default(p.default)
@@ -214,21 +224,22 @@ def _plain(text: str) -> str:
     return text.replace("\\[", "[")
 
 
-def walk(cmd, path: str, out: list) -> None:
-    children = subcommands(cmd)
-    if children is not None:
-        for name, sub in sorted(children.items()):
-            walk(sub, f"{path} {name}", out)
-        return
-    if getattr(cmd, "hidden", False):
-        return
+def describe(path: str, cmd) -> dict:
+    """The registry entry of one command."""
     fields = []
     for p in cmd.params:
+        if (path, p.name) in REFUSED_OPTIONS:
+            continue
         f = make_field(p)
         if f is not None:
             fields.append(f)
+    # An argument named like an option gets its own key: a form holds one value per key.
+    options = {f["key"] for f in fields if not f.get("positional")}
+    for f in fields:
+        if f.get("positional") and f["key"] in options:
+            f["key"] += "-argument"
     desc = _plain(cmd.help or cmd.short_help or "").strip().split("\n")[0]
-    out.append({
+    return {
         "id": path.replace(" ", "-"),
         "name": path,
         "journey": journey_for(path),
@@ -236,7 +247,7 @@ def walk(cmd, path: str, out: list) -> None:
         "fields": fields,
         "docsPath": DOCS_PATH,
         "generated": True,
-    })
+    }
 
 
 def _stock_hint(name: str) -> str:
@@ -250,7 +261,7 @@ def compact_field(field: dict) -> list:
     name = field["label"]
     extra = {
         k: field[k]
-        for k in ("type", "required", "argv", "defaultValue", "options")
+        for k in ("type", "required", "argv", "defaultValue", "options", "offFlag")
         if k in field and (k, field[k]) != ("type", "text")
     }
     hint = "" if field["hint"] == _stock_hint(name) else field["hint"]
@@ -276,8 +287,11 @@ def compact_command(command: dict) -> list:
 def expand_command(row: list) -> dict:
     """What ``expandCommands`` in ``compactCommands.ts`` makes of one row."""
     fields = []
+    names = {f[0] for f in row[3]}
     for name, hint, *extra in row[3]:
-        field = {"key": name.removeprefix("--"), "label": name, "type": "text"}
+        clash = f"--{name}" in names
+        key = f"{name}-argument" if clash else name.removeprefix("--")
+        field = {"key": key, "label": name, "type": "text"}
         field["hint"] = hint or _stock_hint(name)
         field |= {"flag": name} if name.startswith("--") else {"positional": True}
         fields.append(field | (extra[0] if extra else {}))
@@ -295,10 +309,9 @@ def expand_command(row: list) -> dict:
 
 def build_commands() -> list[dict]:
     """Every visible `nova` command in full, sorted by name."""
-    out: list = []
-    walk(root_command(), "nova", out)
-    out.sort(key=lambda r: r["name"])
-    return out
+    return sorted(
+        (describe(path, cmd) for path, cmd in walk_commands()), key=lambda r: r["name"]
+    )
 
 
 def render(commands: list[dict]) -> str:

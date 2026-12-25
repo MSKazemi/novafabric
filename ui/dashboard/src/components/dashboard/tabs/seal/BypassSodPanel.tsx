@@ -9,6 +9,7 @@ import { fmt } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -49,7 +50,13 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
     }
   }, [canSubmit, capsuleId, reason, durationHours, keyPem, certPem, targetEnv]);
 
-  const cliCmd = `nova seal bypass ${capsuleId.trim() || '<run_id>'} --duration ${durationHours}h --key admin.pem --cert admin.crt --target-env ${targetEnv} --reason "${reason || '<at least 50 characters>'}"`;
+  const cliCmd = novaCommand('nova seal bypass', {
+    args: [orPlaceholder(capsuleId.trim(), 'run_id')],
+    options: [
+      ['--duration', `${durationHours}h`], ['--key', 'admin.pem'], ['--cert', 'admin.crt'], ['--target-env', targetEnv],
+      ['--reason', reason || '<at least 50 characters>'],
+    ],
+  });
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">

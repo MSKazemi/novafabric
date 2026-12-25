@@ -30,8 +30,6 @@ import datetime
 import hashlib
 import json
 import os
-import re
-import shlex
 import shutil
 import zipfile
 from dataclasses import dataclass
@@ -50,22 +48,12 @@ from novafabric.cli.main import app as cli_app
 from novafabric.evidence.bundle import REQUIRED_CAPSULE_FILES
 from novafabric.evidence.signing import generate_keypair
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
+from serve._trust_commands import TEMPLATES, displayed_argv
 
 RUN_ID = "01HTRUSTBUNDLEVERIFY00000"
 SEALED_MEMBER = "outputs/stdout.txt"
 BUNDLE_MEMBER = f"run-capsule/{SEALED_MEMBER}"
 _ENV_DIRS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME")
-
-_CHECKS_TS = (
-    Path(__file__).resolve().parents[2]
-    / "ui"
-    / "dashboard"
-    / "src"
-    / "components"
-    / "dashboard"
-    / "trust"
-    / "checks.ts"
-)
 
 runner = CliRunner()
 
@@ -224,13 +212,7 @@ def _flip_byte(src: Path, dest: Path, member: str) -> None:
 
 def _displayed_json_command(capsule: Path) -> list[str]:
     """The Trust Center's ``verifyCommands().json`` for *capsule*, as CLI argv."""
-    ts = _CHECKS_TS.read_text(encoding="utf-8")
-    block = ts.split("export function verifyCommands", 1)[1].split("\n}\n", 1)[0]
-    found = dict(re.findall(r"^\s+(\w+): `(nova verify[^`]*)`,?$", block, flags=re.M))
-    assert "json" in found, found
-    argv = shlex.split(found["json"].replace("${dir}", shlex.quote(str(capsule))))
-    assert argv[0] == "nova", argv
-    return argv[1:]
+    return displayed_argv(TEMPLATES["json"], capsule)
 
 
 def _verify_zip(bundle: Path, *extra: str) -> Result:

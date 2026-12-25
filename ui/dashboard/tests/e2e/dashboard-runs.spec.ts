@@ -89,8 +89,9 @@ test.describe('error resilience (journey 7)', () => {
     await gotoDashboard(page, 'tab=runs');
 
     // Failure is surfaced, not swallowed — with a retry affordance.
-    await expect(page.getByText(/Error: index unavailable/)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+    const failed = page.getByRole('alert').filter({ hasText: 'Could not load the runs list' });
+    await expect(failed).toContainText('index unavailable');
+    await expect(failed.getByRole('button', { name: 'Retry' })).toBeVisible();
     // The shell itself survives: sidebar + breadcrumb still there.
     await expect(tabButton(page, 'Runs')).toHaveAttribute('aria-current', 'page');
 
@@ -99,13 +100,13 @@ test.describe('error resilience (journey 7)', () => {
     await revealTab(page, 'Registry');
     await tabButton(page, 'Registry').click();
     await expect(tabButton(page, 'Registry')).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByText(/Error: index unavailable/)).toHaveCount(0);
+    await expect(failed).toHaveCount(0);
     await expect.poll(() => urlParam(page, 'tab')).toBe('registry');
 
     // …and back again: the broken tab still renders its error, not a blank pane.
     await revealTab(page, 'Runs');
     await tabButton(page, 'Runs').click();
-    await expect(page.getByText(/Error: index unavailable/)).toBeVisible();
+    await expect(failed).toBeVisible();
   });
 
   test('a 500 on a secondary endpoint does not take the tab down', async ({ page }) => {
@@ -286,5 +287,68 @@ test.describe('an action that writes, and that the server did not carry out', ()
         await expect(page.locator(`[data-run-row="${RUN}"]`)).toBeVisible();
       });
     }
+  }
+});
+
+/** Lines the text of an element is drawn on (its text boxes, grouped by top edge). */
+const textLines = (el: Element) => {
+  const lines = new Set<number>();
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    // Text only for screen readers is laid out too, but nobody sees it on a line.
+    if (node.parentElement!.closest('.sr-only')) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    for (const r of range.getClientRects()) if (r.width > 1) lines.add(Math.round(r.top / 4));
+  }
+  return lines.size;
+};
+
+/** How far a field's placeholder is wider than the room for it, in px (0 or less: read in full). */
+const placeholderOverflow = (el: Element) => {
+  const input = el as HTMLInputElement;
+  const s = getComputedStyle(input);
+  const ctx = document.createElement('canvas').getContext('2d')!;
+  ctx.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+  return ctx.measureText(input.placeholder).width
+    - (input.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight));
+};
+
+test.describe('the header of the run list', () => {
+  for (const { width, height } of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    test(`at ${width}px: title, state and actions are not broken up, and the placeholders fit`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      // A long count and a stream that is not open: the widest usual header.
+      await mockApi(page, {
+        '/api/runs/search': { body: runSearchPage({ items: [makeRun(1)], nextCursor: 'c2', totalApprox: 12480 }) },
+      });
+      await gotoDashboard(page, 'tab=runs');
+      const main = page.getByRole('main');
+      const title = main.getByRole('heading', { name: /^Runs\s*\(1 of ~12480\)$/ });
+      const freshness = main.locator('[data-freshness]');
+      const age = freshness.getByText(/last updated/);
+      const capture = main.getByRole('button', { name: 'Capture new run' });
+      const refresh = main.getByRole('button', { name: '↻ refresh', exact: true });
+      await expect(age).toBeVisible();
+
+      for (const part of [title, freshness.getByRole('status'), age, capture, refresh]) {
+        expect(await part.evaluate(textLines), await part.innerText()).toBe(1);
+      }
+      expect(await freshness.evaluate(textLines)).toBeLessThanOrEqual(2);
+
+      const [t, f, c, r] = await Promise.all([title, freshness, capture, refresh].map(async (l) => (await l.boundingBox())!));
+      expect(f.y, 'the state is under the title').toBeGreaterThanOrEqual(t.y + t.height);
+      expect(Math.abs(f.x - t.x), 'and starts where the title starts').toBeLessThanOrEqual(1);
+      expect(Math.abs(c.y - r.y), 'the two actions are on one line').toBeLessThanOrEqual(1);
+
+      const search = main.getByRole('searchbox', { name: 'Search run_id or command' });
+      const filter = main.getByRole('combobox', { name: 'Filter runs' });
+      expect(await search.evaluate(placeholderOverflow)).toBeLessThanOrEqual(0);
+      expect(await filter.evaluate(placeholderOverflow)).toBeLessThanOrEqual(0);
+      // What the placeholders no longer say is text on the page and the fields' description.
+      await expect(main.getByText('status:error -model:gpt-4o')).toBeVisible();
+      await expect(search).toHaveAccessibleDescription(/Enter/);
+      await expect(filter).toHaveAccessibleDescription(/Enter.*status:error -model:gpt-4o/);
+    });
   }
 });

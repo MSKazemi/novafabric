@@ -39,6 +39,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from novafabric import _bounded_yaml
+from novafabric._command_line import nova_command
 from novafabric.query import (
     QueryExecutionError,
     QueryIndexError,
@@ -88,21 +89,21 @@ def _parse_query_document(text: str) -> dict[str, Any]:
 
 def _cli_equivalent(plan: QueryPlan) -> str:
     """Reconstruct the `nova query` invocation that would produce this plan."""
-    parts = ["nova", "query", "--select", _shq(", ".join(a.normalized() for a in plan.selects))]
-    if plan.where:
-        parts += ["--where", _shq(" AND ".join(p.normalized() for p in plan.where))]
-    if plan.group_by:
-        parts += ["--group-by", ",".join(plan.group_by)]
-    if plan.scope is not Scope.NODE:
-        parts += ["--scope", plan.scope.value]
-    if plan.since is not None:
-        parts += ["--since", plan.since]
-    if plan.until is not None:
-        parts += ["--until", plan.until]
-    parts += ["--limit", str(plan.limit)]
-    if plan.order_by.by:
-        parts += ["--order-by", _shq(f"{plan.order_by.by} {plan.order_by.direction}")]
-    return " ".join(parts)
+    where = " AND ".join(p.normalized() for p in plan.where)
+    order = f"{plan.order_by.by} {plan.order_by.direction}" if plan.order_by.by else None
+    return nova_command(
+        "nova query",
+        options=[
+            ("--select", ", ".join(a.normalized() for a in plan.selects)),
+            ("--where", where) if where else None,
+            ("--group-by", ",".join(plan.group_by)) if plan.group_by else None,
+            ("--scope", plan.scope.value) if plan.scope is not Scope.NODE else None,
+            ("--since", plan.since) if plan.since is not None else None,
+            ("--until", plan.until) if plan.until is not None else None,
+            ("--limit", str(plan.limit)),
+            ("--order-by", order) if order else None,
+        ],
+    )
 
 
 def capped_answer(result: dict[str, Any], limit: int) -> dict[str, Any]:
@@ -135,11 +136,6 @@ def capped_answer(result: dict[str, Any], limit: int) -> dict[str, Any]:
         "truncated": bool(result["truncated"]) or len(rows) > ROW_CAP,
         **({"truncated_reasons": reasons} if reasons else {}),
     }
-
-
-def _shq(value: str) -> str:
-    """Single-quote a value for display in a copy-as-CLI chip."""
-    return f"'{value}'"
 
 
 def build_query_panel_router(

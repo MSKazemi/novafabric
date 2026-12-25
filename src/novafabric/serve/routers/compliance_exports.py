@@ -325,7 +325,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "foia",
             "FOIA / public-records export (DRAFT)",
-            "nova export-foia <document.json> --json",
+            "nova export-foia --json <document.json>",
             [
                 _f("decision_ref", "Decision ref", required=True),
                 _f("record_index", "Record index (ordered refs)", "json"),
@@ -337,7 +337,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "whistleblower",
             "Whistleblower attestation (source-protecting)",
-            "nova export-whistleblower <document.json> --json",
+            "nova export-whistleblower --json <document.json>",
             [
                 _f("content_digest", "Content digest", required=True),
                 _f(
@@ -355,7 +355,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "election-disclosure",
             "Election content-provenance disclosure",
-            "nova export-election-disclosure <document.json> --json",
+            "nova export-election-disclosure --json <document.json>",
             [
                 _f("content_ref", "Content ref", required=True),
                 _f("provenance_receipt_ref", "Provenance receipt ref", required=True),
@@ -372,8 +372,8 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "transparency-register",
             "Algorithm-register record (DRAFT)",
-            "nova export-transparency-register <document.json> "
-            "--standard <atrs|amsterdam|helsinki> --json",
+            "nova export-transparency-register --json "
+            "--standard '<atrs|amsterdam|helsinki>' <document.json>",
             [
                 _f("capsule_root", "Capsule root digest", required=True),
                 _f("standard", "Register standard (atrs | amsterdam | helsinki)"),
@@ -387,7 +387,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "accessibility-claim",
             "Accessibility conformance claim (declared)",
-            "nova export-accessibility-claim <document.json> --json",
+            "nova export-accessibility-claim --json <document.json>",
             [
                 _f(
                     "declared_standard",
@@ -404,7 +404,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "citizen-explanation",
             "Citizen decision explanation",
-            "nova export-citizen-explanation <document.json> --json",
+            "nova export-citizen-explanation --json <document.json>",
             [
                 _f("decision_ref", "Decision ref", required=True),
                 _f(
@@ -423,7 +423,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "public-incident",
             "Public-interest incident summary (DRAFT)",
-            "nova export-public-incident <document.json> --json",
+            "nova export-public-incident --json <document.json>",
             [
                 _f("incident_ref", "Incident ref", required=True),
                 _f("public_summary", "Public summary (aggregate)"),
@@ -437,7 +437,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "public-annex-viii",
             "EU AI Act Annex VIII public-DB entry (DRAFT)",
-            "nova export-public-annex-viii <document.json> --json",
+            "nova export-public-annex-viii --json <document.json>",
             [
                 _f("capsule_root", "Capsule root digest", required=True),
                 _f("capsule_evidence", "Capsule evidence {field: ref}", "json"),
@@ -450,7 +450,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "public-disclosure",
             "Public-sector disclosure record (DRAFT)",
-            "nova export-public-disclosure <document.json> --json",
+            "nova export-public-disclosure --json <document.json>",
             [
                 _f("authority_ref", "Authority ref (declared)"),
                 _f("agent_ref", "Agent ref"),
@@ -466,7 +466,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "control-attestation",
             "Governance-control attestation pack",
-            "nova export-control-attestation <document.json> --json",
+            "nova export-control-attestation --json <document.json>",
             [
                 _f("capsule_root", "Capsule root digest", required=True),
                 _f("catalog", "Control catalog [{control_id, evidence_kind?}]", "json"),
@@ -481,7 +481,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "rai-scorecard",
             "Responsible-AI coverage scorecard",
-            "nova export-rai-scorecard <document.json> --json",
+            "nova export-rai-scorecard --json <document.json>",
             [
                 _f("evidence", "Evidence {dimension: [refs]}", "json"),
                 _f("not_applicable", "Not-applicable dimensions", "json"),
@@ -494,7 +494,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "part11",
             "21 CFR Part 11 electronic-records artifact",
-            "nova export-part11 <document.json> --json",
+            "nova export-part11 --json <document.json>",
             [
                 _f("capsule_root", "Capsule root digest", required=True),
                 _f("elements", "Elements {name: source_ref}", "json"),
@@ -507,7 +507,7 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
         _spec(
             "model-risk",
             "SR 26-2 / SR 11-7 model-risk evidence pack",
-            "nova export-model-risk <evidence.json> --json",
+            "nova export-model-risk --json <evidence.json>",
             [
                 _f("model_id", "Model id", required=True),
                 _f("development", "Development refs", "json"),

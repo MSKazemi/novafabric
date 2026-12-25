@@ -2,8 +2,9 @@
 // AdminTab.tsx (dashboard-modernization split).
 import { useCallback, useState } from 'react';
 import { api } from '../../../../lib/api';
-import { CliRefRow, Panel, SectionHeading } from './helpers';
+import { CliRefRow, Panel, RegistryDb, SectionHeading, WriteConfirmDialog } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand } from '../../../../lib/shell';
 
 export default function IngestCapsulePanel() {
   const inputClass =
@@ -16,25 +17,34 @@ export default function IngestCapsulePanel() {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  const handleIngest = useCallback(async (e: React.FormEvent) => {
+  const [confirming, setConfirming] = useState(false);
+  const id = runId.trim();
+
+  const askFirst = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!allMode && !runId.trim()) return;
+    if (allMode || id) setConfirming(true);
+  };
+
+  // The dialog closes when the request ends: until then the button it gives focus back to
+  // is disabled, and focus would be lost.
+  const handleIngest = useCallback(async () => {
     setLoading(true);
     setErr(null);
     setMsg(null);
     try {
-      const r = await api.ingestCapsule(allMode ? { all: true } : { run_id: runId.trim() });
+      const r = await api.ingestCapsule(allMode ? { all: true } : { run_id: id });
       if (allMode) {
         setMsg(`indexed ${r.indexed ?? 0} capsule(s)`);
       } else {
-        setMsg(`run ${runId.trim()} indexed ${r.is_new ? '(new)' : '(updated)'}`);
+        setMsg(`run ${id} indexed ${r.is_new ? '(new)' : '(updated)'}`);
       }
     } catch (e) {
       setErr((e as Error).message);
     } finally {
       setLoading(false);
+      setConfirming(false);
     }
-  }, [allMode, runId]);
+  }, [allMode, id]);
 
   return (
     <Panel>
@@ -43,7 +53,7 @@ export default function IngestCapsulePanel() {
         <p className="text-xs text-[var(--color-text-muted)]">
           Index capsule files into the runs metadata store — <code className="font-mono text-[10px]">nova ingest-capsule</code>
         </p>
-        <form onSubmit={handleIngest} className="space-y-3">
+        <form onSubmit={askFirst} className="space-y-3">
           <div>
             <label className={labelClass}>Run ID</label>
             <input
@@ -66,15 +76,40 @@ export default function IngestCapsulePanel() {
           </label>
           <button
             type="submit"
-            disabled={loading || (!allMode && !runId.trim())}
+            disabled={loading || (!allMode && !id)}
             className="text-xs font-mono px-3 py-1.5 rounded border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)] disabled:opacity-50 transition-colors"
           >
             {loading ? 'Ingesting…' : 'Ingest'}
           </button>
         </form>
+        {confirming && (
+          <WriteConfirmDialog
+            title={allMode ? 'Ingest all runs?' : 'Ingest run?'}
+            command={novaCommand('nova ingest-capsule', allMode ? { options: ['--all'] } : { args: [id] })}
+            changes={
+              <>
+                {allMode ? (
+                  <p>The server reads every capsule in its capsule folder and adds or updates its row in the runs index.</p>
+                ) : (
+                  <p>
+                    The row of run <code className="font-mono">{id}</code> in the runs index is added, or updated from
+                    its capsule.
+                  </p>
+                )}
+                <p>Capsule files are not changed.</p>
+              </>
+            }
+            writtenTo={<p><RegistryDb what="The runs index" /></p>}
+            confirmLabel="Ingest"
+            pending={loading}
+            onConfirm={handleIngest}
+            onCancel={() => setConfirming(false)}
+          />
+        )}
         {msg && <p className="text-xs text-[var(--color-status-success)] font-mono">{msg}</p>}
         {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
-        <CliRefRow cmd="nova ingest-capsule <run_id> | nova ingest-capsule --all" label="CLI reference" />
+        <CliRefRow cmd="nova ingest-capsule <run_id>" label="CLI reference" />
+        <CliRefRow cmd="nova ingest-capsule --all" label="CLI reference, all runs" />
       </div>
     </Panel>
   );

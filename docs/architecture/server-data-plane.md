@@ -2,7 +2,7 @@
 
 [Architecture, as built](README.md) › Server data plane
 
-> Verified against code on 2026-11-27.
+> Verified against code on 2026-11-27; request guards, the capsule store and server replay were added on 2026-12-24.
 
 This page covers three paths through the multi-user REST API (`nova server`,
 the `/v0` routes). All three are **experimental**, and the first two are **off
@@ -17,16 +17,60 @@ by default**.
 ![Server data plane: admission, budgets and keyset pages](../assets/architecture/server-data-plane.svg)
 
 ```mermaid
-flowchart LR
-    K["API key request"] --> B{"enforce_key_binding<br/>(opt-in, bound keys only)"}
+flowchart TD
+    C["request"] --> AU["verify_token<br/>API key, offline token,<br/>OIDC or local token"]
+    AU -->|invalid| U["401"]
+    AU -->|API key| B{"enforce_key_binding<br/>(opt-in, bound keys only)"}
     B -->|"workspace missing, or request names another"| F["403 + api_key.binding_refused audit"]
-    B -->|ok| RR["require_role"]
+    AU -->|other credential| BD["body limits<br/>(routes that read a body)"]
+    B -->|ok| BD
+    BD -->|"too large / server busy"| BX["413 / 503"]
+    BD --> RR["require_role"]
     RR -->|"POST /v0/capsules"| Q["enforce_storage_quota<br/>global + workspace + org"]
     Q -->|hard limit| Z["429 quota_exceeded"]
-    Q -->|"ok or soft"| W["write capsule, meter usage"]
-    RR -->|"GET /v0/capsules?cursor="| P["parse_cursor → query_runs(limit+1, after)"]
+    Q -->|"ok or soft"| W["CapsuleStore: filesystem or S3<br/>write capsule, meter usage"]
+    RR -->|"GET /v0/capsules?cursor="| P["parse_cursor, query_runs(limit+1, after)"]
     P --> PG["page + next_cursor"]
+    RR -->|"POST /v0/replays, mode mocked"| RP{"replays.allow_mocked<br/>and admin?"}
+    RP -->|no| RX["403"]
+    RP -->|yes| SB["recorded command runs<br/>in a bubblewrap sandbox"]
 ```
+
+## Before a route runs
+
+| Step | What happens | Code |
+|---|---|---|
+| Authentication | An API key is tried first. Then, when `offline_key_path` is configured, an offline Ed25519 service-account token; its revocations are read from the offline key's token file and from the server registry (`POST /v0/admin/offline-tokens/{token_id}/revoke`, `admin`). Then an OIDC token when OIDC is configured, else the local bearer token. | `server/auth.py:verify_token`, `server/offline_revocations.py` |
+| No authentication | `--insecure-no-auth` makes every request anonymous admin. A guard then checks `Host` and `Origin`, so that a web page in a local browser cannot use the API. | `server/browser_guard.py` |
+| Body bounds | For a route that reads a body, the credential is checked first. The body is then bounded per request (413; uploads have their own cap) and across all requests in hand (503 with `Retry-After`). | `server/admission.py`, `server/body_budget.py` |
+| Read bounds | Routes that load capsule files whole answer 413 over the limits of a shared `nova serve`. | `server/read_limits.py` |
+| Long-lived streams | An open stream re-checks its credential and role at an interval (`NOVA_SERVE_STREAM_RECHECK_SECONDS`, default 15, at most 30) and at once when a write in the same process changes who may do what. | `server/stream_recheck.py` |
+
+## Where the capsule bytes are
+
+Upload, list and get go through the `CapsuleStore` interface
+(`server/capsule_store.py`). The default is one directory per run under the
+server's capsule directory. `server.capsule_store.backend: s3` (experimental)
+selects an S3-compatible bucket; evidence export and seal verification then read a
+temporary copy that the store checked file by file and removes after the request
+(`server/capsule_lease.py`).
+
+Governed delete, score submission, replay, registration suggestions and usage
+reports work on the capsule directory only, so the server refuses them with
+another store (`server/deps.py:require_local_capsules`).
+
+## Replay on the server
+
+`POST /v0/replays` (`writer`) takes the modes `forensic`, `dry_run` and `mocked`.
+The first two run nothing. `mocked` runs the command recorded in the capsule on
+the server host, and a capsule is something a writer uploaded. It is therefore
+refused unless `replays.allow_mocked`
+(`NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED`) is set, and then needs `admin`. It runs
+only in a bubblewrap sandbox, with a fixed list of environment variables, reading
+only what the program needs; where it cannot be isolated, nothing runs. Job state
+is kept in `$NOVAFABRIC_HOME/jobs.db` (or `NOVAFABRIC_JOBS_DB`), which every
+worker shares (`server/routes/replays.py`, `jobs/store.py`). Server replay is
+**experimental**.
 
 ## Admission: API-key workspace binding
 

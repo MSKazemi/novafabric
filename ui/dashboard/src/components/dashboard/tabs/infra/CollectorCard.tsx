@@ -6,10 +6,13 @@ import { usePolling } from '../../../../lib/usePolling';
 import { collectorFreshnessText } from '../../../../lib/collectorFreshness';
 import { COLLECTOR_LIMIT } from '../../../../lib/metricLimits';
 import { BADGE_COLOR, StatRow } from './badges';
+import { DataStateBadge } from '../../triage/StateBadge';
+import { useAnswerOrder, useOutage } from '../../../../lib/useOutage';
+import { isRefusal } from '../../../../lib/freshness';
 
 type CollectorData = Awaited<ReturnType<typeof api.collectorStatus>>;
 
-export default function CollectorCard() {
+export default function CollectorCard({ serverReachable = true }: { serverReachable?: boolean } = {}) {
   const [data, setData] = useState<CollectorData | null>(null);
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
   const [loading, setLoading] = useState(false);
@@ -20,16 +23,23 @@ export default function CollectorCard() {
   // and when it follows a good read, the stats on screen are no longer current.
   const [pollError, setPollError] = useState<string | null>(null);
 
+  const inOrder = useAnswerOrder();
   const doFetch = () => {
+    const take = inOrder();
     setLoading(true);
     api.collectorStatus()
       .then((d) => {
+        if (!take()) return;
+        outage.answered();
         setData(d);
         setUnreachable(false);
         setPollError(null);
         setLastChecked(new Date());
       })
       .catch((e: unknown) => {
+        if (!take()) return;
+        // A refusal (403): what was shown before may no longer be read, so it goes.
+        if (isRefusal(e)) setData(null);
         if (e instanceof ServeApiError && e.status === 404) {
           setUnreachable(true);
           setPollError(null);
@@ -44,6 +54,12 @@ export default function CollectorCard() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { doFetch(); }, []);
   usePolling(doFetch, 5000);
+  const outage = useOutage(serverReachable, doFetch);
+  // Kept figures are stale after a failed check, or from before an outage: never "Detected".
+  const stale = data !== null && (pollError !== null || unreachable || outage.outdated);
+  const failedBecause = pollError
+    ?? (unreachable ? 'collector status is no longer reported by this server' : null)
+    ?? (serverReachable ? null : 'the server is unreachable');
 
   const freshness = data?.detected ? collectorFreshnessText(data.stale, data.age_seconds) : null;
 
@@ -117,7 +133,10 @@ export default function CollectorCard() {
 
       <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2.5 space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)]">Status</span>
+          <span className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)]">
+            Status
+            {stale && <DataStateBadge state="stale" />}
+          </span>
           {relativeTime && (
             <span className="text-[10px] text-[var(--color-text-faint)]">Last checked: {relativeTime}</span>
           )}
@@ -128,9 +147,9 @@ export default function CollectorCard() {
           expose a metrics endpoint. This card shows a status only when an external writer (your own
           tooling) keeps a JSON file up to date; a collector with no such writer reads as not detected.
         </p>
-        {data !== null && (pollError !== null || unreachable) && (
+        {data !== null && failedBecause !== null && (
           <p role="alert" className="text-[11px] text-[var(--color-status-failure)]">
-            The last check failed ({pollError ?? 'collector status is no longer reported by this server'}); the
+            The last check failed ({failedBecause}); the
             status below is from the last successful check{relativeTime ? ` (${relativeTime})` : ''}.
           </p>
         )}
@@ -148,7 +167,11 @@ export default function CollectorCard() {
           <p className="text-[11px] text-[var(--color-text-faint)]">Checking collector…</p>
         ) : data.detected ? (
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-            {freshness ? (
+            {stale ? (
+              <p className="col-span-2 text-[11px] font-medium text-[var(--color-status-pending)]">
+                Unknown — detected at the last successful check; the values are from then.
+              </p>
+            ) : freshness ? (
               <p className="col-span-2 text-[11px] font-medium text-[var(--color-status-pending)]">
                 {freshness}
               </p>
@@ -171,7 +194,9 @@ export default function CollectorCard() {
           <div className="space-y-2">
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[var(--color-status-pending)]" />
-              <span className="text-[11px] text-[var(--color-status-pending)] font-medium">Collector not detected</span>
+              <span className="text-[11px] text-[var(--color-status-pending)] font-medium">
+                {stale ? 'Unknown — not detected at the last successful check' : 'Collector not detected'}
+              </span>
             </div>
             <p className="text-[11px] text-[var(--color-text-faint)] leading-relaxed">
               No health file was found. To show a status, have your own tooling write a JSON object

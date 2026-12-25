@@ -237,6 +237,25 @@ for (const width of WIDTHS) {
   }
 }
 
+test('copying nova support-bundle while disconnected takes only the command and sends nothing', async ({ page }) => {
+  await setCell(page, 1440, 'light');
+  const server = await mockServer(page);
+  server.mode = 'gone';
+  await page.goto('/dashboard');
+  const field = page.getByLabel('Session token');
+  await expect(field).toBeVisible();
+  await field.fill(TOKEN);
+  await connectButton(page).press('Enter');
+  await expect(help(page)).toContainText('The dashboard is not connected');
+
+  const sent: string[] = [];
+  page.on('request', (r) => sent.push(`${r.method()} ${r.url()}`));
+  const copy = help(page).getByRole('button', { name: 'Copy nova support-bundle', exact: true });
+  await tabTo(page, copy, 'help: Copy nova support-bundle');
+  await copyTwice(page, copy, 'nova support-bundle');
+  expect(sent).toEqual([]);
+});
+
 test('reduced motion: the connect screen and its help do not animate', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const server = await mockServer(page);

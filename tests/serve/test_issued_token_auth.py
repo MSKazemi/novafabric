@@ -232,3 +232,13 @@ class TestAuditTrail:
         issued = [e for e in entries if e.get("action") == "issue_token"]
         assert issued, entries
         assert all("--label" not in (e.get("cli_equivalent") or "") for e in issued)
+
+    def test_a_revoke_cites_no_command(self, client: TestClient) -> None:
+        """`nova server revoke-token` takes a `nova server` token id, not this fingerprint."""
+        _, fingerprint = _issue(client)
+        client.delete(f"/api/admin/tokens/{fingerprint}", headers=_auth(SERVER_TOKEN))
+        body = client.get("/api/audit", headers=_auth(SERVER_TOKEN)).json()
+        entries = body.get("entries", body.get("events", []))
+        (revoked,) = [e for e in entries if e.get("action") == "revoke_token"]
+        assert revoked["args"] == {"fingerprint": fingerprint}
+        assert revoked["cli_equivalent"] == ""

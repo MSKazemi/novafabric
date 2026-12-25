@@ -131,6 +131,33 @@ class TestFlushJwksCacheEndpoint:
         assert data["ok"] is True
         assert "note" in data
 
+    def test_the_note_says_nothing_was_cleared(self, client: TestClient) -> None:
+        """`nova serve` checks no OIDC tokens, so it holds no JWKS cache to clear."""
+        r = client.post("/api/admin/flush-jwks-cache", headers=AUTH_HEADERS)
+        assert r.status_code == 200
+        assert set(r.json()) == {"ok", "note"}
+        note = r.json()["note"]
+        assert note.startswith("Nothing was cleared")
+        assert "nova server flush-jwks-cache --server <url>" in note
+        assert "cache cleared" not in note
+
+    def test_a_flush_that_cannot_run_names_no_server(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The route contacts no server, so a failure says nothing about one."""
+        import novafabric.server.auth as server_auth  # noqa: PLC0415
+
+        def broken() -> None:
+            raise RuntimeError("no cache here")
+
+        monkeypatch.setattr(server_auth, "flush_jwks_cache", broken)
+        r = client.post("/api/admin/flush-jwks-cache", headers=AUTH_HEADERS)
+        assert r.status_code == 200
+        assert set(r.json()) == {"ok", "note"}
+        assert r.json()["ok"] is False
+        assert r.json()["note"].startswith("Nothing was cleared")
+        assert "may not be running" not in r.json()["note"]
+
     def test_flush_jwks_cache_requires_auth(self, client: TestClient) -> None:
         """Missing token should return 401."""
         r = client.post("/api/admin/flush-jwks-cache", headers=H)

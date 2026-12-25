@@ -16,6 +16,7 @@ import {
 import { QUIET_TEXT_ON_TINT } from '../../lib/quietText';
 import { WINDOW_ABOVE, uniqueKeys } from './rowFind';
 import { loadedCount, type TracePart } from './tracePart';
+import StatusMark from '../ui/primitives/StatusMark';
 import WindowedRows from './WindowedRows';
 import { callOutcome, durationText, recordedDuration } from './callFacts';
 
@@ -369,12 +370,10 @@ function SpanRow({
         ) : (
           <span className="w-3 shrink-0" />
         )}
-        {/* Outcome dot */}
-        <span
-          className={clsx(
-            'w-1.5 h-1.5 rounded-full shrink-0',
-            unknown ? 'bg-[var(--color-text-faint)]' : ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
-          )}
+        {/* A selectable row's button already names the outcome. */}
+        <StatusMark
+          tone={unknown ? 'neutral' : ok ? 'success' : 'failure'}
+          label={selectable ? undefined : `Outcome: ${unknown ? 'unknown' : ok ? 'ok' : 'failed'}`}
         />
         {selectable ? (
           <button

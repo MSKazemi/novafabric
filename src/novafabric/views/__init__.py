@@ -19,6 +19,7 @@ from novafabric.views.model import (
     SavedView,
     SortKey,
     view_hash,
+    view_summary,
 )
 from novafabric.views.store import (
     count_view_files,
@@ -47,4 +48,5 @@ __all__ = [
     "save_view",
     "slugify_view_name",
     "view_hash",
+    "view_summary",
 ]

@@ -33,6 +33,7 @@ RASTER = (
 #: Raster images somebody has looked at, by content. Look for a token before adding one.
 REVIEWED_IMAGES = {
     "docs/assets/social-preview.png": "cc8827024ea958cced43df298e8fd0f314bee3e1d0cf1777e8e5ea32f936e778",
+    "integrations/claude-plugin/.claude-plugin/icon.png": "a62ffc54a19fbea605ab03e434d8ccaf5d09ae2905981d83e676bb6bed6cfa47",
 }
 
 # ``secrets.token_urlsafe(32)``, which makes the token of both servers, a ticket, a page

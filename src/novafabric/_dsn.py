@@ -352,6 +352,90 @@ def _quote(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+#: What ends a user name, or shows that there is none.
+_USER_END = re.compile(r"[/@:\s]")
+#: What follows ``host:`` in a web URL that has no user info.
+_PORT = re.compile(r"""[0-9]{1,5}(?=[/?#\s:,'")]|\Z)""")
+_WEB_SCHEMES = ("http", "https", "ws", "wss")
+
+
+def url_credential_spans(text: str, *, cut: bool = False) -> list[tuple[int, int]]:
+    """Where the password, or lone web token, of each URL in *text* is.
+
+    For a record that must not keep one. It also reads ``scheme:/``, what a path makes
+    of a URL. A password may hold anything, a quote, a space or a newline, so it is
+    taken to run to the last ``@`` of *text*: too much rather than too little. *cut* says
+    that *text* was cut off, so a password whose ``@`` is gone runs to the end.
+
+    One pass, with no search that starts over: the time grows with the length of *text*.
+    """
+    spans: list[tuple[int, int]] = []
+    last_at = text.rfind("@")
+    if last_at < 0 and not cut:
+        return spans
+    done = 0
+    pos = 0
+    while (at := text.find(":/", pos)) >= 0:
+        pos = at + 2
+        if at < 2 or text[at - 1] not in _SCHEME_CHARS or text[at - 2] not in _SCHEME_CHARS:
+            continue  # ``C:/`` is a drive, not a scheme
+        start = at + 2 + text.startswith("/", at + 2)
+        if start < done or text.startswith(("/", "["), start):
+            continue
+        end = _USER_END.search(text, start)
+        if end is None:
+            continue
+        web = text[max(0, at - 5) : at].lower().endswith(_WEB_SCHEMES)
+        if end[0] == "@":
+            further = _USER_END.search(text, end.end())  # ``user@domain:password@``
+            if further is not None and further[0] == ":" and last_at > further.start():
+                end = further
+            elif web:  # a user name alone, over http(s), is often a token
+                slash = text.find("/", start)
+                secret_end = text.rfind("@", start, slash if slash >= 0 else len(text))
+                spans.append((start, secret_end))
+                done = secret_end
+                continue
+        if end[0] != ":" or (web and _PORT.match(text, end.end())):
+            continue
+        secret = end.end()
+        secret_end = last_at if last_at >= secret else (len(text) if cut else secret)
+        if secret_end > secret:
+            spans.append((secret, secret_end))
+            done = secret_end
+    return spans
+
+
+_PASSWORD_KEY = re.compile(r"(?i)(?<![A-Za-z0-9])(?:password|passwd|pwd)[ \t]*=[ \t]*")
+
+
+def password_keyword_spans(text: str, *, cut: bool = False) -> list[tuple[int, int]]:
+    """Where each ``password=…;`` value of *text* is, spaces and newlines included.
+
+    As in an ODBC connection string. A quoted or braced value is left to the line rules,
+    which know where it ends. *cut* says that *text* was cut off, so a value without
+    its ``;`` runs to the end.
+    """
+    spans: list[tuple[int, int]] = []
+    done = 0
+    semicolon = -1
+    for found in _PASSWORD_KEY.finditer(text):
+        start = found.end()
+        if start < done or text.startswith(("'", '"', "{", "["), start):
+            continue
+        if semicolon < start:
+            semicolon = text.find(";", start)
+            if semicolon < 0:
+                semicolon = len(text)
+        if semicolon == len(text) and not cut:
+            break
+        if semicolon > start:
+            spans.append((start, semicolon))
+            done = semicolon
+    return spans
+
+
 def redact_url_credentials(url: str | None) -> str:
     """A broker URL (or comma-separated list) without its credentials, for a log.
 

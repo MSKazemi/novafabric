@@ -267,7 +267,8 @@ describe('DashboardsView', () => {
     renderView();
     const toggle = await screen.findByRole('button', { name: 'Show as table' });
     await user.click(toggle);
-    expect(screen.getByRole('button', { name: 'Show chart' })).toHaveAttribute('aria-pressed', 'true');
+    // The name says the action, so the button is no toggle: a pressed "Show chart" says the opposite.
+    expect(screen.getByRole('button', { name: 'Show chart' })).not.toHaveAttribute('aria-pressed');
     expect(screen.getByRole('table')).toBeInTheDocument();
   });
 
@@ -300,8 +301,8 @@ describe('DashboardsView', () => {
     mocks.getWidgetData.mockRejectedValueOnce(new mocks.ServeApiError(500, 'index broke'));
     renderView();
     const error = await screen.findByTestId('widget-error');
-    expect(error).toHaveAttribute('role', 'alert');
-    expect(within(error).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(within(error).getByRole('alert')).toHaveTextContent('Could not load this widget');
+    expect(within(error).getByRole('button', { name: 'Retry loading this widget' })).toBeInTheDocument();
   });
 
   it('downloads the verbatim dashboard file named after its id', async () => {

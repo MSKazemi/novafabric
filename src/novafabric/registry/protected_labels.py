@@ -54,6 +54,7 @@ import logging
 import os
 import sqlite3
 import stat
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,7 @@ from novafabric.registry.labels import (
     LabelTargetNotFoundError,
     ReservedLabelError,
 )
+from novafabric.registry.read_only import RowLimit, reading, stored_rows
 from novafabric.registry.signers import (
     InvalidSignatureError,
     SignerTrustList,
@@ -263,6 +265,24 @@ def _lock_for_write(conn: sqlite3.Connection) -> None:
     conn.execute("BEGIN IMMEDIATE")
 
 
+def _records(
+    conn: sqlite3.Connection,
+    table: str,
+    which: str,
+    params: list[str],
+    limit: RowLimit | None,
+    record: Callable[[sqlite3.Connection, sqlite3.Row, RowLimit | None], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The *record* of each row, up to *limit*. One without all its approvals is left out."""
+    records = []
+    for row in stored_rows(conn, table, which, tuple(params), limit):
+        found = record(conn, row, limit)
+        if limit is not None and limit.is_full:
+            break
+        records.append(found)
+    return records
+
+
 def _open(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
     conn = _labels._open(db_path, read=read)
     ensure_protected_schema(conn)
@@ -328,7 +348,9 @@ def _config_record(row: sqlite3.Row) -> dict[str, Any]:
     ).model_dump(mode="json", exclude_none=True)
 
 
-def _move_record(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+def _move_record(
+    conn: sqlite3.Connection, row: sqlite3.Row, limit: RowLimit | None = None
+) -> dict[str, Any]:
     approvals = [
         {
             "approver": a["approver"],
@@ -338,10 +360,13 @@ def _move_record(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
             "approver_signature": a["approver_sig"],
             "note": a["note"],
         }
-        for a in conn.execute(
-            "SELECT * FROM asset_label_move_approvals WHERE move_id = ? "
-            "ORDER BY approved_at, rowid",
+        for a in stored_rows(
+            conn,
+            "asset_label_move_approvals",
+            "WHERE move_id = ? ORDER BY approved_at, rowid",
             (row["move_id"],),
+            limit,
+            every_row=True,
         )
     ]
     record = PendingLabelMove(
@@ -531,27 +556,27 @@ def get_protection(
 
 
 def list_protections(
-    asset_name: str, *, db_path: Path | None = None
+    asset_name: str,
+    label: str | None = None,
+    *,
+    db_path: Path | None = None,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
 ) -> list[dict[str, Any]]:
-    """Current protection config per label (projection of newest events)."""
-    conn = _open(db_path, read=True)
-    try:
-        names = [
-            r["label"]
-            for r in conn.execute(
-                "SELECT DISTINCT label FROM asset_label_protection "
-                "WHERE asset_name = ? ORDER BY label",
-                (asset_name,),
-            )
-        ]
-        records = []
-        for name in names:
-            row = _protection_row(conn, asset_name, name)
-            assert row is not None  # DISTINCT guarantees at least one row
-            records.append(_config_record(row))
-        return records
-    finally:
-        conn.close()
+    """Current protection config per label (projection of newest events).
+
+    *label* gives that one only, and *limit* the first ones.
+    """
+    with reading(conn, lambda: _open(db_path, read=True)) as conn:
+        which = (
+            "WHERE asset_name = ? AND label = COALESCE(?, label) AND rowid = ("
+            "SELECT newest.rowid FROM asset_label_protection AS newest "
+            "WHERE newest.asset_name = asset_label_protection.asset_name "
+            "AND newest.label = asset_label_protection.label "
+            "ORDER BY newest.created_at DESC, newest.rowid DESC LIMIT 1) ORDER BY label"
+        )
+        rows = stored_rows(conn, "asset_label_protection", which, (asset_name, label), limit)
+        return [_config_record(row) for row in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -631,7 +656,9 @@ def protection_approval_payload(
     )
 
 
-def _change_record(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+def _change_record(
+    conn: sqlite3.Connection, row: sqlite3.Row, limit: RowLimit | None = None
+) -> dict[str, Any]:
     approvals = [
         {
             "approver": a["approver"],
@@ -641,10 +668,13 @@ def _change_record(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]
             "approver_signature": a["approver_sig"],
             "note": a["note"],
         }
-        for a in conn.execute(
-            "SELECT * FROM asset_label_protection_change_approvals WHERE change_id = ? "
-            "ORDER BY approved_at, rowid",
+        for a in stored_rows(
+            conn,
+            "asset_label_protection_change_approvals",
+            "WHERE change_id = ? ORDER BY approved_at, rowid",
             (row["change_id"],),
+            limit,
+            every_row=True,
         )
     ]
     return {
@@ -1047,20 +1077,20 @@ def list_protection_changes(
     label: str | None = None,
     *,
     db_path: Path | None = None,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
 ) -> list[dict[str, Any]]:
     """Protection-change records for an asset (newest first), optionally one label."""
-    conn = _open(db_path, read=True)
-    try:
-        query = "SELECT * FROM asset_label_protection_changes WHERE asset_name = ?"
-        params: list[str] = [asset_name]
+    with reading(conn, lambda: _open(db_path, read=True)) as conn:
+        which = "WHERE asset_name = ?"
+        params = [asset_name]
         if label is not None:
             validate_label_name(label)
-            query += " AND label = ?"
+            which += " AND label = ?"
             params.append(label)
-        query += " ORDER BY proposed_at DESC, rowid DESC"
-        return [_change_record(conn, r) for r in conn.execute(query, params).fetchall()]
-    finally:
-        conn.close()
+        which += " ORDER BY proposed_at DESC, rowid DESC"
+        table = "asset_label_protection_changes"
+        return _records(conn, table, which, params, limit, _change_record)
 
 
 # ---------------------------------------------------------------------------
@@ -1634,25 +1664,24 @@ def list_moves(
     *,
     state: str | None = None,
     db_path: Path | None = None,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
 ) -> list[dict[str, Any]]:
     """Pending-move records for an asset (newest first), optionally filtered."""
-    conn = _open(db_path, read=True)
-    try:
-        query = "SELECT * FROM asset_label_pending_moves WHERE asset_name = ?"
-        params: list[str] = [asset_name]
+    with reading(conn, lambda: _open(db_path, read=True)) as conn:
+        which = "WHERE asset_name = ?"
+        params = [asset_name]
         if label is not None:
             validate_label_name(label)
-            query += " AND label = ?"
+            which += " AND label = ?"
             params.append(label)
         if state is not None:
-            query += " AND state = ?"
+            which += " AND state = ?"
             params.append(state)
-        query += " ORDER BY proposed_at DESC, rowid DESC"
-        return [
-            _move_record(conn, row) for row in conn.execute(query, params).fetchall()
-        ]
-    finally:
-        conn.close()
+        which += " ORDER BY proposed_at DESC, rowid DESC"
+        return _records(
+            conn, "asset_label_pending_moves", which, params, limit, _move_record
+        )
 
 
 def label_status(
@@ -1660,19 +1689,20 @@ def label_status(
     label: str | None = None,
     *,
     db_path: Path | None = None,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
 ) -> dict[str, Any]:
-    """Protection config, current pointers, pending moves and protection changes."""
-    protections = list_protections(asset_name, db_path=db_path)
-    pointers = _labels.list_labels(asset_name, db_path=db_path)
-    moves = list_moves(asset_name, label, db_path=db_path)
-    changes = list_protection_changes(asset_name, label, db_path=db_path)
-    if label is not None:
-        protections = [p for p in protections if p["label"] == label]
-        pointers = [p for p in pointers if p["label"] == label]
-    return {
-        "asset_name": asset_name,
-        "protections": protections,
-        "pointers": pointers,
-        "pending_moves": moves,
-        "protection_changes": changes,
-    }
+    """Protection config, current pointers, pending moves and protection changes.
+
+    *limit* is for the rows of each of the four lists, and the size of them all.
+    """
+    with reading(conn, lambda: _open(db_path, read=True)) as conn:
+        return {
+            "asset_name": asset_name,
+            "protections": list_protections(asset_name, label, conn=conn, limit=limit),
+            "pointers": _labels.list_labels(asset_name, label, conn=conn, limit=limit),
+            "pending_moves": list_moves(asset_name, label, conn=conn, limit=limit),
+            "protection_changes": list_protection_changes(
+                asset_name, label, conn=conn, limit=limit
+            ),
+        }

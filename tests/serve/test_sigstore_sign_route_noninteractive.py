@@ -246,7 +246,7 @@ def _assert_refused_without_signing_in(response: Any, fake: _Sigstore, home: Pat
     detail = response.json()["detail"]
     for part in (
         "ambient OIDC credential", "nothing was signed",
-        f"nova seal sign <capsule_dir>/capsule.yaml --backend sigstore --capsule-id {RUN}",
+        f"nova seal sign '<capsule_dir>/capsule.yaml' --backend sigstore --capsule-id {RUN}",
     ):
         assert part in detail
     assert fake.calls == ["detect_credential"]  # no Sigstore request, no sign-in

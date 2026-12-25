@@ -722,9 +722,49 @@ def _git(cwd: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
+def _plugin_sources(repo: Path) -> list[str]:
+    """The in-tree source directories the marketplace lists; "" is the whole repository.
+
+    Only used to choose what to check out. Every problem with the file or its entries is
+    reported by :func:`marketplace_problems`.
+    """
+    try:
+        data = json.loads((repo / ".claude-plugin" / "marketplace.json").read_text("utf-8"))
+        sources = [entry.get("source") for entry in data["plugins"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    return [
+        source.removeprefix("./").strip("/")
+        for source in sources
+        if isinstance(source, str) and ".." not in Path(source).parts
+    ]
+
+
+def _clone_plugin_files(repo: Path, dest: Path) -> None:
+    """Clone *repo*'s committed HEAD, checking out only what the plugin checks read.
+
+    That is the marketplace directory and each plugin's source directory, so the other
+    files' contents are neither sent nor written. Measured 2026-12-25 at load 40: 1.3 s,
+    against 18 s for a full ``--depth 1`` clone, which passed its 120 s limit inside a
+    push gate.
+    """
+    _git(
+        repo.parent,
+        "clone", "-q", "--template=", "--depth", "1", "--no-checkout", "--filter=blob:none",
+        # ``-c name`` alone sets it to true.
+        "--upload-pack", "git -c uploadpack.allowFilter upload-pack",
+        repo.as_uri(), str(dest),
+    )  # fmt: skip
+    _git(dest, "sparse-checkout", "set", "--no-cone", "/.claude-plugin/")
+    _git(dest, "checkout", "-q")
+    patterns = [f"/{source}/" if source else "/*" for source in _plugin_sources(dest)]
+    if patterns:
+        _git(dest, "sparse-checkout", "add", *patterns)
+
+
 def clean_clone_problems(repo: Path, dest: Path) -> list[str]:
     """Clone *repo*'s committed HEAD into *dest*; the problems the clone's plugins have."""
-    _git(repo.parent, "clone", "-q", "--template=", "--depth", "1", repo.as_uri(), str(dest))
+    _clone_plugin_files(repo, dest)
     problems = marketplace_problems(dest)
     if problems:
         return problems
@@ -784,3 +824,36 @@ def test_a_file_present_only_in_the_working_tree_is_caught(
     assert marketplace_problems(repo) == [], "the working tree alone looks fine"
     problems = clean_clone_problems(repo, tmp_path / "clone")
     assert any(expected in p for p in problems), problems
+
+
+def _files_under(root: Path, *tops: str) -> set[str]:
+    return {
+        p.relative_to(root).as_posix()
+        for top in tops
+        for p in (root / top).rglob("*")
+        if p.is_file()
+    }
+
+
+@needs_git_checkout
+def test_the_clone_holds_every_committed_marketplace_and_plugin_file(tmp_path: Path) -> None:
+    """The narrow checkout must not leave out a file the checks would have read."""
+    clone = tmp_path / "clone"
+    _clone_plugin_files(REPO, clone)
+    tops = [".claude-plugin", *_plugin_sources(clone)]
+    committed = set(_git(REPO, "ls-tree", "-r", "--name-only", "HEAD", "--", *tops).splitlines())
+    assert "integrations/claude-plugin/.claude-plugin/plugin.json" in committed
+    assert _files_under(clone, *tops) == committed
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_committed_hook_is_caught_in_the_clone(tmp_path: Path) -> None:
+    repo = _fixture_repo(tmp_path)
+    hook = repo / "plugins" / "demo" / "hooks" / "hooks.json"
+    hook.parent.mkdir()
+    hook.write_text("{}", encoding="utf-8")
+    _git(repo, "add", "-A")
+    tree = _git(repo, "write-tree")
+    _git(repo, "update-ref", "refs/heads/main", _git(repo, "commit-tree", tree, "-m", "hook"))
+    problems = clean_clone_problems(repo, tmp_path / "clone")
+    assert any("'hooks'" in p for p in problems), problems

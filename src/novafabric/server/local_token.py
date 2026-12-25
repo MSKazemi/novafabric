@@ -19,7 +19,7 @@ from typing import Final
 
 from novafabric._paths import server_token_path
 from novafabric._safe_path import write_private_file
-from novafabric._token_env import read_token_env
+from novafabric._token_env import UnusableTokenError, check_header_token, read_token_env
 
 _log = logging.getLogger(__name__)
 
@@ -45,22 +45,26 @@ def token_fingerprint(token: str) -> str:
 
 
 def _stored_token(path: Path) -> str | None:
-    """The token stored at *path*: ``None`` if absent, ``""`` if empty or unreadable.
+    """The token stored at *path*: ``None`` if absent, ``""`` if the file is blank.
 
-    An unreadable or non-UTF-8 file is logged and treated as holding no token,
-    never left to escape as a traceback at server start.
+    Raises :class:`UnusableTokenError` when the file cannot be read, is not UTF-8 or holds
+    what no HTTP header can carry. A token made up in its place would be on no disk, would
+    differ between worker processes and would not be the one the operator reads in the file.
     """
     try:
-        return path.read_text(encoding="utf-8").strip()
+        return check_header_token(path.read_text(encoding="utf-8").strip(), str(path))
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as exc:
-        _log.warning(
-            "cannot read the local server token file %s (%s); using a fresh token",
-            path,
-            type(exc).__name__,
-        )
-        return ""
+    except UnusableTokenError:
+        reason = "holds a character an HTTP header cannot carry"
+    except UnicodeDecodeError:
+        reason = "is not UTF-8 text"
+    except OSError as exc:
+        reason = f"cannot be read ({type(exc).__name__})"
+    raise UnusableTokenError(
+        f"the server token file {path} {reason} (the content is not shown); "
+        f"delete it, or set {TOKEN_ENV}"
+    )
 
 
 def generate_token() -> str:
@@ -71,7 +75,7 @@ def generate_token() -> str:
     2. Existing .server-token file — survives process restarts.
     3. Fresh cryptographically-random token.
     """
-    env_token = read_token_env(TOKEN_ENV)
+    env_token = read_token_env(TOKEN_ENV, header=True)
     if env_token:
         return env_token
     stored = _stored_token(server_token_path())
@@ -124,10 +128,11 @@ def ensure_local_token() -> tuple[str, Path]:
     Returns ``(token, token_file_path)``. The file is created if absent, and
     rewritten if it is empty, so an operator on the same machine can always
     recover the token the server accepts without restarting the server. A file
-    that exists but cannot be read is left untouched.
+    whose token cannot be used raises :class:`UnusableTokenError` and is left
+    untouched; a token set in the environment is used without reading the file.
     """
     path = server_token_path()
-    env_token = read_token_env(TOKEN_ENV)
+    env_token = read_token_env(TOKEN_ENV, header=True)
     if env_token:
         if not path.exists():
             write_token_file(env_token)

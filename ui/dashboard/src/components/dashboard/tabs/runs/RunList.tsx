@@ -258,6 +258,7 @@ export default function RunList({
                 <div className="relative flex-1 flex flex-col min-w-0">
               <button
                 data-run-row={r.run_id}
+                aria-current={selected?.run_id === r.run_id ? 'true' : undefined}
                 onClick={() => {
                   onSelect(r);
                   writeResumeItem({

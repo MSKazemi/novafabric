@@ -59,7 +59,7 @@ def _stream_problem(stream: str) -> str | None:
     return None
 
 
-def _subject_problem(subject: str) -> str | None:
+def subject_problem(subject: str) -> str | None:
     """Why *subject* is not a NATS subject filter, or None."""
     if not subject:
         return "is empty"
@@ -286,7 +286,7 @@ class OffsetReplayRebuilder:
             stream, "stream", "NOVA_NATS_STREAM", DEFAULT_EVIDENCE_STREAM, _stream_problem
         )
         self._subject = _setting(
-            subject, "subject", "NOVA_NATS_SUBJECT", DEFAULT_EVIDENCE_SUBJECT, _subject_problem
+            subject, "subject", "NOVA_NATS_SUBJECT", DEFAULT_EVIDENCE_SUBJECT, subject_problem
         )
         self._batch_size = batch_size
         self._idle_timeout_s = idle_timeout_s

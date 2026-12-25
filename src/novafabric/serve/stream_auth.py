@@ -12,12 +12,13 @@ two things that follow from that:
   (ADR-0252) asks the token store again every :func:`recheck_seconds`, and at
   once when this server revokes a token, and ends when the token is no longer
   active, which includes a token whose lifetime is over. The server token has no
-  record and cannot be revoked.
+  record and cannot be revoked. A stream that a browser session opened also ends when
+  that session is signed out (at once) or ended by ``nova serve --end-sessions`` (at the
+  next re-check), whichever token is behind it; not when the session times out.
 * **WebSockets.** The topology viewer's two WebSockets accept the server token or an
   issued token that holds at least ``read``, such as the short-lived one
   ``POST /api/topology/credential`` mints for a viewer on another origin. An open
-  socket is closed (4401) by the same re-check as an event stream, on revocation or
-  once the token's lifetime is over.
+  socket is closed (4401) by the same re-check as an event stream.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import math
 import os
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
 from starlette.responses import StreamingResponse
@@ -134,6 +135,13 @@ class StreamCredential:
     token_digest: str | None
     #: Audit fingerprint.
     subject: str
+    #: Says whether the browser session that opened the stream lets it go on
+    #: (``BrowserSessions.watch``); ``None`` when no session did.
+    session_allows: Callable[[], bool] | None = field(default=None, repr=False)
+
+    def can_end(self) -> bool:
+        """False for the server token on its own: nothing revokes it."""
+        return self.token_digest is not None or self.session_allows is not None
 
     def full_paths(self) -> bool:
         """True for ``admin``: the server token, or an issued token of that scope."""
@@ -151,7 +159,12 @@ class StreamCredential:
         return held is not None and authz.satisfies(held, authz.Scope.read)
 
     def is_active(self) -> bool:
-        """False once the token is revoked or has expired, or the store cannot be read."""
+        """False once the token is revoked or has expired, or its session was ended.
+
+        Also while the token store cannot be read.
+        """
+        if self.session_allows is not None and not self.session_allows():
+            return False
         if self.token_digest is None:
             return True
         try:
@@ -169,11 +182,11 @@ class StreamAuth:
         server_token: str,
         *,
         recheck_s: float,
-        session_live: Callable[[str], bool] | None = None,
+        watch_session: Callable[[str], Callable[[], bool] | None] | None = None,
     ) -> None:
         self._server_token = server_token
-        # Whether a browser session still exists; without it a session's ticket opens nothing.
-        self._session_live = session_live
+        # ``BrowserSessions.watch``; without it a session opens no stream.
+        self._watch_session = watch_session
         self.recheck_s = recheck_s
         # The store's "bundle id" slot holds the stream's route path.
         self.tickets = DownloadTicketStore(ttl_s=STREAM_TICKET_TTL_S)
@@ -184,18 +197,30 @@ class StreamAuth:
 
     # ---------- credentials ----------
 
-    def credential_for(self, token: str) -> StreamCredential:
-        """The credential behind *token*.
+    def _session_allows(self, session: str | None) -> Callable[[], bool] | None:
+        if session is None:
+            return None
+        allows = self._watch_session(session) if self._watch_session is not None else None
+        if allows is None:
+            raise StreamRefusedError("the browser session behind this request has ended")
+        return allows
+
+    def credential_for(self, token: str, *, session: str | None = None) -> StreamCredential:
+        """The credential behind *token*, sent by the browser session *session* if one did.
 
         Raises:
-            StreamRefusedError: neither the server token nor an active issued one.
+            StreamRefusedError: neither the server token nor an active issued one, or the
+                session has ended.
         """
+        allows = self._session_allows(session)
         if token_matches(token, self._server_token):
-            return StreamCredential(None, token_fingerprint(self._server_token))
+            return StreamCredential(None, token_fingerprint(self._server_token), allows)
         record = token_store.find_active(token)
         if record is None:
             raise StreamRefusedError("invalid or missing token")
-        return StreamCredential(token_store.digest(token), str(record.get("fingerprint", "")))
+        return StreamCredential(
+            token_store.digest(token), str(record.get("fingerprint", "")), allows
+        )
 
     def mint_ticket(self, stream: str, token: str, *, session: str | None = None) -> str:
         """A single-use ticket for *stream*, on behalf of *token*.
@@ -225,11 +250,11 @@ class StreamAuth:
             redeemed = self.tickets.redeem(ticket, path)
         except DownloadTicketError:
             raise StreamRefusedError("invalid or expired stream ticket") from None
-        if redeemed.session is not None and not (
-            self._session_live is not None and self._session_live(redeemed.session)
-        ):
-            raise StreamRefusedError("the browser session that minted this ticket has ended")
-        credential = StreamCredential(redeemed.credential_digest, redeemed.subject)
+        credential = StreamCredential(
+            redeemed.credential_digest,
+            redeemed.subject,
+            self._session_allows(redeemed.session),
+        )
         if not credential.is_active():
             raise StreamRefusedError("the token that minted this ticket has been revoked")
         return credential
@@ -291,12 +316,12 @@ class StreamAuth:
     ) -> Callable[[], None]:
         """Close *websocket* (4401) once *credential* is no longer active.
 
-        The server token has no record and is never closed this way. Otherwise the socket
-        is re-checked every ``recheck_s`` seconds, and at once on a revocation, so one
-        whose token has been revoked or whose lifetime is over ends within that interval.
+        The server token without a browser session is never closed this way. Otherwise the
+        socket is re-checked every ``recheck_s`` seconds, and at once on a revocation or a
+        sign-out, so one that is no longer active ends within that interval.
         Returns the function that stops watching; call it when the socket is done.
         """
-        if credential.token_digest is None:
+        if not credential.can_end():
             return lambda: None
 
         async def still_active() -> bool:
@@ -321,7 +346,7 @@ class StreamAuth:
         self, body: AsyncIterator[str], credential: StreamCredential
     ) -> AsyncGenerator[str, None]:
         """*body*, ended as soon as *credential* is found to be inactive."""
-        if credential.token_digest is None:  # nothing can revoke the server token
+        if not credential.can_end():
             async for chunk in body:
                 yield chunk
             return

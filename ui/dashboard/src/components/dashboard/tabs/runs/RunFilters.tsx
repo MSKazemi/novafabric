@@ -3,7 +3,7 @@
  * box, status chips, sort, date range, and the E2 saved-views preset bar.
  * Extracted from the former RunsTab monolith.
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { clsx } from 'clsx';
 import RunsSavedViewsBar from './RunsSavedViewsBar';
 import FreshnessIndicator from '../../../ui/FreshnessIndicator';
@@ -78,52 +78,63 @@ export default function RunFilters({
 }: RunFiltersProps) {
   // With no stream on this server "reconnecting…" would mislead: the notice says
   // why instead. A refusal is still said.
+  const searchHintId = useId();
   const noticeOnly = Boolean(liveNotice) && !liveTracker?.refused;
   // The box holds what is typed; `search` is what is applied.
   const [draft, setDraft] = useState(search);
   const [applied, setApplied] = useState(search);
-  if (search !== applied) { // set elsewhere (saved view, Back): show it
+  // What the box itself applied last, until it comes back as `search`. A key can be
+  // handled between the two on a slow page: that text is newer and must stay.
+  const [sent, setSent] = useState<string | null>(null);
+  if (search !== applied) {
     setApplied(search);
-    setDraft(search);
+    setSent(null);
+    if (search !== sent) setDraft(search); // set elsewhere (saved view, Back): show it
   }
+  const applyDraft = useCallback(() => {
+    setSent(draft);
+    setSearch(draft);
+  }, [draft, setSearch]);
   useEffect(() => {
     if (draft === search) return;
-    const timer = setTimeout(() => setSearch(draft), SEARCH_DEBOUNCE_MS);
+    const timer = setTimeout(applyDraft, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [draft, search, setSearch]);
+  }, [draft, search, applyDraft]);
   return (
     <header className="px-3 py-2 border-b border-[var(--color-border)] space-y-2 shrink-0">
-      <div className="flex items-center justify-between">
-        <h2 className="text-xs font-medium text-[var(--color-text)]">
-          Runs
-          <span className="text-[var(--color-text-faint)] font-mono ml-1.5">
-            ({visibleCount}{totalApprox > visibleCount ? ` of ~${totalApprox}` : ''})
-          </span>
-        </h2>
-        <div className="flex items-center gap-2">
-          {/* The filter bar's results come from a one-shot query, not the stream: no freshness claim. */}
-          {liveTracker && !filterActive && !noticeOnly && (
-            <FreshnessIndicator tracker={liveTracker} subject="Runs list" />
-          )}
-          {!liveTracker && liveConnected && (
-            <span
-              title="Live stream connected — new runs appear automatically"
-              className="flex items-center gap-1 text-2xs font-mono text-[var(--color-status-success)]"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-status-success)] animate-pulse inline-block" />
-              live
+      <div className="space-y-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <h2 className="text-xs font-medium text-[var(--color-text)] whitespace-nowrap">
+            Runs
+            <span className="text-[var(--color-text-faint)] font-mono ml-1.5">
+              ({visibleCount}{totalApprox > visibleCount ? ` of ~${totalApprox}` : ''})
             </span>
-          )}
-          {onNavigate && (
-            <button
-              onClick={() => onNavigate('commands')}
-              className="text-[10px] text-[var(--color-accent)] hover:underline"
-            >
-              ▶ Capture new run
-            </button>
-          )}
-          <button onClick={refresh} className="text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text)]">↻ refresh</button>
+          </h2>
+          <div className="flex items-center gap-3 whitespace-nowrap">
+            {onNavigate && (
+              <button
+                onClick={() => onNavigate('commands')}
+                className="text-[10px] text-[var(--color-accent)] hover:underline"
+              >
+                ▶ Capture new run
+              </button>
+            )}
+            <button onClick={refresh} className="text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text)]">↻ refresh</button>
+          </div>
         </div>
+        {/* The filter bar's results come from a one-shot query, not the stream: no freshness claim. */}
+        {liveTracker && !filterActive && !noticeOnly && (
+          <FreshnessIndicator tracker={liveTracker} subject="Runs list" />
+        )}
+        {!liveTracker && liveConnected && (
+          <span
+            title="Live stream connected — new runs appear automatically"
+            className="flex items-center gap-1 text-2xs font-mono text-[var(--color-status-success)]"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-status-success)] animate-pulse inline-block" />
+            live
+          </span>
+        )}
       </div>
       {liveNotice && (
         <p className="text-2xs text-[var(--color-text)]" role="note">{liveNotice}</p>
@@ -134,22 +145,29 @@ export default function RunFilters({
           Narrow the search or date range to reach older runs.
         </p>
       )}
-      <input
-        type="search"
-        aria-label="Search run_id or command"
-        disabled={filterActive}
-        title={filterActive ? 'The filter bar is applied — clear it to use free-text search' : undefined}
-        value={draft}
-        onChange={e => setDraft(e.target.value)}
-        onKeyDown={e => {
-          if (e.key !== 'Enter') return;
-          // Applying new text loads by itself; unchanged text is asked for again.
-          if (draft === search) refresh();
-          else setSearch(draft);
-        }}
-        placeholder="Search run_id or command… (Enter to search)"
-        className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none disabled:opacity-50`}
-      />
+      <div className="space-y-0.5">
+        <input
+          type="search"
+          aria-label="Search run_id or command"
+          aria-describedby={searchHintId}
+          disabled={filterActive}
+          title={filterActive ? 'The filter bar is applied — clear it to use free-text search' : undefined}
+          value={draft}
+          onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => {
+            if (e.key !== 'Enter') return;
+            // Applying new text loads by itself; unchanged text is asked for again.
+            if (draft === search) refresh();
+            else applyDraft();
+          }}
+          placeholder="Search run_id or command…"
+          className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none disabled:opacity-50`}
+        />
+        {/* Text, not a longer placeholder: a placeholder is cut in this column and goes away on typing. */}
+        <p id={searchHintId} className="text-2xs text-[var(--color-text-muted)]">
+          {filterActive ? 'Off while a filter is applied: clear the filter to search.' : 'Searches as you type; Enter searches now.'}
+        </p>
+      </div>
       {filterBar}
       <div className="flex gap-2 flex-wrap" role="group" aria-label="Run status">
         {(['all', 'running', 'success', 'failure', 'error', 'aborted'] as StatusFilter[]).map(s => (

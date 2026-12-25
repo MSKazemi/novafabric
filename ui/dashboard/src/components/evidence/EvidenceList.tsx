@@ -3,7 +3,7 @@ import { clsx } from 'clsx';
 import { api } from '../../lib/api';
 import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceSummary, VerifyResult } from '../../lib/api';
-import { contentBadge, signerBadge } from '../../lib/evidenceVerdict';
+import { contentBadge, refusedAsInvalid, signerBadge } from '../../lib/evidenceVerdict';
 import type { Tab } from '../dashboard/Sidebar';
 import TruncationNotice from '../ui/TruncationNotice';
 import EmptyState from '../ui/EmptyState';
@@ -65,6 +65,8 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
   const [verifyResults, setVerifyResults] = useState<Record<string, VerifyResult>>({});
   const [verifying, setVerifying] = useState<Set<string>>(new Set());
   const [verifyErrors, setVerifyErrors] = useState<Record<string, string>>({});
+  // Bundles the verifier refused as "not valid": a verdict, with no per-check results.
+  const [refused, setRefused] = useState<Record<string, string>>({});
   const [downloading, setDownloading] = useState<Set<string>>(new Set());
   const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({});
 
@@ -103,8 +105,13 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
       const result = await api.verifyEvidence(bundleId);
       setVerifyResults((prev) => ({ ...prev, [bundleId]: result }));
     } catch (e) {
-      // No verdict came back: say so. It is not an "invalid" bundle.
-      setVerifyErrors((prev) => ({ ...prev, [bundleId]: e instanceof Error ? e.message : String(e) }));
+      const invalid = refusedAsInvalid(e);
+      if (invalid !== null) {
+        setRefused((prev) => ({ ...prev, [bundleId]: invalid }));
+      } else {
+        // No verdict came back: say so. It is not an "invalid" bundle.
+        setVerifyErrors((prev) => ({ ...prev, [bundleId]: e instanceof Error ? e.message : String(e) }));
+      }
     } finally {
       setVerifying((prev) => {
         const next = new Set(prev);
@@ -154,7 +161,7 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
         {bundles.length === 0 ? (
           <EmptyState
             message="No evidence bundles found."
-            cliCommand="nova export-evidence <capsule> --output <zip> --key ~/.novafabric/keys/signing_key.pem"
+            cliCommand="nova export-evidence '<capsule>' --output '<zip>' --key ~/.novafabric/keys/signing_key.pem"
             variant="fill"
           />
         ) : (
@@ -193,7 +200,7 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
                     className={clsx(
                       'border-b border-[var(--color-border)] cursor-pointer transition-colors',
                       isSelected
-                        ? 'bg-[var(--color-bg-raised)] border-l-2 border-l-[var(--color-accent)]'
+                        ? 'bg-[var(--color-bg-raised)]'
                         : 'hover:bg-[color-mix(in_oklab,var(--color-bg-raised)_60%,transparent)]',
                     )}
                   >
@@ -236,7 +243,14 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
                     >
                       {/* Polite live region: the verdict is announced when it arrives. */}
                       <div aria-live="polite">
-                      {result ? (
+                      {refused[b.bundle_id] ? (
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <CheckBadge label="invalid" ok={false} title={refused[b.bundle_id]} />
+                          <span className="basis-full text-[10px] text-[var(--color-status-failure)] break-words">
+                            {`Verification FAILED: ${refused[b.bundle_id]}`}
+                          </span>
+                        </div>
+                      ) : result ? (
                         <div className="flex items-center gap-1 flex-wrap">
                           <CheckBadge
                             label={result.valid ? 'valid' : 'invalid'}

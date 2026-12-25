@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from novafabric._command_line import nova_command
 from novafabric.serve import audit
 from novafabric.server import rbac_store
 from novafabric.server.auth import AuthContext
@@ -66,6 +67,13 @@ class AssignRoleRequest(BaseModel):
     subject: str = Field(..., min_length=1, max_length=256)
     role: Role
 
+    @field_validator("subject")
+    @classmethod
+    def _subject_names_someone(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
 
 def _oidc_configured() -> bool:
     return bool(
@@ -93,7 +101,9 @@ def _list_roles_response(db_path: Path | None) -> dict[str, Any]:
     # deployment reported every row effective while ``require_role`` ignored them.
     # It now asks the exact gate ``require_role`` applies.
     in_force = role_assignments_in_force(db_path=db_path)
-    assignments = rbac_store.list_assignments(db_path=db_path, limit=MAX_LIST_ROWS + 1)
+    assignments = rbac_store.list_assignments(
+        db_path=db_path, limit=MAX_LIST_ROWS + 1, for_display=True
+    )
     enriched = [{**row, "effective_now": in_force} for row in assignments[:MAX_LIST_ROWS]]
     return {
         "server_mode": oidc,
@@ -135,7 +145,7 @@ async def assign_role(
     audit.append(
         action="assign_role",
         args={"subject": body.subject, "role": body.role.value},
-        cli_equivalent=f"nova server assign-role {body.subject} {body.role.value}",
+        cli_equivalent=nova_command("nova server assign-role", body.subject, body.role.value),
         actor_token_fp=actor_fp,
         result="ok",
     )
@@ -180,7 +190,7 @@ async def revoke_role(
         audit.append(
             action="revoke_role",
             args={"subject": subject, "role": role},
-            cli_equivalent=f"nova server revoke-role {subject} {role}",
+            cli_equivalent=nova_command("nova server revoke-role", subject, role),
             actor_token_fp=actor_fp,
             result="error",
             error=str(e),
@@ -192,7 +202,7 @@ async def revoke_role(
         audit.append(
             action="revoke_role",
             args={"subject": subject, "role": role},
-            cli_equivalent=f"nova server revoke-role {subject} {role}",
+            cli_equivalent=nova_command("nova server revoke-role", subject, role),
             actor_token_fp=actor_fp,
             result="error",
             error="not found",
@@ -210,7 +220,7 @@ async def revoke_role(
     audit.append(
         action="revoke_role",
         args={"subject": subject, "role": role},
-        cli_equivalent=f"nova server revoke-role {subject} {role}",
+        cli_equivalent=nova_command("nova server revoke-role", subject, role),
         actor_token_fp=actor_fp,
         result="ok",
     )

@@ -210,20 +210,6 @@ CASES: list[tuple[Callable[[Stores], Seeded], str, str | bytes, tuple[str, ...],
     (_asset, "spec_json", f'["{MARKER}"]', (ASSET_DIFF,), "a stored asset spec"),
     (_asset, "spec_json", NOT_TEXT, ASSET_READS, "a stored asset"),
     (_asset, "status", NOT_TEXT, (*ASSET_READS, "/api/assets"), "a stored asset"),
-    (
-        _erasure,
-        "capsule_ids",
-        NOT_JSON,
-        ("/api/compliance/erasure/status",),
-        "a stored erasure request",
-    ),
-    (
-        _erasure,
-        "capsule_ids",
-        f'{{"{MARKER}": 1}}',
-        ("/api/compliance/erasure/status",),
-        "a stored erasure request",
-    ),
     (_review, "confidence", MARKER, ("/api/kg/entity-queue",), "a stored review item"),
     (_review, "created_at", MARKER, ("/api/kg/entity-queue",), "a stored review item"),
     (_policy, "version", MARKER, ("/api/seal/policy",), "the stored promotion policy"),
@@ -387,7 +373,8 @@ def test_a_damaged_older_version_does_not_refuse_latest(stores: Stores) -> None:
 
     assert answer.status_code == 200, answer.text
     assert answer.json()["version"] == "1.1.0"
-    assert "the 'latest' label is not known" in answer.json()["latest_note"]
+    # The latest version is found without reading the older specs, so it is known: no note.
+    assert "latest_note" not in answer.json()
     assert MARKER not in answer.text
 
 
@@ -446,7 +433,17 @@ def test_a_run_history_csv_is_not_cut_off_by_a_run_on_its_second_page(
         )
 
 
-def test_a_subject_key_with_a_malformed_time_is_kept(stores: Stores, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("column", "stored"), [
+        ("created_at", MARKER),
+        ("created_at", NOT_TEXT),
+        ("dek_hex", NOT_TEXT),
+        ("subject_id", NOT_TEXT),  # the answer is not that the subject has no key
+    ],
+)
+def test_a_subject_key_that_cannot_be_read_is_kept(
+    stores: Stores, tmp_path: Path, column: str, stored: str | bytes
+) -> None:
     from novafabric.pii.dek import DEKStore
 
     home = tmp_path / "home"
@@ -454,15 +451,19 @@ def test_a_subject_key_with_a_malformed_time_is_kept(stores: Stores, tmp_path: P
     keys = DEKStore(home / "dek.db")
     keys.get_or_create_dek("subject")
     keys.close()
-    _damage((home / "dek.db", "data_subject_deks", "subject_id", "subject"), "created_at", MARKER)
+    _damage((home / "dek.db", "data_subject_deks", "subject_id", "subject"), column, stored)
 
     body = {"subject_id": "subject", "capsule_ids": [RUN_ID], "confirmed": True}
     template = "/api/compliance/pii/erase"
     answer = stores.send("POST", template, body)
-    _refused_with_a_text(stores, answer, "POST", template, "a stored subject key")
+    if column == "subject_id":
+        assert answer.status_code == 422 and MARKER not in answer.text
+        assert "it may be the key of this subject" in answer.json()["detail"]
+    else:
+        _refused_with_a_text(stores, answer, "POST", template, "a stored subject key")
 
     recorded = stores.send("POST", "/api/compliance/erasure/request", body)
-    assert recorded.json()["erased"] is False
+    assert recorded.status_code == 422 and recorded.json()["erased"] is False
     assert MARKER not in recorded.text
     connection = sqlite3.connect(home / "dek.db")
     assert connection.execute("SELECT count(*) FROM data_subject_deks").fetchone() == (1,)

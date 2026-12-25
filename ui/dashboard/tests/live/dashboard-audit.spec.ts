@@ -27,7 +27,7 @@ import { pythonBin, seedConnection, skipReason, startServer, type LiveServer } f
 
 const DASHBOARD = resolve(fileURLToPath(new URL('.', import.meta.url)), '../..');
 const REPO = resolve(DASHBOARD, '../..');
-const TABS = tabsOf(readFileSync(join(DASHBOARD, 'src/components/dashboard/Sidebar.tsx'), 'utf8'));
+const TABS = tabsOf(readFileSync(join(DASHBOARD, 'src/lib/tabRegistry.ts'), 'utf8'));
 const RUN = 'perf-large-a';
 const OTHER_RUN = 'perf-large-b';
 const INCIDENT = 'Synthetic audit incident';
@@ -99,7 +99,7 @@ test.beforeAll(async ({ browser }, info) => {
   // Asked for by name, so a missing browser or server is an error here and never a skip.
   const reason = skipReason();
   if (reason !== null) throw new Error(`the dashboard cannot be audited here: ${reason}`);
-  if (TABS.length === 0) throw new Error('no tab found in Sidebar.tsx');
+  if (TABS.length === 0) throw new Error('no tab found in tabRegistry.ts');
   server = await startServer(3, {
     failing: 1, seal: true, alerts: true, serveArgs: ['--topology'],
     logFile: join(info.project.outputDir, 'nova-serve.log'),

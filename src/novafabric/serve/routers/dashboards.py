@@ -72,6 +72,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from novafabric._command_line import gap, nova_command
 from novafabric._decode_error import without_document
 from novafabric._json_depth import (
     MAX_JSON_NESTING,
@@ -469,7 +470,7 @@ def _evaluate(store: DashboardStore, document: Any, kind: str | None) -> dict[st
         "proposed_sha256": _sha256(normalized),
         "current_sha256": current_sha256,
         "warnings": warnings,
-        "cli_equivalent": f"nova dashboard show {item.id}",
+        "cli_equivalent": nova_command("nova dashboard show", item.id),
         "_item": item,
     }
 
@@ -603,7 +604,7 @@ def build_dashboards_router(
             return {
                 "dashboard": _dashboard_summary(dash, statuses),
                 "widgets": refs,
-                "cli_equivalent": f"nova dashboard show {dashboard_id}",
+                "cli_equivalent": nova_command("nova dashboard show", dashboard_id),
             }
 
         return await asyncio.to_thread(_detail)
@@ -727,9 +728,9 @@ def build_dashboards_router(
             audit_append(
                 action="dashboard_apply",
                 args={**ident, "bytes": size, **args},
-                cli_equivalent=f"nova dashboard show {ident['id']}"
+                cli_equivalent=nova_command("nova dashboard show", ident["id"])
                 if known
-                else "nova dashboard apply",
+                else nova_command("nova dashboard apply", gap("file")),
                 actor_token_fp=actor_fp,
                 result=result,
                 error=error[:500] if error else None,

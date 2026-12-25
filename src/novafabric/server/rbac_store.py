@@ -107,10 +107,18 @@ def get_assigned_by(
 
 
 def list_assignments(
-    *, db_path: Path | None = None, limit: int | None = None
+    *, db_path: Path | None = None, limit: int | None = None, for_display: bool = False
 ) -> list[dict[str, str]]:
-    """Return the role assignments: all of them, or at most *limit*."""
+    """Return the role assignments: all of them, or at most *limit*.
+
+    *for_display* shows a subject that is not UTF-8 with escapes (``shown_text``). Without
+    it such a row raises: the last-admin guard must not take it for another admin.
+    """
+    from novafabric.registry.store import shown_text
+
     conn = _get_conn(db_path, read=True)
+    if for_display:
+        conn.text_factory = shown_text
     try:
         rows = conn.execute(
             "SELECT subject, role, assigned_by, assigned_at FROM role_assignments LIMIT ?",

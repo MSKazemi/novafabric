@@ -8,7 +8,7 @@ const JOURNEY_ORDER: Journey[] = ['debug', 'govern', 'audit', 'infra'];
 const JOURNEY_DOT: Record<Journey, string> = {
   debug:  'bg-[var(--color-accent)]',
   govern: 'bg-[var(--color-status-pending)]',
-  audit:  'bg-[var(--color-status-success)]',
+  audit:  'bg-[var(--color-edge-attested-by)]',
   infra:  'bg-[var(--color-text-faint)]',
 };
 
@@ -84,10 +84,10 @@ export default function CommandList({
                     onClick={() => onSelect(cmd)}
                     aria-current={active ? 'true' : undefined}
                     className={clsx(
-                      'w-full flex items-center gap-2.5 px-4 py-2 text-left border-l-2 transition-colors',
+                      'w-full flex items-center gap-2.5 px-4 py-2 text-left transition-colors',
                       active
-                        ? 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)]'
-                        : 'border-transparent hover:bg-[color-mix(in_oklab,var(--color-bg-raised)_60%,transparent)]',
+                        ? 'bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)]'
+                        : 'hover:bg-[color-mix(in_oklab,var(--color-bg-raised)_60%,transparent)]',
                     )}
                   >
                     <span

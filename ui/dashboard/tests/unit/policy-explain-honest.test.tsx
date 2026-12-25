@@ -65,3 +65,14 @@ describe('Policy Explain failed and partial reads', () => {
     expect(screen.queryByText(/newest part of the audit log/)).toBeNull();
   });
 });
+
+describe('Policy Explain says which log it reads', () => {
+  it('names the dashboard log and says the command may show more', () => {
+    render(<PolicyTab />);
+    const section = screen.getByRole('heading', { name: 'Policy Explain' }).closest('section');
+    expect(section?.textContent).toContain('Look up a decision by ID in the dashboard’s audit log');
+    expect(section?.textContent).toContain(
+      'nova policy explain <decision_id> reads the hash-chained audit log and may show more',
+    );
+  });
+});

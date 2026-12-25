@@ -21,6 +21,7 @@ import Button from '../../ui/primitives/Button';
 import Select from '../../ui/primitives/Select';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 import { Skeleton } from '../../ui/Skeleton';
+import LoadError from '../../ui/LoadError';
 import ValueCell, { NoValue } from './ValueCell';
 import WidgetChart, { type DrawableChart } from './WidgetChart';
 import {
@@ -34,6 +35,7 @@ import {
   measureColumns,
   SERIES_COLORS,
 } from './model';
+import { novaCommand } from '../../../lib/shell';
 
 const labelClass = 'text-2xs font-mono uppercase tracking-wider text-[var(--color-text-faint)]';
 
@@ -102,7 +104,7 @@ export function UnavailableWidget({
         {error && <p className="font-mono text-2xs text-[var(--color-text-faint)] break-words">{error}</p>}
         {missing && (
           <p className="font-mono text-2xs text-[var(--color-text-faint)]">
-            $ nova dashboard apply ./{widgetId}.widget.json
+            $ {novaCommand('nova dashboard apply', { args: [`./${widgetId}.widget.json`] })}
           </p>
         )}
       </div>
@@ -272,7 +274,6 @@ function WidgetBody({ data }: { data: WidgetDataResponse }) {
         <Button
           size="sm"
           variant="ghost"
-          aria-pressed={asTable}
           onClick={() => setAsTable((v) => !v)}
         >
           {asTable ? 'Show chart' : 'Show as table'}
@@ -416,9 +417,8 @@ export default function WidgetCard({
         </div>
       )}
       {q.error && (
-        <div role="alert" className="text-xs space-y-2" data-testid="widget-error">
-          <p className="text-[var(--color-status-failure)]">Could not load this widget: {q.error}</p>
-          <Button size="sm" variant="danger" onClick={q.reload}>Retry</Button>
+        <div data-testid="widget-error">
+          <LoadError what="this widget" error={q.error} onRetry={q.reload} />
         </div>
       )}
       {data && !q.error && <WidgetBody key={data.generated_at} data={data} />}

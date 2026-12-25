@@ -71,6 +71,8 @@ def audit_erasure(
         if result.dek_fingerprint is not None:
             # Names the destroyed key, never the subject: restore replays it (ADR-0181 D4).
             extra["dek_fingerprint"] = result.dek_fingerprint
+        if result.unreadable_keys is not None:  # each may be a further key of the subject
+            extra["unreadable_keys"] = result.unreadable_keys
     elif isinstance(result, ErasureDeferredReceipt):
         state, extra = "DEFERRED", {"earliest_erasure_at": result.earliest_erasure_at.isoformat()}
     else:

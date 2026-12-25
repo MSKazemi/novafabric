@@ -66,6 +66,9 @@ def test_the_rule(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert shown_path(f"{home}/../srv/runs", full=False) == "runs"
     assert shown_path(f"{home}-other/runs", full=False) == "runs"
     assert shown_path("views/a.yaml", full=False) == "views/a.yaml"
+    # The root has no last component, and an empty text would hide that there is a value.
+    for root in ("/", "/..", "/srv/.."):
+        assert shown_path(root, full=False) == "/"
     assert shown_path(outside, full=True) == str(outside)
     assert shown_text(f"bad file {outside}/a.yaml", outside, full=False) == "bad file runs/a.yaml"
     assert shown_text(f"at {outside}", outside, full=True) == f"at {outside}"

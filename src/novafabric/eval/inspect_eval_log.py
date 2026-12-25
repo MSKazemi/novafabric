@@ -65,10 +65,12 @@ from novafabric.capture.secrets import (
     redact_json_strings,
     scan_text_rule_ids,
 )
+from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.eval import inspect_interop
 from novafabric.eval.inspect_interop import (
+    _UNLISTED,
+    EXPORT_NOTES_KEY,
     INSPECT_EXTENSION_NS,
-    SUPPORTED_LOG_VERSIONS,
     InspectImportResult,
     InspectLogError,
     _digest,
@@ -77,7 +79,8 @@ from novafabric.eval.inspect_interop import (
     import_inspect_data,
     read_log_bytes,
 )
-from novafabric.eval.scores import SCORES_FILENAME, append_score
+from novafabric.eval.score_store import capsule_scores
+from novafabric.eval.scores import SCORES_FILENAME, append_score, read_scores
 from novafabric.evidence.bundle_verify import (
     ARCHIVE_OPEN_ERRORS,
     MEMBER_READ_ERRORS,
@@ -476,17 +479,35 @@ def _load_ledger(capsule_dir: Path) -> dict[str, Any]:
     return ledger
 
 
-def export_eval_archive(capsule: str | Path, output: str | Path) -> bool:
+def _holds_only_imported_scores(capsule_dir: Path, digest: object) -> bool:
+    """True when the capsule's scores are still the ones its preserved source held."""
+    if digest != _scores_digest(capsule_dir):
+        return False
+    # A sealed capsule takes later scores in the score store, not in its own log.
+    path = capsule_dir / SCORES_FILENAME
+    return len(capsule_scores(capsule_dir)) == len(read_scores(path, capsule_member=True))
+
+
+@sealed_export("capsule")
+def export_eval_archive(
+    capsule: str | Path,
+    output: str | Path,
+    *,
+    skipped: dict[str, int] | None = None,
+    notes: list[str] | None = None,
+) -> bool:
     """Write *capsule* as a ``.eval`` archive; True when it is the original bytes.
 
-    A capsule that preserved its source and whose ``scores.jsonl`` has not
-    changed since gets that file back, byte for byte. Otherwise an archive is
+    A capsule that preserved its source and has no score added or changed
+    since gets that file back, byte for byte. Otherwise an archive is
     **synthesised from the scores and the import ledger**: every ledger sample
     is written, errored and unscored ones included, with the run status and
     sample totals of the source log. A capsule with no import is written from its
     own run (:func:`~novafabric.eval.inspect_interop.export_inspect_log`). Inputs,
     targets, messages and error text are not in it, and the header says so in its
-    metadata. It has not been opened in Inspect's viewer.
+    metadata. *notes*, when given, receives what a synthesised archive leaves out or
+    does not know (empty for the original bytes); *skipped* receives per file how
+    many of its lines could not be read.
 
     Raises:
         FileNotFoundError: *capsule* is not a directory.
@@ -499,8 +520,8 @@ def export_eval_archive(capsule: str | Path, output: str | Path) -> bool:
     if not capsule_dir.is_dir():
         raise FileNotFoundError(f"not a capsule directory: {capsule_dir}")
     ledger = _load_ledger(capsule_dir)
-    if ledger.get("content_preserved") and ledger.get("scores_sha256") == _scores_digest(
-        capsule_dir
+    if ledger.get("content_preserved") and _holds_only_imported_scores(
+        capsule_dir, ledger.get("scores_sha256")
     ):
         try:
             blob = read_capsule_file(capsule_dir, EVAL_SOURCE_PATH)
@@ -510,7 +531,10 @@ def export_eval_archive(capsule: str | Path, output: str | Path) -> bool:
             raise InspectLogError(f"{EVAL_SOURCE_PATH} does not match the import ledger")
         atomic_write_bytes(out, blob)
         return True
-    atomic_write_bytes(out, _synthesise(capsule_dir, ledger))
+    blob, said = _synthesise(capsule_dir, ledger, skipped)
+    atomic_write_bytes(out, blob)
+    if notes is not None:
+        notes.extend(said)
     return False
 
 
@@ -543,8 +567,11 @@ def _synthesised_samples(
     return samples + list(by_subject.values())
 
 
-def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
-    log = export_inspect_log(capsule_dir)
+def _synthesise(
+    capsule_dir: Path, ledger: dict[str, Any], skipped: dict[str, int] | None
+) -> tuple[bytes, list[str]]:
+    """The archive, and what it leaves out or states without knowing."""
+    log = export_inspect_log(capsule_dir, skipped=skipped)
     samples = _synthesised_samples(log["samples"], ledger)
     for sample in samples:
         if _unsafe_name(f"samples/{sample['id']}"):
@@ -563,14 +590,20 @@ def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
         value = original.get(key)
         results[key] = value if isinstance(value, int) else counted
     provenance = ledger.get("provenance") or {}
-    version = provenance.get("log_version", SUPPORTED_LOG_VERSIONS[-1])
     spec = log["eval"]
     for key in ("task", "model"):
         spec[key] = provenance.get(key) or spec[key]
     spec["created"] = provenance.get("created") or spec["created"]
     spec["metadata"]["dev.novafabric.synthesised_from_scores"] = True
+    # Here the errored samples are listed, so what is unlisted differs from the JSON log.
+    said = [n for n in spec["metadata"][EXPORT_NOTES_KEY] if not n.endswith(_UNLISTED)]
+    if (unlisted := results["total_samples"] - len(samples)) > 0:
+        said.append(f"{unlisted} {_UNLISTED}")
+    if ledger and (errored := sum(1 for sample in samples if "error" in sample)):
+        said.append(f"the error text of {errored} errored sample(s) is not copied")
+    spec["metadata"][EXPORT_NOTES_KEY] = said
     header = {
-        "version": version,
+        "version": log["version"],
         "status": status,
         "eval": spec,
         "plan": log["plan"],
@@ -589,4 +622,4 @@ def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
         for sample in samples:
             name = f"samples/{sample['id']}_epoch_{sample['epoch']}.json"
             zf.writestr(name, json.dumps(sample))
-    return buffer.getvalue()
+    return buffer.getvalue(), said

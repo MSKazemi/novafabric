@@ -3,7 +3,8 @@
 A few megabytes of ``{}`` hold millions of values, and parsing them once took minutes.
 The route has no dry run: asking for one is refused before the run is read. A server that
 others reach refuses a run over the value limit and names the limit. A local server has no
-such limit, so there the scan's time must follow the size of the run, not its values.
+such limit unless one is set, so there the scan's time must follow the size of the run, not
+its values.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ def _dense_run(tmp_path: Path, values: int) -> Path:
     return cap
 
 
-def _client(cap: Path) -> TestClient:
+def _client(cap: Path, **limits: int) -> TestClient:
     return TestClient(
         create_app(
             token=TOKEN,
@@ -49,6 +50,7 @@ def _client(cap: Path) -> TestClient:
             db_path=cap.parents[1] / "registry.db",
             static_dir=None,
             loopback_bind=True,
+            **limits,
         )
     )
 
@@ -99,6 +101,31 @@ def test_a_value_dense_run_is_refused_unscanned_and_the_answer_says_why(
         assert text in answer.text
     assert scans == []
     assert {p.name: p.read_bytes() for p in cap.iterdir()} == before
+
+
+@pytest.mark.parametrize("source", ["option", "environment"])
+def test_a_limit_set_on_a_local_server_is_kept_and_named(
+    tmp_path: Path, scans: list[str], monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """A local server has no limit of its own; one that is set holds there too."""
+    limits = {"max_diff_values": 1000} if source == "option" else {}
+    if source == "environment":
+        monkeypatch.setenv("NOVA_SERVE_MAX_DIFF_VALUES", "1000")
+    over = _dense_run(tmp_path / "over", 2000)
+    before = {p.name: p.read_bytes() for p in over.iterdir()}
+    with _client(over, **limits) as client:
+        answer = client.post(ROUTE, headers=HEADERS, json={"confirmed": True})
+    assert answer.status_code == 413, answer.text
+    for text in ("trace.jsonl", "1,000", "--max-diff-values", "NOVA_SERVE_MAX_DIFF_VALUES"):
+        assert text in answer.text
+    assert scans == []
+    assert {p.name: p.read_bytes() for p in over.iterdir()} == before
+
+    within = _dense_run(tmp_path / "within", 200)  # an empty object counts as three values
+    with _client(within, **limits) as client:
+        answer = client.post(ROUTE, headers=HEADERS, json={"confirmed": True})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["findings_count"] == 1
 
 
 def test_a_local_redaction_takes_time_by_size_not_by_values(

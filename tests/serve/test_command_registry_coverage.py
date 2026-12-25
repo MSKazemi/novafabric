@@ -22,7 +22,12 @@ from typing import Any
 
 import pytest
 
-from novafabric.cli.introspect import command_paths, root_command, subcommands
+from novafabric.cli.introspect import (
+    command_paths,
+    root_command,
+    subcommands,
+    walk_commands,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GENERATED_TS = (
@@ -216,3 +221,59 @@ def test_the_checked_in_file_is_what_the_generator_writes() -> None:
         "regenerate with `uv run python ui/dashboard/scripts/gen-command-registry.py`:\n"
         + "".join(drift[:20])
     )
+
+
+#: Options the CLI keeps only to refuse them; a form must not offer one.
+_REFUSED_OPTIONS = {("nova rebuild-metadata-db", "--data-dir")}
+
+
+def _cli_parameters(command: Any, path: str) -> list[tuple[str, bool]]:
+    """``(name, required)`` of each parameter, read from the command and not the generator."""
+    found = []
+    for p in command.params:
+        if p.param_type_name == "argument":
+            name = p.name.replace("_", "-")
+        else:
+            name = next((o for o in p.opts if o.startswith("--")), p.opts[0])
+        if (path, name) not in _REFUSED_OPTIONS:
+            found.append((name, bool(p.required)))
+    return found
+
+
+def test_every_parameter_of_a_command_is_in_its_form() -> None:
+    forms = {
+        f"nova {row[0]}": [
+            (name, bool(extra and extra[0].get("required"))) for name, _hint, *extra in row[3]
+        ]
+        for row in _rows(GENERATED_TS.read_text(encoding="utf-8"))
+    }
+    differing = {
+        path: {"cli": _cli_parameters(command, path), "form": forms.get(path)}
+        for path, command in walk_commands()
+        if _cli_parameters(command, path) != forms.get(path)
+    }
+    assert differing == {}
+
+
+def test_every_default_on_flag_can_be_switched_off() -> None:
+    """A form that starts an option on must write its off flag when the user clears it."""
+    off = {
+        (f"nova {row[0]}", name): extra[0].get("offFlag")
+        for row in _rows(GENERATED_TS.read_text(encoding="utf-8"))
+        for name, _hint, *extra in row[3]
+        if extra and extra[0].get("type") == "toggle" and extra[0].get("defaultValue") == "true"
+    }
+    cli = {
+        (path, p.opts[0]): next((o for o in p.secondary_opts if o.startswith("--")), None)
+        for path, command in walk_commands()
+        for p in command.params
+        if getattr(p, "is_flag", False) and p.default is True
+    }
+    assert cli, "no default-on flag found: the guard is inert"
+    assert off == cli
+
+
+def test_only_the_root_has_a_version_flag_that_no_form_shows() -> None:
+    """``nova --version`` belongs to the root, which has no form of its own."""
+    assert any("--version" in p.opts for p in root_command().params)
+    assert "nova" not in _registry_command_names()

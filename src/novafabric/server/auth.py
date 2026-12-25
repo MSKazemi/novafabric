@@ -27,6 +27,7 @@ import jwt
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from novafabric._token_env import UnusableTokenError
 from novafabric.server.config import ServerConfig
 from novafabric.server.local_token import LOCAL_ADMIN_SUBJECT, ensure_local_token
 
@@ -287,7 +288,13 @@ def _verify_local_token(request: Request, config: ServerConfig) -> AuthContext:
     """
     expected = config.local_token
     if not expected:
-        expected, _ = ensure_local_token()
+        try:
+            expected, _ = ensure_local_token()
+        except UnusableTokenError as exc:
+            logger.error("no request can be authenticated: %s", exc)
+            raise _unauthenticated(
+                "The server has no usable local token; its log says why."
+            ) from None
         config.local_token = expected
 
     auth_header = request.headers.get("Authorization", "")

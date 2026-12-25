@@ -11,10 +11,10 @@ Bulk insertion to KuzuDB uses a DuckDB Arrow accumulator → Parquet → KuzuDB
 COPY path for high-throughput edge ingestion.  Requires ``pyarrow``.
 ``run_from_nats()`` owns a ``kuzu.Connection`` (opened from ``self.kuzu_path``)
 and flushes accumulated edges into it via ``bulk_insert_edges`` on a
-size-or-time trigger (``flush_batch_size`` / ``flush_interval_s``) — the
-maintainers' lineage benchmark found the
-10K-edges/second write-throughput gate needs batches of ≥ ~2,000 edges, well
-above a single small NATS fetch.
+size-or-time trigger (``flush_batch_size`` / ``flush_interval_s``) — batches
+of 2,000 (the default) stored more edges per second than batches of 500, and one
+small NATS fetch is far below either. The measured rate at the default misses our own objective of
+10,000 edges/s (``lineage.bulk-copy.throughput`` in ``docs/slo.md``).
 
 A message whose event yields an edge is acked only after the flush that writes
 that edge. After a failed flush each message is written alone; one that fails for any
@@ -133,6 +133,8 @@ class LineageConsumer:
         dedup_cache_size: int = DEFAULT_DEDUP_CACHE_SIZE,
         duplicate_window_s: float | None = None,
     ) -> None:
+        #: Whether somebody named a server. The default is shown, never connected to.
+        self._url_named = bool(nats_url or os.getenv("NOVA_NATS_URL"))
         self.nats_url = nats_url or os.getenv(
             "NOVA_NATS_URL", "nats://localhost:4222"
         )
@@ -337,12 +339,12 @@ class LineageConsumer:
         if self.refusal is not None:
             return  # nothing fetched, so nothing is acknowledged and lost
         nats_url = self.nats_url
-        if not nats_url or nats_url == "nats://localhost:4222":
+        if not self._url_named or not nats_url:
             env_url = os.getenv("NOVA_NATS_URL")
             if not env_url:
                 raise RuntimeError(
                     "NOVA_NATS_URL not set; LineageConsumer.run_from_nats() requires NATS. "
-                    "Install nats-py with: pip install novafabric[scale]"
+                    "Pass --nats-url or set NOVA_NATS_URL."
                 )
             nats_url = env_url
 

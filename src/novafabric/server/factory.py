@@ -15,6 +15,7 @@ a file — see ``server/config.py``.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +30,12 @@ CONFIG_ENV = "NOVAFABRIC_SERVER_CONFIG"
 
 #: uvicorn import string for the ``--workers`` path (module:callable).
 FACTORY_TARGET = "novafabric.server.factory:make_app"
+
+#: uvicorn's STARTUP_FAILURE: a worker that exits with it stops the supervisor,
+#: where any other exit has the worker started again.
+_STARTUP_FAILURE = 3
+
+_log = logging.getLogger(__name__)
 
 
 def resolve_config(config_path: Path | None = None) -> "ServerConfig":
@@ -69,10 +76,15 @@ def make_app() -> "FastAPI":
     cfg = resolve_config(Path(cfg_env) if cfg_env else None)
 
     if not cfg.oidc.enabled and not cfg.insecure_no_auth:
+        from novafabric._token_env import UnusableTokenError
         from novafabric.server.local_token import ensure_local_token
 
         # File-backed + NOVAFABRIC_SERVER_TOKEN-pinnable, so all workers agree.
-        token, _ = ensure_local_token()
+        try:
+            token, _ = ensure_local_token()
+        except UnusableTokenError as exc:
+            _log.error("Refusing to start: %s", exc)
+            raise SystemExit(_STARTUP_FAILURE) from None
         cfg.local_token = token
 
     return create_app(cfg)

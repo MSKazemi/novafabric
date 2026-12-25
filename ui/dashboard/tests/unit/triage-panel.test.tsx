@@ -81,7 +81,7 @@ describe('triage model', () => {
     expect(lines.some((l) => l.includes('run-1'))).toBe(false);
     const older = alertTriage({ ...sealAlert, capsule_dir: null, claimed_run_id: null });
     expect(older.commands.map((c) => renderCommand(c, null))).toContain(
-      'nova verify <capsule-dir-of-capsule:3f2a> --json',
+      "nova verify '<capsule-dir-of-capsule:3f2a>' --json",
     );
   });
 
@@ -103,7 +103,7 @@ describe('triage model', () => {
     // The subject's capsule id is a seal digest, never promoted to a run id.
     expect(unlinked.noRunHint).toMatch(/not a run id/);
     // The failed capsule is still re-verifiable by hand, via a visible placeholder.
-    expect(unlinked.commands.find((c) => c.name === 'nova verify')?.template).toMatch(/<capsule-dir-of-capsule:3f2a>/);
+    expect(unlinked.commands.map((c) => renderCommand(c, null)).join('\n')).toMatch(/<capsule-dir-of-capsule:3f2a>/);
   });
 
   it('treats a field missing on an older server like an unrecorded run', () => {
@@ -138,7 +138,7 @@ describe('triage model', () => {
 
   it('shell-quotes values and shows a visible placeholder until the capsule dir is known', () => {
     const verify = incidentTriage(incident).commands.find((c) => c.name === 'nova verify')!;
-    expect(renderCommand(verify, null)).toBe('nova verify <capsule-dir-of-run-a> --json');
+    expect(renderCommand(verify, null)).toBe("nova verify '<capsule-dir-of-run-a>' --json");
     expect(renderCommand(verify, '/data/my capsules/run-a')).toBe("nova verify '/data/my capsules/run-a' --json");
     const seal = alertTriage({ ...sealAlert, capsule_dir: '/data/my capsules/3f2a' });
     expect(seal.commands.map((c) => renderCommand(c, null))).toContain("nova verify '/data/my capsules/3f2a' --json");
@@ -157,7 +157,7 @@ describe('triage model', () => {
     // `nova incident export <id> --format aim` transitions an open incident (cli/incident.py).
     for (const status of ['open', 'reported'] as const) {
       const exp = incidentTriage({ ...incident, status }).commands.find((c) => c.name === 'nova incident export')!;
-      expect(exp.template).toMatch(/--format aim$/);
+      expect(renderCommand(exp, null)).toMatch(/--format aim$/);
       expect(exp.purpose).not.toMatch(/changes no(thing| record)|read-?only|does not change/i);
       expect(exp.purpose).toMatch(/If the incident is open, this also moves it to reported, which cannot be undone\./);
     }
@@ -233,7 +233,7 @@ describe('TriagePanel', () => {
     expect(screen.getByText(/forbidden for this workspace/)).toBeTruthy();
     expect(screen.queryByText('success')).toBeNull();
     // The command keeps its placeholder rather than a guessed directory.
-    expect(screen.getByText('nova verify <capsule-dir-of-run-a> --json')).toBeTruthy();
+    expect(screen.getByText("nova verify '<capsule-dir-of-run-a>' --json")).toBeTruthy();
   });
 
   it('words a refusal as a refusal, never as a deleted run', async () => {

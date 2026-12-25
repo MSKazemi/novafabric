@@ -14,16 +14,25 @@
  *   heap, the DOM node count or the event-listener count (a tab that is not
  *   released on unmount grows all three once per visit).
  *
- * Every number is a count or a byte size, read from the live DOM or through
- * the DevTools Protocol after a forced garbage collection, so the same build
- * gives about the same numbers on any runner. Nothing here times anything.
+ * Every number with a budget is a count or a byte size, read from the live DOM or
+ * through the DevTools Protocol after a forced garbage collection, so the same build
+ * gives about the same numbers on any runner.
  * Budgets: `ui/dashboard/browser-budget.json`.
+ *
+ * The last test times three interactions on the same data: open a run, select an
+ * event, change a filter. Those numbers belong to the machine that took them, so
+ * they are written to the job summary with the machine and the browser, and have
+ * no budget. What that test does not measure is in its own text (NOT_MEASURED).
  */
+import { writeFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
+import { summarize, type Sample } from '../live/perf-report';
 import { gotoDashboard, mockApi, revealTab, tabButton } from './fixtures/dashboard';
+import { EVENT_FLOOR_MS, instrument, machineFacts, timeAction, type Shown } from './fixtures/interaction';
 import {
   BROWSER_BUDGET,
   expectNoVersionNotice,
+  FAILED_EVERY,
   heapAfterGc,
   largeCapsule,
   localeNumber,
@@ -184,4 +193,80 @@ test('switching Runs -> Registry -> Runs does not keep growing the heap, DOM nod
     { metric: 'navigation.domNodeGrowth', value: after.nodes - before.nodes, budget: nav.domNodeGrowth, unit: 'nodes' },
     { metric: 'navigation.jsEventListenerGrowth', value: after.listeners - before.listeners, budget: nav.jsEventListenerGrowth, unit: 'listeners' },
   ]);
+});
+
+// ── Times, without a budget ───────────────────────────────────────────────
+
+/** The same variable as `npm run test:perf`; the default is in browser-budget.json. */
+const REPEATS = Number(process.env.NOVA_PERF_REPEATS || fixture.interactionRepeats);
+
+const NOT_MEASURED = [
+  'a real server: every answer is a mock given at once, so no database, disk or network time is in these numbers '
+    + '(`npm run test:perf` measures against a real `nova serve`)',
+  'frame rate, or how smooth scrolling is',
+  'other browsers, other widths, a slower computer or a real network',
+];
+
+/**
+ * Tagged, so that playwright.gates.config.ts runs it alone, after the other tests: they
+ * would share the processor with it. It fails when an interaction cannot be measured,
+ * never because one was slow.
+ */
+test('time to open a run, select an event and change a filter', { tag: '@timing' }, async ({ page, browser }, testInfo) => {
+  test.setTimeout(10 * 60_000);
+  if (!Number.isInteger(REPEATS) || REPEATS < 1) throw new Error('NOVA_PERF_REPEATS must be a positive whole number');
+  const runId = 'run-000001';
+  const events = fixture.eventsInOneCapsule;
+  const runs = fixture.serverRunTotal.toLocaleString('en-US');
+  await instrument(page);
+  await mockApi(page, { [`/api/runs/${runId}`]: { body: largeCapsule(runId, events) } });
+  await routeRunSearch(page, fixture.serverRunTotal, fixture.runPageSize, { failures: true });
+
+  const samples: Sample[] = [];
+  const time = async (name: string, act: () => Promise<void>, shown: Shown) => {
+    // A result that is on the page already would be "shown" at once.
+    await expect(page.locator(shown.css)).toHaveCount(0);
+    const { delay, longestTask, untilShown } = await timeAction(page, name, act, shown);
+    if (untilShown === null) throw new Error(`${name}: no result was named`);
+    for (const [what, value] of [['until shown', untilShown], ['delay', delay], ['longest task', longestTask]] as const) {
+      samples.push({ metric: `${name}: ${what}`, unit: 'ms', worse: 'higher', value });
+    }
+  };
+
+  for (let n = 0; n < REPEATS; n++) {
+    await gotoDashboard(page, 'tab=runs');
+    await expect(truncation(page, fixture.runPageSize)).toBeVisible();
+    await expectNoVersionNotice(page);
+    await time(`Open a run (${events} events, from a list of ${runs} runs)`,
+      () => page.locator(`[data-run-row="${runId}"]`).click(), { css: 'header h2.font-mono' });
+    await expect(page.locator('header h2.font-mono')).toHaveText(runId);
+
+    await page.getByRole('tablist', { name: 'Run detail view' }).getByRole('tab', { name: 'Events', exact: true }).click();
+    const option = '[role="listbox"][aria-label="Run events in recorded order"] [role="option"][aria-posinset="9"]';
+    await time(`Select an event (of ${events})`, () => page.locator(option).click(), { css: `${option}[aria-selected="true"]` });
+
+    await gotoDashboard(page, 'tab=runs');
+    await expect(truncation(page, fixture.runPageSize)).toBeVisible();
+    // The second failed run is the second row only once the list holds failed runs alone.
+    await time(`Change the status filter (${runs} runs)`,
+      () => page.getByRole('group', { name: 'Run status' }).getByRole('button', { name: 'failure', exact: true }).click(),
+      { css: `[data-index="1"] [data-run-row="run-${String(FAILED_EVERY).padStart(6, '0')}"]` });
+  }
+
+  const body = JSON.stringify({
+    format: 'interaction-times/1',
+    test: testInfo.titlePath.join(' › '),
+    measuredAt: new Date().toISOString(),
+    machine: { ...machineFacts(), browser: `Chromium ${browser.version()}`, viewport: page.viewportSize(), workers: testInfo.config.workers },
+    notes: [
+      '"until shown" is the time from the click to the first frame with the result; "delay" is from the click to the next paint',
+      `"delay" is never below ${EVENT_FLOOR_MS} ms and rounded to 8 ms (Event Timing API); "longest task" is 0 when no task reached 50 ms`,
+      'with fewer than 20 samples the p95 is the worst one',
+    ],
+    notMeasured: NOT_MEASURED,
+    metrics: summarize(samples),
+  }, null, 2);
+  await testInfo.attach('interaction-times', { body, contentType: 'application/json' });
+  writeFileSync(testInfo.outputPath('interaction-times.json'), body);
+  console.log(`interaction-times ${body}`);
 });

@@ -97,6 +97,17 @@ def is_valid_view_id(candidate: str) -> bool:
     return _VIEW_ID_RE.fullmatch(candidate) is not None
 
 
+def view_summary(view: SavedView) -> dict[str, Any]:
+    """*view* as one record of a listing, without its query."""
+    return {
+        "view_id": view.view_id,
+        "name": view.name,
+        "description": view.description,
+        "tags": view.tags or [],
+        "view_hash": view_hash(view),
+    }
+
+
 def view_hash(view: SavedView) -> str:
     """Content hash of the view *definition* — ``sha256:<hex>``.
 

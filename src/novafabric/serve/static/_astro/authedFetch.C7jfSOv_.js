@@ -1,1 +1,0 @@
-import{a as e,h as t,tt as n,u as r}from"./fieldClass.a5eX7G4w.js";async function i(i,a){let{token:o,base:s}=r();if(!o)throw new e(401,`no token configured — connect first`);let c=await fetch(`${s}${i}`,n(o,a));if(c.status===401)throw await t(o,s);return c}export{i as t};

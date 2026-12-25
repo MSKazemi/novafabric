@@ -121,6 +121,7 @@ export default function RegistryBrowser({
                   key={a.version}
                   type="button"
                   onClick={() => setSelected(a)}
+                  aria-current={selected.name === a.name && selected.version === a.version ? 'true' : undefined}
                   className={clsx(
                     'w-full flex items-center gap-2 px-2 py-1.5 rounded text-sm transition-colors text-left',
                     selected.name === a.name && selected.version === a.version
@@ -134,10 +135,16 @@ export default function RegistryBrowser({
                   )} aria-hidden="true">
                     {TYPE_ICON[a.asset_type]}
                   </span>
-                  <span className="flex-1 truncate font-mono">
-                    {a.name}<span className="text-[var(--color-text-faint)]">@{a.version}</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block truncate font-mono">
+                      {a.name}<span className="text-[var(--color-text-faint)]">@{a.version}</span>
+                    </span>
+                    {/* Under the name: beside it, the word would cut off the version. */}
+                    <span className="flex items-center gap-1.5 text-2xs text-[var(--color-text-muted)]">
+                      <StatusDot status={a.status} />
+                      <span>{a.recorded_status ?? a.status}</span>
+                    </span>
                   </span>
-                  <StatusDot status={a.status} />
                 </button>
               ))}
             </li>
@@ -156,11 +163,11 @@ export default function RegistryBrowser({
               </h3>
             </div>
             <div className="flex items-center gap-2">
-              <StatusPill status={selected.status} />
+              <StatusPill status={selected.status} label={selected.recorded_status} />
               <button
                 type="button"
                 disabled
-                title="Promotion runs on the CLI: nova promote <asset> --suite <suite>"
+                title="Promotion runs on the CLI: nova promote '<asset>' --suite <suite>"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed"
               >
                 Promote
@@ -186,6 +193,7 @@ export default function RegistryBrowser({
                   key={v.version}
                   type="button"
                   onClick={() => setSelected(v)}
+                  aria-pressed={v.version === selected.version}
                   className={clsx(
                     'px-2 py-0.5 text-xs rounded font-mono border transition-colors',
                     v.version === selected.version
@@ -266,18 +274,18 @@ export default function RegistryBrowser({
 function StatusDot({ status }: { status: AssetRecord['status'] }) {
   return (
     <span
+      aria-hidden="true"
       className={clsx(
         'shrink-0 w-1.5 h-1.5 rounded-full',
         status === 'promoted'
           ? 'bg-[var(--color-status-success)]'
           : 'bg-[var(--color-status-pending)]',
       )}
-      title={status}
     />
   );
 }
 
-function StatusPill({ status }: { status: AssetRecord['status'] }) {
+function StatusPill({ status, label = status }: { status: AssetRecord['status']; label?: string }) {
   return (
     <span className={clsx(
       'inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium border',
@@ -289,7 +297,7 @@ function StatusPill({ status }: { status: AssetRecord['status'] }) {
         'w-1.5 h-1.5 rounded-full',
         status === 'promoted' ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-pending)]',
       )} />
-      {status}
+      {label}
     </span>
   );
 }

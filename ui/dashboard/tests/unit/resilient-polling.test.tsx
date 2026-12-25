@@ -369,7 +369,7 @@ describe('AlertsTab (polled, honest freshness)', () => {
     act(() => { vi.advanceTimersByTime(ALERTS_POLL_MS); });
     await flush();
     expect(freshness()).toHaveTextContent('update failed — showing data from');
-    expect(screen.getByText(/Refresh failed \(server unavailable\)/)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Stale: could not refresh alerts.*server unavailable/);
     // The last good data is still in the table (jsdom lays out no virtual rows,
     // so check the row count the table exposes: header + 1 alert).
     expect(screen.getByRole('table')).toHaveAttribute('aria-rowcount', '2');
@@ -387,9 +387,9 @@ describe('AlertsTab (polled, honest freshness)', () => {
     act(() => { vi.advanceTimersByTime(pollDeadlineMs(ALERTS_POLL_MS)); });
     await flush();
     expect(freshness()).toHaveTextContent('update failed — showing data from');
-    expect(screen.getByText(/Refresh failed \(no answer within 30 s\)/)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Stale: could not refresh alerts.*no answer within 30 s/);
     const calls = alertsRecent.mock.calls.length;
-    act(() => { screen.getByRole('button', { name: 'Retry now' }).click(); });
+    act(() => { screen.getByRole('button', { name: 'Retry loading alerts' }).click(); });
     expect(alertsRecent.mock.calls.length).toBe(calls + 1);
   });
 

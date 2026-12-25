@@ -1,0 +1,669 @@
+# Copyright 2024 NovaFabric Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The read operations a console may run on this server (experimental).
+
+Each entry of :data:`OPERATIONS` is one ``nova`` command that only reads. Its route,
+``POST /api/console/read/<slug>``, is generated from the entry by
+:mod:`novafabric.serve.routers.console_read` and mounted with ``nova serve --console-read``
+only. What every operation keeps to:
+
+* it changes nothing: a store, or a table of the registry, that does not exist reads as
+  empty and is not created;
+* its parameters are a closed model with no path option, and the server passes its own
+  store locations (:class:`ReadStores`);
+* it names its scope and the stores it reads (:data:`~novafabric.serve.tenancy.STORE_TENANCY`);
+* its answer is bounded in rows and bytes, and says so in ``truncated``.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import re
+import sqlite3
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Any, Final, TypeVar
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from novafabric.registry.read_only import RowLimit, read_registry
+from novafabric.serve.authz import Scope
+from novafabric.serve.reports import MAX_LISTED_ROWS
+from novafabric.serve.tenancy import STORE_TENANCY
+
+__all__ = [
+    "MAX_RESPONSE_BYTES",
+    "OPERATIONS",
+    "Answer",
+    "ReadNotFoundError",
+    "ReadOperation",
+    "ReadStores",
+    "ReadTooLargeError",
+    "operation_index",
+]
+
+#: The largest answer sent, in bytes.
+MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024
+#: Kept free of it for what is around the rows.
+_ENVELOPE_BYTES: Final = 64 * 1024
+#: The largest stored prompt version that is read, also to compare it.
+_MAX_PROMPT_BYTES: Final = MAX_RESPONSE_BYTES
+
+_T = TypeVar("_T")
+
+
+class ReadNotFoundError(Exception):
+    """What the parameters name does not exist. The message is safe for a caller."""
+
+
+class ReadTooLargeError(Exception):
+    """What was asked for is over the size that is read or sent."""
+
+
+@dataclass(frozen=True)
+class ReadStores:
+    """Where this server's stores are. A request cannot choose one."""
+
+    registry: Path
+    sessions: Path
+    views: Path
+    #: The directory whose ``.novafabric/`` holds the project's price catalog.
+    project: Path
+    user_config: Path
+    #: The ``time.monotonic()`` until which the answer is waited for.
+    deadline: float | None = None
+
+    @classmethod
+    def of_this_server(cls, db_path: Path | None = None) -> ReadStores:
+        """The locations the ``nova`` commands use when they are started here, now."""
+        from novafabric.cost.pricing_catalog import user_catalog_dir  # noqa: PLC0415
+        from novafabric.registry.store import get_db_path  # noqa: PLC0415
+        from novafabric.session.manifest import sessions_root  # noqa: PLC0415
+        from novafabric.views import default_views_dir  # noqa: PLC0415
+
+        return cls(
+            registry=(db_path or get_db_path()).absolute(),
+            sessions=sessions_root().absolute(),
+            views=default_views_dir().absolute(),
+            project=Path.cwd(),
+            user_config=user_catalog_dir().absolute(),
+        )
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What an operation found: the record or the list its command prints with ``--json``."""
+
+    result: Any
+    truncated: bool = False
+    #: Fixed sentences, without a path or anything that is stored.
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReadOperation:
+    """One read: what it is called, who may run it, and how much it may answer."""
+
+    id: str
+    slug: str
+    #: The command that prints the same result.
+    command: str
+    params: type[BaseModel]
+    #: The :data:`~novafabric.serve.tenancy.STORE_TENANCY` names of what it reads.
+    stores: tuple[str, ...]
+    run: Callable[[ReadStores, Any, int], Answer] = field(repr=False)
+    #: Required: there is no default that would admit a caller by accident.
+    scope: Scope | None = None
+    #: The fields of its answer, at any depth, that can hold a path of the server. Only
+    #: ``admin`` gets such a path whole. Nothing else in an answer is changed.
+    path_fields: frozenset[str] = frozenset()
+    #: Those that hold a location relative to a store, then ``@`` and a digest. Below
+    #: ``admin`` only its last component is shown.
+    name_fields: frozenset[str] = frozenset()
+    #: Of each list in the answer.
+    max_rows: int = MAX_LISTED_ROWS
+    timeout_seconds: float = 10.0
+
+    @property
+    def path(self) -> str:
+        return f"/api/console/read/{self.slug}"
+
+    @property
+    def capability(self) -> str:
+        """Its name in the capability list of ``GET /api/version``."""
+        return f"console_read_{self.slug.replace('-', '_')}"
+
+
+_SLUG: Final = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+
+
+def operation_index(operations: Iterable[ReadOperation]) -> dict[str, ReadOperation]:
+    """*operations* by id.
+
+    Raises:
+        ValueError: one has no scope a credential can hold, takes parameters it does not
+            declare, has no limit, reads an undeclared store, or repeats an id or a slug.
+    """
+    index: dict[str, ReadOperation] = {}
+    slugs: set[str] = set()
+    for op in operations:
+        if not isinstance(op.scope, Scope) or op.scope is Scope.public:
+            raise ValueError(f"read operation {op.id!r} declares no scope")
+        if op.params.model_config.get("extra") != "forbid":
+            raise ValueError(f"the parameters of read operation {op.id!r} are not closed")
+        if op.max_rows < 1 or op.timeout_seconds <= 0:
+            raise ValueError(f"read operation {op.id!r} has no row or time limit")
+        if not op.stores or not set(op.stores) <= set(STORE_TENANCY):
+            raise ValueError(f"read operation {op.id!r} reads a store STORE_TENANCY lacks")
+        if not _SLUG.fullmatch(op.slug):
+            raise ValueError(f"read operation {op.id!r} has the slug {op.slug!r}")
+        if op.id in index or op.slug in slugs:
+            raise ValueError(f"read operation {op.id!r} is registered twice")
+        index[op.id] = op
+        slugs.add(op.slug)
+    return index
+
+
+# ---------------------------------------------------------------------------
+# Parameters
+# ---------------------------------------------------------------------------
+
+_MAX_TEXT: Final = 512
+
+
+def _not_a_path(value: str) -> str:
+    """Refuse text that could be read as a location.
+
+    No operation opens a file its parameters name. This keeps such a value from reaching
+    one if that ever changes. ``meta-llama/Llama-3.1`` is a model id and stays valid.
+    """
+    if not value.isprintable():
+        raise ValueError("control characters are not allowed")
+    for part in re.split(r"[:@]", value):
+        if part.startswith(("/", "\\", "~")) or {".", ".."} & set(re.split(r"[/\\]", part)):
+            raise ValueError("a path is not accepted here")
+    return value
+
+
+def _label_name(value: str) -> str:
+    from novafabric.spec.asset_labels import validate_label_name  # noqa: PLC0415
+
+    return validate_label_name(value)
+
+
+def _asset(value: str) -> str:
+    from novafabric.registry.labels import split_asset  # noqa: PLC0415
+
+    split_asset(value)
+    return value
+
+
+def _prompt_ref(value: str) -> str:
+    from novafabric.registry.prompts import split_prompt_ref  # noqa: PLC0415
+
+    split_prompt_ref(value)
+    return value
+
+
+def _prompt_version_ref(value: str) -> str:
+    from novafabric.registry.prompts import split_prompt_ref  # noqa: PLC0415
+
+    split_prompt_ref(value, require_version=True)
+    return value
+
+
+def _day(value: str) -> str:
+    date.fromisoformat(value)
+    return value
+
+
+_Text = Annotated[str, Field(min_length=1, max_length=_MAX_TEXT), AfterValidator(_not_a_path)]
+_Asset = Annotated[_Text, AfterValidator(_asset)]
+_Label = Annotated[_Text, AfterValidator(_label_name)]
+
+
+class _Params(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class NoParams(_Params):
+    """An empty object."""
+
+
+class AssetParams(_Params):
+    asset: _Asset = Field(description="[<asset_type>:]<asset_name>")
+
+
+class AssetLabelParams(AssetParams):
+    label: _Label
+
+
+class AssetOptionalLabelParams(AssetParams):
+    label: _Label | None = None
+
+
+class PromptRefParams(_Params):
+    ref: Annotated[_Text, AfterValidator(_prompt_ref)] = Field(
+        description="<prompt_id> (latest) or <prompt_id>@<version>"
+    )
+
+
+class PromptIdParams(_Params):
+    prompt_id: _Text
+
+
+class PromptDiffParams(_Params):
+    ref_a: Annotated[_Text, AfterValidator(_prompt_version_ref)] = Field(
+        description="<prompt_id>@<version>"
+    )
+    ref_b: Annotated[_Text, AfterValidator(_prompt_version_ref)] = Field(
+        description="<prompt_id>@<version>"
+    )
+
+
+class ScoreConfigParams(_Params):
+    all_versions: bool = False
+
+
+class PricingParams(_Params):
+    model_id: _Text
+    at: (
+        Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"), AfterValidator(_day)]
+        | None
+    ) = Field(
+        default=None, description="The day whose price is wanted, YYYY-MM-DD (default: today)"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Helpers of the operations
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _prompt_errors() -> Iterator[None]:
+    from novafabric.registry.prompts import (  # noqa: PLC0415
+        PromptIntegrityError,
+        PromptNotFoundError,
+        PromptTooLargeError,
+    )
+
+    try:
+        yield
+    except PromptIntegrityError:
+        raise  # a kind of PromptNotFoundError, but the version is there
+    except PromptNotFoundError as exc:
+        raise ReadNotFoundError(_NO_PROMPT) from exc
+    except PromptTooLargeError as exc:
+        raise ReadTooLargeError from exc
+
+
+def _cut(rows: Iterable[_T], most: int) -> tuple[list[_T], bool]:
+    """The first rows, at most *most* and what one answer can hold, and whether more exist."""
+    kept: list[_T] = []
+    room = MAX_RESPONSE_BYTES - _ENVELOPE_BYTES
+    for row in rows:
+        room -= len(json.dumps(row)) + 2
+        if len(kept) == most or room < 0:
+            return kept, True
+        kept.append(row)
+    return kept, False
+
+
+def _registry_list(
+    stores: ReadStores,
+    most: int,
+    rows: Callable[[sqlite3.Connection, RowLimit], Iterable[Any]],
+) -> Answer:
+    """*rows* of the registry, which reads no more than one answer can hold."""
+
+    def query(conn: sqlite3.Connection) -> Answer:
+        limit = _row_limit(most)
+        kept, cut = _cut(rows(conn, limit), most)
+        return Answer(kept, cut or limit.cut)
+
+    return _registry_read(stores, query)
+
+
+def _row_limit(most: int) -> RowLimit:
+    return RowLimit(most, MAX_RESPONSE_BYTES - _ENVELOPE_BYTES)
+
+
+def _registry_read(stores: ReadStores, query: Callable[[sqlite3.Connection], _T]) -> _T:
+    """*query* on the registry with every table that the operations name."""
+    from novafabric.eval.annotation_store import _ensure_tables  # noqa: PLC0415
+    from novafabric.eval.score_config_catalog import _ensure_table  # noqa: PLC0415
+    from novafabric.registry.labels import ensure_label_schema  # noqa: PLC0415
+    from novafabric.registry.protected_labels import ensure_protected_schema  # noqa: PLC0415
+    from novafabric.registry.store import init_schema  # noqa: PLC0415
+
+    schemas = (
+        init_schema,
+        ensure_label_schema,
+        ensure_protected_schema,
+        _ensure_tables,
+        _ensure_table,
+    )
+    return read_registry(stores.registry, schemas, query, deadline=stores.deadline)
+
+
+def _unreadable(count: int, what: str) -> tuple[str, ...]:
+    return (f"{count} {what} cannot be read and is not listed",) if count else ()
+
+
+# ---------------------------------------------------------------------------
+# The operations
+# ---------------------------------------------------------------------------
+
+
+def _label_get(stores: ReadStores, params: AssetLabelParams, most: int) -> Answer:
+    from novafabric.registry.labels import (  # noqa: PLC0415
+        LabelNotFoundError,
+        get_label,
+        split_asset,
+    )
+
+    asset_type, name = split_asset(params.asset)
+    try:
+        return Answer(
+            _registry_read(
+                stores, lambda c: get_label(name, params.label, asset_type=asset_type, conn=c)
+            )
+        )
+    except LabelNotFoundError as exc:
+        raise ReadNotFoundError("the label does not resolve on this asset") from exc
+
+
+def _label_list(stores: ReadStores, params: AssetParams, most: int) -> Answer:
+    from novafabric.registry.labels import list_labels, split_asset  # noqa: PLC0415
+
+    asset_type, name = split_asset(params.asset)
+    return _registry_list(
+        stores, most, lambda c, limit: list_labels(name, asset_type=asset_type, conn=c, limit=limit)
+    )
+
+
+def _label_history(stores: ReadStores, params: AssetOptionalLabelParams, most: int) -> Answer:
+    from novafabric.registry.labels import label_history, split_asset  # noqa: PLC0415
+
+    name = split_asset(params.asset)[1]  # as the command: the log is kept by name
+    return _registry_list(
+        stores, most, lambda c, limit: label_history(name, params.label, conn=c, limit=limit)
+    )
+
+
+def _label_status(stores: ReadStores, params: AssetOptionalLabelParams, most: int) -> Answer:
+    from novafabric.registry.labels import split_asset  # noqa: PLC0415
+    from novafabric.registry.protected_labels import label_status  # noqa: PLC0415
+
+    name = split_asset(params.asset)[1]
+
+    def query(conn: sqlite3.Connection) -> tuple[dict[str, Any], bool]:
+        limit = _row_limit(most)
+        return label_status(name, params.label, conn=conn, limit=limit), limit.cut
+
+    status, truncated = _registry_read(stores, query)
+    for key, value in status.items():
+        if isinstance(value, list):
+            status[key], cut = _cut(value, most)
+            truncated |= cut
+    return Answer(status, truncated)
+
+
+_NO_PROMPT: Final = "no such prompt or prompt version"
+
+
+def _prompt_get(stores: ReadStores, params: PromptRefParams, most: int) -> Answer:
+    from novafabric.registry.prompts import (  # noqa: PLC0415
+        get_prompt_version,
+        split_prompt_ref,
+    )
+
+    prompt_id, version = split_prompt_ref(params.ref)
+    with _prompt_errors():
+        return Answer(
+            _registry_read(
+                stores,
+                lambda c: get_prompt_version(
+                    prompt_id, version, conn=c, most_bytes=_MAX_PROMPT_BYTES
+                ),
+            )
+        )
+
+
+def _prompt_history(stores: ReadStores, params: PromptIdParams, most: int) -> Answer:
+    from novafabric.registry.prompts import first_prompt_versions  # noqa: PLC0415
+
+    def query(conn: sqlite3.Connection) -> Answer:
+        records, more = first_prompt_versions(
+            params.prompt_id, conn, most=most, most_bytes=MAX_RESPONSE_BYTES - _ENVELOPE_BYTES
+        )
+        kept, cut = _cut(records, most)
+        return Answer(kept, more or cut)
+
+    with _prompt_errors():
+        return _registry_read(stores, query)
+
+
+def _prompt_diff(stores: ReadStores, params: PromptDiffParams, most: int) -> Answer:
+    from novafabric.registry.prompts import (  # noqa: PLC0415
+        get_prompt_version,
+        prompt_diff_record,
+        split_prompt_ref,
+    )
+
+    refs = params.ref_a, params.ref_b
+    with _prompt_errors():
+        record_a, record_b = _registry_read(
+            stores,
+            lambda c: [
+                get_prompt_version(
+                    *split_prompt_ref(ref), conn=c, most_bytes=_MAX_PROMPT_BYTES
+                )
+                for ref in refs
+            ],
+        )
+    difference = prompt_diff_record(*refs, record_a, record_b)
+    truncated = False
+    for key in ("added", "removed", "changed"):
+        kept, cut = _cut(difference[key].items(), most)
+        difference[key] = dict(kept)
+        truncated |= cut
+    return Answer(difference, truncated)
+
+
+def _annotate_queue_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
+    from novafabric.eval.annotation_store import queue_summaries  # noqa: PLC0415
+
+    return _registry_list(stores, most, lambda c, limit: queue_summaries(conn=c, limit=limit))
+
+
+def _score_config_list(stores: ReadStores, params: ScoreConfigParams, most: int) -> Answer:
+    from novafabric.eval.score_config_catalog import (  # noqa: PLC0415
+        config_record,
+        list_configs,
+    )
+
+    return _registry_list(
+        stores,
+        most,
+        lambda c, limit: map(config_record, list_configs(params.all_versions, conn=c, limit=limit)),
+    )
+
+
+def _pricing_show(stores: ReadStores, params: PricingParams, most: int) -> Answer:
+    from novafabric.cost.pricing_catalog import (  # noqa: PLC0415
+        load_merged_catalog,
+        price_record,
+        resolve_entry,
+    )
+
+    catalog = load_merged_catalog(cwd=stores.project, user_dir=stores.user_config)
+    day = date.fromisoformat(params.at) if params.at else None
+    resolved = resolve_entry(catalog, params.model_id, at=day)
+    if resolved is None:
+        raise ReadNotFoundError("no price catalog has a price for this model")
+    skipped = len(catalog.warnings)
+    return Answer(
+        price_record(catalog, resolved),
+        warnings=(f"{skipped} price catalog cannot be read and is not used",) if skipped else (),
+    )
+
+
+def _session_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
+    from novafabric.session.manifest import iter_sessions  # noqa: PLC0415
+
+    # The scan, not the SQLite index that the command tries first: opening the index
+    # creates its side files. The two list the same sessions.
+    found = iter_sessions(stores.sessions, follow_links=False)
+    read = list(itertools.islice(found, most))
+    kept, cut = _cut((m.to_json_dict() for m in read if m is not None), most)
+    more = cut or next(found, _END) is not _END
+    return Answer(kept, more, _unreadable(read.count(None), "session"))
+
+
+_END: Final = object()
+
+
+def _view_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
+    from novafabric.views import count_view_files, list_views, view_summary  # noqa: PLC0415
+
+    files = count_view_files(stores.views, follow_links=False)
+    views, _ = list_views(stores.views, most=most, follow_links=False)
+    kept, cut = _cut(map(view_summary, views), most)
+    unreadable = max(0, min(files, most) - len(views))
+    return Answer(kept, cut or files > most, _unreadable(unreadable, "view file"))
+
+
+#: Every operation, by id. ``ROUTE_SCOPES`` repeats each scope, and the router refuses to
+#: be built when the two differ.
+OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
+    [
+        ReadOperation(
+            id="label.get",
+            slug="label-get",
+            command="nova label get",
+            params=AssetLabelParams,
+            scope=Scope.read,
+            stores=("asset_registry", "asset_labels"),
+            run=_label_get,
+        ),
+        ReadOperation(
+            id="label.list",
+            slug="label-list",
+            command="nova label list",
+            params=AssetParams,
+            scope=Scope.read,
+            stores=("asset_registry", "asset_labels"),
+            run=_label_list,
+        ),
+        ReadOperation(
+            id="label.history",
+            slug="label-history",
+            command="nova label history",
+            params=AssetOptionalLabelParams,
+            scope=Scope.read,
+            stores=("asset_labels",),
+            run=_label_history,
+        ),
+        ReadOperation(
+            id="label.status",
+            slug="label-status",
+            command="nova label status",
+            params=AssetOptionalLabelParams,
+            scope=Scope.read,
+            stores=("asset_registry", "asset_labels", "protected_labels"),
+            path_fields=frozenset({"evidence_ref", "policy_ref"}),
+            run=_label_status,
+        ),
+        ReadOperation(
+            id="prompt.get",
+            slug="prompt-get",
+            command="nova prompt get",
+            params=PromptRefParams,
+            scope=Scope.read,
+            stores=("asset_registry",),
+            run=_prompt_get,
+        ),
+        ReadOperation(
+            id="prompt.history",
+            slug="prompt-history",
+            command="nova prompt history",
+            params=PromptIdParams,
+            scope=Scope.read,
+            stores=("asset_registry",),
+            run=_prompt_history,
+        ),
+        ReadOperation(
+            id="prompt.diff",
+            slug="prompt-diff",
+            command="nova prompt diff",
+            params=PromptDiffParams,
+            scope=Scope.read,
+            stores=("asset_registry",),
+            run=_prompt_diff,
+        ),
+        ReadOperation(
+            id="annotate.queue.list",
+            slug="annotate-queue-list",
+            command="nova annotate queue list",
+            params=NoParams,
+            scope=Scope.read,
+            stores=("annotation_queues",),
+            run=_annotate_queue_list,
+        ),
+        ReadOperation(
+            id="eval.score.config.list",
+            slug="eval-score-config-list",
+            command="nova eval score config list",
+            params=ScoreConfigParams,
+            scope=Scope.read,
+            stores=("score_configs",),
+            run=_score_config_list,
+        ),
+        ReadOperation(
+            id="pricing.show",
+            slug="pricing-show",
+            command="nova pricing show",
+            params=PricingParams,
+            scope=Scope.read,
+            stores=("price_catalog",),
+            path_fields=frozenset({"source"}),
+            run=_pricing_show,
+        ),
+        ReadOperation(
+            id="session.list",
+            slug="session-list",
+            command="nova session list",
+            params=NoParams,
+            scope=Scope.read,
+            stores=("sessions",),
+            name_fields=frozenset({"capsule_ref"}),
+            run=_session_list,
+        ),
+        ReadOperation(
+            id="view.list",
+            slug="view-list",
+            command="nova view list",
+            params=NoParams,
+            scope=Scope.read,
+            stores=("saved_views",),
+            run=_view_list,
+        ),
+    ]
+)

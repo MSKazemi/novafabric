@@ -5,7 +5,8 @@ hold (``access``). A control that ignores it offers an action the server will
 refuse. This guard reads the dashboard source and fails when a component calls a
 writing route (POST/PUT/PATCH/DELETE) and none of these holds:
 
-* the route needs only ``read``, so every credential the dashboard connects with has it;
+* the route needs only ``read``, so every credential the dashboard connects with has it
+  (for ``api.consoleRead``: every route it can reach, see ``CONSOLE_READ``);
 * the same file calls ``useActionAvailability`` for exactly that route, and uses the answer;
 * ``GATED_BY`` names the file (or the sibling route) whose gate covers the call;
 * ``UNGATED`` lists the call with the reason.
@@ -26,7 +27,10 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.authz import ROUTE_SCOPES, Scope  # noqa: E402
+from novafabric.serve.console_read import OPERATIONS  # noqa: E402
+from novafabric.serve.introspect import route_methods  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[2] / "ui" / "dashboard" / "src"
 API = "lib/api.ts"
@@ -88,8 +92,6 @@ UNGATED: dict[tuple[str, str], str] = {
     (f"{_TABS}/admin/TokensPanel.tsx", "revokeToken"): _ADMIN_TAB,
     (f"{_TABS}/admin/RoleManagementPanel.tsx", "assignRole"): _ADMIN_TAB,
     (f"{_TABS}/admin/RoleManagementPanel.tsx", "revokeRole"): _ADMIN_TAB,
-    (f"{_TABS}/admin/FlushJwksCachePanel.tsx", "flushJwksCache"): _ADMIN_TAB,
-    (f"{_TABS}/admin/DatabaseOpsPanel.tsx", "dbUpgrade"): _ADMIN_TAB,
     (f"{_TABS}/admin/DatabaseOpsPanel.tsx", "capsuleMigrate"): _ADMIN_TAB,
     (f"{_TABS}/admin/IngestCapsulePanel.tsx", "ingestCapsule"): _ADMIN_TAB,
     ("components/dashboard/TopologyLauncher.tsx", "mintTopologyCredential"): (
@@ -104,6 +106,13 @@ RAW_WRITES: dict[str, str] = {
         "POST /api/compliance/export/{kind} needs only read"
     ),
 }
+
+#: The one call whose route is chosen when it runs. The server has no route with a
+#: parameter for it: each read operation is a route of its own, the scope checked is that
+#: route's, and a path without one is denied. So the call needs no gate only while every
+#: route it can reach needs ``read``.
+CONSOLE_READ = "/api/console/read/{}"
+_CONSOLE_READS = CONSOLE_READ.removesuffix("{}")
 
 _READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 _METHOD = re.compile(r"\bmethod\s*:\s*(?:(['\"`])(\w+)\1|(\S+))")
@@ -219,6 +228,14 @@ def _is_gated(source: str, route: str, routes: dict[str, str]) -> bool:
     return False
 
 
+def _console_read_routes() -> dict[tuple[str, str], Scope]:
+    return {
+        (method, path): scope
+        for (method, path), scope in ROUTE_SCOPES.items()
+        if path.startswith(_CONSOLE_READS)
+    }
+
+
 def problems(
     sources: dict[str, str],
     *,
@@ -236,6 +253,19 @@ def problems(
     used: set[tuple[str, str]] = set()
 
     for write in api_writes(sources[API]):
+        if write.path == CONSOLE_READ:
+            behind = {
+                path: scope
+                for (method, path), scope in _console_read_routes().items()
+                if method == write.verb
+            }
+            if behind:
+                out += [
+                    f"{write.name}: reaches {write.verb} {path}, which needs {scope.value}"
+                    for path, scope in behind.items()
+                    if scope is not Scope.read
+                ]
+                continue
         known = scopes.get((write.verb, write.path))
         if known is None:
             out.append(f"{write.name}: {write.verb} {write.path} is not in ROUTE_SCOPES")
@@ -344,6 +374,44 @@ def test_a_new_ungated_write_fails(member: str) -> None:
     assert "without a gate" in problem
 
 
+def test_the_console_read_call_reaches_the_read_operations_and_nothing_else(
+    tmp_path: Path,
+) -> None:
+    # That an operation changes nothing is not visible from its scope: it is tested for
+    # each one in test_console_read.py, which fails for an operation it does not name.
+    operations = {("POST", op.path): op.scope for op in OPERATIONS.values()}
+    assert operations == dict.fromkeys(operations, Scope.read)
+    assert _console_read_routes() == operations
+    app = create_app(token="t" * 32, capsule_dir=tmp_path, console_read_enabled=True)
+    mounted = {
+        (method, path)
+        for path, method in route_methods(app)
+        if path.startswith(_CONSOLE_READS)
+    }
+    assert mounted == set(operations)
+    # One segment only, so the call cannot name a route elsewhere.
+    assert "`/api/console/read/${encodeURIComponent(slug)}`" in _sources()[API]
+
+
+@pytest.mark.parametrize("scope", [s for s in Scope if s is not Scope.read])
+def test_a_console_route_that_needs_more_than_read_fails(
+    monkeypatch: pytest.MonkeyPatch, scope: Scope
+) -> None:
+    monkeypatch.setitem(ROUTE_SCOPES, ("POST", f"{_CONSOLE_READS}label-set"), scope)
+
+    assert _check(_sources()) == [
+        f"consoleRead: reaches POST {_CONSOLE_READS}label-set, which needs {scope.value}"
+    ]
+
+
+def test_another_method_on_the_console_read_path_is_not_covered() -> None:
+    sources = _with_member(
+        _sources(), "  newWrite: () => deleteRequest(`/api/console/read/${x}`),\n"
+    )
+    (problem,) = _only_new(sources)
+    assert problem == f"newWrite: DELETE {CONSOLE_READ} is not in ROUTE_SCOPES"
+
+
 def test_a_new_put_helper_is_seen() -> None:
     sources = _with_member(_sources(), "  newWrite: () => putJson('/api/kg/init', {}),\n")
     sources[API] += (
@@ -368,7 +436,7 @@ def test_a_gate_counts_only_when_it_is_for_the_route_and_used() -> None:
 
 def test_removing_a_gate_fails() -> None:
     sources = _sources()
-    for name in (f"{_TABS}/OpsTab.tsx", _ASSET_LIST, "components/dashboard/EvidenceCartPanel.tsx"):
+    for name in (f"{_TABS}/StorageTab.tsx", _ASSET_LIST, "components/dashboard/EvidenceCartPanel.tsx"):
         broken = {**sources, name: sources[name].replace("useActionAvailability(", "ignored(")}
         assert _check(broken), name
 

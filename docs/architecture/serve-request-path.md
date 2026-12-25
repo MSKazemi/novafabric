@@ -2,7 +2,7 @@
 
 [Architecture, as built](README.md) › `nova serve` request path
 
-> Verified against code on 2026-11-27.
+> Verified against code on 2026-11-27; the request path, browser and ticket sections were updated on 2026-12-24.
 
 `nova serve` is the local dashboard and its `/api/*` routes. This page follows
 one HTTP request from the socket to the handler and names every place it can be
@@ -18,14 +18,19 @@ refused. Three decisions shape the path:
 ![nova serve: from request to handler](../assets/architecture/serve-request-path.svg)
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph boot["start-up (cli/serve.py)"]
         T{"NOVAFABRIC_SERVE_TENANCY=multi<br/>and an unsafe store?"} -->|yes| X["exit 2, names the stores"]
         T -->|no: single-tenant| OK["bind and serve"]
     end
-    C["request"] --> H{"Host is loopback<br/>or listed?"}
+    C["request"] --> QT["refuse_query_token<br/>removes ?token="]
+    QT --> H{"Host is loopback<br/>or listed?"}
     H -->|no| H403["403 host_not_localhost"]
-    H -->|yes| R["enforce_scope<br/>resolve_scope(credential)"]
+    H -->|yes| SC["browser session: cookie + page key,<br/>own page, no Authorization header:<br/>adds Authorization: Bearer"]
+    SC --> G["OpenAPI guard (shared server),<br/>body size, bodies in flight"]
+    G -->|"body too large or server busy"| GX["413 / 503"]
+    G --> A["admission: method may carry a body<br/>and the route needs a credential:<br/>verify_token first (401)"]
+    A --> R["enforce_scope<br/>resolve_scope(credential)"]
     R --> Q["effective_scope(method, route, params)<br/>ROUTE_SCOPES via required_scope"]
     Q -->|"public, or classified + unknown credential"| V["route's verify_token<br/>401 if missing/invalid"]
     Q --> S{"satisfies(held, required)?"}
@@ -34,22 +39,52 @@ flowchart LR
     V --> E["handler"]
 ```
 
+The diagram at the top shows the scope decision; the flowchart above also shows
+what runs before it.
+
 ## Step by step
 
 | # | What happens | Code | Status |
 |---|---|---|---|
-| 1 | At start-up, before the token is minted or a socket is bound, `assert_multi_tenant_ready` reads `NOVAFABRIC_SERVE_TENANCY`. Anything but `multi` means single-tenant, the default. In `multi` mode, any store classed `unsafe` stops the process with exit code 2 and a message naming each store and why. | `cli/serve.py`, `serve/tenancy.py:assert_multi_tenant_ready` | experimental |
-| 2 | The `host_header_guard` middleware rejects, with 403 `host_not_localhost`, a request whose `Host` header is not `localhost`, `127.0.0.1`, `[::1]` or a host listed with `--allowed-host`, and a request with more than one `Host` header. It runs before any dependency, so no scope check and no audit record happen. This is the DNS-rebinding defence. | `serve/app.py:host_header_guard`, `serve/allowed_hosts.py:is_allowed_host` | works today |
-| 3 | `enforce_scope` is one dependency mounted on the whole app, so routers added later inherit it. It reads the credential (`Authorization: Bearer`; a `?token=` query parameter is never read, because the `refuse_query_token` middleware removes it from every plain HTTP request before routing, the event-stream routes included, which take a single-use `?ticket=` instead) and maps it: the server's `.serve-token` holds `admin`; a token issued by `POST /api/admin/tokens` holds the scope it was minted with; a token record with no `scope` field (issued before scopes existed) reads as `admin`; a record whose `scope` is not recognised holds **no** scope. | `serve/authz.py:build_authz_dependency`, `resolve_scope`, `record_scope` | experimental |
-| 4 | `effective_scope` takes the scope `required_scope` looks up for `(method, route template)` in `ROUTE_SCOPES`. For a template listed in `DERIVED_ROUTE_BASES` (today `GET /api/reports/{report_id}/export`) it raises that scope to the named report's own route scope, and to `admin` when the report id is unknown or unclassified. A `public` route passes. On a **classified** route, a missing credential or one the server does not recognise also passes this step, so that the route's own `verify_token` answers **401**. An **unclassified** route is not deferred, because it may have no `verify_token` of its own. | `serve/authz.py:effective_scope`, `required_scope`, `ROUTE_SCOPES`, `DERIVED_ROUTE_BASES` | experimental |
-| 5 | `satisfies(held, required)` decides. If it fails, the credential holds no scope, or the route has no entry in the table (whoever is asking, anonymous callers included), the answer is **403**, and one `authz.denied` record is appended to the dashboard audit log. | `serve/authz.py:satisfies`, `_audit_denial`, `serve/audit.py:append` | experimental |
-| 6 | Otherwise the route's own `verify_token` dependency checks the credential again (401 if missing or invalid) and the handler runs. | `serve/app.py:verify_token` | works today |
+| 1 | At start-up, before the token is minted or a socket is bound (and again at the top of `create_app`, for an app built directly), `assert_multi_tenant_ready` reads `NOVAFABRIC_SERVE_TENANCY`. Anything but `multi` means single-tenant, the default. In `multi` mode, any store classed `unsafe` stops `nova serve` with exit code 2 and a message naming each store and why; `create_app` raises `MultiTenancyUnavailableError` with that message. | `cli/serve.py`, `serve/app.py:create_app`, `serve/tenancy.py:assert_multi_tenant_ready` | experimental |
+| 2 | The `refuse_query_token` middleware removes `?token=` from every plain HTTP request before routing, so a token in a URL never authenticates. A request that fails for lack of a header credential gets 401. | `serve/app.py:refuse_query_token` | works today |
+| 3 | The `host_header_guard` middleware rejects, with 403 `host_not_localhost`, a request whose `Host` header is not `localhost`, `127.0.0.1`, `[::1]` or a host listed with `--allowed-host`, and a request with more than one `Host` header. It runs before any dependency, so no scope check and no audit record happen. This is the DNS-rebinding defence. | `serve/app.py:host_header_guard`, `serve/allowed_hosts.py:is_allowed_host` | works today |
+| 4 | A request with a dashboard session cookie, its page key, no `Authorization` header and no sign of another origin is given the session's token as `Authorization: Bearer` ([below](#browsers-and-credentials-in-a-url)). | `serve/browser_session.py:SessionCookieMiddleware` | experimental |
+| 5 | Request guards: on a shared server (bound beyond loopback, OIDC configured, or a host name listed) `/api/openapi.json` needs a credential that may read. A body over `NOVA_SERVE_MAX_BODY_BYTES` (16 MiB) is a 413; the OTLP routes keep their own cap, and the console read routes take 64 KiB. Bodies in hand together are bounded by `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` (64 MiB on a shared server, off otherwise), with 503 past it. | `serve/anonymous.py:OpenAPIGuard`, `serve/body_limits.py`, `serve/inflight_bodies.py` | experimental |
+| 6 | For a method that may carry a body, on a route that needs a credential, admission runs the route's `verify_token` before routing continues, so an unauthenticated caller gets 401 before the body is read. | `serve/admission.py:install_serve_admission` | experimental |
+| 7 | `enforce_scope` is one dependency mounted on the whole app, so routers added later inherit it. It reads the credential from `Authorization: Bearer` and maps it: the server's `.serve-token` holds `admin`; a token issued by `POST /api/admin/tokens` holds the scope it was minted with; a token record with no `scope` field (issued before scopes existed) reads as `admin`; a record whose `scope` is not recognised holds **no** scope. | `serve/authz.py:build_authz_dependency`, `resolve_scope`, `record_scope` | experimental |
+| 8 | `effective_scope` takes the scope `required_scope` looks up for `(method, route template)` in `ROUTE_SCOPES`. For a template listed in `DERIVED_ROUTE_BASES` (today `GET /api/reports/{report_id}/export`) it raises that scope to the named report's own route scope, and to `admin` when the report id is unknown or unclassified. A `public` route passes. On a **classified** route, a missing credential or one the server does not recognise also passes this step, so that the route's own `verify_token` answers **401**. An **unclassified** route is not deferred, because it may have no `verify_token` of its own. | `serve/authz.py:effective_scope`, `required_scope`, `ROUTE_SCOPES`, `DERIVED_ROUTE_BASES` | experimental |
+| 9 | `satisfies(held, required)` decides. If it fails, the credential holds no scope, or the route has no entry in the table (whoever is asking, anonymous callers included), the answer is **403**, and one `authz.denied` record is appended to the dashboard audit log. | `serve/authz.py:satisfies`, `_audit_denial`, `serve/audit.py:append` | experimental |
+| 10 | Otherwise the route's own `verify_token` dependency checks the credential again (401 if missing or invalid) and the handler runs. | `serve/app.py:verify_token` | works today |
+
+On the way out, every answer carries the security headers, with a
+Content-Security-Policy that lists the dashboard's inline scripts by hash
+(`serve/response_headers.py`, `serve/csp.py`). `nova serve` closes a connection
+whose response makes no progress for `NOVA_SERVE_SEND_TIMEOUT_S` seconds (60,
+`0` is off; `serve/send_deadline.py`), and caps the built reports waiting for a
+reader (`serve/unsent.py`). No cross-origin access is allowed unless
+`NOVAFABRIC_SERVE_DEV_CORS` is on, for dashboard development
+(`serve/dev_cors.py`).
 
 WebSocket routes (`/api/tv5/ws`, `/topology/stream`) are skipped by
-`enforce_scope` and keep their inline host and token checks; any other WebSocket
-path hits the `/{ws_path:path}` catch-all, which closes it with code 1011
-(`serve/app.py:_ws_catchall`). Scope on a
-long-lived subscription is still an open question (ADR-0228 OQ-2).
+`enforce_scope` and check the upgrade themselves: the `Host` header and the
+browser's `Origin` (close code 4403), then a credential that may `read`, sent as
+`Authorization: Bearer` or as a single-use `?ticket=` (4401), and a limit on open
+streams per credential (4429). Any other WebSocket path hits the
+`/{ws_path:path}` catch-all, which closes it with code 1011
+(`serve/app.py:_ws_catchall`).
+
+## Browsers and credentials in a URL
+
+A browser cannot set an `Authorization` header on a navigation or a WebSocket, so
+these paths exist instead of a token in a URL. All are experimental.
+
+| Path | How it works | Code |
+|---|---|---|
+| Dashboard link and session | The printed link carries a single-use ticket (10 minutes). `POST /api/session` exchanges it, or a Bearer token, for an HttpOnly, SameSite=Strict cookie and a page key. The cookie counts only together with the key, sent as `X-Nova-Session`, from a page of this server. A session ends after 30 minutes without a request, after 8 hours in any case, on restart, on sign-out (`DELETE /api/session`), or with `nova serve --end-sessions`. `POST` and `DELETE /api/session` are `public` routes that check what they are given themselves. [API reference](../api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie) | `serve/browser_session.py`, `serve/link_files.py` |
+| Evidence Bundle download | `POST /api/evidence/{bundle_id}/download-ticket` (`read`) mints a ticket for one bundle, single use, about a minute. Revoking the minting token or ending the session voids it. | `serve/download_tickets.py` |
+| Live streams | `POST /api/stream-ticket` (`read`) mints a single-use ticket for one stream (30 seconds). An open stream is re-checked and ends when its issued token is revoked or expires, or when the browser session that opened it is signed out (at once) or ended by `nova serve --end-sessions` (at the next re-check). A session that times out does not end it. [API reference](../api-reference.md#live-streams-tickets-and-token-re-checks) | `serve/stream_auth.py` |
+| Topology viewer on another origin | `POST /api/topology/credential` (`admin`) mints a `read` token that lives 15 minutes. Signing out of the session that asked for it, or `nova serve --end-sessions`, revokes it earlier. | `serve/routers/topology_credential.py` |
 
 ## The scope rules
 
@@ -112,7 +147,8 @@ Some routes take a server-side filesystem path in the request body. Each one is
 confined by `serve/paths.py:confine` to an allowlist of roots. The path is
 resolved (`~` expanded, every symlink followed) before the check, and any `..`
 segment is refused outright. A path outside the roots gets **403**. An empty
-path, a NUL byte, or a path that cannot be resolved gets **400**. So does a
+path, a NUL byte, or a path that cannot be resolved gets **400**. So does a path of
+more than 4,096 characters or 128 segments, which is refused before it is resolved, and a
 folder where the route writes a file (every write field but capsule-migrate `output`).
 
 | Kind | Roots | Fields |
@@ -167,20 +203,31 @@ caller-chosen `actor` field, which is recorded only as `promoted_by`.
 
 ## The tenancy posture
 
-Each store in the `serve` read path declares one of three classes in
+Each store behind the `serve` and `server` routes declares one of three classes in
 `STORE_TENANCY`, and a test re-checks each claim against the store's real schema:
 
 | Class | Stores |
 |---|---|
 | `aware` (can answer "only tenant X's rows") | `metadata_store`, `evidence_fabric`, `cost_store`, `object_capsule_store` |
-| `agnostic` (isolated by the deployment) | `capsule_dir` |
-| `unsafe` (would mix tenants) | `runs_cache`, `knowledge_graph`, `lineage_store` |
+| `agnostic` (isolated by the deployment) | none today |
+| `unsafe` (would mix tenants) | `capsule_dir`, `object_store_files`, `runs_cache`, `knowledge_graph`, `lineage_store`, `audit_log`, `events_log`, `dashboard_audit_log`, `issued_tokens`, `asset_registry`, `asset_labels`, `protected_labels`, `annotation_queues`, `score_configs`, `price_catalog`, `sessions`, `incident_store`, `hold_ledger`, `erasure_queue`, `redaction_subject_index`, `tool_permission_index`, `kg_review_queue`, `kg_alias_table`, `saved_views`, `dashboards`, `topology_store`, `score_store`, `evidence_bundle_dir`, `promotion_bundle_store`, `sigstore_bundle_store`, `api_key_store`, `promotion_policy_store`, `role_assignments`, `content_index`, `query_row_cache`, `backup_sets`, `ratchet_state`, `seal_log`, `kg_ingest_tracker`, `replay_results`, `worm_locks`, `otlp_resend_index`, `dek_store`, `s3_capsule_store`, `workspace_store`, `scim_store`, `offline_token_audit`, `token_revocations`, `replay_jobs`, `webhook_store`, `usage_ledger` |
 
-Because three stores are unsafe, including the runs index behind `/api/runs`,
+The last stores in the list include ones that only `nova server` routes use. That
+server does not read `NOVAFABRIC_SERVE_TENANCY`; it is single-tenant. A test fails
+when a SQL store behind the routes has no declaration. A store made of plain files,
+or a route that reads files or lists objects, has to be declared by whoever adds
+it. `object_capsule_store` is `aware` for its key format;
+`GET /api/storage/manifest-chain` and `GET /api/storage/stats` do not read by it,
+and are declared as `object_store_files`.
+
+Because stores are unsafe, including the runs index behind `/api/runs`,
 multi-tenant `serve` is refused at start-up rather than served with some panels
-scoped and others not. `GET /api/doctor` reports the posture in both modes under
-the `tenancy_posture` check. For multi-tenant deployments, use `nova server`
-(see [Server data plane](server-data-plane.md)).
+scoped and others not. `nova serve` and a direct call of
+`serve/app.py:create_app` refuse with the same error. `GET /api/doctor` reports
+the posture of every store under the `tenancy_posture` check. `nova server` is
+not a multi-tenant alternative: it is single-tenant today too
+([server admin guide §4](../ops/server-admin-guide.md#4-tenancy-and-isolation)),
+so run a separate deployment for each tenant.
 
 ## Not implemented yet
 
@@ -189,7 +236,6 @@ the `tenancy_posture` check. For multi-tenant deployments, use `nova server`
   tenant column (ADR-0229 OQ-1).
 - Roles written through `POST /api/admin/roles` are not read back as scopes in
   `serve`. That endpoint is `admin`-gated.
-- Scope on WebSocket subscriptions (ADR-0228 OQ-2).
 
 ## Read next
 

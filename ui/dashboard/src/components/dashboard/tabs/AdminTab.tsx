@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type RolesListResult, type TokensListResult } from '../../../lib/api';
-import { ErrorBox, Loading } from '../helpers';
+import { Loading } from '../helpers';
 import {
   ApiKeysPanel,
   DatabaseOpsPanel,
@@ -21,7 +21,10 @@ import {
   TokenRow,
 } from './admin';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { readFailureText } from '../../../lib/capabilityState';
+import { isRefusal } from '../../../lib/freshness';
 
 export default function AdminTab() {
   const [tokensData, setTokensData] = useState<TokensListResult | null>(null);
@@ -32,14 +35,28 @@ export default function AdminTab() {
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const issueGate = useActionAvailability(FEATURE_CAPABILITY.issueToken);
 
+  // Set by the first good load: after it the tab stays mounted whatever a reload answers.
+  const [opened, setOpened] = useState(false);
+  // Counts the refusals: an answer to a request sent before one must not bring the tokens back.
+  const refusals = useRef(0);
+
   const load = useCallback(async () => {
-    setError(null);
+    const sentAt = refusals.current;
     try {
       const [tokens, roles] = await Promise.all([api.listTokens(), api.listRoles()]);
+      if (sentAt !== refusals.current) return;
       setTokensData(tokens);
       setRolesData(roles);
+      setOpened(true);
+      setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      if (sentAt !== refusals.current) return;
+      if (isRefusal(e)) {
+        refusals.current++;
+        setTokensData(null);
+        setRolesData(null);
+      }
+      setError(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -65,11 +82,8 @@ export default function AdminTab() {
   // Only a failed FIRST load replaces the tab. A failed reload (the 30 s poll, or the
   // reload after issuing or revoking a token) must not unmount the tab: that closed the
   // issue dialog showing the one-time token value, so a token that WAS issued was lost
-  // and looked failed, inviting a second one.
-  if (error && !tokensData) return <ErrorBox message={error} onRetry={load} />;
-
-  const sessionFp = tokensData?.session_token_fingerprint ?? '—';
-  const tokens = tokensData?.tokens ?? [];
+  // and looked failed, inviting a second one. A refused reload removes what was read, not the tab.
+  if (error && !opened) return <LoadError variant="bordered" what="tokens and roles" error={error} onRetry={load} />;
 
   return (
     <div className="space-y-6 max-w-3xl">
@@ -81,24 +95,24 @@ export default function AdminTab() {
       </div>
 
       {error && (
-        <div role="alert" className="flex items-center justify-between gap-3 rounded border border-[var(--color-status-failure)] bg-[var(--color-danger-tint)] px-3 py-2 text-xs font-mono text-[var(--color-status-failure)]">
-          <span>
-            Refresh failed ({error}). The tokens and roles below are from the last successful
-            load and may not be current.
-          </span>
-          <button type="button" onClick={() => void load()} className="underline shrink-0">
-            retry
-          </button>
-        </div>
+        <LoadError
+          stale={tokensData !== null}
+          variant="bordered"
+          what="tokens and roles"
+          error={error}
+          note={tokensData && 'The tokens and roles below are from the last successful load and may not be current.'}
+          onRetry={() => void load()}
+        />
       )}
 
+      {tokensData && (<>
       {/* Session info */}
       <Panel>
         <SectionHeading>Session</SectionHeading>
         <div className="flex items-center gap-3">
           <span className="text-xs text-[var(--color-text-muted)]">Current session token fingerprint:</span>
           <code className="font-mono text-xs px-2 py-0.5 rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)] text-[var(--color-text)]">
-            {sessionFp}
+            {tokensData.session_token_fingerprint}
           </code>
         </div>
       </Panel>
@@ -117,7 +131,7 @@ export default function AdminTab() {
         </div>
         <ActionGateNote availability={issueGate} />
 
-        {tokens.length === 0 ? (
+        {tokensData.tokens.length === 0 ? (
           <p className="text-xs text-[var(--color-text-faint)] py-2">
             No tokens issued yet. Use the button above to issue a new local session token.
           </p>
@@ -134,7 +148,7 @@ export default function AdminTab() {
                 </tr>
               </thead>
               <tbody>
-                {tokens.map((t) => (
+                {tokensData.tokens.map((t) => (
                   <TokenRow key={t.fingerprint} token={t} onRevoked={handleRevoked} />
                 ))}
               </tbody>
@@ -146,6 +160,7 @@ export default function AdminTab() {
           <code>$NOVAFABRIC_HOME/tokens.jsonl</code> — the value is shown once at issuance and cannot be recovered.
         </p>
       </Panel>
+      </>)}
 
       {/* API keys (ADR-0193, read-only view) */}
       <ApiKeysPanel />

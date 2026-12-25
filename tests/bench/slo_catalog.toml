@@ -11,6 +11,7 @@
 #
 # Units are seconds unless stated. docs/slo.md is GENERATED from this file by
 # scripts/gen_slo_docs.py — edit here, then `python scripts/gen_slo_docs.py`.
+# scripts/measure_slo_catalog.py measures every `measured` entry again on one named machine.
 
 schema_version = 1
 
@@ -146,13 +147,13 @@ source = "Demoted from measured (catalog rule): measured 2026-05-16 on a worksta
 id = "query.persistent-index.speedup"
 title = "`nova query` persistent-index speedup vs full scan at 2K/10K capsules"
 status = "measured"
-value = 5.1
+value = 4.66
 unit = "x"
-workload = "2K capsules 5.1x, 10K capsules 4.9x (ADR-0225 A1 measurement — not the projected 13x)"
-hardware = "workstation"
-measured_on = 2026-08-06
-revalidate_by = 2027-02-01
-source = "BL-040; rationale in ADR-0225 (private design record)"
+workload = "2K capsules 4.66x, 10K capsules 4.51x (medians of 3 repeats; each is the median full scan over the median indexed query, 7 of each). Small synthetic capsules with one model call, one `count()` by model, index already filled"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record"
 
 [[entry]]
 id = "collector.seal-batch.throughput"
@@ -163,20 +164,11 @@ unit = "events/s"
 workload = "batch signing pipeline, p99 4.7 ms per batch (Phase 2 acceptance run)"
 source = "Demoted from measured (catalog rule): measured 2026-05-10 on a workstation with no re-measurement available before its 2026-11-01 revalidation date. ROADMAP Phase 2 row (BQ-011)"
 
-# --- measured: the 2026-08-28 Azure campaign ------------------------------
-# Seven numbers from the paper campaign (ADR-0255). All were produced on
-# ephemeral Azure VMs that the campaign plan destroys, so `hardware` names a
-# machine that will not exist at `revalidate_by`. That is deliberate and is why
-# each entry's `source` points at the harvested artifact rather than at a host:
-# re-validating these means re-provisioning equivalent VMs and re-running the
-# harness, not sshing anywhere. The raw artifacts and their SHA-256 manifests are
-# kept in the private research record, not published here (see the docs honesty
-# rule): the number and its workload are the contract, the harvest is the audit
-# trail behind it.
-# Equivalent Azure VMs are no longer available to the project, so these cannot be
-# renewed as described above. Before 2027-03-01 each is either re-measured on other
-# stated hardware (a new measurement with its own `hardware`, not a renewal of this
-# one) or demoted to `target`.
+# --- measured: one full-capture figure from 2026-08-28 --------------------
+# It was measured on an Azure VM that no longer exists and that the project cannot
+# create again, so it cannot be renewed as it is. A new measurement on 2026-12-25 was
+# too noisy to replace it by the rules in scripts/measure_slo_catalog.py. Before
+# 2027-03-01 it is either measured again on other stated hardware or demoted to `target`.
 
 [[entry]]
 id = "capture.absolute-overhead.mean"
@@ -184,80 +176,124 @@ title = "Absolute wall-clock cost of full capture, independent of workload lengt
 status = "measured"
 value = 4.56
 unit = "s"
-workload = "7-point compute sweep 3M-400M (61.8x baseline range), n=30 reps/point, ascending; sd 0.29 s, CV 0.064. Reverse-order control over the same 7 points agrees at 4.34 s (4.8% apart) with a tighter spread, so run order does not produce it."
+workload = "7-point compute sweep 3M-400M (61.8x baseline range), n=30 reps/point, ascending; sd 0.29 s, CV 0.064. Reverse-order control over the same 7 points agrees at 4.34 s (4.8% apart) with a tighter spread, so run order does not produce it. The machine was set to seal every capsule with a cloud key and to fetch a timestamp, so the figure includes those remote calls."
 hardware = "Azure Standard_D8s_v5 (8 vCPU), westeurope, nova-runner"
 measured_on = 2026-08-28
 revalidate_by = 2027-03-01
 source = "c1_asc.json + c1_desc.json from the 2026-08-28 campaign (private research record)"
 
+# --- measured: 2026-12-25, one AWS VM -------------------------------------
+# These entries, and query.persistent-index.speedup above, were measured in one run of
+# scripts/measure_slo_catalog.py: us-west-2, Ubuntu 24.04, Python 3.12.16, the development
+# tree of version 0.123.0, 3 interleaved repeats. The raw results are kept in the private
+# research record. Values have three significant digits, rounded to the worse side. The
+# earlier values came from other hardware and partly from another method, so a difference
+# shows neither a regression nor an improvement.
+
 [[entry]]
 id = "topology.recluster.per-node"
-title = "Cluster-topology recluster cost per node (linear regime)"
+title = "Cluster-topology recluster cost per node, 100 to 4,000 nodes"
 status = "measured"
-value = 0.0177
+value = 0.000151
 unit = "s/node"
-workload = "3 repetitions of a 100-4000-node sweep; R2=0.994, per-size CV 0.018-0.097. Crosses a 30 s service objective at ~1700 nodes -- reported as a limit, not omitted."
-hardware = "Azure Standard_D8s_v5 (8 vCPU), westeurope, nova-bench2"
-measured_on = 2026-08-28
-revalidate_by = 2027-03-01
-source = "f12_rep{1,2,3}.json from the 2026-08-28 campaign (private research record)"
+workload = "slope of a straight line through 100, 500, 1000, 2000 and 4000 nodes (R2 0.999), mean of 3 repeats; each point is the median of 5 passes, with one uncounted pass at the start of the process. Synthetic graph: groups of 50 agents, a ring and a hub each. The slowest single pass at 4000 nodes took 0.64 s; our own service objective is 30 s. More nodes, or a denser graph, were not measured"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record"
 
 [[entry]]
 id = "topology.cluster-load.p99"
 title = "Topology read path, p99, worst observed across the node-count range"
 status = "measured"
-value = 0.002
+value = 0.00143
 unit = "s"
-workload = "worst p99 over 3 repetitions of a 100-4000-node sweep (0.98-1.99 ms); a separate single 100-8000-node sweep (80x range) stayed within 1.05-1.74 ms. Flat against node count while recluster is linear in it."
-hardware = "Azure Standard_D8s_v5 (8 vCPU), westeurope, nova-bench2"
-measured_on = 2026-08-28
-revalidate_by = 2027-03-01
-source = "f12_rep{1,2,3}.json + f12_topology.json from the 2026-08-28 campaign (private research record)"
+workload = "worst p99 of 3 repeats over 100, 500, 1000, 2000 and 4000 nodes. Each p99 comes from 20 loads, so it is close to the slowest load"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record"
 
 [[entry]]
 id = "policy.decision.p99"
 title = "OPA policy decision latency, p99, worst of four policies"
 status = "measured"
-value = 0.029
+value = 0.0241
 unit = "s"
-workload = "4 policies x 500 iterations (promote allow/deny, replay-mutating allow/deny); p50 20.3-21.0 ms, p99 23.8-29.3 ms, all four decisions correct. Correctness only holds after the harness defect that omitted `asset_type` was fixed -- before that the bench measured the wrong decision."
-hardware = "Azure Standard_D8s_v5 (8 vCPU), westeurope, nova-bench2"
-measured_on = 2026-08-28
-revalidate_by = 2027-03-01
-source = "f9_opa.json + f9_sod.json from the 2026-08-28 campaign (private research record)"
+workload = "4 questions to two policies x 500 decisions (promote allow/deny, replay-mutating allow/deny), worst of 3 repeats; p50 20.1-21.4 ms, p99 22.5-24.1 ms, every decision correct. Each decision starts the `opa` program"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record, OPA 1.23.0"
 
 [[entry]]
 id = "lineage.bulk-copy.throughput"
-title = "Lineage bulk-copy sustained edge rate -- MISSES its own service objective 7.5x"
+title = "Lineage bulk-copy sustained edge rate -- MISSES its own service objective 8.5x"
 status = "measured"
-value = 1340
+value = 1180
 unit = "edges/s"
-workload = "bulk-copy path against a 10000 edges/s objective set by our own SLO -- a 7.5x miss. Recorded because a catalog that carries only the objectives we meet is not a catalog."
-hardware = "Azure Standard_D8s_v5 (8 vCPU), westeurope, nova-bench3"
-measured_on = 2026-08-28
-revalidate_by = 2027-03-01
-source = "lineage_bulk_copy.json from the 2026-08-28 campaign (private research record)"
+workload = "200,000 edges in batches of 500 into an empty KuzuDB, the database write alone without NATS, each edge with two new nodes; median of 3 repeats. Batches of 2,000, the default of `nova lineage consume`, reach 1610 edges/s. Our own objective is 10000 edges/s: a miss of 8.5x and 6.2x. Recorded because a catalog that carries only the objectives we meet is not a catalog."
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record"
 
 [[entry]]
 id = "metadata.rls-overhead.p50"
 title = "Postgres row-level-security cost on tenant-scoped reads, p50, at concurrency >= 4"
 status = "measured"
-value = 7.4
+value = 4.24
 unit = "%"
-workload = "worst p50 cost vs a BYPASSRLS baseline over 100K/1000-tenant and 1M/5000-tenant tables at concurrency 4-32 (range 2.9-7.4%). At concurrency 1 the cost is 13.7-19.2% -- the fixed per-query policy evaluation is not amortised there. Tenant isolation verified exact in both runs."
-hardware = "Azure Standard_D8s_v5 (8 vCPU), westeurope, nova-bench3"
-measured_on = 2026-08-28
-revalidate_by = 2027-03-01
-source = "e4_rls_100k.json + e4_rls_1m.json from the 2026-08-28 campaign (private research record)"
+workload = "worst of 24 comparisons with a role that bypasses the policy: 100K rows/1000 tenants and 1M rows/5000 tenants, 4, 8, 16 and 32 client processes, 3 repeats, 200 queries per client. The other 23 lie between -5.5 and +0.1%, so read it as an upper bound: the cost is below what this test can separate from noise. With 1 client the 6 comparisons ran from -88.6 to +13.8%, too unstable for a figure. Clients and server shared the 8 CPUs. Tenant isolation was checked on both tables"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record, Postgres 16.16"
 
 [[entry]]
 id = "collector.marginal-per-event"
 title = "Marginal cost added to one instrumented call in a warm process"
 status = "measured"
-value = 0.00055
+value = 0.000811
 unit = "s"
-workload = "median marginal overhead across three call durations: +0.412 ms on an 11.5 ms call (3.58%), +0.514 ms on 52.2 ms (0.99%), +0.547 ms on 102.2 ms (0.54%). Roughly constant in absolute terms, so the percentage falls as calls get longer."
-hardware = "Azure Standard_D8s_v5 (8 vCPU), westeurope, nova-bench4"
-measured_on = 2026-08-28
-revalidate_by = 2027-03-01
-source = "c4.log, SPK-COL-2, from the 2026-08-28 campaign (private research record)"
+workload = "worst of three call lengths and 3 repeats, each the median of 300 calls: +0.468 to +0.735 ms on a 12 ms call (at most 6.3%), +0.409 to +0.808 ms on 52 ms (at most 1.6%), +0.704 to +0.811 ms on 102 ms (at most 0.8%)"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record"
+
+[[entry]]
+id = "seal.log-verify.1m-entries.sqlite"
+title = "`nova seal log verify` on a SQLite log of 1,000,000 entries"
+status = "measured"
+value = 8.37
+unit = "s"
+workload = "slowest of 9 runs (3 in each of 3 repeats) of the whole command, process start included; v2 log with tiny entries and a stored tree head for every size. A changed leaf made the same command fail. A v1 log was not measured"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record"
+
+[[entry]]
+id = "seal.log-verify.1m-entries.postgres"
+title = "`nova seal log verify` on a Postgres log of 1,000,000 entries"
+status = "measured"
+value = 6.85
+unit = "s"
+workload = "slowest of 9 runs (3 in each of 3 repeats) of the whole command, process start included; v2 log with tiny entries and a stored tree head for every size, server on the same machine. A changed leaf made the same command fail. A v1 log was not measured"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record, Postgres 16.16"
+
+[[entry]]
+id = "diff.engine.100k-calls"
+title = "Diff engine on two runs of 100,000 model calls and 100,000 tool calls each"
+status = "measured"
+value = 9.39
+unit = "s"
+workload = "slowest of 3 repeats; the engine alone, without the API or the page. Small records; no tool call has equal arguments in both runs and one is missing from the second (shape `churn-drop` of scripts/bench_diff_scale.py), so the tool-call alignment is approximate. Peak memory 785 MB"
+hardware = "AWS c7i.2xlarge (Intel Xeon Platinum 8488C, 8 vCPU, 16 GiB), EBS gp3"
+measured_on = 2026-12-25
+revalidate_by = 2027-06-23
+source = "scripts/measure_slo_catalog.py; raw results in the private research record"

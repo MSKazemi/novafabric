@@ -11,7 +11,7 @@
  *   update failed — showing data from HH:MM · not updated since HH:MM ·
  *   access refused — nothing shown
  *
- * The one exception to "keep the last good data" is a refusal (HTTP 403): the
+ * The one exception to "keep the last good data" is a refusal (HTTP 401 or 403): the
  * token may no longer read this panel, so what it showed is dropped, not kept.
  *
  * It also computes the next poll delay: the normal interval while healthy,
@@ -42,7 +42,7 @@ export interface PollTracker {
   /** Auto-refresh is switched off by the user. */
   paused: boolean;
   /**
-   * The last refresh was refused (HTTP 403): the data held before was dropped.
+   * The last refresh was refused (HTTP 401 or 403): the data held before was dropped.
    * Cleared by the next attempt that ends any other way (success or another
    * kind of failure), so a later network error is not reported as a refusal.
    */
@@ -194,7 +194,7 @@ export function describePollFreshness(
         detail: null,
         tone: 'bad',
         title:
-          'The server refused this request (HTTP 403): the token in use may not read this panel. The data shown before was cleared; retries continue with growing delays.',
+          'The server refused this request (HTTP 401 or 403): the token in use may not read this panel. The data shown before was cleared; retries continue with growing delays.',
       };
     case 'connecting':
     default:

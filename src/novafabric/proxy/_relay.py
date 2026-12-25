@@ -5,9 +5,12 @@ MCP proxy: a response written piece by piece through a stdlib
 from __future__ import annotations
 
 import ipaddress
+import logging
 from typing import Any, Protocol
 
 from novafabric.serve.allowed_hosts import is_allowed_host, is_own_origin
+
+_log = logging.getLogger(__name__)
 
 #: Largest request body a proxy reads; the body is held in memory.
 MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
@@ -50,6 +53,20 @@ def _is_ip_host(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+class QuietHangUp:
+    """For a ``BaseHTTPRequestHandler``: a client that hangs up early is one log line.
+
+    ``socketserver`` prints a traceback for what a handler lets out. A failing upstream
+    connection is answered where it happens, so what arrives here is the client's.
+    """
+
+    def handle(self) -> None:
+        try:
+            super().handle()  # type: ignore[misc]
+        except ConnectionError as exc:
+            _log.warning("a client closed its connection early (%s)", type(exc).__name__)
 
 
 def read_request_body(handler: Any) -> bytes | None:

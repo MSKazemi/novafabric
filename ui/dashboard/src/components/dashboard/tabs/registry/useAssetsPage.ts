@@ -12,6 +12,8 @@ import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateA
 import { api } from '../../../../lib/api';
 import type { AssetSummary } from '../../../../lib/api';
 import { REGISTRY_ASSETS_MAX, appendBounded, isAtCap } from '../../../../lib/boundedList';
+import { readFailureText } from '../../../../lib/capabilityState';
+import { isRefusal } from '../../../../lib/freshness';
 
 const PAGE_SIZE = 50;
 
@@ -38,7 +40,7 @@ export function useAssetsPage({
   onCountChange,
 }: {
   refreshTick: number;
-  onCountChange?: (n: number) => void;
+  onCountChange?: (n: number | undefined) => void;
 }): AssetsPageState {
   const [assets, setAssets] = useState<AssetSummary[] | null>(null);
   const [revision, setRevision] = useState(0);
@@ -54,9 +56,13 @@ export function useAssetsPage({
   const onCountChangeRef = useRef(onCountChange);
   useEffect(() => { onCountChangeRef.current = onCountChange; }, [onCountChange]);
 
+  // Counts the refusals: an answer to a request sent before one must not bring the assets back.
+  const refusals = useRef(0);
   const _loadPage = useCallback(async (offset: number, replace: boolean) => {
+    const sentAt = refusals.current;
     try {
       const r = await api.listAssets({ limit: PAGE_SIZE, offset });
+      if (sentAt !== refusals.current) return;
       if (replace) {
         setAssets(r.assets);
         setSelectedIds(new Set());
@@ -69,7 +75,17 @@ export function useAssetsPage({
       setLoadedOffset(offset + r.assets.length);
       onCountChangeRef.current?.(r.total);
     } catch (e) {
-      setError((e as Error).message);
+      if (sentAt !== refusals.current) return;
+      if (isRefusal(e)) {
+        refusals.current++;
+        setAssets(null);
+        setSelectedIds(new Set());
+        setTotalAssets(0);
+        setHasMore(false);
+        setLoadedOffset(0);
+        onCountChangeRef.current?.(undefined);
+      }
+      setError(readFailureText(e));
     }
   }, []); // onCountChange intentionally excluded — accessed via ref
 

@@ -135,7 +135,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <text class="h" x="34" y="256" text-anchor="start">Framework adapters</text>
 <text class="t" x="34" y="278" text-anchor="start">LangGraph · CrewAI</text>
 <text class="t" x="34" y="295" text-anchor="start">ADK · AutoGen · DSPy</text>
-<text class="t" x="34" y="312" text-anchor="start">LlamaIndex · +5 more</text>
+<text class="t" x="34" y="312" text-anchor="start">LlamaIndex · +6 more</text>
 <text class="t" x="34" y="329" text-anchor="start">in-process capsule</text>
 <rect class="card" x="214" y="232" width="170" height="116" rx="10"/>
 <rect class="f-amb" x="214" y="232" width="170" height="4" rx="2"/>
@@ -169,7 +169,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="f-amb" x="214" y="396" width="170" height="4" rx="2"/>
 <text class="h" x="226" y="420" text-anchor="start">nova diff A B</text>
 <text class="t" x="226" y="442" text-anchor="start">logical calls only</text>
-<text class="t" x="226" y="459" text-anchor="start">env · model · tool</text>
+<text class="t" x="226" y="459" text-anchor="start">env · calls · assets</text>
 <text class="t" x="226" y="476" text-anchor="start">outputs/ by sha256</text>
 <text class="t" x="226" y="493" text-anchor="start">has_changes</text>
 <rect class="card" x="406" y="396" width="170" height="116" rx="10"/>
@@ -220,7 +220,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="card planned" x="790" y="560" width="170" height="116" rx="10"/>
 <rect class="f-amb" x="790" y="560" width="170" height="4" rx="2"/>
 <text class="h" x="802" y="584" text-anchor="start">Not built yet</text>
-<text class="t" x="802" y="606" text-anchor="start">3 more tool seams</text>
+<text class="t" x="802" y="606" text-anchor="start">2 more tool seams</text>
 <text class="t" x="802" y="623" text-anchor="start">→ planned (ADR-0306)</text>
 <text class="t" x="802" y="640" text-anchor="start">HTTP/exec · federation</text>
 <text class="t" x="802" y="657" text-anchor="start">→ future design</text>

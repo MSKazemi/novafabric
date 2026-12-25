@@ -52,6 +52,7 @@ export default function FilterBar({
   const cache = useRef(new Map<string, FilterSuggestResult>());
   const listId = useId();
   const errorId = useId();
+  const hintId = useId();
 
   // Back/forward or a pasted link changes the applied filter: follow it.
   useEffect(() => { setDraft(value); }, [value]);
@@ -121,7 +122,7 @@ export default function FilterBar({
           aria-autocomplete="list"
           aria-activedescendant={showList && highlight >= 0 ? `${listId}-opt-${highlight}` : undefined}
           aria-invalid={error ? true : undefined}
-          aria-describedby={error ? errorId : undefined}
+          aria-describedby={error ? `${errorId} ${hintId}` : hintId}
           value={draft}
           onChange={e => { setDraft(e.target.value); setOpen(true); setHighlight(-1); }}
           onFocus={() => setOpen(true)}
@@ -129,7 +130,7 @@ export default function FilterBar({
           onKeyDown={onKeyDown}
           spellCheck={false}
           autoComplete="off"
-          placeholder="Filter: status:error -model:gpt-4o  (Enter to apply)"
+          placeholder="Filter, e.g. status:error"
           className={clsx(
             'w-full text-xs rounded border bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none',
             error
@@ -168,6 +169,9 @@ export default function FilterBar({
             )}
           </ul>
         )}
+        <p id={hintId} className="mt-0.5 text-2xs text-[var(--color-text-muted)]">
+          Enter applies it. Example: <code className="font-mono whitespace-nowrap">status:error -model:gpt-4o</code>
+        </p>
       </div>
 
       <div className="flex items-center gap-1.5 flex-wrap text-[10px]">

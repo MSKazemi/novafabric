@@ -159,8 +159,9 @@ services:
       # ClickHouse cost attribution (cap-002 / ADR-0066). Set in every profile; only
       # `prod` runs ClickHouse, so without it the cost store is reported unreachable.
       NOVA_CLICKHOUSE_URL: http://nova:${NOVA_CLICKHOUSE_PASSWORD:?NOVA_CLICKHOUSE_PASSWORD is not set - run python3 scripts/compose_bootstrap.py first (docs/installation.md)}@clickhouse:8123/nova
-      # No JanusGraph setting: NOVA_JANUSGRAPH_URL used to be set here, but no code
-      # reads it (docs/lineage/migration-guide.md), so it selected nothing.
+      # No JanusGraph setting: NOVA_JANUSGRAPH_URL does not make this service store lineage
+      # in JanusGraph (docs/lineage/migration-guide.md). Only a capsule delete or purge
+      # reads it, to report or remove the run in a graph that something else fills.
       # pg_isready target (used by entrypoint)
       PGHOST: postgres
       PGPORT: "5432"

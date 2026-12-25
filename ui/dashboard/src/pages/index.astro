@@ -174,7 +174,7 @@ const softwareSchema = {
       <div class="mt-8 flex flex-col items-center gap-3">
         <InstallBlock command="pip install novafabric" variant="hero" />
         <InstallBlock command="nova capture python your_agent.py" variant="hero" />
-        <InstallBlock command="nova replay <run-id> --mode mocked" variant="hero" />
+        <InstallBlock command="nova replay --mode mocked <run-id>" variant="hero" />
       </div>
       <div class="mt-8 flex flex-wrap items-center justify-center gap-4 text-sm">
         <a href="/install/" class="text-[var(--color-text-muted)] hover:text-[var(--color-text)] underline underline-offset-4 decoration-[var(--color-border-strong)] hover:decoration-[var(--color-text)]">

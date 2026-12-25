@@ -20,7 +20,7 @@ import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView } from '..
 import { applyInvestigation, isValidRunId } from '../../lib/investigationContext';
 import { diffHref, type DiffPair } from '../../lib/diffUrlState';
 import { notifyUrlStateChanged } from '../../lib/useUrlState';
-import { shellQuote } from './modes';
+import { novaCommand, pathWord } from '../../lib/shell';
 import BoundaryList from './BoundaryList';
 import { appliedBoundary } from './boundary';
 import {
@@ -395,7 +395,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open, onCompare }: {
               <>
                 <dt className="text-[var(--color-text-faint)]">compare</dt>
                 <dd className="font-mono text-[var(--color-text-muted)] break-all select-all">
-                  nova diff {shellQuote(capsuleRef)} {shellQuote(replay.replay_dir)}
+                  {novaCommand('nova diff', { args: [pathWord(capsuleRef), pathWord(replay.replay_dir)] })}
                 </dd>
               </>
             )}

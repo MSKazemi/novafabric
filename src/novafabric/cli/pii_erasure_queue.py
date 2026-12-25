@@ -30,6 +30,7 @@ import json
 import os
 import sys
 from enum import Enum
+from pathlib import Path
 from typing import Any, Optional
 
 import typer
@@ -61,7 +62,7 @@ class QueueState(str, Enum):
     HELD = eq.STATE_HELD
 
 
-def _row(record: eq.ErasureRequestRecord) -> dict[str, Any]:
+def _row(record: eq.ErasureRequestRecord | eq.UnreadableErasureRequest) -> dict[str, Any]:
     """The API's hash-only row view without the receipt body (plaintext subject)."""
     view = record.api_view()
     view.pop("receipt", None)
@@ -95,7 +96,8 @@ def list_cmd(
     Reads $NOVAFABRIC_HOME/erasure.db, which the dashboard's erasure flow writes;
     `nova pii erase` does not use the queue. Never creates or modifies the
     database. Exit 0 with no queue (says so), 1 when the database exists but
-    cannot be read — never an empty list in its place.
+    cannot be read — never an empty list in its place. A request that cannot be
+    read is listed as UNKNOWN whatever the filter, and the exit code is 1.
 
     \b
     Examples:
@@ -108,7 +110,7 @@ def list_cmd(
         if json_output:
             sys.stdout.write(json.dumps({
                 "queue": "absent", "path": str(db_path),
-                "count": 0, "truncated": False, "requests": [],
+                "count": 0, "truncated": False, "unreadable": 0, "requests": [],
             }, indent=2) + "\n")
         else:
             console.print(
@@ -119,7 +121,7 @@ def list_cmd(
         return
 
     try:
-        records, truncated = eq.read_erasure_requests(
+        records, truncated, unreadable = eq.read_erasure_requests(
             db_path,
             subject_id=subject,
             state=state.value if state is not None else None,
@@ -134,10 +136,31 @@ def list_cmd(
         from novafabric.retention.derived import not_erased  # noqa: PLC0415
 
         left = not_erased()
+    _print(db_path, records, truncated, unreadable, left, json_output=json_output)
+    if unreadable:
+        err_console.print(
+            f"[red]✗[/red] {escape(unreadable)} erasure request(s) in {escape(str(db_path))} "
+            "cannot be read, and may be in any state, COMPLETED too "
+            f"(see {escape(eq.DAMAGED_REQUEST_DOC)})",
+            highlight=False, soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+
+
+def _print(
+    db_path: Path,
+    records: list[eq.ErasureRequestRecord | eq.UnreadableErasureRequest],
+    truncated: bool,
+    unreadable: int,
+    left: list[str],
+    *,
+    json_output: bool,
+) -> None:
     if json_output:
         sys.stdout.write(json.dumps({
             "queue": "present", "path": str(db_path),
             "count": len(records), "truncated": truncated,
+            "unreadable": unreadable,
             "requests": [_row(r) for r in records],
             **({"not_erased": left} if left else {}),
         }, indent=2) + "\n")
@@ -153,13 +176,15 @@ def list_cmd(
     for column in ("request", "state", "requested", "executed", "subject", "error"):
         table.add_column(column)
     for r in records:
+        view = r.api_view()
+        digest = view["subject_sha256"]
         table.add_row(
-            escape(r.request_id),
-            escape(r.state),
-            escape(r.requested_at),
-            escape(r.executed_at or "—"),
-            escape("sha256:" + r.subject_sha256[:12]),
-            escape(r.error_class or ""),
+            escape(view["request_id"] or "—"),
+            escape(view["state"]),
+            escape(view["requested_at"] or "—"),
+            escape(view["executed_at"] or "—"),
+            escape("sha256:" + digest[:12] if digest else "—"),
+            escape(view["error_class"] or ""),
         )
     console.print(table)
     if left:

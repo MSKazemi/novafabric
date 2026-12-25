@@ -52,15 +52,21 @@ _IDENTIFIER = re.compile(
     r"""[^\s"'`)<>,;|\\\[\]]*""",
     re.IGNORECASE,
 )
+#: Every identifier holds the domain, so text without it is not searched with the slow
+#: pattern above. It folds case as that pattern does (``str.lower`` would not for all).
+_HINT = re.compile(re.escape(DOMAIN), re.IGNORECASE)
 #: Sentence and markdown punctuation that follows an identifier in prose.
 _TRAILING = ".:!?*_…"
 
 
 def identifiers_in(text: str) -> list[tuple[int, str]]:
     """``(line number, identifier)`` for every identifier under the domain."""
+    if not _HINT.search(text):
+        return []
     return [
         (number, match.group(0).rstrip(_TRAILING))
         for number, line in enumerate(text.splitlines(), start=1)
+        if _HINT.search(line)
         for match in _IDENTIFIER.finditer(line)
     ]
 
@@ -138,6 +144,9 @@ def test_control_a_new_identifier_in_a_tracked_file_is_caught(
         (f"see https://{DOMAIN}/a.json.", [f"https://{DOMAIN}/a.json"]),
         (f"**{DOMAIN}**", [DOMAIN]),
         (f"`https://{DOMAIN}/prov#`", [f"https://{DOMAIN}/prov#"]),
+        # IGNORECASE also takes the dotless i; the shortcut must fold the same way.
+        (DOMAIN.replace("i", "\u0131"), [DOMAIN.replace("i", "\u0131")]),
+        (f"first\nhttps://{DOMAIN.upper()}/x", [f"https://{DOMAIN.upper()}/x"]),
         ("https://novafabric.ai/x/v0", []),
         (f"https://my{DOMAIN}/x", []),
         (f"https://{DOMAIN}.example/x", []),

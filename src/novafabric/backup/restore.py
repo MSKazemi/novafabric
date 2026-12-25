@@ -69,15 +69,17 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import IO, TYPE_CHECKING, Iterator, Optional, Sequence
+from typing import IO, TYPE_CHECKING, Iterator, Optional, Sequence, Union
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
+    from novafabric.pii.erasure_queue import UnreadableErasureRequest
 
 from novafabric._dsn import connect_bounds, libpq_args
 from novafabric._oneline import printable
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
+from novafabric._stored_record import text_or_bytes
 from novafabric.backup._archive import open_set
 from novafabric.backup.coverage import (
     AUDIT_ARC,
@@ -116,6 +118,7 @@ from novafabric.backup.models import (
 )
 from novafabric.backup.verify import BackupVerifyError, read_manifest, verify_backup
 from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_directory
+from novafabric.pii.dek.store import DAMAGED_KEY_DOC
 from novafabric.retention.actions import bounded_names
 from novafabric.retention.derived import drop_index_rows
 from novafabric.retention.holds import (
@@ -131,7 +134,7 @@ from novafabric.retention.holds import (
     read_holds_to_carry,
     unread_holds_line,
 )
-from novafabric.retention.models import PURGE_RESIDUE_REASON
+from novafabric.retention.models import PURGE_RESIDUE_REASON, shred_receipt_name
 from novafabric.retention.worm_state import WormStateUnavailableError, read_worm_locks
 
 logger = logging.getLogger(__name__)
@@ -564,12 +567,14 @@ def restore_backup(
     # replayed; replay is idempotent, so the union is safe and the only correct
     # choice (D4: shredded stays shredded).
     decision_logs = [decision_log, *_aside_audit_logs(home)]
+    replayed = _ReplayedKeys()
     steps.append(
         _replay_crypto_shreds(
             home,
             decision_logs,
             capsule_dir=roots.get("capsule_dir"),
             held_before=held_before,
+            replayed=replayed,
         )
     )
     erasure_check = _check_recorded_erasures(
@@ -580,9 +585,14 @@ def restore_backup(
         ),
         capsule_dir=capsule_dir,
         held_before=held_before,
+        replayed=replayed,
     )
     if erasure_check is not None:
         steps.append(erasure_check)
+    if replayed.keys:
+        steps.append(
+            _record_replayed_keys(replayed, home, audit_log_path or default_audit_log_path())
+        )
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
     steps.append(_ratchet_advance(home, audit_log_path or default_audit_log_path()))
@@ -1361,12 +1371,116 @@ def _run_migrations(home: Path) -> RestoreStepResult:
     )
 
 
+class _ReplayedKeys:
+    """What the replay did with each key in the restored store that a log or the queue names."""
+
+    #: Several records can judge one key: the word of the highest rank counts.
+    _RANK = {"newer_key": 0, "not_proven": 1, "cannot_be_told": 2, "legal_hold_active": 3}
+
+    def __init__(self) -> None:
+        #: By subject, which never leaves this object: ``(rank, evidence, details)``.
+        self.keys: dict[Union[str, bytes], tuple[int, str, dict[str, object]]] = {}
+
+    def kept(
+        self,
+        subject: Union[str, bytes],
+        dek_hex: object,
+        reason: str,
+        evidence: str,
+        **details: object,
+    ) -> None:
+        self._note(
+            subject, dek_hex, self._RANK[reason], evidence,
+            {"outcome": "kept", "reason": reason, **details},
+        )
+
+    def destroyed(
+        self,
+        subject: Union[str, bytes],
+        dek_hex: object,
+        evidence: str,
+        *,
+        error: Optional[str],
+        **details: object,
+    ) -> None:
+        outcome = "destroyed" if error is None else "failed"
+        self._note(
+            subject, dek_hex, 5 if error is None else 4, evidence,
+            {"outcome": outcome, **details},
+        )
+
+    def _note(
+        self,
+        subject: Union[str, bytes],
+        dek_hex: object,
+        rank: int,
+        evidence: str,
+        details: dict[str, object],
+    ) -> None:
+        from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
+
+        if subject in self.keys and self.keys[subject][0] > rank:
+            return
+        with contextlib.suppress(UnicodeEncodeError):
+            if isinstance(dek_hex, str):
+                details["dek_fingerprint"] = dek_fingerprint(dek_hex)
+        self.keys[subject] = (rank, evidence, details)
+
+
+def _record_replayed_keys(
+    replayed: _ReplayedKeys, home: Path, audit_log: Path
+) -> RestoreStepResult:
+    """One ``restore.key_replay`` entry per key in *audit_log*, the log this restore writes to.
+
+    An entry names the key by its fingerprint, and by the record that says it was
+    destroyed; never the subject. *home* tells a restore drill from the real one.
+    """
+    from novafabric.audit import AuditEventType, AuditLog  # noqa: PLC0415
+
+    name = "key-replay-record"
+    found = [(evidence, details) for _, evidence, details in replayed.keys.values()]
+    lost: list[str] = []
+    why = ""
+    for evidence, details in found:
+        try:
+            AuditLog(audit_log).append(
+                event_type=AuditEventType.RESTORE_KEY_REPLAY,
+                actor="nova restore",
+                resource_id=evidence,
+                details={"home": str(home), **details},
+            )
+        except (OSError, ValueError) as exc:
+            why = why or str(exc)
+            lost.append(f"{details['outcome']} {details.get('dek_fingerprint', evidence)}")
+    if lost:
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"the audit log {audit_log} did not take the entry of {len(lost)} key(s) ({why}). "
+                f"Keep this line as their record: {', '.join(lost)} — restore failed"
+            ),
+        )
+    outcomes = [details["outcome"] for _, details in found]
+    failed = outcomes.count("failed")
+    return RestoreStepResult(
+        name=name,
+        ok=True,
+        detail=(
+            f"{outcomes.count('destroyed')} key(s) destroyed again and {outcomes.count('kept')} "
+            f"kept{f', {failed} not destroyed' if failed else ''}: "
+            f"each has a restore.key_replay entry in {audit_log}"
+        ),
+    )
+
+
 def _replay_crypto_shreds(
     home: Path,
     decision_log_paths: Path | list[Path],
     *,
     capsule_dir: Optional[Path] = None,
     held_before: Sequence[str] = (),
+    replayed: Optional[_ReplayedKeys] = None,
 ) -> RestoreStepResult:
     """Re-apply every applied CRYPTO_SHRED from the retention decision log(s) (D4).
 
@@ -1388,7 +1502,8 @@ def _replay_crypto_shreds(
       this stops edits that do not recompute the chain, not a writer who
       rewrites it (NovaSeal is the keyed layer).
     * **The receipt must be about the record**: a regular file (not a symbolic
-      link) named ``<item_id>.receipt.json`` — the name every receipt writer uses
+      link) named ``<item_id>.receipt.json``, or ``shred.<record_id>.receipt.json``
+      where a sweep could not use that name — the names the receipt writers use
       (the retention executor and the erasure queue) — so a record cannot borrow
       another erasure's receipt. Otherwise the record is unresolvable. The exception is
       an ``already_shredded`` record: when one sweep shreds a subject with several
@@ -1492,10 +1607,16 @@ def _replay_crypto_shreds(
         )
 
     absent = 0
+    if replayed is None:
+        replayed = _ReplayedKeys()
     re_shredded = 0
     noop = 0
     repeats = 0
-    owned = {_own_receipt_ref(r) for r in records if r.get("reason") != _ALREADY_SHREDDED}
+    owners: dict[str, list[dict[str, object]]] = {}
+    for owner in records:
+        own = _own_receipt_ref(owner)
+        if own is not None and owner.get("reason") != _ALREADY_SHREDDED:
+            owners.setdefault(Path(own).name, []).append(owner)
     #: Subjects whose key was kept, until another record shows that it was destroyed.
     newer: set[str] = set()
     unclear: dict[str, str] = {}
@@ -1508,8 +1629,7 @@ def _replay_crypto_shreds(
             noop += 1  # nothing was ever shredded for this record
             continue
         if record.get("reason") == _ALREADY_SHREDDED and _own_receipt_ref(record) is None:
-            ref = record.get("erasure_receipt_ref")
-            if isinstance(ref, str) and ref in owned:
+            if _is_repeat(record, owners, home):
                 repeats += 1  # the record that owns the receipt is replayed itself
                 continue
         receipt = _shred_receipt(record, home)
@@ -1523,19 +1643,29 @@ def _replay_crypto_shreds(
             destroy_errors.append(f"{record.get('item_id')}: DEK store unreadable")
             continue
         if key is not None:
+            item_id, record_id = str(record.get("item_id")), record.get("record_id")
             shredded = _was_shredded(key, record, receipt)
             if shredded is None:
-                unclear[subject_id] = str(record.get("item_id"))
+                unclear[subject_id] = item_id
+                replayed.kept(
+                    subject_id, key[0], "cannot_be_told", item_id, record_id=record_id
+                )
                 continue
             if not shredded:
                 newer.add(subject_id)
+                replayed.kept(subject_id, key[0], "newer_key", item_id, record_id=record_id)
                 continue
             if hold_ids is None:
                 hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
             if hold_ids:
-                held.append(str(record.get("item_id")))
+                held.append(item_id)
+                replayed.kept(
+                    subject_id, key[0], "legal_hold_active", item_id,
+                    record_id=record_id, hold_ids=hold_ids,
+                )
                 continue
             error = _try_force_shred(dek_db, subject_id)
+            replayed.destroyed(subject_id, key[0], item_id, error=error, record_id=record_id)
             if error is not None:
                 destroy_errors.append(f"{record.get('item_id')}: {error}")
                 continue
@@ -1547,8 +1677,9 @@ def _replay_crypto_shreds(
 
     erased_again = 0
     if fingerprints:
-        matched = _subjects_with_fingerprints(dek_db, fingerprints)
-        if matched is None:
+        try:
+            stored = _dek_rows(dek_db)
+        except sqlite3.Error:
             return RestoreStepResult(
                 name=name,
                 ok=False,
@@ -1558,19 +1689,38 @@ def _replay_crypto_shreds(
                     "cannot be proven, restore failed"
                 ),
             )
-        for subject_id, fingerprint in matched:
+        for name_in_store, dek_hex, fingerprint in _subjects_with_fingerprints(
+            stored, fingerprints
+        ):
+            erasure = f"erasure {fingerprint[:19]}"
             if hold_ids is None:
                 hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
             if hold_ids:
-                held.append(f"erasure {fingerprint[:19]}")
+                held.append(erasure)
+                replayed.kept(
+                    name_in_store, dek_hex, "legal_hold_active", erasure, hold_ids=hold_ids
+                )
                 continue
-            error = _try_force_shred(dek_db, subject_id)
+            error = _try_force_shred(dek_db, name_in_store)
+            replayed.destroyed(name_in_store, dek_hex, erasure, error=error)
             if error is not None:
-                destroy_errors.append(f"erasure {fingerprint[:19]}: {error}")
+                destroy_errors.append(f"{erasure}: {error}")
                 continue
             erased_again += 1
-            newer.discard(subject_id)
-            unclear.pop(subject_id, None)
+            if isinstance(name_in_store, str):
+                newer.discard(name_in_store)
+                unclear.pop(name_in_store, None)
+        damaged = sum(not isinstance(dek_hex, str) for _, dek_hex, _ in stored)
+        if damaged:
+            destroy_errors.append(_unreadable_keys(damaged))
+    if len(records) > noop:  # by their names: one that cannot be read may be any of them
+        try:
+            nameless = sum(not isinstance(name, str) for name, _, _ in _dek_rows(dek_db))
+        except sqlite3.Error:
+            destroy_errors.append("DEK store unreadable")
+        else:
+            if nameless:
+                destroy_errors.append(_unreadable_keys(nameless))
 
     detail = (
         f"{len(records)} applied crypto-shred record(s): {absent} already absent, "
@@ -1648,7 +1798,7 @@ class _QueueErasure:
     request_id: str
     subject_id: str
     erased_at: str
-    #: The receipt's hash, or None when the stored receipt does not match it.
+    #: The receipt's hash, or None when the receipt does not say that it is of this subject.
     receipt_sha256: Optional[str]
     #: The receipt of the erasure that destroyed the key, when this one was a repeat.
     prior_sha256: Optional[str]
@@ -1661,6 +1811,7 @@ def _check_recorded_erasures(
     set_taken_at: Optional[str],
     capsule_dir: Optional[Path] = None,
     held_before: Sequence[str] = (),
+    replayed: Optional[_ReplayedKeys] = None,
 ) -> Optional[RestoreStepResult]:
     """Judge the completed erasures that the fingerprint replay could not.
 
@@ -1679,6 +1830,8 @@ def _check_recorded_erasures(
     than the set. Returns None when there is nothing to judge. No subject id is
     ever put in the detail.
     """
+    from novafabric.pii.erasure_queue import DAMAGED_REQUEST_DOC  # noqa: PLC0415
+
     name = "erasure-record-check"
     dek_db = home / DEK_DB
     if not dek_db.exists():
@@ -1689,10 +1842,10 @@ def _check_recorded_erasures(
         if log_path.is_file() and not _audit_chain_errors(log_path):
             entries.update(_completed_erasure_entries(log_path))
     try:
-        rows = _queue_erasures(home)
-        if not entries and not rows:
+        rows, damaged_rows = _queue_erasures(home)
+        if not entries and not rows and not damaged_rows:
             return None
-        keys = _dek_creation_times(dek_db)
+        stored = _dek_rows(dek_db)
     except (sqlite3.Error, OSError) as exc:
         return RestoreStepResult(
             name=name,
@@ -1703,6 +1856,11 @@ def _check_recorded_erasures(
             ),
         )
 
+    if replayed is None:
+        replayed = _ReplayedKeys()
+    keys = {name: str(created) for name, _, created in stored if isinstance(name, str)}
+    hexes = {name: dek_hex for name, dek_hex, _ in stored if isinstance(name, str)}
+    nameless = sum(not isinstance(name, str) for name, _, _ in stored)
     by_receipt = {row.receipt_sha256: row for row in rows if row.receipt_sha256}
     proven: set[str] = set()
     unexplained: list[tuple[str, str]] = []
@@ -1725,24 +1883,36 @@ def _check_recorded_erasures(
     hold_ids: list[str] = []
     for row in sorted(rows, key=lambda r: r.request_id not in proven):
         created = keys.get(row.subject_id)
-        if created is None or not _not_before(row.erased_at, created):
-            continue  # no key, or one made after the erasure
+        if created is None:
+            continue
+        subject, dek_hex, request = row.subject_id, hexes[row.subject_id], row.request_id
+        if not _not_before(row.erased_at, created):  # one made after the erasure
+            replayed.kept(subject, dek_hex, "newer_key", request, request_id=request)
+            continue
         if row.subject_id in held_subjects:
             continue  # a repeat of the request the hold already stopped
         if row.request_id not in proven or _not_before(created, row.erased_at):
             returned.append(row.request_id)
+            replayed.kept(subject, dek_hex, "not_proven", request, request_id=request)
             continue
         hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
         if hold_ids:
             held.append(row.request_id)
             held_subjects.add(row.subject_id)
+            replayed.kept(
+                subject, dek_hex, "legal_hold_active", request,
+                request_id=request, hold_ids=hold_ids,
+            )
             continue
         error = _try_force_shred(dek_db, row.subject_id)
+        replayed.destroyed(subject, dek_hex, request, error=error, request_id=request)
         if error is not None:
             errors.append(f"{row.request_id}: {error}")
             continue
         del keys[row.subject_id]
         destroyed += 1
+    # A row that cannot be read may be a completed erasure of any key it does not exclude.
+    undecided = [row for row in damaged_rows if any(row.may_be_of(name) for name in keys)]
     unmatched = [
         f"{resource} at {stamp}"
         for resource, stamp in unexplained
@@ -1754,6 +1924,14 @@ def _check_recorded_erasures(
         "DEK(s) in the restored store destroyed again"
     )
     problems: list[str] = []
+    if nameless:
+        problems.append(_unreadable_keys(nameless))
+    if undecided:
+        named = bounded_names([row.request_id or "no readable id" for row in undecided])
+        problems.append(
+            f"{len(undecided)} request(s) in the erasure queue cannot be read ({named}), and "
+            f"may be completed erasures of keys that exist again (see {DAMAGED_REQUEST_DOC})"
+        )
     if held:
         problems.append(
             f"the DEK(s) of erasure request(s) {', '.join(held)} exist again and were left "
@@ -1793,44 +1971,49 @@ def _completed_erasure_entries(log_path: Path) -> dict[str, dict[str, object]]:
     return found
 
 
-def _queue_erasures(home: Path) -> list[_QueueErasure]:
+def _queue_erasures(home: Path) -> tuple[list[_QueueErasure], list[UnreadableErasureRequest]]:
     """COMPLETED rows of the erasure queues of the restored home and this deployment.
+
+    And the rows that cannot be read, except one that the other queue has whole and finished:
+    a finished request does not change.
 
     Raises ``sqlite3.Error`` when an existing queue cannot be read.
     """
     from novafabric._paths import nova_home  # noqa: PLC0415
-    from novafabric.pii.erasure_queue import receipt_sha256_of  # noqa: PLC0415
+    from novafabric.pii.erasure_queue import (  # noqa: PLC0415
+        STATE_COMPLETED,
+        TERMINAL_STATES,
+        ErasureRequestRecord,
+        all_rows,
+    )
 
     found: dict[str, _QueueErasure] = {}
+    finished: set[Optional[str]] = set()
+    damaged: list[UnreadableErasureRequest] = []
     queues = [(root / ERASURE_QUEUE_DB).resolve() for root in (home, nova_home())]
     for db in dict.fromkeys(queues):
         if not db.exists():
             continue
-        rows = read_database(
-            db,
-            lambda conn: conn.execute(
-                "SELECT request_id, subject_id, requested_at, receipt_json, receipt_sha256 "
-                "FROM erasure_requests WHERE state = 'COMPLETED'"
-            ).fetchall(),
-        )
-        for request_id, subject_id, requested_at, receipt_json, receipt_sha256 in rows:
-            try:
-                receipt = json.loads(receipt_json or "null")
-            except (ValueError, TypeError):
-                receipt = None
-            if not isinstance(receipt, dict) or receipt_sha256_of(receipt) != receipt_sha256:
-                receipt, receipt_sha256 = {}, None
-            elif "prior_receipt_sha256" not in receipt and receipt.get("subject_id") != subject_id:
-                receipt_sha256 = None  # the row is not about its receipt's subject
-            found[str(request_id)] = _QueueErasure(
-                request_id=str(request_id),
-                subject_id=str(subject_id),
-                # Before the erasure: a key made meanwhile must not look older than it.
-                erased_at=str(receipt.get("erased_at") or requested_at),
-                receipt_sha256=receipt_sha256,
-                prior_sha256=receipt.get("prior_receipt_sha256"),
-            )
-    return list(found.values())
+        for row in read_database(db, lambda conn: list(all_rows(conn))):
+            if not isinstance(row, ErasureRequestRecord):
+                damaged.append(row)
+                continue
+            if row.state in TERMINAL_STATES:
+                finished.add(row.request_id)
+            if row.state == STATE_COMPLETED:
+                receipt = row.receipt or {}
+                proves = "prior_receipt_sha256" in receipt or (
+                    receipt.get("subject_id") == row.subject_id
+                )
+                found[row.request_id] = _QueueErasure(
+                    request_id=row.request_id,
+                    subject_id=row.subject_id,
+                    # Before the erasure: a key made meanwhile must not look older than it.
+                    erased_at=str(receipt.get("erased_at") or row.requested_at),
+                    receipt_sha256=row.receipt_sha256 if proves else None,
+                    prior_sha256=receipt.get("prior_receipt_sha256"),
+                )
+    return list(found.values()), [row for row in damaged if row.request_id not in finished]
 
 
 def _erasure_behind(
@@ -1847,15 +2030,30 @@ def _erasure_behind(
     return None
 
 
-def _dek_creation_times(dek_db: Path) -> dict[str, str]:
-    """``subject_id -> created_at`` of every key in the store."""
-    rows = read_database(
-        dek_db,
-        lambda conn: conn.execute(
-            "SELECT subject_id, created_at FROM data_subject_deks"
-        ).fetchall(),
+def _dek_rows(
+    dek_db: Path, subject_id: Optional[str] = None
+) -> list[tuple[object, object, object]]:
+    """``(subject_id, dek_hex, created_at)`` of every key in the store, or of one subject's.
+
+    Text that is not UTF-8 comes back as its bytes: one such row stops nothing.
+    """
+
+    def look(conn: sqlite3.Connection) -> list[tuple[object, object, object]]:
+        conn.text_factory = text_or_bytes
+        return conn.execute(
+            "SELECT subject_id, dek_hex, created_at FROM data_subject_deks"
+            + ("" if subject_id is None else " WHERE subject_id = ?"),
+            () if subject_id is None else (subject_id,),
+        ).fetchall()
+
+    return read_database(dek_db, look)
+
+
+def _unreadable_keys(count: int) -> str:
+    return (
+        f"{count} key(s) in the DEK store cannot be read, and may be erased ones "
+        f"(see {DAMAGED_KEY_DOC})"
     )
-    return {str(subject): str(created) for subject, created in rows}
 
 
 def _resolve_object_store_adapter(
@@ -3059,33 +3257,22 @@ def _read_erasure_fingerprints(log_path: Path) -> tuple[set[str], set[str]]:
 
 
 def _subjects_with_fingerprints(
-    dek_db: Path, fingerprints: set[str]
-) -> Optional[list[tuple[str, str]]]:
-    """``(subject_id, fingerprint)`` of every DEK row whose key has a logged fingerprint.
-
-    None when the store cannot be read: the caller fails closed.
-    """
+    rows: list[tuple[object, object, object]], fingerprints: set[str]
+) -> list[tuple[Union[str, bytes], str, str]]:
+    """``(subject_id, dek_hex, fingerprint)`` of every row whose key's fingerprint is logged."""
     from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
 
-    try:
-        rows = read_database(
-            dek_db,
-            lambda conn: conn.execute(
-                "SELECT subject_id, dek_hex FROM data_subject_deks"
-            ).fetchall(),
-        )
-    except sqlite3.Error:
-        return None
-    matched: list[tuple[str, str]] = []
-    for subject_id, dek_hex in rows:
+    matched: list[tuple[Union[str, bytes], str, str]] = []
+    for subject_id, dek_hex, _ in rows:
         if not isinstance(dek_hex, str):
-            continue
+            continue  # counted by the caller
         try:
             fingerprint = dek_fingerprint(dek_hex)
         except UnicodeEncodeError:
             continue  # not a hex key; it cannot be one that was fingerprinted
         if fingerprint in fingerprints:
-            matched.append((str(subject_id), fingerprint))
+            name = subject_id if isinstance(subject_id, bytes) else str(subject_id)
+            matched.append((name, dek_hex, fingerprint))
     return matched
 
 
@@ -3151,11 +3338,47 @@ def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str
 
 
 def _own_receipt_ref(record: dict[str, object]) -> Optional[str]:
-    """The record's receipt path when it is named after the record's item, else None."""
-    ref, item_id = record.get("erasure_receipt_ref"), record.get("item_id")
-    if not isinstance(ref, str) or not isinstance(item_id, str) or not item_id:
-        return None
-    return ref if Path(ref).name == f"{item_id}.receipt.json" else None
+    """The record's receipt path when it is named after the record or its item, else None."""
+    ref, names = record.get("erasure_receipt_ref"), _own_receipt_names(record)
+    return ref if isinstance(ref, str) and Path(ref).name in names else None
+
+
+def _own_receipt_names(record: dict[str, object]) -> list[str]:
+    """The two names the receipt of *record* can have: the item's, and the record's own.
+
+    The sweep uses the second when the first is not to be had, or not safe to use.
+    """
+    item_id, record_id = record.get("item_id"), record.get("record_id")
+    if not isinstance(item_id, str) or not item_id:
+        return []
+    names = [f"{item_id}.receipt.json"]
+    if isinstance(record_id, str) and record_id.isalnum():
+        names.append(shred_receipt_name(record_id))
+    return names
+
+
+def _is_repeat(
+    record: dict[str, object], owners: dict[str, list[dict[str, object]]], home: Path
+) -> bool:
+    """Whether *record* names the receipt of one of *owners*, which is replayed itself.
+
+    By the same path. Or, because the home can have been moved between the two records, by
+    the same file name, when the receipt found there says what the owner's says: the shred
+    of the owner's capsule and of the same subject.
+    """
+    ref = record.get("erasure_receipt_ref")
+    if not isinstance(ref, str):
+        return False
+    for owner in owners.get(Path(ref).name, []):
+        if owner.get("erasure_receipt_ref") == ref:
+            return True
+        found, theirs = _read_receipt(Path(ref), home), _shred_receipt(owner, home)
+        if found is None or theirs is None or found["subject_id"] != theirs["subject_id"]:
+            continue
+        capsules = found.get("capsule_ids_affected")
+        if isinstance(capsules, list) and owner.get("item_id") in capsules:
+            return True
+    return False
 
 
 def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, object]]:
@@ -3164,16 +3387,20 @@ def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, 
     The receipt path comes from the log, so the receipt must belong to the record:
     a regular file (a symbolic link is refused) named ``<item_id>.receipt.json``,
     the name both receipt writers give it (``retention.actions`` and
-    ``pii.erasure_queue``). The log records an absolute path; when nothing is
+    ``pii.erasure_queue``), or after the record itself
+    (:func:`_own_receipt_names`). The log records an absolute path; when nothing is
     there (another machine, another home) the same name is read from the restored
     home's ``evidence/erasure/``.
     """
     receipt_ref = _own_receipt_ref(record)
-    if receipt_ref is None:
-        return None
-    receipt_path = Path(receipt_ref)
-    if not os.path.lexists(receipt_path):
-        receipt_path = home / "evidence" / "erasure" / receipt_path.name
+    return None if receipt_ref is None else _read_receipt(Path(receipt_ref), home)
+
+
+def _read_receipt(logged: Path, home: Path) -> Optional[dict[str, object]]:
+    """The receipt at the path in the log, else the one of that name in *home*."""
+    receipt_path = logged
+    if not os.path.lexists(logged):
+        receipt_path = home / "evidence" / "erasure" / logged.name
     if receipt_path.is_symlink() or not receipt_path.is_file():
         return None
     try:
@@ -3188,14 +3415,7 @@ def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, 
 
 def _dek_row(dek_db: Path, subject_id: str) -> Optional[tuple[object, object]]:
     """``(dek_hex, created_at)`` of the subject's key, or None when it has none."""
-    row = read_database(
-        dek_db,
-        lambda conn: conn.execute(
-            "SELECT dek_hex, created_at FROM data_subject_deks WHERE subject_id = ?",
-            (subject_id,),
-        ).fetchone(),
-    )
-    return None if row is None else (row[0], row[1])
+    return next((row[1:] for row in _dek_rows(dek_db, subject_id)), None)
 
 
 def _was_shredded(
@@ -3207,8 +3427,8 @@ def _was_shredded(
     The fingerprint alone does not show the opposite: a second shred of the same item
     replaces the receipt of the first.
 
-    The record of a real destruction has a time too, but only after the key is gone, the
-    WAL emptied and the receipt written. A key made between the two times is either from
+    The record of a real destruction has a time too. Up to v0.122.0 it was taken after the
+    key was gone and the receipt written. A key made between the two times is either from
     a capture in that moment, or was destroyed by a second shred whose receipt is lost
     (the one here is then the first, from the set). Nothing tells which: unknown.
     """
@@ -3227,7 +3447,7 @@ def _was_shredded(
     return None if any(_not_before(shredded, created) for shredded in times) else False
 
 
-def _try_force_shred(dek_db: Path, subject_id: str) -> Optional[str]:
+def _try_force_shred(dek_db: Path, subject_id: Union[str, bytes]) -> Optional[str]:
     """:func:`_force_shred_dek`, returning why it failed instead of raising."""
     try:
         _force_shred_dek(dek_db, subject_id)
@@ -3238,24 +3458,34 @@ def _try_force_shred(dek_db: Path, subject_id: str) -> Optional[str]:
     return None
 
 
-def _force_shred_dek(dek_db: Path, subject_id: str) -> None:
+def _force_shred_dek(dek_db: Path, subject_id: Union[str, bytes]) -> None:
     """Deterministically re-destroy a resurrected DEK (overwrite, then delete).
 
     This is the replay of an ALREADY-EVIDENCED shred (the decision log says it
     happened), so no retention-window deferral applies — the original erasure
     already cleared it. Mirrors ``DEKStore.erase_subject`` destruction
-    semantics: overwrite the key bytes, then delete the row.
+    semantics: overwrite the key bytes, delete the row, and truncate the WAL, which
+    keeps the old bytes in the main file while another program has the store open. An
+    id that is not UTF-8 text is given as its bytes.
     """
     refuse_database_in_sealed_capsule(dek_db)
     conn = sqlite3.connect(dek_db)
     try:
+        conn.execute("PRAGMA secure_delete=ON")
         with conn:
             conn.execute(
-                "UPDATE data_subject_deks SET dek_hex = ? WHERE subject_id = ?",
+                "UPDATE data_subject_deks SET dek_hex = ? WHERE subject_id = CAST(? AS TEXT)",
                 (os.urandom(32).hex(), subject_id),
             )
             conn.execute(
-                "DELETE FROM data_subject_deks WHERE subject_id = ?", (subject_id,)
+                "DELETE FROM data_subject_deks WHERE subject_id = CAST(? AS TEXT)",
+                (subject_id,),
             )
+        try:  # best effort, as in erase_subject: the key is deleted either way
+            [busy, _, _] = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        except sqlite3.Error:
+            busy = 1
+        if busy:
+            logger.warning("%s is in use: the bytes of a destroyed key may stay in it", dek_db)
     finally:
         conn.close()

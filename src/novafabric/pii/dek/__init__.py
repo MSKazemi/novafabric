@@ -27,8 +27,11 @@ from .store import (
     ErasureReceipt,
     HeldCapsule,
     active_erasure_holds,
+    count_unreadable_rows,
     dek_fingerprint,
+    has_unrecorded_erasures,
     open_dek_store,
+    unreadable_keys_notice,
 )
 
 __all__ = [
@@ -41,6 +44,9 @@ __all__ = [
     "ErasureReceipt",
     "HeldCapsule",
     "active_erasure_holds",
+    "count_unreadable_rows",
     "dek_fingerprint",
+    "has_unrecorded_erasures",
     "open_dek_store",
+    "unreadable_keys_notice",
 ]

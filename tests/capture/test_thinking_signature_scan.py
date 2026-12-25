@@ -6,6 +6,9 @@ field is scanned with every rule."""
 from __future__ import annotations
 
 import json
+import random
+import string
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -14,7 +17,7 @@ import pytest
 
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.hooks._anthropic import AnthropicHook
-from novafabric.capture.secrets import SecretScannerV0
+from novafabric.capture.secrets import SecretScannerV0, redact_record_line, signature_filler
 from novafabric.replay._dispatcher import _mock_anthropic_response
 
 RUN_ID = "01HXAY7M5JZ8R7K4P9DPBYK2WX"
@@ -170,3 +173,59 @@ def test_another_stream_shaped_like_a_model_call_is_scanned_in_full(
 
     assert scan(writer)["findings"]
     assert RANDOM not in (writer.capsule_dir / "tool-calls.jsonl").read_text()
+
+
+def test_text_that_looks_like_a_filler_is_kept_beside_the_signatures(tmp_path: Path) -> None:
+    lookalike = "~0123456789abcdef~~~"
+    blocks = [thinking(text=lookalike), thinking("~" + RANDOM + "~"), thinking(lookalike)]
+    record = {"gen_ai.request.messages": [{"role": "assistant", "content": blocks}]}
+    line = json.dumps(record, separators=(",", ":"))
+    stream = tmp_path / "model-calls.jsonl"
+    stream.write_text(line + "\n" + json.dumps({"k": SECRET}) + "\n")
+
+    proof = SecretScannerV0(tmp_path, RUN_ID).scan_and_redact()
+
+    assert proof["findings_count"]["total"] == 1
+    assert stream.read_text().splitlines()[0] == line
+    assert SECRET not in stream.read_text()
+    assert redact_record_line(line) == line
+
+
+def test_the_signatures_of_a_long_run_are_put_back_in_linear_time(tmp_path: Path) -> None:
+    """Each signature was put back with a pass over the whole file: 2 MB took 20 s of CPU."""
+    rng = random.Random(983)
+    seconds: dict[int, float] = {}
+    for count in (2400, 9600):  # 0.4 and 1.4 MB
+        # 40 letters and digits between slashes: a shape that only a shape-only rule knows.
+        signatures = [
+            f"/{''.join(rng.choices(string.ascii_letters + string.digits, k=40))}/{i:x}/"
+            for i in range(count)
+        ]
+        assert signature_filler(signatures[0]) is not None
+        text = "".join(
+            json.dumps(
+                {
+                    "gen_ai.request.messages": [
+                        {
+                            "role": "assistant",
+                            "content": [{"type": "thinking", "thinking": "", "signature": s}],
+                        }
+                    ]
+                },
+                separators=(",", ":"),
+            )
+            + "\n"
+            for s in signatures
+        )
+        capsule = tmp_path / str(count)
+        capsule.mkdir()
+        stream = capsule / "model-calls.jsonl"
+        stream.write_text(text)
+        start = time.process_time()
+        proof = SecretScannerV0(capsule_dir=capsule, run_id="r").scan_and_redact()
+        seconds[count] = time.process_time() - start
+        assert proof["findings_count"]["total"] == 0
+        assert stream.read_text() == text
+
+    # 4x is linear and 16x quadratic; the pass for each signature measured 12x.
+    assert seconds[9600] <= 8 * seconds[2400], seconds

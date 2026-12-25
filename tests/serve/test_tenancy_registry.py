@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import re
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,12 @@ from novafabric.serve.tenancy import (
 #: misclassified object_capsule_store for the right word and the wrong reason.
 _SCOPING_TOKENS = ("tenant_id", "tenant ", "tenant\t", "<tenant>", "{tenant}", "TENANT_SCOPED")
 _KEK_TOKENS = ("TenantKeyRegistry", "TENANT_KEK", "tenant_keys", "per-tenant KEK")
+
+#: Unsafe stores whose module names a tenant although no lookup is scoped by one. Each
+#: has a test of its own below, which fails if the tenant starts to separate anything.
+_TENANT_NAMED_NOT_SCOPED = {
+    "dek_store", "object_store_files", "replay_jobs", "workspace_store",
+}
 
 
 def _module_source(dotted: str) -> str:
@@ -83,7 +90,12 @@ def test_an_aware_store_really_carries_its_discriminator(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", sorted(n for n, d in STORE_TENANCY.items() if d.tenancy is TenancyClass.unsafe)
+    "name",
+    sorted(
+        n
+        for n, d in STORE_TENANCY.items()
+        if d.tenancy is TenancyClass.unsafe and n not in _TENANT_NAMED_NOT_SCOPED
+    ),
 )
 def test_an_unsafe_store_really_has_no_scoping_discriminator(name: str) -> None:
     """The converse claim, and the one that actually protects anybody.
@@ -113,13 +125,14 @@ def test_unsafe_stores_carry_an_operator_readable_reason(name: str) -> None:
         assert decl.reason is None, f"{name}: only unsafe stores carry a refusal reason"
 
 
-def test_the_three_classes_are_all_represented() -> None:
-    """A registry that had collapsed to one class would pass every test above."""
+def test_the_registry_has_not_collapsed_to_one_class() -> None:
+    """A registry of one class would pass every test above.
+
+    No store is ``agnostic`` today: the one that was, the capsule folder, is one folder
+    for every run the server reads, so nothing outside the server separates tenants in it.
+    """
     classes = {decl.tenancy for decl in STORE_TENANCY.values()}
-    assert classes == set(TenancyClass), (
-        "the registry no longer distinguishes all three classes — agnostic and unsafe "
-        "both mean 'does not filter by tenant' and have opposite safety consequences"
-    )
+    assert classes == {TenancyClass.aware, TenancyClass.unsafe}
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +170,154 @@ def test_the_refusal_names_runs_cache_not_only_the_obvious_two() -> None:
     """
     assert "runs_cache" in blocking_stores()
     assert {"knowledge_graph", "lineage_store"} <= set(blocking_stores())
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        # Both behind /api/alerts/recent and /api/reports/alert-digest.
+        "audit_log",
+        "events_log",
+        # Each returned by a route of its own.
+        "asset_registry",
+        "dashboard_audit_log",
+        "dashboards",
+        "erasure_queue",
+        "hold_ledger",
+        "incident_store",
+        "issued_tokens",
+        "kg_alias_table",
+        "kg_review_queue",
+        "redaction_subject_index",
+        "saved_views",
+        "tool_permission_index",
+        "topology_store",
+        "api_key_store",
+        "evidence_bundle_dir",
+        "promotion_bundle_store",
+        "promotion_policy_store",
+        "score_store",
+        "asset_labels",
+        "protected_labels",
+        "annotation_queues",
+        "score_configs",
+        "price_catalog",
+        "sessions",
+        "capsule_dir",
+        "sigstore_bundle_store",
+        "backup_sets",
+        "content_index",
+        "dek_store",
+        "kg_ingest_tracker",
+        "offline_token_audit",
+        "otlp_resend_index",
+        "query_row_cache",
+        "ratchet_state",
+        "replay_jobs",
+        "replay_results",
+        "role_assignments",
+        "s3_capsule_store",
+        "scim_store",
+        "seal_log",
+        "token_revocations",
+        "usage_ledger",
+        "webhook_store",
+        "workspace_store",
+        "worm_locks",
+        "object_store_files",
+    ],
+)
+def test_the_refusal_names_every_other_store_the_routes_read(name: str) -> None:
+    """A store left out of the registry is one an operator is never told about."""
+    assert name in blocking_stores()
+    with pytest.raises(MultiTenancyUnavailableError, match=f"- {name}: "):
+        assert_multi_tenant_ready({ENV_TENANCY_MODE: "multi"})
+
+
+@pytest.mark.parametrize(
+    ("name", "column"),
+    [
+        ("api_key_store", "workspace"),
+        ("promotion_policy_store", "namespace"),
+        ("usage_ledger", "workspace"),
+        ("webhook_store", "workspace"),
+        ("dek_store", "tenant_id"),
+        ("replay_jobs", "tenant_id"),
+    ],
+)
+def test_a_column_that_is_not_the_tenant_is_given_as_the_reason(name: str, column: str) -> None:
+    """A column the server does not filter by tenant on does not make a store aware."""
+    decl = STORE_TENANCY[name]
+    assert decl.tenancy is TenancyClass.unsafe
+    assert column in _module_source(decl.module), f"{name} no longer has a {column}"
+    assert decl.reason and column in decl.reason
+
+
+def test_a_subject_key_is_shared_between_tenants(tmp_path: Path) -> None:
+    """The column is written and no lookup reads by it, so it separates nothing."""
+    from novafabric.pii.dek.store import DEKStore
+
+    store = DEKStore(tmp_path / "dek.db")
+    first = store.get_or_create_dek("subject-1", tenant_id="blue")
+    second = store.get_or_create_dek("subject-1", tenant_id="green")
+
+    assert (second.tenant_id, second.dek_hex) == ("blue", first.dek_hex)
+
+
+def test_the_manifest_chain_read_takes_no_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One request lists the chains of every tenant in the store."""
+    from novafabric.object_capsule_store.backend_router import InMemoryWormAdapter
+    from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
+    from novafabric.serve import object_store_view
+
+    adapter = InMemoryWormAdapter()
+    for tenant in ("blue", "green"):
+        ManifestChainWriter(adapter).append(tenant, f"{tenant}-run", "capsules/x", "0" * 64)
+    monkeypatch.setenv("NOVA_OCS_BACKEND", "s3")
+    monkeypatch.setattr(object_store_view, "make_adapter", lambda backend, **_: adapter)
+
+    entries = object_store_view.read_manifest_chain(10)["entries"]
+
+    assert {entry["tenant"] for entry in entries} == {"blue", "green"}
+    reason = STORE_TENANCY["object_store_files"].reason or ""
+    for route in ("manifest-chain", "storage/stats", "rebuild-metadata-db"):
+        assert route in reason
+
+
+def test_the_replay_routes_never_name_a_tenant() -> None:
+    """The job table has the column; the only route module that uses it sets none."""
+    assert "tenant" not in _module_source("novafabric.server.routes.replays")
+
+
+def test_no_workspace_table_has_a_tenant_column() -> None:
+    source = _module_source("novafabric.server.workspace_store")
+    tables = re.findall(r"CREATE TABLE IF NOT EXISTS .*?\n\)", source, re.DOTALL)
+
+    assert len(tables) >= 4, "the table definitions were not found"
+    assert not [t for t in tables if "tenant" in t]
+
+
+# ---------------------------------------------------------------------------
+# D2 — the app factory refuses too, not only the CLI
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("factory", ["novafabric.serve.app", "novafabric.serve"])
+def test_create_app_refuses_multi_tenant_mode(
+    factory: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An embedder that never goes through the CLI gets the same refusal."""
+    pytest.importorskip("fastapi")
+    create_app = importlib.import_module(factory).create_app
+    monkeypatch.setenv(ENV_TENANCY_MODE, "multi")
+    capsules = tmp_path / "runs"
+    capsules.mkdir()
+
+    with pytest.raises(MultiTenancyUnavailableError) as excinfo:
+        create_app(token="tenancy-token-0123456789abcdef", capsule_dir=capsules)
+
+    assert str(excinfo.value) == str(MultiTenancyUnavailableError(blocking_stores()))
+    assert not list(capsules.iterdir()), "the refusal came after the app wrote something"
 
 
 # ---------------------------------------------------------------------------

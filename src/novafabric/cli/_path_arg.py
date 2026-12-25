@@ -29,6 +29,41 @@ def non_empty_path(value: str | Path) -> Path:
     return Path(value)
 
 
+def bind_host_problem(host: str) -> str | None:
+    """Why a server cannot bind *host*, or None.
+
+    An empty host binds every interface. A name that cannot be encoded (not UTF-8, an
+    empty or too long part) failed with a traceback once the listener was opened.
+    """
+    if not host.strip():
+        return "the bind host is empty; name one, e.g. 127.0.0.1."
+    try:
+        host.encode("idna")
+    except UnicodeError:
+        return "the bind host is not a usable host name."
+    return None
+
+
+def require_utf8(value: str | None, what: str) -> None:
+    """Exit 2 when *what* holds bytes that are not UTF-8. None and blank text pass."""
+    try:
+        (value or "").encode("utf-8")
+    except UnicodeEncodeError:
+        typer.echo(f"error: {what} is not valid UTF-8 text.", err=True)
+        raise typer.Exit(code=2) from None
+
+
+def require_text(value: str | None, what: str) -> None:
+    """Exit 2 when *what* was given as blank text, or as bytes that are not UTF-8.
+
+    None is an option that was left out, and passes.
+    """
+    require_utf8(value, what)
+    if value is not None and not value.strip():
+        typer.echo(f"error: {what} must not be empty.", err=True)
+        raise typer.Exit(code=2)
+
+
 def policy_db_to_write(value: str | Path) -> Path:
     """Typer ``parser=`` for a policy ``--db`` that is written.
 

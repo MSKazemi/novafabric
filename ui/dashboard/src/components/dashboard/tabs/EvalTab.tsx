@@ -143,7 +143,7 @@ export default function EvalTab() {
               <div key={m.name} className="flex items-center gap-2 font-mono text-[10px]">
                 <span className="w-40 truncate">{m.name}</span>
                 <span className={m.passed ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]'}>
-                  {m.value} {m.unit} (≥ {m.threshold})
+                  {m.value} {m.unit} (≥ {m.threshold}) {m.passed ? 'passed' : 'failed'}
                 </span>
               </div>
             ))}
@@ -207,7 +207,7 @@ export default function EvalTab() {
                   <span className="text-[var(--color-text-faint)]">Δ{m.delta.toFixed(3)} (not judged)</span>
                 ) : (
                   <span className={m.significant ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-text-faint)]'}>
-                    Δ{m.delta.toFixed(3)} {m.p_value != null ? `(p=${m.p_value.toFixed(3)})` : ''}
+                    Δ{m.delta.toFixed(3)} {m.p_value != null ? `(p=${m.p_value.toFixed(3)})` : ''}{m.significant && ' significant'}
                   </span>
                 )}
               </div>

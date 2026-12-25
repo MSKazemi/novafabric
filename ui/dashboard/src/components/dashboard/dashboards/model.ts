@@ -26,15 +26,18 @@ export const NO_VALUE_EXPLAINED =
 
 /**
  * Series palette — categorical tokens tuned per theme. Status colours are
- * reserved for status and never used for a data series.
+ * reserved for status and never used for a data series, which leaves out
+ * --color-edge-produced-by (the green of a passed check) and
+ * --color-edge-delegated-to (the pending amber). The accent is left out too:
+ * the user can change it. The order keeps neighbours apart in both themes.
  */
 export const SERIES_COLORS = [
-  'var(--color-accent)',
-  'var(--color-edge-derived-from)',
   'var(--color-edge-consumed)',
-  'var(--color-edge-produced-by)',
-  'var(--color-edge-evaluated-by)',
+  'var(--color-edge-replayed-from)',
   'var(--color-edge-attested-by)',
+  'var(--color-edge-contains)',
+  'var(--color-edge-evaluated-by)',
+  'var(--color-edge-derived-from)',
 ];
 
 /** A number, or `null` when absent / non-numeric. `0` stays `0`. */

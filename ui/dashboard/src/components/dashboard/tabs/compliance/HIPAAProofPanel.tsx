@@ -4,6 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
+import { novaCommand, pathWord } from '../../../../lib/shell';
 
 // ---------- HIPAA Safe Harbor proof panel (nova export-hipaa-proof) ----------
 
@@ -63,7 +64,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
           type="button"
           onClick={handleGenerate}
           disabled={loading || !runId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
         >
           {loading ? 'Generating…' : 'Generate Proof'}
         </button>
@@ -121,7 +122,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
           </div>
           <p className="text-[10px] italic text-[var(--color-text-faint)]">{result.disclaimer}</p>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ nova export-hipaa-proof {resultFor} --output hipaa-proof.json
+            $ {novaCommand('nova export-hipaa-proof', { args: [pathWord(resultFor)], options: [['--output', 'hipaa-proof.json']] })}
           </p>
         </div>
       )}

@@ -6,14 +6,17 @@ The catalog is only a contract if a mechanism enforces its honesty rules:
 - every ``gated`` entry names a gate that actually exists;
 - every ``measured`` entry is within its revalidation window — a stale
   measurement fails here by id until re-measured or demoted to ``target``;
-- the generated ``docs/slo.md`` matches the catalog byte-for-byte.
+- the generated ``docs/slo.md`` matches the catalog byte-for-byte;
+- the other documents that quote a measurement say what the catalog says.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 from bench.slo import VALID_STATUSES, load_catalog
 
@@ -25,6 +28,71 @@ _REQUIRED_BY_STATUS = {
     "measured": {"hardware", "measured_on", "revalidate_by", "source"},
     "target": set(),
 }
+
+#: Every document, besides the generated ``docs/slo.md``, that states the figure of a measured
+#: entry: (document, entry id, the words that state it). Braces are filled from the entry.
+_QUOTES = (
+    (
+        "docs/benchmarks.md",
+        "capture.absolute-overhead.mean",
+        "a VM with 8 virtual CPUs found a mean of {value} seconds",
+    ),
+    (
+        "docs/ops/deployment-matrix.md",
+        "capture.absolute-overhead.mean",
+        "| {value} {unit} | 30 repetitions per point on one 8-vCPU cloud VM, {measured_on};",
+    ),
+    (
+        "docs/cli-reference.md",
+        "query.persistent-index.speedup",
+        "(1601 ms → 357 ms) and {value}× at 2,000 ([SLO catalog](slo.md), "
+        "`query.persistent-index.speedup`, one 8-vCPU VM, {measured_on})",
+    ),
+    (
+        "docs/cli-reference.md",
+        "lineage.bulk-copy.throughput",
+        "on one 8-vCPU VM ({measured_on}) batches of 500 stored {value} {unit}",
+    ),
+    (
+        "docs/novaseal-configuration.md",
+        "seal.log-verify.1m-entries.sqlite",
+        "took at most {value} {unit} on SQLite",
+    ),
+    (
+        "docs/novaseal-configuration.md",
+        "seal.log-verify.1m-entries.postgres",
+        "and {value} {unit} on Postgres (`seal.log-verify.1m-entries.postgres`) "
+        "for a v2 log of that size with tiny entries on one 8-vCPU VM on {measured_on}",
+    ),
+    (
+        "docs/ops/dashboard-scale.md",
+        "diff.engine.100k-calls",
+        "100,000 calls took {value} {unit} with a peak of 785 MB (slowest of 3 runs, {measured_on};",
+    ),
+)
+
+
+def _read_document(name: str) -> str:
+    return (REPO / name).read_text(encoding="utf-8")
+
+
+def _quote_disagreements(
+    catalog: Mapping[str, Mapping[str, Any]],
+    quotes: tuple[tuple[str, str, str], ...],
+    read: Callable[[str], str],
+) -> list[str]:
+    found = []
+    for document, eid, words in quotes:
+        entry = catalog[eid]
+        if entry["status"] != "measured":
+            found.append(
+                f"{document}: quotes {eid} as a measurement, but its status is {entry['status']!r}"
+            )
+            continue
+        expected = words.format(**entry)
+        if expected not in " ".join(read(document).split()):  # prose wraps across lines
+            found.append(f"{document}: does not say {expected!r} ({eid})")
+    return found
 
 
 def test_every_entry_is_well_formed() -> None:
@@ -130,3 +198,43 @@ def test_measured_sources_do_not_point_outside_the_published_tree() -> None:
         "SLO catalog sources name repo paths the publishing git does not carry: "
         f"{dangling}"
     )
+
+
+def test_documents_quoting_a_measurement_agree_with_the_catalog() -> None:
+    disagreements = _quote_disagreements(load_catalog(), _QUOTES, _read_document)
+    assert not disagreements, (
+        "documents disagree with tests/bench/slo_catalog.toml — update the text (and its row "
+        f"in _QUOTES): {disagreements}"
+    )
+
+
+def test_every_document_naming_a_measured_entry_is_checked() -> None:
+    """A figure stated without its entry id is only checked when it is listed in ``_QUOTES``."""
+    listed = {(document, eid) for document, eid, _words in _QUOTES}
+    measured = [eid for eid, entry in load_catalog().items() if entry["status"] == "measured"]
+    documents = [REPO / "README.md", *sorted((REPO / "docs").rglob("*.md"))]
+    unlisted = [
+        (name, eid)
+        for path in documents
+        if (name := path.relative_to(REPO).as_posix()) != "docs/slo.md"
+        and not name.startswith("docs/releases/")
+        for eid in measured
+        if eid in _read_document(name) and (name, eid) not in listed
+    ]
+    assert not unlisted, f"add a row to _QUOTES for: {unlisted}"
+
+
+def test_the_quote_check_reports_a_document_that_disagrees() -> None:
+    quotes = (("page.md", "x", "a mean of {value} seconds"),)
+    page = {"page.md": "it found a mean of\n4.56 seconds"}.__getitem__
+    same = {"x": {"status": "measured", "value": 4.56}}
+    remeasured = {"x": {"status": "measured", "value": 4.2}}
+    demoted = {"x": {"status": "target", "value": 4.56}}
+
+    assert _quote_disagreements(same, quotes, page) == []
+    assert _quote_disagreements(remeasured, quotes, page) == [
+        "page.md: does not say 'a mean of 4.2 seconds' (x)"
+    ]
+    assert _quote_disagreements(demoted, quotes, page) == [
+        "page.md: quotes x as a measurement, but its status is 'target'"
+    ]

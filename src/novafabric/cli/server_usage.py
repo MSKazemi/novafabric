@@ -222,8 +222,8 @@ def usage_export_cmd(
         typer.echo(f"Invalid --format '{fmt}'. Choose from: csv, ndjson", err=True)
         raise typer.Exit(code=2)
     _cfg, resolved_db = _load(config, db_path)
-    start = period_from or period_for()
-    end = period_to or start
+    start = period_for() if period_from is None else period_from
+    end = start if period_to is None else period_to
     try:
         rows = chargeback_rows(start, end, db_path=resolved_db, workspace=workspace, org=org)
     except ChargebackExportError as exc:

@@ -106,12 +106,15 @@ class InvalidRoleError(ValueError):
 # ---------------------------------------------------------------------------
 
 
-def _get_conn(db_path: Path | None) -> sqlite3.Connection:
-    from novafabric.registry.store import get_connection, get_db_path
+def _get_conn(db_path: Path | None, *, for_display: bool = False) -> sqlite3.Connection:
+    """*for_display* reads a name that is not UTF-8 with escapes instead of raising."""
+    from novafabric.registry.store import get_connection, get_db_path, shown_text
 
     resolved = db_path or get_db_path()
     conn = get_connection(resolved)
     conn.row_factory = sqlite3.Row
+    if for_display:
+        conn.text_factory = shown_text
     conn.executescript(_DDL)
     conn.commit()
     return conn
@@ -199,9 +202,10 @@ def _rows(limit: int | None) -> int:
 
 
 def list_orgs(
-    *, db_path: Path | None = None, limit: int | None = None
+    *, db_path: Path | None = None, limit: int | None = None, for_display: bool = False
 ) -> list[dict[str, Any]]:
-    conn = _get_conn(db_path)
+    """The organizations. A caller that decides something leaves *for_display* out."""
+    conn = _get_conn(db_path, for_display=for_display)
     try:
         rows = conn.execute(
             "SELECT * FROM organizations ORDER BY slug LIMIT ?", (_rows(limit),)
@@ -212,7 +216,7 @@ def list_orgs(
 
 
 def get_org(org_id: str, *, db_path: Path | None = None) -> dict[str, Any] | None:
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, for_display=True)
     try:
         row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
         return dict(row) if row is not None else None
@@ -284,9 +288,14 @@ def create_workspace(
 
 
 def list_workspaces(
-    *, org_id: str | None = None, db_path: Path | None = None, limit: int | None = None
+    *,
+    org_id: str | None = None,
+    db_path: Path | None = None,
+    limit: int | None = None,
+    for_display: bool = False,
 ) -> list[dict[str, Any]]:
-    conn = _get_conn(db_path)
+    """The workspaces. A caller that decides something leaves *for_display* out."""
+    conn = _get_conn(db_path, for_display=for_display)
     try:
         if org_id is None:
             rows = conn.execute(
@@ -303,7 +312,7 @@ def list_workspaces(
 
 
 def get_workspace(ws_id: str, *, db_path: Path | None = None) -> dict[str, Any] | None:
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, for_display=True)
     try:
         row = conn.execute("SELECT * FROM workspaces WHERE id = ?", (ws_id,)).fetchone()
         return dict(row) if row is not None else None
@@ -421,7 +430,7 @@ def list_memberships(
     db_path: Path | None = None,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, for_display=True)
     try:
         clauses: list[str] = []
         params: list[str] = []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import gc
 import json
@@ -85,7 +86,10 @@ def _seal(capsule: Path, config: KeyConfig, db: Path) -> None:
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
     manifest["evidence_digests"] = evidence_digests(capsule)
     (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
-    bundle = NovaSeal(config=config, tsa_url="", db_path=str(db)).seal(manifest)
+    # Closed here: a dropped log stays open until the cycle collector runs, and its last
+    # connection to close then rewrites the log and removes its -wal and -shm.
+    with NovaSeal(config=config, tsa_url="", db_path=str(db)) as sealer:
+        bundle = sealer.seal(manifest)
     seal_dir = capsule / ".seal"
     seal_dir.mkdir()
     (seal_dir / "manifest.dsse").write_bytes(bundle.dsse_envelope)
@@ -261,8 +265,9 @@ def test_no_observations_are_not_a_success(tmp_path: Path) -> None:
     assert _gate(empty, none) == ("UNKNOWN", {"evaluation_error"})
 
 
+@pytest.mark.parametrize("live_log", [False, True], ids=["idle-log", "log-in-use"])
 def test_the_report_writes_nothing_and_opens_no_connection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_log: bool
 ) -> None:
     monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "registry.db"))
     card = _register_judge_card()
@@ -278,14 +283,21 @@ def test_the_report_writes_nothing_and_opens_no_connection(
         attempts.append(repr(args))
         raise OSError("not allowed")
 
-    gc.collect()  # close the sealer's connection, so no stray checkpoint moves the bytes
-    before = files()
-    monkeypatch.setattr(socket.socket, "connect", refuse)
-    monkeypatch.setattr(socket, "getaddrinfo", refuse)
-    monkeypatch.setattr(subprocess, "Popen", refuse)
-    assert _gate(base, cand) == ("PASS_CANDIDATE", set())
-    assert attempts == []
-    assert files() == before
+    with contextlib.ExitStack() as cleanup:
+        if live_log:  # another program has the log open, with a commit still in its -wal
+            writer = sqlite3.connect(tmp_path / "merkle.db")
+            cleanup.callback(writer.close)
+            writer.execute("CREATE TABLE unrelated (x)")
+            writer.commit()
+        before = files()
+        assert (str(tmp_path / "merkle.db-wal") in before) is live_log
+        gc.collect()  # a log that the setup left open is closed now, not at some later time
+        monkeypatch.setattr(socket.socket, "connect", refuse)
+        monkeypatch.setattr(socket, "getaddrinfo", refuse)
+        monkeypatch.setattr(subprocess, "Popen", refuse)
+        assert _gate(base, cand) == ("PASS_CANDIDATE", set())
+        assert attempts == []
+        assert files() == before
 
 
 def test_the_json_report_and_exit_code_for_each_verdict(tmp_path: Path) -> None:

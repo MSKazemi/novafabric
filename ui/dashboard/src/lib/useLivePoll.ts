@@ -30,7 +30,7 @@ import { pollDeadlineMs, usePolling, type PollingOptions } from './usePolling';
 import { INITIAL_POLL_TRACKER, reducePoll, type PollTracker } from './pollFreshness';
 import { isRefusal } from './freshness';
 
-/** A refusal (HTTP 403): the held data must go, not stay on screen as "stale". Lives in `freshness.ts`. */
+/** A refusal (HTTP 401 or 403): the held data must go, not stay on screen as "stale". Lives in `freshness.ts`. */
 export { isRefusal };
 
 export interface LivePollState<T> {
@@ -40,7 +40,7 @@ export interface LivePollState<T> {
   /** A refresh is in flight. */
   loading: boolean;
   /**
-   * The server's reason when the LAST refresh was refused (HTTP 403); `data`
+   * The server's reason when the LAST refresh was refused (HTTP 401 or 403); `data`
    * was cleared. Set only by a 403; any other outcome (success, network error,
    * timeout, 5xx) clears it, so it never names the wrong cause.
    */

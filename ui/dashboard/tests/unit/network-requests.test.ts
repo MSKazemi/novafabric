@@ -9,7 +9,7 @@
  * sidebar's own list.
  */
 import { describe, expect, it } from 'vitest';
-import { ALL_TABS } from '@/components/dashboard/Sidebar';
+import { ALL_TABS } from '@/lib/tabRegistry';
 import {
   DASHBOARD_TAB_IDS,
   NetworkLog,

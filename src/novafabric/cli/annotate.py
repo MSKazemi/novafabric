@@ -279,19 +279,16 @@ def queue_list(
     ] = False,
 ) -> None:
     """List annotation queues with per-state progress."""
-    from novafabric.eval.annotation_store import list_queues, queue_progress
+    from novafabric.eval.annotation_store import (
+        list_queues,
+        queue_progress,
+        queue_summaries,
+    )
 
-    queues = list_queues()
     if json_output:
-        payload = [
-            {
-                **json.loads(q.model_dump_json(exclude_none=True)),
-                "progress": queue_progress(q.queue_id),
-            }
-            for q in queues
-        ]
-        typer.echo(json.dumps(payload, indent=2))
+        typer.echo(json.dumps(queue_summaries(), indent=2))
         return
+    queues = list_queues()
     table = Table(title=f"annotation queues ({len(queues)})")
     for col in ("name", "criteria", "policy", "checker", "pending", "assigned",
                 "checker_pending", "completed", "skipped"):

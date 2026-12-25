@@ -35,7 +35,7 @@ from novafabric.cli._community import (
     is_first_capsule,
 )
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import non_empty_path, sqlite_file_problem
+from novafabric.cli._path_arg import non_empty_path, require_text, sqlite_file_problem
 from novafabric.runners import (
     UnknownRunnerError,
     get_runner,
@@ -440,6 +440,8 @@ def capture_cmd(
     cmd = list(command) + list(ctx.args)
     if not cmd:
         raise typer.BadParameter("COMMAND is required", param_hint="'COMMAND'")
+    # "$UNSET" gave "", which recorded the run as standalone without a word.
+    require_text(session_id, "--session-id")
 
     # ADR-0135 (experimental): resolve the custom masking pipeline before the
     # workload runs — registration is fail-closed, so a mis-configured masker

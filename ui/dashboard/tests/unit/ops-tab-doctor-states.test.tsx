@@ -37,7 +37,7 @@ describe('when the diagnostic request fails', () => {
     serve({ '/api/doctor': json({ detail: 'boom' }, 500), '/api/ops/daemon-status': DAEMON_UP });
     render(<OpsTab />);
     await settled();
-    expect(screen.getByRole('alert').textContent).toContain('Diagnostics unavailable');
+    expect(screen.getByRole('alert').textContent).toContain('Could not load the diagnostics');
     expect(text()).not.toContain('0/0 ok');
     expect(screen.getByRole('region', { name: 'Local troubleshooting' })).toBeTruthy();
   });

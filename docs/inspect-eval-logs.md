@@ -1,15 +1,21 @@
 # Inspect `.eval` logs (experimental)
 
 [Inspect AI](https://inspect.aisi.org.uk) writes evaluation logs as `.eval` ZIP archives.
-`novafabric.eval.inspect_eval_log` imports one into a Run Capsule and writes one from a capsule.
+`novafabric.eval.inspect_eval_log` imports one into a Run Capsule, and `nova eval export-inspect` or the
+same library writes one from a capsule.
 
-> **Status: experimental.** Library API only; there is no CLI command. The automated tests use
-> synthetic archives. Import and export were also checked by hand with Inspect 0.3.297, using logs
-> from its mock model, and its `read_eval_log` reads the exported archives. A separate [CI workflow](ci.md),
-> `optional-integrations.yml`, holds a test that opens the export of a captured run with the reader of
-> a pinned `inspect-ai`; it is not a required check. Exports have **not** been opened in Inspect's
-> viewer. For JSON logs see `nova eval import-inspect` in the
-> [CLI reference](cli-reference.md).
+> **Status: experimental.** Export has a CLI command; import of `.eval` is library API only. The automated
+> tests use synthetic archives. Import and export were also checked by hand with Inspect 0.3.298 and logs
+> from its mock model: its `read_eval_log` reads the exported archives, and its log viewer
+> (`inspect view`) opens them. A separate [CI workflow](ci.md), `optional-integrations.yml`, holds tests
+> that open exports with the reader of a pinned `inspect-ai`; it is not a required check and does not
+> start the viewer. For JSON logs see `nova eval import-inspect` in the [CLI reference](cli-reference.md).
+
+```bash
+# a name ending .eval writes an archive; any other name writes a JSON log
+nova eval export-inspect ./my-capsule -o logs/run.eval
+inspect view start --log-dir logs        # with Inspect installed
+```
 
 ```python
 from pathlib import Path
@@ -54,8 +60,14 @@ afterwards signs the ledger and the preserved archive with every other capsule f
 
 ## Export
 
-If the archive was preserved and `scores.jsonl` has not changed since the import, you get the
-original bytes back. Otherwise the archive is synthesised from the scores and the import ledger:
+`nova eval export-inspect <capsule> -o <name>.eval` writes an archive. An `.eval` output that already
+exists is left as it is and the command exits 2, so the log you imported is not replaced by a smaller one.
+A capsule whose seal does not verify, a preserved archive that does not match its ledger and a damaged
+import ledger are refused, and nothing is written. The archive is log format version 2.
+
+If the archive was preserved and no score was added or changed since the import, you get the
+original bytes back, **with its prompts and responses**, and the command says so. Otherwise the archive is
+synthesised from the scores and the import ledger:
 
 - every sample in the ledger is written, including errored and unscored ones;
 - the run status and the sample totals are those of the source log (an unfinished or unknown
@@ -63,7 +75,34 @@ original bytes back. Otherwise the archive is synthesised from the scores and th
 - an errored sample carries a fixed notice instead of the error text;
 - inputs, targets and messages are empty, and
   `eval.metadata["dev.novafabric.synthesised_from_scores"]` is set;
-- the source log's token usage is not in it (`dev.novafabric.token_usage` is `not-exported`).
+- the source log's token usage and start and end times are not in it (`dev.novafabric.token_usage` is
+  `not-exported`).
+
+### What the export names as missing
+
+Every synthesised log, `.eval` or JSON, lists in `eval.metadata["dev.novafabric.export_notes"]` what it
+leaves out or does not know. The command prints the same lines on stderr:
+
+| Not in the export, or not known | What the log holds instead |
+|---|---|
+| sample inputs, targets, messages, events, model outputs | empty `input` and `target` |
+| scorer answers and explanations | none |
+| error text | a fixed notice, or the error type and exit code of a captured run |
+| token usage (imported log, or a model whose tokens are unknown) | no usage entry, never 0 |
+| start and end times of an imported log | empty |
+| model name | `novafabric/unknown` |
+| evaluation task name | `novafabric/capsule` |
+| creation time | the export time (Inspect requires one) |
+| run status | `started`, never `success` |
+| sample ids | numbers from 1 |
+
+Aggregate metrics that NovaFabric computes over sample scores (`accuracy`, `mean`, `count`) are marked
+`dev.novafabric.computed_by_export` and come after the metrics the source log stated. An import does not
+read them back as scores.
+
+In the viewer (Inspect 0.3.298), a run without token usage shows **0** tokens and an imported log without
+times shows its duration as `NaN`. Neither is a measured value. A log with categorical scores only and no
+metrics of its own shows the `count` as its score.
 
 ### A run NovaFabric captured itself
 

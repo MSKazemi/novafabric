@@ -22,6 +22,8 @@ import novafabric.serve.app as serve_app  # noqa: E402
 from novafabric import _paths  # noqa: E402
 from novafabric.compliance.export import ro_crate  # noqa: E402
 from novafabric.compliance.incident.store import IncidentStore  # noqa: E402
+from novafabric.object_capsule_store.backend_router import InMemoryWormAdapter  # noqa: E402
+from novafabric.serve import object_store_view  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
@@ -146,9 +148,15 @@ class TestSlowRoutesLeaveTheLoopFree:
         store = tmp_path / "store"
         store.mkdir()
         monkeypatch.setenv("NOVA_OBJECT_STORE_PATH", str(store))
+        monkeypatch.setenv("NOVA_OCS_BACKEND", "s3")
         entered, release = threading.Event(), threading.Event()
         monkeypatch.setattr(
             _paths, "object_store_dir", _blocking(entered, release, lambda: store)
+        )
+        monkeypatch.setattr(
+            object_store_view,
+            "make_adapter",
+            _blocking(entered, release, lambda backend, **_: InMemoryWormAdapter()),
         )
         _assert_health_answers_during(client, "GET", path, entered, release)
 

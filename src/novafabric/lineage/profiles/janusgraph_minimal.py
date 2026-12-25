@@ -35,7 +35,8 @@ def generate_janusgraph_minimal_profile(
 #
 # EXPERIMENTAL TEMPLATE (review replay-lineage-registry-15). The nova-lineage service's
 # variables (NOVA_LINEAGE_BACKEND, NOVA_JANUSGRAPH_URL) are
-# NOT read by this NovaFabric release, so it does not select JanusGraph from them.
+# NOT read by this NovaFabric release to choose a lineage store, so it does not select
+# JanusGraph from them. Only a capsule delete or purge reads them, to report or remove a run.
 # This stack is ONE Cassandra node with
 # replication-factor {replication_factor}, not a three-node cluster: add Cassandra
 # nodes yourself before relying on that replication factor.

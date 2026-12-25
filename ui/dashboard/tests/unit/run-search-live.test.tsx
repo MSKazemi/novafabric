@@ -142,13 +142,16 @@ describe('useRunSearch on a refusal (HTTP 403)', () => {
 
   it('a refused reload clears the list and shows the refusal; the next success restores it', async () => {
     searchRuns.mockResolvedValueOnce(page(['r1', 'r2']));
-    const { result, rerender } = renderHook((p: typeof props) => useRunSearch(p), { initialProps: props });
+    const onCountChange = vi.fn();
+    const { result, rerender } = renderHook((p: typeof props) => useRunSearch({ ...p, onCountChange }), { initialProps: props });
     await waitFor(() => expect(result.current.runs).toHaveLength(2));
 
     searchRuns.mockRejectedValueOnce(new ServeApiError(403, REASON));
     rerender({ ...props, refreshTick: 1 });
     await waitFor(() => expect(result.current.refusal).toBe(REASON));
     expect(result.current.runs).toBeNull();
+    expect(result.current.totalApprox).toBe(0);
+    expect(onCountChange).toHaveBeenLastCalledWith(undefined); // the sidebar count goes too
     expect(result.current.error).toBe(refusalText(REASON, 'the runs list'));
     expect(livePhase(result.current.liveTracker, Date.now())).toBe('refused');
 

@@ -283,7 +283,7 @@ describe('RunsTab with a shared ?run=', () => {
     window.history.replaceState({}, '', '/dashboard/?tab=runs&run=GONE');
     render(<RunsTab onFlash={() => {}} refreshTick={0} />);
     const alert = await inspectorAlert(/no run with this ID is in the store/);
-    expect(alert).toHaveTextContent('Could not load run detail: no run with this ID is in the store');
+    expect(alert).toHaveTextContent(/Could not load run detail.*no run with this ID is in the store/);
     expect(screen.queryByRole('navigation', { name: 'Investigation context' })).toBeNull();
   });
 
@@ -291,7 +291,7 @@ describe('RunsTab with a shared ?run=', () => {
     getRun.mockRejectedValueOnce(httpError(403, 'access denied'));
     window.history.replaceState({}, '', '/dashboard/?tab=runs&run=HIDDEN');
     render(<RunsTab onFlash={() => {}} refreshTick={0} />);
-    expect(await inspectorAlert(/the server refused access to this run/)).toHaveTextContent('access denied');
+    expect(await inspectorAlert(/the server refused access to this run/)).toHaveTextContent(/^Refused: run detail.*access denied/);
   });
 
   it('never sends a malformed URL param to the server', async () => {

@@ -79,6 +79,17 @@ def subcommands(command: object) -> Mapping[str, Any] | None:
     return None
 
 
+def _runs_alone(command: object) -> bool:
+    """A group with nothing under it whose callback is the command itself.
+
+    ``nova rebuild-metadata-db`` is one: skipping it as a group lost it.
+    """
+    return not subcommands(command) and bool(
+        getattr(command, "invoke_without_command", False)
+        and getattr(command, "callback", None)
+    )
+
+
 def root_command(app: typer.Typer | None = None) -> Any:
     """Return the Click-compatible root command for ``app``.
 
@@ -123,7 +134,8 @@ def walk_commands(
 ) -> Iterator[tuple[str, Any]]:
     """Yield ``(path, command)`` for every leaf command, depth-first by name.
 
-    Groups are traversed but never yielded — only runnable commands are. Paths
+    Groups are traversed but never yielded — only runnable commands are, which
+    includes an empty group that runs by itself. Paths
     are space-joined and prefixed with ``root_name``, e.g. ``"nova seal verify"``.
 
     Args:
@@ -135,7 +147,7 @@ def walk_commands(
 
     def visit(command: Any, path: str) -> Iterator[tuple[str, Any]]:
         children = subcommands(command)
-        if children is not None:
+        if children is not None and not _runs_alone(command):
             for name, child in sorted(children.items()):
                 yield from visit(child, f"{path} {name}")
             return

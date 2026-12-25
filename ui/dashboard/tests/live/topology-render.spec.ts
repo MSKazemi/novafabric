@@ -5,10 +5,12 @@
  * packages/nova-dashboard/test/topology covers the same branches in jsdom, where
  * nothing is drawn; only a browser shows whether the graph reaches the screen.
  */
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { seedConnection, skipReason, startServer, type LiveServer } from './serve-fixture';
+import { pythonBin, seedConnection, skipReason, startServer, type LiveServer } from './serve-fixture';
 
 const reason = skipReason();
 if (reason !== null && process.env.NOVA_E2E_REQUIRED === '1') {
@@ -120,6 +122,18 @@ async function drawing(page: Page): Promise<Drawing> {
     },
     { png, width: box.width, height: box.height, bg: BACKGROUND },
   );
+}
+
+/** Capture one more run into the server's store, with a recorded call to `model`. */
+function addRun(server: LiveServer, model: string): void {
+  const root = server.env.NOVAFABRIC_CAPSULE_DIR!;
+  const before = new Set(readdirSync(root));
+  const args = ['-m', 'novafabric.cli.main', 'capture', '--', 'python3', join(server.home, 'job.py')];
+  const done = spawnSync(pythonBin(), args, { env: server.env, encoding: 'utf8', timeout: 60_000 });
+  expect(done.status, done.stderr).toBe(0);
+  const [made] = readdirSync(root).filter((name) => !before.has(name));
+  const call = { model_call_id: 'added', 'gen_ai.system': 'live-e2e', 'gen_ai.request.model': model, status: 'success' };
+  appendFileSync(join(root, made, 'model-calls.jsonl'), `${JSON.stringify(call)}\n`);
 }
 
 async function withoutWebGL(page: Page): Promise<void> {
@@ -298,6 +312,50 @@ test.describe('topology viewer in a real browser', () => {
     });
   }
 
+  test('the 3D code is fetched when the 3D view opens, not with the page', async ({ page }) => {
+    const errors: string[] = [];
+    const withThree: string[] = [];
+    const reads: Array<Promise<void>> = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('response', (r) => {
+      if (!/\/topology\/assets\/[^/]+\.js$/.test(r.url())) return;
+      reads.push(r.text().then((body) => { if (body.includes('THREE.WebGLRenderer')) withThree.push(r.url()); }));
+    });
+    await open(page, twoClusters!);
+    for (const view of ['Call-graph', 'Treemap', 'Table', 'Cluster']) {
+      await page.getByRole('button', { name: view, exact: true }).click();
+    }
+    await page.waitForLoadState('load');
+    await expect.poll(() => reads.length, 'scripts of the first load').toBeGreaterThan(0);
+    await Promise.all(reads);
+    expect(withThree, 'scripts with Three.js before the 3D view is opened').toEqual([]);
+
+    await page.getByRole('button', { name: '3D (experimental)' }).click();
+    await expect(page.getByRole('region', { name: '3D view' })).toContainText('TV-5 3D View');
+    await expect(page.getByRole('region', { name: '3D view' }).locator('canvas')).toBeVisible();
+    await Promise.all(reads);
+    expect(withThree).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  test('when the 3D code cannot be fetched the view says so, and Retry works from the keyboard', async ({ page }) => {
+    await open(page, twoClusters!);
+    await expect(page.getByLabel('Agent topology graph')).toBeVisible();
+    await page.route('**/topology/assets/*.js', (route) => route.abort());
+    await page.getByRole('button', { name: '3D (experimental)' }).press('Enter');
+    const view = page.getByRole('region', { name: '3D view' });
+    await expect(view.getByRole('alert')).toContainText('The 3D view could not be loaded');
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+
+    await page.unroute('**/topology/assets/*.js');
+    await page.keyboard.press('Tab');
+    await expect(view.getByRole('button', { name: 'Retry' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(view).toBeFocused();
+    await expect(view).toContainText('TV-5 3D View');
+  });
+
   test('without WebGL both clusters are in the table', async ({ page }) => {
     await withoutWebGL(page);
     await open(page, twoClusters!);
@@ -326,5 +384,32 @@ test.describe('topology viewer in a real browser', () => {
     const note = page.getByRole('note');
     await expect(note).toContainText('Live topology is not enabled on this server');
     await expect(note).toContainText('nova serve --experimental --topology');
+  });
+
+  // Last: it adds a run to the server that the tests above use.
+  test('a graph hidden by the table is right when shown again, after new data and a window resize', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await open(page, withTopology!);
+    await expect.poll(async () => (await drawing(page)).blobs.length, { timeout: 30_000 }).toBe(1);
+    await page.getByRole('button', { name: 'Call-graph' }).click();
+    await page.getByRole('button', { name: 'Table' }).click();
+    await expect(page.getByRole('row')).toHaveCount(2); // the header and one cluster
+
+    await page.setViewportSize({ width: 800, height: 500 });
+    addRun(withTopology!, 'model-new');
+    const seeded = await fetch(`${withTopology!.base}/api/topology/seed`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${withTopology!.token}` },
+    });
+    expect(seeded.ok).toBe(true);
+    await expect(page.getByRole('row'), 'the new cluster arrives by itself').toHaveCount(3);
+
+    await page.getByRole('button', { name: 'Cluster', exact: true }).click();
+    await expect.poll(async () => (await drawing(page)).blobs.length).toBe(2);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    const graph = page.getByLabel('Agent topology graph');
+    expect(await graph.locator('canvas').first().boundingBox()).toEqual(await graph.boundingBox());
+    expect(errors).toEqual([]);
   });
 });

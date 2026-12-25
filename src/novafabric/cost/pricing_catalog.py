@@ -314,6 +314,7 @@ def _catalog_digest(entries: Mapping[str, tuple[PricingEntry, ...]]) -> str:
 def load_merged_catalog(
     explicit: Path | None = None,
     cwd: Path | None = None,
+    user_dir: Path | None = None,
 ) -> MergedCatalog:
     """Build the merged catalog from all discovery layers (D1).
 
@@ -322,7 +323,7 @@ def load_merged_catalog(
     with a warning and recorded in ``MergedCatalog.warnings``; it never
     raises, so a capture is never blocked by a bad catalog. CLI commands that
     take ``--pricing-catalog`` validate the explicit file separately when a
-    hard error is wanted.
+    hard error is wanted. *user_dir* replaces :func:`user_catalog_dir`.
     """
     layered: list[tuple[str, list[PricingEntry]]] = [("builtin", builtin_entries())]
     warnings: list[str] = []
@@ -339,7 +340,7 @@ def load_merged_catalog(
             return
         layered.append((layer, catalog.models))
 
-    _add_layer("user", find_catalog_file(user_catalog_dir()))
+    _add_layer("user", find_catalog_file(user_dir or user_catalog_dir()))
     _add_layer("project", find_catalog_file(project_catalog_dir(cwd)))
     _add_layer("explicit", explicit)
 
@@ -401,6 +402,15 @@ def resolve_entry(
     return ResolvedPrice(entry=chosen, layer=catalog.layers[model_id])
 
 
+def price_record(catalog: MergedCatalog, resolved: ResolvedPrice) -> dict[str, Any]:
+    """*resolved*, an entry of *catalog*, as a JSON record."""
+    return {
+        "layer": resolved.layer,
+        "pricing_catalog_digest": catalog.digest,
+        **resolved.entry.model_dump(mode="json", exclude_none=True),
+    }
+
+
 def _is_gemini_record(record: Mapping[str, Any]) -> bool:
     """Whether a record's cached tokens are part of its input, as Gemini counts them.
 
@@ -428,12 +438,14 @@ def _reasoning_side(record: Mapping[str, Any]) -> str | None:
         _as_count(block.get(name))
         for name in ("input_tokens", "output_tokens", "total_tokens", "reasoning_tokens")
     )
-    if input_tokens is None or output_tokens is None or total is None or not reasoning:
+    if input_tokens is None or total is None or not reasoning:
         return None
     extra = block.get("extra")
     tool = _as_count(extra.get("tool_use_prompt_tokens")) if isinstance(extra, Mapping) else 0
-    if total == input_tokens + output_tokens + reasoning + (tool or 0):
+    if total == input_tokens + (output_tokens or 0) + reasoning + (tool or 0):
         return "outside"
+    if output_tokens is None:  # only a reply that only thought may leave it out
+        return None
     return "inside" if total == input_tokens + output_tokens else None
 
 
@@ -449,8 +461,11 @@ def _gemini_counts(
     cached = priced.get("cached", 0)
     if entry.pricing.cached is not None and 0 < cached <= priced.get("input", 0):
         priced["input"] -= cached
-    if entry.pricing.reasoning is None and _reasoning_side(record) == "outside":
-        priced["output"] += priced.pop("reasoning")
+    if _reasoning_side(record) == "outside":
+        if _as_count(record["nova.usage"].get("output_tokens")) is None:
+            priced["output"] = 0  # the scalar beside the block is the thoughts again
+        if entry.pricing.reasoning is None:
+            priced["output"] += priced.pop("reasoning")
     return priced
 
 

@@ -51,7 +51,7 @@ def _mounted_pairs(tmp_path: Path) -> set[tuple[str, str]]:
     (static_dir / "index.html").write_text("<html></html>", encoding="utf-8")
 
     pairs: set[tuple[str, str]] = set()
-    for topology in (False, True):
+    for flags in (False, True):
         for mounted_by_caller in (True, False):
             for static in (None, static_dir):
                 app = create_app(
@@ -59,7 +59,8 @@ def _mounted_pairs(tmp_path: Path) -> set[tuple[str, str]]:
                     capsule_dir=tmp_path,
                     static_dir=static,
                     static_mounted_by_caller=mounted_by_caller,
-                    topology_enabled=topology,
+                    topology_enabled=flags,
+                    console_read_enabled=flags,
                 )
                 for route in iter_routes(app):
                     for method in route.methods:

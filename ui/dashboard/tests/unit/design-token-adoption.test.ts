@@ -115,7 +115,7 @@ const FILES = walk(SRC)
  */
 const TOKEN_VALUE_EXCEPTIONS: Record<string, { count: number; reason: string }> = {
   'components/dashboard/AppearancePanel.tsx': {
-    count: 10,
+    count: 12,
     reason: 'accent swatches show each preset, not the active accent; kept equal to tokens.css by the drift test below',
   },
   'components/dashboard/Sidebar.tsx': { count: 3, reason: 'inline brand mark: a fixed palette in either theme' },
@@ -137,7 +137,7 @@ const OTHER_HEX_BASELINE: Record<string, number> = {
 
 /** Tailwind palette classes. Ratchet only: use a `--color-*` token. */
 const PALETTE_BASELINE: Record<string, number> = {
-  'components/dashboard/tabs/HomeTab.tsx': 7, // decorative stripes on the journey cards
+  'components/dashboard/tabs/HomeTab.tsx': 5, // decorative stripes on the journey cards
   'components/dashboard/tabs/registry/ApprovalsDialog.tsx': 1, // this and the next three: modal scrims
   'components/dashboard/tabs/registry/CompareVersionsDialog.tsx': 1,
   'components/dashboard/tabs/registry/SuggestionDraftDialog.tsx': 1,
@@ -210,8 +210,8 @@ describe('design token adoption: hex colours', () => {
 
   it('reads the colour tokens it guards', () => {
     expect(tokenHex.has('#0a0a0c')).toBe(true); // --color-bg
-    expect(tokenHex.has('#c4f0a8')).toBe(true); // --color-accent
-    expect(tokenHex.has('#2e6714')).toBe(true); // light accent
+    expect(tokenHex.has('#818cf8')).toBe(true); // --color-accent
+    expect(tokenHex.has('#4f46e5')).toBe(true); // light accent
     expect(tokenHex.size).toBeGreaterThan(30);
   });
 
@@ -236,7 +236,7 @@ describe('design token adoption: hex colours', () => {
     const panel = FILES.find((f) => f.path === 'components/dashboard/AppearancePanel.tsx');
     expect(panel).toBeDefined();
     const presets = [...panel!.text.matchAll(/id:\s*'(\w+)',\s*darkColor:\s*'(#[0-9a-fA-F]{6})',\s*lightColor:\s*'(#[0-9a-fA-F]{6})'/g)];
-    expect(presets.length).toBe(5);
+    expect(presets.map(([, id]) => id)).toEqual(['indigo', 'green', 'violet', 'cyan', 'amber', 'rose']);
     for (const [, id, dark, light] of presets) {
       const darkRule = TOKENS_CSS.match(new RegExp(`^\\[data-accent="${id}"\\]\\s*\\{[^}]*--color-accent:\\s*(#[0-9a-fA-F]{6})`, 'm'));
       const lightRule = TOKENS_CSS.match(

@@ -18,7 +18,7 @@ from rich.console import Console
 
 from novafabric._dsn import redact_url_credentials
 from novafabric.cli._markup import safe
-from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._path_arg import require_local_path, require_text
 
 console = Console()
 
@@ -100,7 +100,16 @@ def consume_cmd(
       nova lineage consume --flush-batch-size 5000 --flush-interval-s 30
     """
     require_local_path(kuzu_path, "--kuzu-path")
+    # An unset variable gives "", which was read as "use the default".
+    require_text(kuzu_path, "--kuzu-path")
+    require_text(nats_url, "--nats-url")
+    require_text(subject, "--subject")
+    from novafabric.evidence_fabric.rebuild import subject_problem
     from novafabric.lineage.consumer import LineageConsumer
+
+    if (problem := subject_problem(subject)) is not None:
+        typer.echo(f"error: --subject {subject!r} {problem}.", err=True)
+        raise typer.Exit(code=2)
 
     # nats-py, KuzuDB and a missing extra: none of them is worth a traceback.
     expected: tuple[type[Exception], ...] = (OSError, RuntimeError)

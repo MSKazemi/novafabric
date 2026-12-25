@@ -11,7 +11,7 @@ of the ``sha256sum`` lines of the files git tracks there, in byte order of their
 To check the corpus hash without this script:
 
     git ls-files -z tests/fixtures/otlp tests/fixtures/otlp_content_defaults \\
-      | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+      tests/fixtures/otlp_seeded_faults | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
 
 Counts come from pytest's JUnit file, not from its exit code alone. Arguments after ``--``
 go to pytest. Exit: 0 when every case that ran passed on a clean checkout; 1 when a case
@@ -32,7 +32,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-CORPUS = ("tests/fixtures/otlp", "tests/fixtures/otlp_content_defaults")
+CORPUS = (
+    "tests/fixtures/otlp",
+    "tests/fixtures/otlp_content_defaults",
+    "tests/fixtures/otlp_seeded_faults",
+)
 RUNNER = ("tests/otel", ":(glob)tests/serve/test_otlp_*.py")
 
 

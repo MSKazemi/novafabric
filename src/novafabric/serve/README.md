@@ -16,11 +16,11 @@ token; `tests/serve/test_authz_route_table.py` fails on the first unclassified
 route. Adding an endpoint therefore means adding a line there — see
 `docs/developer-guide.md` § *Adding a new `nova serve` API endpoint*.
 
-**Tenancy lives in [`tenancy.py`](tenancy.py)** (ADR-0229): the eight stores in the read path
+**Tenancy lives in [`tenancy.py`](tenancy.py)** (ADR-0229): the stores behind the routes
 each declare `aware` / `agnostic` / `unsafe`, checked against their real schema by
-`tests/serve/test_tenancy_registry.py`. Three are `unsafe`, so **multi-tenant mode is refused at
+`tests/serve/test_tenancy_registry.py`. Some are `unsafe`, so **multi-tenant mode is refused at
 startup** rather than served — `NOVAFABRIC_SERVE_TENANCY=multi` makes `nova serve` exit before
-binding a socket, naming each blocking store. Adding a store to the read path means adding a
+binding a socket, and `create_app()` raise, naming each blocking store. Adding a store behind a route means adding a
 declaration there.
 
 **Not to be confused with [`novafabric.server`](../server/) — the multi-user

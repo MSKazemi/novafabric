@@ -80,7 +80,9 @@ export interface paths {
          *     role reconciliation then runs for every member added, removed, or kept —
          *     exactly as PATCH does: new members of a mapped group gain the role, removed
          *     members lose only SCIM-owned grants (ADR-0190), and a revoke that would
-         *     remove the last admin surfaces as a SCIM 409 (ADR-0060).
+         *     remove the last admin surfaces as a SCIM 409 (ADR-0060). A blank new
+         *     ``displayName`` is a 400, except when a member is removed: that is applied, and
+         *     the group keeps its name.
          */
         put: operations["put_group_scim_v2_Groups__group_id__put"];
         post?: never;

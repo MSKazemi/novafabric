@@ -6,7 +6,9 @@ import { api } from '../../../../lib/api';
 import EmptyState from '../../../ui/EmptyState';
 import { inputClass, labelClass } from './shared';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { readFailureText } from '../../../../lib/capabilityState';
 
 export default function KGAliasPanel() {
   const [canonical, setCanonical] = useState('');
@@ -32,7 +34,7 @@ export default function KGAliasPanel() {
       setAliases(r.aliases);
     } catch (e) {
       setAliases(null);
-      setListError((e as Error).message);
+      setListError(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -92,11 +94,7 @@ export default function KGAliasPanel() {
             {loading ? '…' : 'List'}
           </button>
         </div>
-        {listError !== null && (
-          <p role="alert" className="text-[10px] font-mono text-[var(--color-status-failure)]">
-            Could not list aliases: {listError}
-          </p>
-        )}
+        {listError !== null && <LoadError what="the aliases" error={listError} />}
         {aliases !== null && (
           aliases.length > 0 ? (
             <div className="overflow-x-auto">

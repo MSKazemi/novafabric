@@ -18,7 +18,7 @@ substitutes for the other, and `serve` had **neither**: `grep -rn "tenant"` over
 `src/novafabric/serve/` returned exactly one line, a literal ``tenant="default"``.
 
 The hard part is not the scoping call. It is that **the dashboard does not read
-one store.** It reads seven, and they do not share a tenancy model. A design that
+one store.** It reads many, and they do not share a tenancy model. A design that
 pretended one ``begin_tenant_context()`` scoped the dashboard would be wrong in a
 way that looks right in every single-tenant test — the failure mode ADR-0229
 names in its own Context, and one this repository keeps producing.
@@ -48,6 +48,13 @@ results. Grepping for the word would have classified it ``aware`` for entirely
 the wrong reason. A store is ``aware`` when it can answer *"show me only tenant
 X's rows"*, and nothing else counts.
 
+## What the store guard does not see
+
+``tests/serve/test_tenancy_store_guard.py`` finds stores by the SQL tables they
+create. A route that reads files or lists objects creates none, and no test finds
+such a read: it is declared here by hand (``object_store_files`` is one), and an
+``aware`` store does not make every route over its data scoped.
+
 ## Why this slice refuses at startup instead of per endpoint
 
 ADR-0229 D2 specifies a **503 per endpoint** whose only backing store is
@@ -58,10 +65,14 @@ the dashboard's highest-traffic surface, from ``registry.runs_cache``, which is
 the rest were scoped. That is the precise illusion D2 exists to prevent.
 
 So the refusal is raised to the deployment: multi-tenant mode is **opt-in and
-refused while any read-path store is unsafe**, naming them. Per-endpoint 503
+refused while any declared store is unsafe**, naming them. Per-endpoint 503
 becomes correct — and ships — once ``runs_cache`` is resolved (ADR-0229 OQ-1).
 This is a deviation from D2 as written, recorded in the ADR's implementation
 status rather than left for a reader to discover.
+
+The declarations also cover the stores that only ``nova server`` routes use. It
+does not read the variable and is single-tenant; declaring them keeps the answer
+to "what would have to change" in one place.
 """
 
 from __future__ import annotations
@@ -132,6 +143,17 @@ class StoreTenancy:
     reason: str | None = None
 
 
+def _no_tenant_field(module: str, evidence: str, answer: str) -> StoreTenancy:
+    """An ``unsafe`` declaration for a store whose records name no tenant."""
+    return StoreTenancy(
+        module=module,
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence=evidence,
+        reason=f"no tenant field, so {answer} would span every tenant",
+    )
+
+
 STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
     "metadata_store": StoreTenancy(
         module="novafabric.metadata_store.rls",
@@ -164,14 +186,26 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
             "ADR-0243 per-tenant KEKs, which are key material and scope nothing"
         ),
     ),
-    "capsule_dir": StoreTenancy(
-        module="novafabric.serve.capsule_loader",
-        tenancy=TenancyClass.agnostic,
+    # The storage routes do not read the per-tenant chain under that key format.
+    "object_store_files": StoreTenancy(
+        module="novafabric.serve.object_store_view",
+        tenancy=TenancyClass.unsafe,
         discriminator=None,
         evidence=(
-            "a filesystem directory supplied by --capsule-dir; isolation is the "
-            "deployment's, not the store's"
+            "the whole _capsule_log/ of the configured object store, and *.chunk files "
+            "at the top of the object store folder"
         ),
+        reason=(
+            "/api/storage/manifest-chain lists every tenant's chain in the configured "
+            "object store, /api/storage/stats reads the object store folder without a "
+            "tenant, and /api/admin/rebuild-metadata-db reads the key prefix the caller "
+            "sends (every tenant when empty), so they would span every tenant"
+        ),
+    ),
+    "capsule_dir": _no_tenant_field(
+        "novafabric.serve.capsule_loader",
+        "one --capsule-dir folder of capsules, listed whole",
+        "/api/runs/{run_id}",
     ),
     "runs_cache": StoreTenancy(
         module="novafabric.registry.runs_cache",
@@ -203,6 +237,275 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
             "and blast-radius answers would span tenants"
         ),
     ),
+    "audit_log": _no_tenant_field(
+        "novafabric.audit._log",
+        "the hash-chained entries carry actor, resource and details",
+        "the alert rows of /api/alerts/recent and the alert digest",
+    ),
+    "events_log": _no_tenant_field(
+        "novafabric.events.sinks",
+        "events.jsonl takes one event per line, whichever run raised it",
+        "the emitted events of /api/alerts/recent and the alert digest",
+    ),
+    "dashboard_audit_log": _no_tenant_field(
+        "novafabric.serve.audit",
+        "one JSONL file of dashboard actions",
+        "/api/audit",
+    ),
+    "issued_tokens": _no_tenant_field(
+        "novafabric.serve.token_store",
+        "tokens.jsonl records hold a label, a fingerprint and a scope",
+        "the token list of /api/admin/tokens",
+    ),
+    "asset_registry": _no_tenant_field(
+        "novafabric.registry.store",
+        "the assets table has no tenant column",
+        "/api/assets",
+    ),
+    "asset_labels": _no_tenant_field(
+        "novafabric.registry.labels",
+        "the asset_label_history table has no tenant column",
+        "the label operations of /api/console/read",
+    ),
+    "protected_labels": _no_tenant_field(
+        "novafabric.registry.protected_labels",
+        "the protection and pending-move tables have no tenant column",
+        "/api/console/read/label-status",
+    ),
+    "annotation_queues": _no_tenant_field(
+        "novafabric.eval.annotation_store",
+        "the annotation_queues and annotation_items tables have no tenant column",
+        "/api/console/read/annotate-queue-list",
+    ),
+    "score_configs": _no_tenant_field(
+        "novafabric.eval.score_config_catalog",
+        "the score_configs table has no tenant column",
+        "/api/console/read/eval-score-config-list",
+    ),
+    "price_catalog": _no_tenant_field(
+        "novafabric.cost.pricing_catalog",
+        "one user file and one project file, for every caller",
+        "the prices of /api/cost/pricing and /api/console/read/pricing-show",
+    ),
+    "sessions": _no_tenant_field(
+        "novafabric.session.manifest",
+        "one directory of session manifests, listed whole",
+        "/api/console/read/session-list",
+    ),
+    "incident_store": _no_tenant_field(
+        "novafabric.compliance.incident.store",
+        "the incidents table has no tenant column",
+        "/api/incidents",
+    ),
+    "hold_ledger": _no_tenant_field(
+        "novafabric.retention.holds",
+        "a hold names a registry, a reason and an actor",
+        "/api/holds",
+    ),
+    "erasure_queue": _no_tenant_field(
+        "novafabric.pii.erasure_queue",
+        "the erasure_requests table has no tenant column",
+        "/api/compliance/erasure/status",
+    ),
+    "redaction_subject_index": _no_tenant_field(
+        "novafabric.compliance.pii.index",
+        "the redaction_subject_idx table has no tenant column",
+        "/api/compliance/subject-proof",
+    ),
+    "tool_permission_index": _no_tenant_field(
+        "novafabric.compliance.tool_permission.index",
+        "the tool_permission_idx table has no tenant column",
+        "/api/runs/{run_id}/tool-permission-events",
+    ),
+    "kg_review_queue": _no_tenant_field(
+        "novafabric.kg.review_queue",
+        "the entity_review_queue table has no tenant column",
+        "/api/kg/entity-queue",
+    ),
+    "kg_alias_table": _no_tenant_field(
+        "novafabric.kg.alias_resolver",
+        "the alias_table table has no tenant column",
+        "/api/kg/aliases",
+    ),
+    "saved_views": _no_tenant_field(
+        "novafabric.views.store",
+        "plain files in one views directory",
+        "/api/views",
+    ),
+    "dashboards": _no_tenant_field(
+        "novafabric.dashboards._store",
+        "plain files in one dashboards directory",
+        "/api/dashboards",
+    ),
+    "topology_store": _no_tenant_field(
+        "novafabric.serve.topology.cluster_store",
+        "the cluster, node and edge tables have no tenant column",
+        "the topology views",
+    ),
+    "score_store": _no_tenant_field(
+        "novafabric.eval.score_store",
+        "score files are keyed by run id and seal id",
+        "the score rows of /api/query",
+    ),
+    "evidence_bundle_dir": _no_tenant_field(
+        "novafabric._paths",
+        "one folder of bundle files, listed whole",
+        "/api/evidence",
+    ),
+    "promotion_bundle_store": _no_tenant_field(
+        "novafabric.promote.bundle_store",
+        "proposal and approval files are keyed by capsule id",
+        "/api/seal/{capsule_id}/proposals",
+    ),
+    "sigstore_bundle_store": _no_tenant_field(
+        "novafabric.trust.novaseal.sigstore_signer",
+        "bundle files are keyed by capsule id",
+        "/api/seal/sigstore/verify",
+    ),
+    "role_assignments": _no_tenant_field(
+        "novafabric.server.rbac_store",
+        "role_assignments rows hold a subject and a role",
+        "the role list of /api/admin/roles",
+    ),
+    "content_index": _no_tenant_field(
+        "novafabric.query.content_index",
+        "the capsule_docs table and its search index have no tenant column",
+        "/api/runs/search",
+    ),
+    "query_row_cache": _no_tenant_field(
+        "novafabric.query.cache",
+        "the row cache is keyed by capsule",
+        "the rows of /api/query",
+    ),
+    "backup_sets": _no_tenant_field(
+        "novafabric.backup.inventory",
+        "one NOVA_BACKUP_DIR folder of archives, listed whole",
+        "/api/infra/backups",
+    ),
+    "ratchet_state": _no_tenant_field(
+        "novafabric.trust.novaseal.ratchet",
+        "one state file per node id and one epoch registry",
+        "/api/seal/ratchet/status",
+    ),
+    "seal_log": _no_tenant_field(
+        "novafabric.trust.novaseal.merkle",
+        "one Merkle log takes the leaf of every sealed capsule",
+        "/api/seal/log/verify",
+    ),
+    "kg_ingest_tracker": _no_tenant_field(
+        "novafabric.kg.ingest_tracker",
+        "the ingest_state and left_out tables are keyed by capsule path",
+        "the left-out capsules of /api/kg/status",
+    ),
+    "replay_results": _no_tenant_field(
+        "novafabric.serve.routers.replay_workspace",
+        "one replays folder, read by replay id",
+        "the recorded replays of /api/runs/{run_id}/replayability",
+    ),
+    "worm_locks": _no_tenant_field(
+        "novafabric.storage._local_worm",
+        "the worm_capsules table is keyed by capsule id",
+        "the WORM check of a run delete",
+    ),
+    # Read or written by `nova server` routes only.
+    "s3_capsule_store": _no_tenant_field(
+        "novafabric.server.s3_capsule_store",
+        "object keys are built from the run id",
+        "the /v0/capsules routes",
+    ),
+    "workspace_store": _no_tenant_field(
+        "novafabric.server.workspace_store",
+        "the organization, workspace, membership and service account tables; a "
+        "workspace is a scope and not a security boundary",
+        "/v0/orgs and /v0/workspaces",
+    ),
+    "scim_store": _no_tenant_field(
+        "novafabric.server.scim_store",
+        "the SCIM user and group tables have no tenant column",
+        "/scim/v2/Users and /scim/v2/Groups",
+    ),
+    "offline_token_audit": _no_tenant_field(
+        "novafabric.server.offline_tokens",
+        "token_audit rows hold a subject and roles",
+        "the token records behind /v0/service-accounts",
+    ),
+    "token_revocations": _no_tenant_field(
+        "novafabric.server.offline_revocations",
+        "a revocation names a token id",
+        "the list that /v0/admin/offline-tokens revocations go into",
+    ),
+    "otlp_resend_index": StoreTenancy(
+        module="novafabric.serve.otlp_resend",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="the requests table is keyed by a digest that covers the credential",
+        reason=(
+            "rows name no tenant, and a repeated request is recognised by its credential, "
+            "so tenants that share one would share the capsules of /api/otlp/v1/traces"
+        ),
+    ),
+    # These have a column that could look like scoping. No route filters any of
+    # them by tenant, so it is the reason and not a discriminator.
+    "api_key_store": StoreTenancy(
+        module="novafabric.server.api_keys",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="api_keys has a workspace column; the serve routes list every workspace",
+        reason=(
+            "keys carry a workspace, which nova serve does not filter on, so "
+            "/api/admin/api-keys and the key inventory report would list every tenant's keys"
+        ),
+    ),
+    "promotion_policy_store": StoreTenancy(
+        module="novafabric.promote.policy_store",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="promote_policy has a namespace column, chosen by the caller if at all",
+        reason=(
+            "rows carry a namespace, which nova serve does not filter on by tenant, "
+            "so /api/policy/list would return every tenant's policies"
+        ),
+    ),
+    "dek_store": StoreTenancy(
+        module="novafabric.pii.dek.store",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="data_subject_deks has a tenant_id column; its primary key is subject_id",
+        reason=(
+            "keys carry a tenant_id that no lookup or erasure reads by, so tenants share "
+            "the key of a subject id and /api/compliance/pii/erase would destroy it for all"
+        ),
+    ),
+    "replay_jobs": StoreTenancy(
+        module="novafabric.jobs.store",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="jobs has a tenant_id column; the replay routes never set or read it",
+        reason=(
+            "jobs carry a tenant_id that the replay routes never set or filter on, "
+            "so /v0/replays would answer with any tenant's job"
+        ),
+    ),
+    "webhook_store": StoreTenancy(
+        module="novafabric.server.webhooks",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="webhooks has a workspace column; deliveries hold the event payload",
+        reason=(
+            "subscriptions carry a workspace, which is not a tenant, so /v0/webhooks "
+            "and its delivery payloads would span tenants"
+        ),
+    ),
+    "usage_ledger": StoreTenancy(
+        module="novafabric.server.usage",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="the usage tables are keyed by org and workspace",
+        reason=(
+            "rows are keyed by org and workspace, neither of which is a tenant, "
+            "so /v0/usage cannot answer for one tenant alone"
+        ),
+    ),
 }
 
 
@@ -220,7 +523,8 @@ class MultiTenancyUnavailableError(RuntimeError):
         )
         super().__init__(
             f"{ENV_TENANCY_MODE}=multi was requested, but {len(self.blocking)} store(s) "
-            f"in the serve read path cannot answer a tenant-scoped question:\n{details}\n"
+            f"behind the serve and server routes cannot answer a tenant-scoped "
+            f"question:\n{details}\n"
             "Serving anyway would return one tenant's evidence to another. "
             "Unset the variable to run single-tenant. `nova server` (multi-user REST "
             "API) is single-tenant today too: run a separate deployment for each tenant."
@@ -239,7 +543,7 @@ def tenancy_mode(env: dict[str, str] | None = None) -> TenancyMode:
 
 
 def blocking_stores() -> tuple[str, ...]:
-    """Read-path stores that cannot answer a tenant-scoped question, sorted."""
+    """Declared stores that cannot answer a tenant-scoped question, sorted."""
     return tuple(
         sorted(
             name
@@ -250,7 +554,7 @@ def blocking_stores() -> tuple[str, ...]:
 
 
 def assert_multi_tenant_ready(env: dict[str, str] | None = None) -> None:
-    """Refuse to run multi-tenant while any read-path store is unsafe (D2).
+    """Refuse to run multi-tenant while any declared store is unsafe (D2).
 
     A no-op in single-tenant mode, which is the default and the only mode a
     laptop ever sees.
@@ -313,8 +617,8 @@ class TenancyPosture(TypedDict):
 def tenancy_posture(env: dict[str, str] | None = None) -> TenancyPosture:
     """Machine-readable posture, for `/api/doctor` and operator tooling.
 
-    Reported in **both** modes on purpose. In single-tenant mode the unsafe
-    stores are harmless and invisible; publishing them anyway is what turns
+    Reported in single-tenant mode too, on purpose. There the unsafe stores
+    are harmless and invisible; publishing them anyway is what turns
     "the KG has no tenancy model" from an unknown into something an operator
     can read before they try to deploy multi-tenant.
     """

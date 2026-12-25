@@ -22,3 +22,4 @@ export { default as KGQueryPanel } from './KGQueryPanel';
 export { default as KGAuditPanel } from './KGAuditPanel';
 export { default as EntityQueuePanel } from './EntityQueuePanel';
 export { default as KGAliasPanel } from './KGAliasPanel';
+export { default as LineageAnalysisPanel } from './LineageAnalysisPanel';

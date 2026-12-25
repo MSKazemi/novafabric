@@ -11,6 +11,7 @@ import ConfirmDialog from '../../ConfirmDialog';
 import { validTargetsFor } from './lifecycle';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { LoadFailedNotice } from '../../../ui/SuggestionsNotice';
+import { novaCommand } from '../../../../lib/shell';
 
 export function RegisterDialog({
   open,
@@ -113,7 +114,7 @@ export function EvalDialog({
       open={!!target}
       title="Run evaluation suites"
       description={target ? `Run all evaluation suites configured for this asset. Results are written to the registry and used to gate promotion.` : ''}
-      cliEquivalent={target ? `nova eval agent ${target.name}@${target.version}` : ''}
+      cliEquivalent={target ? novaCommand('nova eval agent', { args: [`${target.name}@${target.version}`] }) : ''}
       details={target && (
         <div className="mt-3 space-y-1.5">
           <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-semibold">
@@ -173,7 +174,7 @@ export function PromoteDialog({
       open={!!target}
       title="Promote asset"
       description={target ? `Move ${target.name}@${target.version} from ${target.status} to a new lifecycle stage.${target.asset_type === 'agent' ? ' Agent assets must have a passing eval unless --force is used.' : ''}` : ''}
-      cliEquivalent={target ? `nova promote direct ${target.name}@${target.version} --to ${promoteTo}${force ? ' --force' : ''}` : ''}
+      cliEquivalent={target ? novaCommand('nova promote direct', { args: [`${target.name}@${target.version}`], options: [['--to', promoteTo], force && '--force'] }) : ''}
       details={target && (() => {
         const validTargets = validTargetsFor(target.status);
         return (
@@ -189,6 +190,7 @@ export function PromoteDialog({
                       type="button"
                       disabled={!isValid}
                       onClick={() => { setPromoteTo(s); setError(null); }}
+                      aria-pressed={isValid && promoteTo === s}
                       className={clsx(
                         'flex-1 py-2 transition-colors',
                         !isValid && 'opacity-30 cursor-not-allowed',
@@ -253,7 +255,7 @@ export function RollbackDialog({
       open={!!target}
       title="Roll back asset"
       description={target ? `Archive the current production version of ${target.name} and restore ${toVersion ? `version ${toVersion}` : versions.length > 0 ? 'the version you choose' : 'the most recent previous production version'}. This action is recorded in the audit trail.` : ''}
-      cliEquivalent={target ? `nova rollback ${target.name}${toVersion ? ` --to ${toVersion}` : ''}` : ''}
+      cliEquivalent={target ? novaCommand('nova rollback', { args: [target.name], options: [toVersion ? ['--to', toVersion] : null] }) : ''}
       details={target && (
         <div className="mt-2 space-y-2">
           {error && (
@@ -327,7 +329,7 @@ export function UnregisterDialog({
       open={!!target}
       title="Delete asset"
       description={target ? `Permanently remove ${target.name}@${target.version} from the registry. This cannot be undone. Only development and archived assets can be deleted without --force.` : ''}
-      cliEquivalent={target ? `nova unregister ${target.name}@${target.version}${force ? ' --force' : ''}` : ''}
+      cliEquivalent={target ? novaCommand('nova unregister', { args: [`${target.name}@${target.version}`], options: [force && '--force'] }) : ''}
       details={target && (
         <label className="flex items-center gap-2 text-[var(--color-text-muted)] mt-2">
           <input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} className="accent-[var(--color-status-failure)]" />
@@ -350,7 +352,7 @@ function EvalHistoryChart({ history }: { history: EvalHistoryEntry[] }) {
   const gap = 3;
   const maxH = 64;
   const svgW = Math.max(1, ordered.length * (barW + gap) - gap);
-  const svgH = 94; // bar area (64) + suite label (10) + timestamp (12) + score label buffer (8)
+  const svgH = 106; // bar area (64) + suite label (10) + timestamp (12) + pass/fail (12) + score label buffer (8)
 
   return (
     <div style={{ overflowX: 'auto' }}>
@@ -397,6 +399,15 @@ function EvalHistoryChart({ history }: { history: EvalHistoryEntry[] }) {
                 fill="var(--color-text-faint)"
               >
                 {relativeTime(entry.run_at)}
+              </text>
+              <text
+                x={x + barW / 2}
+                y={maxH + 33}
+                textAnchor="middle"
+                fontSize={10}
+                fill="var(--color-text-muted)"
+              >
+                {entry.passed ? 'pass' : 'fail'}
               </text>
             </g>
           );

@@ -58,7 +58,7 @@ export default function writeIndex(config: FullConfig): void {
   const lines = existsSync(raw) ? readFileSync(raw, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Line) : [];
   const spec = join(views, 'openapi.json');
   const withheld = existsSync(root) ? withhold(root) : [];
-  const tabs = tabsOf(readFileSync(join(DASHBOARD, 'src/components/dashboard/Sidebar.tsx'), 'utf8')).map((t) => t.id);
+  const tabs = tabsOf(readFileSync(join(DASHBOARD, 'src/lib/tabRegistry.ts'), 'utf8')).map((t) => t.id);
   const index = toIndex({
     commit: git('rev-parse', 'HEAD'),
     changed: git('status', '--porcelain', '--untracked-files=no').split('\n').filter(Boolean).map((l) => l.trim().split(/\s+/).pop()!),

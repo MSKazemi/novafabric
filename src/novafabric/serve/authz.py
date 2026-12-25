@@ -195,7 +195,7 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 232 entries at the time of writing: 154 ``read``,
+# router prefixes included. 244 entries at the time of writing: 166 ``read``,
 # 33 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
@@ -379,6 +379,21 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/policy/sign"): Scope.admin,
     ("POST", "/api/policy/test"): Scope.read,
     ("POST", "/api/query"): Scope.read,
+    # The console's read operations (`nova serve --console-read`, experimental). Each
+    # entry repeats the scope declared in serve/console_read.py; the router refuses to be
+    # built when the two differ.
+    ("POST", "/api/console/read/annotate-queue-list"): Scope.read,
+    ("POST", "/api/console/read/eval-score-config-list"): Scope.read,
+    ("POST", "/api/console/read/label-get"): Scope.read,
+    ("POST", "/api/console/read/label-history"): Scope.read,
+    ("POST", "/api/console/read/label-list"): Scope.read,
+    ("POST", "/api/console/read/label-status"): Scope.read,
+    ("POST", "/api/console/read/pricing-show"): Scope.read,
+    ("POST", "/api/console/read/prompt-diff"): Scope.read,
+    ("POST", "/api/console/read/prompt-get"): Scope.read,
+    ("POST", "/api/console/read/prompt-history"): Scope.read,
+    ("POST", "/api/console/read/session-list"): Scope.read,
+    ("POST", "/api/console/read/view-list"): Scope.read,
     # ADR-0235/0236 Dashboards view: list/show/export the user's own widget
     # files and run a widget's stored, DSL-validated query. Nothing is written.
     # ADR-0232 D4: saved views are the ADR-0130 `nova view` files. Writes change

@@ -10,6 +10,7 @@ redact the same spans: the old pattern is kept here as the reference.
 
 from __future__ import annotations
 
+import random
 import re
 import time
 
@@ -17,8 +18,14 @@ import pytest
 
 from novafabric.support_bundle._redact import (
     _DENY_FRAGMENTS,
+    _FLAG_VALUE_RE,
     _LINE_SECRET_RE,
+    _NESTED_VALUE_RE,
+    _SECRET_FLAG_RE,
     REDACTED,
+    _flag_value_spans,
+    _has_prefixed_pem_end,
+    _value_ends,
     redact_line,
 )
 
@@ -122,3 +129,89 @@ def test_a_long_key_still_gets_its_value_redacted_quickly() -> None:
     elapsed = time.perf_counter() - started
     assert out == f"{key}={REDACTED} tail"
     assert elapsed < 5.0
+
+
+def _cpu(line: str) -> float:
+    """The CPU time of one :func:`redact_line`, the best of three: other load does not count."""
+    best = float("inf")
+    for _ in range(3):
+        started = time.process_time()
+        redact_line(line)
+        best = min(best, time.process_time() - started)
+    return best
+
+
+@pytest.mark.parametrize(
+    "unit", ["user[password]=", "a[token]=", "x[code]=", "user[password]=a'", "a[pwd]=:"]
+)
+def test_names_in_one_long_value_are_read_in_linear_time(unit: str) -> None:
+    """A value refused by its name does not end the search inside it."""
+    small, big = ((unit * n)[:n] for n in (4_000, 16_000))
+    base = _cpu(small)
+    # Four times the text: about 4 times the work, a square about 16 times.
+    assert _cpu(big) < 9 * base + 0.05
+
+
+#: What a value may hold or end at, for the comparison below.
+_PIECES = [
+    "a[password]=", "a[code]=", "x", "secret", "token", "'", '"', "=", ":", " ", "&", "#",
+    "\\", "u0026", "\\u0026", ",", "\n", "\t",
+]
+
+
+def test_the_end_of_a_value_is_where_the_value_pattern_ends_it() -> None:
+    rng = random.Random(20261225)
+    for _ in range(4_000):
+        line = "".join(rng.choice(_PIECES) for _ in range(rng.randrange(1, 40)))
+        end = _value_ends(line)
+        # Ascending, and asked for every place, as the search for names does.
+        for start in range(len(line) + 1):
+            found = _NESTED_VALUE_RE.match(line, start)
+            assert end(start) == (found.end() if found else start), (line, start)
+
+
+#: The end-of-key check as it stood: searched from every place of a line, so a long
+#: line without the marker cost the square of its length.
+_REFERENCE_END_RE = re.compile(r"\S.*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+_END_PIECES = [
+    "-----END ", "PRIVATE KEY", " BLOCK", "-----", "-", " ", "\t", "x", "RSA ", "END ",
+    "\u3000",
+]
+
+
+def test_a_prefixed_end_of_key_is_found_where_it_was() -> None:
+    rng = random.Random(20261225)
+    for _ in range(20_000):
+        line = "".join(rng.choice(_END_PIECES) for _ in range(rng.randrange(0, 12)))
+        assert _has_prefixed_pem_end(line) == bool(_REFERENCE_END_RE.search(line)), repr(line)
+
+
+def test_a_long_line_before_a_broken_end_of_key_is_read_in_linear_time() -> None:
+    small, big = ("x" * n + "\nPRIVATE KEY -----END " for n in (10_000, 40_000))
+    base = _cpu(small)
+    assert _cpu(big) < 9 * base + 0.05
+
+
+_FLAG_PIECES = [
+    "--token", "--secret", "-key", "--api-key", " ", "  ", "\t", "'", '"', ",", ";", ":", "=",
+    "abcd", "ab", "x", "-", "[", "<", "\\", "\n", "password", "token", "'token: ", "--", "&",
+]
+
+
+def test_every_flag_value_a_match_at_the_flag_finds_is_found() -> None:
+    """The reference reads the rest of the text again at every flag, so it is quadratic."""
+    rng = random.Random(20261225)
+    found = 0
+    for _ in range(40_000):
+        text = "".join(rng.choice(_FLAG_PIECES) for _ in range(rng.randrange(2, 16)))
+        expected = []
+        for flag in _SECRET_FLAG_RE.finditer(text):
+            if match := _FLAG_VALUE_RE.match(text, flag.start()):
+                expected.append((max(match.end(1), match.end(2)), match.end()))
+        spans = _flag_value_spans(text)
+        for start, end in expected:
+            assert any(a == start and b >= end for a, b in spans), (text, spans, expected)
+        # More only where an apostrophe is: it stands for a shorter reading of the pattern.
+        assert all(span in expected or "'" in text[slice(*span)] for span in spans), repr(text)
+        found += len(expected)
+    assert found > 1_000, found

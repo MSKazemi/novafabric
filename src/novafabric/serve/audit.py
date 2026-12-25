@@ -8,21 +8,27 @@ is no rotation / no truncation; entries are tiny (few hundred bytes each).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final
 
+from novafabric._command_line import CommandLine, changed_words, join_words
 from novafabric._lines import cut_text
+from novafabric._oneline import visible
 from novafabric._paths import dashboard_audit_path
 from novafabric._safe_path import ensure_private_file
 from novafabric.audit._log import refuse_sealed_log
+from novafabric.audit._room import audit_room
 from novafabric.capture._line_append import append_line
 
 AUDIT_ENV: Final[str] = "NOVAFABRIC_DASHBOARD_AUDIT_FILE"
@@ -54,8 +60,27 @@ class TailBudget:
 #: How far back one read of the audit log goes, for a page or a report.
 MAX_AUDIT_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 
-#: The longest text of a request that a record keeps; a cut one says so.
-MAX_FIELD_CHARS: Final[int] = 10_000
+#: The longest text of a request that a record keeps: a path of 4,096 fits. A cut one says so.
+MAX_FIELD_CHARS: Final[int] = 4_096
+#: The most of a text that is read for credentials. Records are written on the event loop,
+#: also by handlers that call :func:`append` themselves, and a caller chooses the length:
+#: reading little bounds the time for all of them, which a thread for one writer would not.
+_MAX_REDACTED_CHARS: Final[int] = 2 * MAX_FIELD_CHARS
+#: The longest text that is searched for a name and digested: both read all of it.
+_MAX_DIGESTED_CHARS: Final[int] = 8 * MAX_FIELD_CHARS
+#: Arguments that say whom a record is about. Where the mask takes a part of one, a keyed
+#: reference beside it still tells who.
+_SUBJECT_ARGS: Final[tuple[str, ...]] = ("subject", "principal")
+#: A key that names a secret, so that its value is one. ``key_path`` and ``token_id`` do not.
+_SECRET_KEY: Final[re.Pattern[str]] = re.compile(
+    r"(?:\A|[_.-])(?:password|passwd|passphrase|pwd|pepper|secret|token|api[_-]?key"
+    r"|authorization|cookie|credentials?|private[_-]?key)\Z",
+    re.IGNORECASE,
+)
+#: The end of a text that says that a secret follows, and how much of a text is read for it.
+_ENDS_IN_A_NAME: Final[re.Pattern[str]] = re.compile(r"""([\w.-]+)["']?\s*[:=]\s*["']?\Z""")
+_ENDS_IN_A_SCHEME: Final[re.Pattern[str]] = re.compile(r"(?<!\w)bearer\s*\Z", re.I)
+_CONTEXT_CHARS: Final[int] = 1_000
 
 _lock = threading.Lock()
 
@@ -141,15 +166,167 @@ def _redact_state(value: Any) -> tuple[Any, list[str]]:
     return redacted, findings
 
 
-def _cut_fields(value: Any) -> Any:
-    """*value* with every text in it cut to ``MAX_FIELD_CHARS``."""
+def _safe_text(text: str) -> str:
+    """*text* without the credentials the rules know, cut to the field size.
+
+    A caller can put a connection string or a token in any field, a path included, and
+    the log is append-only. Redacted before it is cut to the field size: a cut password
+    has lost the ``@`` that shows it is one. A longer text than the rules read loses its
+    last, broken word, and a password still open there is masked to the end. A text
+    that cannot be checked is not written.
+    """
+    cut = len(text) > _MAX_REDACTED_CHARS
+    head = text
+    if cut:
+        end = _MAX_REDACTED_CHARS
+        while end and not text[end - 1].isspace():
+            end -= 1
+        head = text[:end]
+    try:
+        from novafabric.support_bundle._redact import DENY_KEY_PATTERN, mask_record_text
+
+        shown = mask_record_text(head, cut=cut)
+        # For the digest of a cut word: whether the rules find a secret in its start.
+        opening = text[:_MAX_REDACTED_CHARS] if cut else ""
+        masked = cut and mask_record_text(opening, cut=True) != opening
+    except Exception as exc:  # noqa: BLE001 — never write unchecked text
+        logger.error("dashboard audit: redaction failed (%s); dropping a value", type(exc).__name__)
+        return "[REDACTED: not checked]"
+    if not cut:
+        return cut_text(shown, MAX_FIELD_CHARS)
+    digest = ""
+    # One long word leaves little or nothing to store: the digest still tells which value
+    # was sent. Not for one that may hold a secret, written out or percent-encoded, which
+    # could be guessed back from it.
+    if len(head) < MAX_FIELD_CHARS and len(text) <= _MAX_DIGESTED_CHARS and not (
+        masked or any(mark in text for mark in "@=:%") or DENY_KEY_PATTERN.search(text)
+    ):
+        digest = f"; sha256 {hashlib.sha256(text.encode(errors='replace')).hexdigest()}"
+    return (
+        f"{shown[:MAX_FIELD_CHARS]} … [cut: the first {min(len(shown), MAX_FIELD_CHARS):,} "
+        f"of {len(text):,} characters{digest}]"
+    )
+
+
+def command_line(parts: Sequence[str]) -> CommandLine:
+    """*parts*, the words of a command, as one shell line, each redacted before it is quoted.
+
+    Quoting rewrites an apostrophe as ``'"'"'``, which cuts a secret into pieces that no
+    rule sees as one. A word that the one before it makes a secret goes whole.
+    """
+    before = ""
+
+    def shown(word: str) -> str:
+        nonlocal before
+        is_secret, before = _makes_a_secret(before, word), word
+        return "[REDACTED]" if is_secret else _safe_text(word)
+
+    return join_words(changed_words(parts, shown))
+
+
+def _makes_a_secret(before: str, word: str) -> bool:
+    """Whether *word* is a secret because of the word *before* it.
+
+    That one is an option for a secret, ends in the name of one (``password:``) or is
+    ``Bearer``; or the rules mask more of *word* when they read the two as one text.
+    """
+    from novafabric.support_bundle._redact import (
+        _SECRET_FLAG_RE,
+        INVISIBLE,
+        RECORD_SECRET_WORD_RE,
+    )
+
+    if not before:
+        return False
+    before = before[-_CONTEXT_CHARS:].translate(INVISIBLE)  # no option is longer
+    if _SECRET_FLAG_RE.fullmatch(before):
+        return True
+    if RECORD_SECRET_WORD_RE.fullmatch(before) and not word.startswith("-"):
+        return True
+    named = _ENDS_IN_A_NAME.search(before)
+    if _ENDS_IN_A_SCHEME.search(before) or (named and _SECRET_KEY.search(named[1])):
+        return True
+    word = word[:_CONTEXT_CHARS]
+    return not _safe_text(f"{before} {word}").endswith(_safe_text(word))
+
+
+def _safe_command(line: str) -> str:
+    """*line* for a record: by its words when it has them, else read as a text."""
+    if isinstance(line, CommandLine):
+        return cut_text(str(command_line(line.words)), MAX_FIELD_CHARS)
+    # Escaped last: an escape for a line break would join a secret's name to the text before.
+    shown = _safe_text(line)
+    escaped = visible(shown)
+    return shown if escaped == shown else cut_text(escaped, MAX_FIELD_CHARS)
+
+
+def _safe_fields(value: Any) -> Any:
+    """*value* with :func:`_safe_text` applied to every text in it, keys included.
+
+    What stands under a key that names a secret goes whole. A path under a key such
+    as ``key_path`` is part of the record.
+    """
     if isinstance(value, str):
-        return cut_text(value, MAX_FIELD_CHARS)
+        return _safe_text(value)
     if isinstance(value, dict):
-        return {key: _cut_fields(item) for key, item in value.items()}
+        from novafabric.support_bundle._redact import INVISIBLE
+
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            named = isinstance(key, str) and _SECRET_KEY.search(key.translate(INVISIBLE))
+            secret = named and isinstance(item, str | dict | list | tuple) and item
+            shown = _safe_text(key) if isinstance(key, str) else key
+            out[shown] = "[REDACTED]" if secret else _safe_fields(item)
+        return out
     if isinstance(value, list | tuple):
-        return [_cut_fields(item) for item in value]
+        return [_safe_fields(item) for item in value]
     return value
+
+
+def _keyed_reference(value: str) -> str:
+    """*value* as an HMAC under the installation's content-digest key.
+
+    The same value gives the same reference in this installation, and the reference does
+    not give the value back to someone without the key.
+    """
+    try:
+        from novafabric.capture.content_digest import cached_digest_key, keyed_digest
+
+        digest = keyed_digest(cached_digest_key(), value, domain="dashboard-audit-subject")
+    except Exception as exc:  # noqa: BLE001 — a record without it beats no record
+        logger.warning("dashboard audit: no reference for a subject: %s", type(exc).__name__)
+        return "unavailable"
+    return f"hmac-sha256:{digest.lower()}"
+
+
+def _safe_args(args: dict[str, Any]) -> dict[str, Any]:
+    """:func:`_safe_fields` of *args*, with a reference beside a subject that it changed."""
+    shown: dict[str, Any] = _safe_fields(args)
+    for name in _SUBJECT_ARGS:
+        value = args.get(name)
+        if isinstance(value, str) and shown.get(name) != value:
+            shown[f"{name}_ref"] = _keyed_reference(value)
+    return shown
+
+
+@contextmanager
+def room() -> Iterator[None]:
+    """Check that :func:`append` can write, and hold space for its record meanwhile.
+
+    For a caller that must not act when the action cannot be recorded. Append after the
+    block. It makes a failure then rare, not impossible: another process can take the
+    space first.
+
+    Raises:
+        OSError: the log cannot be opened for appending, its volume takes nothing more,
+            or it is inside a sealed capsule.
+        PathEscapeError: the log is a link or not a regular file, which is never written.
+    """
+    p = _path()
+    refuse_sealed_log(p)
+    ensure_private_file(p)
+    with audit_room(p):
+        yield
 
 
 def append(
@@ -202,18 +379,18 @@ def append(
         "audit_id": str(uuid.uuid4()),
         "ts": datetime.now(timezone.utc).isoformat(),
         "action": action,
-        "args": _cut_fields(args),
-        "cli_equivalent": _cut_fields(cli_equivalent),
+        "args": _safe_args(args),
+        "cli_equivalent": _safe_command(cli_equivalent),
         "actor_token_fp": actor_token_fp,
         "actor": actor,
         "result": result,
     }
     if error:
-        record["error"] = _cut_fields(error)
+        record["error"] = _safe_fields(error)
     if extra:
-        record["extra"] = _cut_fields(extra)
+        record["extra"] = _safe_fields(extra)
     if resource is not None:
-        record["resource"] = resource
+        record["resource"] = _safe_fields(resource)
     if required_scope is not None:
         record["required_scope"] = required_scope
     if held_scope is not None:

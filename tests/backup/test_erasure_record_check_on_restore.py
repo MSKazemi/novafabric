@@ -157,6 +157,25 @@ def test_an_edited_receipt_destroys_nothing(home: Path, tmp_path: Path) -> None:
     assert _subjects(home) == {"subj-erased", "subj-kept"}
 
 
+def test_a_logged_receipt_that_names_no_subject_destroys_nothing(
+    home: Path, tmp_path: Path
+) -> None:
+    archive = _backup(home, tmp_path)
+    queue = eq.ErasureQueue(home / "erasure.db")
+    request = queue.create_request(subject_id="subj-kept")
+    done = queue.finalize(
+        request.request_id, state=eq.STATE_COMPLETED, receipt={"kind": "erasure"}
+    )
+    queue.close()
+    _log(tmp_path, done.receipt_sha256)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok is False
+    assert request.request_id in _detail(result)
+    assert _subjects(home) == {"subj-erased", "subj-kept"}
+
+
 def test_a_hold_keeps_the_key_and_the_capsule_and_fails(home: Path, tmp_path: Path) -> None:
     archive = _backup(home, tmp_path)
     _log(tmp_path, _erase_through_the_queue(home).receipt_sha256)

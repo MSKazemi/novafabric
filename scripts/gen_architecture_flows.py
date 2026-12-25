@@ -46,8 +46,9 @@ END = "/* END generated flows */"
 STORY_BEGIN = "/* BEGIN generated story: scripts/gen_architecture_flows.py */"
 STORY_END = "/* END generated story */"
 MATURITY = ("works today", "experimental", "planned", "future design")
-# The last tagged release. Steps marked ``unreleased`` describe behaviour on main
-# after it; bump this (and clear those flags) when the next release is cut.
+# The newest release section in CHANGELOG.md, which may not be published yet. Steps
+# marked ``unreleased`` describe behaviour on main after it; bump this (and clear those
+# flags) when the next release is cut.
 LAST_RELEASE = "v0.123.0"
 # Read from the scanner's source so the diagram cannot lag a rule change.
 RULE_PACK = re.findall(
@@ -101,7 +102,7 @@ class Step:
     unreleased: bool = False
 
 
-UNRELEASED_NOTE = f"on main, unreleased (after {LAST_RELEASE})"
+UNRELEASED_NOTE = "on main, not in a published release yet"
 
 
 @dataclass(frozen=True)
@@ -164,9 +165,9 @@ OTLP = Flow(
         Node("gate", 206, 150, 160, 120, "nova serve",
              ("token required", "scope: operate", "(ROUTE_SCOPES)"), "seal"),
         Node("tr", 402, 80, 210, 104, "Trace ingest",
-             ("keeps gen_ai.* spans", "others: counted as skipped", "none: no capsule"), "rep"),
+             ("keeps GenAI spans", "others: counted as skipped", "none: no capsule"), "rep"),
         Node("newcap", 648, 80, 310, 104, "New capsule  capsules/<new ULID>/",
-             ("one per export; never an existing run", "secret-scanned (ADR-0009)",
+             ("per export or trace; none for a resend", "secret-scanned (ADR-0009)",
               "capture_mode: otel-import"), "ver"),
         Node("lg", 402, 236, 210, 116, "Logs ingest",
              ("≤ 16 MiB, ≤ 10,000 records", "metadata only by default",
@@ -204,29 +205,33 @@ OTLP = Flow(
              "serve/app.py:otlp_ingest_traces · serve/authz.py:ROUTE_SCOPES",
              "experimental", "gate", "rep"),
         Step(("tr",), ("t2",),
-             "Only spans carrying a gen_ai.* attribute become events; the rest are counted "
-             "as skipped, never guessed at.",
+             "GenAI spans (gen_ai.*, or mapped from OpenInference or Langfuse) become "
+             "events; the rest are counted as skipped.",
              "<p><code>ingest_otlp_json</code> / <code>ingest_otlp_protobuf</code> map GenAI "
              "spans to model and tool calls. If the export holds no GenAI span the response "
              "says so and <strong>no capsule is written</strong>.</p>",
              "otel/genai_ingest.py:ingest_otlp_json",
              "experimental", "tr", "rep"),
         Step(("newcap",), ("t3",),
-             "write_ingest_capsule creates a new capsule under a fresh ULID; no existing "
-             "capsule is ever opened for writing.",
+             "write_ingest_capsule_finalized creates a new capsule under a fresh ULID; no "
+             "record is ever added to an existing one.",
              "<p>It reuses the native <code>CapsuleWriter</code>, environment lock and "
              "replay policy, records <code>capture_mode: otel-import</code> and "
              "<code>capture_level: ingested-otlp</code>, then finalizes through the same "
              "path as <code>nova capture</code>: secret scan, manifest redaction, residual "
              "pass, <code>evidence_digests</code>, and a seal when a signing profile exists "
              "(since v0.105.0). A finalization failure keeps the data, leaves the "
-             "capsule unsealed and is reported in <code>finalization_error</code>.</p>",
+             "capsule unsealed and is reported in <code>finalization_error</code>. With the "
+             "server's <code>NOVA_OTLP_SPLIT_TRACES=1</code> each trace gets its own capsule; "
+             "a request sent again writes no second one, and only adds a received-again "
+             "count to an unsealed capsule (both experimental; the resend handling is "
+             "on main, not in a published release yet).</p>",
              "otel/genai_ingest.py:write_ingest_capsule_finalized · "
              "capture/finalize.py:finalize_in_process_capsule",
              "experimental", "newcap", "ver"),
         Step(("exp", "gate", "lg"), ("l1", "l2"),
-             "Logs: the exporter POSTs to /api/otlp/v1/logs (scope operate); over 16 MiB "
-             "or 10,000 records is a 400 and nothing is written.",
+             "Logs: POST /api/otlp/v1/logs (scope operate); a body over 16 MiB is a 413, "
+             "more than 10,000 records a 400.",
              "<p>The body is decoded from JSON or protobuf. By default only metadata is "
              "kept: times, severity, ids, <code>service.name</code>, attribute keys and the "
              "body's type, length and keyed digest. <code>NOVAFABRIC_OTLP_LOGS_STORE_BODY=1</code> "
@@ -277,7 +282,8 @@ SERVE = Flow(
     summary=(
         "How nova serve decides whether a request may run. Start-up refuses multi-tenant "
         "mode while any read-path store is tenant-unsafe. Each request passes a Host "
-        "guard, then one app-level dependency that maps the credential to a scope and "
+        "guard (a signed-in browser's session cookie becomes a Bearer header), then one "
+        "app-level dependency that maps the credential to a scope and "
         "the route to its required scope. Unclassified routes and insufficient scopes "
         "get 403 and an audit record."
     ),
@@ -288,11 +294,10 @@ SERVE = Flow(
               "and an unsafe store ⇒ exit 2", "default: single-tenant"), "seal"),
         Node("stores", 358, 76, 600, 112, "Read-path stores (STORE_TENANCY)",
              ("aware: metadata_store · evidence_fabric · cost_store · object_capsule_store",
-              "agnostic: capsule_dir (isolated by the deployment)",
-              "unsafe: runs_cache · knowledge_graph · lineage_store",
+              "unsafe: runs_cache · capsule_dir · lineage_store · audit_log · and others",
               "posture reported by GET /api/doctor → tenancy_posture"), "seal"),
         Node("client", 22, 230, 130, 104, "Client",
-             ("Bearer header", "(SSE: ?ticket=)", "browser / curl"), "cap"),
+             ("Bearer header", "or cookie + key", "(SSE: ?ticket=)"), "cap"),
         Node("host", 182, 230, 140, 104, "Host guard",
              ("middleware", "Host: loopback", "or listed"), "rep"),
         Node("resolve", 352, 230, 176, 104, "resolve_scope",
@@ -330,18 +335,23 @@ SERVE = Flow(
              "Start-up: NOVAFABRIC_SERVE_TENANCY=multi exits with code 2 while any read-path "
              "store is unsafe. The default is single-tenant.",
              "<p>The check runs before the token is minted or a socket is bound, and the "
-             "error names every blocking store. Three are unsafe today, including the runs "
-             "index behind <code>/api/runs</code>, so multi-tenant <code>serve</code> is "
-             "refused. <code>nova server</code> is single-tenant today too: run a separate "
-             "deployment for each tenant.</p>",
+             "error names every blocking store. Unsafe today: the runs index behind "
+             "<code>/api/runs</code>, lineage, the audit and events logs and others, so "
+             "multi-tenant <code>serve</code> is refused. <code>nova server</code> is "
+             "single-tenant today too: run a separate deployment for each tenant.</p>",
              "cli/serve.py · serve/tenancy.py:assert_multi_tenant_ready · STORE_TENANCY",
              "experimental", "start", "seal"),
         Step(("client", "host", "hostdeny"), ("r1", "hd"),
              "Every HTTP request first meets the Host guard: a Host neither loopback "
              "nor listed gets 403 host_not_localhost.",
              "<p>This is the DNS-rebinding defence. It is middleware, so it runs before any "
-             "dependency, and it does not write an audit record.</p>",
-             "serve/app.py:host_header_guard · serve/auth.py:is_localhost_host",
+             "dependency, and it does not write an audit record. A <code>?token=</code> query "
+             "parameter is removed before it. After it, a dashboard session cookie sent with "
+             "its page key from this server's own page becomes <code>Authorization: "
+             "Bearer</code>. On a route that reads a body, the credential is checked before "
+             "the body is read.</p>",
+             "serve/app.py:host_header_guard · serve/allowed_hosts.py:is_allowed_host · "
+             "serve/browser_session.py:SessionCookieMiddleware · serve/admission.py",
              "works today", "host", "rep"),
         Step(("resolve",), ("r2",),
              "One app-level dependency, enforce_scope, maps the credential: the server token "
@@ -350,7 +360,8 @@ SERVE = Flow(
              "<code>admin</code>, so a laptop behaves exactly as before. A record whose "
              "<code>scope</code> is not recognised, such as a typo, holds <em>no</em> scope "
              "and is refused everywhere but public routes. WebSocket routes are skipped here "
-             "and keep their inline host and token checks (ADR-0228 OQ-2).</p>",
+             "and check the upgrade themselves: Host, Origin, a credential that may read "
+             "(header or single-use ticket) and a limit on open streams.</p>",
              "serve/authz.py:build_authz_dependency · resolve_scope",
              "experimental", "resolve", "seal"),
         Step(("table", "handler"), ("r3", "df"),
@@ -459,8 +470,9 @@ CRYPTO = Flow(
              "put_object first checks the caller's SHA-256 over the plaintext, so a CAS "
              "mismatch fails before any cryptography runs.",
              "<p>Encryption is opt-in: <code>NOVA_OBJECT_STORE_ENCRYPTION=1</code> plus "
-             "<code>NOVA_OBJECT_STORE_KEK_PATH</code>. Without both, the adapter is not "
-             "installed and stored bytes are unchanged.</p>",
+             "<code>NOVA_OBJECT_STORE_KEK_PATH</code>. Without the flag the adapter is not "
+             "installed and stored bytes are unchanged; the flag without a loadable KEK "
+             "refuses start-up.</p>",
              "object_capsule_store/encryption_wrapper.py:EncryptingAdapter._encrypt",
              "experimental", "w1", "rep"),
         Step(("w2",), ("ew2",),
@@ -474,9 +486,9 @@ CRYPTO = Flow(
         Step(("w3", "w4"), ("ew3", "ew4"),
              "The KEK wraps the DEK; the envelope JSON is WORM-written and hashed as "
              "ciphertext, so integrity checks never need the key.",
-             "<p><code>content_sha256</code> and the checksum handed to the backend are "
-             "computed over ciphertext (encrypt-before-WORM). The KEK itself never enters "
-             "the envelope.</p>",
+             "<p><code>content_sha256</code> covers the ciphertext and the checksum handed to "
+             "the backend covers the stored envelope (encrypt-before-WORM). The KEK itself "
+             "never enters the envelope.</p>",
              "encryption_wrapper.py:put_object · trust/tenant_keys.py",
              "experimental", "w3", "seal"),
         Step(("r0", "r1", "plain", "boot"), ("er1", "eno"),
@@ -564,7 +576,7 @@ DATA = Flow(
              ("none → first page", "v1 → seek key [created_at, id]", "bad → 400 invalid_cursor"),
              "rep"),
         Node("c2", 452, 424, 300, 104, "query_runs(limit + 1, after=key)",
-             ("WHERE (created_at, run_id) < (?, ?)", "   OR created_at IS NULL",
+             ("WHERE (created_at, run_id) < (?, ?)", "then, if short, created_at IS NULL",
               "ORDER BY created_at DESC, run_id DESC"), "rep", mono=True),
         Node("c3", 772, 424, 186, 104, "Page",
              ("limit rows", "next_cursor if a +1 row", "total: first page only"), "ver"),
@@ -596,8 +608,9 @@ DATA = Flow(
              "With enforcement on, a bound key is refused (403, audited) for a missing or "
              "other workspace, or a closed route.",
              "<p>The declared workspace comes from the <code>X-NovaFabric-Workspace</code> "
-             "header or the <code>workspace</code> query parameter. An unreadable workspace "
-             "store fails closed. Refusals are audited as <code>api_key.binding_refused</code>, "
+             "header, the <code>workspace</code> query parameter or a workspace id in the "
+             "path. An unreadable workspace store fails closed. Refusals are audited "
+             "as <code>api_key.binding_refused</code>, "
              "at most once per (subject, reason, requested, operation) per 60 s.</p>",
              "server/key_binding.py:enforce_key_binding · ROUTE_BINDING",
              "experimental", "a2", "warn"),
@@ -676,13 +689,13 @@ REPLAY = Flow(
         Node("res", 790, 78, 168, 104, "Replay result",
              ("replay_result.yaml", "status · exit code", "replay_contract"), "ver"),
         Node("model", 22, 236, 300, 120, "MockModelDispatcher",
-             ("one queue per API surface:", "Chat Completions · Responses API",
-              "· Anthropic Messages", "sync · async · stream=True"), "rep"),
+             ("one queue per API surface:", "Chat Completions · Responses · Messages",
+              "Ollama · Bedrock · other HTTP (exp.)", "sync · async · stream=True"), "rep"),
         Node("err", 342, 236, 200, 120, "Recorded model error",
              ("raised as the SDK's", "own class, for example", "openai.RateLimitError",
               "allow-listed classes only"), "amb"),
         Node("tool", 562, 236, 196, 120, "MockToolDispatcher",
-             ("MCP · record.tool", "ADK · Agents · LangChain", "seams: served 1:1",
+             ("MCP · record.tool", "ADK · Agents · LangChain", "Pydantic AI seams: 1:1",
               "other tools: run live"), "rep"),
         Node("net", 778, 236, 180, 120, "NetworkObserver",
              ("IPv4/IPv6 connects", "observed and counted", "never blocked"), "amb"),
@@ -736,7 +749,9 @@ REPLAY = Flow(
              "<p>Chat Completions, the Responses API and Anthropic Messages each have their "
              "own queue (ADR-0304). A <code>stream=True</code> call gets the record back as "
              "the chunk or event stream the SDK would have produced, so no tokens are "
-             "spent. Wire records are transport (ADR-0305) and are never served. Serving "
+             "spent. A wire record marked transport (ADR-0305) is never served. Ollama, Bedrock "
+             "Converse and other known model hosts are served at the HTTP transport "
+             "(experimental). Serving "
              "sync Chat Completions and Messages calls shipped earlier; async, streamed and "
              "Responses API serving shipped in v0.105.0.</p>",
              "replay/_engine.py:ReplayEngine.run · replay/_dispatcher.py:MockModelDispatcher",
@@ -753,11 +768,13 @@ REPLAY = Flow(
              "replay/_model_errors.py:rebuild_sdk_error · ALLOWED_SDK_ERRORS",
              "experimental", "err", "amb"),
         Step(("tool", "div"), ("dtool", "ddiv"),
-             "MCP results, record.tool functions and wrapped ADK, Agents SDK and LangChain "
-             "tools are served 1:1; unmatched fails closed.",
+             "MCP, record.tool and wrapped ADK, Agents SDK, LangChain and Pydantic AI tool "
+             "results are served 1:1, fail-closed.",
              "<p>MCP <code>call_tool</code> results are served (works today); "
-             "<code>record.tool</code> functions and the ADK, Agents SDK and LangChain "
-             "<code>wrap_tools</code> seams are served too (experimental, ADR-0306). "
+             "<code>record.tool</code> functions, the ADK, Agents SDK and LangChain "
+             "<code>wrap_tools</code> seams and the Pydantic AI tool capability are served "
+             "too (experimental, ADR-0306; the Pydantic AI one is on main, not in a "
+             "published release yet). "
              "Unwrapped LangChain tools and Agents SDK function tools are recorded and "
              "served too when the capsule holds their results (capture level forensic; "
              "experimental); one that cannot be "
@@ -800,7 +817,7 @@ DIFF = Flow(
     summary=(
         "How nova diff compares two runs and how its exit code gates CI. A ref that does "
         "not resolve exits 2. Malformed record lines are skipped and counted. Only logical "
-        "model calls are aligned. Under --assert-no-regressions an incomplete read exits 2, "
+        "model calls are aligned. Under --assert-no-regressions an incomplete comparison exits 2, "
         "any difference exits 1, and otherwise the gate exits 0."
     ),
     diagram_h=482,
@@ -814,14 +831,14 @@ DIFF = Flow(
         Node("align", 592, 78, 180, 104, "Align logical calls",
              ("transport excluded", "unique parent_span_id,", "then anchored order"), "amb"),
         Node("facets", 792, 78, 166, 104, "Compare facets",
-             ("env.lock keys", "model and tool calls", "outputs/ by sha256"), "amb"),
+             ("env.lock · status", "model and tool calls", "assets · outputs/"), "amb"),
         Node("report", 792, 236, 166, 104, "Report",
              ("text · json", "github-annotation", "json: has_changes"), "ver"),
         Node("gate", 482, 236, 282, 104, "Gate: --assert-no-regressions",
-             ("1  read incomplete?  → exit 2", "2  has_changes?  → exit 1",
+             ("1  incomplete?  → exit 2", "2  has_changes?  → exit 1",
               "3  otherwise  → exit 0"), "seal"),
         Node("e2", 22, 388, 300, 80, "exit 2 · could not compare",
-             ("unresolvable ref · unknown asset · usage", "or malformed lines under the gate"),
+             ("unresolvable ref · unknown asset · usage", "or, under the gate, an incomplete one"),
              "warn", style="warn"),
         Node("e1", 342, 388, 300, 80, "exit 1 · a difference",
              ("a changed, added or removed entry", "in any section of the report"), "warn",
@@ -868,8 +885,8 @@ DIFF = Flow(
              "capture/record_roles.py:logical_model_calls · diff/_align.py",
              "works today", "align", "amb"),
         Step(("facets",), ("a4",),
-             "Environment, model calls, tool calls and outputs/ are compared; a provider "
-             "change under the same model is a changed call.",
+             "Run status, environment, model and tool calls, assets and outputs/ are "
+             "compared; a provider change is a changed call.",
              "<p>A changed <code>gen_ai.system</code> sets <code>request_changed</code> and "
              "the additive <code>provider_changed</code> flag. Output files compare by "
              "SHA-256; symlinks are skipped and never followed.</p>",
@@ -884,11 +901,12 @@ DIFF = Flow(
              "diff/_report.py:DiffReport · diff/_format.py",
              "works today", "report", "ver"),
         Step(("gate", "e2"), ("a6", "xbad", "g2"),
-             "With --assert-no-regressions an incomplete read is checked first: the runs "
-             "were not fully compared, so the gate exits 2.",
+             "With --assert-no-regressions completeness is checked first: a comparison that "
+             "establishes no verdict exits 2.",
              "<p>A skipped line could be the very record that pairs with an added or removed "
-             "entry, so over an incomplete read neither <em>the runs differ</em> nor "
-             "<em>they do not</em> is established (ADR-0303 Amendment 1).</p>",
+             "entry, so it exits 2 whatever else is listed (ADR-0303 Amendment 1). With "
+             "nothing listed, an unfinished capture, an approximate alignment, an unresolved "
+             "asset version or content that cannot be compared exits 2 too.</p>",
              "cli/diff.py:diff_cmd · DiffReport.is_complete",
              "works today", "gate", "warn"),
         Step(("gate", "e1", "e0"), ("g1", "g0"),
@@ -967,7 +985,7 @@ STORY = Flow(
              ("DSSE signature", "Merkle log entry", "RFC 3161 (opt-in)",
               ".seal/ if configured"), "seal", style="sealed"),
         Node("adapt", 22, 232, 170, 116, "Framework adapters",
-             ("LangGraph · CrewAI", "ADK · AutoGen · DSPy", "LlamaIndex · +5 more",
+             ("LangGraph · CrewAI", "ADK · AutoGen · DSPy", "LlamaIndex · +6 more",
               "in-process capsule"), "cap"),
         Node("wire", 214, 232, 170, 116, "Wire record",
              ("httpx: per attempt", "role: transport", "→ logical_call_id",
@@ -982,7 +1000,7 @@ STORY = Flow(
              ("mocked (default)", "forensic · semantic", "exact · intervention",
               "replay_result.yaml"), "rep"),
         Node("diff", 214, 396, 170, 116, "nova diff A B",
-             ("logical calls only", "env · model · tool", "outputs/ by sha256",
+             ("logical calls only", "env · calls · assets", "outputs/ by sha256",
               "has_changes"), "amb"),
         Node("gate", 406, 396, 170, 116, "CI gate",
              ("--assert-no-", "regressions", "0 same · 1 changed", "2 cannot compare"), "amb"),
@@ -1001,7 +1019,7 @@ STORY = Flow(
         Node("server", 598, 560, 170, 116, "nova server /v0",
              ("team REST API", "API keys · quotas", "SQLite registry"), "seal"),
         Node("next", 790, 560, 170, 116, "Not built yet",
-             ("3 more tool seams", "→ planned (ADR-0306)", "HTTP/exec · federation",
+             ("2 more tool seams", "→ planned (ADR-0306)", "HTTP/exec · federation",
               "→ future design"), "amb", style="planned"),
     ),
     edges=(
@@ -1036,9 +1054,8 @@ STORY = Flow(
             "<p>Pre-flight gates run before anything is written: required asset status, "
             "deployment environment, A/B variant, session. A 26-character ULID names the run "
             "and <code>CapsuleWriter.open()</code> creates its directory. The default runner "
-            "is <code>local</code>; <code>docker</code>, <code>slurm</code> and "
-            "<code>kubernetes</code> also work (<code>lsf</code> and <code>pbs</code> are "
-            "experimental).</p>",
+            "is <code>local</code>; <code>docker</code>, <code>kubernetes</code>, "
+            "<code>slurm</code>, <code>lsf</code> and <code>pbs</code> are experimental.</p>",
             "cli/capture.py:capture_cmd · capture/orchestrator.py:CaptureOrchestrator.run · "
             "runners/_sitecustomize.py",
             "works today", "wl", "cap", "$ nova capture -- python agent.py"),
@@ -1049,14 +1066,17 @@ STORY = Flow(
             "<p>Twelve framework adapters ship: LangGraph, CrewAI, AutoGen, DSPy, Google ADK, "
             "OpenAI Agents, A2A, Bedrock AgentCore, LlamaIndex, Pydantic AI, Haystack and "
             "smolagents, plus "
-            "<code>novafabric.sdk.agent</code>. Each records the measured host block and "
+            "<code>novafabric.sdk.agent</code>. Ray Core tasks, Ray Train workers and Ray "
+            "Serve requests have opt-in capture decorators of their own (experimental). "
+            "Each adapter records the measured host block and "
             "finalizes through the same path as <code>nova capture</code>: secret scan, "
             "manifest redaction, <code>lineage.jsonl</code>, residual pass, "
             "<code>evidence_digests</code>, and a seal when a signing profile exists. A "
             "finalization failure leaves the capsule unsealed with "
             "<code>metadata.finalization_error</code>, never failing the wrapped call. Its "
             "<code>command</code> is a label such as <code>@langgraph:demo</code>, so mocked "
-            "replay refuses it up front.</p>",
+            "replay re-runs its recorded process invocation when every guard passes and "
+            "refuses it otherwise (experimental).</p>",
             "adapters/_capsule.py:AdapterCapture · adapters/langgraph.py · sdk/agent.py:agent "
             "· capture/finalize.py:finalize_in_process_capsule",
             "works today", "adapt", "cap", "graph = wrap_langgraph(graph)"),
@@ -1069,7 +1089,11 @@ STORY = Flow(
             "false</code>. Each SDK record names its API surface "
             "(<code>io.novafabric.api_surface</code>). A call that raised is recorded once, "
             "with the exception class, status, body and retry headers. MCP "
-            "<code>call_tool</code> results go to <code>tool-calls.jsonl</code>.</p>",
+            "<code>call_tool</code> results go to <code>tool-calls.jsonl</code>. The wire "
+            "layer also covers <code>requests</code>, <code>urllib3</code> (Amazon Bedrock "
+            "through boto3), <code>aiohttp</code> and Ollama; a <code>urllib.request</code> "
+            "model call is only counted; <code>record.tool</code> functions are recorded "
+            "as tool calls.</p>",
             "capture/hooks/__init__.py:install_all · capture/hooks/_openai.py · "
             "capture/hooks/_sdk_streams.py",
             "experimental", "hooks", "cap", "  chat.completions.create(stream=True) → 1 record"),
@@ -1093,8 +1117,9 @@ STORY = Flow(
             "<p>The scan covers the call and event streams, <code>env.lock</code>, "
             "<code>assets.jsonl</code> and everything under <code>inputs/</code> and "
             "<code>outputs/</code>; configured maskers (experimental) run next. The proof "
-            "records hashes and rule IDs, never the secret. Detection is rule-based: PEM "
-            "keys, JWTs and passwords, for example, are <strong>not</strong> matched. One "
+            "records hashes and rule IDs, never the secret. Detection is rule-based: known "
+            "key formats, PEM private keys, JWTs, passwords in URLs and values named like "
+            "secrets are matched; a secret no rule describes is <strong>not</strong>. One "
             "<code>host_info()</code> measures arch, CPU count and memory for every "
             "capsule.</p>",
             "capture/secrets.py:SecretScannerV0.scan_and_redact · capture/env.py:host_info",
@@ -1164,7 +1189,9 @@ STORY = Flow(
             "<code>call_tool</code> results (works today); functions declared with "
             "<code>record.tool</code>, Google ADK tools through the tool plugin, OpenAI "
             "Agents SDK function tools and LangChain/LangGraph tools passed through their "
-            "<code>wrap_tools</code> (all <strong>experimental</strong>, ADR-0306), each "
+            "<code>wrap_tools</code>, and Pydantic AI tools under its tool capability "
+            "(all <strong>experimental</strong>, ADR-0306; the Pydantic AI one is on main, "
+            "not in a published release yet), each "
             "matched one-to-one and fail-closed. LangChain and Agents SDK tools <em>not</em> "
             "wrapped are "
             "recorded and served the same way when the capsule holds their results "
@@ -1222,7 +1249,8 @@ STORY = Flow(
             "call as recorded (wire bytes, a recorded error) or has nothing it can serve; a "
             "substituted tool result does not, because tools run live. "
             "<code>substitution_delivered_to_workload: false</code> says so. A capsule with no "
-            "command to re-run (adapter, OTLP import) is refused by <code>mocked</code> before "
+            "command to re-run (an OTLP import, or an adapter capsule whose invocation fails "
+            "a guard) is refused by <code>mocked</code> before "
             "anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
             "replay/_intervention.py · replay/_engine.py · "
             "replay/_replayability.py:not_reexecutable_reason",
@@ -1231,8 +1259,9 @@ STORY = Flow(
         _ss("diff", "Diff two runs", ("capsule", "diff"), ("cap_diff",), ("A ⇄ B",),
             "nova diff A B pairs logical model calls, tool calls and outputs/; a provider "
             "or request-parameter change is a changed call.",
-            "<p>It compares the environment keys of <code>env.lock</code>, model calls, tool "
-            "calls and every file under <code>outputs/</code> by SHA-256. Malformed record "
+            "<p>It compares how each run ended, the environment keys of <code>env.lock</code>, "
+            "model calls, tool calls, recorded assets and every file under "
+            "<code>outputs/</code> by SHA-256. Malformed record "
             "lines are skipped and counted, never dropped silently. Zoom in: "
             "<a href=\"#flow-diff-gate-1\">the diff gate flow</a>.</p>",
             "diff/_engine.py:DiffEngine.compare · diff/_align.py · "
@@ -1256,10 +1285,12 @@ STORY = Flow(
             ("seal_verify", "cap_verify"), ("manifest.dsse", "files"),
             "nova verify checks signature, timestamp, Merkle inclusion, manifest binding and "
             "every file digest; one changed byte exits 1.",
-            "<p>A missing timestamp is reported as NOT PRESENT and an unconfigured log as NOT "
-            "CHECKED; neither fails verification. Editing a file breaks its digest; editing "
-            "<code>capsule.yaml</code> breaks the binding. The signature stays valid in both "
-            "cases, which is why the binding and digest checks exist.</p>",
+            "<p>A missing timestamp is reported as NOT PRESENT and does not fail unless TSA CA "
+            "certificates are configured. Merkle inclusion is checked from the proof in the "
+            "capsule, so no log is needed; it reads NOT CHECKED, without failing, only when there "
+            "is no carried proof and the entry is in no local log.</p><p>Editing a file breaks its "
+            "digest; editing <code>capsule.yaml</code> breaks the binding. The signature stays "
+            "valid in both cases, which is why the binding and digest checks exist.</p>",
             "cli/verify.py:verify_cmd",
             "experimental", "verify", "ver", "$ nova verify ~/.novafabric/capsules/01J9Z…/"),
         _ss("verify", "Export an Evidence Bundle", ("verify", "bundle"), ("verify_bundle",),
@@ -1317,8 +1348,9 @@ STORY = Flow(
             "then, declare the underlying function with <code>record.tool</code> to have it "
             "served. Already implemented, see <a href=\"#story-11\">step 11</a>: MCP "
             "results (works today); <code>record.tool</code>, the Google ADK tool plugin, "
-            "and the OpenAI Agents SDK and LangChain <code>wrap_tools</code> seams "
-            "(experimental); unwrapped LangChain and Agents SDK tools recorded and served "
+            "the OpenAI Agents SDK and LangChain <code>wrap_tools</code> seams and the "
+            "Pydantic AI tool capability (experimental; the last is on main, not in a "
+            "published release yet); unwrapped LangChain and Agents SDK tools recorded and served "
             "when their "
             "results were kept (experimental). Functions a model asks the workload to "
             "run that are not declared are only compared with the recording (the "

@@ -55,22 +55,12 @@ prompt_app = typer.Typer(
 
 def _parse_ref(ref: str, require_version: bool = False) -> tuple[str, int | None]:
     """Split ``<prompt_id>[@<version>]`` into ``(prompt_id, version)``."""
-    if "@" not in ref:
-        if require_version:
-            raise typer.BadParameter(
-                f"Invalid prompt ref {ref!r}: expected <prompt_id>@<version>",
-                param_hint="ref",
-            )
-        return ref, None
-    prompt_id, _, raw_version = ref.rpartition("@")
+    from novafabric.registry.prompts import split_prompt_ref
+
     try:
-        version = int(raw_version)
-    except ValueError:
-        raise typer.BadParameter(
-            f"Invalid prompt version {raw_version!r}: expected an integer",
-            param_hint="ref",
-        ) from None
-    return prompt_id, version
+        return split_prompt_ref(ref, require_version=require_version)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="ref") from None
 
 
 def _parse_selector_ref(ref: str) -> tuple[str, str | None]:
@@ -170,15 +160,6 @@ def _parse_config(config: str | None) -> dict[str, Any]:
             "--config must be a JSON object.", param_hint="--config"
         )
     return data
-
-
-def _body_view(record: dict[str, Any]) -> dict[str, Any]:
-    """The canonical content triple used for diffing."""
-    return {
-        "template": record["template"],
-        "variables": record["variables"],
-        "config": record["config"],
-    }
 
 
 def _short_hash(content_hash: str) -> str:
@@ -527,8 +508,12 @@ def prompt_diff_cmd(
       nova prompt diff triage@6 triage@7
       nova prompt diff triage@6 triage@7 --output-format json
     """
-    from novafabric.registry.prompts import PromptNotFoundError, get_prompt_version
-    from novafabric.registry.spec_diff import spec_field_diff
+    from novafabric.registry.prompts import (
+        PromptNotFoundError,
+        get_prompt_version,
+        prompt_body,
+        prompt_diff_record,
+    )
 
     records = []
     for ref in (ref_a, ref_b):
@@ -538,27 +523,15 @@ def prompt_diff_cmd(
         except PromptNotFoundError as exc:
             console.print(f"[red]{escape(str(exc))}[/red]")
             raise typer.Exit(code=1) from None
-    body_a, body_b = _body_view(records[0]), _body_view(records[1])
 
     if output_format == "json":
-        added, removed, changed = spec_field_diff(body_a, body_b, expand_lists=True)
-        typer.echo(
-            json.dumps(
-                {
-                    "ref_a": ref_a,
-                    "ref_b": ref_b,
-                    "identical": not (added or removed or changed),
-                    "added": added,
-                    "removed": removed,
-                    "changed": changed,
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
-        if added or removed or changed:
+        difference = prompt_diff_record(ref_a, ref_b, records[0], records[1])
+        typer.echo(json.dumps(difference, indent=2, ensure_ascii=False))
+        if not difference["identical"]:
             raise typer.Exit(code=1)
         return
+
+    body_a, body_b = prompt_body(records[0]), prompt_body(records[1])
 
     lines_a, lines_b = (
         split_lines(

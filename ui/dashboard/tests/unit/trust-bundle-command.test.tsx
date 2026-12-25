@@ -4,7 +4,7 @@
  * Every per-check command is `nova verify --json <capsule_dir>`-style, and the CLI
  * refuses `--json` on a `.zip` (exit 2). An auditor holding the bundle that
  * `nova export-evidence` wrote needs `nova verify <bundle>.zip`. Pinned here:
- * - the bundle command is `nova verify <bundle>.zip`: the placeholder, unquoted,
+ * - the bundle command is `nova verify '<bundle>.zip'`: the placeholder, quoted,
  *   with no `--json` and no `--strict`, and never the capsule path the view knows;
  * - it renders as a copy-only row (one copy button, nothing that runs or links),
  *   labelled for a bundle exported with `nova export-evidence`, and says that
@@ -20,7 +20,6 @@ import {
   BUNDLE_COMMAND_NOTE,
   BUNDLE_PLACEHOLDER,
   bundleVerifyCommand,
-  shellQuote,
   trustSummary,
 } from '@/components/dashboard/trust/checks';
 import TrustChecks from '@/components/dashboard/trust/TrustChecks';
@@ -40,9 +39,7 @@ afterEach(() => {
 describe('offline check for an exported Evidence Bundle', () => {
   it('is nova verify on the <bundle>.zip placeholder, with no --json or --strict', () => {
     expect(BUNDLE_PLACEHOLDER).toBe('<bundle>.zip');
-    // The shared quoting helper keeps the placeholder readable, as it does <capsule_dir>.
-    expect(shellQuote(BUNDLE_PLACEHOLDER)).toBe(BUNDLE_PLACEHOLDER);
-    expect(bundleVerifyCommand()).toBe('nova verify <bundle>.zip');
+    expect(bundleVerifyCommand()).toBe("nova verify '<bundle>.zip'");
     expect(bundleVerifyCommand()).not.toMatch(/--json|--strict/);
     expect(GENERATED_COMMANDS.find(c => c.name === 'nova verify')).toBeTruthy();
   });
@@ -57,13 +54,13 @@ describe('offline check for an exported Evidence Bundle', () => {
 
     const code = row.querySelectorAll('code');
     expect(code).toHaveLength(1);
-    expect(code[0].textContent).toBe('nova verify <bundle>.zip');
+    expect(code[0].textContent).toBe("nova verify '<bundle>.zip'");
     expect(code[0].textContent).not.toContain('--json');
 
     // Copy-only: a single copy button, no link, no other control.
     const buttons = within(row).getAllByRole('button');
     expect(buttons).toHaveLength(1);
-    expect(buttons[0]).toHaveAccessibleName('Copy nova verify <bundle>.zip');
+    expect(buttons[0]).toHaveAccessibleName("Copy nova verify '<bundle>.zip'");
     expect(within(row).queryByRole('link')).toBeNull();
     expect(row.querySelector('a, form, input')).toBeNull();
 
@@ -78,17 +75,17 @@ describe('offline check for an exported Evidence Bundle', () => {
     render(<TrustChecks result={RESULT} runId="R1" capsulePath="/c/R1" />);
     const row = screen.getByTestId('trust-bundle-command');
     await act(async () => {
-      fireEvent.click(within(row).getByRole('button', { name: 'Copy nova verify <bundle>.zip' }));
+      fireEvent.click(within(row).getByRole('button', { name: "Copy nova verify '<bundle>.zip'" }));
     });
     expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText).toHaveBeenCalledWith('nova verify <bundle>.zip');
+    expect(writeText).toHaveBeenCalledWith("nova verify '<bundle>.zip'");
   });
 
   it('is in the shareable summary too, next to the capsule-directory command', () => {
     const text = trustSummary('R1', RESULT);
-    const line = text.split('\n').find(l => l.includes('nova verify <bundle>.zip'));
+    const line = text.split('\n').find(l => l.includes("nova verify '<bundle>.zip'"));
     expect(line).toBe(
-      'For an Evidence Bundle you exported with nova export-evidence (--json is for capsule directories): nova verify <bundle>.zip',
+      'For an Evidence Bundle you exported with nova export-evidence (--json is for capsule directories): nova verify \'<bundle>.zip\'',
     );
     expect(text).toContain('nova verify --json <capsule_dir>');
   });

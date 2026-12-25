@@ -3,6 +3,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand, pathWord } from '../../../../lib/shell';
 
 // ---------- NIST AI RMF report panel (nova export-nist-rmf — cap-009) ----------
 
@@ -63,7 +64,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
           type="button"
           onClick={handleExport}
           disabled={loading || !runId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
         >
           {loading ? 'Generating…' : 'Generate RMF Report'}
         </button>
@@ -128,7 +129,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
             </div>
           )}
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ nova export-nist-rmf {resultFor} --output nist-rmf.json
+            $ {novaCommand('nova export-nist-rmf', { args: [pathWord(resultFor)], options: [['--output', 'nist-rmf.json']] })}
           </p>
         </div>
       )}

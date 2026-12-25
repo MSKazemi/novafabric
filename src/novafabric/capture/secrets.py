@@ -2361,10 +2361,7 @@ def redact_record_line(line: str) -> str:
     For a writer whose capsule nothing scans afterwards (the standalone proxies).
     """
     originals: dict[str, str] = {}
-    line = redact_secrets_in_text(_shield_line(line, originals))
-    for mark, signature in originals.items():
-        line = line.replace(mark, signature)
-    return line
+    return _unshield(redact_secrets_in_text(_shield_line(line, originals)), originals)
 
 
 def redact_secrets_in_text(text: str, strategy: str = "mask") -> str:
@@ -2630,6 +2627,17 @@ def signature_filler(signature: str) -> str | None:
         return None
     # Random, so it stands for this signature only.
     return f"~{os.urandom(8).hex()}~".ljust(len(signature), "~")
+
+
+#: A filler as :func:`signature_filler` makes it, up to the quote that ends the string.
+_FILLER_RE = re.compile(r"~[0-9a-f]{16}~++")
+
+
+def _unshield(text: str, originals: Mapping[str, str]) -> str:
+    """*text* with each filler in *originals* put back to its signature, in one pass."""
+    if not originals:
+        return text
+    return _FILLER_RE.sub(lambda m: originals.get(m[0], m[0]), text)
 
 
 def exempt_signature(block: Any) -> Any:
@@ -2956,9 +2964,7 @@ class SecretScannerV0:
         # to replace nothing.
         if findings:
             content = self._redact_text(content)
-        for mark, signature in signatures.items():
-            content = content.replace(mark, signature)
-        redacted = content.encode("utf-8")
+        redacted = _unshield(content, signatures).encode("utf-8")
         removed = 0
         if redacted != original:
             # An atomic rename: whatever is at *ref* now (a link swapped in

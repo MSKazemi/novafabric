@@ -16,7 +16,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import sqlite3
 import sys
 import tempfile
@@ -28,7 +27,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
+from typing import TYPE_CHECKING, Annotated, Any, BinaryIO, Final
 from urllib.parse import unquote_to_bytes
 
 import yaml
@@ -48,7 +47,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, FailFast, Field
+from pydantic import BaseModel, ConfigDict, FailFast, Field, field_validator
 
 from novafabric import _paths as _nf_paths
 from novafabric._bounded_yaml import YamlLimitError
@@ -64,6 +63,7 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     read_required_capsule_text,
 )
+from novafabric._command_line import gap, nova_argv, nova_command, or_gap
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
@@ -111,7 +111,11 @@ from novafabric.serve.auth import (
 from novafabric.serve.authz import build_authz_dependency, record_scope
 from novafabric.serve.body_limits import BodyLimitMiddleware, max_body_bytes
 from novafabric.serve.body_types import require_types
-from novafabric.serve.browser_session import BrowserSessions, SessionCookieMiddleware
+from novafabric.serve.browser_session import (
+    SESSION_SCOPE_KEY,
+    BrowserSessions,
+    SessionCookieMiddleware,
+)
 from novafabric.serve.capsule_loader import (
     CAPTURE_INCOMPLETE_FIELD,
     IncompleteRunCounter,
@@ -173,7 +177,22 @@ from novafabric.serve.lineage_scan import (
     LineageScan,
 )
 from novafabric.serve.log_redaction import install_token_redaction
-from novafabric.serve.object_store_view import read_manifest_chain, read_storage_stats
+from novafabric.serve.mutation_audit import (
+    Describe,
+    counted,
+    hold_room,
+    mutation_recorder,
+    named,
+    of_command,
+    of_field,
+    sent,
+    write_record,
+)
+from novafabric.serve.object_store_view import (
+    MAX_CHAIN_READS,
+    answer_manifest_chain,
+    read_storage_stats,
+)
 from novafabric.serve.pagination import (
     MAX_PAGE_ITEMS,
     clamp_limit,
@@ -245,6 +264,7 @@ from novafabric.serve.stream_auth import (
     TooManyStreamsError,
     recheck_seconds,
 )
+from novafabric.serve.tenancy import assert_multi_tenant_ready
 from novafabric.serve.topology import TDP_SUBPROTOCOL
 from novafabric.serve.unsent import UnsentReportsMiddleware, unsent_reports_dependency
 from novafabric.serve.validation_errors import install_bounded_validation_errors
@@ -331,7 +351,10 @@ def _utc_bound(value: Any, *, end_of_day: bool = False) -> _dt.datetime | None:
     """
     if not value:
         return None
-    text = str(value).rstrip("Z")
+    text = str(value)
+    if len(text) > 64:
+        raise ValueError("date is longer than 64 characters")
+    text = text.rstrip("Z")
     try:
         day = _dt.date.fromisoformat(text)
     except ValueError:
@@ -382,7 +405,7 @@ def _path_refusal_text(exc: _serve_paths.PathConfinementError) -> str:
     if isinstance(exc, _serve_paths.PathDeniedError):
         message = "path refused: it reaches server secrets or key material"
     elif isinstance(exc, _serve_paths.InvalidRequestPathError):
-        message = "path must be a non-empty, usable string without a NUL byte"
+        message = "path must be a non-empty, usable string of ordinary length without a NUL byte"
     else:
         message = (
             "path has '..' segments or resolves outside the directories this server "
@@ -857,6 +880,17 @@ class AssignRoleRequest(BaseModel):
     subject: str
     role: str
 
+    @field_validator("subject")
+    @classmethod
+    def _subject_names_someone(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:  # a lone surrogate, which JSON can spell
+            raise ValueError("holds a character that cannot be written as UTF-8") from None
+        return value
+
 
 class ErasureRequestBody(BaseModel):
     """ADR-0210: GDPR Art.17 erasure request (safe-mutations gated, extra=forbid)."""
@@ -1273,6 +1307,7 @@ def create_app(
     allowed_hosts: Sequence[str] | None = None,
     browser_sessions: BrowserSessions | None = None,
     hold_store: Path | None = None,
+    console_read_enabled: bool = False,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -1302,7 +1337,15 @@ def create_app(
     Content-Security-Policy allows (issue #278). It defaults to ``static_dir``; a
     caller that mounts the site itself passes the directory it mounts, or the
     dashboard's inline scripts are blocked by the browser.
+
+    ``console_read_enabled`` mounts the console's read operations (experimental).
+
+    Raises ``MultiTenancyUnavailableError``, before anything else is done, when
+    ``NOVAFABRIC_SERVE_TENANCY=multi`` (ADR-0229).
     """
+    # Here as well as in the CLI, so an app built directly is refused the same way.
+    assert_multi_tenant_ready()
+
     # *hold_store* is the capsule store as the operator wrote it. ``nova serve``
     # hands over a resolved ``capsule_dir``, which drops a store link, and what lies
     # beside either end of it binds every delete, also when its storage goes away.
@@ -1903,11 +1946,13 @@ def create_app(
         return LineageScan(bounded=bounds is not None)
 
     def _lineage_too_large(exc: LineageAnswerTooLargeError, run_id: str) -> HTTPException:
+        command = nova_command(
+            "nova run lineage", run_id, options=[("--spool-dir", gap("capsule_dir"))]
+        )
         return HTTPException(
             status_code=413,
             detail=f"Not done: the matching lineage edges are over {exc.limit:,} bytes, the "
-            "API limit of one answer. `nova run lineage "
-            f"{run_id} --spool-dir <capsule_dir>` has no such limit.",
+            f"API limit of one answer. `{command}` has no such limit.",
         )
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
@@ -2053,6 +2098,7 @@ def create_app(
 
     # The same check, run first.
     install_serve_admission(app, verify_token)
+    record_call = mutation_recorder(verify_token)
 
     # ---------- routes ----------
 
@@ -3048,6 +3094,7 @@ def create_app(
 
     @app.get("/api/runs/stream")
     async def stream_runs(
+        request: Request,
         authorization: str | None = Header(default=None),
         ticket: str | None = Query(default=None),
     ) -> StreamingResponse:
@@ -3067,7 +3114,7 @@ def create_app(
         # The same check as every other route, issued (ADR-0252) tokens included:
         # comparing against the session token alone 401'd them (review serve-14).
         try:
-            credential = _open_stream("/api/runs/stream", ticket, authorization)
+            credential = _open_stream(request, "/api/runs/stream", ticket, authorization)
         except HTTPException:
             return StreamingResponse(
                 iter([]),
@@ -3950,14 +3997,15 @@ def create_app(
     # Tickets and token re-checks for the live streams. The log filter is also
     # installed here, for an app run under uvicorn without ``nova serve``.
     install_token_redaction()
-    _stream_auth = StreamAuth(token, recheck_s=recheck_seconds(), session_live=sessions.is_live)
+    _stream_auth = StreamAuth(token, recheck_s=recheck_seconds(), watch_session=sessions.watch)
     app.state.stream_auth = _stream_auth
     app.include_router(build_stream_tickets_router(verify_token, stream_auth=_stream_auth))
+    sessions.on_sign_out = _stream_auth.token_revoked
     app.include_router(build_browser_session_router(sessions))
     app.include_router(build_api_docs_router("/api/docs"))
 
     def _open_stream(
-        path: str, ticket: str | None, authorization: str | None
+        request: Request, path: str, ticket: str | None, authorization: str | None
     ) -> StreamCredential:
         """A stream's credential: the token in the header, or else a ticket."""
         bearer = extract_bearer(authorization)
@@ -3970,7 +4018,9 @@ def create_app(
                 ) from None
         verify_token(None, authorization)
         try:
-            return _stream_auth.credential_for(bearer or "")
+            return _stream_auth.credential_for(
+                bearer or "", session=request.scope.get(SESSION_SCOPE_KEY)
+            )
         except StreamRefusedError as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
@@ -3983,10 +4033,11 @@ def create_app(
             raise HTTPException(status_code=429, detail=str(exc)) from None
 
     def _metrics_credential(
+        request: Request,
         ticket: str | None = Query(default=None),
         authorization: str | None = Header(default=None),
     ) -> StreamCredential:
-        return _open_stream("/metrics/stream", ticket, authorization)
+        return _open_stream(request, "/metrics/stream", ticket, authorization)
 
     # Single-use download tickets: a browser download is a navigation and cannot
     # send a header, so the dashboard mints a ticket (header-authenticated) and
@@ -4627,6 +4678,7 @@ def create_app(
             conn.close()
 
     @app.post("/api/lineage/import", dependencies=[Depends(verify_token)])
+    @record_call("lineage_import", _of_argument("capsule_path", "nova lineage import"))
     async def lineage_import_endpoint(
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
@@ -4799,6 +4851,11 @@ def create_app(
         "full"``); a request cannot change this. Each such ingest that writes a
         capsule appends one ``otlp.ingest.content_stored`` dashboard audit record
         (counts and ids, never content); a default ingest appends none.
+
+        ``schema_urls_unknown`` lists the scope blocks' ``schemaUrl`` values other
+        than the mapped version (redacted and cut; at most 16 entries), and
+        ``schema_url_missing_spans`` counts the spans under none (experimental).
+        Each is absent when there is nothing to say.
         """
         from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
         from novafabric.capture._ulid import new_ulid  # noqa: PLC0415
@@ -4958,6 +5015,17 @@ def create_app(
                 # An error, so the exporter sends it again and the missing ones are written.
                 raise first_failure
 
+            # The keys are the sender's text: searched for secrets off the event loop.
+            unmapped_keys, withheld_keys = await asyncio.to_thread(
+                lambda: (
+                    genai_ingest.attribute_keys_listed(
+                        key for r in stored for key in r.unmapped_keys
+                    ),
+                    genai_ingest.attribute_keys_listed(
+                        key for r in stored for key in r.withheld_keys
+                    ),
+                )
+            )
             response: dict[str, Any] = {
                 "capsule_id": next((c["capsule_id"] for c in capsules if c["capsule_id"]), None),
                 "capsules": capsules,
@@ -4966,17 +5034,20 @@ def create_app(
                 "model_call_count": sum(len(r.model_calls) for r in stored),
                 "tool_call_count": sum(len(r.tool_calls) for r in stored),
                 "capture_level": CAPTURE_LEVEL,
-                "unmapped_attribute_keys": sorted(
-                    {key for r in stored for key in r.unmapped_keys}
-                ),
+                "unmapped_attribute_keys": unmapped_keys,
                 "content": writable[0].content_mode,
-                "content_fields_withheld": sorted(
-                    {key for r in stored for key in r.withheld_keys}
-                ),
+                "content_fields_withheld": withheld_keys,
                 "sealed": all(entry.get("sealed", False) for entry in capsules),
             }
             if names_withheld := sum(r.names_withheld for r in stored):
                 response["names_withheld"] = names_withheld
+            if schema_urls := genai_ingest.schema_urls_listed(stored):
+                response["schema_urls_unknown"] = schema_urls
+            if unstated := sum(r.schema_url_missing_spans for r in stored):
+                response["schema_url_missing_spans"] = unstated
+            if left_out := sum(r.dropped_attributes for r in stored):
+                response["attributes_dropped"] = left_out
+                response["dropped_attribute_keys"] = genai_ingest.dropped_keys_listed(stored)
             if again and attempt is not None:
                 response["received_again"] = attempt.received_before
             if finalization_errors:
@@ -5298,6 +5369,17 @@ def create_app(
     # ---------- Runs saved views = ADR-0130 `nova view` (ADR-0232 D4, experimental) ----------
     app.include_router(build_saved_views_router(verify_token, audit_append=audit.append))
 
+    # ---------- the console's read operations (`--console-read`, experimental) ----------
+    if console_read_enabled:
+        from novafabric.serve.console_read import ReadStores  # noqa: PLC0415
+        from novafabric.serve.routers.console_read import (  # noqa: PLC0415
+            build_console_read_router,
+        )
+
+        app.include_router(
+            build_console_read_router(verify_token, stores=ReadStores.of_this_server(db_path))
+        )
+
     # ---------- version identity + served capabilities (issues #263/#283) ----------
     # The dashboard compares this with the API contract it was built for and
     # explains a mismatch instead of failing on it. Capabilities are read off
@@ -5373,7 +5455,9 @@ def create_app(
                         "name": getattr(spec, "name", "?"),
                         "version": getattr(spec, "version", "?"),
                     },
-                    cli_equivalent=f"nova register <{getattr(spec, 'name', 'spec')}.yaml>",
+                    cli_equivalent=nova_command(
+                        "nova register", gap(f"{getattr(spec, 'name', 'spec')}.yaml")
+                    ),
                     actor_token_fp=actor_fp,
                     result="error",
                     error=str(e),
@@ -5389,7 +5473,7 @@ def create_app(
         audit.append(
             action="register_asset",
             args={"name": result.get("name"), "version": result.get("version")},
-            cli_equivalent=f"nova register <{result.get('name')}.yaml>",
+            cli_equivalent=nova_command("nova register", gap(f"{result.get('name')}.yaml")),
             actor_token_fp=actor_fp,
             extra={"asset_id": result.get("id")},
         )
@@ -5428,7 +5512,9 @@ def create_app(
             audit.append(
                 action="register_asset",
                 args=args,
-                cli_equivalent=f"nova register <{args.get('name', 'spec')}.yaml>",
+                cli_equivalent=nova_command(
+                    "nova register", gap(f"{args.get('name', 'spec')}.yaml")
+                ),
                 actor_token_fp=actor_fp,
                 result="ok" if result["ok"] else "error",
                 error=None if result["ok"] else logged or str(result.get("error")),
@@ -5532,7 +5618,7 @@ def create_app(
             audit.append(
                 action="eval_asset",
                 args={"name": name, "version": version},
-                cli_equivalent=f"nova eval {name}@{version}",
+                cli_equivalent=nova_command("nova eval agent", f"{name}@{version}"),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -5542,7 +5628,7 @@ def create_app(
             audit.append(
                 action="eval_asset",
                 args={"name": name, "version": version},
-                cli_equivalent=f"nova eval {name}@{version}",
+                cli_equivalent=nova_command("nova eval agent", f"{name}@{version}"),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=repr(e),
@@ -5556,7 +5642,7 @@ def create_app(
         audit.append(
             action="eval_asset",
             args={"name": name, "version": version},
-            cli_equivalent=f"nova eval {name}@{version}",
+            cli_equivalent=nova_command("nova eval agent", f"{name}@{version}"),
             actor_token_fp=actor_fp,
             extra={"passed": result.get("passed")},
         )
@@ -5664,7 +5750,9 @@ def create_app(
                 audit.append(
                     action="export_evidence",
                     args={"run_id": run_id, "key_path": str(key_path)},
-                    cli_equivalent=f"nova export-evidence {cdir}",
+                    cli_equivalent=nova_command(
+                        "nova export-evidence", cdir, options=[("--output", output_path)]
+                    ),
                     actor_token_fp=actor_fp,
                     result="error",
                     error=f"signing key not found at {key_path}",
@@ -5686,7 +5774,9 @@ def create_app(
                 audit.append(
                     action="export_evidence",
                     args={"run_id": run_id, "key_path": str(key_path)},
-                    cli_equivalent=f"nova export-evidence {cdir}",
+                    cli_equivalent=nova_command(
+                        "nova export-evidence", cdir, options=[("--output", output_path)]
+                    ),
                     actor_token_fp=actor_fp,
                     result="error",
                     error=f"signing key auto-generate failed: {e}",
@@ -5721,7 +5811,9 @@ def create_app(
             audit.append(
                 action="export_evidence",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova export-evidence {cdir} --output {output_path}",
+                cli_equivalent=nova_command(
+                    "nova export-evidence", cdir, options=[("--output", output_path)]
+                ),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -5741,7 +5833,9 @@ def create_app(
             audit.append(
                 action="export_evidence",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova export-evidence {cdir} --output {output_path}",
+                cli_equivalent=nova_command(
+                    "nova export-evidence", cdir, options=[("--output", output_path)]
+                ),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=detail,
@@ -5751,7 +5845,9 @@ def create_app(
             audit.append(
                 action="export_evidence",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova export-evidence {cdir} --output {output_path}",
+                cli_equivalent=nova_command(
+                    "nova export-evidence", cdir, options=[("--output", output_path)]
+                ),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -5767,7 +5863,9 @@ def create_app(
             audit.append(
                 action="export_evidence",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova export-evidence {cdir} --output {output_path}",
+                cli_equivalent=nova_command(
+                    "nova export-evidence", cdir, options=[("--output", output_path)]
+                ),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -5791,7 +5889,10 @@ def create_app(
         audit.append(
             action="export_evidence",
             args={"run_id": run_id, "output_path": str(out)},
-            cli_equivalent=f"nova export-evidence {cdir} --output {output_path} --key {key_path}",
+            cli_equivalent=nova_command(
+                "nova export-evidence", cdir,
+                options=[("--output", output_path), ("--key", key_path)],
+            ),
             actor_token_fp=actor_fp,
             extra=extra,
         )
@@ -5863,8 +5964,9 @@ def create_app(
         except ValueError:
             raise HTTPException(status_code=400, detail=f"invalid to_status: {body.to_status}")
 
-        cli_equivalent = f"nova promote direct {name}@{version} --to {body.to_status}" + (
-            " --force" if body.force else ""
+        cli_equivalent = nova_command(
+            "nova promote direct", f"{name}@{version}",
+            options=[("--to", body.to_status), "--force" if body.force else None],
         )
         # ADR-0312 D1: this is a single-actor promotion, so it goes through the
         # same gate as `nova promote direct`. A protected stage (production)
@@ -5949,11 +6051,12 @@ def create_app(
         )
 
         args = {"name": name, "reason": body.reason}
-        command = ["nova", "rollback", name]
         if body.to_version is not None:
             args["to_version"] = body.to_version
-            command += ["--to", body.to_version]
-        cli_equivalent = shlex.join(command)
+        cli_equivalent = nova_command(
+            "nova rollback", name,
+            options=[None if body.to_version is None else ("--to", body.to_version)],
+        )
         try:
             # ADR-0312 D1: only a version with production history is restored
             # without a policy decision; anything else is gated like a direct
@@ -6041,7 +6144,9 @@ def create_app(
             audit.append(
                 action="approve_asset",
                 args={"asset_id": asset_id, "role": body.role, "actor": body.actor},
-                cli_equivalent=f"nova approve {target} --role {body.role}",
+                cli_equivalent=nova_command(
+                    "nova approve", target, options=[("--approver", body.actor)]
+                ),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=reason,
@@ -6086,7 +6191,9 @@ def create_app(
         audit.append(
             action="approve_asset",
             args={"asset_id": asset_id, "role": body.role, "actor": body.actor},
-            cli_equivalent=f"nova approve {name}@{version} --role {body.role}",
+            cli_equivalent=nova_command(
+                "nova approve", f"{name}@{version}", options=[("--approver", body.actor)]
+            ),
             actor_token_fp=actor_fp,
         )
         approved = {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
@@ -6127,7 +6234,7 @@ def create_app(
             audit.append(
                 action="forensic_replay",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova replay {cdir} --mode forensic",
+                cli_equivalent=nova_command("nova replay", cdir, options=[("--mode", "forensic")]),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=repr(e),
@@ -6143,7 +6250,7 @@ def create_app(
         audit.append(
             action="forensic_replay",
             args={"run_id": run_id},
-            cli_equivalent=f"nova replay {cdir} --mode forensic",
+            cli_equivalent=nova_command("nova replay", cdir, options=[("--mode", "forensic")]),
             actor_token_fp=actor_fp,
             extra={"replay_id": report.get("replay_id"), "status": report.get("status")},
         )
@@ -6182,7 +6289,9 @@ def create_app(
             audit.append(
                 action="dry_run_replay",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova replay {cdir} --mode forensic --dry-run",
+                cli_equivalent=nova_command(
+                    "nova replay", cdir, options=[("--mode", "forensic"), "--dry-run"]
+                ),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=repr(e),
@@ -6229,7 +6338,9 @@ def create_app(
         audit.append(
             action="dry_run_replay",
             args={"run_id": run_id},
-            cli_equivalent=f"nova replay {cdir} --mode forensic --dry-run",
+            cli_equivalent=nova_command(
+                "nova replay", cdir, options=[("--mode", "forensic"), "--dry-run"]
+            ),
             actor_token_fp=actor_fp,
             extra={"replay_id": report.get("replay_id"), "status": report.get("status")},
         )
@@ -6268,7 +6379,7 @@ def create_app(
             audit.append(
                 action="semantic_replay",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova replay {cdir} --mode semantic",
+                cli_equivalent=nova_command("nova replay", cdir, options=[("--mode", "semantic")]),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=repr(e),
@@ -6284,7 +6395,7 @@ def create_app(
         audit.append(
             action="semantic_replay",
             args={"run_id": run_id},
-            cli_equivalent=f"nova replay {cdir} --mode semantic",
+            cli_equivalent=nova_command("nova replay", cdir, options=[("--mode", "semantic")]),
             actor_token_fp=actor_fp,
             extra={
                 "replay_id": report.get("replay_id"),
@@ -6326,7 +6437,7 @@ def create_app(
             audit.append(
                 action="exact_replay",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova replay {cdir} --mode exact",
+                cli_equivalent=nova_command("nova replay", cdir, options=[("--mode", "exact")]),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=repr(e),
@@ -6340,7 +6451,7 @@ def create_app(
         audit.append(
             action="exact_replay",
             args={"run_id": run_id},
-            cli_equivalent=f"nova replay {cdir} --mode exact",
+            cli_equivalent=nova_command("nova replay", cdir, options=[("--mode", "exact")]),
             actor_token_fp=actor_fp,
             extra={
                 "replay_id": report.get("replay_id"),
@@ -6424,7 +6535,7 @@ def create_app(
             audit.append(
                 action="redact",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova redact {cdir}",
+                cli_equivalent=nova_command("nova redact", cdir),
                 actor_token_fp=actor_fp,
                 result="error",
                 error="refused: capsule is sealed",
@@ -6443,7 +6554,7 @@ def create_app(
             audit.append(
                 action="redact",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova redact {cdir}",
+                cli_equivalent=nova_command("nova redact", cdir),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=f"refused: {e.code}",
@@ -6468,7 +6579,7 @@ def create_app(
             audit.append(
                 action="redact",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova redact {cdir}",
+                cli_equivalent=nova_command("nova redact", cdir),
                 actor_token_fp=actor_fp,
                 result="error",
                 error="refused: an earlier unseal did not finish",
@@ -6535,7 +6646,7 @@ def create_app(
             audit.append(
                 action="redact",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova redact {cdir}",
+                cli_equivalent=nova_command("nova redact", cdir),
                 actor_token_fp=actor_fp,
                 result="error",
                 error="refused: a redaction of this capsule is already running",
@@ -6550,7 +6661,7 @@ def create_app(
             audit.append(
                 action="redact",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova redact {cdir}",
+                cli_equivalent=nova_command("nova redact", cdir),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -6566,7 +6677,7 @@ def create_app(
             audit.append(
                 action="redact",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova redact {cdir}",
+                cli_equivalent=nova_command("nova redact", cdir),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=repr(e),
@@ -6582,7 +6693,7 @@ def create_app(
         audit.append(
             action="redact",
             args={"run_id": run_id},
-            cli_equivalent=f"nova redact {cdir}",
+            cli_equivalent=nova_command("nova redact", cdir),
             actor_token_fp=actor_fp,
             extra={"findings_count": findings},
         )
@@ -6754,7 +6865,17 @@ def create_app(
                 action="score_submit",
                 args={"run_id": run_id, "name": request.name,
                       "evaluator_id": request.evaluator_id},
-                cli_equivalent=f"nova score submit --capsule {cdir} --name {request.name}",
+                cli_equivalent=nova_command(
+                    "nova score submit",
+                    options=[
+                        ("--capsule", cdir),
+                        ("--name", request.name),
+                        ("--value", gap("value")),
+                        ("--evaluator", request.evaluator_id),
+                        ("--subject", gap("subject")),
+                        ("--eval-card", gap("eval_card")),
+                    ],
+                ),
                 actor_token_fp=actor_fp,
                 result=result,
                 error=error,
@@ -6908,12 +7029,25 @@ def create_app(
         """Return object capsule store statistics."""
         return await asyncio.to_thread(read_storage_stats)
 
+    chain_slots = DiffSlots()
+
     @app.get("/api/storage/manifest-chain", dependencies=[Depends(verify_token)])
     async def manifest_chain_endpoint(
         limit: int = Query(default=20, ge=1, le=100),
     ) -> dict[str, Any]:
         """Return the last N entries in the manifest chain."""
-        return await asyncio.to_thread(read_manifest_chain, limit)
+        slot = chain_slots.take(MAX_CHAIN_READS)
+        if slot is None:
+            logger.warning("refused a manifest chain read: %d are running", MAX_CHAIN_READS)
+            raise HTTPException(
+                status_code=429,
+                detail=f"Not read: {MAX_CHAIN_READS} reads of the manifest chain are already "
+                "running. Try again in a few seconds.",
+                headers={"Retry-After": "5"},
+            )
+        # The place is kept until the thread ends, also when its answer is no longer waited
+        # for, here or by the client.
+        return await answer_manifest_chain(limit, slot)
 
     # ---------- DD-2: Collector status ----------
 
@@ -7100,7 +7234,9 @@ def create_app(
         audit.append(
             action="revoke_token",
             args={"fingerprint": fingerprint},
-            cli_equivalent=f"nova server revoke-token {fingerprint}",
+            # No command revokes a dashboard token: `nova server revoke-token` takes a
+            # `nova server` token id, from another store.
+            cli_equivalent="",
             actor_token_fp=actor_fp,
         )
         return {"ok": True, "fingerprint": fingerprint, "revoked": True}
@@ -7119,7 +7255,7 @@ def create_app(
 
         oidc = oidc_configured()
         most = _reports.MAX_REPORT_ROWS
-        assignments = rbac_store.list_assignments(limit=most + 1)
+        assignments = rbac_store.list_assignments(limit=most + 1, for_display=True)
         enriched = [
             {**row, "effective_now": not oidc} for row in assignments[:most]
         ]
@@ -7170,7 +7306,7 @@ def create_app(
         audit.append(
             action="assign_role",
             args={"subject": body.subject, "role": role_enum.value},
-            cli_equivalent=f"nova server assign-role {body.subject} {role_enum.value}",
+            cli_equivalent=nova_command("nova server assign-role", body.subject, role_enum.value),
             actor_token_fp=actor_fp,
             result="ok",
             resource=f"role_assignment:{body.subject}",
@@ -7203,7 +7339,7 @@ def create_app(
             audit.append(
                 action="revoke_role",
                 args={"subject": subject, "role": role},
-                cli_equivalent=f"nova server revoke-role {subject} {role}",
+                cli_equivalent=nova_command("nova server revoke-role", subject, role),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -7214,7 +7350,7 @@ def create_app(
             audit.append(
                 action="revoke_role",
                 args={"subject": subject, "role": role},
-                cli_equivalent=f"nova server revoke-role {subject} {role}",
+                cli_equivalent=nova_command("nova server revoke-role", subject, role),
                 actor_token_fp=actor_fp,
                 result="error",
                 error="not found",
@@ -7227,7 +7363,7 @@ def create_app(
         audit.append(
             action="revoke_role",
             args={"subject": subject, "role": role},
-            cli_equivalent=f"nova server revoke-role {subject} {role}",
+            cli_equivalent=nova_command("nova server revoke-role", subject, role),
             actor_token_fp=actor_fp,
             result="ok",
             resource=f"role_assignment:{subject}",
@@ -7609,6 +7745,13 @@ def create_app(
     # ---------- Examiner exports (ComplianceTab — ADR-0061/0062) ----------
 
     @app.post("/api/compliance/examiner/{format}", dependencies=[Depends(verify_token)])
+    @record_call(
+        "export_examiner",
+        lambda call: (
+            {**named(call, "format"), **named(call.get("body"), "run_id", "baseline_run_id")},
+            _examiner_argv(call),
+        ),
+    )
     async def compliance_examiner_endpoint(
         request: Request,
         format: str,
@@ -7952,6 +8095,17 @@ def create_app(
     # /api/seal/{capsule_id}/verify route so FastAPI routes them correctly.
 
     @app.post("/api/seal/sigstore/sign", dependencies=[Depends(verify_token)])
+    @record_call(
+        "sigstore_sign",
+        lambda call: (
+            named(call.get("body"), "capsule_id"),
+            nova_argv(
+                "nova seal sign", gap("capsule_manifest"),
+                options=[("--backend", "sigstore"), ("--capsule-id", sent(call, "capsule_id"))],
+            ),
+        ),
+        keep=("log_index",),
+    )
     async def seal_sigstore_sign_endpoint(body: dict[str, Any]) -> dict[str, Any]:
         """Sign a capsule artifact using Sigstore keyless signing (ADR-0071).
 
@@ -8056,18 +8210,21 @@ def create_app(
                 status_code=504,
                 detail=f"Signing did not finish within {SIGSTORE_SIGN_TIMEOUT_S:g} seconds. "
                 "Signing may still complete: the bundle is then stored and Rekor holds a "
-                "public entry. Check the capsule's seal status before retrying: `nova verify "
-                f"--backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
+                "public entry. Check the capsule's seal status before retrying: "
+                f"`{_sigstore_verify_command(capsule_id)}`.",
             ) from exc
         except AirGappedError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except NoAmbientCredentialError as exc:
+            command = nova_command(
+                "nova seal sign", gap("capsule_dir", f"/{signed_file}"),
+                options=[("--backend", "sigstore"), ("--capsule-id", capsule_id)],
+            )
             raise HTTPException(
                 status_code=503,
                 detail="This server has no ambient OIDC credential (a CI or workload identity), "
                 "so nothing was signed. It never starts a browser sign-in. Sign from the "
-                f"command line, which does: `nova seal sign <capsule_dir>/{signed_file} "
-                f"--backend sigstore --capsule-id {capsule_id}`",
+                f"command line, which does: `{command}`",
             ) from exc
         except ImportError as exc:
             raise HTTPException(
@@ -8203,7 +8360,7 @@ def create_app(
             detail="Not verified: this server has no usable cached Sigstore trust root "
             "and could not fetch one, so the signature was not judged. Give it network "
             "access, or run "
-            f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>` "
+            f"`{_sigstore_verify_command(capsule_id)}` "
             "once as the server's user while it is online.",
         )
         fetched = False
@@ -8247,7 +8404,7 @@ def create_app(
                 detail="Not verified: Sigstore verification did not finish within "
                 f"{SIGSTORE_VERIFY_TIMEOUT_S:g} seconds, so the signature was not judged. "
                 "Try again, or run "
-                f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
+                f"`{_sigstore_verify_command(capsule_id)}`.",
             ) from exc
         except TrustRootUnavailableError as exc:
             raise unavailable from exc
@@ -8507,9 +8664,12 @@ def create_app(
             "target_env": target_env,
             "duration_hours": duration_hours,
         }
-        cli_equivalent = (
-            f"nova seal bypass {capsule_id} --duration {duration_hours}h "
-            "--key <pem> --cert <pem> --reason <reason>"
+        cli_equivalent = nova_command(
+            "nova seal bypass", capsule_id,
+            options=[
+                ("--duration", f"{duration_hours}h"),
+                ("--key", gap("pem")), ("--cert", gap("pem")), ("--reason", gap("reason")),
+            ],
         )
         # Off the event loop: put_bypass notifies synchronously, and a
         # NOVA_BYPASS_NOTIFY_WEBHOOK POST may block for up to its 5 s deadline.
@@ -9134,6 +9294,9 @@ def create_app(
         from novafabric.pii.erasure_audit import subject_audit_ref  # noqa: PLC0415
 
         subject_ref = subject_audit_ref(body.subject_id)
+        # Keys that stay, and may be further keys of this subject.
+        unreadable_keys = (record.receipt or {}).get("unreadable_keys")
+        more = {"unreadable_keys": unreadable_keys} if unreadable_keys else {}
         audit.append(
             action="erasure_request",
             args={
@@ -9166,6 +9329,7 @@ def create_app(
                         and isinstance(record.receipt.get("dek_fingerprint"), str)
                         else {}
                     ),
+                    **more,
                 },
             )
         except Exception as exc:  # noqa: BLE001 — the erasure already happened;
@@ -9193,13 +9357,16 @@ def create_app(
             )
         if record.state == eq.STATE_FAILED:
             # A GDPR erasure that did not happen must never read as success.
-            # Unknown subject -> 404 (nothing to erase); any other failure of
-            # the shredding machinery -> 500. The row is persisted either way
+            # Unknown subject -> 404 (nothing to erase); a stored record that cannot
+            # be read -> 422, as everywhere; any other failure of the shredding
+            # machinery -> 500. The row is persisted either way
             # and the FAILED view rides along. ``detail`` is the string the
             # dashboard client surfaces.
             reason = view.get("error_detail") or "no detail recorded"
             return JSONResponse(
-                status_code=404 if record.error_class == "subject_not_found" else 500,
+                status_code={
+                    "subject_not_found": 404, StoredRecordError.__name__: 422,
+                }.get(record.error_class or "", 500),
                 content={
                     "ok": False,
                     "error": "erasure_failed",
@@ -9223,6 +9390,7 @@ def create_app(
             "ok": True,
             # Destroying the key removes nothing from these stores.
             **({"not_erased": left} if left else {}),
+            **more,
             # True only when the DEK was actually destroyed (or already was).
             # DEFERRED (retention window) is accepted but erases nothing yet.
             "erased": record.state == eq.STATE_COMPLETED,
@@ -9237,39 +9405,50 @@ def create_app(
     @app.get(
         "/api/compliance/erasure/status",
         dependencies=[Depends(verify_token)],
-        responses=documented_refusals(422),
     )
     async def erasure_status_endpoint(
         subject_id: str | None = Query(default=None),
         limit: int = Query(default=200, ge=1, le=1000),
     ) -> dict[str, Any]:
-        """List persisted GDPR erasure requests from erasure.db (ADR-0210, read-only)."""
+        """List persisted GDPR erasure requests from erasure.db (ADR-0210, read-only).
+
+        A request that cannot be read is listed in the state `UNKNOWN`: it may be in any
+        state, and `unreadable` counts all of them. With `subject_id`, each one that may be
+        of that subject is among them.
+        """
         from novafabric.pii import erasure_queue as eq
 
-        db_path = eq.erasure_db_path()
-        if not db_path.exists():
-            # Honest empty: the queue has never been created. Never a 500.
+        def _read() -> dict[str, Any]:
+            db_path = eq.erasure_db_path()
+            if not db_path.exists():
+                # Honest empty: the queue has never been created. Never a 500.
+                return {
+                    "cap003_enabled": _cap003_enabled(),
+                    "crypto_shred_available": _crypto_shred_unavailable() is None,
+                    "requests": [],
+                    "unreadable": 0,
+                }
+            queue = eq.ErasureQueue(db_path)
+            try:
+                listing = queue.listing(subject_id=subject_id, limit=limit)
+            finally:
+                queue.close()
+            left: list[str] = []
+            if any(r.state == eq.STATE_COMPLETED for r in listing.requests):
+                from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+                left = not_erased()
             return {
                 "cap003_enabled": _cap003_enabled(),
                 "crypto_shred_available": _crypto_shred_unavailable() is None,
-                "requests": [],
+                "requests": [r.api_view() for r in listing.requests],
+                "unreadable": listing.unreadable,
+                **({"not_erased": left} if left else {}),
             }
-        queue = eq.ErasureQueue(db_path)
-        try:
-            rows = queue.list_requests(subject_id=subject_id, limit=limit)
-        finally:
-            queue.close()
-        left: list[str] = []
-        if any(r.state == eq.STATE_COMPLETED for r in rows):
-            from novafabric.retention.derived import not_erased  # noqa: PLC0415
 
-            left = not_erased()
-        return {
-            "cap003_enabled": _cap003_enabled(),
-            "crypto_shred_available": _crypto_shred_unavailable() is None,
-            "requests": [r.api_view() for r in rows],
-            **({"not_erased": left} if left else {}),
-        }
+        # Off the loop: every row is read and hashed, whatever the limit, to count the
+        # damaged ones.
+        return await asyncio.to_thread(_read)
 
     # ---------- DB-STG-1: Storage operations routes (v0.18.0) ----------
 
@@ -9867,6 +10046,7 @@ def create_app(
     # ---------- v0.19.0: KG init / ingest routes ----------
 
     @app.post("/api/kg/init", dependencies=[Depends(verify_token)])
+    @record_call("kg_init", of_command("nova", "kg", "init"))
     async def kg_init_endpoint() -> dict[str, Any]:
         """Initialise the KG schema (idempotent) — mirrors `nova kg init`."""
         kg_path = _kg_db_path()
@@ -9891,6 +10071,7 @@ def create_app(
         }
 
     @app.post("/api/kg/ingest", dependencies=[Depends(verify_token)])
+    @record_call("kg_ingest", _of_argument("capsule_path", "nova kg ingest"))
     async def kg_ingest_endpoint(
         request: Request, body: dict[str, Any] = Body(...)
     ) -> dict[str, Any]:
@@ -10189,6 +10370,10 @@ def create_app(
         }
 
     @app.post("/api/kg/ingest-all", dependencies=[Depends(verify_token)])
+    @record_call(
+        "kg_ingest_all",
+        lambda call: (named(call.get("body"), "capsule_base"), ["nova", "kg", "ingest", "--all"]),
+    )
     async def kg_ingest_all_endpoint(
         request: Request, body: dict[str, Any] = Body(default={})
     ) -> dict[str, Any]:
@@ -10478,6 +10663,14 @@ def create_app(
         return {"ok": True, "count": len(aliases), "aliases": aliases}
 
     @app.post("/api/kg/aliases", dependencies=[Depends(verify_token)])
+    # The alias and its canonical name are graph content: only the entity type is recorded.
+    @record_call(
+        "kg_alias_register",
+        lambda call: (
+            named(call.get("body"), "entity_type"),
+            nova_argv("nova kg alias register", gap("alias"), gap("canonical")),
+        ),
+    )
     async def kg_aliases_register_endpoint(
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
@@ -10559,6 +10752,16 @@ def create_app(
         return HTTPException(status_code=404, detail=f"no pending review item {item_id!r}")
 
     @app.post("/api/kg/entity-queue/{item_id}/approve")
+    @record_call(
+        "kg_entity_approve",
+        lambda call: (
+            named(call, "item_id"),
+            nova_argv(
+                "nova kg entity-queue approve", str(call["item_id"]),
+                options=[("--canonical", gap("canonical"))],
+            ),
+        ),
+    )
     async def kg_entity_queue_approve_endpoint(
         item_id: str,
         body: dict[str, Any] = Body(...),
@@ -10585,6 +10788,13 @@ def create_app(
         return {"ok": True, "item_id": item_id, "canonical": canonical}
 
     @app.post("/api/kg/entity-queue/{item_id}/reject")
+    @record_call(
+        "kg_entity_reject",
+        lambda call: (
+            named(call, "item_id"),
+            nova_argv("nova kg entity-queue reject", str(call["item_id"])),
+        ),
+    )
     async def kg_entity_queue_reject_endpoint(
         item_id: str,
         body: dict[str, Any] = Body(default={}),
@@ -10839,7 +11049,9 @@ def create_app(
                 audit.append(
                     action="capsule_delete_refused",
                     args={"run_id": run_id, "code": exc.code, "force": force, **exc.details},
-                    cli_equivalent=f"nova capsule delete {run_id}",
+                    cli_equivalent=nova_command(
+                        "nova capsule delete", run_id, options=[("--registry", "default")]
+                    ),
                     actor_token_fp=actor_fp,
                     result="refused",
                     error=str(exc),
@@ -10883,7 +11095,9 @@ def create_app(
                 audit.append(
                     action="capsule_delete_failed",
                     args={"run_id": run_id, "code": exc.code, **exc.details},
-                    cli_equivalent=f"nova capsule delete {run_id}",
+                    cli_equivalent=nova_command(
+                        "nova capsule delete", run_id, options=[("--registry", "default")]
+                    ),
                     actor_token_fp=actor_fp,
                     result="error",
                     error=str(exc),
@@ -10905,7 +11119,9 @@ def create_app(
         finally:
             conn.close()
         external.purge([run_id])  # only now: nothing restores the capsule any more
-        left = not_erased(kept=kept, cleared=external.cleared(run_id))
+        left = not_erased(
+            kept=[*kept, *external.found(run_id)], cleared=external.cleared(run_id)
+        )
         partly: dict[str, Any] = {"not_erased": left} if left else {}
         note = f"Capsule {run_id} deleted"
         if outcome.residue:  # name only: the path is the server's
@@ -10915,7 +11131,10 @@ def create_app(
             audit.append(
                 action="capsule_delete",
                 args={"run_id": run_id, "force": force, **partly},
-                cli_equivalent=f"nova capsule delete {run_id}" + (" --force" if force else ""),
+                cli_equivalent=nova_command(
+                    "nova capsule delete", run_id,
+                    options=[("--registry", "default"), "--force" if force else None],
+                ),
                 actor_token_fp=actor_fp,
             )
         except OSError as lost:  # as DELETE /v0/capsules: it is gone, so say that
@@ -10949,7 +11168,9 @@ def create_app(
             unregister_asset,
         )
         args = {"name": name, "version": version, "force": force}
-        cli_equivalent = f"nova unregister {name}@{version}" + (" --force" if force else "")
+        cli_equivalent = nova_command(
+            "nova unregister", f"{name}@{version}", options=["--force" if force else None]
+        )
 
         def _refused(exc: Exception) -> None:
             audit.append(
@@ -11401,6 +11622,16 @@ def create_app(
         }
 
     @app.post("/api/compliance/audit/bundle", dependencies=[Depends(verify_token)])
+    @record_call(
+        "export_audit_bundle",
+        lambda call: (
+            named(call.get("body"), "profile"),
+            nova_argv(
+                "nova audit bundle",
+                options=[("--profile", sent(call, "profile") or "nist-ai-rmf")],
+            ),
+        ),
+    )
     async def compliance_audit_bundle_endpoint(
         request: Request, body: dict[str, Any]
     ) -> dict[str, Any]:
@@ -11872,6 +12103,13 @@ def create_app(
             ) from exc
 
     @app.post("/api/compliance/euaiact/export", dependencies=[Depends(verify_token)])
+    @record_call(
+        "export_euaiact",
+        lambda call: (
+            named(call.get("body"), "from_date", "to_date"),
+            ["nova", "euaiact", "export"],
+        ),
+    )
     async def euaiact_export_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -11933,6 +12171,7 @@ def create_app(
             ) from exc
 
     @app.post("/api/compliance/export/rocrate", dependencies=[Depends(verify_token)])
+    @record_call("export_rocrate", _of_argument("run_id", "nova export-rocrate"))
     async def compliance_export_rocrate_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12019,6 +12258,7 @@ def create_app(
             ) from exc
 
     @app.post("/api/lineage/export-prov", dependencies=[Depends(verify_token)])
+    @record_call("export_prov", _of_argument("run_id", "nova lineage export-prov"))
     async def lineage_export_prov_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12052,6 +12292,7 @@ def create_app(
             ) from exc
 
     @app.post("/api/compliance/export/c2pa", dependencies=[Depends(verify_token)])
+    @record_call("export_c2pa", _of_argument("run_id", "nova export-c2pa"))
     async def compliance_export_c2pa_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12102,6 +12343,16 @@ def create_app(
     # ---------- GDPR RoPA export (nova export-ropa — cap-007) ----------
 
     @app.post("/api/compliance/export/ropa", dependencies=[Depends(verify_token)])
+    @record_call(
+        "export_ropa",
+        lambda call: (
+            named(call.get("body"), "run_id"),
+            nova_argv(
+                "nova export-ropa", or_gap(sent(call, "run_id"), "capsule_dir"),
+                options=[("--output", gap("output"))],
+            ),
+        ),
+    )
     async def compliance_export_ropa_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12158,6 +12409,7 @@ def create_app(
     # ---------- AI-SBOM export (nova export-aibom — cap-008) ----------
 
     @app.post("/api/compliance/export/aibom", dependencies=[Depends(verify_token)])
+    @record_call("export_aibom", _of_argument("run_id", "nova export-aibom"))
     async def compliance_export_aibom_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12211,6 +12463,16 @@ def create_app(
     # ---------- NIST AI RMF export (nova export-nist-rmf — cap-009) ----------
 
     @app.post("/api/compliance/export/nist-rmf", dependencies=[Depends(verify_token)])
+    @record_call(
+        "export_nist_rmf",
+        lambda call: (
+            named(call.get("body"), "run_id"),
+            nova_argv(
+                "nova export-nist-rmf", or_gap(sent(call, "run_id"), "capsule_dir"),
+                options=[("--output", gap("output"))],
+            ),
+        ),
+    )
     async def compliance_export_nist_rmf_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12317,6 +12579,7 @@ def create_app(
             from novafabric.pii.dek.store import (  # noqa: PLC0415
                 ErasureReceipt,
                 open_dek_store,
+                unreadable_keys_notice,
             )
         except ImportError as exc:
             raise HTTPException(
@@ -12371,6 +12634,9 @@ def create_app(
                     "retention window. Retry after earliest_erasure_at."
                 )
             )
+            more = receipt.unreadable_keys if isinstance(receipt, ErasureReceipt) else None
+            if more:
+                note += f" {unreadable_keys_notice(more)}."
             left: list[str] = []
             if erased:
                 from novafabric.retention.derived import not_erased  # noqa: PLC0415
@@ -12379,6 +12645,7 @@ def create_app(
             return {
                 "ok": True,
                 **({"not_erased": left} if left else {}),
+                **({"unreadable_keys": more} if more else {}),
                 "subject_id": subject_id,
                 "erased": erased,
                 "receipt": receipt.model_dump(mode="json"),
@@ -12403,6 +12670,7 @@ def create_app(
     # ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------
 
     @app.post("/api/compliance/export/hipaa-proof", dependencies=[Depends(verify_token)])
+    @record_call("export_hipaa_proof", _of_argument("run_id", "nova export-hipaa-proof"))
     async def compliance_export_hipaa_proof_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12654,6 +12922,24 @@ def create_app(
         dependencies=[Depends(verify_token)],
         responses=documented_refusals(400, 401, 403, 409, 413, 422),
     )
+    @record_call(
+        "policy_sign",
+        lambda call: (
+            {
+                **named(call.get("body"), "db_path", "bypass_valid_hours"),
+                **counted(call.get("body"), "proposer_subjects", "approver_subjects"),
+            },
+            nova_argv(
+                "nova policy sign",
+                options=[
+                    ("--key", gap("key")), ("--cert", gap("cert")),
+                    ("--proposer-subjects", gap("subjects")),
+                    ("--approver-subjects", gap("subjects")),
+                ],
+            ),
+        ),
+        keep=("version",),
+    )
     async def policy_sign_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Sign and store a new promotion policy — nova policy sign."""
         from novafabric.promote.exceptions import (  # noqa: PLC0415
@@ -12805,6 +13091,14 @@ def create_app(
         return {"ok": True, "classification": result.model_dump(mode="json")}
 
     @app.post("/api/aibom/generate", dependencies=[Depends(verify_token)])
+    @record_call(
+        "aibom_generate",
+        lambda call: (
+            named(call.get("body"), "run_id", "all", "force"),
+            _one_or_all("nova aibom generate", sent(call, "run_id")),
+        ),
+        keep=("written", "failed"),
+    )
     async def aibom_generate_endpoint(
         request: Request, body: dict[str, Any] = Body(...)
     ) -> dict[str, Any]:
@@ -12901,6 +13195,13 @@ def create_app(
         }
 
     @app.post("/api/ingest-capsule", dependencies=[Depends(verify_token)])
+    @record_call(
+        "ingest_capsule",
+        lambda call: (
+            named(call.get("body"), "run_id", "all"),
+            _one_or_all("nova ingest-capsule", sent(call, "run_id")),
+        ),
+    )
     async def ingest_capsule_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Index capsule(s) into the runs metadata store — nova ingest-capsule."""
         from novafabric.registry.runs_cache import RunIdConflictError  # noqa: PLC0415
@@ -13218,6 +13519,9 @@ def create_app(
                     os.environ.get("NOVA_TOPOLOGY_LOUVAIN_RESOLUTION", "1.0")
                 )
             except ValueError:
+                logging.getLogger(__name__).warning(
+                    "NOVA_TOPOLOGY_LOUVAIN_RESOLUTION is not a number; using 1.0"
+                )
                 _louvain_res = 1.0
 
         _topo_store = _ClusterStore()
@@ -13550,7 +13854,7 @@ def create_app(
 
             heartbeat_task = _asyncio.create_task(_heartbeat())
             sender_task = _asyncio.create_task(_sender())
-            # An issued token that is revoked or expires closes this socket (4401).
+            # A token that is revoked or expires, or a sign-out, closes this socket (4401).
             stop_watch = _stream_auth.watch_socket(websocket, credential)
             try:
                 async for msg in websocket.iter_text():
@@ -13630,6 +13934,7 @@ def create_app(
             )
 
         @app.post("/api/topology/seed", dependencies=[Depends(verify_token)])
+        @record_call("topology_seed", of_command())  # there is no command for it
         async def topology_seed_endpoint(request: Request) -> dict[str, Any]:
             """Seed the live topology store from capsules already on disk.
 
@@ -13642,7 +13947,7 @@ def create_app(
             tv5_pipe = getattr(request.app.state, "tv5_layout_pipe", None)
             return await _topology_seed_all(tv5_pipe=tv5_pipe, headers=request.headers)
 
-        app.include_router(build_topology_credential_router(verify_token))
+        app.include_router(build_topology_credential_router(verify_token, sessions=sessions))
 
         @app.get("/api/topology/snapshot", dependencies=[Depends(verify_token)])
         async def topology_snapshot_endpoint() -> dict[str, Any]:
@@ -13717,19 +14022,24 @@ def create_app(
 
     @app.post("/api/admin/flush-jwks-cache", dependencies=[Depends(verify_token)])
     async def flush_jwks_cache_endpoint() -> dict[str, Any]:
-        """Flush the JWKS cache, forcing a re-fetch from the OIDC provider."""
+        """Clears no keys under `nova serve`, which checks no OIDC tokens and holds no JWKS cache.
+
+        To flush a running `nova server`, use `nova server flush-jwks-cache`.
+        """
         try:
             from novafabric.server.auth import flush_jwks_cache  # noqa: PLC0415
 
             flush_jwks_cache()
             return {
                 "ok": True,
-                "note": "JWKS cache cleared. Next token validation will re-fetch from provider.",
+                "note": "Nothing was cleared: nova serve checks no OIDC tokens, so it holds "
+                "no JWKS cache. To flush a running nova server, run: "
+                "nova server flush-jwks-cache --server <url>",
             }
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
-                "note": "Cache clear attempted (server may not be running): "
+                "note": "Nothing was cleared, and the flush could not run here: "
                 + client_error_text(exc, where="JWKS cache flush"),
             }
 
@@ -13745,6 +14055,16 @@ def create_app(
         )
 
     @app.post("/api/capsule-migrate", dependencies=[Depends(verify_token)])
+    @record_call(
+        "capsule_migrate",
+        lambda call: (
+            named(call.get("body"), "source", "output"),
+            nova_argv(
+                "nova migrate", or_gap(sent(call, "source"), "source"),
+                options=[("--output", or_gap(sent(call, "output"), "output"))],
+            ),
+        ),
+    )
     async def capsule_migrate_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6).
 
@@ -13924,7 +14244,7 @@ def create_app(
         except HTTPException as exc:
             _audit_incident(
                 action="incident_open", args={}, actor_fp=actor_fp,
-                cli_equivalent="nova incident open", error=str(exc.detail),
+                cli_equivalent=_INCIDENT_OPEN, error=str(exc.detail),
             )
             raise
         title = str(body.get("title") or "").strip()
@@ -13933,14 +14253,14 @@ def create_app(
             if not value:
                 _audit_incident(
                     action="incident_open", args={}, actor_fp=actor_fp,
-                    cli_equivalent="nova incident open", error=f"{field} is required",
+                    cli_equivalent=_INCIDENT_OPEN, error=f"{field} is required",
                 )
                 raise HTTPException(status_code=422, detail=f"{field} is required")
 
         def _not_opened(exc: Exception) -> dict[str, Any]:
             _audit_incident(
                 action="incident_open", args={}, actor_fp=actor_fp,
-                cli_equivalent="nova incident open", error=type(exc).__name__,
+                cli_equivalent=_INCIDENT_OPEN, error=type(exc).__name__,
             )
             return {"ok": False, "error": client_error_text(exc, where="opening an incident")}
 
@@ -13974,7 +14294,7 @@ def create_app(
             # record keeps the exception class only: the message can echo the title.
             _audit_incident(
                 action="incident_open", args={}, actor_fp=actor_fp,
-                cli_equivalent="nova incident open", error=type(exc).__name__,
+                cli_equivalent=_INCIDENT_OPEN, error=type(exc).__name__,
             )
             return {"ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
@@ -13988,7 +14308,7 @@ def create_app(
             action="incident_open",
             args={"severity": created.severity.value, "run_id_count": len(created.run_ids)},
             actor_fp=actor_fp,
-            cli_equivalent="nova incident open",
+            cli_equivalent=_INCIDENT_OPEN,
             incident_id=created.id,
             current={"status": created.status.value},
         )
@@ -14220,6 +14540,10 @@ def create_app(
             }
 
     @app.post("/api/seal/ratchet/init", dependencies=[Depends(verify_token)])
+    @record_call(
+        "ratchet_init",
+        of_field("node_id", "nova", "seal", "ratchet", "init", flag="--node-id"),
+    )
     async def api_ratchet_init(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Provision epoch-0 ratchet state for a node."""
         require_types(body, strings=("node_id",))
@@ -14244,6 +14568,11 @@ def create_app(
             }
 
     @app.post("/api/seal/ratchet/rotate", dependencies=[Depends(verify_token)])
+    @record_call(
+        "ratchet_rotate",
+        of_field("node_id", "nova", "seal", "ratchet", "rotate", flag="--node-id"),
+        confirmed=True,
+    )
     async def api_ratchet_rotate(
         body: dict[str, Any] = Body(...), actor_fp: str = Depends(verify_token)
     ) -> dict[str, Any]:
@@ -14313,7 +14642,7 @@ def create_app(
             audit.append(
                 action="export_system_card",
                 args={"run_id": run_id},
-                cli_equivalent=f"nova export-system-card {cap or '<capsule_dir>'}",
+                cli_equivalent=nova_command("nova export-system-card", cap or gap("capsule_dir")),
                 actor_token_fp=actor_fp,
                 result="error" if error else "ok",
                 error=error,
@@ -14366,41 +14695,109 @@ def create_app(
     # One rebuild at a time: two of them can name the same target database.
     _rebuild_turn = asyncio.Lock()
 
-    @app.post("/api/admin/rebuild-metadata-db", dependencies=[Depends(verify_token)])
-    async def api_rebuild_metadata_db(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    @app.post("/api/admin/rebuild-metadata-db")
+    async def api_rebuild_metadata_db(
+        body: dict[str, Any] = Body(default={}), actor_fp: str = Depends(verify_token)
+    ) -> dict[str, Any]:
         """Disaster-recovery rebuild of the metadata DB from the chain log.
 
         Gated: requires confirmed=true (destructive, global scope).
         """
         if body.get("confirmed") is not True:
             raise HTTPException(status_code=400, detail="rebuild requires confirmed=true")
-        require_types(body, strings=("prefix", "backend"))
-        prefix = str(body.get("prefix") or "")
-        backend = str(body.get("backend") or "local")
+        given = named(body, "prefix", "backend", "target_db")
+        prefix = str(given.get("prefix") or "")
+        # A request that names no backend (the Storage tab button) uses the CLI's variable.
+        named_backend = given.get("backend")
+        backend = str(named_backend or os.environ.get("NOVA_OCS_BACKEND") or "local")
         # The target DB is written, so it is confined to the write roots; a
         # relative name (including the default) lands in $NOVAFABRIC_HOME/exports
         # rather than in whatever directory the server happened to start in.
-        target_db = str(_confine_write(body.get("target_db") or "nova-metadata-rebuild.db"))
-        from novafabric.object_capsule_store.rebuild import RebuildSourceError
+        requested = str(given.get("target_db") or "nova-metadata-rebuild.db")
+        target_db = requested
+
+        # One record per confirmed attempt, also a refused or failed one. No record,
+        # no rebuild; one that fails afterwards is named in the answer.
+        held = hold_room()
+        unrecorded: dict[str, bool] = {}
+        recorded = False
+        running: asyncio.Future[Any] | None = None
+
+        def _ended(rebuild: asyncio.Future[Any]) -> None:
+            _rebuild_turn.release()
+            if not rebuild.cancelled():
+                rebuild.exception()  # read here when the request is gone
+
+        def _audit(error: str | None = None) -> None:
+            nonlocal recorded
+            recorded = True
+            held.close()
+            if not write_record(
+                action="rebuild_metadata_db",
+                args={"backend": backend, "prefix": prefix, "target_db": target_db},
+                cli_equivalent=nova_command(
+                    "nova rebuild-metadata-db",
+                    options=[
+                        ("--backend", backend), ("--prefix", prefix) if prefix else None,
+                        ("--target-db", target_db),
+                    ],
+                ),
+                actor_token_fp=actor_fp,
+                result="error" if error else "ok",
+                error=error,
+            ):
+                unrecorded["audit_recorded"] = False
 
         try:
-            from novafabric.object_capsule_store.backend_router import make_adapter
-            from novafabric.object_capsule_store.models import RebuildReport
-            from novafabric.object_capsule_store.rebuild import (
-                rebuild_metadata_db as _rebuild,
-            )
-            from novafabric.object_capsule_store.rebuild import require_durable_source
+            try:
+                require_types(body, strings=("prefix", "backend", "target_db"))
+                target_db = str(_confine_write(requested))
+                # Not queued: the thread of a rebuild cannot be stopped, and may not end.
+                # Nothing is awaited from here to the acquire, so one request passes.
+                if _rebuild_turn.locked():
+                    busy = "a metadata rebuild is already running"
+                    raise HTTPException(status_code=409, detail=busy)
+            except HTTPException as exc:
+                _audit(str(exc.detail))
+                raise
+            from novafabric.object_capsule_store.rebuild import RebuildSourceError
 
-            def rebuild_from_store() -> RebuildReport:
-                adapter = make_adapter(backend=backend)
-                # The in-memory `local` adapter is empty here: refuse, never "ok" with 0.
-                require_durable_source(adapter)
-                return _rebuild(adapter=adapter, prefix=prefix, target_db=target_db)
+            try:
+                from novafabric.object_capsule_store.backend_router import make_adapter
+                from novafabric.object_capsule_store.models import RebuildReport
+                from novafabric.object_capsule_store.rebuild import (
+                    rebuild_metadata_db as _rebuild,
+                )
+                from novafabric.object_capsule_store.rebuild import require_durable_source
 
-            # In a thread: a slow store must not hold the other requests.
-            async with _rebuild_turn:
-                report = await asyncio.to_thread(rebuild_from_store)
+                def rebuild_from_store() -> RebuildReport:
+                    adapter = make_adapter(backend=backend)
+                    # The in-memory `local` adapter is empty here: refuse, never "ok" with 0.
+                    require_durable_source(adapter)
+                    return _rebuild(adapter=adapter, prefix=prefix, target_db=target_db)
+
+                # In a thread: a slow store must not hold the other requests.
+                # The turn is held until the thread ends, also when the request does not.
+                await _rebuild_turn.acquire()
+                running = asyncio.ensure_future(asyncio.to_thread(rebuild_from_store))
+                running.add_done_callback(_ended)
+                report = await asyncio.shield(running)
+            except RebuildSourceError as exc:
+                # NovaFabric's fixed refusal of a source that cannot hold the chain log.
+                hint = "" if named_backend else " For this server, set NOVA_OCS_BACKEND."
+                _audit(f"{exc}{hint}")
+                return {"ok": False, "error": f"{exc}{hint}", **unrecorded}
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    error = client_error_text(exc, where="metadata DB rebuild")
+                except HTTPException as refusal:
+                    _audit(str(refusal.detail))
+                    raise
+                _audit(error)
+                return {"ok": False, "error": error, **unrecorded}
+            _audit(f"{report.failures} capsule(s) failed to rebuild" if report.failures else None)
             return {
+                **unrecorded,
                 "ok": not report.failures,
                 "failures": report.failures,
                 "target_db": target_db,
@@ -14408,11 +14805,14 @@ def create_app(
                 "time_to_replay_seconds": report.time_to_replay_seconds,
                 "integrity_warnings": list(report.integrity_warnings),
             }
-        except RebuildSourceError as exc:
-            # NovaFabric's fixed refusal of a source that cannot hold the chain log.
-            return {"ok": False, "error": str(exc)}
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": client_error_text(exc, where="metadata DB rebuild")}
+        except BaseException as exc:
+            # A cancelled request: the thread goes on, so the rebuild may yet be done.
+            if not recorded:
+                went = "did; it may still finish" if running else "started"
+                _audit(f"{type(exc).__name__}: the request ended before the rebuild {went}")
+            raise
+        finally:
+            held.close()
 
     for extra_router in extra_routers:
         app.include_router(extra_router)
@@ -14951,6 +15351,66 @@ def _kg_status_public(status: dict[str, Any]) -> dict[str, Any]:
     return public
 
 
+#: Its values are free text and are not recorded.
+_INCIDENT_OPEN: Final = nova_command(
+    "nova incident open",
+    options=[
+        ("--title", gap("title")), ("--classification", gap("classification")),
+        ("--severity", gap("severity")), ("--occurred-at", gap("time")),
+    ],
+)
+
+
+def _of_argument(field: str, name: str) -> Describe:
+    """Record body field *field* and the command *name* with it as the argument."""
+    return lambda call: (
+        named(call.get("body"), field),
+        nova_argv(name, or_gap(sent(call, field), field)),
+    )
+
+
+def _one_or_all(name: str, run_id: str) -> list[str]:
+    return nova_argv(name, run_id) if run_id else nova_argv(name, options=["--all"])
+
+
+def _sigstore_verify_command(capsule_id: str) -> str:
+    return nova_command(
+        "nova verify", gap("capsule_dir"),
+        options=[("--backend", "sigstore"), ("--capsule-id", capsule_id)],
+        options_first=True,
+    )
+
+
+#: The command that does what an examiner export does, by format.
+_EXAMINER_LINES: Final[dict[str, Callable[[str, str], list[str]]]] = {
+    "bagit": lambda run, _: nova_argv(
+        "nova export-examiner bagit", run,
+        options=[("--data-dir", gap("capsule_dir")), ("--output-dir", gap("output_dir"))],
+    ),
+    "pccp": lambda run, baseline: nova_argv(
+        "nova export-examiner pccp",
+        options=[
+            ("--baseline", baseline), ("--proposed", run),
+            ("--data-dir", gap("capsules_dir")), ("--output", gap("output")),
+        ],
+    ),
+    "iso42001": lambda _run, _: nova_argv(
+        "nova export-examiner iso42001",
+        options=[
+            ("--data-dir", gap("capsules_dir")), ("--period", gap("period")),
+            ("--output", gap("output")),
+        ],
+    ),
+}
+
+
+def _examiner_argv(call: Mapping[str, Any]) -> list[str]:
+    """The command for an examiner export; none for a format there is no command for."""
+    line = _EXAMINER_LINES.get(str(call["format"]))
+    run = or_gap(sent(call, "run_id"), "run_id")
+    return line(run, sent(call, "baseline_run_id") or run) if line else []
+
+
 def _shown_db_path(public: dict[str, Any], *, full: bool) -> dict[str, Any]:
     """*public* with its ``db_path``, if it has one, as this caller may see it."""
     if "db_path" in public:
@@ -14961,7 +15421,8 @@ def _shown_db_path(public: dict[str, Any], *, full: bool) -> dict[str, Any]:
 def _kg_init_note(path: Path, *, full: bool) -> str:
     """How to create a missing KG store. A shortened path would name another place."""
     if full:
-        return f"Run `nova kg init --path {path}` to create the store."
+        command = nova_command("nova kg init", options=[("--path", path)])
+        return f"Run `{command}` to create the store."
     return "Run `nova kg init` on the server to create the store."
 
 
