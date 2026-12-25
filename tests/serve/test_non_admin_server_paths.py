@@ -315,6 +315,31 @@ def test_the_record_rule(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     assert shown_record(record, full=True) == record
 
 
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ("file://localhost/srv/nova/att.sig", "file://att.sig"),
+        ("FILE://fileserver.internal/srv/nova/att.sig", "FILE://att.sig"),
+        ("see file://[::1]/srv/nova/att.sig.", "see file://att.sig."),
+        ("file://localhost{home}/k.pem", "file://~/k.pem"),
+        ("file://~/k.pem", "file://~/k.pem"),
+        ("file:////srv/nova/att.sig", "file://att.sig"),
+        ("https://localhost/srv/nova/att.sig", "https://localhost/srv/nova/att.sig"),
+    ],
+)
+def test_a_file_url_that_names_a_host_is_shortened_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stored: str, shown: str
+) -> None:
+    home = tmp_path / "home dir"
+    monkeypatch.setenv("HOME", str(home))
+    stored = stored.format(home=home)
+
+    assert shown_record({"ref": stored}, full=False) == {"ref": shown}
+    command = shown_record({"cli_equivalent": stored}, full=False)["cli_equivalent"]
+    assert command == shown
+    assert shown_record({"ref": stored}, full=True) == {"ref": stored}
+
+
 @pytest.fixture
 def ran(client: TestClient, srv: Path) -> str:
     """One captured run, with its evidence export and a dry-run replay on record."""

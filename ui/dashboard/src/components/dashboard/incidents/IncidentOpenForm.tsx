@@ -114,11 +114,11 @@ export default function IncidentOpenForm({
             <div
               id={ids.runNote}
               role="note"
-              aria-label="Unverified run claim"
+              aria-label="Run claim, not verified"
               className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_45%,transparent)] bg-[var(--color-pending-tint)] px-2 py-1.5 space-y-1 text-[11px]"
             >
               <p className="text-[var(--color-text)]">
-                <Badge tone="pending">unverified</Badge>{' '}
+                <Badge tone="pending">not verified</Badge>{' '}
                 Prefilled from the alert&apos;s claimed run <code className="font-mono">{claimedRun.runId}</code>.
               </p>
               <p className="text-[var(--color-text-muted)]">{claimedRun.caveat}</p>

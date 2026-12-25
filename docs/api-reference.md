@@ -7,17 +7,17 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **246 HTTP routes** and **2 WebSocket routes**: 211 in
+The `nova serve` dashboard server exposes **257 HTTP routes** and **2 WebSocket routes**: 211 in
 the generated tables, 16 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
-2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 14 in
+2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 25 in
 [Console read operations](#console-read-operations-experimental), and the 3 TV-5 HTTP routes plus both WebSockets in
 [Conditional routes](#conditional-routes-tv-5-and-websockets-experimental). That is every route
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`; `--console-read` adds
 `/api/console/read/*`. The authorization table
-classifies all 246 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 257 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -289,11 +289,13 @@ and a symlinked or special file in a *sibling* capsule is read as absent by ever
 See [Links inside a capsule are never followed](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
 
 A route that shows a run, its files or its records holds that directory until it has answered
-(works today; the RO-Crate and evidence exports are not covered yet). When the directory is
-replaced, removed or made a link in the meantime, the answer is **409**
-`Not shown: run changed while reading, retry.` A change inside the directory, such as a new score
-or a redaction, is not a replacement. On a route that writes, a 409 can follow a write that already
-happened: read the run again before you repeat the request.
+(works today). So do the RO-Crate export, `POST /api/evidence/{run_id}`, AI-BOM generation and a
+route that takes the run as `capsule_path`; the evidence cart export is not held this way. When the
+directory is replaced, removed or made a link in the meantime, the answer is **409**
+`Not shown: run changed while reading, retry.` An evidence export then publishes no bundle, and no
+`aibom.json` is written to what took the run's place. A change inside the directory, such as a new
+score or a redaction, is not a replacement. On a route that writes, a 409 can follow a write that
+already happened: read the run again before you repeat the request.
 
 A **read** never reaches the server's own secrets, even inside a root: the token stores
 (`tokens.jsonl`, `.serve-token`, `.server-token`), `.env`, the PII key store (`dek.db` and its
@@ -671,9 +673,23 @@ tab offers **Run on the server** in the form of a command whose capability is li
 | `POST` | `/api/console/read/view-list` | `read` | none | `nova view list --json` |
 | `POST` | `/api/console/read/consent-verify` | `read` | `run_id` | `nova consent verify --json` |
 | `POST` | `/api/console/read/hitl-context-verify` | `read` | `run_id` | `nova hitl context verify --json` |
+| `POST` | `/api/console/read/model-chain-verify` | `read` | `run_id` | `nova model chain verify --json` |
+| `POST` | `/api/console/read/embodied-trajectory-verify` | `read` | `run_id` | `nova embodied trajectory verify --json` |
+| `POST` | `/api/console/read/science-lab-verify` | `read` | `run_id` | `nova science lab verify --json` |
+| `POST` | `/api/console/read/science-receipt-verify` | `read` | `run_id` | `nova science receipt verify --json` |
+| `POST` | `/api/console/read/science-instrument-show` | `read` | `run_id` | `nova science instrument show --json` |
+| `POST` | `/api/console/read/science-lab-show` | `read` | `run_id` | `nova science lab show --json` |
+| `POST` | `/api/console/read/embodied-odd-show` | `read` | `run_id` | `nova embodied odd show --json` |
+| `POST` | `/api/console/read/embodied-sim2real-show` | `read` | `run_id` | `nova embodied sim2real show --json` |
+| `POST` | `/api/console/read/embodied-sim2real-verify` | `read` | `run_id` | `nova embodied sim2real verify --json` |
+| `POST` | `/api/console/read/embodied-teleop-list` | `read` | `run_id`, `direction` (optional) | `nova embodied teleop list --json` |
+| `POST` | `/api/console/read/embodied-timing-show` | `read` | `run_id` | `nova embodied timing show --json` |
 
 The body is a JSON object with the parameters, `{}` when there are none, of at most 64 KiB. The answer is
 `{"operation", "result", "truncated", "warnings"}`, where `result` is what the command prints.
+
+`embodied-sim2real-verify` takes no file, so it re-hashes none; run the command with `--policy`, `--env` or
+`--randomization` in a terminal for that.
 
 - **Nothing is written.** A registry, a table or a directory that does not exist reads as empty and is not created.
 - **No paths in, and none followed.** There is no option that names a file or directory; an unknown parameter, or a
@@ -682,8 +698,8 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 - **A run is named by its id.** `run_id` is found in the server's capsule directory the way every run route finds it:
   **400** for a value that is not one path segment, **403** for a capsule that holds a symbolic link or a special file
   or that resolves outside the directories the server reads, **404** when there is no such run. A `capsule.yaml` that
-  cannot be used is **422**; one over the server's read limit for your token is **413**. Seals are not checked, as the
-  two commands do not check them.
+  cannot be used is **422**; one over the server's read limit for your token is **413**. Seals are not checked, as
+  these commands do not check them.
 - **Limits.** Each list in a result stops at 500 rows, and the lists together at about 4 MiB; `truncated` is then
   `true`. A result that is not a list and is over 4 MiB, or a prompt version that is stored in more, is **413**. One
   operation that takes over 10 seconds, or that waits 2 seconds for a locked registry, is **504**.
@@ -838,11 +854,12 @@ with `id`. After a lost connection a standard event-stream client sends the last
 `Last-Event-ID` header and gets only what it missed. The query parameter of the same name does the
 same, and wins when both are sent. An id the stream did not send (not a number, or past its last
 event) starts it from the first event. The last event names the final state (`completed`, `failed` or
-`cancelled`) and has no `id`. A standard client reconnects whenever a stream ends; when the replay has
-ended and the id is that of its last numbered event, the answer is **204**, which tells the client to
-stop. A client that did not get the final state reads it from `GET /v0/replays/{replay_id}`. A server
-that no longer holds the progress events (after a restart, or for an old replay) sends the final event
-again instead, so closing the client on that event is still the surest.
+`cancelled`) and has the `id` `end`. A standard client reconnects whenever a stream ends; when the
+replay has ended and the id is `end` (in the header or the query parameter) or that of its last
+numbered event, the answer is **204**, which tells the client to stop. A client that did not get the
+final state reads it from `GET /v0/replays/{replay_id}`. A server that does not hold the progress
+events (after a restart, for an old replay, or in another worker process) cannot check a number: it
+sends the final event, and answers **204** when the client comes back with `end`.
 
 **SCIM lists** *(works today)*. `GET /scim/v2/Users` and `/scim/v2/Groups` are paged with `startIndex`
 (from 1) and `count` (RFC 7644, section 3.4.2.4). One answer holds at most 200 resources, also when
@@ -1577,7 +1594,7 @@ Mounted only when `nova serve` is started with `--topology`.
 |---|---|---|
 | `GET` | `/api/incidents` | List the newest incidents with their nearest Art. 73 deadline. `open_access` (`required_scope`, `held_scope`, `permitted`) says whether this credential may open one; served with `Cache-Control: private, max-age=0` and a `Vary` that names the credential headers (the ETag still gives a 304). |
 | `POST` | `/api/incidents` | Open a new incident (forward-only lifecycle; never deleted). Writes one dashboard audit record (`incident_open`: incident id, severity, run-id count, `current` status; never the title or classification), also for a body the handler refuses (a body FastAPI rejects before the handler, such as a non-object, writes none). |
-| `GET` | `/api/incidents/{incident_id}` | Get one incident with computed Art. 73 deadlines. |
+| `GET` | `/api/incidents/{incident_id}` | Get one incident with computed Art. 73 deadlines. Dashboard: Incidents tab → **Record and reporting deadlines** of one incident (experimental). |
 | `GET` | `/api/incidents/{incident_id}/export` | Export an incident as an OECD-AIM or NIS2 structured report. |
 | `POST` | `/api/incidents/{incident_id}/transition` | Advance an incident's lifecycle (open → reported → closed). Writes one dashboard audit record (`incident_transition`: incident id, target status, `prior` → `current` status), also for a transition the handler refuses. Body: `to_status`, and optionally `from_status`, the status the caller saw: the change is then refused if the incident has moved. A refusal answers 4xx and writes nothing: **409** for a stale or disallowed move, **404** for an unknown incident, **422** for an unknown status value, **403** for a credential without the `operate` scope. **Without `from_status` the call is last-write-wins:** the move is applied to whatever status the incident has now, even if it changed after the caller read it. It stays forward-only, so a move to the current status or an earlier one is refused (409), as is a write that collides with another one in progress. The incident's `history` entry records the `actor` (the token fingerprint the audit record carries). |
 
@@ -1825,6 +1842,61 @@ browser then uses only HTTPS for that host name, on every port, for a year, so d
 HTTP on the same name. The OpenAPI
 document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 `include_in_schema=False`), the documentation pages themselves, and the WebSocket routes.
+
+## Audit records of `nova server` routes (experimental)
+
+This section is about the multi-user `nova server`, not `nova serve`.
+
+Every route that changes something writes one record per completed call, naming the caller, the
+action and the object by identifier. No token, sign-in code, SAML assertion, capsule content or
+request body is recorded. In the dashboard audit log the caller's subject is masked and cut as
+`args` are. A webhook update that changes nothing writes none.
+
+| Records written to | Actions |
+|---|---|
+| the dashboard audit log (`dashboard-audit.jsonl`) | `flush_jwks`, `register_asset`, `promote_asset`, `upload_capsule`, `export_evidence`, `schedule_replay`, `cancel_replay`, `score_submit`, `capsule_delete`, `revoke_offline_token`, `create_org`, `delete_org`, `create_workspace`, `delete_workspace`, `grant_membership`, `revoke_membership`, `create_service_account`, `disable_service_account`, `assign_role`, `revoke_role`; for the sign-in routes `start_device_sign_in`, `approve_sign_in`, `issue_token` (device sign-in demo) and `saml_sign_in` |
+| the hash-chained audit log | `api_key.create`, `api_key.revoke`, `api_key.rotate`, `webhook.create`, `webhook.update`, `webhook.delete`, `webhook.ping`, `webhook.redeliver`; also `role.assign` and `role.revoke` |
+| the SCIM provisioning log | `user.create`, `user.update`, `user.deactivate`, `user.delete`, `group.create`, `group.update`, `group.delete`, `group-role-remap` |
+
+**When a log cannot be written.**
+
+- The route answers **503** with the error code `audit_unavailable` and does nothing.
+- A record lost after the route acted does not turn the answer into an error: a JSON answer carries
+  `audit_recorded: false`, and an answer without a body the header
+  `X-NovaFabric-Audit-Recorded: false`. The server log names the action.
+- A call that takes access away goes ahead: revoking an offline token, an API key, a role or a
+  membership, disabling a service account, cancelling a replay, disabling or deleting a webhook and
+  flushing the JWKS cache. A webhook update counts as disabling only when `disabled: true` is the
+  whole change: with a new `url`, `description`, `event_types` or `workspace` in the same request it
+  is refused like any other update, so send the disable on its own.
+- A new API key or service-account token whose record was lost is **not handed out**, and the 503
+  says what became of it. `error.details` holds the identifiers.
+
+  | `error.code` | what is left |
+  |---|---|
+  | `credential_withdrawn` | Nothing to clean up. The new key is revoked (`key_id`); a rotation is undone and the old key (`rotated_from`) works as before; a new service account (`account_id`) is removed. |
+  | `credential_not_withdrawn` | The withdrawal failed too, so the key or account is **live** although nobody got its secret. Revoke the key (`key_id`) or disable the account (`account_id`) as the message says. After a rotation the old key still expires at the end of the overlap window. |
+
+- A device token that cannot be recorded is refused with `audit_unavailable` before the approval is
+  used up, so the same poll works once the log does.
+- The SCIM routes are not refused: their log is a table of the database the change itself is written
+  to, and an identity provider's de-provisioning must not wait for it.
+- `DELETE /v0/capsules/{run_id}` and the bulk delete keep their own answers for an unwritten entry
+  (`audit_append_failed`, `audit_unavailable`).
+
+**Refused and failed calls.** For asset, capsule upload, evidence and replay calls, a call that the
+handler refuses is recorded with `result: error` and the error code, never the message. Score
+submissions and role revocations record their refusals too. Not recorded:
+
+- a call refused before the handler runs: authentication, role, step-up, rate limit, quota, or a
+  body of the wrong shape;
+- a refused call of a sign-in route or a rejected SAML assertion, because anyone can send one and
+  could fill the log;
+- a refused SCIM call, because the provisioning log holds changes and has no field for a refusal;
+- a refused organization, workspace, membership, service-account, offline-token, role-assignment,
+  API-key or webhook call: these routes record completed actions only.
+
+`POST /v0/seal/{capsule_id}/verify` only verifies and writes no record.
 
 ## Summary & next steps
 

@@ -127,7 +127,7 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
           </div>
           <pre className="text-[9px] font-mono bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)] p-2 max-h-48 overflow-auto whitespace-pre-wrap text-[var(--color-text-faint)]">
             {JSON.stringify(result, null, 2).slice(0, 2000)}
-            {JSON.stringify(result, null, 2).length > 2000 && '\n… (truncated)'}
+            {JSON.stringify(result, null, 2).length > 2000 && '\n… (partial)'}
           </pre>
         </div>
       )}

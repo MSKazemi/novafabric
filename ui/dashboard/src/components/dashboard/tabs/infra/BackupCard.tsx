@@ -14,7 +14,7 @@ import { isRefusal } from '../../../../lib/freshness';
 type BackupData = Awaited<ReturnType<typeof api.backupStatus>>;
 
 function fmtBytes(n: number | null | undefined): string {
-  if (n == null) return 'N/A';
+  if (n == null) return 'unknown';
   if (n < 1024) return `${n} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
   let v = n / 1024;
@@ -122,7 +122,7 @@ function BackupCardBody({ serverReachable }: { serverReachable: boolean }) {
       ) : (
         <div className="space-y-2">
           <div className="text-[10px] text-[var(--color-text-faint)] font-mono">
-            {data.count} set{data.count === 1 ? '' : 's'}{data.truncated ? ' (truncated)' : ''} · {data.directory}
+            {data.count} set{data.count === 1 ? '' : 's'}{data.truncated ? ' (partial)' : ''} · {data.directory}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-[11px] font-mono">

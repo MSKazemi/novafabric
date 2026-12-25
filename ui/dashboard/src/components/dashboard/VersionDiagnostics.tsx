@@ -53,7 +53,7 @@ export function explain(d: ContractDiagnosis): { differs: string; works: string;
     case 'incompatible':
       return {
         differs: `${dashboard(d)} and ${server(d)} speak different major API contract versions.`,
-        works: 'Views may fail or show incomplete data; nothing is changed on the server by this notice.',
+        works: 'Views may fail or show partial data; nothing is changed on the server by this notice.',
         fix: 'Open the dashboard that nova serve itself serves (the URL it prints at start-up), or install the same novafabric release on both sides.',
       };
     case 'server-older':

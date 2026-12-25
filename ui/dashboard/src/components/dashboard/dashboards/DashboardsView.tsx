@@ -148,7 +148,7 @@ function DashboardDetail({
 
       {problems > 0 && (
         <div role="status" className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 text-xs text-[var(--color-status-pending)]">
-          Incomplete: {problems} of {dashboard.widget_count} referenced widget{dashboard.widget_count === 1 ? '' : 's'} cannot
+          Partial: {problems} of {dashboard.widget_count} referenced widget{dashboard.widget_count === 1 ? '' : 's'} cannot
           be rendered
           {dashboard.unresolved_widgets.length > 0 && <> — missing: <span className="font-mono">{dashboard.unresolved_widgets.join(', ')}</span></>}
           {dashboard.invalid_widgets.length > 0 && <> — refused: <span className="font-mono">{dashboard.invalid_widgets.join(', ')}</span></>}
@@ -322,7 +322,7 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
                     meta={dashMeta(d)}
                     badges={
                       d.unresolved_widgets.length + d.invalid_widgets.length > 0 ? (
-                        <Badge tone="pending" dot>incomplete</Badge>
+                        <Badge tone="pending" dot>partial</Badge>
                       ) : d.builtin ? (
                         <Badge tone="info">built-in</Badge>
                       ) : undefined
@@ -352,7 +352,7 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
         )}
         {data.truncated && (
           <p role="note" className="text-2xs text-[var(--color-status-pending)]">
-            Truncated: {data.truncated_reasons?.join('; ') ?? 'not every file is listed'}.
+            Partial: {data.truncated_reasons?.join('; ') ?? 'not every file is listed'}.
           </p>
         )}
         <RefusedFiles files={invalid} />

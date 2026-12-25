@@ -60,6 +60,7 @@ from novafabric._capsule_fs import (
     capsule_dirs_with_entry,
     is_capsule_regular_file,
     iter_capsule_dirs,
+    list_capsule_dir_files,
     open_capsule_file,
     read_capsule_text,
     read_required_capsule_text,
@@ -122,6 +123,7 @@ from novafabric.serve.browser_session import (
 from novafabric.serve.capsule_access import (
     RUN_CHANGED,
     ContextThreadPoolExecutor,
+    held_while_written,
     hold_capsule,
     holding_capsules,
 )
@@ -2112,7 +2114,7 @@ def create_app(
             raise HTTPException(
                 status_code=404, detail=f"Directory not found: {capsule_path_str}"
             )
-        return _refuse_top_level_links(target)
+        return hold_capsule(_refuse_top_level_links(target))
 
     def _profile_arg(profile: object) -> str:
         """A compliance profile a request names: a built-in id, or a confined YAML path.
@@ -3431,15 +3433,14 @@ def create_app(
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         # The verifier reads each stream and its chain file, and the checkpoint, whole.
-        await _hold_files_to_limits(
-            cdir,
-            request,
-            lambda: sorted(
-                path.relative_to(cdir).as_posix()
-                for pattern in (".ledger/*.json", "*.jsonl")
-                for path in cdir.glob(pattern)
-            ),
-        )
+        def _ledger_files() -> list[str]:
+            listed = functools.partial(list_capsule_dir_files, cdir, operation="nova serve")
+            return sorted(
+                [f".ledger/{name}" for name, _ in listed(".ledger") if name.endswith(".json")]
+                + [name for name, _ in listed(".") if name.endswith(".jsonl")]
+            )
+
+        await _hold_files_to_limits(cdir, request, _ledger_files)
         verdict = verify_ledger(cdir)
         seal = await asyncio.to_thread(broken_seal, cdir)
         if seal.broken:
@@ -13326,7 +13327,9 @@ def create_app(
                 for entry in iter_capsule_dirs(capsule_dir):
                     try:
                         await _hold_to_run_limits(entry, request)
-                        if _generate_one(entry):
+                        with held_while_written(entry):
+                            wrote_one = _generate_one(entry)
+                        if wrote_one:
                             written += 1
                         else:
                             skipped += 1
@@ -13493,6 +13496,12 @@ def create_app(
                 )
             filter_types = set(raw_types)
 
+        # The run asked about, held before anything of it is read.
+        asked = capsule_dir / run_id
+        asked_is_run = asked.is_dir() and not asked.is_symlink()
+        if asked_is_run:
+            hold_capsule(asked)
+
         edges: list[dict[str, Any]] = []
         edge_dirs: list[Path] = []
         scan = _lineage_scan(request)
@@ -13515,7 +13524,7 @@ def create_app(
                         raise _lineage_too_large(exc, run_id) from exc
                     record.pop(SEAL_INVALID_FIELD, None)  # the server's to say
                     edges.append(record)
-                    edge_dirs.append(entry)
+                    edge_dirs.append(hold_capsule(entry))  # its seal is judged below
 
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
@@ -13524,9 +13533,8 @@ def create_app(
             if str(entry) in broken_dirs:
                 edge[SEAL_INVALID_FIELD] = True
         # The run asked about, even when no edge was read from its own capsule.
-        asked = capsule_dir / run_id
         asked_seal: dict[str, str] = {}
-        if asked.is_dir() and not asked.is_symlink():
+        if asked_is_run:
             asked_seal = (await asyncio.to_thread(broken_seal, asked)).fields()
 
         return {
@@ -14439,6 +14447,10 @@ def create_app(
             return {"ok": False, "error": client_error_text(exc, where="opening an incident")}
 
         try:
+            # Refused before they are parsed: the refusal quotes the value.
+            for field in ("severity", "occurred_at", "aware_at"):
+                if len(body.get(field) or "") > 64:
+                    raise ValueError(f"{field} is longer than 64 characters")
             severity = IncidentSeverity(str(body.get("severity", "medium")).lower())
             occurred_raw = body.get("occurred_at")
             occurred = (

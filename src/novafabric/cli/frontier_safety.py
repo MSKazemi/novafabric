@@ -56,6 +56,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _bounded_yaml
+from novafabric._capsule_fs import read_manifest_text
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._markup import safe as escape
 from novafabric.frontier_safety import (
@@ -141,7 +142,7 @@ def _load_facet(capsule: str) -> tuple[Path, FrontierSafetyFacet | None]:
     except CapsuleRefError as exc:
         raise _fail(str(exc)) from exc
     try:
-        manifest = _bounded_yaml.safe_load((capsule_dir / _MANIFEST_NAME).read_text("utf-8"))
+        manifest = _bounded_yaml.safe_load(read_manifest_text(capsule_dir / _MANIFEST_NAME))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise _fail(f"Could not read {_MANIFEST_NAME}: {exc}") from exc
     if not isinstance(manifest, dict):

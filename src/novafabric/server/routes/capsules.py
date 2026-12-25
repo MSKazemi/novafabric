@@ -113,6 +113,7 @@ from novafabric.server.quotas import enforce_storage_quota
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_files
 from novafabric.server.resource_schemas import BulkDeleteResponse, CapsuleDeleted
+from novafabric.server.route_audit import audited, note
 from novafabric.server.schemas import (
     LEGACY_CURSOR_HEADERS,
     CapsuleDetail,
@@ -421,6 +422,7 @@ async def list_capsules(
         **error_responses(400, 401, 403, 409, 413, 422, 507),
     },
 )
+@audited("upload_capsule", operation="POST /v0/capsules")
 async def upload_capsule(
     request: Request,
     capsule: UploadFile,
@@ -538,6 +540,7 @@ def _unpack_and_publish(
                 refusal = path_refusal(exc, field="run_id")
                 raise BadRequestError(f"capsule.yaml has an invalid run_id: {refusal}") from exc
 
+            note(run_id=run_id)
             _check_parent_exists(manifest, store)
 
             if taken:
@@ -1302,6 +1305,7 @@ def _bulk_delete(
         **error_responses(400, 401, 403, 404, 409, 413, 422),
     },
 )
+@audited("score_submit")
 async def submit_score(
     run_id: str,
     body: dict[str, Any],

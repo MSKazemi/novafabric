@@ -37,7 +37,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Final, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, TypeVar
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -305,6 +305,12 @@ class PricingParams(_Params):
 class RunParams(_Params):
     run_id: Annotated[_Text, Field(max_length=128)] = Field(
         description="The id of a run in this server's capsule directory"
+    )
+
+
+class TeleopParams(RunParams):
+    direction: Literal["autonomy_to_human", "human_to_autonomy"] | None = Field(
+        default=None, description="Only the handoffs in this direction"
     )
 
 
@@ -631,6 +637,232 @@ def _hitl_context_verify(stores: ReadStores, params: RunParams, most: int) -> An
     return _cut_lists(record, most, "verdicts", "defects", "duplicate_turn_ids")
 
 
+def _lab_of(stores: ReadStores, run_id: str) -> Any:
+    """The declared lab provenance of the run; ``None`` when it recorded none."""
+    from novafabric.science.lab import lab_from_capsule  # noqa: PLC0415
+    from novafabric.science.provenance import ScienceProvenanceError  # noqa: PLC0415
+
+    manifest = _run_manifest(stores, run_id)
+    try:  # a ValueError is the router's fixed 422, which repeats no value
+        return lab_from_capsule(manifest.data)
+    except ScienceProvenanceError as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+
+
+def _science_instrument_show(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.science import instrument_show_record  # noqa: PLC0415
+
+    record = instrument_show_record(_lab_of(stores, params.run_id))
+    return _cut_lists(record, most, "instrument_provenance")
+
+
+def _science_lab_show(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.science import lab_show_record  # noqa: PLC0415
+
+    record = lab_show_record(_lab_of(stores, params.run_id))
+    return _cut_lists(record, most, "instrument_provenance")
+
+
+def _science_lab_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.science import lab_verification_of, lab_verify_record  # noqa: PLC0415
+    from novafabric.science.lab import lab_from_capsule  # noqa: PLC0415
+    from novafabric.science.provenance import ScienceProvenanceError  # noqa: PLC0415
+
+    manifest = _run_manifest(stores, params.run_id)
+    try:  # a ValueError is the router's fixed 422, which repeats no value
+        result = lab_verification_of(manifest.data, lab_from_capsule(manifest.data))
+    except ScienceProvenanceError as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    record = lab_verify_record(result)
+    if result is None:
+        return Answer(record, False)
+    return _cut_lists(
+        record,
+        most,
+        "tampered_instruments",
+        "unresolved_instrument_refs",
+        "unreferenced_instruments",
+        "calibrated_after_experiment",
+    )
+
+
+def _science_receipt_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.science import (  # noqa: PLC0415
+        receipt_verification_of,
+        receipt_verify_record,
+    )
+    from novafabric.science.provenance import ScienceProvenanceError  # noqa: PLC0415
+
+    manifest = _run_manifest(stores, params.run_id)
+    try:
+        record = receipt_verify_record(receipt_verification_of(manifest.data))
+    except ScienceProvenanceError as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    if "receipt_incomplete" not in record:
+        return Answer(record, False)
+    return _cut_lists(record, most, "receipt_incomplete")
+
+
+def _embodied_of_run(stores: ReadStores, run_id: str) -> tuple[dict[str, Any], Any]:
+    """The run's manifest and its ``facets.embodied``; ``None`` when it recorded none."""
+    manifest = _run_manifest(stores, run_id)
+    facets = manifest.data.get("facets")
+    embodied = facets.get("embodied") if isinstance(facets, dict) else None
+    if embodied is not None and not isinstance(embodied, dict):
+        raise ValueError("capsule.yaml cannot be used")  # damaged is not "nothing recorded"
+    return manifest.data, embodied
+
+
+def _embodied_record(record: dict[str, Any]) -> dict[str, Any]:
+    """*record* as ``--json`` writes it: a recorded value JSON has no type for is text."""
+    try:
+        written: dict[str, Any] = json.loads(json.dumps(record, default=str))
+    except TypeError as exc:  # a mapping key JSON cannot write
+        raise ValueError("capsule.yaml cannot be used") from exc
+    return written
+
+
+def _embodied_object(stores: ReadStores, run_id: str, name: str) -> tuple[dict[str, Any], Any]:
+    """The run's manifest and one recorded object of ``facets.embodied`` (or ``None``)."""
+    data, embodied = _embodied_of_run(stores, run_id)
+    return data, None if embodied is None else embodied.get(name)
+
+
+def _embodied_odd_show(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.embodied import (  # noqa: PLC0415
+        embodied_record_errors,
+        not_recorded_record,
+        odd_show_record,
+    )
+    from novafabric.embodied import OddConformance  # noqa: PLC0415
+
+    _data, raw = _embodied_object(stores, params.run_id, "odd")
+    if raw is None:
+        return Answer(not_recorded_record(), False)
+    try:  # the command prints the refused value with its error; an answer repeats none
+        record = _embodied_record(odd_show_record(OddConformance.model_validate(raw)))
+    except embodied_record_errors() as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    record["odd"]["excursions"], truncated = _cut(record["odd"].get("excursions", []), most)
+    return Answer(record, truncated)
+
+
+def _embodied_sim2real_show(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.embodied import (  # noqa: PLC0415
+        embodied_record_errors,
+        not_recorded_record,
+        sim2real_show_record,
+    )
+    from novafabric.embodied import Sim2RealLineage  # noqa: PLC0415
+
+    _data, raw = _embodied_object(stores, params.run_id, "sim2real")
+    if raw is None:
+        return Answer(not_recorded_record(), False)
+    try:
+        record = sim2real_show_record(Sim2RealLineage.model_validate(raw))
+        return Answer(_embodied_record(record), False)
+    except embodied_record_errors() as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+
+
+def _embodied_sim2real_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.embodied import (  # noqa: PLC0415
+        embodied_record_errors,
+        not_recorded_record,
+        sim2real_report_of,
+        sim2real_verify_record,
+    )
+    from novafabric.embodied import Sim2RealLineage  # noqa: PLC0415
+
+    data, raw = _embodied_object(stores, params.run_id, "sim2real")
+    if raw is None:
+        return Answer(not_recorded_record(verify=True), False)
+    try:  # no local file is re-hashed: a server takes no path from a browser
+        report = sim2real_report_of(Sim2RealLineage.model_validate(raw), data, {})
+        record = _embodied_record(sim2real_verify_record(report))
+    except embodied_record_errors() as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    return _cut_lists(record, most, "findings")
+
+
+def _embodied_teleop_list(stores: ReadStores, params: TeleopParams, most: int) -> Answer:
+    from novafabric.cli.embodied import (  # noqa: PLC0415
+        embodied_record_errors,
+        not_recorded_record,
+        teleop_handoffs_of,
+        teleop_list_record,
+    )
+
+    _data, raw = _embodied_object(stores, params.run_id, "teleop")
+    if raw is None:
+        return Answer(not_recorded_record(), False)
+    try:
+        record = _embodied_record(teleop_list_record(teleop_handoffs_of(raw), params.direction))
+    except embodied_record_errors() as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    return _cut_lists(record, most, "handoffs", "findings")
+
+
+def _embodied_timing_show(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.embodied import (  # noqa: PLC0415
+        embodied_record_errors,
+        not_recorded_record,
+        timing_entries_of,
+        timing_findings_of,
+        timing_show_record,
+    )
+
+    _data, embodied = _embodied_of_run(stores, params.run_id)
+    raw = None if embodied is None else embodied.get("timing")
+    if raw is None:
+        return Answer(not_recorded_record(), False)
+    try:
+        entries = timing_entries_of(raw)
+        findings = timing_findings_of(entries, embodied)
+        record = _embodied_record(timing_show_record(entries, findings))
+    except embodied_record_errors() as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    return _cut_lists(record, most, "timing", "findings")
+
+
+def _embodied_trajectory_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.embodied import (  # noqa: PLC0415
+        trajectory_hops_of,
+        trajectory_verify_record,
+    )
+    from novafabric.embodied import (  # noqa: PLC0415
+        BoundaryPayloadError,
+        InvalidReferenceError,
+        InvalidTimestampError,
+        RawPayloadRejectedError,
+        walk_trajectory,
+    )
+
+    _data, raw = _embodied_object(stores, params.run_id, "trajectory")
+    if raw is None:
+        return Answer(trajectory_verify_record(None), False)
+    try:  # the command prints the refused value with its error; an answer repeats none
+        report = walk_trajectory(trajectory_hops_of(raw))
+    except (
+        BoundaryPayloadError,
+        InvalidReferenceError,
+        InvalidTimestampError,
+        RawPayloadRejectedError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    return _cut_lists(trajectory_verify_record(report), most, "findings")
+
+
+def _model_chain_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.model import chain_report_of, chain_report_record  # noqa: PLC0415
+
+    manifest = _run_manifest(stores, params.run_id)
+    record = chain_report_record(chain_report_of(manifest.data))
+    return _cut_lists(record, most, "chain", "findings", "not_checked")
+
+
 def _view_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
     from novafabric.views import count_view_files, list_views, view_summary  # noqa: PLC0415
 
@@ -745,6 +977,106 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             scope=Scope.read,
             stores=("capsule_dir",),
             run=_hitl_context_verify,
+        ),
+        ReadOperation(
+            id="embodied.odd.show",
+            slug="embodied-odd-show",
+            command="nova embodied odd show",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_embodied_odd_show,
+        ),
+        ReadOperation(
+            id="embodied.sim2real.show",
+            slug="embodied-sim2real-show",
+            command="nova embodied sim2real show",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_embodied_sim2real_show,
+        ),
+        ReadOperation(
+            id="embodied.sim2real.verify",
+            slug="embodied-sim2real-verify",
+            command="nova embodied sim2real verify",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_embodied_sim2real_verify,
+        ),
+        ReadOperation(
+            id="embodied.teleop.list",
+            slug="embodied-teleop-list",
+            command="nova embodied teleop list",
+            params=TeleopParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_embodied_teleop_list,
+        ),
+        ReadOperation(
+            id="embodied.timing.show",
+            slug="embodied-timing-show",
+            command="nova embodied timing show",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_embodied_timing_show,
+        ),
+        ReadOperation(
+            id="embodied.trajectory.verify",
+            slug="embodied-trajectory-verify",
+            command="nova embodied trajectory verify",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_embodied_trajectory_verify,
+        ),
+        ReadOperation(
+            id="model.chain.verify",
+            slug="model-chain-verify",
+            command="nova model chain verify",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            path_fields=frozenset({"attestation_ref"}),
+            run=_model_chain_verify,
+        ),
+        ReadOperation(
+            id="science.instrument.show",
+            slug="science-instrument-show",
+            command="nova science instrument show",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_science_instrument_show,
+        ),
+        ReadOperation(
+            id="science.lab.show",
+            slug="science-lab-show",
+            command="nova science lab show",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_science_lab_show,
+        ),
+        ReadOperation(
+            id="science.lab.verify",
+            slug="science-lab-verify",
+            command="nova science lab verify",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_science_lab_verify,
+        ),
+        ReadOperation(
+            id="science.receipt.verify",
+            slug="science-receipt-verify",
+            command="nova science receipt verify",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_science_receipt_verify,
         ),
         ReadOperation(
             id="pricing.show",

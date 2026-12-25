@@ -852,7 +852,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
 const VERDICT_BADGE_TONE: Record<ComparisonVerdictKind, string> = {
   no_differences: 'text-[var(--color-status-success)] border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_6%,transparent)]',
   differs: 'text-[var(--color-status-pending)] border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)]',
-  incomplete: 'text-[var(--color-status-failure)] border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_6%,transparent)]',
+  partial: 'text-[var(--color-status-failure)] border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_6%,transparent)]',
 };
 
 function MultiDiffCard({

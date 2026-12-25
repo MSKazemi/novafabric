@@ -8,7 +8,7 @@ const TONES: Record<RecordState | DataState, BadgeTone> = {
   closed: 'neutral',
   unknown: 'info',
   stale: 'pending',
-  incomplete: 'pending',
+  partial: 'pending',
 };
 
 /** The state of one row. */

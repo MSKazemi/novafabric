@@ -904,7 +904,7 @@ export function trustSummary(runId: string, r: CapsuleVerifyResult, captureIncom
     ...(verdict.notCovered ? [summaryValue(verdict.notCovered)] : []),
     `Run: ${summaryValue(runId)}`,
     ...(r.capsule_id
-      ? [`Capsule id (as recorded in .seal/log-entry.json, unverified; see the capsule_id check): ${summaryValue(r.capsule_id)}`]
+      ? [`Capsule id (as recorded in .seal/log-entry.json, not verified; see the capsule_id check): ${summaryValue(r.capsule_id)}`]
       : []),
     r.configured
       ? 'Checked by the dashboard server with its host’s novaseal.yaml (its logs and trust anchors).'

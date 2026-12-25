@@ -385,13 +385,13 @@ export default function WidgetCard({
             {data.truncated && (
               <p role="note" className="text-[var(--color-status-pending)]">
                 {data.truncated_reasons?.length
-                  ? `Truncated: ${data.truncated_reasons.join('; ')}.`
-                  : <>Truncated — more rows exist than are shown. Narrow the widget&apos;s query or raise its limit.</>}
+                  ? `Partial: ${data.truncated_reasons.join('; ')}.`
+                  : <>Partial: more rows exist than are shown. Narrow the widget&apos;s query or raise its limit.</>}
               </p>
             )}
             {data.tree_scope && !data.tree_scope.complete && (
               <p role="note" className="text-[var(--color-status-pending)]">
-                Incomplete {data.tree_scope.scope} scope: {data.tree_scope.incomplete_reasons.join('; ') || 'expansion truncated'}
+                Partial {data.tree_scope.scope} scope: {data.tree_scope.incomplete_reasons.join('; ') || 'expansion cut short'}
               </p>
             )}
             <UnusableCapsulesNotice block={data.unusable_capsules} />

@@ -36,6 +36,7 @@ import yaml
 from rich.console import Console
 
 from novafabric import _bounded_yaml
+from novafabric._capsule_fs import read_manifest_text
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
 from novafabric.cli._capsule_check import require_readable_capsule, require_readable_seal
 from novafabric.cli._markup import safe
@@ -71,7 +72,7 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
         err_console.print(f"[red]{safe(_MANIFEST_NAME)} not found in[/red] {safe(capsule_dir)}")
         raise typer.Exit(2)
     try:
-        data = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = _bounded_yaml.safe_load(read_manifest_text(path))
     except (OSError, yaml.YAMLError) as exc:
         err_console.print(f"[red]Could not read {safe(_MANIFEST_NAME)}:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc

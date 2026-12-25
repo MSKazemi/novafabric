@@ -139,7 +139,7 @@ export default function TrustRadarGlyph({
             strokeDasharray={isNa ? '1.5 1.5' : undefined}
           >
             <title>
-              {axis.label}: {isNa ? 'not applicable (unverified)' : `${Math.round((axis.value ?? 0) * 100)}% — ${axis.state}`}
+              {axis.label}: {isNa ? 'not applicable (not verified)' : `${Math.round((axis.value ?? 0) * 100)}% — ${axis.state}`}
             </title>
           </circle>
         );

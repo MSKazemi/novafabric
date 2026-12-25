@@ -45,6 +45,7 @@ from novafabric.server.challenge import SCIM_REALM, bearer_challenge
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import DbPath
 from novafabric.server.rbac_store import LastAdminError
+from novafabric.server.route_audit import audited
 from novafabric.server.schemas import request_body
 from novafabric.server.scim_schemas import (
     ScimErrorBody,
@@ -679,6 +680,7 @@ def _list_response(
 @router.post(
     "/Users", responses=_creates(ScimUserResource), openapi_extra=_takes(ScimUserRequest)
 )
+@audited("user.create", logs=("provisioning",))
 async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     payload = await _json_body(request)
     fields = _parse_user_payload(payload)
@@ -815,6 +817,7 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
     responses=_answers(200, ScimUserResource, 400, 404, 409),
     openapi_extra=_takes(ScimPatchRequest),
 )
+@audited("user.update", logs=("provisioning",))
 async def patch_user(
     user_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
@@ -838,6 +841,7 @@ async def patch_user(
     responses=_answers(200, ScimUserResource, 400, 404, 409),
     openapi_extra=_takes(ScimUserReplacement),
 )
+@audited("user.update", logs=("provisioning",))
 async def put_user(
     user_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
@@ -919,6 +923,7 @@ def _change_user(
 
 
 @router.delete("/Users/{user_id}", status_code=204, responses=_answers(204, None, 404, 409))
+@audited("user.delete", logs=("provisioning",))
 async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: DbPath) -> Response:
     user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     # De-provision before deleting: the last-admin guard can still refuse,
@@ -1006,6 +1011,22 @@ def _hold_group_size(members: int) -> None:
         )
 
 
+def _record_group(actor: str, operation: str, group_id: str, *, db_path: Path | None) -> None:
+    """The provisioning-log record of one group change.
+
+    A role that the change gives or takes has its own record, by member.
+    """
+    scim_store.append_audit_event(
+        actor=actor,
+        operation=operation,
+        resource_type="Group",
+        subject=group_id,
+        roles_before=[],
+        roles_after=[],
+        db_path=db_path,
+    )
+
+
 def _group_resource(group: scim_store.ScimGroup) -> dict[str, Any]:
     resource: dict[str, Any] = {
         "schemas": [GROUP_URN],
@@ -1091,6 +1112,7 @@ def _refuse_stranding_the_last_admin(
 @router.post(
     "/Groups", responses=_creates(ScimGroupResource, 413), openapi_extra=_takes(ScimGroupRequest)
 )
+@audited("group.create", logs=("provisioning",))
 async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     payload = await _json_body(request)
     fields = _parse_group_payload(payload)
@@ -1102,6 +1124,7 @@ async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSON
         member_ids=fields["member_ids"],
         db_path=db_path,
     )
+    _record_group(actor, "group.create", group.id, db_path=db_path)
     for uid in fields["member_ids"]:
         _reconcile_member(request, uid, actor, db_path=db_path)
     return _scim_response(_group_resource(group), status_code=201)
@@ -1143,6 +1166,7 @@ async def get_group(group_id: str, _actor: _Actor, db_path: DbPath) -> JSONRespo
     responses=_answers(200, ScimGroupResource, 400, 404, 409, 413),
     openapi_extra=_takes(ScimPatchRequest),
 )
+@audited("group.update", logs=("provisioning",))
 async def patch_group(
     group_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
@@ -1216,6 +1240,7 @@ async def patch_group(
             scim_store.add_group_member(group_id, uid, db_path=db_path)
         else:
             scim_store.remove_group_member(group_id, uid, db_path=db_path)
+    _record_group(actor, "group.update", group_id, db_path=db_path)
 
     for uid in affected:
         _reconcile_member(request, uid, actor, db_path=db_path)
@@ -1229,6 +1254,7 @@ async def patch_group(
     responses=_answers(200, ScimGroupResource, 400, 404, 409, 413),
     openapi_extra=_takes(ScimGroupRequest),
 )
+@audited("group.update", logs=("provisioning",))
 async def put_group(
     group_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
@@ -1279,6 +1305,8 @@ async def put_group(
     if updated is None:  # pragma: no cover — row deleted between read and write
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
 
+    _record_group(actor, "group.update", group_id, db_path=db_path)
+
     # Reconcile the union: removed members lose SCIM-owned grants, added
     # members gain them, and kept members are remapped on a displayName rename.
     for uid in sorted(old_members | set(fields["member_ids"])):
@@ -1287,6 +1315,7 @@ async def put_group(
 
 
 @router.delete("/Groups/{group_id}", status_code=204, responses=_answers(204, None, 404, 409))
+@audited("group.delete", logs=("provisioning",))
 async def delete_group(group_id: str, request: Request, actor: _Actor, db_path: DbPath) -> Response:
     group = scim_store.get_group(group_id, db_path=db_path)
     if group is None:
@@ -1298,6 +1327,7 @@ async def delete_group(group_id: str, request: Request, actor: _Actor, db_path: 
         db_path=db_path,
     )
     scim_store.delete_group(group_id, db_path=db_path)
+    _record_group(actor, "group.delete", group_id, db_path=db_path)
     # After the group is gone, each member's role set is recomputed from the
     # groups that remain — dropping the role this group granted (if unique).
     for uid in members:

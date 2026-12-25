@@ -388,6 +388,12 @@ describe('the command each analysis stands for', () => {
     );
   });
 
+  it('says nothing about a folder: the three commands take a run id', () => {
+    render(<LineageAnalysisPanel runIds={[]} />);
+    expect(screen.getByText('The same analysis in a terminal, on the machine that holds the run.')).toBeTruthy();
+    expect(screen.queryByText(/folder of the run/)).toBeNull();
+  });
+
   it('keeps a run that starts with a dash a value, as the command form does', () => {
     expect(detectCommand('-run', 5)).toBe('nova kg detect --top 5 -- -run');
     expect(detectCommand('-run', 5)).toBe(

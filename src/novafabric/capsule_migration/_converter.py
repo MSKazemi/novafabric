@@ -17,9 +17,11 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
+    CAPSULE_MANIFEST_NAMES,
     CapsuleLinkError,
     copy_capsule_tree,
     open_capsule_member_for_write,
+    read_manifest_text,
     refuse_capsule_links,
 )
 from novafabric._capsule_incomplete import STRICT_STREAM_FILES, strict_append_refused
@@ -112,7 +114,11 @@ class CapsuleMigrationLinkError(CapsuleMigrationError, CapsuleLinkError):
 def _read_mapping(path: Path, loader: Callable[[str], Any]) -> dict[str, Any]:
     """Parse a capsule YAML or JSON file that must hold a mapping."""
     try:
-        data = loader(path.read_text(encoding="utf-8"))
+        data = loader(
+            read_manifest_text(path)
+            if path.name in CAPSULE_MANIFEST_NAMES
+            else path.read_text(encoding="utf-8")
+        )
     except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
         # ValueError covers bad JSON, non-UTF-8 bytes and over-long numbers.
         raise CapsuleMigrationError(
@@ -315,8 +321,7 @@ class CapsuleMigrator:
 
     def _write_migration_edge(self, source: Path, output: Path) -> str:
         capsule_yaml = output / "capsule.yaml"
-        with open(capsule_yaml) as f:
-            capsule = _bounded_yaml.safe_load(f)
+        capsule = _bounded_yaml.safe_load(read_manifest_text(capsule_yaml))
         run_id: str = (capsule or {}).get("run_id", new_ulid())
 
         # Both endpoints are the same run in two formats (ADR-0034 §6). The source

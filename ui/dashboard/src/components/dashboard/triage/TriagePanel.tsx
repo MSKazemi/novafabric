@@ -241,9 +241,9 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
             </dl>
           )}
           {model.claimedRun && (
-            <div role="note" aria-label="Unverified run claim" className="mb-2 rounded border border-[color-mix(in_oklab,var(--color-status-pending)_45%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 space-y-1">
+            <div role="note" aria-label="Run claim, not verified" className="mb-2 rounded border border-[color-mix(in_oklab,var(--color-status-pending)_45%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 space-y-1">
               <p className="text-[var(--color-text)]">
-                <Badge tone="pending">unverified</Badge>{' '}
+                <Badge tone="pending">not verified</Badge>{' '}
                 Claimed run <code className="font-mono">{model.claimedRun.runId}</code>
               </p>
               <p className="text-[var(--color-text-muted)]">{model.claimedRun.caveat}</p>

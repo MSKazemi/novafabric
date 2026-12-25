@@ -88,7 +88,7 @@ export default function MCPRiskReportPanel() {
             )}
           </div>
           {result.incomplete?.map((reason, i) => (
-            <p key={i} className="text-[10px] text-[var(--color-status-warning)]">Scan incomplete: {reason}</p>
+            <p key={i} className="text-[10px] text-[var(--color-status-warning)]">Partial scan: {reason}</p>
           ))}
           {(result.total_findings ?? 0) === 0 && !result.incomplete?.length ? (
             <p className="text-[10px] text-[var(--color-status-success)]">✓ No risks detected</p>

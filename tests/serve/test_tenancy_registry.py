@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import json
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -126,13 +129,74 @@ def test_unsafe_stores_carry_an_operator_readable_reason(name: str) -> None:
 
 
 def test_the_registry_has_not_collapsed_to_one_class() -> None:
-    """A registry of one class would pass every test above.
-
-    No store is ``agnostic`` today: the one that was, the capsule folder, is one folder
-    for every run the server reads, so nothing outside the server separates tenants in it.
-    """
+    """A registry of one class would pass every test above."""
     classes = {decl.tenancy for decl in STORE_TENANCY.values()}
-    assert classes == {TenancyClass.aware, TenancyClass.unsafe}
+    assert classes == set(TenancyClass)
+
+
+def test_an_agnostic_store_has_a_test_that_shows_why() -> None:
+    """``agnostic`` does not block multi-tenant mode, so each one needs its own proof below."""
+    agnostic = {n for n, d in STORE_TENANCY.items() if d.tenancy is TenancyClass.agnostic}
+    assert agnostic == {"collector_health", "tsa_nonce_store"}
+
+
+def test_the_nonce_store_keeps_nothing_of_a_caller(tmp_path: Path) -> None:
+    """A random number and a time: no capsule, run or subject to tell tenants apart by."""
+    from novafabric.trust.novaseal.nonce_store import NonceStore
+
+    NonceStore(tmp_path / "tsa_nonces.db").record_nonce(7)
+
+    with closing(sqlite3.connect(tmp_path / "tsa_nonces.db")) as conn:
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(nonces)")]
+    assert columns == ["nonce", "seen_at"]
+
+
+def test_the_collector_status_answers_nothing_of_a_caller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The route picks process figures out of the file, whatever else the file holds."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    health = tmp_path / "collector-health.json"
+    health.write_text(
+        json.dumps({"spool_lag": 3, "run_id": "blue-run", "last_heartbeat": "2026-01-01T00:00:00Z"})
+    )
+    monkeypatch.setenv("NOVA_COLLECTOR_HEALTH_FILE", str(health))
+    capsules = tmp_path / "runs"
+    capsules.mkdir()
+    token = "collector-token-0123456789abcdef"
+    app = create_app(token=token, capsule_dir=capsules, db_path=tmp_path / "registry.db")
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/infra/collector",
+            headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
+        )
+
+    assert response.json()["spool_lag"] == 3
+    assert "blue-run" not in response.text
+
+
+def test_log_records_of_two_senders_share_one_file(tmp_path: Path) -> None:
+    """The file is named by the run id the sender states, and by nothing about the sender."""
+    from novafabric.otel.logs_ingest import ingest_otlp_logs_body
+
+    for service in ("blue", "green"):
+        record = {
+            "attributes": [{"key": "novafabric.run_id", "value": {"stringValue": "run-1"}}]
+        }
+        resource = {"attributes": [{"key": "service.name", "value": {"stringValue": service}}]}
+        body = {"resourceLogs": [{"resource": resource, "scopeLogs": [{"logRecords": [record]}]}]}
+        ingest_otlp_logs_body(
+            json.dumps(body).encode(), "application/json", store_dir=tmp_path / "logs"
+        )
+
+    (stream,) = (tmp_path / "logs").rglob("*.jsonl")
+    services = [json.loads(line)["service_name"] for line in stream.read_text().splitlines()]
+    assert services == ["blue", "green"]
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +289,9 @@ def test_the_refusal_names_runs_cache_not_only_the_obvious_two() -> None:
         "workspace_store",
         "worm_locks",
         "object_store_files",
+        "export_dir",
+        "otlp_log_store",
+        "topology_snapshots",
     ],
 )
 def test_the_refusal_names_every_other_store_the_routes_read(name: str) -> None:

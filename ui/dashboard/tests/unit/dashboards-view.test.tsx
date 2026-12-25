@@ -215,7 +215,7 @@ describe('DashboardsView', () => {
 
   it('renders every reference — missing and refused ones as explained panels', async () => {
     renderView();
-    expect(await screen.findByText(/Incomplete: 2 of 3 referenced widgets/)).toBeInTheDocument();
+    expect(await screen.findByText(/Partial: 2 of 3 referenced widgets/)).toBeInTheDocument();
     const list = screen.getByRole('list', { name: 'Ops overview widgets' });
     const items = within(list).getAllByRole('listitem');
     expect(items).toHaveLength(3);

@@ -41,7 +41,7 @@ describe('the capsule that failed', () => {
     const run = screen.getByTestId('evidence-ref-failed-run');
     const link = within(run).getByRole('link', { name: 'Open the failed capsule: Capsule that failed run-failed' });
     expect(new URLSearchParams(link.getAttribute('href')!.split('?')[1]).get('run')).toBe('run-failed');
-    expect(within(run).queryByText('unverified')).toBeNull();
+    expect(within(run).queryByText('not verified')).toBeNull();
     expect(run).toHaveTextContent('as it is now; it may have changed since the alert');
     expect(run).toHaveTextContent('records that the seal check failed, not why');
 
@@ -57,7 +57,7 @@ describe('the capsule that failed', () => {
   it('warns when the manifest names a different run, and keeps that run unverified', () => {
     show(alert());
     expect(screen.getByTestId('evidence-ref-failed-run')).toHaveTextContent('named a different run, run-claimed');
-    expect(within(screen.getByTestId('evidence-ref-run')).getByText('unverified')).toBeInTheDocument();
+    expect(within(screen.getByTestId('evidence-ref-run')).getByText('not verified')).toBeInTheDocument();
   });
 
   it('does not warn when both are the same run', () => {

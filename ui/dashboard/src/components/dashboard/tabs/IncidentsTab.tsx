@@ -245,7 +245,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
       title="Incidents"
       subtitle="EU AI Act Art. 73 serious-incident records with a live reporting-deadline clock."
       cli={['nova incident open', 'nova incident list', 'nova incident status', 'nova incident export']}
-      help="The clock anchors to awareness (or occurrence). Deadlines: 15 days standard (Art.73(2)), 10 days for death (73(4)), 2 days for widespread/critical-infra (73(3)). Operational aid, not legal advice. Each row reads active (open or reported), closed, or unknown; closed does not say the problem was resolved. Rows kept after a failed refresh read stale, and a list the server did not return in full is marked incomplete. A status change (→ reported, → closed) is previewed and confirmed first, and cannot be undone. Triage (per row, experimental) opens a read-only panel: linked runs, a timeline, and copyable next commands; it runs nothing."
+      help="The clock anchors to awareness (or occurrence). Deadlines: 15 days standard (Art.73(2)), 10 days for death (73(4)), 2 days for widespread/critical-infra (73(3)). Operational aid, not legal advice. Each row reads active (open or reported), closed, or unknown; closed does not say the problem was resolved. Rows kept after a failed refresh read stale, and a list the server did not return in full is marked partial. A status change (→ reported, → closed) is previewed and confirmed first, and cannot be undone. Triage (per row, experimental) opens a read-only panel: linked runs, a timeline, and copyable next commands; it runs nothing."
       actions={
         <>
           <ActionButton onClick={load} variant="ghost" size="sm">Refresh</ActionButton>
@@ -281,7 +281,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--color-text-muted)]"
         >
           {stale && <DataStateBadge state="stale" />}
-          {incomplete && <DataStateBadge state="incomplete" />}
+          {incomplete && <DataStateBadge state="partial" />}
           <span>Active means open or reported. Closed does not say the problem was resolved.</span>
         </div>
       )}

@@ -25,7 +25,7 @@ const VERDICT_TONE: Record<RadarVerdict, BadgeTone> = {
 
 const VERDICT_HINT: Record<RadarVerdict, string> = {
   attested: 'sealed — every applicable guarantee met',
-  partial: 'sealed, no seal-integrity failure, but some guarantee is incomplete',
+  partial: 'sealed, no seal-integrity failure, but some guarantee is not fully met',
   critical: 'a seal-integrity guarantee (signature / log integrity) failed',
   unsealed: 'no signature guarantee — this capsule cannot be attested',
 };

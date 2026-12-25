@@ -39,11 +39,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Final
 
 from novafabric._capsule_fs import (
     CapsuleLinkError,
     CapsuleSpecialFileError,
     make_capsule_dir,
+    read_file_held_to_pin,
     replace_capsule_file,
 )
 
@@ -111,13 +113,16 @@ def _link_hash(seq: int, prev_hash: str, record_hash: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _read_record_lines(jsonl_path: Path) -> list[bytes]:
+_READING: Final[str] = "ledger verify"
+
+
+def _read_record_lines(capsule_dir: Path, stream_name: str) -> list[bytes]:
     """Return the as-written byte content of each non-empty line.
 
     Each returned element includes its trailing newline so the hash binds the
     exact on-disk bytes. A trailing empty final line (no content) is ignored.
     """
-    raw = jsonl_path.read_bytes()
+    raw = read_file_held_to_pin(capsule_dir, f"{stream_name}.jsonl", operation=_READING)
     if not raw:
         return []
     lines: list[bytes] = []
@@ -169,12 +174,15 @@ def build_chain(capsule_dir: Path, stream_name: str) -> list[ChainLink]:
     Raises :class:`FileNotFoundError` if the stream file does not exist. An
     empty stream yields an empty chain.
     """
-    jsonl_path = jsonl_path_for(capsule_dir, stream_name)
-    if not jsonl_path.exists():
-        raise FileNotFoundError(f"no evidence stream: {jsonl_path}")
+    try:
+        lines = _read_record_lines(capsule_dir, stream_name)
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            f"no evidence stream: {jsonl_path_for(capsule_dir, stream_name)}"
+        ) from None
     links: list[ChainLink] = []
     prev = ""
-    for seq, record_bytes in enumerate(_read_record_lines(jsonl_path)):
+    for seq, record_bytes in enumerate(lines):
         rec = _record_hash(record_bytes)
         link = _link_hash(seq, prev, rec)
         links.append(
@@ -203,9 +211,10 @@ def write_chain(capsule_dir: Path, stream_name: str) -> Path:
     return chain_path
 
 
-def _load_chain(chain_path: Path) -> list[ChainLink]:
+def _load_chain(capsule_dir: Path, stream_name: str) -> list[ChainLink]:
     """Parse a sidecar chain; :class:`ValueError` when it is not one."""
-    data = json.loads(chain_path.read_text())
+    rel = f"{LEDGER_DIRNAME}/{stream_name}.chain.json"
+    data = json.loads(read_file_held_to_pin(capsule_dir, rel, operation=_READING))
     if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
         raise ValueError("not a list of chain entries")
     try:
@@ -221,16 +230,13 @@ def verify_chain(capsule_dir: Path, stream_name: str) -> ChainVerdict:
     is absent (a missing chain is "not enrolled", handled one level up by the
     checkpoint verifier).
     """
-    jsonl_path = jsonl_path_for(capsule_dir, stream_name)
-    chain_path = chain_path_for(capsule_dir, stream_name)
-    if not jsonl_path.exists():
-        raise FileNotFoundError(f"no evidence stream: {jsonl_path}")
-    if not chain_path.exists():
-        raise FileNotFoundError(f"no sidecar chain: {chain_path}")
-
-    current = build_chain(capsule_dir, stream_name)
+    current = build_chain(capsule_dir, stream_name)  # FileNotFoundError without the stream
     try:
-        recorded = _load_chain(chain_path)
+        recorded = _load_chain(capsule_dir, stream_name)
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            f"no sidecar chain: {chain_path_for(capsule_dir, stream_name)}"
+        ) from None
     except (OSError, ValueError) as exc:
         return ChainVerdict(
             stream=stream_name,
@@ -239,7 +245,7 @@ def verify_chain(capsule_dir: Path, stream_name: str) -> ChainVerdict:
             seq_high=len(current) - 1,
             record_count=len(current),
             head_link_hash=current[-1].link_hash if current else "",
-            reasons=[f"sidecar chain {chain_path.name} is unreadable: {exc}"],
+            reasons=[f"sidecar chain {stream_name}.chain.json is unreadable: {exc}"],
         )
 
     recorded_count = len(recorded)

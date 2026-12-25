@@ -13,13 +13,18 @@ its bucket restores nothing.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 from typing import Optional
 
+from novafabric._capsule_fs import read_at_most
 from novafabric._decode_error import without_document
-from novafabric.backup._archive import open_set
+from novafabric.backup._archive import (
+    ManifestLimitError,
+    load_manifest_json,
+    manifest_limits,
+    open_set,
+)
 from novafabric.backup.models import (
     RestoreResult,
     RestoreStepResult,
@@ -211,16 +216,24 @@ def restore_manifest_backup(
 # ---------------------------------------------------------------------------
 
 def _read_listing(set_path: Path) -> ObjectStoreListing:
+    most, most_values = manifest_limits(set_path.stat().st_size)
     with open_set(set_path) as tar:
+        size = tar.getmember(OBJECT_STORE_MANIFEST_NAME).size
         fh = tar.extractfile(OBJECT_STORE_MANIFEST_NAME)
         if fh is None:
             raise RestoreError(
                 f"manifest-only set has no {OBJECT_STORE_MANIFEST_NAME} member"
             )
         with fh:
-            raw = fh.read()
+            raw = read_at_most(fh, size, most)
+    if len(raw) > most:
+        raise RestoreError(f"{OBJECT_STORE_MANIFEST_NAME} is larger than {most} bytes")
     try:
-        return ObjectStoreListing.model_validate(json.loads(raw))
+        return ObjectStoreListing.model_validate(
+            load_manifest_json(raw, most_values, OBJECT_STORE_MANIFEST_NAME)
+        )
+    except ManifestLimitError as exc:
+        raise RestoreError(str(exc)) from None
     except (ValueError, RecursionError) as exc:
         # JSONDecodeError, UnicodeDecodeError and pydantic's ValidationError are
         # ValueErrors; each used to escape as a traceback.

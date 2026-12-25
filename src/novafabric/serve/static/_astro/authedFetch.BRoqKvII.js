@@ -1,0 +1,1 @@
+import{D as e,M as t,S as n,vt as r}from"./featureGate.GzdhHvsH.js";async function i(i,a){let{token:o,base:s}=e();if(!o)throw new n(401,`no token configured — connect first`);let c=await fetch(`${s}${i}`,r(o,a));if(c.status===401)throw await t(o,s);return c}export{i as t};

@@ -1,7 +1,7 @@
 /**
  * Issue #276 — "Open incident from this alert". The alert triage panel's one write:
  * it opens the Incidents tab's form in a dialog, with the alert's claimed run prefilled
- * and marked unverified. Alerts get no acknowledge / silence / assign action. The action
+ * and marked not verified. Alerts get no acknowledge / silence / assign action. The action
  * is disabled with the reason when the credential lacks the scope, and replaced by the
  * "not available here" state when the server does not serve incidents.
  */
@@ -52,7 +52,7 @@ function setup(over: Partial<Parameters<typeof OpenIncidentFromAlert>[0]> = {}) 
 const opener = () => screen.getByRole('button', { name: 'Open incident from this alert…' });
 
 describe('Open incident from this alert', () => {
-  it('opens the incident form in a dialog with the claimed run prefilled and marked unverified', async () => {
+  it('opens the incident form in a dialog with the claimed run prefilled and marked not verified', async () => {
     const user = userEvent.setup();
     const { submit } = setup();
     await waitFor(() => expect(opener()).toBeEnabled());
@@ -64,8 +64,8 @@ describe('Open incident from this alert', () => {
     expect(within(dialog).getByLabelText('Title')).toHaveValue('Alert ops.seal.verify_failed');
     const run = within(dialog).getByLabelText('Linked run id (optional)');
     expect(run).toHaveValue('run-1');
-    const note = within(dialog).getByRole('note', { name: 'Unverified run claim' });
-    expect(within(note).getByText('unverified')).toBeTruthy();
+    const note = within(dialog).getByRole('note', { name: 'Run claim, not verified' });
+    expect(within(note).getByText('not verified')).toBeTruthy();
     expect(note.textContent).toMatch(/does not vouch for/);
     expect(run).toHaveAttribute('aria-describedby', note.id);
 
@@ -105,7 +105,7 @@ describe('Open incident from this alert', () => {
     await user.click(opener());
     const dialog = screen.getByRole('dialog');
     await user.clear(within(dialog).getByLabelText('Linked run id (optional)'));
-    expect(within(dialog).queryByRole('note', { name: 'Unverified run claim' })).toBeNull();
+    expect(within(dialog).queryByRole('note', { name: 'Run claim, not verified' })).toBeNull();
     await user.type(within(dialog).getByLabelText('Classification'), 'x');
     await user.click(within(dialog).getByRole('button', { name: 'Open incident' }));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
@@ -146,7 +146,7 @@ describe('Open incident from this alert', () => {
     await user.click(opener());
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByLabelText('Linked run id (optional)')).toHaveValue('');
-    expect(within(dialog).queryByRole('note', { name: 'Unverified run claim' })).toBeNull();
+    expect(within(dialog).queryByRole('note', { name: 'Run claim, not verified' })).toBeNull();
   });
 
   it('is disabled, with the reason, when the credential lacks the scope', async () => {

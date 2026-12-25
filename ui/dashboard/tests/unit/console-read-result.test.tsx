@@ -173,8 +173,8 @@ describe('readOperationOf and readParams', () => {
 describe('READ_OPERATIONS, the table of commands the server can run', () => {
   const entries = Object.entries(READ_OPERATIONS);
 
-  it('holds the fourteen operations of the server', () => {
-    expect(entries).toHaveLength(14);
+  it('holds every operation of the server', () => {
+    expect(entries).toHaveLength(25);
   });
 
   it.each(entries)('%s: a form exists and the slug is the one the server derives', (name, entry) => {

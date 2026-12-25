@@ -64,6 +64,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Final
@@ -204,6 +205,31 @@ TOOL_CONTENT_KEYS: Final[frozenset[str]] = frozenset(
 
 #: A sender that flattens a payload puts its members under ``<key>.<member>``.
 _TOOL_CONTENT_PREFIXES: Final[tuple[str, ...]] = tuple(f"{key}." for key in TOOL_CONTENT_KEYS)
+
+#: What stands in a recorded attribute name for an e-mail address, a UUID and a run of
+#: hex digits.
+MASKED_ADDRESS: Final[str] = "[REDACTED:email]"
+MASKED_UUID: Final[str] = "[REDACTED:uuid]"
+MASKED_HEX: Final[str] = "[REDACTED:hex]"
+
+#: An e-mail address of ASCII characters, with any further address joined to it by
+#: characters an address may hold (``a@x.org_b@y.org``). The part before the first
+#: ``@`` is tried only from its first character, so the search takes time in
+#: proportion to the name.
+_DOMAIN: Final = r"(?:[A-Za-z0-9-]++\.)+[A-Za-z]{2,}"
+_ADDRESS: Final = re.compile(
+    r"(?<![A-Za-z0-9._%+'-])[A-Za-z0-9._%+'-]++@" + _DOMAIN
+    + r"(?:[A-Za-z0-9._%+'-]*+@" + _DOMAIN + r")*"
+)
+
+#: A UUID in its hyphenated form, with no letter or digit beside it.
+_UUID: Final = re.compile(
+    r"(?<![A-Za-z0-9])[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}(?![A-Za-z0-9])"
+)
+
+#: A whole run of letters and digits that is 16 or more hex digits. It is tried only
+#: from the start of a run, so the search takes time in proportion to the name.
+_HEX_RUN: Final = re.compile(r"(?<![A-Za-z0-9])[0-9A-Fa-f]{16,}+(?![A-Za-z0-9])")
 
 #: What :func:`describe` keeps of the shape of an :func:`is_tool_content` value.
 _SIZE_KEYS: Final[tuple[str, ...]] = ("type", "count", "chars", "encoding")
@@ -407,6 +433,48 @@ def _is_short_structural(value: Any) -> bool:
             for v in value
         )
     return False
+
+
+def _masked_hex(run: re.Match[str]) -> str:
+    # Digits alone are a count or a time, and the letters a-f alone can be words.
+    text = run[0]
+    return text if text.isdecimal() or text.isalpha() else MASKED_HEX
+
+
+def _identifiers_masked(text: str) -> str:
+    if "@" in text:
+        text = _ADDRESS.sub(MASKED_ADDRESS, text)
+    return _HEX_RUN.sub(_masked_hex, _UUID.sub(MASKED_UUID, text))
+
+
+def without_identifiers(name: str, scan: NameScan) -> str:
+    """An attribute *name* with each identifier in it replaced by a mark.
+
+    A name is recorded where its value is not, and a sender that flattens a mapping
+    writes the mapping's keys into names. Replaced are an e-mail address
+    (:data:`MASKED_ADDRESS`), a UUID (:data:`MASKED_UUID`) and a run of 16 or more hex
+    digits that holds both a digit and a letter (:data:`MASKED_HEX`). A token of mixed
+    letters and digits that is not hex reads like a camel-case name and is left to the
+    secret search. A dot is legal before the ``@``, so dotted words before an address
+    are masked with it. A tool payload prefix is kept.
+
+    A name with an identifier is searched for secrets first, by *scan*: a mark in the
+    middle of a secret would cut the rest of it off from what gives it away. A name that
+    *scan* does not read is withheld, and one where the search leaves a part of an
+    address is replaced whole. A name with no identifier is returned as it is.
+    """
+    head = next((p for p in _TOOL_CONTENT_PREFIXES if name.startswith(p)), "")
+    rest = name[len(head) :]
+    masked = _identifiers_masked(rest)
+    if masked == rest:
+        return name
+    safe = scan.redact(rest)
+    if safe is None:
+        return head + withheld_name(rest)
+    if safe == rest:
+        return head + masked
+    masked = _identifiers_masked(safe)
+    return head + ("[REDACTED]" if "@" in masked else masked)
 
 
 def is_tool_content(key: str) -> bool:

@@ -121,9 +121,12 @@ _RESPONSES: Final[dict[str, dict[str, Any]]] = {
         _ENVELOPE,
     ),
     "Unavailable": _refusal(
-        "The server cannot answer now: it is busy, or the registry or the capsule store "
-        "did not answer or cannot be written. `Retry-After` is present when the server knows "
-        "how long to wait.",
+        "The server cannot answer now: it is busy, the registry or the capsule store "
+        "did not answer or cannot be written, or the audit log cannot take the record of "
+        "the call (`audit_unavailable`, nothing was done); or a new credential's record was "
+        "lost, and it was withdrawn (`credential_withdrawn`) or is still live "
+        "(`credential_not_withdrawn`, named in `details`). `Retry-After` is present when "
+        "the server knows how long to wait.",
         _ENVELOPE,
         headers={
             "Retry-After": _RETRY_AFTER,

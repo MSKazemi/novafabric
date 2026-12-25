@@ -276,7 +276,7 @@ export function alertTriage(row: AlertRow): TriageModel {
   if (claimedId) {
     timeline.push({
       at: null,
-      text: `Its own capsule.yaml names run ${claimedId} — unverified: the failed seal does not vouch for that manifest.`,
+      text: `Its own capsule.yaml names run ${claimedId} — not verified: the failed seal does not vouch for that manifest.`,
     });
   }
   if (row.first_divergence) {
@@ -308,7 +308,7 @@ export function alertTriage(row: AlertRow): TriageModel {
   let noRunHint: string | null = null;
   if (noRun) {
     noRunHint = isSeal
-      ? `The subject ${row.subject} names the seal's capsule id — a digest of the signed payload, not a run id — so no run is guessed from it. Seal alerts raised by this version record the failed capsule's directory and the run its manifest claims (unverified); older alerts record neither.`
+      ? `The subject ${row.subject} names the seal's capsule id — a digest of the signed payload, not a run id — so no run is guessed from it. Seal alerts raised by this version record the failed capsule's directory and the run its manifest claims (not verified); older alerts record neither.`
       : 'This alert type is about a system condition, not one run.';
   }
 

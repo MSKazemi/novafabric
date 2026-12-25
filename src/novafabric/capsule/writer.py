@@ -35,6 +35,7 @@ from typing import Any
 from opentelemetry import trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
+from novafabric._capsule_fs import read_manifest_text
 from novafabric.capsule._atomic import atomic_replace, fsync_dir, write_text_fsync
 from novafabric.capsule.edge_typer import resolve_edge_type
 from novafabric.capsule.env_contract import CapsuleEnvConfig, read_env
@@ -276,7 +277,7 @@ class ParentCapsuleTracker:
         self._manifest_path = capsule_dir / "capsule.json"
 
     def _read_manifest(self) -> dict[str, Any]:
-        result: dict[str, Any] = json.loads(self._manifest_path.read_text(encoding="utf-8"))
+        result: dict[str, Any] = json.loads(read_manifest_text(self._manifest_path))
         return result
 
     def _write_manifest_atomic(self, manifest: dict[str, Any]) -> None:

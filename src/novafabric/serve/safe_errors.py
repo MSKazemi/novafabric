@@ -18,7 +18,8 @@ The log line is redacted with the support-bundle ruleset
 (:func:`novafabric.support_bundle._redact.redact_line`): a password in a URL's
 userinfo or a libpq ``password=``, ``token=``/``ticket=`` query values, bearer
 and basic credentials and other known credential shapes are masked in the
-message and in every line of the formatted traceback. Of a text over
+message and in every line of the formatted traceback. A PEM private-key block is
+masked as one block, over all its lines. Of a text over
 :data:`MAX_REDACTED_CHARS` only the first and last whole lines are logged.
 """
 
@@ -43,33 +44,44 @@ def _reference() -> str:
 
 
 def _redact(text: str) -> str:
-    from novafabric.support_bundle._redact import redact_line
+    from novafabric.support_bundle._redact import redact_line, redact_private_key_blocks
 
-    return "\n".join(redact_line(line) for line in _cut_at_lines(text).splitlines())
+    # A line of a key body looks like any other base64, so the block is masked before the
+    # line rules. Each kept part on its own: one that starts inside a key is read from its
+    # start, and one that ends inside a key is masked to its end.
+    return "\n".join(
+        redact_line(line)
+        for part in _cut_at_lines(text)
+        for line in redact_private_key_blocks(part).splitlines()
+    )
 
 
-def _cut_at_lines(text: str) -> str:
-    """*text*, or the whole lines of its start and end that fit :data:`MAX_REDACTED_CHARS`.
+def _cut_at_lines(text: str) -> list[str]:
+    """*text*, or the whole lines of its start and end that fit :data:`MAX_REDACTED_CHARS`
+    with a note between them of what was left out.
 
     Redaction goes line by line, so a line is kept whole or left out whole: a part of one
     could hold the start of a secret without what marks it as one.
     """
     if len(text) <= MAX_REDACTED_CHARS:
-        return text
+        return [text]
     half = MAX_REDACTED_CHARS // 2
     start = text.rfind("\n", 0, half) + 1
     end = text.find("\n", len(text) - half) + 1 or len(text)
-    return f"{text[:start]}[{end - start:,} characters left out]\n{text[end:]}"
+    return [text[:start], f"[{end - start:,} characters left out]", text[end:]]
 
 
 def redacted_exception_text(exc: BaseException) -> str:
     """*exc* formatted as a traceback (with its chained causes), every line redacted.
 
-    A long one is cut (:func:`_cut_at_lines`) and then ends with the type of *exc*.
+    A long one is cut (:func:`_cut_at_lines`). After a cut, and where a private key is
+    named (a block with no end is masked up to the end of the text), it ends with the
+    type of *exc*.
     """
     formatted = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     redacted = _redact(formatted.rstrip("\n"))
-    if len(formatted) > MAX_REDACTED_CHARS:  # the line that names the type may be left out
+    # Either may take out the line that names the type.
+    if len(formatted) > MAX_REDACTED_CHARS or "PRIVATE KEY" in formatted:
         redacted += f"\nexception type: {type(exc).__qualname__}"
     return redacted
 

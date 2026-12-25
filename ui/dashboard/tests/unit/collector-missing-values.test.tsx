@@ -26,9 +26,9 @@ describe.each([
   ['Infra collector card', () => <CollectorCard />],
   ['Storage tab collector section', () => <StorageTab />],
 ])('%s', (_name, view) => {
-  it('shows a spool lag nobody reported as not available, never as 0', async () => {
+  it('shows a spool lag nobody reported as unknown, never as 0', async () => {
     render(view());
     const label = await screen.findByText(/^Spool lag:?$/);
-    expect(label.parentElement?.textContent).toMatch(/^Spool lag:?(N\/A|—)$/);
+    expect(label.parentElement?.textContent).toMatch(/^Spool lag:?(unknown|—)$/);
   });
 });

@@ -60,7 +60,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from novafabric._capsule_fs import CapsuleEntryError, copy_capsule_tree, open_capsule_file
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    copy_capsule_tree,
+    open_capsule_file,
+    resolve_capsule_root,
+)
 from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_REASON,
     holds_unredacted_streams,
@@ -354,6 +359,11 @@ def note_seal_limits(capsule_dir: Path, excluded: Sequence[ExcludedFile], *, run
         add_export_note(f"{run}: {PRE_DIGEST_SEAL_NOTE}")
 
 
+def _run_name(capsule_dir: Path) -> str:
+    """The directory name of the run, also when *capsule_dir* is an alias of it."""
+    return resolve_capsule_root(capsule_dir, operation=_OPERATION).name
+
+
 @contextmanager
 def sealed_view(capsule_dir: Path) -> Iterator[Path]:
     """The capsule as its seal covers it: refuse a broken seal, hide what it omits.
@@ -367,7 +377,7 @@ def sealed_view(capsule_dir: Path) -> Iterator[Path]:
         return
     seal_is_valid_or_refuse(capsule_dir)
     excluded = files_outside_seal(capsule_dir)
-    note_seal_limits(capsule_dir, excluded, run=capsule_dir.resolve().name)
+    note_seal_limits(capsule_dir, excluded, run=_run_name(capsule_dir))
     with _without(capsule_dir, [item.path for item in excluded]) as view:
         yield view
 
@@ -379,7 +389,7 @@ def _without(capsule_dir: Path, names: Sequence[str]) -> Iterator[Path]:
         yield capsule_dir
         return
     with tempfile.TemporaryDirectory(prefix="nova-sealed-") as raw:
-        source = capsule_dir.resolve()
+        source = resolve_capsule_root(capsule_dir, operation=_OPERATION)
         view = Path(raw) / source.name
         copy_capsule_tree(source, view, operation=_OPERATION, skip=frozenset(names))
         yield view
@@ -437,7 +447,7 @@ def report_view(capsule_dir: Path) -> Iterator[tuple[Path, ReportSeal]]:
         unverified = "; values read from this capsule are unverifiable" if seal.broken else ""
         names = f" {named_files(added)}" if seal.status == "not_covered" and added else ""
         add_export_note(
-            f"{capsule_dir.resolve().name}: seal_status {seal.status} ({seal.reason})"
+            f"{_run_name(capsule_dir)}: seal_status {seal.status} ({seal.reason})"
             f"{names}{unverified}"
         )
     view = _without(capsule_dir, [name for name in added if (capsule_dir / name).is_file()])

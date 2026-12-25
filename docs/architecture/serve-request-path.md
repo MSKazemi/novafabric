@@ -2,7 +2,7 @@
 
 [Architecture, as built](README.md) › `nova serve` request path
 
-> Verified against code on 2026-11-27; the request path, browser and ticket sections were updated on 2026-12-24.
+> Verified against code on 2026-11-27; the request path, browser and ticket sections were updated on 2026-12-24, and the run-directory section on 2026-12-25.
 
 `nova serve` is the local dashboard and its `/api/*` routes. This page follows
 one HTTP request from the socket to the handler and names every place it can be
@@ -176,6 +176,16 @@ Capsule files themselves are read through `novafabric._capsule_fs`: the file
 route opens with `O_NOFOLLOW` on every path component (404 on a link), and
 `_resolve_capsule` refuses (403) a capsule with a link at its top level.
 
+A run that `_resolve_capsule` finds is held for the rest of the request (works
+today; `serve/capsule_access.py:hold_capsule`, and the `hold_run_directories`
+middleware). Later reads through `_capsule_fs` refuse another directory under
+that name, and the answer is **409** when the directory was replaced, removed or
+made a link before the handler returned. A change inside it is not a
+replacement. A route that writes can answer 409 after it wrote. The RO-Crate and
+evidence exports, ledger status, run lineage, AI-BOM generation and the routes
+that take a run as `capsule_path` hold it too; the evidence cart export is not
+held this way.
+
 A relative path is taken relative to the first root of its kind:
 `$NOVAFABRIC_HOME` for reads, `$NOVAFABRIC_HOME/exports` for writes. The write
 roots leave out the rest of `$NOVAFABRIC_HOME` on purpose, because it holds
@@ -209,8 +219,8 @@ Each store behind the `serve` and `server` routes declares one of three classes 
 | Class | Stores |
 |---|---|
 | `aware` (can answer "only tenant X's rows") | `metadata_store`, `evidence_fabric`, `cost_store`, `object_capsule_store` |
-| `agnostic` (isolated by the deployment) | none today |
-| `unsafe` (would mix tenants) | `capsule_dir`, `object_store_files`, `runs_cache`, `knowledge_graph`, `lineage_store`, `audit_log`, `events_log`, `dashboard_audit_log`, `issued_tokens`, `asset_registry`, `asset_labels`, `protected_labels`, `annotation_queues`, `score_configs`, `price_catalog`, `sessions`, `incident_store`, `hold_ledger`, `erasure_queue`, `redaction_subject_index`, `tool_permission_index`, `kg_review_queue`, `kg_alias_table`, `saved_views`, `dashboards`, `topology_store`, `score_store`, `evidence_bundle_dir`, `promotion_bundle_store`, `sigstore_bundle_store`, `api_key_store`, `promotion_policy_store`, `role_assignments`, `content_index`, `query_row_cache`, `backup_sets`, `ratchet_state`, `seal_log`, `kg_ingest_tracker`, `replay_results`, `worm_locks`, `otlp_resend_index`, `dek_store`, `s3_capsule_store`, `workspace_store`, `scim_store`, `offline_token_audit`, `token_revocations`, `replay_jobs`, `webhook_store`, `usage_ledger` |
+| `agnostic` (holds nothing of any caller, or isolated by the deployment) | `tsa_nonce_store`, `collector_health` |
+| `unsafe` (would mix tenants) | `capsule_dir`, `object_store_files`, `runs_cache`, `knowledge_graph`, `lineage_store`, `audit_log`, `events_log`, `dashboard_audit_log`, `issued_tokens`, `asset_registry`, `asset_labels`, `protected_labels`, `annotation_queues`, `score_configs`, `price_catalog`, `sessions`, `incident_store`, `hold_ledger`, `erasure_queue`, `redaction_subject_index`, `tool_permission_index`, `kg_review_queue`, `kg_alias_table`, `saved_views`, `dashboards`, `topology_store`, `score_store`, `evidence_bundle_dir`, `promotion_bundle_store`, `sigstore_bundle_store`, `api_key_store`, `promotion_policy_store`, `role_assignments`, `content_index`, `query_row_cache`, `backup_sets`, `ratchet_state`, `seal_log`, `kg_ingest_tracker`, `replay_results`, `worm_locks`, `otlp_resend_index`, `dek_store`, `topology_snapshots`, `export_dir`, `otlp_log_store`, `s3_capsule_store`, `workspace_store`, `scim_store`, `offline_token_audit`, `token_revocations`, `replay_jobs`, `webhook_store`, `usage_ledger` |
 
 The last stores in the list include ones that only `nova server` routes use. That
 server does not read `NOVAFABRIC_SERVE_TENANCY`; it is single-tenant. A test fails

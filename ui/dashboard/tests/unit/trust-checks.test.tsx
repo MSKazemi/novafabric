@@ -312,7 +312,7 @@ describe('shareable verification summary', () => {
     expect(lines[0]).toBe('NovaFabric verification summary');
     expect(lines[1]).toBe('Verdict: Every check passed.');
     expect(text).toContain('Run: R1');
-    expect(text).toMatch(/^Capsule id \(as recorded in \.seal\/log-entry\.json, unverified; see the capsule_id check\): c0ffee$/m);
+    expect(text).toMatch(/^Capsule id \(as recorded in \.seal\/log-entry\.json, not verified; see the capsule_id check\): c0ffee$/m);
     expect(text).toContain('Checks: 14 passed, 0 failed, 0 not established, 0 not applicable.');
     expect(summaryRows(text)).toHaveLength(CHECK_IDS.length);
     expect(summaryRows(text).every(l => l.endsWith(': Passed'))).toBe(true);

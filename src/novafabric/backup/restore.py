@@ -67,7 +67,7 @@ import sqlite3
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Iterator, Optional, Sequence, Union
 
@@ -1625,10 +1625,22 @@ def _replay_crypto_shreds(
         own = _own_receipt_ref(owner)
         if own is not None and owner.get("reason") != _ALREADY_SHREDDED:
             owners.setdefault(Path(own).name, []).append(owner)
-    #: Subjects whose key was kept, until another record shows that it was destroyed.
-    newer: set[str] = set()
+    #: Subjects whose key was kept, until another record shows that it was destroyed:
+    #: ``(dek_hex, created_at, item_id, record_id)``.
+    newer: dict[str, tuple[object, object, str, object]] = {}
+    #: The subject of the receipt of each replayed record, by record id.
+    subject_of: dict[str, str] = {}
+    #: ``(record id of the shred, swept_at, item_id)`` of the repeats. One is written by a sweep
+    #: that finds the subject's key already destroyed: for the next capsule it covers, or later
+    #: with a late receipt. A record with its own receipt name shows no such thing: up to v0.122.0
+    #: a sweep wrote one for any receipt of that name, also while the subject had a key.
+    found_gone: list[tuple[str, object, str]] = []
     unclear: dict[str, str] = {}
     unresolved: list[str] = []
+    #: Items whose receipt, from the present home, names no key of the restored store.
+    unnamed: list[str] = []
+    #: ``(subject_id, fingerprint)`` of the keys that this replay destroyed.
+    gone: set[tuple[str, str]] = set()
     held: list[str] = []
     destroy_errors: list[str] = []
     hold_ids: Optional[list[str]] = None
@@ -1637,18 +1649,40 @@ def _replay_crypto_shreds(
             noop += 1  # nothing was ever shredded for this record
             continue
         if record.get("reason") == _ALREADY_SHREDDED and _own_receipt_ref(record) is None:
-            if _is_repeat(record, owners, home):
+            repeated = _shreds_repeated_by(record, owners, home)
+            if repeated:
                 repeats += 1  # the record that owns the receipt is replayed itself
+                found_gone.extend(
+                    (owner, record.get("swept_at"), str(record.get("item_id")))
+                    for owner in repeated
+                )
                 continue
         receipt = _shred_receipt(record, home)
+        moved = receipt is None
+        if moved:
+            receipt = _receipt_of_a_moved_home(record, home, owners)
         if receipt is None:
             unresolved.append(str(record.get("record_id") or record.get("item_id")))
             continue
         subject_id = str(receipt["subject_id"])
+        subject_of[str(record.get("record_id"))] = subject_id
         try:
             key = _dek_row(dek_db, subject_id)
         except sqlite3.Error:  # must not count as "already absent"
             destroy_errors.append(f"{record.get('item_id')}: DEK store unreadable")
+            continue
+        # That receipt is taken on its contents alone, so it must show which key it is of.
+        if moved and not (
+            (subject_id, str(receipt.get("dek_fingerprint"))) in gone
+            if key is None
+            else _carries_fingerprint(receipt, key[0])
+        ):
+            unnamed.append(str(record.get("item_id")))
+            if key is not None:
+                replayed.kept(
+                    subject_id, key[0], "cannot_be_told", str(record.get("item_id")),
+                    record_id=record.get("record_id"),
+                )
             continue
         if key is not None:
             item_id, record_id = str(record.get("item_id")), record.get("record_id")
@@ -1660,7 +1694,7 @@ def _replay_crypto_shreds(
                 )
                 continue
             if not shredded:
-                newer.add(subject_id)
+                newer[subject_id] = (key[0], key[1], item_id, record_id)
                 replayed.kept(subject_id, key[0], "newer_key", item_id, record_id=record_id)
                 continue
             if hold_ids is None:
@@ -1680,7 +1714,10 @@ def _replay_crypto_shreds(
                 destroy_errors.append(f"{record.get('item_id')}: {error}")
                 continue
             re_shredded += 1
-            newer.discard(subject_id)
+            fingerprint = _fingerprint_of(key[0])
+            if fingerprint is not None:
+                gone.add((subject_id, fingerprint))
+            newer.pop(subject_id, None)
             unclear.pop(subject_id, None)
         else:
             absent += 1
@@ -1718,7 +1755,7 @@ def _replay_crypto_shreds(
                 continue
             erased_again += 1
             if isinstance(name_in_store, str):
-                newer.discard(name_in_store)
+                newer.pop(name_in_store, None)
                 unclear.pop(name_in_store, None)
         damaged = sum(not isinstance(dek_hex, str) for _, dek_hex, _ in stored)
         if damaged:
@@ -1732,15 +1769,30 @@ def _replay_crypto_shreds(
             if nameless:
                 destroy_errors.append(_unreadable_keys(nameless))
 
+    # A sweep that found no key after this one was made means that it was destroyed, by a
+    # shred that the logs do not hold: it is not to be reported as newer. Judged last, when
+    # the shreds and erasures that the logs do hold have been repeated.
+    denied: dict[str, str] = {}
+    for named_by, swept_at, item_id in found_gone:
+        gone_subject = subject_of.get(named_by)
+        if gone_subject is None or gone_subject not in newer:
+            continue
+        kept_hex, created_at, kept_item, kept_record = newer[gone_subject]
+        if _not_before(swept_at, str(created_at)):
+            denied[gone_subject] = item_id
+            replayed.kept(
+                gone_subject, kept_hex, "cannot_be_told", kept_item, record_id=kept_record
+            )
+
     detail = (
         f"{len(records)} applied crypto-shred record(s): {absent} already absent, "
         f"{re_shredded} resurrected DEK(s) re-destroyed, {noop} no-DEK no-op(s)"
     )
     if repeats:
         detail += f"; {repeats} further record(s) of the same shred"
-    newer.difference_update(unclear)
-    if newer:
-        detail += f"; {len(newer)} newer key(s) kept, made after the shred"
+    kept_newer = newer.keys() - unclear.keys() - denied.keys()
+    if kept_newer:
+        detail += f"; {len(kept_newer)} newer key(s) kept, made after the shred"
     if fingerprints or unfingerprinted:
         detail += erasure_note.replace(
             " erasure fingerprint(s)",
@@ -1788,14 +1840,38 @@ def _replay_crypto_shreds(
                 f"See {UNCLEAR_KEY_DOC}"
             ),
         )
-    if unresolved:
+    if denied:
         return RestoreStepResult(
             name=name,
             ok=False,
             detail=(
-                f"{detail}; {len(unresolved)} record(s) unresolvable "
-                f"(no readable erasure receipt: {', '.join(unresolved)}) — "
-                "shred preservation cannot be proven, restore failed"
+                f"{detail}; a sweep recorded for item(s) {', '.join(denied.values())} found no "
+                "key although the key kept here was made before it: a shred may be missing from "
+                "the logs. The key was kept, restore failed. Do not use the restored home until "
+                f"you have decided about the key. See {UNCLEAR_KEY_DOC}"
+            ),
+        )
+    if unresolved or unnamed:
+        why = []
+        if unresolved:
+            why.append(
+                f"{len(unresolved)} record(s) unresolvable "
+                f"(no readable erasure receipt: {', '.join(unresolved)})"
+            )
+        if unnamed:
+            why.append(
+                f"the receipt read from the present home does not name a key of the restored "
+                f"store for item(s) {', '.join(unnamed)}"
+            )
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"{detail}; {'; '.join(why)} — shred preservation cannot be proven, restore "
+                f"failed. The restored home {home} may still hold the key(s): do not use it. "
+                "If the deployment home was moved, copy the receipts from the evidence/erasure/ "
+                "of the home that ran the sweep, and from no other, into "
+                f"{home / 'evidence' / 'erasure'} and restore again. See {MISSING_RECEIPT_DOC}"
             ),
         )
     return RestoreStepResult(name=name, ok=True, detail=detail)
@@ -3293,6 +3369,10 @@ def _subjects_with_fingerprints(
 CHAIN_BREAK_DOC = "docs/ops/backup-restore.md#decision-log-chain-breaks"
 #: The same for a key that may be the shredded one or a newer one.
 UNCLEAR_KEY_DOC = "docs/ops/backup-restore.md#a-key-that-cannot-be-told-from-a-newer-one"
+#: How far apart the record and the receipt of one shred can be.
+_SAME_SHRED = timedelta(minutes=5)
+#: And for a shred whose receipt the restore cannot read.
+MISSING_RECEIPT_DOC = "docs/ops/backup-restore.md#a-shred-whose-receipt-is-not-found"
 
 _CHAIN_ERROR_LINE_RE = re.compile(r"^line (\d+): (.*)$", re.DOTALL)
 
@@ -3369,28 +3449,35 @@ def _own_receipt_names(record: dict[str, object]) -> list[str]:
     return names
 
 
-def _is_repeat(
+def _shreds_repeated_by(
     record: dict[str, object], owners: dict[str, list[dict[str, object]]], home: Path
-) -> bool:
-    """Whether *record* names the receipt of one of *owners*, which is replayed itself.
+) -> list[str]:
+    """Record ids of the shreds in *owners* whose receipt *record* names; each is replayed itself.
 
-    By the same path. Or, because the home can have been moved between the two records, by
-    the same file name, when the receipt found there says what the owner's says: the shred
-    of the owner's capsule and of the same subject.
+    By the same path: a sweep that shreds a subject over several capsules logs one path for
+    all of them. Another path counts only for a receipt named after the owner's record
+    (:func:`shred_receipt_name`), as a late receipt is, and only when both receipts say the
+    same. A capsule's name can be in two deployments, so the receipt of that name at another
+    path can be of another shred.
     """
     ref = record.get("erasure_receipt_ref")
     if not isinstance(ref, str):
-        return False
+        return []
+    repeated: list[str] = []
     for owner in owners.get(Path(ref).name, []):
-        if owner.get("erasure_receipt_ref") == ref:
-            return True
-        found, theirs = _read_receipt(Path(ref), home), _shred_receipt(owner, home)
-        if found is None or theirs is None or found["subject_id"] != theirs["subject_id"]:
-            continue
-        capsules = found.get("capsule_ids_affected")
-        if isinstance(capsules, list) and owner.get("item_id") in capsules:
-            return True
-    return False
+        record_id = str(owner.get("record_id"))
+        if owner.get("erasure_receipt_ref") != ref:
+            if Path(ref).name != shred_receipt_name(record_id):
+                continue
+            found = _read_receipt(Path(ref), home) or _read_present_receipt(Path(ref), home)
+            theirs = _shred_receipt(owner, home) or _receipt_of_a_moved_home(owner, home, owners)
+            if found is None or theirs is None or found["subject_id"] != theirs["subject_id"]:
+                continue
+            capsules = found.get("capsule_ids_affected")
+            if not (isinstance(capsules, list) and owner.get("item_id") in capsules):
+                continue
+        repeated.append(record_id)
+    return repeated
 
 
 def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, object]]:
@@ -3402,7 +3489,7 @@ def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, 
     ``pii.erasure_queue``), or after the record itself
     (:func:`_own_receipt_names`). The log records an absolute path; when nothing is
     there (another machine, another home) the same name is read from the restored
-    home's ``evidence/erasure/``.
+    home's ``evidence/erasure/``; :func:`_receipt_of_a_moved_home` looks further.
     """
     receipt_ref = _own_receipt_ref(record)
     return None if receipt_ref is None else _read_receipt(Path(receipt_ref), home)
@@ -3425,9 +3512,84 @@ def _read_receipt(logged: Path, home: Path) -> Optional[dict[str, object]]:
     return receipt if isinstance(subject, str) and subject else None
 
 
+def _read_present_receipt(logged: Path, home: Path) -> Optional[dict[str, object]]:
+    """The receipt of that name in the deployment's present home, after the home was moved.
+
+    Only when neither the logged path nor the restored *home* has a file of that name: one
+    that is there and was refused is not passed over.
+    """
+    from novafabric._paths import nova_home  # noqa: PLC0415
+
+    if os.path.lexists(logged) or os.path.lexists(home / "evidence" / "erasure" / logged.name):
+        return None
+    return _read_receipt(logged, nova_home())
+
+
+def _written_with(receipt: dict[str, object], shred: dict[str, object]) -> bool:
+    """Whether the times allow *receipt* to be the one of the shred recorded in *shred*.
+
+    One shred writes both within moments, on one clock.
+    """
+    try:
+        apart = datetime.fromisoformat(str(receipt.get("erased_at"))) - (
+            datetime.fromisoformat(str(shred.get("swept_at")))
+        )
+    except (ValueError, TypeError):  # unreadable, or one of them has no offset
+        return False
+    return abs(apart) <= _SAME_SHRED
+
+
+def _receipt_of_a_moved_home(
+    record: dict[str, object], home: Path, owners: dict[str, list[dict[str, object]]]
+) -> Optional[dict[str, object]]:
+    """The receipt of *record* in the deployment's present home, after the home was moved.
+
+    For a restore into another directory of a set that has no copy. A record names no
+    subject, and a capsule name can be used again for another one, so this is read only
+    when neither the logged path nor the restored home has a file of that name, at most one
+    shred in the logs owns the name, and the receipt lists the record's capsule and was
+    written when that shred's record was (:func:`_written_with`). A record that found the
+    key already gone shows nothing of a shred itself: the logs must hold the record of the
+    shred, with a receipt of the same file name. Its path can differ: a sweep that runs after
+    a move logs the receipt where it is then. The caller also asks that the receipt name the key.
+    """
+    ref = _own_receipt_ref(record)
+    if ref is None:
+        return None
+    logged = Path(ref)
+    # Counted by record: a log that was moved aside repeats the records of the restored one.
+    shreds = {owner.get("record_id"): owner for owner in owners.get(logged.name, [])}
+    if len(shreds) > 1:
+        return None
+    shred = next(iter(shreds.values()), None)
+    if shred is None:
+        return None
+    receipt = _read_present_receipt(logged, home)
+    if receipt is None:
+        return None
+    capsules = receipt.get("capsule_ids_affected")
+    listed = isinstance(capsules, list) and record.get("item_id") in capsules
+    return receipt if listed and _written_with(receipt, shred) else None
+
+
 def _dek_row(dek_db: Path, subject_id: str) -> Optional[tuple[object, object]]:
     """``(dek_hex, created_at)`` of the subject's key, or None when it has none."""
     return next((row[1:] for row in _dek_rows(dek_db, subject_id)), None)
+
+
+def _fingerprint_of(dek_hex: object) -> Optional[str]:
+    """``dek_fingerprint`` of the stored key, or None when it is not a hex key."""
+    from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
+
+    with contextlib.suppress(UnicodeEncodeError):
+        return dek_fingerprint(dek_hex) if isinstance(dek_hex, str) else None
+    return None
+
+
+def _carries_fingerprint(receipt: dict[str, object], dek_hex: object) -> bool:
+    """Whether *receipt* is of the destruction of the key *dek_hex*, by its fingerprint."""
+    fingerprint = _fingerprint_of(dek_hex)
+    return fingerprint is not None and fingerprint == receipt.get("dek_fingerprint")
 
 
 def _was_shredded(
@@ -3444,12 +3606,9 @@ def _was_shredded(
     a capture in that moment, or was destroyed by a second shred whose receipt is lost
     (the one here is then the first, from the set). Nothing tells which: unknown.
     """
-    from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
-
     dek_hex, created_at = key
-    with contextlib.suppress(UnicodeEncodeError):
-        if isinstance(dek_hex, str) and dek_fingerprint(dek_hex) == receipt.get("dek_fingerprint"):
-            return True
+    if _carries_fingerprint(receipt, dek_hex):
+        return True
     created, erased = str(created_at), str(receipt.get("erased_at"))
     if not _not_before(created, erased):
         return True

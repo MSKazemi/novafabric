@@ -137,7 +137,7 @@ def withdraw_unrecorded(token_digest: str) -> None:
     raise HTTPException(status_code=503, detail=NOT_HANDED_OUT)
 
 
-def _unrecorded(answer: Any) -> Any:
+def unrecorded(answer: Any) -> Any:
     """*answer* saying that its record was not written."""
     if isinstance(answer, Mapping):
         return {**answer, "audit_recorded": False}
@@ -328,7 +328,7 @@ def refusal_recorder(
                         raise
                     status, reason = _refusal_of(answer)
                     missing = bool(lost) if reason is None else not record(status, reason)
-                    return _unrecorded(answer) if missing else answer
+                    return unrecorded(answer) if missing else answer
 
             _with_actor(recorded, endpoint, authenticate)
             recorded.__audit_backstop__ = True  # type: ignore[attr-defined]

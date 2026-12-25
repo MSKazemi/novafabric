@@ -179,10 +179,10 @@ export default function CollectorCard({ serverReachable = true }: { serverReacha
               <StatRow label="Status" value={<span className="text-[var(--color-status-success)] font-medium">Detected</span>} />
             )}
             <StatRow label="Version" value={data.collector_version ?? 'unknown'} />
-            <StatRow label="Spool lag" value={data.spool_lag != null ? String(data.spool_lag) : 'N/A'} />
-            <StatRow label="Signing p99" value={data.signing_p99_ms != null ? `${data.signing_p99_ms.toFixed(1)} ms` : 'N/A'} />
-            <StatRow label="Events/sec" value={data.events_per_sec != null ? data.events_per_sec.toLocaleString() : 'N/A'} />
-            <StatRow label="Heartbeat" value={data.last_heartbeat ?? 'N/A'} />
+            <StatRow label="Spool lag" value={data.spool_lag != null ? String(data.spool_lag) : 'unknown'} />
+            <StatRow label="Signing p99" value={data.signing_p99_ms != null ? `${data.signing_p99_ms.toFixed(1)} ms` : 'unknown'} />
+            <StatRow label="Events/sec" value={data.events_per_sec != null ? data.events_per_sec.toLocaleString() : 'unknown'} />
+            <StatRow label="Heartbeat" value={data.last_heartbeat ?? 'unknown'} />
             <p className="col-span-2 text-[11px] text-[var(--color-text-faint)]">{COLLECTOR_LIMIT}</p>
             {data.source && (
               <div className="col-span-2">

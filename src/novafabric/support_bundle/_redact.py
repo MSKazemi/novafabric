@@ -87,7 +87,9 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: v22 sees a header, a secret flag and ``-u user:password`` right after an escape written out
 #: (``\\n--token x``), takes an apostrophe inside a ``Bearer`` credential as part of it, masks an
 #: ``sk-`` key split by one and a quoted value that starts with ``;`` or ``,``, and reads
-#: ``clientAssertion`` as ``client_assertion``.
+#: ``clientAssertion`` as ``client_assertion``. It also masks a key body that stands between
+#: other text and an ``END`` line, as in an error message that quotes a key without its
+#: ``BEGIN`` line.
 REDACTION_RULESET_VERSION = "v22"
 
 #: Placeholder written in place of any redacted value.
@@ -1207,7 +1209,7 @@ def redact_private_key_blocks(text: str) -> str:
     text = _PEM_BLOCK_RE.sub(
         lambda m: f"{m.group(1)}\n{REDACTED}\n{m.group(3) or ''}".rstrip("\n"), text
     )
-    return _redact_prefixed_orphan_body(text)
+    return _redact_body_before_end(text)
 
 
 #: An END line written by a logger, so after a timestamp or level prefix.
@@ -1222,6 +1224,10 @@ def _has_prefixed_pem_end(line: str) -> bool:
 #: The last whitespace-separated token of a line, when it is base64.
 _LAST_BASE64_TOKEN_RE = re.compile(r"(?<!\S)([A-Za-z0-9+/]+={0,2})[ \t\r]*$")
 
+#: A base64 run that ends a line, whatever non-base64 character stands before it
+#: (``key '…``, ``key=…``): the first body line joined to its message.
+_JOINED_BODY_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9+/])([A-Za-z0-9+/]++={0,2})[ \t\r]*+$")
+
 #: A key body line written by a logger is 64 base64 characters; ordinary log
 #: lines rarely end in a token this long, except a hash, which is accepted
 #: over-redaction right before a private-key END marker.
@@ -1233,11 +1239,57 @@ _MIN_PREFIXED_BODY_TOKEN = 16
 _LAST_BODY_LINE_TOKEN_RE = re.compile(r"[A-Za-z0-9+/](?=[A-Za-z0-9+/=]*[0-9+/=A-Z])[A-Za-z0-9+/=]*")
 
 
-def _redact_prefixed_orphan_body(text: str) -> str:
-    """Best effort: a key body whose BEGIN line is not in *text* and whose lines
-    each carry a log prefix (``2026-12-01 INFO MIIEv…``).
+#: A whole line of a key body.
+_BODY_LINE_RE = re.compile(r"[A-Za-z0-9+/]++={0,2}")
+#: The checksum line that ends an OpenPGP armored block.
+_ARMOR_CHECKSUM_RE = re.compile(r"=[A-Za-z0-9+/]{4}")
+#: A token this long at the end of the line above a body is taken for its first line,
+#: written after a message (``bad key: MIIEv…``).
+_MIN_JOINED_BODY_TOKEN = 40
 
-    Walks back from each prefixed END line and replaces the trailing base64
+
+def _mask_bare_body_above(lines: list[str], end: int) -> None:
+    """Mask the key body above the END line ``lines[end]`` when its lines carry no prefix
+    and other text stands before it.
+
+    Walks back over blank lines and lines that are base64 and nothing else, so a line of
+    prose stops it. The line nearest END may be the short last line of the body.
+    """
+    body: list[int] = []
+    short: int | None = None
+    stop: int | None = None
+    for k in range(end - 1, -1, -1):
+        token = lines[k].strip()
+        if not token or _ARMOR_CHECKSUM_RE.fullmatch(token):
+            continue
+        if _BODY_LINE_RE.fullmatch(token) is None:
+            stop = k
+            break
+        if len(token) >= _MIN_PREFIXED_BODY_TOKEN:
+            body.append(k)
+        elif short is None and not body:
+            short = k
+        else:
+            break
+    if short is not None:
+        token = lines[short].strip()
+        # A plain word alone ("done") is left; above a body line it belongs to the body.
+        if body or (len(token) >= 4 and _LAST_BODY_LINE_TOKEN_RE.fullmatch(token)):
+            body.append(short)
+    for k in body:
+        lines[k] = lines[k].replace(lines[k].strip(), REDACTED, 1)
+    if stop is not None:
+        joined = _JOINED_BODY_TOKEN_RE.search(lines[stop])
+        if joined is not None and len(joined.group(1)) >= _MIN_JOINED_BODY_TOKEN:
+            lines[stop] = lines[stop][: joined.start(1)] + REDACTED + lines[stop][joined.end(1) :]
+
+
+def _redact_body_before_end(text: str) -> str:
+    """Best effort: a key body whose BEGIN line is not in *text* and that does not start
+    the text: after other text (:func:`_mask_bare_body_above`), or with a log prefix on
+    each line (``2026-12-01 INFO MIIEv…``).
+
+    For prefixed lines it walks back from each prefixed END line and replaces the trailing base64
     token of the lines above it. The line right before END may hold the short
     last line of the body (:data:`_LAST_BODY_LINE_TOKEN_RE`); every line above
     that needs a token of at least
@@ -1249,7 +1301,10 @@ def _redact_prefixed_orphan_body(text: str) -> str:
         return text
     lines = text.split("\n")
     for end in range(len(lines)):
-        if not _has_prefixed_pem_end(lines[end]) or lines[end].startswith("-----END "):
+        if _PEM_END_MARK_RE.match(lines[end].lstrip()):
+            _mask_bare_body_above(lines, end)
+            continue
+        if not _has_prefixed_pem_end(lines[end]):
             continue
         for k in range(end - 1, -1, -1):
             match = _LAST_BASE64_TOKEN_RE.search(lines[k])

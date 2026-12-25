@@ -322,3 +322,21 @@ def test_manifest_profile_requires_backend_or_adapter(
 ) -> None:
     with pytest.raises(BackupCreateError, match="--backend"):
         create_backup(tmp_path / "m.tar.gz", home=home, profile="manifest")
+
+
+@pytest.mark.usefixtures("_no_signing")
+def test_create_checks_that_the_listing_will_be_read(
+    home: Path,
+    seeded_adapter: InMemoryWormAdapter,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked: list[str] = []
+    monkeypatch.setattr(
+        "novafabric.backup.create.check_readable",
+        lambda raw, size, name: checked.append(name),
+    )
+
+    create_backup(tmp_path / "m.tar.gz", home=home, profile="manifest", adapter=seeded_adapter)
+
+    assert checked == ["manifest.json", "object_store_manifest.json"]

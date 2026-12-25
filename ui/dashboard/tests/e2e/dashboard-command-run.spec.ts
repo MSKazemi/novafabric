@@ -182,8 +182,8 @@ test('a value the server would not use turns Run off and names the option', asyn
 test('the Coverage view marks the forms that can run', async ({ page }) => {
   await mockApi(page);
   await gotoDashboard(page, 'tab=commands&cmdview=coverage&covq=--console-read');
-  // The header row and the thirteen forms.
-  await expect(page.getByRole('row')).toHaveCount(14);
+  // The header row and the forms that can run.
+  await expect(page.getByRole('row')).toHaveCount(19);
   await expect(page.getByRole('row', { name: /nova label get\b/ })).toContainText('Runs on a server');
 });
 

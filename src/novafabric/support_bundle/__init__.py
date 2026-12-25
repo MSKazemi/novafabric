@@ -102,7 +102,8 @@ ALLOWED_MEMBERS: tuple[str, ...] = (
 MASKING_LIMIT_LINES: tuple[str, ...] = (
     "A value that holds a space and is written without quotes is replaced only up",
     "to the space, and a value written right after its name with nothing between",
-    "them (passwordX, -pX) is not recognised.",
+    "them (passwordX, -pX) is not recognised. After a flag (--password ab cd), a",
+    "first word shorter than four characters is not replaced either.",
 )
 
 #: Why each static member is in the bundle, as printed in ``MANIFEST.txt``.

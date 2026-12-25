@@ -286,9 +286,9 @@ def test_an_answer_with_its_own_status_is_marked(
 ) -> None:
     from fastapi.responses import JSONResponse
 
-    from novafabric.serve.mutation_audit import _unrecorded
+    from novafabric.serve.mutation_audit import unrecorded
 
-    marked = _unrecorded(JSONResponse(status_code=201, content={"score": 1}, headers={"x-a": "b"}))
+    marked = unrecorded(JSONResponse(status_code=201, content={"score": 1}, headers={"x-a": "b"}))
 
     assert (marked.status_code, marked.headers["x-a"]) == (201, "b")
     assert bytes(marked.body) == b'{"score":1,"audit_recorded":false}'

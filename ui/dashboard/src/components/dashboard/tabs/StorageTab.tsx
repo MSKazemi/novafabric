@@ -72,6 +72,10 @@ function SignedCardFiles({ runId, sealed, publicKey }: { runId: string; sealed: 
 /** The kinds whose bucket the command can find in the environment; `gcs` and `azure_blob` have no setting for it. */
 const COMMAND_KINDS = ['s3', 'minio', 'ceph_rgw'];
 
+/** The command that does the rebuild; without a kind the reader fills one in. */
+const rebuildCommand = (kind: string | undefined) =>
+  novaCommand('nova rebuild-metadata-db', { options: [['--backend', orPlaceholder(kind, 'kind')]] });
+
 /** Why there is no rebuild button here, in one sentence. */
 function noRebuildReason(source: RebuildSource | undefined): string {
   const needs = 'The metadata rebuild needs the store that holds the chain log';
@@ -90,7 +94,7 @@ function RebuildByCommand({ source }: { source: RebuildSource | undefined }) {
         <Icon name="storage" size={14} className="mt-0.5 shrink-0" />
         <span>{noRebuildReason(source)}</span>
       </p>
-      <CliRefRow cmd={novaCommand('nova rebuild-metadata-db', { options: [['--backend', orPlaceholder(kind, 'kind')]] })} label="Run where the store is configured" />
+      <CliRefRow cmd={rebuildCommand(kind)} label="Run where the store is configured" />
       {!kind && (
         <p className="text-[10px] text-[var(--color-text-faint)]">
           Replace <code className="font-mono">&lt;kind&gt;</code> with <code className="font-mono">s3</code>,{' '}
@@ -328,6 +332,9 @@ export default function StorageTab() {
           </p>
         )}
         {canRebuild && <ActionGateNote availability={rebuildGate} />}
+        {canRebuild && !rebuildGate.enabled && (
+          <CliRefRow cmd={rebuildCommand(rebuildSource.backend ?? undefined)} label="Run on the server host" />
+        )}
         {/* `POST /api/db/upgrade` always answers 501, so the command stands in for a button. */}
         <p className="text-[10px] text-[var(--color-text-faint)]">{DB_UPGRADE_REASON}</p>
         <CliRefRow cmd="nova db upgrade" label="Run on the server host" />

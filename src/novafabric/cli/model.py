@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
+from novafabric._capsule_fs import MAX_CAPSULE_MANIFEST_BYTES
+
 if TYPE_CHECKING:
     from novafabric.provenance.chain_report import ModelChainReport
 
@@ -33,7 +35,7 @@ model_app.add_typer(chain_app, name="chain")
 
 _MANIFEST_NAME = "capsule.yaml"
 #: A manifest is metadata; anything larger is refused before parsing.
-MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+MAX_MANIFEST_BYTES = MAX_CAPSULE_MANIFEST_BYTES
 
 EXIT_NOT_INTACT = 3
 EXIT_FINDINGS = 4
@@ -87,23 +89,36 @@ def _load_manifest(capsule: str) -> dict[str, Any]:
     return manifest
 
 
-def _report(capsule: str) -> ModelChainReport:
+def chain_report_of(manifest: dict[str, Any]) -> ModelChainReport:
+    """The chain report of a parsed manifest; ``ValueError`` if its facet is malformed."""
     from novafabric.provenance.chain_report import chain_report
     from novafabric.provenance.model_provenance import (
         ModelProvenanceError,
         facet_from_capsule,
     )
 
-    manifest = _load_manifest(capsule)
     try:
         facet = facet_from_capsule(manifest)
     except (ValueError, TypeError, ModelProvenanceError) as exc:
-        raise _fail("facets.model_provenance is malformed") from exc
+        raise ValueError("facets.model_provenance is malformed") from exc
     return chain_report(facet)
 
 
+def _report(capsule: str) -> ModelChainReport:
+    manifest = _load_manifest(capsule)
+    try:
+        return chain_report_of(manifest)
+    except ValueError as exc:
+        raise _fail(str(exc)) from exc
+
+
+def chain_report_record(report: ModelChainReport) -> dict[str, Any]:
+    """The report as ``--json`` prints it."""
+    return report.model_dump(mode="json", exclude_none=False)
+
+
 def _emit_json(report: ModelChainReport) -> None:
-    typer.echo(json.dumps(report.model_dump(mode="json", exclude_none=False), indent=2))
+    typer.echo(json.dumps(chain_report_record(report), indent=2))
 
 
 def _emit_header(report: ModelChainReport) -> None:

@@ -42,6 +42,8 @@ from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import (
     CapsuleLinkError,
+    capsule_root_is_pinned,
+    open_capsule_file_for_write,
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
@@ -380,6 +382,14 @@ class AIBOMExporter:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
+        if capsule_root_is_pinned(output_path.parent):
+            # Written into the pinned directory, or not at all: a name that means
+            # another capsule by now gets nothing.
+            with open_capsule_file_for_write(
+                output_path.parent, output_path.name, mode="w", operation="nova aibom generate"
+            ) as out:
+                out.write(json.dumps(self.to_payload(document), indent=2, default=str).encode())
+            return output_path
         output_path.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         try:

@@ -54,6 +54,7 @@ from typing import Any
 
 from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
+from novafabric.serve import audit as serve_audit
 
 logger = logging.getLogger(__name__)
 
@@ -924,30 +925,35 @@ def append_audit_event(
         "roles_after": roles_after,
         "scim_request_id": scim_request_id,
     }
-    conn = _get_conn(db_path)
     try:
-        conn.execute(
-            """
-            INSERT INTO scim_audit_events
-                (event_id, occurred_at, actor, operation, resource_type,
-                 subject, roles_before, roles_after, scim_request_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                event["event_id"],
-                event["occurred_at"],
-                event["actor"],
-                event["operation"],
-                event["resource_type"],
-                event["subject"],
-                json.dumps(roles_before),
-                json.dumps(roles_after),
-                scim_request_id,
-            ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        conn = _get_conn(db_path)
+        try:
+            conn.execute(
+                """
+                INSERT INTO scim_audit_events
+                    (event_id, occurred_at, actor, operation, resource_type,
+                     subject, roles_before, roles_after, scim_request_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event["event_id"],
+                    event["occurred_at"],
+                    event["actor"],
+                    event["operation"],
+                    event["resource_type"],
+                    event["subject"],
+                    json.dumps(roles_before),
+                    json.dumps(roles_after),
+                    scim_request_id,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:
+        # A SCIM route answers for the change it already made; anyone else gets the error.
+        if not serve_audit.note_lost(operation, exc):
+            raise
     return event
 
 

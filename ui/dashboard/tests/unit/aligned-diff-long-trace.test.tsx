@@ -184,7 +184,7 @@ describe('AlignedDiffView on a long trace', () => {
     const raw = longResponse(300, {});
     raw.report.skipped_malformed_lines = { a: { model_calls: 1, tool_calls: 0 }, b: { model_calls: 0, tool_calls: 0 } };
     render(<AlignedDiffView raw={raw} runA="RUN-A" runB="RUN-B" />);
-    expect(screen.getByText(/Comparison incomplete/)).toBeTruthy();
+    expect(screen.getByText(/Partial comparison/)).toBeTruthy();
     expect(screen.queryByText(/No differences: the server found/)).toBeNull();
   });
 

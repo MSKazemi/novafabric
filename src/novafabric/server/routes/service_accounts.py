@@ -34,6 +34,7 @@ from novafabric.server.resource_schemas import (
     ServiceAccountDisabled,
     ServiceAccountListResponse,
 )
+from novafabric.server.route_audit import audited, issued
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
@@ -89,6 +90,7 @@ def _signing_key_path(request: Request) -> Path:
     dependencies=[Depends(require_step_up("role.assign"))],
     responses=answers(201, ServiceAccountCreated, 400, 409),
 )
+@audited("create_service_account")
 async def create_service_account(
     body: CreateServiceAccountRequest,
     request: Request,
@@ -120,6 +122,14 @@ async def create_service_account(
     token_id: str = jwt.decode(token, options={"verify_signature": False})["jti"]
     workspace_store.set_service_account_token(account["id"], token_id, db_path=db_path)
     account["token_jti"] = token_id
+    made = account["id"]
+    issued(
+        lambda: workspace_store.delete_service_account(made, db_path=db_path),
+        done="the service account was removed and its token discarded",
+        remedy=f"disable it with POST /v0/service-accounts/{made}/disable",
+        account_id=made,
+        token_id=token_id,
+    )
 
     audit.append(
         action="create_service_account",
@@ -150,6 +160,7 @@ async def list_service_accounts(
 @router.post(
     "/{account_id}/disable", responses=answers(200, ServiceAccountDisabled, 404)
 )
+@audited("disable_service_account", takes_access_away=True)
 async def disable_service_account(
     account_id: str,
     request: Request,

@@ -29,8 +29,15 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from pydantic import ValidationError
 
+from novafabric._capsule_fs import read_at_most
 from novafabric._decode_error import without_document
-from novafabric.backup._archive import open_set
+from novafabric.backup._archive import (
+    ManifestLimitError,
+    check_manifest_values,
+    load_manifest_json,
+    manifest_limits,
+    open_set,
+)
 from novafabric.backup.create import MANIFEST_DSSE_NAME, MANIFEST_NAME, is_denied
 from novafabric.backup.models import BackupManifest, MemberCheck, VerifyResult
 from novafabric.trust.novaseal.envelope import EnvelopeError, verify_envelope
@@ -113,7 +120,9 @@ def verify_backup(path: Path, *, signer_key: str | None = None) -> VerifyResult:
                     )
 
             errors.extend(_content_errors(tar, manifest))
-            signature_verified = _verify_signature(tar, manifest, errors, signers)
+            signature_verified = _verify_signature(
+                tar, path, manifest, errors, signers
+            )
     except _ARCHIVE_READ_ERRORS as exc:
         raise BackupVerifyError(f"Cannot read backup archive {path}: {exc}") from exc
 
@@ -259,11 +268,14 @@ def read_manifest(path: Path) -> BackupManifest:
 
 
 def _read_manifest(tar: tarfile.TarFile, path: Path) -> BackupManifest:
-    raw = _extract_bytes(tar, MANIFEST_NAME)
+    most, most_values = manifest_limits(path.stat().st_size)
+    raw = _extract_bytes(tar, MANIFEST_NAME, most)
     if raw is None:
         raise BackupVerifyError(f"Backup set {path} has no {MANIFEST_NAME}")
     try:
-        data = json.loads(raw)
+        data = load_manifest_json(raw, most_values)
+    except ManifestLimitError as exc:
+        raise BackupVerifyError(str(exc)) from None
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         # json.loads on bytes raises UnicodeDecodeError, not JSONDecodeError,
         # for bytes that are not UTF-8; deeply nested arrays raise RecursionError.
@@ -302,6 +314,7 @@ def _check_member(tar: tarfile.TarFile, arc_path: str, expected_sha256: str) -> 
 
 def _verify_signature(
     tar: tarfile.TarFile,
+    path: Path,
     manifest: BackupManifest,
     errors: list[str],
     signers: list[str],
@@ -313,7 +326,9 @@ def _verify_signature(
     :func:`signer_fingerprint` of each signature that verifies on its own, so a
     reader (or the ADR-0331 pin) can.
     """
-    dsse_bytes = _extract_bytes(tar, MANIFEST_DSSE_NAME)
+    # The envelope holds the manifest again, as base64: a third larger, plus signatures.
+    most, most_values = manifest_limits(path.stat().st_size)
+    dsse_bytes = _extract_bytes(tar, MANIFEST_DSSE_NAME, 2 * most)
 
     if manifest.signing_status == "unsigned":
         if dsse_bytes is not None:
@@ -327,6 +342,12 @@ def _verify_signature(
         errors.append(
             f"Manifest says signed but the set has no {MANIFEST_DSSE_NAME}"
         )
+        return False
+
+    try:
+        check_manifest_values(dsse_bytes, most_values, MANIFEST_DSSE_NAME)
+    except ValueError as exc:
+        errors.append(str(exc))
         return False
 
     try:
@@ -395,12 +416,16 @@ def _envelope_signers(dsse_bytes: bytes, expected_payload: bytes) -> list[str]:
     return out
 
 
-def _extract_bytes(tar: tarfile.TarFile, name: str) -> bytes | None:
+def _extract_bytes(tar: tarfile.TarFile, name: str, limit: int) -> bytes | None:
     try:
+        size = tar.getmember(name).size
         fh = tar.extractfile(name)
     except KeyError:
         return None
     if fh is None:
         return None
     with fh:
-        return fh.read()
+        data = read_at_most(fh, size, limit)
+    if len(data) > limit:
+        raise BackupVerifyError(f"{name} is larger than {limit} bytes")
+    return data

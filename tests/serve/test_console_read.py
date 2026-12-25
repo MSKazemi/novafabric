@@ -9,10 +9,12 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
@@ -56,6 +58,17 @@ PARAMS: dict[str, dict[str, Any]] = {
     "view.list": {},
     "consent.verify": {"run_id": RUN},
     "hitl.context.verify": {"run_id": RUN},
+    "model.chain.verify": {"run_id": RUN},
+    "embodied.trajectory.verify": {"run_id": RUN},
+    "science.instrument.show": {"run_id": RUN},
+    "science.lab.show": {"run_id": RUN},
+    "embodied.odd.show": {"run_id": RUN},
+    "embodied.sim2real.show": {"run_id": RUN},
+    "embodied.sim2real.verify": {"run_id": RUN},
+    "embodied.teleop.list": {"run_id": RUN},
+    "embodied.timing.show": {"run_id": RUN},
+    "science.lab.verify": {"run_id": RUN},
+    "science.receipt.verify": {"run_id": RUN},
 }
 
 #: The command line that prints the same, below its own Typer app.
@@ -77,7 +90,56 @@ COMMANDS: dict[str, tuple[str, list[str]]] = {
     "view.list": ("view.view_app", ["list", "--json"]),
     "consent.verify": ("consent.app", ["verify", "--capsule", "{run}", "--json"]),
     "hitl.context.verify": ("hitl.app", ["context", "verify", "--capsule", "{run}", "--json"]),
+    "model.chain.verify": ("model.model_app", ["chain", "verify", "--capsule", "{run}", "--json"]),
+    "embodied.timing.show": (
+        "embodied.embodied_app",
+        ["timing", "show", "--capsule", "{run}", "--json"],
+    ),
+    "embodied.teleop.list": (
+        "embodied.embodied_app",
+        ["teleop", "list", "--capsule", "{run}", "--json"],
+    ),
+    "embodied.sim2real.verify": (
+        "embodied.embodied_app",
+        ["sim2real", "verify", "--capsule", "{run}", "--json"],
+    ),
+    "embodied.sim2real.show": (
+        "embodied.embodied_app",
+        ["sim2real", "show", "--capsule", "{run}", "--json"],
+    ),
+    "embodied.odd.show": (
+        "embodied.embodied_app",
+        ["odd", "show", "--capsule", "{run}", "--json"],
+    ),
+    "science.lab.show": (
+        "science.lab_app",
+        ["show", "--capsule", "{run}", "--json"],
+    ),
+    "science.instrument.show": (
+        "science.app",
+        ["instrument", "show", "--capsule", "{run}", "--json"],
+    ),
+    "embodied.trajectory.verify": (
+        "embodied.embodied_app",
+        ["trajectory", "verify", "--capsule", "{run}", "--json"],
+    ),
+    "science.lab.verify": ("science.lab_app", ["verify", "--capsule", "{run}", "--json"]),
+    "science.receipt.verify": ("science.receipt_app", ["verify", "--capsule", "{run}", "--json"]),
 }
+
+#: Commands that print their answer and then exit with a finding: a difference (1),
+#: a chain with no recorded head (3).
+EXIT_CODES = {"prompt.diff": 1, "model.chain.verify": 3}
+
+#: A clean chain with no recorded head (ADR-0152).
+MODEL_CHAIN = Path(__file__).parent.parent / "fixtures" / "model-chain" / "valid" / "capsule.yaml"
+#: A declared lab experiment (ADR-0147) and a reproducibility receipt that verifies.
+SCIENCE = Path(__file__).parent.parent / "fixtures" / "science-provenance"
+#: A declared sensor-to-actuation chain that walks clean (ADR-0162).
+EMBODIED = Path(__file__).parent.parent / "fixtures" / "embodied" / "valid-odd-trajectory-facet.json"
+
+#: Simulation-to-real, teleoperation and timing records (ADR-0162).
+EMBODIED_LATER = EMBODIED.with_name("valid-p3-sim2real-teleop-timing-facet.json")
 
 #: Operations with a list to cut, and the key of the list in the result.
 LISTS = {
@@ -92,6 +154,12 @@ LISTS = {
     "view.list": None,
     "consent.verify": "verdicts",
     "hitl.context.verify": "verdicts",
+    "model.chain.verify": "chain",
+    "embodied.timing.show": "timing",
+    "embodied.teleop.list": "handoffs",
+    "embodied.odd.show": "odd.excursions",
+    "science.lab.show": "instrument_provenance",
+    "science.instrument.show": "instrument_provenance",
 }
 
 ALL = sorted(OPERATIONS)
@@ -182,6 +250,19 @@ def _capsule() -> None:
     )
     outcome = record_decision_context(data, receipt)
     assert outcome.recorded, outcome
+    model = yaml.safe_load(MODEL_CHAIN.read_text(encoding="utf-8"))["facets"]["model_provenance"]
+    outcome.capsule.setdefault("facets", {})["model_provenance"] = model
+    lab = json.loads((SCIENCE / "valid-lab-experiment.json").read_text(encoding="utf-8"))
+    science = lab["facets"]["science_provenance"]
+    science["reproducibility_receipt"] = json.loads(
+        (SCIENCE / "valid-receipt.json").read_text(encoding="utf-8")
+    )
+    outcome.capsule["facets"]["science_provenance"] = science
+    embodied = json.loads(EMBODIED.read_text(encoding="utf-8"))
+    later = json.loads(EMBODIED_LATER.read_text(encoding="utf-8"))
+    embodied.update({key: later[key] for key in ("sim2real", "teleop", "timing")})
+    embodied["sim2real"]["deployment_run_id"] = f"run:{outcome.capsule['run_id']}"
+    outcome.capsule["facets"]["embodied"] = embodied
     directory = _run_dir()
     directory.mkdir(parents=True)
     (directory / "capsule.yaml").write_text(json.dumps(outcome.capsule), encoding="utf-8")
@@ -229,7 +310,7 @@ def _printed(op_id: str) -> Any:
     module, name = where.split(".")
     app: Typer = getattr(importlib.import_module(f"novafabric.cli.{module}"), name)
     result = CliRunner().invoke(app, [a.replace("{run}", str(_run_dir())) for a in arguments])
-    expected = 1 if op_id == "prompt.diff" else 0  # a difference is its exit code 1
+    expected = EXIT_CODES.get(op_id, 0)
     assert result.exit_code == expected, result.output
     return json.loads(result.stdout)
 
@@ -249,7 +330,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_the_tables_of_this_file_name_every_operation() -> None:
     assert set(PARAMS) == set(COMMANDS) == set(OPERATIONS)
-    assert len(OPERATIONS) == 14
+    assert len(OPERATIONS) == 25
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -287,7 +368,9 @@ def test_a_store_that_does_not_exist_is_not_created(
     assert _tree(tmp_path) == {}
     assert not (home / "nova").exists()
     missing = ("label.get", "prompt.get", "prompt.history", "prompt.diff", "pricing.show")
-    if op_id in (*missing, "consent.verify", "hitl.context.verify"):
+    if op_id in (*missing, "consent.verify", "hitl.context.verify", "model.chain.verify") or (
+        op_id.startswith(("science.", "embodied."))
+    ):
         assert response.status_code == 404, response.text
     else:
         assert response.status_code == 200, response.text
@@ -333,8 +416,55 @@ def test_the_parameters_have_no_path() -> None:
     names = {name for op in OPERATIONS.values() for name in op.params.model_fields}
     assert names == {
         "asset", "label", "ref", "prompt_id", "ref_a", "ref_b", "all_versions", "model_id", "at",
-        "run_id",
+        "run_id", "direction",
     }  # fmt: skip
+
+
+def _with_embodied(change: Callable[[dict[str, Any]], None]) -> None:
+    path = _run_dir() / "capsule.yaml"
+    capsule = yaml.safe_load(path.read_text(encoding="utf-8"))
+    change(capsule["facets"]["embodied"])
+    path.write_text(yaml.safe_dump(capsule), encoding="utf-8")
+
+
+def test_handoffs_are_narrowed_to_one_direction_as_the_command_does(client: TestClient) -> None:
+    asked = {"run_id": RUN, "direction": "human_to_autonomy"}
+    result = _post(client, "embodied.teleop.list", asked).json()["result"]
+
+    assert (result["handoff_count"], result["shown"]) == (2, 1)
+    assert [h["direction"] for h in result["handoffs"]] == ["human_to_autonomy"]
+    refused = _post(client, "embodied.teleop.list", {"run_id": RUN, "direction": "../sideways"})
+    assert refused.status_code == 422, refused.text
+
+
+@pytest.mark.parametrize(
+    ("op_id", "name"),
+    [
+        ("embodied.odd.show", "odd"),
+        ("embodied.sim2real.show", "sim2real"),
+        ("embodied.sim2real.verify", "sim2real"),
+        ("embodied.teleop.list", "teleop"),
+        ("embodied.timing.show", "timing"),
+    ],
+)
+def test_a_damaged_embodied_record_is_refused_without_its_value(
+    client: TestClient, op_id: str, name: str
+) -> None:
+    _with_embodied(lambda embodied: embodied.update({name: "a-recorded-value"}))
+
+    response = _post(client, op_id)
+
+    assert response.status_code == 422, response.text
+    assert "a-recorded-value" not in response.text
+
+
+def test_an_embodied_extra_value_is_answered(client: TestClient) -> None:
+    # An unquoted YAML date is read as a date, which JSON has no type for.
+    _with_embodied(lambda embodied: embodied["timing"][0].update(recorded_on=date(2024, 5, 1)))
+
+    result = _post(client, "embodied.timing.show").json()["result"]
+
+    assert result["timing"][0]["recorded_on"] == "2024-05-01"
 
 
 def _limit_rows(monkeypatch: pytest.MonkeyPatch, op_id: str, most: int) -> None:
@@ -348,8 +478,10 @@ def test_a_list_is_cut_at_the_row_limit(
     client: TestClient, home: Path, monkeypatch: pytest.MonkeyPatch, op_id: str
 ) -> None:
     def rows(body: dict[str, Any]) -> Any:
-        key = LISTS[op_id]
-        return body["result"] if key is None else body["result"][key]
+        found = body["result"]
+        for key in (LISTS[op_id] or "").split("."):
+            found = found[key] if key else found
+        return found
 
     whole = rows(_post(client, op_id).json())
     assert len(whole) >= 2, "one row cannot show a cut"
@@ -650,6 +782,7 @@ def test_a_prompt_comes_back_as_it_is_stored(client: TestClient, home: Path, sco
             f"run-1@sha256:{'0' * 64}",
         ),
         ("pricing.show", "file:///srv/data/prices.csv", "file://prices.csv"),
+        ("pricing.show", "file://localhost/srv/data/prices.csv", "file://prices.csv"),
     ],
 )
 def test_only_admin_sees_a_whole_server_path(

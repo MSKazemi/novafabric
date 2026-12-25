@@ -113,8 +113,9 @@ class TenancyClass(str, enum.Enum):
 
     Deliberately three values, not a boolean. ``agnostic`` and ``unsafe`` both
     mean "does not filter by tenant" and have opposite safety consequences: one
-    is isolated by the deployment, the other is a cross-tenant read waiting to
-    happen. Collapsing them is how the second gets mistaken for the first.
+    is isolated by the deployment or holds nothing of any caller, the other is a
+    cross-tenant read waiting to happen. Collapsing them is how the second gets
+    mistaken for the first.
     """
 
     aware = "aware"
@@ -406,6 +407,48 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
         "novafabric.storage._local_worm",
         "the worm_capsules table is keyed by capsule id",
         "the WORM check of a run delete",
+    ),
+    "topology_snapshots": _no_tenant_field(
+        "novafabric.serve.topology.snapshot_store_3d",
+        "one folder of snapshot files, named by time window",
+        "/api/tv5/snapshot/{window_id}",
+    ),
+    "export_dir": StoreTenancy(
+        module="novafabric.serve.paths",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="$NOVAFABRIC_HOME/exports is a write root and a read root of every request",
+        reason=(
+            "one exports folder takes the files that routes write under names the caller "
+            "chooses, so one tenant could overwrite or read another's export"
+        ),
+    ),
+    # No route reads these records; every sender writes into the same files.
+    "otlp_log_store": StoreTenancy(
+        module="novafabric.otel.logs_ingest",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="the log files are named by run id, trace id or day",
+        reason=(
+            "records from every sender to /api/otlp/v1/logs go into files named by run id, "
+            "trace id or day, so tenants would share a file"
+        ),
+    ),
+    # Holds nothing of a caller, so there is nothing to separate.
+    "tsa_nonce_store": StoreTenancy(
+        module="novafabric.trust.novaseal.nonce_store",
+        tenancy=TenancyClass.agnostic,
+        discriminator=None,
+        evidence="the nonces table holds a random number and the time it was seen",
+    ),
+    "collector_health": StoreTenancy(
+        module="novafabric._paths",
+        tenancy=TenancyClass.agnostic,
+        discriminator=None,
+        evidence=(
+            "/api/infra/collector answers process figures of the whole deployment from the "
+            "health file, and no run, capsule or caller"
+        ),
     ),
     # Read or written by `nova server` routes only.
     "s3_capsule_store": _no_tenant_field(

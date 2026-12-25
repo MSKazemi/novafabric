@@ -32,7 +32,11 @@ from typing import Any
 import yaml
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
+from novafabric._capsule_fs import (
+    MAX_CAPSULE_MANIFEST_BYTES,
+    CapsuleEntryError,
+    read_capsule_file,
+)
 from novafabric._decode_error import decode_utf8, without_document
 from novafabric._oneline import visible
 
@@ -69,7 +73,7 @@ _WARNED_EMPTY_SEAL: set[str] = set()
 _WARNED_EMPTY_SEAL_MAX = 4096
 
 _MAX_ENVELOPE_BYTES = 16 * 1024 * 1024
-_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_MAX_MANIFEST_BYTES = MAX_CAPSULE_MANIFEST_BYTES
 
 
 class CapsuleManifestError(ValueError):

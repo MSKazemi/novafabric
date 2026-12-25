@@ -26,6 +26,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    CapsuleFileTooLargeError,
     iter_capsule_dirs,
     list_capsule_dir_files,
     read_capsule_file,
@@ -139,6 +140,8 @@ def load_capsule_manifest(
             raw = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
         else:
             raw = read(capsule_dir, "capsule.yaml")
+    except CapsuleFileTooLargeError as exc:
+        raise ManifestFormatError(str(exc)) from exc
     except CapsuleEntryError as exc:
         # A linked or special manifest is unreadable, never followed.
         raise FileNotFoundError(

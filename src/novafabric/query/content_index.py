@@ -35,9 +35,10 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator
+from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_or_none
+from novafabric._lines import MAX_JSONL_LINE_BYTES, iter_bounded_lines
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capture.secrets import SCAN_TARGETS
 
@@ -49,7 +50,7 @@ CORPUS_REV = "v0"
 DEFAULT_MAX_DOC_BYTES = 64 * 1024
 DEFAULT_MAX_DOCS_PER_CAPSULE = 10_000
 MAX_SOURCE_FILE_BYTES = 256 * 1024 * 1024
-DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024  # one JSONL record
+DEFAULT_MAX_LINE_BYTES = MAX_JSONL_LINE_BYTES  # one JSONL record
 DEFAULT_MAX_RUN_BYTES = 32 * 1024 * 1024  # text indexed from one run's records
 # A YAML value costs more to hold than a JSON one, so capsule.yaml gets this
 # fraction of the record value limit.
@@ -59,7 +60,6 @@ _YAML_VALUE_MARKS = (b"\n", b"\r", b"\xc2\x85", b"\xe2\x80\xa8", b",", b"[", b"{
 # The values of one record, estimated before it is parsed from the `{`, `[` and
 # `,` in its bytes (those inside strings count too).
 DEFAULT_MAX_LINE_VALUES = 1_000_000
-_DRAIN_BYTES = 64 * 1024
 _MAX_LISTED_PARTIAL_RUNS = 20
 SNIPPET_TOKENS = 12
 SNIPPET_MARKERS = ("«", "»")
@@ -366,23 +366,6 @@ _JSONL_EXTRACTORS = {
 }
 
 
-def _iter_lines(handle: BinaryIO, max_bytes: int) -> Iterator[tuple[int, bytes | None]]:
-    """``(line_no, line)`` for each line of *handle*, read one line at a time.
-
-    A line longer than *max_bytes* is read past without being held and yields
-    ``None``.
-    """
-    line_no = 0
-    while raw := handle.readline(max_bytes + 1):
-        line_no += 1
-        if len(raw) <= max_bytes or raw.endswith(b"\n"):
-            yield line_no, raw
-            continue
-        while raw and not raw.endswith(b"\n"):
-            raw = handle.readline(_DRAIN_BYTES)
-        yield line_no, None
-
-
 def _too_many_values(line: bytes, limit: int) -> bool:
     return line.count(b"{") + line.count(b"[") + line.count(b",") > limit
 
@@ -472,7 +455,7 @@ def _record_docs(
     used = 0
     full = False
     with handle:
-        for line_no, raw in _iter_lines(handle, _max_line_bytes()):
+        for line_no, raw in iter_bounded_lines(handle, _max_line_bytes()):
             if raw is not None and not raw.strip():
                 continue
             if full:

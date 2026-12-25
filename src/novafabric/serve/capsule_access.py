@@ -49,6 +49,7 @@ __all__ = [
     "RUN_CHANGED",
     "ContextThreadPoolExecutor",
     "confine_capsule_root",
+    "held_while_written",
     "hold_capsule",
     "holding_capsules",
     "manifest_limits",
@@ -193,6 +194,22 @@ def holding_capsules() -> Iterator[Callable[[], bool]]:
             )
         finally:
             _request_holds.reset(token)
+
+
+@contextmanager
+def held_while_written(cdir: Path) -> Iterator[None]:
+    """Hold *cdir*, one of many a request writes, only while that one is worked on.
+
+    As :func:`hold_capsule`, but the run is not checked again at the end of the
+    request: another run of a long scan may be removed without undoing this one's
+    answer. A read or write refused for it is still reported.
+    """
+    identity = _directory_identity(cdir)
+    if identity is None:
+        raise HTTPException(status_code=409, detail=RUN_CHANGED)
+    with capsule_root_pin_scope():
+        pin_capsule_root(cdir, identity)
+        yield
 
 
 class ContextThreadPoolExecutor(ThreadPoolExecutor):

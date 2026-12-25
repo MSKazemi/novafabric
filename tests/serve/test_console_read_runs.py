@@ -27,7 +27,21 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 TOKEN = "t" * 32
 RUN = "01HZZZZZZZZZZZZZZZZZZZZZZA"
-ROUTES = ("/api/console/read/consent-verify", "/api/console/read/hitl-context-verify")
+ROUTES = (
+    "/api/console/read/consent-verify",
+    "/api/console/read/hitl-context-verify",
+    "/api/console/read/model-chain-verify",
+    "/api/console/read/embodied-timing-show",
+    "/api/console/read/embodied-teleop-list",
+    "/api/console/read/embodied-sim2real-verify",
+    "/api/console/read/embodied-sim2real-show",
+    "/api/console/read/embodied-odd-show",
+    "/api/console/read/science-lab-show",
+    "/api/console/read/science-instrument-show",
+    "/api/console/read/embodied-trajectory-verify",
+    "/api/console/read/science-lab-verify",
+    "/api/console/read/science-receipt-verify",
+)
 #: Never in an answer: it is only in capsules outside the capsule directory.
 SECRET = "outside-9f27c1"
 
@@ -44,6 +58,23 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home / "nova"))
     monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(home / "nova" / "audit.jsonl"))
     yield home
+
+#: What each route answers for a run that recorded none of its records.
+NOTHING_RECORDED: dict[str, dict[str, Any]] = {
+    "consent-verify": {"status": "empty"},
+    "embodied-timing-show": {"recorded": False},
+    "embodied-teleop-list": {"recorded": False},
+    "embodied-sim2real-verify": {"recorded": False, "ok": False},
+    "embodied-sim2real-show": {"recorded": False},
+    "embodied-odd-show": {"recorded": False},
+    "science-lab-show": {"lab_experiment": None, "instrument_provenance": []},
+    "science-instrument-show": {"instrument_provenance": []},
+    "embodied-trajectory-verify": {"recorded": False, "ok": False},
+    "hitl-context-verify": {"status": "empty"},
+    "model-chain-verify": {"status": "absent"},
+    "science-lab-verify": {"lab_experiment": None, "verdict": None},
+    "science-receipt-verify": {"reproducibility_receipt": None},
+}
 
 
 def _manifest(directory: Path, run_id: str = RUN, **fields: Any) -> Path:
@@ -85,7 +116,9 @@ def test_a_run_is_read_by_its_directory_name_and_by_its_run_id(home: Path) -> No
         for route in ROUTES:
             response = client.post(route, json={"run_id": run_id})
             assert response.status_code == 200, response.text
-            assert response.json()["result"]["status"] == "empty"
+            # A run that recorded nothing reads as the command words it.
+            result = response.json()["result"]
+            assert result.items() >= NOTHING_RECORDED[route.rpartition("/")[2]].items(), route
 
 
 def test_a_caller_below_admin_gets_no_whole_path(home: Path, tmp_path: Path) -> None:
@@ -280,3 +313,54 @@ def test_the_file_route_never_opens_in_a_swapped_directory(
 
     assert response.status_code == 409, response.text
     assert SECRET not in response.text
+
+
+def test_a_malformed_model_record_is_not_repeated(home: Path, tmp_path: Path) -> None:
+    record = {"model_id": SECRET, "checkpoint_chain": SECRET}
+    _manifest(home / "capsules" / RUN, facets={"model_provenance": record})
+
+    response = _reader(home).post("/api/console/read/model-chain-verify", json={"run_id": RUN})
+
+    assert response.status_code == 422, response.text
+    assert SECRET not in response.text
+    assert str(tmp_path) not in response.text
+
+
+def test_a_reader_is_not_shown_where_a_hop_attestation_is_on_the_server(tmp_path: Path) -> None:
+    from novafabric.serve.console_read import OPERATIONS
+    from novafabric.serve.routers.console_read import _shown
+
+    answer = {"chain": [{"attestation_ref": f"file://{tmp_path}/attestations/a.json"}]}
+
+    shown = _shown(OPERATIONS["model.chain.verify"], answer, full=False)
+
+    assert str(tmp_path) not in shown["chain"][0]["attestation_ref"]
+    assert _shown(OPERATIONS["model.chain.verify"], answer, full=True) == answer
+
+
+@pytest.mark.parametrize("route", ["science-lab-verify", "science-receipt-verify"])
+def test_a_malformed_science_record_is_not_repeated(
+    home: Path, tmp_path: Path, route: str
+) -> None:
+    science = {"lab_experiment": SECRET, "reproducibility_receipt": SECRET}
+    _manifest(home / "capsules" / RUN, facets={"science_provenance": science})
+
+    response = _reader(home).post(f"/api/console/read/{route}", json={"run_id": RUN})
+
+    assert response.status_code == 422, response.text
+    assert SECRET not in response.text
+    assert str(tmp_path) not in response.text
+
+
+@pytest.mark.parametrize("embodied", [SECRET, {"trajectory": SECRET}, {"trajectory": [SECRET]}])
+def test_a_malformed_trajectory_is_not_repeated(
+    home: Path, tmp_path: Path, embodied: object
+) -> None:
+    _manifest(home / "capsules" / RUN, facets={"embodied": embodied})
+
+    route = "/api/console/read/embodied-trajectory-verify"
+    response = _reader(home).post(route, json={"run_id": RUN})
+
+    assert response.status_code == 422, response.text
+    assert SECRET not in response.text
+    assert str(tmp_path) not in response.text

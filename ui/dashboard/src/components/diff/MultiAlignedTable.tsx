@@ -162,7 +162,7 @@ export default function MultiAlignedTable({ baseline, runs, onOpenPair, onOpenIn
                   Run {column + 2}
                   <code className="block font-mono text-[10px] break-all text-[var(--color-text-faint)]">{run.runId}</code>
                   {run.comparison && isIncomplete(run.comparison) && (
-                    <span className="block text-[10px] text-[var(--color-status-failure)]">Incomplete comparison</span>
+                    <span className="block text-[10px] text-[var(--color-status-failure)]">Partial comparison</span>
                   )}
                   {run.comparison && run.comparison.approximateStreams.length > 0 && (
                     <span className="block text-[10px] text-[var(--color-status-pending)]">Approximate alignment</span>

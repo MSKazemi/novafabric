@@ -407,12 +407,12 @@ function QueryPanelBody() {
       {result && (
         <>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            {result.row_count} row(s){result.truncated ? ' (truncated)' : ''} —{' '}
+            {result.row_count} row(s){result.truncated ? ' (partial)' : ''} —{' '}
             {result.index.capsule_count} capsule(s) scanned, engine {result.index.engine}
           </p>
           {result.truncated_reasons?.map((reason) => (
             <p key={reason} role="note" className="text-[10px] text-[var(--color-status-pending)]">
-              Truncated: {reason}.
+              Partial: {reason}.
             </p>
           ))}
           <UnusableCapsulesNotice block={result.unusable_capsules} />

@@ -1322,7 +1322,7 @@ const COMPACT: readonly CompactCommand[] = [
   ]],
   ["kg detect", "audit", "Rank the most anomalous lineage edges in a capsule (unsupervised, no labels).", [
     ["capsule-dir", "", {"required": true}],
-    ["--baseline", "Capsule dir(s) to learn 'normal' from (repeatable). Default: self-baseline on the target capsule. (repeatable — add more in your terminal)"],
+    ["--baseline", "Capsule dir(s) or run id(s) to learn 'normal' from (repeatable). Default: self-baseline on the target capsule. (repeatable — add more in your terminal)"],
     ["--top", "Number of most-anomalous edges to report.", {"type": "number", "defaultValue": "5"}],
     ["--json", "Emit schema-valid AnomalyFinding records instead of a table.", {"type": "toggle"}],
     ["--output", "Write findings JSON here (with --json)."],

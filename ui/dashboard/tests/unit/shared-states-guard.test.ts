@@ -14,6 +14,9 @@
  * REMAINING counts what is still there, per file. A count may not grow, and one that shrank must be
  * lowered here, so the list only gets shorter. What the guard cannot see: a state in other words, and
  * an error in a sentence of its own.
+ *
+ * It also guards the words that docs/developer-guide.md "State names" replaced by a fixed name. KEPT
+ * counts the places where one of them means something else, per file, with the reason.
  */
 import { parse } from '@babel/parser';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -243,5 +246,115 @@ describe('views use the shared state components', () => {
 
   it('lists only files that exist', () => {
     expect(Object.keys(REMAINING).filter((f) => !files.includes(f))).toEqual([]);
+  });
+});
+
+/** The replaced words, each with the name to write. UNVERIFIED in capitals quotes the CLI. */
+const REPLACED: Array<[word: string, pattern: RegExp, name: string]> = [
+  ['unverified', /\b[Uu]nverified\b/g, 'not verified'],
+  ['incomplete', /\b[Ii]ncomplete\b/g, 'partial'],
+  ['truncated', /\b[Tt]runcated\b/g, 'partial'],
+  ['inferred', /\b[Ii]nferred\b/g, 'derived'],
+  ['n/a', /(?<![\w/])[Nn]\/[Aa](?![\w/])/g, 'unknown'],
+  // Only as a label of its own: "recorded" in a sentence says what a run holds.
+  ['recorded', /^\s*recorded\s*(?=$|\/)/g, 'captured'],
+];
+
+/** A capture, an erasure or an index that did not finish is not a view that shows a part. */
+const UNFINISHED = 'something that did not finish, not a view that shows a part';
+
+const capture = (n: number) => ({ words: { incomplete: n }, reason: `"Capture incomplete": ${UNFINISHED}` });
+
+const KEPT: Record<string, { words: Record<string, number>; reason: string }> = {
+  'dashboard/tabs/governance/EuAiActExportPanel.tsx': capture(2),
+  'dashboard/tabs/HomeTab.tsx': { words: { incomplete: 7 }, reason: `captures and the runs index: ${UNFINISHED}` },
+  'dashboard/tabs/runs/CaptureIncomplete.tsx': capture(1),
+  'dashboard/tabs/runs/ExplorerPanels.tsx': capture(1),
+  'dashboard/tabs/runs/RunList.tsx': capture(1),
+  'dashboard/trust/checks.ts': capture(1),
+  'dashboard/tabs/compliance/PiiErasePanel.tsx': { words: { incomplete: 2 }, reason: `an erasure: ${UNFINISHED}` },
+  'ui/NotErasedNotice.tsx': { words: { incomplete: 2 }, reason: `an erasure: ${UNFINISHED}` },
+  'dashboard/onboarding/OnboardingPanel.tsx': { words: { incomplete: 1 }, reason: `the runs index: ${UNFINISHED}` },
+  'dashboard/tabs/seal/TrustRadarPanel.tsx': {
+    words: { 'n/a': 2 },
+    reason: 'the Trust Radar axis does not apply to this capsule: "not applicable", not an unknown value',
+  },
+};
+
+/** `cost-incomplete`, `capture_incomplete`: a test id, a key or a marker, not words on a screen. */
+const IDENTIFIER = /^[a-z0-9]+([-_.][a-z0-9]*)+$/i;
+
+function replacedWords(source: string): Record<string, string[]> {
+  const ast = parse(source, { sourceType: 'module', plugins: ['typescript', 'jsx'] }) as unknown as Node;
+  const found: Record<string, string[]> = {};
+  const read = (text: string, n: Node, label: boolean) => {
+    if (IDENTIFIER.test(text)) return;
+    for (const [word, pattern] of REPLACED) {
+      if (word === 'recorded' && !label) continue;
+      for (const _ of text.matchAll(pattern)) (found[word] ??= []).push(`line ${n.loc.start.line}`);
+    }
+  };
+  const visit = (n: Node): void => {
+    if (n.type === 'JSXText') read(n.value as string, n, true);
+    else if (n.type === 'StringLiteral') read(n.value as string, n, false);
+    else if (n.type === 'TemplateElement') read((n.value as { cooked: string }).cooked, n, false);
+    else if (n.type === 'JSXAttribute' && node(n.name).name === 'source' && isNode(n.value)) {
+      const v = n.value as Node;
+      if (v.type === 'StringLiteral') read(v.value as string, v, true);
+    }
+    childrenOf(n).forEach(visit);
+  };
+  visit(ast);
+  return found;
+}
+
+describe('the guard finds a replaced state word', () => {
+  it.each([
+    ['unverified', '<Badge>unverified</Badge>'],
+    ['incomplete', "<p>{`Comparison incomplete: ${why}`}</p>"],
+    ['truncated', "<span>{cut ? ' (truncated)' : ''}</span>"],
+    ['inferred', '<p>Metadata inferred from the capsule.</p>'],
+    ['n/a', "<td>{v ?? 'N/A'}</td>"],
+    ['recorded', '<strong>recorded / derived</strong>'],
+    ['recorded', '<Field source="recorded" />'],
+  ])('%s: %s', (word, jsx) => {
+    expect(Object.keys(replacedWords(`export const V = () => ${jsx};`))).toEqual([word]);
+  });
+
+  it.each([
+    '<p data-testid="cost-incomplete">{capture_incomplete}</p>',
+    '<p>UNVERIFIED; run it in a terminal. Nothing was recorded.</p>',
+    "<p>{event.provenance === 'recorded' ? 'not recorded' : 'in /n/a/path'}</p>",
+  ])('and not: %s', (jsx) => {
+    expect(replacedWords(`export const V = () => ${jsx};`)).toEqual({});
+  });
+});
+
+describe('views say a state with its fixed name', () => {
+  it('uses a replaced word only where KEPT gives the reason', () => {
+    const all = (readdirSync(ROOT, { recursive: true }) as string[])
+      .map((f) => f.replaceAll('\\', '/'))
+      .filter((f) => /\.tsx?$/.test(f) && !GENERATED.test(f))
+      .sort();
+    const problems = all.flatMap((f) => {
+      const source = readFileSync(join(ROOT, f), 'utf8');
+      const mayHold = /unverified|incomplete|truncated|inferred|n\/a|recorded/i.test(source);
+      if (!mayHold && !KEPT[f]) return [];
+      const found = replacedWords(source);
+      return REPLACED.flatMap(([word, , name]) => {
+        const [now, allowed] = [found[word]?.length ?? 0, KEPT[f]?.words[word] ?? 0];
+        if (now > allowed) return [`${f}: "${word}" ${now} time(s), ${allowed} kept (${found[word]!.join(', ')}). Write "${name}".`];
+        if (now < allowed) return [`${f}: "${word}" is down to ${now}. Lower it in KEPT.`];
+        return [];
+      });
+    });
+    expect(problems, problems.join('\n')).toEqual([]);
+  }, 60_000);
+
+  it('gives every kept word a reason and an existing file', () => {
+    for (const [file, k] of Object.entries(KEPT)) {
+      expect(k.reason.length, file).toBeGreaterThan(20);
+      expect(readFileSync(join(ROOT, file), 'utf8').length, file).toBeGreaterThan(0);
+    }
   });
 });

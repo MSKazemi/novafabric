@@ -125,7 +125,7 @@ describe('triage panel (WCAG 2.5.3, 4.1.3)', () => {
     render(<TriagePanel model={alertTriage(sealAlert)} onClose={() => {}} loadRun={vi.fn()} />);
     const link = screen.getByRole('link', { name: /^Open in the Run Explorer/ });
     expect(link).toHaveTextContent('Open in the Run Explorer');
-    expect(link).toHaveAccessibleName('Open in the Run Explorer (unverified): Run run-1');
+    expect(link).toHaveAccessibleName('Open in the Run Explorer (not verified): Run run-1');
   });
 
   it('announces the outcome of the linked-run loads through one status region', async () => {

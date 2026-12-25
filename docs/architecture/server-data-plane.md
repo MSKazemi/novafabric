@@ -2,7 +2,8 @@
 
 [Architecture, as built](README.md) › Server data plane
 
-> Verified against code on 2026-11-27; request guards, the capsule store and server replay were added on 2026-12-24.
+> Verified against code on 2026-11-27; request guards, the capsule store and server replay were added on 2026-12-24,
+> and the audit record step on 2026-12-25.
 
 This page covers three paths through the multi-user REST API (`nova server`,
 the `/v0` routes). All three are **experimental**, and the first two are **off
@@ -44,6 +45,7 @@ flowchart TD
 | No authentication | `--insecure-no-auth` makes every request anonymous admin. A guard then checks `Host` and `Origin`, so that a web page in a local browser cannot use the API. | `server/browser_guard.py` |
 | Body bounds | For a route that reads a body, the credential is checked first. The body is then bounded per request (413; uploads have their own cap) and across all requests in hand (503 with `Retry-After`). | `server/admission.py`, `server/body_budget.py` |
 | Read bounds | Routes that load capsule files whole answer 413 over the limits of a shared `nova serve`. | `server/read_limits.py` |
+| Audit record | A route that changes something writes one record per completed call, by identifier. When its log cannot be written it answers 503 `audit_unavailable` before acting; calls that take access away and the SCIM routes go ahead. [Details](../api-reference.md#audit-records-of-nova-server-routes-experimental). | `server/route_audit.py` |
 | Long-lived streams | An open stream re-checks its credential and role at an interval (`NOVA_SERVE_STREAM_RECHECK_SECONDS`, default 15, at most 30) and at once when a write in the same process changes who may do what. | `server/stream_recheck.py` |
 
 ## Where the capsule bytes are

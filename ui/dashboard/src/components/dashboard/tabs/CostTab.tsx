@@ -84,9 +84,9 @@ function PricingPanel({ rows }: { rows: PricingRow[] }) {
   );
 }
 
-/** A withheld figure reads "n/a" — never `$0.0000`, which would say the calls were free. */
-const fmtCount = (v: number | null | undefined): string => (v == null ? 'n/a' : v.toLocaleString());
-const fmtUsd = (v: number | null | undefined): string => (v == null ? 'n/a' : `$${v.toFixed(4)}`);
+/** A withheld figure reads "unknown" — never `$0.0000`, which would say the calls were free. */
+const fmtCount = (v: number | null | undefined): string => (v == null ? 'unknown' : v.toLocaleString());
+const fmtUsd = (v: number | null | undefined): string => (v == null ? 'unknown' : `$${v.toFixed(4)}`);
 
 function ReportPanel({ report }: { report: CostReport }) {
   const backendColor = report.ok
@@ -143,14 +143,14 @@ function ReportPanel({ report }: { report: CostReport }) {
 
       {unreadable ? (
         <p role="status" data-testid="cost-incomplete" className="text-xs text-[var(--color-status-warning)]">
-          Incomplete total: the model calls of {unreadable} run(s) could not be read and may not
+          Partial total: the model calls of {unreadable} run(s) could not be read and may not
           be counted.
         </p>
       ) : null}
 
       {notes?.unreadable_runs_checked === false && (
         <p role="status" data-testid="cost-unchecked" className="text-xs text-[var(--color-status-warning)]">
-          These totals may be incomplete: the server could not check for runs whose model calls
+          These totals may be partial: the server could not check for runs whose model calls
           could not be read.
         </p>
       )}

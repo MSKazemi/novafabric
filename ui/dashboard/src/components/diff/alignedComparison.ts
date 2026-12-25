@@ -323,7 +323,7 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
   if (fdRaw === undefined) {
     firstDivergence = { kind: 'not_derivable', why: 'This server does not report a first divergence; upgrade nova serve, or run the CLI command below.' };
   } else if (fdRaw === null && !anyRowDiffers && (serverIncomplete || approximateStreams.length > 0 || uncompared)) {
-    firstDivergence = { kind: 'not_derivable', why: 'The comparison is incomplete, so finding no divergent call does not show that the calls agree.' };
+    firstDivergence = { kind: 'not_derivable', why: 'The comparison is partial, so finding no divergent call does not show that the calls agree.' };
   } else if (fdRaw === null) {
     firstDivergence = anyRowDiffers
       // The engine found no divergent call but lists one: contradictory input.
@@ -360,7 +360,7 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
   };
 }
 
-export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
+export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'partial';
 
 /**
  * True when the verdict is not conclusive: the server said so (`complete`), or,
@@ -423,8 +423,8 @@ export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdi
   ];
   const differences = [counted, ...qualifiers].join(' · ');
   if (isIncomplete(c)) {
-    const nothing = ['incomplete', ...qualifiers].join(' · ');
-    return { kind: 'incomplete', label: c.hasChanges ? `${differences} · incomplete` : nothing };
+    const nothing = ['partial', ...qualifiers].join(' · ');
+    return { kind: 'partial', label: c.hasChanges ? `${differences} · partial` : nothing };
   }
   return c.hasChanges ? { kind: 'differs', label: differences } : { kind: 'no_differences', label: 'no differences' };
 }

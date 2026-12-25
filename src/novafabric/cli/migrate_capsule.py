@@ -6,7 +6,10 @@ Converts a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6).
 from __future__ import annotations
 
 import json
+import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated
 
@@ -17,6 +20,21 @@ from novafabric.capsule_migration._converter import CapsuleMigrationError, Capsu
 from novafabric.cli._markup import safe as escape
 
 console = Console(emoji=False)
+
+
+@contextmanager
+def _no_log_lines_on_stderr() -> Iterator[None]:
+    """Keep stderr to the JSON a script reads.
+
+    Nothing configures logging in the CLI, so Python prints a library warning to
+    stderr itself. A handler that does nothing stops that and no other handler.
+    """
+    logger, handler = logging.getLogger("novafabric"), logging.NullHandler()
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
 
 
 def migrate_capsule_cmd(
@@ -64,7 +82,8 @@ def migrate_capsule_cmd(
     """
     migrator = CapsuleMigrator()
     try:
-        result = migrator.migrate(source=source, output=output)
+        with _no_log_lines_on_stderr() if json_errors else nullcontext():
+            result = migrator.migrate(source=source, output=output)
     except CapsuleMigrationError as exc:
         if json_errors:
             json.dump(exc.as_dict(), sys.stderr)

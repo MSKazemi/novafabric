@@ -438,7 +438,7 @@ export default function LineageAnalysisPanel({ runIds }: { runIds: string[] }) {
         <CopyButton text={command} label="Copy command" />
       </div>
       <p className="text-2xs text-[var(--color-text-faint)]">
-        The same analysis in a terminal. There, give the folder of the run's capsule in place of a run id.
+        The same analysis in a terminal, on the machine that holds the run.
       </p>
 
       {outcome && (

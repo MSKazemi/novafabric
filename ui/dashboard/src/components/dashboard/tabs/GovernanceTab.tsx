@@ -79,7 +79,7 @@ export default function GovernanceTab() {
           </li>
         </ul>
         <p className="text-[10px] text-[var(--color-text-faint)]">
-          The dashboard panel classifies using metadata inferred from the capsule. For precise results,
+          The dashboard panel classifies using metadata derived from the capsule. For precise results,
           use <code className="font-mono">nova classify from-capsule</code> with a full system description.
         </p>
       </div>

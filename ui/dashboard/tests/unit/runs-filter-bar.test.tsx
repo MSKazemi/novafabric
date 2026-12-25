@@ -135,7 +135,7 @@ describe('FilterBar', () => {
         loading={false} error={null} suggest={suggest} />,
     );
     expect(screen.getByTestId('filter-summary')).toHaveTextContent('0 of 300 whole trees containing a match');
-    expect(screen.getByTestId('filter-summary')).toHaveTextContent('truncated');
+    expect(screen.getByTestId('filter-summary')).toHaveTextContent('partial list');
     expect(screen.getByRole('note')).toHaveTextContent('still filling');
     expect(screen.getByText(/nova query --select/)).toBeInTheDocument();
   });

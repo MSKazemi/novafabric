@@ -14,7 +14,14 @@ from typing import Any, BinaryIO, Literal
 import yaml
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
+from novafabric._capsule_fs import (
+    CAPSULE_MANIFEST_NAMES,
+    MAX_CAPSULE_MANIFEST_BYTES,
+    CapsuleEntryError,
+    open_capsule_file,
+    read_at_most,
+    read_capsule_file,
+)
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
@@ -277,8 +284,13 @@ class _ReadBudget:
             ComparisonTooLargeError: it is over a limit; nothing was built from it.
         """
         most = self._limits.max_manifest_bytes
+        if name in CAPSULE_MANIFEST_NAMES:
+            most = min(most, MAX_CAPSULE_MANIFEST_BYTES)
         with open_capsule_file(capsule, name, operation="nova diff") as handle:
-            data = handle.read(-1 if most == sys.maxsize else most + 1)
+            if most == sys.maxsize:
+                data = handle.read()
+            else:
+                data = read_at_most(handle, os.fstat(handle.fileno()).st_size, most)
         if len(data) > most:
             raise ComparisonTooLargeError("manifest_bytes", most, file=name)
         if self._scans:

@@ -34,6 +34,7 @@ from novafabric.server.resource_schemas import (
     ApiKeyRevoked,
     ApiKeyRotated,
 )
+from novafabric.server.route_audit import audited, issued
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
@@ -81,6 +82,7 @@ def _enforce_bound_key(request: Request, auth: AuthContext, key_id: str) -> None
     responses=answers(201, ApiKeyCreated, 400),
     dependencies=[Depends(require_step_up("role.assign"))],
 )
+@audited("api_key.create", logs=("chained",))
 async def create_api_key(
     body: CreateApiKeyRequest,
     request: Request,
@@ -100,6 +102,13 @@ async def create_api_key(
     except (api_keys.InvalidRoleError, api_keys.BlankWorkspaceError) as exc:
         raise BadRequestError(str(exc)) from exc
 
+    made, db_path = record["key_id"], _db_path(request)
+    issued(
+        lambda: api_keys.revoke_key(made, actor=auth.subject, db_path=db_path),
+        done="the new key was revoked before anyone got it",
+        remedy=f"revoke it with DELETE /v0/api-keys/{made}",
+        key_id=made,
+    )
     return {
         "key": key,
         "api_key": record,
@@ -122,6 +131,7 @@ async def list_api_keys(
 
 
 @router.delete("/{key_id}", responses=answers(200, ApiKeyRevoked, 404))
+@audited("api_key.revoke", logs=("chained",), takes_access_away=True)
 async def revoke_api_key(
     key_id: str,
     request: Request,
@@ -142,6 +152,7 @@ async def revoke_api_key(
     responses=answers(201, ApiKeyRotated, 400, 404, 422),
     dependencies=[Depends(require_step_up("role.assign"))],
 )
+@audited("api_key.rotate", logs=("chained",))
 async def rotate_api_key(
     key_id: str,
     request: Request,
@@ -162,6 +173,15 @@ async def rotate_api_key(
     except (api_keys.RevokedKeyError, api_keys.RotateOverlapError) as exc:
         raise BadRequestError(str(exc)) from exc
 
+    successor, db_path = record["key_id"], _db_path(request)
+    issued(
+        lambda: api_keys.undo_rotation(key_id, successor, actor=auth.subject, db_path=db_path),
+        done="the rotation was undone: the old key works as before and the new one is revoked",
+        remedy=f"revoke it with DELETE /v0/api-keys/{successor}; the old key {key_id} still "
+        "expires at the end of the overlap window",
+        key_id=successor,
+        rotated_from=key_id,
+    )
     return {
         "key": key,
         "api_key": record,

@@ -150,6 +150,7 @@ from novafabric.otel.content_gate import (
     resolve_content_mode,
     resolve_digester,
     summarize,
+    without_identifiers,
 )
 from novafabric.otel.genai_emitter import (
     CAPTURE_MODE_ATTR,
@@ -1276,14 +1277,37 @@ class _EventContent:
     withhold: bool
     withheld: dict[str, Any] = field(default_factory=dict)
     digests: dict[str, Any] = field(default_factory=dict)
+    #: Attribute names as sent, each with the name it is recorded under.
+    names: dict[str, str] = field(default_factory=dict)
+    taken: set[str] = field(default_factory=set)
+    #: Per name, the last number given to it. Every number below it is taken, so a sender
+    #: that takes many numbered names cannot make each later key try them all again.
+    last_number: dict[str, int] = field(default_factory=dict)
+    #: The request's search for secrets, which a name with an identifier goes through.
+    scan: NameScan = field(default_factory=NameScan)
+
+    def name_of(self, key: str) -> str:
+        """The name *key* is recorded under; two sent names never share one."""
+        if key not in self.names:
+            name = free = without_identifiers(key, self.scan)
+            if free in self.taken:
+                number = max(len(self.taken), self.last_number.get(name, 0))
+                while free in self.taken:
+                    number += 1
+                    free = f"{name}#{number}"
+                self.last_number[name] = number
+            self.names[key] = free
+            self.taken.add(free)
+        return self.names[key]
 
     def gate(self, key: str, value: Any, result: GenAIIngestResult) -> bool:
         """Record content *value* of field *key*; True when it is withheld (not stored)."""
+        name = self.name_of(key)
         if self.withhold:
-            self.withheld[key] = describe(key, value, self.digester)
-            result.withheld_keys.append(key)
+            self.withheld[name] = describe(name, value, self.digester)
+            result.withheld_keys.append(name)
             return True
-        self.digests[key] = self.digester.block(key, value)
+        self.digests[name] = self.digester.block(name, value)
         return False
 
     def attach(self, event: dict[str, Any]) -> None:
@@ -1297,7 +1321,7 @@ def _carry(
     key: str,
     value: Any,
     unmapped: dict[str, Any],
-    content: _EventContent | None,
+    content: _EventContent,
     result: GenAIIngestResult,
 ) -> None:
     """Carry one unknown value under ``otlp.unmapped``, unless *content* withholds it.
@@ -1305,10 +1329,11 @@ def _carry(
     A value :func:`content_gate.keeps_value` does not keep is content: withheld
     in the default mode, stored with a digest in ``ContentMode.FULL``.
     """
-    if content is not None and not keeps_value(key, value) and content.gate(key, value, result):
+    if not keeps_value(key, value) and content.gate(key, value, result):
         return
-    unmapped[key] = value
-    result.unmapped_keys.append(key)
+    name = content.name_of(key)
+    unmapped[name] = value
+    result.unmapped_keys.append(name)
 
 
 def _airflow_identity(attrs: dict[str, Any], names: NameScan) -> dict[str, str | int]:
@@ -1371,7 +1396,6 @@ def _split_unknown(
     attrs: dict[str, Any],
     result: GenAIIngestResult,
     *,
-    preserved: bool = True,
     also: frozenset[str] = frozenset(),
     content: _EventContent | None = None,
 ) -> dict[str, Any]:
@@ -1388,7 +1412,7 @@ def _split_unknown(
     for key, value in attrs.items():
         if key in _KNOWN_KEYS:
             continue
-        if preserved and (key in also or key.startswith(("gen_ai.", "novafabric."))):
+        if content is not None and (key in also or key.startswith(("gen_ai.", "novafabric."))):
             _carry(key, value, unmapped, content, result)
         else:
             result.dropped_keys.append(key)
@@ -1728,8 +1752,9 @@ def attribute_keys_listed(keys: Iterable[str]) -> list[str]:
 
     Each once, in order, searched for secrets and cut like names, at most
     :data:`MAX_DROPPED_KEYS` entries, the last of which then says how many more.
-    A :class:`GenAIIngestResult` holds keys as sent: pass them through this
-    before they are shown or returned.
+    A :class:`GenAIIngestResult` holds keys as sent, but for one with an identifier
+    (:func:`~novafabric.otel.content_gate.without_identifiers`): pass
+    them through this before they are shown or returned.
     """
     listed, unlisted = _cut_list(sorted(set(keys)), MAX_DROPPED_KEYS, NameScan())
     return _merged_list([listed], unlisted, MAX_DROPPED_KEYS)
@@ -1864,7 +1889,7 @@ def _map_spans(
                     "agent_name": names.bound(str(agent_name) if agent_name else span["name"]),
                     "provider": attrs.get("gen_ai.system"),
                 }
-            _split_unknown(attrs, result, preserved=False)
+            _split_unknown(attrs, result)
             continue
 
         if kind == "model" and result.agent is None and attrs.get("gen_ai.agent.name"):
@@ -1893,7 +1918,7 @@ def _map_spans(
         event = _base_event(span, severity, incomplete="error" if kind == "tool" else "partial")
         # The default content mode withholds content and keeps its shape and
         # digest; FULL stores it and lists its digests.
-        gate = _EventContent(digester, withhold=mode is not ContentMode.FULL)
+        gate = _EventContent(digester, withhold=mode is not ContentMode.FULL, scan=names)
         passthrough = _MODEL_KEYS | _CONTENT_KEYS if kind == "model" else _TOOL_KEYS
         if gate.withhold:
             passthrough = passthrough - _CONTENT_KEYS
@@ -1959,7 +1984,10 @@ def _map_spans(
     # Appended per span and made unique once: a search per key was quadratic.
     result.unmapped_keys = sorted(set(result.unmapped_keys))
     result.dropped_attributes = len(result.dropped_keys)
-    result.dropped_keys = sorted(set(result.dropped_keys))
+    # In order, so that which names the search budget leaves out does not change by run.
+    result.dropped_keys = sorted(
+        {without_identifiers(key, names) for key in sorted(set(result.dropped_keys))}
+    )
     result.withheld_keys = sorted(set(result.withheld_keys))
     result.status_reasons = check.finish()
     # After the records, whose names get the request's search budget first.

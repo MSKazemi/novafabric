@@ -170,7 +170,7 @@ describe('stand-in values', () => {
     ] });
     expect(buildRunEvents(c).events.map(e => e.durationMs)).toEqual([null, 0]);
     render(<EventInspector capsule={c} />);
-    expect(detail()).toHaveTextContent(/Duration\s*recorded\s*withheld by the run's content policy/);
+    expect(detail()).toHaveTextContent(/Duration\s*captured\s*withheld by the run's content policy/);
     expect(detail()).not.toHaveTextContent('0 ms');
   });
 });
