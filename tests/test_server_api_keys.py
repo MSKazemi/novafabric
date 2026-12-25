@@ -565,6 +565,7 @@ class TestStoredTimes:
         key, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
         other, _ = create_key("bob@x", ["reader"], actor="test", db_path=db)
         _store(db, record["key_id"], column, b'["reader"]\xff')
+        caplog.clear()  # creating a key names it at INFO, which a logger left at that level keeps
         with caplog.at_level("WARNING", logger="novafabric"):
             assert verify_key(key, db_path=db) is None
         assert (record["key_id"] in caplog.text) is named
