@@ -20,7 +20,7 @@ from novafabric.cli._path_arg import require_local_path
 from novafabric.diagnose import CapsuleNotFoundError, attribute_failure
 from novafabric.diagnose.verify import HypothesisVerification, RootCauseSearch
 
-console = Console()
+console = Console(emoji=False)
 
 
 _VERDICT_STYLES = {

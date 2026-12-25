@@ -325,11 +325,13 @@ def write_portable_export(facet: A2ACardFacet, outputs_dir: Path) -> Path:
     can read it without knowing anything about NovaFabric's schema. That is the
     whole point of NF-171.
     """
+    from novafabric.capsule._held import check_held_output  # noqa: PLC0415
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(outputs_dir)
     outputs_dir.mkdir(parents=True, exist_ok=True)
     path = outputs_dir / export_filename(facet.card_fingerprint)
+    check_held_output(path)
     path.write_text(
         json.dumps(facet.card, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

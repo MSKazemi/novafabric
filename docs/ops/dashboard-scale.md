@@ -349,8 +349,9 @@ the arrow keys reach every differing pair.
 
 The Console programme's candidate target is an interaction within 200 ms, and the steps measured
 here are within it. Loading a 100,000-call comparison still has one task of about 0.66 s. These are
-single timed actions, not Interaction to Next Paint (INP); INP, frame rate and screen-reader
-behaviour with real assistive technology are NOT_RUN.
+single timed actions, not Interaction to Next Paint (INP); at these sizes INP, frame rate and
+screen-reader behaviour with real assistive technology are NOT_RUN. For two runs of 5,000 calls see
+[Interaction times on a real server](#interaction-times-on-a-real-server).
 
 **Choosing runs on a 100,000-run store:** the Diff tab loads one page (the newest 100 runs), mounts
 about 300 elements and answers a keystroke in the run field in 14 ms. An older run is not offered by
@@ -383,16 +384,18 @@ A variant marked **NOT_RUN** has no result. It is not a pass.
 | 30 minutes of continuous scrolling, searching and rapid filter changes | **NOT_RUN**. The gate's longest repetition is twelve Runs → Registry → Runs switches (and the same for Lineage) |
 | 1,000,000 synthetic runs, server or browser | **NOT_RUN** |
 | 100,000 rows held by the Runs list | Not reachable: the list stops at 500 rows. The 100,000 is the total the mocked server reports |
-| Latency, interaction or memory against a real `nova serve` | **NOT_RUN** in the browser: [a script measures it](#measure-interaction-delay-frame-rate-bytes-and-memory), no result is recorded yet. The in-process gate above times the server alone |
-| Time of three interactions on the mocked data (open a run, select an event, change the filter) | Reported by the gate in the job summary, without a budget; no result is recorded here yet |
-| INP, long tasks, frame rate, network bytes against a real server | **NOT_RUN**: the same script measures them, no result is recorded yet, and none has a budget. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
+| Interaction delay and time until the result is shown, against a real `nova serve` | Measured on one machine, three runs, no budget: [the times](#interaction-times-on-a-real-server). The in-process gate above times the server alone |
+| Time of three interactions on the mocked data (open a run, select an event, change the filter) | Reported by the gate in the job summary, without a budget; no result is recorded here yet ([how to take it](#times-on-mocked-data)) |
+| Long tasks, frame rate, network bytes and memory against a real server | **NOT_RUN**: [the same script](#measure-interaction-delay-frame-rate-bytes-and-memory) measures them, no result is recorded yet, and none has a budget. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
 | A lineage or topology graph of 100,000 nodes | **NOT_RUN** |
 | Budgets measured at 768 px and 1024 px | **NOT_RUN**. Those widths are checked against the 1440 px and 390 px budgets |
 | Browsers other than Chromium | **NOT_RUN** |
 
 ### Measure interaction delay, frame rate, bytes and memory
 
-**Status:** experimental. The script exists; no result of a full run is recorded here yet.
+**Status:** experimental. The interaction times of three runs are
+[recorded below](#interaction-times-on-a-real-server); no result of a full run (frame rate, bytes,
+memory, topology) is recorded here yet.
 
 `ui/dashboard/tests/live/dashboard-perf.spec.ts` fills a throwaway home with 100,000 indexed
 runs, two runs of 5,000 calls and 10,000 lineage nodes (`scripts/seed_dashboard_perf_store.py`),
@@ -433,6 +436,59 @@ The parts left out are listed as NOT_RUN. The reports are `dashboard-perf.json`,
 `dashboard-perf-run2.json` and `dashboard-perf-run3.json`, and `dashboard-perf-spread.json` shows how
 far the three runs are apart. Set no budget from a single run.
 
+### Interaction times on a real server
+
+**Status:** measured on 2026-12-25 on one machine; not gated, no budget.
+
+Taken with the command above on a development build of that day: 100,000 indexed runs, two runs of
+5,000 calls and 10,000 lineage nodes. Three runs, each on a new store and a new server, with 20
+repeats each. Intel Xeon Platinum 8488C (32 threads, 66 GB), Chromium 159.0.8154.6 headless,
+1440×900, server and browser on the same machine. Milliseconds, one value per run:
+
+| Interaction | Delay, median | Delay, p95 | Until shown, median | Until shown, p95 | Slowest sample (delay / shown) |
+|---|---:|---:|---:|---:|---:|
+| Runs: type a search and press Enter * | 24 · 32 · 36 | 96 · 72 · 72 | 348 · 346 · 361 | 628 · 546 · 662 | 488 / 855 |
+| Runs: press the "failure" filter * | 16 · 16 · 16 | 24 · 24 · 24 | 18 · 18 · 26 | 27 · 28 · 27 | 24 / 78 |
+| Open a run (30 calls) * | 16 · 16 · 16 | 32 · 24 · 32 | 22 · 21 · 20 | 30 · 29 · 30 | 32 / 47 |
+| Open a run (5,000 calls) * | 16 · 16 · 16 | 24 · 24 · 24 | 77 · 77 · 77 | 128 · 129 · 127 | 24 / 143 |
+| Trace: open the tab (5,000 calls) * | 80 · 80 · 80 | 96 · 80 · 80 | 65 · 65 · 66 | 93 · 68 · 70 | 96 / 93 |
+| Trace: select a call (5,000 calls) * | 24 · 24 · 24 | 24 · 24 · 24 | 17 · 18 · 18 | 19 · 18 · 19 | 24 / 19 |
+| Events: open the tab (5,000 calls) * | 56 · 56 · 56 | 64 · 64 · 64 | 50 · 50 · 50 | 54 · 52 · 55 | 64 / 56 |
+| Events: select an event (5,000 calls) * | 24 · 24 · 24 | 24 · 24 · 24 | 23 · 23 · 22 | 26 · 26 · 25 | 24 / 26 |
+| Diff: compare two runs (5,000 calls each) | 16 · 16 · 16 | 16 · 24 · 16 | 503 · 493 · 479 | 524 · 518 · 518 | 24 / 557 |
+| Diff: press "Next difference" | 16 · 16 · 16 | 16 · 16 · 16 | – | – | 16 / – |
+| Lineage: press "Show more" (10,000 nodes loaded) | 24 · 32 · 28 | 32 · 32 · 32 | 70 · 69 · 70 | 75 · 93 · 78 | 32 / 96 |
+| Lineage: click a node | 24 · 24 · 24 | 32 · 32 · 32 | – | – | 40 / – |
+| Lineage: switch to the table | 40 · 40 · 40 | 40 · 40 · 48 | 39 · 39 · 39 | 40 · 40 · 49 | 272 / 271 |
+
+- **Delay** is from the input to the next paint; 16 means "at most 16". **Until shown** is from the
+  last input to the first frame with the result, the server's answer included; "–" means not timed.
+- **A repeat is missing.** In the first run, one repeat of the rows marked * ended on a 120 s wait
+  before its first sample. It is a failure, not a slow sample, and its cause is not proven. Those rows
+  have 19 samples in that run, so there the p95 is the worst sample. The build measured could also lose
+  a character typed into the Runs search while the page stalled; that is fixed since.
+- Two single samples had a delay over 200 ms: a search (488) and the switch to the lineage table (272).
+- These are times of one type of machine. They say nothing about a real network, a slower computer, a
+  GPU, another browser or frame rate.
+
+### Times on mocked data
+
+**Status:** experimental; no result is recorded here yet.
+
+The browser gate times three interactions on its mocked data (open a run, select an event, change
+the status filter) and writes them to the job summary with the machine, the browser and what they do
+not measure. To see how far three runs are apart, on a machine that does nothing else, after
+`npm run build` in `ui/dashboard/`:
+
+```bash
+npm run test:browser-gates -- --project=timing --no-deps --repeat-each=3
+node scripts/browser-budget-summary.mjs
+```
+
+The runs follow one another, and the summary puts runs of the same machine, browser and commit in
+one table. The mocked server answers at once, so do not compare these times with those of a real
+server. Set a budget only from three runs on a machine like the one that will check it.
+
 ## What the gate does NOT cover (honest limits)
 
 - **Network + browser rendering** — TestClient is in-process; wire latency and
@@ -468,9 +524,10 @@ far the three runs are apart. Set no budget from a single run.
   on 2026-12-23. The run stream's retries are not counted, because the mock serves no stream.
   This checks the browser side only; it does not measure a real server.
 - **Interaction timing** *(not gated)* — the Chromium gate reports the time of three interactions
-  on mocked data, without a budget. INP on a real server, frame rate, network bytes (the sizes of
-  responses; only request counts are budgeted) and graph rendering at 1,000 or more nodes are
-  NOT_RUN: no result is recorded.
+  on mocked data, without a budget. Interaction times on a real server were measured
+  [once, on one machine](#interaction-times-on-a-real-server), and nothing fails when they get worse.
+  Frame rate, network bytes (the sizes of responses; only request counts are budgeted) and graph
+  rendering at 1,000 or more nodes are NOT_RUN: no result is recorded.
 - **Postgres tier** — the `/v0` API's keyset path is exercised by the existing
   `postgres-scale` nightly job; this gate is deliberately SQLite-only to prove
   the *local-first* tier holds at 100K rows.

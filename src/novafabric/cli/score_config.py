@@ -58,7 +58,7 @@ from novafabric.eval.score_config_catalog import (
 )
 from novafabric.eval.scores import ScoreValueType
 
-console = Console()
+console = Console(emoji=False)
 
 config_app = typer.Typer(
     name="config",

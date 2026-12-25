@@ -18,6 +18,7 @@ encrypted under the DEK, which happens only for ``nova capture --pii-subject <id
 """
 
 from .store import (
+    KEY_TEXT_NOTICE,
     DataSubjectDEK,
     DEKStore,
     DEKSubjectRecord,
@@ -26,6 +27,7 @@ from .store import (
     ErasureHold,
     ErasureReceipt,
     HeldCapsule,
+    KeyCopiesRemainError,
     active_erasure_holds,
     count_unreadable_rows,
     dek_fingerprint,
@@ -35,6 +37,7 @@ from .store import (
 )
 
 __all__ = [
+    "KEY_TEXT_NOTICE",
     "DEKStore",
     "DEKSubjectRecord",
     "DataSubjectDEK",
@@ -43,6 +46,7 @@ __all__ = [
     "ErasureHold",
     "ErasureReceipt",
     "HeldCapsule",
+    "KeyCopiesRemainError",
     "active_erasure_holds",
     "count_unreadable_rows",
     "dek_fingerprint",

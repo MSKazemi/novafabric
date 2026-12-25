@@ -47,7 +47,7 @@ class HermeticBackend(str, Enum):
     bwrap = "bwrap"
     landlock = "landlock"
 
-console = Console()
+console = Console(emoji=False)
 
 
 def replay_cmd(

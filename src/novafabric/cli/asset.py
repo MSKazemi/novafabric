@@ -29,8 +29,8 @@ from novafabric.registry.service import (
 )
 from novafabric.registry.spec_diff import spec_field_diff
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 asset_app = typer.Typer(
     name="asset",

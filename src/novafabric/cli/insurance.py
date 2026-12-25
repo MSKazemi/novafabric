@@ -84,8 +84,8 @@ app.add_typer(liability_app, name="liability")
 app.add_typer(sla_app, name="sla")
 app.add_typer(coverage_app, name="coverage")
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 IN_MISSION_BOUNDARY = (
     "Evidence supports, never determines, an insurance or legal outcome — "

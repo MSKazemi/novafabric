@@ -37,7 +37,7 @@ from novafabric.compliance.audit import (
 )
 from novafabric.compliance.audit.models import AuditReport
 
-console = Console()
+console = Console(emoji=False)
 
 app = typer.Typer(
     name="audit",

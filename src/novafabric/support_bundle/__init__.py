@@ -98,6 +98,13 @@ ALLOWED_MEMBERS: tuple[str, ...] = (
     "manifest.json",
 )
 
+#: What the masking rules are known to leave readable, as ``MANIFEST.txt`` says it.
+MASKING_LIMIT_LINES: tuple[str, ...] = (
+    "A value that holds a space and is written without quotes is replaced only up",
+    "to the space, and a value written right after its name with nothing between",
+    "them (passwordX, -pX) is not recognised.",
+)
+
 #: Why each static member is in the bundle, as printed in ``MANIFEST.txt``.
 #: A guard test fails if an allowlisted member has no entry here.
 MEMBER_PURPOSES: dict[str, str] = {
@@ -421,6 +428,7 @@ def render_manifest_text(
         "remote host names, IP addresses and database user names because they are",
         "often the diagnosis. A host name joined to other text by - or _ (for",
         "example serve-<host>.log) and a user name elsewhere in free text are kept.",
+        *MASKING_LIMIT_LINES,
     ]
     if any(name.startswith("logs/") and name.endswith(".log") for name in present):
         lines += [

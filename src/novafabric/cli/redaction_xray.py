@@ -28,8 +28,8 @@ from rich.console import Console
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.cli._markup import safe as escape
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _MARK = {
     "clear": "[dim]·[/dim]",

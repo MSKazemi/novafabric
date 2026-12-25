@@ -38,7 +38,7 @@ from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
 
-console = Console()
+console = Console(emoji=False)
 
 #: Appended to a capsule whose parent and role no seal vouches for: it is sealed, and
 #: the seal does not cover its ``capsule.json`` (``nova run show``).

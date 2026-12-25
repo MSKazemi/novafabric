@@ -1,6 +1,8 @@
 {
   "nova annotate queue list": { "slug": "annotate-queue-list", "params": {}, "sameAsCli": { "json": "true" } },
+  "nova consent verify": { "slug": "consent-verify", "params": { "run_id": "capsule" }, "sameAsCli": { "json": "true" } },
   "nova eval score config list": { "slug": "eval-score-config-list", "params": { "all_versions": "all" }, "sameAsCli": { "json": "true" } },
+  "nova hitl context verify": { "slug": "hitl-context-verify", "params": { "run_id": "capsule" }, "sameAsCli": { "json": "true" } },
   "nova label get": { "slug": "label-get", "params": { "asset": "asset", "label": "label" }, "sameAsCli": { "json": "true" } },
   "nova label history": { "slug": "label-history", "params": { "asset": "asset", "label": "label" }, "sameAsCli": { "json": "true" } },
   "nova label list": { "slug": "label-list", "params": { "asset": "asset" }, "sameAsCli": { "json": "true" } },

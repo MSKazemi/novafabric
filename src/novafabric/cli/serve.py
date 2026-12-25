@@ -34,7 +34,7 @@ from novafabric.cli._path_arg import (
 )
 from novafabric.cli._port import EXIT_PORT_IN_USE, address_in_use
 
-console = Console()
+console = Console(emoji=False)
 
 _EXPERIMENTAL_BANNER = """\
 [bold yellow]nova serve is EXPERIMENTAL.[/bold yellow]

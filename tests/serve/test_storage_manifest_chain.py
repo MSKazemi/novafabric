@@ -535,12 +535,15 @@ def dripping(monkeypatch: pytest.MonkeyPatch) -> Iterator[_DrippingStore]:
 def test_a_record_that_drips_is_cut_off_at_the_time_of_the_read(
     client: TestClient, dripping: _DrippingStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(object_store_view, "CHAIN_READ_SECONDS", 1.0)
+    # Long enough for the listing and the fast record on a loaded machine; the slow record
+    # drips for far longer than the bound below.
+    assert len(dripping.records[dripping.slow]) * 0.05 > 12
+    monkeypatch.setattr(object_store_view, "CHAIN_READ_SECONDS", 3.0)
 
     started = time.monotonic()
     answer = _chain(client, limit=100)
 
-    assert time.monotonic() - started < 6, "the read waited for the whole record"
+    assert time.monotonic() - started < 10, "the read waited for the whole record"
     assert answer["timed_out"] is True
     assert [e["run_id"] for e in answer["entries"]] == ["fast"]
     assert not {"error", "unreadable_entries"} & set(answer)

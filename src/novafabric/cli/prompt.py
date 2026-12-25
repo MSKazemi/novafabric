@@ -36,12 +36,12 @@ from rich.table import Table
 from novafabric._lines import split_lines
 from novafabric._oneline import hidden_characters, question_text, spell_hidden
 from novafabric.cli._key_notice import print_warning
-from novafabric.cli._markup import safe
+from novafabric.cli._markup import literal, safe
 from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetStatus
 from novafabric.spec.prompt_asset import PromptTemplate, variable_mismatch_warnings
 
-console = Console()
+console = Console(emoji=False)
 
 prompt_app = typer.Typer(
     name="prompt",
@@ -362,7 +362,7 @@ def prompt_get_cmd(
     console.print(
         Panel(
             "\n".join(lines),
-            title=f"{safe(record['prompt_id'])}@{safe(record['version'])}",
+            title=literal(f"{record['prompt_id']}@{record['version']}"),
         )
     )
 

@@ -96,8 +96,8 @@ embodied_app.add_typer(sim2real_app, name="sim2real")
 embodied_app.add_typer(teleop_app, name="teleop")
 embodied_app.add_typer(timing_app, name="timing")
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _MANIFEST_NAME = "capsule.yaml"
 #: A capsule manifest is metadata; anything larger is refused before parsing

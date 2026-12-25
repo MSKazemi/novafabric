@@ -632,3 +632,30 @@ def test_urllib3_pool_manager_outside_the_registry_lists_nothing(tmp_path: Path)
         assert _manager_post(cap.other + "/v1/moved") == 200
         assert cap.calls() == []
         assert cap.network() == []
+
+
+def _urlopen_post(url: str, follow: bool = True) -> int:
+    base, _, path = url.partition("/v1")
+    return _urlopen(base, "/v1" + path, redirect=follow).status
+
+
+_EVERY_CLIENT = [_urlopen_post, _manager_post, _requests_post, *_CLIENTS]
+
+
+@pytest.mark.parametrize("post", _EVERY_CLIENT)
+def test_redirect_answer_that_is_not_followed_is_a_failed_call(
+    tmp_path: Path, post: Any,
+) -> None:
+    """The model gave no answer: the record stays, and says the call failed."""
+    with _captured(tmp_path) as cap:
+        assert post(cap.base + "/v1/moved", follow=False) == 307
+        assert cap.calls() == ["error"]
+        assert cap.network() == [("/v1/moved", 307)]
+
+
+@pytest.mark.parametrize("post", _EVERY_CLIENT)
+def test_followed_redirect_is_one_successful_call(tmp_path: Path, post: Any) -> None:
+    with _captured(tmp_path) as cap:
+        assert post(cap.base + "/v1/moved") == 200
+        assert cap.calls() == ["success"]
+        assert cap.network() == [("/v1/moved", 200)]

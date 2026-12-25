@@ -140,7 +140,7 @@ cannot serve sample data: sample mode exists only in the dashboard.
 
 The Commands tab has one form for each `nova` command. It writes a command line that you copy and run in
 your own terminal. It runs nothing, with one exception: on a server started with `--console-read`, the forms
-of twelve read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
+of fourteen read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
 *(experimental)*.
 
 - **A missing value blocks Copy.** While a required argument, a required option or the command to capture
@@ -1348,7 +1348,7 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Dashboards | Overview | v0.103.0 (experimental) | Portable ADR-0235 dashboards and widgets from `$NOVAFABRIC_HOME/dashboards`, `ratio()` (ADR-0236), validate-and-save editor; `g 4` (see [Dashboards view](#dashboards-view-experimental--adr-0235--adr-0236)) |
 | Cost | Overview | v0.17.0 | Cost report, pricing, burn analysis (ClickHouse-backed); **v0.64.0:** cost-analytics tools trio — attribution / fairness / usage-breakdown (`/api/cost/{attribute,fairness,usage-breakdown}`, P6) |
 | Schema | Compliance | v0.17.0 | Schema registry (JSON Schema + proto3) |
-| Evidence | Provenance & Trust | v0.9 | Bundle list, server-side verification (the `nova verify <bundle>.zip` verifier + TSR + Merkle), download. **Experimental:** the records a run stored about itself, by run id: media provenance (`provenance show`, `provenance output`, `provenance watermark show`) and frontier safety (`safety control show`, `safety tripwire list`, `safety signal list`), read-only and not checked again |
+| Evidence | Provenance & Trust | v0.9 | Bundle list, server-side verification (the `nova verify <bundle>.zip` verifier + TSR + Merkle), download. **Experimental:** the records a run stored about itself, by run id: media provenance (`provenance show`, `provenance output`, `provenance watermark show`) and frontier safety (`safety control show`, `safety tripwire list`, `safety signal list`) and embodied-agent records (`embodied odd show`, `embodied sim2real show`, `embodied teleop list`, `embodied timing show`) and declared lab records (`science lab show`, `science instrument show`) and conversation records about people (`consent show`, `hitl context show`, `hitl handoff list`) and the model checkpoint chain, trust path and liability-attribution chain (`model chain show`, `trust-path show`, `insurance liability show`), read-only and not checked again |
 | Audit | Provenance & Trust | v0.7 | Dashboard mutation audit log, action-type filter |
 | Holds | Govern & Promote | v0.11 | Place/release legal holds, sidebar badge count |
 | Policy | Govern & Promote | v0.11 | Interactive OPA/Rego check, ALLOW/DENY badge, explain trace. **Policy Explain** searches the dashboard's audit log, not the hash-chained log `nova policy explain` reads by default. It reports a missing audit log as an error, and says "No entries found" only when the whole log was searched; a search that stopped early says older entries were not searched |
@@ -1962,7 +1962,9 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **What could not be read is not shown as erased** *(experimental).* When an erasure leaves keys whose subject
   cannot be read (`unreadable_keys`), both erasure panels say *Erasure may be incomplete*, how many keys stay,
   and that text encrypted with them may still be readable (only runs captured with `--pii-subject` encrypt text
-  per subject). **Check Erasure Status** lists each request in words
+  per subject). They say the same when the text of the destroyed key may still be in the files of the key store
+  (`key_text_may_remain`), and what clears it; the list of requests says it beside the request.
+  **Check Erasure Status** lists each request in words
   instead of JSON, without the receipt, which names the subject. A request in the state `UNKNOWN` reads *This
   record cannot be read. The request may be in any state*, and a notice gives the number of such requests
   (`unreadable`), also those that are not in the list. What to do:
@@ -2053,7 +2055,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - `ts` — ISO 8601 timestamp
 - `action` — e.g. `register_asset`, `eval_asset`, `promote_asset`, `forensic_replay`, `redact`, `export_evidence`
 - `args` — the action-specific arguments (no secrets — the YAML body of `register_asset` is recorded only as a length, not the content)
-- `cli_equivalent` — the `nova …` command a human could re-run; empty when there is none, as for issuing or revoking a dashboard token
+- `cli_equivalent` — the `nova …` command a human could re-run; empty when there is none, as for issuing or revoking a dashboard token. Since v0.124.0 each value in it is quoted for a shell. Records written by v0.122.0 and earlier releases are not rewritten and keep their line as it was
 - `actor_token_fp` — the acting subject. On action records it is a fingerprint of the credential: for the server token, 12 hex characters of a domain-separated SHA-256 (stable, and never a prefix of the token); for an issued token, the start of its listed fingerprint. On `authz.denied` records it is `local` for the server token, the issued token's fingerprint, or `anonymous`. Never the token itself, nor any part of it. Records written before this fix carried the token's first 8 characters; rotate the serve token if those records left the machine
 - `result` — `ok`, `error`, or `denied`
 - `error` — present only on failures
@@ -2075,22 +2077,35 @@ The file is append-only with mode 0600. To read it: `cat ~/.novafabric/dashboard
 
 ### What is recorded
 
-These calls write a record. Where the last column says yes, a refused or failed attempt is recorded too; some of the other calls refuse a request before writing anything.
+These calls write a record, for an attempt that is refused or fails too.
 
-| What | `action` | Refusals and failures |
-|---|---|---|
-| Rebuild, indexes, migration | `rebuild_metadata_db`, `reindex_runs`, `ingest_capsule`, `lineage_import`, `capsule_migrate`, `topology_seed` | yes |
-| Knowledge graph changes | `kg_init`, `kg_ingest`, `kg_ingest_all`, `kg_alias_register`, `kg_entity_approve`, `kg_entity_reject` | yes |
-| Signing | `policy_sign`, `sigstore_sign`, `ratchet_init`, `ratchet_rotate` | yes |
-| Compliance exports | `export_aibom`, `export_c2pa`, `export_hipaa_proof`, `export_nist_rmf`, `export_rocrate`, `export_ropa`, `export_audit_bundle`, `export_examiner`, `export_euaiact`, `export_prov`, `aibom_generate` | yes |
-| Assets | `register_asset`, `eval_asset`, `approve_asset`, `promote_asset`, `rollback_asset`, `unregister_asset` | not all |
-| Runs | `forensic_replay`, `dry_run_replay`, `semantic_replay`, `exact_replay`, `redact`, `score_submit`, `capsule_delete` (also `_refused`, `_failed`) | not all |
-| Other exports | `export_evidence`, `export_system_card`, `evidence_cart_export`, and `export_<kind>` for the other Compliance exports | not all |
-| Administration | `issue_token`, `revoke_token`, `issue_topology_credential`, `revoke_topology_credential`, `assign_role`, `revoke_role`, `dashboard_apply`, `view_save`, `view_delete`, `incident_open`, `incident_transition`, `erasure_request`, `seal_bypass` | not all |
+| What | `action` |
+|---|---|
+| Rebuild, indexes, migration | `rebuild_metadata_db`, `reindex_runs`, `ingest_capsule`, `lineage_import`, `capsule_migrate`, `topology_seed` |
+| Knowledge graph changes | `kg_init`, `kg_ingest`, `kg_ingest_all`, `kg_alias_register`, `kg_entity_approve`, `kg_entity_reject` |
+| Signing | `policy_sign`, `sigstore_sign`, `ratchet_init`, `ratchet_rotate` |
+| Compliance exports | `export_aibom`, `export_c2pa`, `export_hipaa_proof`, `export_nist_rmf`, `export_rocrate`, `export_ropa`, `export_audit_bundle`, `export_examiner`, `export_euaiact`, `export_prov`, `aibom_generate` |
+| Assets | `register_asset`, `eval_asset`, `approve_asset`, `promote_asset`, `rollback_asset`, `unregister_asset` |
+| Runs | `forensic_replay`, `dry_run_replay`, `semantic_replay`, `exact_replay`, `redact`, `score_submit`, `capsule_delete` (also `_refused`, `_failed`) |
+| Other exports | `export_evidence`, `export_system_card`, `evidence_cart_export`, and `export_<kind>` for the other Compliance exports |
+| Administration | `issue_token`, `revoke_token`, `issue_topology_credential`, `revoke_topology_credential`, `assign_role`, `revoke_role`, `dashboard_apply`, `view_save`, `view_delete`, `incident_open`, `incident_transition`, `erasure_request`, `seal_bypass` |
 
-A call that needs `confirmed: true` and does not have it attempts nothing and is not recorded. Neither is a request the server cannot read at all (no token, a body that is not JSON).
+A refused Compliance export or saved view records the HTTP status in place of the refusal's text, which can quote the request. A viewer token that cannot be revoked at sign-out is recorded as `revoke_topology_credential` with the result `error`.
 
-**When the log cannot be written.** The calls of the first four rows check the log before they act: when it cannot be opened for appending, the answer is `503` with `the dashboard audit log cannot be written, so nothing was done`. When the write fails only after the action, the answer is the action's own with `audit_recorded: false` added, a refusal keeps its status, and the server log names the action. Do not repeat a call answered that way: it has already run. The other calls in the table do not do this yet, and can answer `500` after having acted.
+These attempts are not recorded, on purpose:
+
+- A call that needs `confirmed: true` and does not have it. It attempts nothing.
+- A request turned down before its route runs, such as one with no token, with a body that is not JSON, or with fields of the wrong type. Nothing was attempted. A `403` is recorded, as `authz.denied`.
+- A Compliance export of an unknown kind (`404`). It names no export.
+
+**When the log cannot be written.** The calls in the table check the log before they act: when it cannot be opened for appending, the answer is `503` with `the dashboard audit log cannot be written, so nothing was done`. When the write fails only after the action, the answer is the action's own with `audit_recorded: false` added, a refusal keeps its status, and the server log names the action. Do not repeat a call answered that way: it has already run. Some calls differ:
+
+- **Revoking a token or a role** (`revoke_token`, `revoke_role`) goes ahead without the check, so that access can be taken away while the log is broken.
+- **Issuing a token or a viewer credential** (`issue_token`, `issue_topology_credential`) hands nothing out when the record cannot be written: the answer is `503` and the token is withdrawn.
+- **Signing out** ends the session whether or not the revoked viewer tokens can be recorded.
+- **Deleting a run** answers `500` with `audit_append_failed` when the capsule was deleted and its record was not written.
+
+A seal bypass is recorded in the seal's own chained log before it takes effect; a failed dashboard record of it is only logged by the server.
 
 Not written to this log:
 
@@ -2333,12 +2348,176 @@ What differs from the CLI:
 - The commands refuse the whole block (exit 2) when any record in it does not fit; the page
   shows the records that fit. The page does not read the threshold evaluation or the commitment
   binding, which these three commands do not print either.
-- The page never refuses a run for its seal; the commands refuse a capsule whose seal cannot be
-  read.
+- The page never refuses a run for its seal, and the commands do not check it.
 - At most 200 rows of each list are drawn, and there is no `--json` output.
+
+#### Embodied
+
+What `nova embodied odd show`, `nova embodied sim2real show`, `nova embodied teleop list` and
+`nova embodied timing show` print, from the run's `facets.embodied` block:
+
+- **Operational design domain (ODD)**: the digest of the declared domain and the observed
+  excursions (time, condition, observed value). The verdict is always null: the safety
+  judgement is the operator's. No excursion is not a finding that the system stayed inside.
+- **Sim-to-real binding**: the simulated policy, the simulation environment, the domain
+  randomization, the deployment run and whether the binding is unbound. A binding with no
+  policy reference is unbound, as the command reads it.
+- **Teleoperation handoffs**: time, direction, pseudonymous operator, trigger and latency,
+  filtered by direction as `--direction` does.
+- **Clock domains**: domain, time source, offset (or *unrecorded*) and largest observed latency.
+
+A condition or an observed value that looks like a credential is replaced by *(not shown: looks like
+a credential)*; the command prints it as stored.
+
+Each missing record says what its command says for it. The page prints the boundary line and
+the notes the commands print. The kind shows the number of entries: the ODD record, the
+binding, the handoffs and the clock domains together.
+
+A record or an entry that the command would refuse is **never printed**. It is named by its
+position only, or the page says that the record does not fit. A list that is out of time order,
+or that records a clock domain twice, shows no row.
+
+What differs from the CLI:
+
+- The commands report the whole record or list as defective when any entry in it does not fit;
+  the page shows the entries that fit.
+- The page does not show the two warnings the commands work out from the record: a handoff
+  direction repeated twice in a row (`teleop list`) and a sensor clock domain with no timing
+  entry (`timing show`).
+- **The page checks nothing.** `nova embodied trajectory verify` and
+  `nova embodied sim2real verify` stay in the CLI; the page shows each command to copy.
+- The page never refuses a run for its seal, and the commands do not check it.
+- At most 200 rows of each list are drawn, numbers are shown as stored, and there is no
+  `--json` output.
+
+#### Science
+
+What `nova science lab show` and `nova science instrument show` print, from the run's
+`facets.science_provenance` block:
+
+- **Lab experiment**: lab kind, whether it was a simulation or real, the run id of the lab, the
+  protocol and outcome digests, the declared start time (or *not declared*), the lineage node (or
+  *none*), the number of instrument references and the experiment digest.
+- **Instruments**: id and class, firmware digest, calibration record digest and time,
+  manufacturer reference and record digest.
+
+These are declarations of the producer: NovaFabric never contacted a lab or an instrument. The
+page prints the boundary line of the commands, and what a command says for a missing record. The
+kind shows the number of entries: the experiment and the instrument records together.
+
+A record that the command would refuse is **never printed**. An instrument is named by its
+position only, or the page says that the record does not fit. A list with two records of the same
+record digest shows no row. Long texts are cut at 200 characters.
+
+What differs from the CLI:
+
+- The commands refuse the experiment and the instruments together when any one record does not
+  fit; the page shows the records that fit.
+- The commands run the secret scanner of the capture over every text. The page looks only for
+  common key shapes, so it can show a text that the command refuses as a secret.
+- **The page checks nothing.** It computes no digest again, matches no instrument reference and
+  compares no calibration time. `nova science lab verify` and `nova science receipt verify` stay
+  in the CLI; the page shows each command to copy. The reproducibility receipt
+  (`nova science receipt build`) and the hypothesis lineage in the same block are not shown.
+- The page never refuses a run for its seal, and the commands do not check it.
+- At most 200 instruments are drawn, and there is no `--json` output.
+
+#### Conversation
+
+What `nova consent show`, `nova hitl context show` and `nova hitl handoff list` print, from the
+run's `facets.conversation` block. **These records are about people.** The page shows the declared
+fields of the three record types and nothing else: never a turn of the conversation thread, never
+message content and never an added field.
+
+- **Consent receipts**: receipt id and digest (and the turn, when one is named), the pseudonymous
+  data subject, purpose and processing codes, time given and expiry (`-` when none), and the
+  withdrawal time or *not withdrawn*, with whether the consent can be withdrawn.
+- **Decision-context receipts**: deciding turn, decision, reason (a code, or a digest), decision
+  time, the pseudonymous person who decided, the items shown to that person (kind, digest, time),
+  the context root and an approval reference. A **Deciding turn** field narrows them as `--turn`
+  does; a turn with no receipt says what the command says. The command needs `--turn`; the page
+  shows every receipt until a turn is typed.
+- **Accountability handoffs**: turn and time, from and to, scope codes and reason, and the stored
+  signature with its signer, key and run id.
+
+The page prints the notices of the commands, and `Consent receipts: 0` or `Handoffs: 0` as they
+do. The kind shows the number of entries of the three lists together.
+
+A record that the command would refuse is **never printed**. It is named by its position only: a
+ref that holds an `@` (an e-mail address), a person not written as a `human:` ref where the record
+needs one, a reason written as a sentence, or an added field whose name says that it holds
+content. When the conversation thread itself does not fit, `hitl context show` and
+`hitl handoff list` print an error and nothing else, so the page shows no receipt and no handoff
+of theirs.
+
+**What the record shape does not stop.** A single word such as a first name passes as a turn id, and
+the part of a ref after `human:` may be a readable name. The commands print such a value, and so does
+the page. A run recorded before the current rules may also hold an e-mail address as a turn id, or a
+ref with a full-width `@`. The page shows such a record with *(not shown: holds an @, as an e-mail
+address does)* in place of the value, here and in the human-oversight records of the Governance tab;
+the commands print it as stored. A deciding turn that you type yourself is still matched.
+
+What differs from the CLI:
+
+- **The page checks nothing**, and shows none of the values the commands work out. For a decision:
+  whether the turn is in the thread, whether the context root matches the shown items, whether an
+  item was rendered after the decision, a second receipt for the same turn and whether the decider
+  wrote the turn. For a handoff: whether the turn is in the thread, the signature check, the key
+  binding and the run binding.
+- **Whether a consent is in force today is not said**, by the page or by `consent show`: no
+  receipt digest is computed again and no expiry is compared with the time.
+- `nova consent verify`, `nova consent verify-attestation` and `nova hitl context verify` stay in
+  the CLI; the page shows each command to copy. `consent record`, `consent withdraw` and
+  `consent attest` write, and are not offered.
+- The added fields that `--json` prints, and the error name of a refused entry, are not shown.
+- The page never refuses a run for its seal, and the commands do not check it.
+- At most 200 rows of each list and 20 shown items of each receipt are drawn.
+
+#### Trust and liability
+
+What `nova model chain show`, `nova trust-path show` and `nova insurance liability show` print,
+from the run's `facets.model_provenance`, `facets.federation.trust_path` and
+`facets.risk_transfer.liability_chain`:
+
+- **Checkpoint chain**: the model id, then for each checkpoint its position, stage, id, digest and
+  parents (or *none (root)*). A character that is not printable is written as its code, as the
+  command writes it. A model id, a checkpoint id or an organisation that looks like a credential, or
+  is a URL with a password, is replaced by *(not shown: looks like a credential)*; the command prints
+  it as stored. Only common key shapes are looked for, so this is no replacement for redaction.
+- **Trust path**, unverified: hop, from and to organisation, statement digest, anchor digest and
+  maximum path length (`-` when none). No signature is checked.
+- **Liability-attribution chain (evidence, not a fault finding)**: role, party, acted as, basis
+  and contribution marker. Parties and sources are digests, never names. A marker records what a
+  named source asserted, not that it is true. It is not a finding of fault or of coverage.
+
+Each list prints the boundary line of its command, and what its command says when the record is
+missing. The kind shows the number of checkpoints, hops and entries together; a model record with
+no checkpoint counts as one.
+
+**Each record is shown whole or not at all, as its command prints it.** One value that the record
+shape refuses, anywhere in it, and nothing of that record is shown: an unknown field on a hop of
+the trust path, a `recorded` or `disputed` marker with no basis, a key that reads as a finding
+(for example `fault`), or an *acted as* that goes in a circle. The page does not say which value
+it was; the command to copy does. The other two records are still shown.
+
+What differs from the CLI:
+
+- **The page checks nothing.** It walks no chain, computes no head, verifies no signature and
+  attributes nothing. The command also says whether the checkpoint chain is intact, unbound,
+  broken or absent; the page does not. `nova model chain verify` and `nova trust-path verify`
+  (with trust anchors that you pin) stay in the CLI; the page shows each command to copy.
+- The values that only `nova model chain show --json` prints are not shown: flags, findings, the
+  recorded and computed chain head, the fingerprint results and attestation references.
+- `nova insurance liability show` can read a chain from a file (`--chain`) and store it
+  (`--write`). The page shows only the chain stored in the run.
+- The page never refuses a run for its seal, and the commands do not check it.
+- At most 200 rows of each list and 20 parents of each checkpoint are drawn, long texts are cut at
+  200 characters, and there is no `--json` output.
 
 At 390 px each row stacks: the first column first, then the rest. Tests:
 `tests/unit/media-provenance-record.test.tsx`, `tests/unit/run-records-frontier-safety.test.tsx`,
+`tests/unit/run-records-embodied.test.tsx`, `tests/unit/run-records-science.test.tsx`,
+`tests/unit/run-records-conversation.test.tsx`, `tests/unit/run-records-trust.test.tsx`,
 `tests/e2e/dashboard-provenance-record.spec.ts` and `tests/e2e/dashboard-run-records.spec.ts`
 (keyboard only, one read and no write, 1440 and 390 px).
 ---
@@ -2962,25 +3141,31 @@ address (`?tab=commands&cmdview=coverage&cov=cli`), so a filtered view can be sh
 you to copy. A form whose command a server can also run says so in its row: "Runs on a server started
 with --console-read (experimental)".
 
-**Run on the server (experimental).** Twelve read commands can run on the server and show their result
+**Run on the server (experimental).** Fourteen read commands can run on the server and show their result
 below the form: `nova label get`, `label list`, `label history`, `label status`, `prompt get`,
 `prompt history`, `prompt diff`, `annotate queue list`, `eval score config list`, `pricing show`,
-`session list` and `view list`. All other commands stay copy only.
+`session list`, `view list`, `consent verify` and `hitl context verify`. All other commands stay copy only.
+For the last two, pick a run in the **capsule** field or type its id: the field suggests the newest 200 runs
+the server lists, and the server takes no directory. When that list cannot be read, the form says so.
 
 - **When it is offered.** Only when the server was started with `nova serve --experimental --console-read`
-  and lists the operation of that command in `GET /api/version`. On any other server the form says how to
-  get it and stays copy only. While the server has not answered, the form shows no Run button and makes no
-  claim.
+  and lists the operation of that command in `GET /api/version`. Otherwise the form stays copy only, under
+  the line *This server cannot run this command. Copy it and run it in a terminal.* (a server that was
+  started without the option also gets the option named). While the server has not answered, the form shows
+  no Run button and makes no claim.
 - **What it sends.** Only the values the operation takes, to `POST /api/console/read/<name>` (see
   [Console read operations](api-reference.md#console-read-operations-experimental)). It reads only; nothing
   is written on the server. It runs with the rights of your token (scope `read`).
 - **A value the server does not take.** A path option such as `--pricing-catalog` or `--session-dir`, and a
   switch that changes something such as `--rebuild-index`, exist only in the terminal. When one is set, Run
   is off and the form names the option. Clear it, or copy the command.
-- **The same in a terminal.** Under the button the form shows the terminal command that prints the same
-  result (with `--json`, or `--output-format json` for `nova prompt diff`).
+- **The same in a terminal.** Where Run is offered, the form's command line is the command that prints the
+  same result, and **Copy** copies it: the switch for JSON output (`--json`, or `--output-format json` for
+  `nova prompt diff`) is set and cannot be cleared.
 - **The result.** A list is a table, one record is a list of fields, and every result can be read as the
-  raw JSON. The line above it gives the row count and the time. When the server cut a long list, the view
+  raw JSON. `consent verify` and `hitl context verify` show **Passed**, **Failed** with the reason for each
+  failed entry, or **Nothing to check**, then a table of the checked entries; a check that was not made
+  reads *unchecked*. The line above it gives the row count and the time. When the server cut a long list, the view
   says so. When the form changed after a run, the view says that the result is of the earlier values.
 - **When it does not work.** Each ending has its own words: refused by the token, nothing with that name,
   a value the server refused (with the server's reason), a result that is too large, a busy server, a
@@ -3289,8 +3474,10 @@ result on any runner.
     Its last test *(experimental)* times three interactions on the same mocked data: open a run,
     select an event, change the status filter. It runs after the other tests, alone, and writes the
     median, p95 and worst time to the job summary with the machine and the browser named. The times
-    have **no budget**, and none is recorded here yet. The server is mocked and answers at once, so
-    they are not the times of a real server with 100,000 runs, and they say nothing about frame rate.
+    have **no budget**, and no result on mocked data is recorded here yet: a budget needs three runs
+    that show the spread ([how to take them](ops/dashboard-scale.md#times-on-mocked-data)). The server
+    is mocked and answers at once, so they are not the times of a real server with 100,000 runs, and
+    they say nothing about frame rate.
   - `tests/e2e/proof-status.spec.ts` checks that a tampered capsule (the signature
     verifies, an evidence file does not), a server that returns no verdict, and a
     failed verify request, and a `valid: true` verdict sent with a failed signature
@@ -3323,8 +3510,11 @@ result on any runner.
 Interaction latency (INP), long tasks, frame rate, the size of network responses and graphs of
 1,000+ nodes have no budget and no CI gate: they depend on the machine and its load. CI reports the
 time of three interactions on mocked data (above) and never fails because one was slow. A script
-measures them on a real `nova serve` *(experimental; no result recorded yet)*: see
+measures them on a real `nova serve` *(experimental)*: see
 [Measure interaction delay, frame rate, bytes and memory](ops/dashboard-scale.md#measure-interaction-delay-frame-rate-bytes-and-memory).
+Its interaction times are recorded for
+[one machine](ops/dashboard-scale.md#interaction-times-on-a-real-server); long tasks, frame rate and
+response bytes are not.
 
 Not covered yet *(future design)*: measured budget numbers for the 768 px and 1024 px widths (the Runs list is checked at those widths against
 the 1440 px and 390 px budgets).

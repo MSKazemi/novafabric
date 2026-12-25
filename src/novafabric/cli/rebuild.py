@@ -30,7 +30,7 @@ from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path
 
 app = typer.Typer(name="rebuild-metadata-db", add_completion=False)
-console = Console()
+console = Console(emoji=False)
 
 
 @app.callback(invoke_without_command=True)

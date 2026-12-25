@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from novafabric._command_line import nova_command
+from novafabric._names import checked_name
 from novafabric.serve import audit
 from novafabric.server import rbac_store
 from novafabric.server.auth import AuthContext
@@ -70,9 +71,7 @@ class AssignRoleRequest(BaseModel):
     @field_validator("subject")
     @classmethod
     def _subject_names_someone(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must not be blank")
-        return value
+        return checked_name(value)
 
 
 def _oidc_configured() -> bool:

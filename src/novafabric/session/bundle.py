@@ -603,7 +603,7 @@ def _check_index(payload: Path, report: SessionBundleVerification) -> dict[str, 
         return None
     try:
         index = json.loads(index_file.read_text(encoding="utf-8"))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # RecursionError: nested too deeply
         report.problems.append(f"{BUNDLE_INDEX_FILENAME} is not valid JSON: {exc}")
         return None
     if not isinstance(index, dict) or index.get("bundle_kind") != "session-bundle":
@@ -672,7 +672,7 @@ def _check_session(payload: Path, index: dict[str, Any], report: SessionBundleVe
             json.loads(manifest_file.read_text(encoding="utf-8"))
         )
         validate_ordering(manifest)
-    except (ValueError, SessionIntegrityError) as exc:
+    except (ValueError, RecursionError, SessionIntegrityError) as exc:
         report.problems.append(f"{SESSION_MANIFEST_FILENAME} is invalid: {exc}")
         return
     report.session_id = manifest.session_id

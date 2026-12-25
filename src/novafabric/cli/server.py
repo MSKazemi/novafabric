@@ -956,7 +956,7 @@ def list_scim_events_cmd(
             f"{before} → {after}",
         )
     # Wide, non-terminal console so long values are not truncated in pipes.
-    Console(width=200).print(table)
+    Console(emoji=False, width=200).print(table)
 
 
 # ---------------------------------------------------------------------------
@@ -1446,7 +1446,7 @@ def api_key_list_cmd(
             status,
         )
     # Wide, non-terminal console so long values are not truncated in pipes.
-    Console(width=200).print(table)
+    Console(emoji=False, width=200).print(table)
 
 
 @api_key_app.command("revoke")

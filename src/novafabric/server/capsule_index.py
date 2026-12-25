@@ -10,7 +10,8 @@ to it:
   whose capsule directory has vanished. The capsule directory stays the
   source of truth; the index is derived and rebuildable, never
   authoritative (``metadata_store/interface.py`` doctrine);
-* :func:`read_synced` — both of these, then a read; the list endpoint uses it. When
+* :func:`read_synced` — both of these, then a read; the list endpoint uses it. Requests
+  that arrive together share one sync instead of each writing the same rows. When
   the index cannot be written it reads a private copy that is brought up to date
   instead, never the index as it was left;
 * :func:`upsert_capsule` — upload-time row upsert + content indexing;
@@ -26,13 +27,18 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Callable
-from contextlib import closing
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from novafabric._paths import registry_db_path
-from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    DEFAULT_BUSY_TIMEOUT_MS,
+    connect_sqlite,
+    refuse_database_in_sealed_capsule,
+)
 from novafabric.query.content_index import delete_run as _content_delete_run
 from novafabric.query.content_index import maybe_index_capsule
 from novafabric.registry.runs_cache import (
@@ -55,6 +61,50 @@ _COPY_WAIT_MS = 1000
 
 class _PrivateIndex(sqlite3.Connection):
     """An index in memory, for one request."""
+
+
+class _SharedFailure(sqlite3.OperationalError):
+    """The sync a request waited for could not write the index."""
+
+    def __init__(self, error_name: str) -> None:
+        super().__init__(error_name)
+        self.sqlite_errorname = error_name
+
+
+class _Turn:
+    """The syncs of one index in this process: one at a time, numbered as they begin."""
+
+    def __init__(self) -> None:
+        self.changed = threading.Condition()
+        self.running = False
+        self.begun = 0
+        self.ended = 0  # number of the last one that ended
+        self.locked: str | None = None  # the SQLite error that stopped that one
+        self.failed = False  # that one was stopped by something else
+
+
+#: One entry per index and capsule store, so a server has one or two.
+_turns: dict[tuple[str, str], _Turn] = {}
+_turns_lock = threading.Lock()
+
+#: The index writes of uploads, one at a time in this process. SQLite's busy wait retries
+#: after a sleep and is no queue: with many uploads at it, the sync that list requests
+#: wait for got the lock rarely, and they waited for as long as the uploads went on.
+_upload_writes = threading.Lock()
+#: As long as SQLite would wait. Past it an upload writes anyway, so that one stuck
+#: writer does not make each of the others wait for all those before it.
+_UPLOAD_TURN_S = DEFAULT_BUSY_TIMEOUT_MS / 1000
+
+
+@contextmanager
+def upload_turn() -> Iterator[None]:
+    """Hold the turn of one upload to write the index, if it comes in time."""
+    held = _upload_writes.acquire(timeout=_UPLOAD_TURN_S)
+    try:
+        yield
+    finally:
+        if held:
+            _upload_writes.release()
 
 
 def open_index(db_path: Path | None) -> sqlite3.Connection:
@@ -135,13 +185,59 @@ def read_synced(
     """
     try:
         with closing(store.open_index(db_path)) as conn:
-            store.sync_index(conn)
+            _sync_shared(store, conn)
             return read(conn)
     except sqlite3.OperationalError as exc:
         logger.warning("capsule_list_index_not_written error=%s", _error_name(exc))
     with closing(store.open_index_copy(db_path)) as conn:
         store.sync_index(conn)
         return read(conn)
+
+
+def _sync_shared(store: CapsuleStore, conn: sqlite3.Connection) -> None:
+    """``store.sync_index(conn)``, or the outcome of one that began after this call.
+
+    A list request must see every capsule stored before it arrived, so a sync already
+    running then does not count. The next one does, for everybody who is waiting for it:
+    they read what it committed, or, when it could not write the index, go on to their
+    private copy without each waiting for the lock again. When something else stopped it,
+    each of them syncs for itself, all at once: one after another, each would also wait
+    out the timeouts of all those before it.
+
+    Raises:
+        sqlite3.OperationalError: the index could not be written.
+    """
+    database = conn.execute("PRAGMA database_list").fetchone()[2]
+    with _turns_lock:
+        turn = _turns.setdefault((database, str(store.staging_dir)), _Turn())
+    with turn.changed:
+        arrived = turn.begun
+        while turn.ended <= arrived and turn.running:
+            turn.changed.wait()
+        lead = turn.ended <= arrived
+        if lead:
+            turn.running = True
+            turn.begun += 1
+            number = turn.begun
+        elif turn.locked is not None:
+            raise _SharedFailure(turn.locked)
+        elif not turn.failed:
+            return
+    if not lead:
+        store.sync_index(conn)
+        return
+    locked, failed = None, True
+    try:
+        store.sync_index(conn)
+        failed = False
+    except sqlite3.OperationalError as exc:
+        locked, failed = _error_name(exc), False
+        raise
+    finally:
+        with turn.changed:
+            turn.running = False
+            turn.ended, turn.locked, turn.failed = number, locked, failed
+            turn.changed.notify_all()
 
 
 def sync_index(conn: sqlite3.Connection, capsule_dir: Path) -> None:

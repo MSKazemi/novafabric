@@ -76,8 +76,8 @@ from novafabric.frontier_safety import (
 
 __all__ = ["control_app", "safety_app", "signal_app", "tripwire_app"]
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _MANIFEST_NAME = "capsule.yaml"
 

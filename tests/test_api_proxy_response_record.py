@@ -191,3 +191,11 @@ def test_every_streamed_text_is_joined_in_order() -> None:
         {"type": "tool_use", "id": "t2", "name": "g", "input": {"kept": True}},
         {"type": "text", "text": ""},
     ]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirect_answer_is_a_failed_call(tmp_path: Path, status: int) -> None:
+    """The proxy does not follow redirects, so the model gave no answer to this call."""
+    record = relay(tmp_path, OPENAI, b"", status=status)
+
+    assert record["status"] == "error"

@@ -13,7 +13,7 @@ from novafabric.cli._markup import safe
 from novafabric.lineage._store import LineageGraphTooLargeError, LineageStore
 from novafabric.lineage.analytics.centrality import compute_graph_metrics
 
-console = Console()
+console = Console(emoji=False)
 
 
 class MetricsOutputFormat(str, Enum):

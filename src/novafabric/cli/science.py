@@ -70,8 +70,8 @@ instrument_app = typer.Typer(
 )
 app.add_typer(instrument_app, name="instrument")
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _MANIFEST_NAME = "capsule.yaml"
 _DETERMINISM = ("bitwise", "statistical", "nondeterministic", "undeclared")

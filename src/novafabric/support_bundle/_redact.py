@@ -84,7 +84,11 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: unquoted value (``?token=it's-x``) as part of it.
 #: v21 adds the AWS key ids that start with ``ABIA``, ``ACCA`` or ``A3T``, and knows a colour
 #: code written as ``\\33[0m``. It reads the value of a PHP dump (``["password"]=> string(1) "x"``).
-REDACTION_RULESET_VERSION = "v21"
+#: v22 sees a header, a secret flag and ``-u user:password`` right after an escape written out
+#: (``\\n--token x``), takes an apostrophe inside a ``Bearer`` credential as part of it, masks an
+#: ``sk-`` key split by one and a quoted value that starts with ``;`` or ``,``, and reads
+#: ``clientAssertion`` as ``client_assertion``.
+REDACTION_RULESET_VERSION = "v22"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -96,13 +100,41 @@ REDACTED = "[REDACTED]"
 #: the parameters after it.
 _DENY_FRAGMENTS = (
     "token|secret|password|key|dsn|credential|authorization|bearer|cookie|passphrase|passwd|pwd|pepper"
-    r"|client_assertion(?!_type|=\[REDACTED\])"
+    r"|client[_\-]?assertion(?![_\-]?type|=\[REDACTED\])"
 )
 
 #: Ruleset v1 — keys matching any of these fragments (case-insensitive)
 #: are redacted wholesale. Mirrors the secret classes of ADR-0187 D2 and
 #: the env-only secret precedent of ``novafabric.server.config``.
 DENY_KEY_PATTERN = re.compile(f"({_DENY_FRAGMENTS})", re.IGNORECASE)
+
+#: Ruleset v20 — what may stand right before a credential although it ends in a letter or a
+#: digit: a percent escape, encoded up to three times, an escape of a JSON, Python, C or shell
+#: string (``\\n``, ``\\x00``, ``\\033``), or a terminal sequence (``ESC[32m``), raw or as such a
+#: string writes it. A look-behind has a fixed width, hence one per length.
+_AFTER_ESCAPE = "|".join(
+    rf"(?<={escape})"
+    for escape in (
+        *(rf"{percent}[0-9A-Fa-f]{{2}}" for percent in ("%", "%25", "%2525", r"\\x")),
+        r"\\[abfnrtv]",
+        r"\\u[0-9A-Fa-f]{4}",
+        r"\\U[0-9A-Fa-f]{8}",
+        *(rf"\\[0-7]{{{digits}}}" for digits in (1, 2, 3)),
+        *(
+            rf"{esc}\[[0-9;?]{{{width}}}[A-Za-z]"
+            for esc in (r"\x1b", r"\\u001[bB]", r"\\x1[bB]", r"\\033", r"\\33", r"\\e")
+            for width in range(12)
+        ),
+    )
+)
+
+
+def _unjoined(start: str, token_class: str) -> str:
+    """The left boundary of a credential that begins with *start*: no *token_class* before it,
+    unless that is the end of an escape. *start* comes first, so that the look-behinds are not
+    tried at every position of a line."""
+    return rf"(?={start})(?:(?<!{token_class})|{_AFTER_ESCAPE})"
+
 
 def _inner_apostrophe(ends: str = "") -> str:
     """An apostrophe that belongs to an unquoted value, which also ends at one of *ends*.
@@ -190,6 +222,17 @@ _SPACED_SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: v22: a quoted value that starts with ``;`` or ``,``. That quote often ends a string
+#: (``"token=";``), so the delimiter must be followed by more than a space or a quote, and the
+#: closing quote by a space, a delimiter or the end.
+_DELIMITED_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
+    rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
+    r"""(?=["'][,;](?![\s"']|\Z))"""
+    r"""(?="((?:[^"\\\r\n]|\\.)++)"(?![^\s,;)\]}&])|'((?:[^'\\\r\n]|\\.)++)'(?![^\s,;)\]}&]))""",
+    re.IGNORECASE,
+)
+
 #: v21: what a PHP dump writes between the arrow and the value (``=> string(15) "x"``).
 _PHP_STRING_RE = re.compile(
     r"""(?:\s|\\++[rnt])*+string(?:\([0-9]{1,20}\))?\s(?P<quote>\\*+["'])"""
@@ -224,10 +267,12 @@ _AFTER_STRING = ("", ",", ":", "]", "}", ")", '"')
 #: The match starts at the header word itself. A prefix ends in ``_`` or ``-``,
 #: so it stays in the line untouched; matching it as well retried a long
 #: ``a_a_a_…`` run from every segment.
+_HEADER_WORDS = "(?:authorization|set[_-]cookie|cookie)"
 _HEADER_SECRET_RE = re.compile(
-    r"""(
-        (?<![A-Za-z0-9])
-        (?:authorization|set[_-]cookie|cookie)
+    "("
+    + _unjoined(_HEADER_WORDS, "[A-Za-z0-9]")
+    + _HEADER_WORDS
+    + r"""
         (?:
             (?:\\?["'])?\s*[:=]\s*         # Name: value / "Name": "value" / NAME=value
             | \\?["']\s*,\s*b?             # ('name', 'value') / (b'name', b'value')
@@ -238,8 +283,9 @@ _HEADER_SECRET_RE = re.compile(
 )
 #: The same after an arrow that does not start with ``=`` or ``:``, always to the end of the line.
 _HEADER_ARROW_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:authorization|set[_-]cookie|cookie)"
-    rf"""(?:\\?["'])?\]?\s*{_TRUE_ARROW}\s*([^\r\n]+)""",
+    _unjoined(_HEADER_WORDS, "[A-Za-z0-9]")
+    + _HEADER_WORDS
+    + rf"""(?:\\?["'])?\]?\s*{_TRUE_ARROW}\s*([^\r\n]+)""",
     re.IGNORECASE,
 )
 
@@ -339,8 +385,12 @@ _REPEATED_ESCAPE_RE = re.compile(r"%(?:25)++(?=[0-9A-Fa-f]{2})")
 #: ``--proxy-user``, ``--user=``). The user name stays; ``-u user`` without a
 #: colon carries no password and is left alone. Not ``-U``: other tools use it
 #: for a plain user name (``psql -U nova``).
+_USER_FLAGS = "(?:-u|--user|--proxy-user)"
 _CLI_USER_PASSWORD_RE = re.compile(
-    r"""((?<!\S)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s:"']+:)[^\s"'](?:[^\s"']|"""
+    "("
+    + _unjoined(_USER_FLAGS, r"\S")
+    + _USER_FLAGS
+    + r"""(?:\s+|=)["']?[^\s:"']+:)[^\s"'](?:[^\s"']|"""
     + _inner_apostrophe()
     + ")*+"
 )
@@ -349,8 +399,10 @@ _CLI_USER_PASSWORD_RE = re.compile(
 #: value: a space (``--token x``) or, in a printed argv list, the quote and comma
 #: between two items. ``--token=x`` is the line rule's. ``--token-file`` and
 #: ``--password-stdin`` take no secret and do not match.
+_FLAG_START = _unjoined("--", r"[A-Za-z0-9_\-]")
 _SECRET_FLAG = (
-    r"(?<![A-Za-z0-9_\-])--[A-Za-z0-9_\-]{0,64}?"
+    _FLAG_START
+    + r"--[A-Za-z0-9_\-]{0,64}?"
     r"(?:token|secret|password|passwd|passphrase|pwd|pepper|(?:api|access|secret)[_-]?key)"
 )
 _SECRET_FLAG_RE = re.compile(_SECRET_FLAG, re.IGNORECASE)
@@ -371,7 +423,7 @@ _VALUE_PIECE_RE = re.compile(r"""[^\s"',;]++|""" + _inner_apostrophe(), re.IGNOR
 
 #: Flags and bare names whose value a record masks and a log line keeps: a log holds them
 #: too often, before words that are no secret.
-_RECORD_FLAG = r"(?<![A-Za-z0-9_\-])--(?:[A-Za-z0-9_]{1,32}-){0,4}(?:credentials?|auth|cookie)"
+_RECORD_FLAG = _FLAG_START + r"--(?:[A-Za-z0-9_]{1,32}-){0,4}(?:credentials?|auth|cookie)"
 #: A name that says on its own that the next word is its value, as a word of a command.
 RECORD_SECRET_WORD_RE = re.compile(
     rf"{_RECORD_FLAG}|password|passwd|passphrase", re.IGNORECASE
@@ -397,37 +449,20 @@ _WEBHOOK_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: Ruleset v20 — what may stand right before a credential although it ends in a letter or a
-#: digit: a percent escape, encoded up to three times, an escape of a JSON, Python, C or shell
-#: string (``\\n``, ``\\x00``, ``\\033``), or a terminal sequence (``ESC[32m``), raw or as such a
-#: string writes it. A look-behind has a fixed width, hence one per length.
-_AFTER_ESCAPE = "|".join(
-    rf"(?<={escape})"
-    for escape in (
-        *(rf"{percent}[0-9A-Fa-f]{{2}}" for percent in ("%", "%25", "%2525", r"\\x")),
-        r"\\[abfnrtv]",
-        r"\\u[0-9A-Fa-f]{4}",
-        r"\\U[0-9A-Fa-f]{8}",
-        *(rf"\\[0-7]{{{digits}}}" for digits in (1, 2, 3)),
-        *(
-            rf"{esc}\[[0-9;?]{{{width}}}[A-Za-z]"
-            for esc in (r"\x1b", r"\\u001[bB]", r"\\x1[bB]", r"\\033", r"\\33", r"\\e")
-            for width in range(12)
-        ),
-    )
+#: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
+#: v22: an apostrophe between two characters of the credential belongs to it (``ab'cd``).
+_BEARER_RE = re.compile(
+    _unjoined("bearer", "[A-Za-z0-9_]")
+    + r"(bearer\s+)(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])){8,}",
+    re.IGNORECASE,
 )
 
-
-def _unjoined(start: str, token_class: str) -> str:
-    """The left boundary of a credential that begins with *start*: no *token_class* before it,
-    unless that is the end of an escape. *start* comes first, so that the look-behinds are not
-    tried at every position of a line."""
-    return rf"(?={start})(?:(?<!{token_class})|{_AFTER_ESCAPE})"
-
-
-#: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
-_BEARER_RE = re.compile(
-    _unjoined("bearer", "[A-Za-z0-9_]") + r"(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE
+#: Ruleset v22 — an ``sk-`` key split by an apostrophe (``sk-ab'…``, ``'sk-'…``, as a shell
+#: joins it): too short on either side for the value patterns. What follows must start with a
+#: letter or a digit and be no name with a value of its own, so that no flag or key is taken.
+_SPLIT_KEY_RE = re.compile(
+    _unjoined("sk-", r"[A-Za-z0-9_\-]")
+    + r"""sk-[A-Za-z0-9_\-]{0,19}+'[A-Za-z0-9][A-Za-z0-9_\-]{7,}+(?![\\"']*+\s*+[=:>\[\]])"""
 )
 
 #: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or
@@ -930,7 +965,11 @@ def _named_spans(text: str) -> list[tuple[int, int]]:
     arrows = [(m.end(2), m.end()) for m in _ARROW_SECRET_RE.finditer(text)]
     spans += _arrow_value_spans(text, arrows)
     # Apart for the same reason: the quote may end a string, and a name may follow it.
-    arrows = [m.span(m.lastindex or 0) for m in _SPACED_SECRET_RE.finditer(text)]
+    arrows = [
+        m.span(m.lastindex or 0)
+        for pattern in (_SPACED_SECRET_RE, _DELIMITED_SECRET_RE)
+        for m in pattern.finditer(text)
+    ]
     spans += _arrow_value_spans(text, arrows)
     spans += [m.span(1) for m in _HEADER_ARROW_RE.finditer(text)]
     spans += _secret_structure_spans(text) + _encoded_parameter_spans(text)
@@ -1012,10 +1051,13 @@ def redact_line(line: str) -> str:
     Ruleset v20: the same for percent-encoded JSON and for the password of such a URL, and
     for a list, an object or an escaped string under a secret-like key. The
     word after ``Bearer`` or ``Basic`` is masked together with the value it names, if any.
+    Ruleset v22: a split ``sk-`` key, a quoted value that starts with ``;`` or ``,``, and the
+    header and flag rules right after a written escape.
     """
     line = redact_private_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
     line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
+    line = _SPLIT_KEY_RE.sub(REDACTED, line)
     line = _mask_scheme_credentials(line)
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _mask_spans(line, _nested_spans(line, _NESTED_PARAM_RE))
@@ -1109,7 +1151,7 @@ def _record_spans(text: str, cut: bool) -> list[tuple[int, int]]:
         spans += [m.span(m.lastindex) for m in named.finditer(text) if m.lastindex]
     for before_at in (_URL_USERINFO_RE, _URL_TOKEN_RE):
         spans += [(m.end(1), m.end() - 1) for m in before_at.finditer(text)]
-    for whole in (_JWT_RE, _VALUE_SECRET_RE, _PEM_ORPHAN_BODY_RE):
+    for whole in (_JWT_RE, _VALUE_SECRET_RE, _SPLIT_KEY_RE, _PEM_ORPHAN_BODY_RE):
         spans += [m.span() for m in whole.finditer(text)]
     spans += [
         (m.end(1), m.start(3) if m.group(3) else m.end()) for m in _PEM_BLOCK_RE.finditer(text)

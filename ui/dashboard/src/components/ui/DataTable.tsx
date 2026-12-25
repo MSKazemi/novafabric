@@ -28,6 +28,8 @@ export interface Column<T> {
 interface DataTableProps<T> {
   columns: Column<T>[];
   rows: T[];
+  /** Accessible name of the table, where no heading beside it says what it holds. */
+  label?: string;
   rowKey: (row: T, index: number) => string;
   loading?: boolean;
   error?: string | null;
@@ -70,6 +72,7 @@ const ALIGN: Record<NonNullable<Column<unknown>['align']>, string> = {
 export default function DataTable<T>({
   columns,
   rows,
+  label,
   rowKey,
   loading = false,
   error = null,
@@ -156,6 +159,8 @@ export default function DataTable<T>({
   // A box that scrolls must be reachable from the keyboard (WCAG 2.1.1). A sort
   // button, a clickable row or a row action already takes focus inside it.
   const hasTabStop = Boolean(onRowClick || rowActions) || columns.some((c) => c.sortValue);
+  // Up and down, only a focusable row or row action scrolls the body by keyboard.
+  const scrollsDown = !onRowClick && !rowActions && sorted.length * rowHeight > maxHeight;
 
   return (
     <div className={clsx('rounded border border-[var(--color-border)] overflow-hidden', className)}>
@@ -164,6 +169,7 @@ export default function DataTable<T>({
           Not on the frame around it: a table may hold only rows, and the frame has the footer. */}
       <div
         role="table"
+        aria-label={label}
         aria-rowcount={sorted.length + 1}
         data-testid="table-scroll"
         className="relative overflow-x-auto"
@@ -206,8 +212,15 @@ export default function DataTable<T>({
         )}
       </div>
 
-      {/* Virtualized body. tabIndex=-1: focus lands here when a focused row unmounts. */}
-      <div ref={parentRef} role="rowgroup" tabIndex={-1} className="overflow-y-auto focus:outline-none" style={{ maxHeight }}>
+      {/* Virtualized body. tabIndex=-1: focus lands here when a focused row unmounts. It is in
+          the tab order only when nothing inside it can take focus. */}
+      <div
+        ref={parentRef}
+        role="rowgroup"
+        tabIndex={scrollsDown ? 0 : -1}
+        className={clsx('overflow-y-auto', scrollsDown ? 'focus-visible:outline-offset-[-2px]' : 'focus:outline-none')}
+        style={{ maxHeight }}
+      >
         <div role="presentation" style={{ height: virt.getTotalSize(), position: 'relative' }}>
           {virt.getVirtualItems().map((vi) => {
             const row = sorted[vi.index];

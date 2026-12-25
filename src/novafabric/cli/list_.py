@@ -9,7 +9,7 @@ from rich.table import Table
 from novafabric.cli._markup import safe
 from novafabric.registry.service import list_assets, list_stale_assets
 
-console = Console()
+console = Console(emoji=False)
 
 
 def list_cmd(

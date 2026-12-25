@@ -18,7 +18,7 @@ from novafabric.lineage.analytics.root_cause import (
     rank_root_causes,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 
 class RootCauseOutputFormat(str, Enum):

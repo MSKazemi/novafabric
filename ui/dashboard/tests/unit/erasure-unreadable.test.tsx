@@ -2,7 +2,8 @@
  * What the server could not read is said in words, and never passes for an erasure:
  *   - a queue row in the state UNKNOWN may be a request in any state;
  *   - `unreadable` counts such rows, also those the list does not hold;
- *   - `unreadable_keys` counts keys that stay and may be further keys of the same subject.
+ *   - `unreadable_keys` counts keys that stay and may be further keys of the same subject;
+ *   - `key_text_may_remain` says it of the destroyed key itself.
  */
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +32,8 @@ const unknown = (more: Record<string, unknown> = {}) =>
 beforeEach(() => {
   for (const mock of [erasureStatus, erasureRequest, piiErase]) mock.mockReset();
 });
+
+const KEY_TEXT = 'the text of the key may still be in its files. Stop every program that uses this home';
 
 async function check(answer: Record<string, unknown>) {
   erasureStatus.mockResolvedValue({ cap003_enabled: false, crypto_shred_available: true, ...answer });
@@ -89,6 +92,17 @@ describe('the erasure queue', () => {
     const [completed] = items();
     expect(completed).toHaveTextContent('2 other keys in the key store have a subject that cannot be read');
     expect(completed.innerHTML).not.toContain('status-success');
+  });
+
+  it('a completed request whose key text may remain is not shown as a full erasure', async () => {
+    await check({ unreadable: 0, requests: [
+      row('COMPLETED', { receipt: { key_text_may_remain: true } }), row('COMPLETED', { receipt: {} }),
+    ] });
+    const [left, whole] = items();
+    expect(left).toHaveTextContent(KEY_TEXT);
+    expect(left.innerHTML).not.toContain('status-success');
+    expect(whole).not.toHaveTextContent(KEY_TEXT);
+    expect(whole.innerHTML).toContain('status-success');
   });
 
   it('a state this console does not know is not called erased', async () => {
@@ -159,6 +173,32 @@ describe('keys that stay after an erasure', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Erase DEK…' }));
     fireEvent.click(screen.getByRole('button', { name: 'Erase DEK' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(KEYS);
+    expect(screen.queryByText('Erased immediately')).toBeNull();
+    expect(screen.getByText('Key destroyed, erasure may be incomplete')).toBeInTheDocument();
+  });
+
+  it('Erase now: says that the text of the key may remain', async () => {
+    erasureRequest.mockResolvedValue({
+      ok: true, erased: true, cap003_enabled: false, reattached: false, key_text_may_remain: true,
+      request: row('COMPLETED', { receipt_sha256: 'cd'.repeat(32) }),
+    });
+    render(<GdprErasurePanel runIds={[]} />);
+    fireEvent.change(screen.getByLabelText('Subject ID (or Run ID)'), { target: { value: 's' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Erase now…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Erase now' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Erasure may be incomplete.');
+    expect(alert).toHaveTextContent(KEY_TEXT);
+    expect(screen.getByText('COMPLETED').className).not.toContain('status-success');
+  });
+
+  it('Erase DEK: says that the text of the key may remain', async () => {
+    piiErase.mockResolvedValue({ ok: true, erased: true, receipt: {}, key_text_may_remain: true });
+    render(<PiiErasePanel runIds={[]} />);
+    fireEvent.change(screen.getByLabelText('Subject ID'), { target: { value: 's' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Erase DEK…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Erase DEK' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(KEY_TEXT);
     expect(screen.queryByText('Erased immediately')).toBeNull();
     expect(screen.getByText('Key destroyed, erasure may be incomplete')).toBeInTheDocument();
   });

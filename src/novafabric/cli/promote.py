@@ -39,7 +39,7 @@ from novafabric.trust.keyring import (
     sign_payload,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 promote_app = typer.Typer(
     help="Promote assets (direct single-actor or maker-checker SoD).",

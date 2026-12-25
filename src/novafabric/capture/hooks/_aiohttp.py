@@ -424,7 +424,7 @@ class AiohttpHook:
             started_at=started,
             finished_at=_now(),
             duration_ms=duration_ms,
-            status="success" if 0 < status_code < 400 else "error",
+            status="success" if 0 < status_code < 300 else "error",
         )
         record.update(extract_request_attributes(
             request.attributes, url=request.url,
@@ -449,7 +449,7 @@ class AiohttpHook:
         """A call whose response is not kept: record it when the workload's read ends,
         so that a body that breaks is not a success. False to record now."""
         if (
-            response is None or not 0 < status_code < 400
+            response is None or not 0 < status_code < 300
             or current_sdk_call_id() is not None or is_websocket(kwargs)
             or is_empty_body(response)
             or isinstance(getattr(response, "_body", None), (bytes, bytearray))

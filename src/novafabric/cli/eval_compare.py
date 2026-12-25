@@ -12,8 +12,8 @@ from novafabric.cli._markup import safe as escape
 from novafabric.evals._stats import RegressionDetector
 from novafabric.evals.result import EvalResult
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 def eval_compare_cmd(

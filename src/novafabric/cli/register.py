@@ -18,7 +18,7 @@ from novafabric.spec.validator import (
     validate_spec,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 
 def register_cmd(

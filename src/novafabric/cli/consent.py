@@ -53,6 +53,7 @@ from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse
 from novafabric.hitl._records import AccountabilityRecordError
 from novafabric.hitl.consent import (
     CONSENT_NOTICE,
+    ConsentVerification,
     ConsentWithdrawalError,
     build_consent_receipt,
     load_consents,
@@ -67,8 +68,8 @@ from novafabric.hitl.consent_attestation import (
 )
 from novafabric.hitl.conversation import ConversationError
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 EXIT_OK = 0
 EXIT_DEFECTIVE = 1
@@ -336,6 +337,18 @@ def consent_show(
     raise typer.Exit(EXIT_DEFECTIVE if loaded.defects else EXIT_OK)
 
 
+def consent_verify_record(result: ConsentVerification, manifest: Manifest) -> dict[str, Any]:
+    """What ``consent verify --json`` prints, without the notice."""
+    return {
+        "status": result.status,
+        "verdicts": [v.to_dict() for v in result.verdicts],
+        "defects": [{"index": d.index, "error": d.error} for d in result.defects],
+        "manifest_digest": manifest.digest,
+        "binding": BINDING_NOTE,
+        **capsule_path_field(manifest.capsule_dir),
+    }
+
+
 @app.command("verify")
 def consent_verify(
     capsule: str = typer.Option(..., "--capsule", help=_CAPSULE_HELP),
@@ -356,16 +369,7 @@ def consent_verify(
     result = verify_consents(manifest.data)
     status = result.status
     if as_json:
-        _emit_json(
-            {
-                "status": status,
-                "verdicts": [v.to_dict() for v in result.verdicts],
-                "defects": [{"index": d.index, "error": d.error} for d in result.defects],
-                "manifest_digest": manifest.digest,
-                "binding": BINDING_NOTE,
-                **capsule_path_field(manifest.capsule_dir),
-            }
-        )
+        _emit_json(consent_verify_record(result, manifest))
     else:
         if status == "empty":
             console.print("Nothing to check: no consent receipts.")

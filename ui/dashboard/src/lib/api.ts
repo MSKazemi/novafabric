@@ -2587,7 +2587,7 @@ export const api = {
     // active legal hold kept the DEK, GDPR Art.17(3)(e)) is a 409 `legal_hold_active` of the same
     // shape, so postJson throws ServeApiError (shown by GdprErasurePanel). A resolved value is therefore ok:true; `erased` is true
     // only for COMPLETED (a DEFERRED retention-window request erases nothing yet).
-    postJson<{ ok: true; erased: boolean; not_erased?: string[]; unreadable_keys?: number; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
+    postJson<{ ok: true; erased: boolean; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
       '/api/compliance/erasure/request', { subject_id, reason, confirmed }
     ),
   erasureStatus: (subject_id?: string) =>
@@ -3016,6 +3016,8 @@ export const api = {
       receipt: object; note: string; error?: string; not_erased?: string[];
       /** Other keys that stay: their subject cannot be read, so each may be this subject's. */
       unreadable_keys?: number;
+      /** The text of the destroyed key may still be in the files of the key store. */
+      key_text_may_remain?: boolean;
       retention_window?: { months: number; source: string };
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 

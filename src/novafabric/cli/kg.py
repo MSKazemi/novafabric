@@ -32,7 +32,7 @@ from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path, require_sqlite_database
 
-console = Console()
+console = Console(emoji=False)
 logger = logging.getLogger(__name__)
 
 _DEFAULT_KG_PATH = ".nova/kg/nova_kg.kuzu"
@@ -378,13 +378,13 @@ def kg_ingest_cmd(
 
         with Progress(
             SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
+            TextColumn("{task.description}", style="progress.description", markup=False),
             console=console,
             transient=True,
         ) as progress:
             ptask = progress.add_task(f"Ingesting {len(dirs)} capsule(s)…", total=len(dirs))
             for i, cdir in enumerate(dirs, 1):
-                progress.update(ptask, description=f"[{i}/{len(dirs)}] {cdir.name}")
+                progress.update(ptask, description=f"[{i}/{len(dirs)}] {printable(cdir.name)}")
                 problem = unusable_seal_problem(cdir)
                 if problem is not None:
                     refused.append(problem)

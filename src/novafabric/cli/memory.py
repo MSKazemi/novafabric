@@ -19,8 +19,8 @@ from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.lineage.memory import edges_for_events, readers_of, writers_of
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 MEMORY_EVENTS_FILE = "memory_operations.jsonl"
 

@@ -6416,8 +6416,10 @@ is reported as dangling, never matched to the first such turn.
 Every output carries the record-only notice: NovaFabric records what was shown, decided,
 overridden and surfaced; it does not adjudicate the decision, grant or deny any right, or
 certify that oversight was adequate or lawful. Records hold digests, short codes and
-pseudonymous `human:` refs only — never prose or names. Records are written by the
-library (`novafabric.hitl.record_decision_context` / `record_override` /
+pseudonymous `human:` refs only — never prose. The library refuses a new turn id that holds an `@`
+or whitespace; it cannot recognise a one-word name, and a turn id stored before that rule is printed
+as stored ([what a record holds](human-oversight.md#what-a-record-holds--and-what-it-never-holds)).
+Records are written by the library (`novafabric.hitl.record_decision_context` / `record_override` /
 `record_rationale`, fail-open); there is no CLI writer for these three. P3 adds
 `nova hitl handoff list` / `nova hitl acted-as` and `nova consent` (below).
 
@@ -7738,6 +7740,16 @@ says how many of them stay: each may be a further key of this subject, for PII c
 read. The receipt then has the number as `unreadable_keys`
 ([what to do](ops/backup-restore.md#a-key-that-cannot-be-read)).
 
+Before the key is destroyed, `dek.db` is rewritten without its free space (`VACUUM`), where an earlier change of the row can
+have left a copy of the key. If that is not possible, because another program is using the file for more than 30 seconds or the
+disk is full, the key is kept, the error says why, and the exit code is `1`: run the command again afterwards. The erasure
+queue records such a request as `FAILED`, and `nova retention apply` records the item as `error` and tries it again on its next run.
+
+When another program begins to read `dek.db` after that, and goes on for more than 30 seconds, the key is destroyed (exit 0) but
+its text can still be in `dek.db` or `dek.db-wal`. stderr says so, and the receipt and the audit entry have
+`key_text_may_remain: true` (experimental). Stop every program that uses this home: SQLite clears the text when the last one
+closes the file. `nova retention apply` says the same of a `crypto-shred` on stderr, with the capsule, and its receipt has the same field.
+
 Scope: single data subject. Requires DEK store at `$NOVAFABRIC_HOME/dek.db`.
 
 #### nova pii erasure-queue list
@@ -7775,6 +7787,10 @@ the exit code is `1`. A `COMPLETED` request whose receipt is missing, or does no
 When a listed request is `COMPLETED` and a
 [store that is not cleared](#nova-capsule-delete-capsule-id) is configured or present, the
 output names it (`not_erased` in the JSON; experimental).
+
+A request whose key may have left its text in `dek.db` ([when](#nova-pii-erase-subject_id)) has `key_text_may_remain: true` in the JSON,
+and a line under the table gives the number of such requests (experimental). It is what the receipt says of the moment of the
+erasure: the text can be gone since.
 
 Exit codes: `0` (listed, including no match, and when no queue exists — reported as
 `"queue": "absent"`, nothing created), `1` (a request cannot be read: the others are listed; or
@@ -12462,7 +12478,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v21`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v22`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12524,6 +12540,13 @@ apostrophe inside an unquoted value does not end it. A quoted parameter after an
 (`token=x&password="y"`), and so is a `code` of 16 characters or more with a digit that opens a quoted form body
 (`b'code=…'`). JSON that a log prints over several lines is read one line at a time, so a list that starts on one
 line and holds a secret on the next is not recognised.
+From `v22` (experimental) an `Authorization` or cookie header, a secret flag and `-u user:password` are also seen right
+after an escape written out (`\n--token x`), a `Bearer` credential that holds an apostrophe is replaced whole, so is an
+`sk-` key split by one (`sk-ab'…`) and a quoted value that starts with `;` or `,` (`password=";x"`), and `clientAssertion`
+is read as `client_assertion`.
+Two forms are not covered: a value that holds a space and is written without quotes is replaced only up to the space
+(`password=ab cd` keeps `cd`), and a value written right after its name with nothing between them (`passwordX`, `-pX`)
+is not recognised.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
@@ -13086,19 +13109,31 @@ writes nothing:
   file of the capsule, and a file the command names itself when the option is left out: exit `2`.
   That covers `eval card sign` without `--out`, `incident export` and `promote direct
   --slsa-provenance` run from inside the capsule (the asset is not promoted), and `pricing add`;
+- an output or directory option that names a symbolic link in the capsule, or that reaches its
+  target through one, wherever the link leads: exit `2`. This covers the files a command names
+  itself, and `nova server scim-map-group --config`, which is also refused for a file of the capsule;
+- a command that picks a file name inside the directory it is given, when the capsule already has
+  a file or a link of that name there. `export-rocrate-science --out`, `suggest-register
+  --output-dir` (a draft you edited is kept, as without a hold), `dashboard export --out`,
+  `a2a-card capture --outputs`, `view save --force --views-dir` and `export-blob --dest` (its
+  manifest) exit `2`; `export-annex-iv --output-dir` and `export-examiner bagit --output-dir`
+  exit `1`;
 - `nova export-evidence --dsse` or `--pq-key` when the `.dsse.json` or `.mldsa.json` file beside
   `--output` is already in the capsule: exit `2`, and no bundle;
 - `nova subject-proof --output` when the `.seal.json` file of an earlier report beside it is already
-  in the capsule: exit `2`, and no report. A link that has this name, or the `.mldsa.json` name above,
-  is kept too, wherever it leads;
+  in the capsule: exit `2`, and no report;
 - `nova eval import-inspect` when the capsule already has a dataset facet of that name: exit `2`;
 - `nova ledger anchor` and `nova evidence attest-replay --anchor` when the capsule already has a
   ledger, whose checkpoint they would replace: exit `1`. A first anchor is written.
 
 The commands that change a capsule in place, such as `nova redact`, are refused too
-([Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)). Not checked: an option
-that names a directory or a database file inside the capsule, and Python functions that write a file
-themselves.
+([Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)). Not checked: a database
+file option (`--db`, `--alias-db`, …) that names a file of the capsule; other files a command keeps
+in a directory it is given, such as a session store or a key directory; a log that is appended to
+(`migrate-to-postgres --log`); the paths sent to a `nova serve` route, which are resolved before they
+are written; and Python functions other than those behind the commands above that write a file.
+An output path outside the capsule that is a hard link to a file of a held capsule is not checked
+either: writing to it changes that file.
 
 ---
 
@@ -13620,13 +13655,14 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   read the second time, the command stops with exit code 1 and nothing is applied. Right before a
   key is destroyed, three things are read once more: the legal holds, and the WORM locks on the capsule,
   on the subject's other capsules and on due capsules whose `redaction_manifest.json` is unusable, both
-  in **every** registry; and the capsules that have arrived in the directory since the second plan. One
-  that carries the subject keeps the key, and so does one whose subjects cannot be read. When a crypto-shred is `skipped`, `deferred` or fails, the key is kept for the
+  in **every** registry; and the capsules whose directory is new, was replaced, or had a file added,
+  removed or replaced since the second plan. One that carries the subject and does not read as it did keeps the
+  key, and so does one whose subjects cannot be read, and any change to what the capsule being shredded says. When a crypto-shred is `skipped`, `deferred` or fails, the key is kept for the
   rest of that run, also when the reason ends meanwhile; the next run judges it anew. Such a record says
   that this run destroyed no key for the capsule, not that a key exists: an earlier run or `nova pii erase`
   may have destroyed it.
 - **What is not read again after the second plan.** The policy (a longer window, `legal_hold: true`, a
-  binding that was disabled), new seals, and what is in the capsules that it had read. A change made to one of these
+  binding that was disabled), and a file of a capsule that is written in place, which leaves its directory as it was. A change made to one of these
   while the sweep is running counts from the next run on. To stop a sweep that is running, place a
   legal hold.
 - **What it does not cover.** The key in `$NOVAFABRIC_HOME/dek.db` serves every capsule store of
@@ -14033,7 +14069,7 @@ make serve-topology-only
 | Flag | Default | Purpose |
 |---|---|---|
 | `--topology` | off | Enable topology endpoints + SPA. Automatically implies `--tv5`. Requires `--experimental`. |
-| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): twelve commands that only read, such as `nova label list` and `nova prompt history`. See [the API reference](api-reference.md#console-read-operations-experimental). |
+| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): fourteen commands that only read, such as `nova label list` and `nova prompt history`. See [the API reference](api-reference.md#console-read-operations-experimental). |
 | `--topology-louvain-resolution FLOAT` | `1.0` (env `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution for the topology view: lower merges into fewer, larger clusters; higher splits further. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — material that is missing, unreadable, not PEM, encrypted or not a pair refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
 

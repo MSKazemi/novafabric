@@ -43,7 +43,11 @@ stated reason was true, or certify that oversight was adequate or lawful.
   (`risk_within_tolerance`) or the `sha256:` digest of a prose reason. A sentence is refused, because
   prose is where names and other personal data travel.
 - **Pseudonyms, not people.** The decider and the overrider are `human:` identity refs
-  (`human:did:…`, `human:fp:<hex>`); an email-shaped value is refused.
+  (`human:did:…`, `human:fp:<hex>`); an email-shaped value is refused, also with a full-width `@`. A
+  record stored with that form before the rule still reads.
+- **Opaque turn ids.** `turn_id` and `parent_turn_id` are identifiers such as `t1` or a random id. A new
+  turn is refused (`TurnIdError`) when either holds an `@`, holds whitespace, or is longer than 256
+  characters. A thread stored before this rule still reads, and its ids are printed as stored.
 - **Payload-shaped extension fields are refused.** A record may carry extra bounded scalar fields,
   but a field called `prompt`, `reason_text`, `payload` (and similar), or one holding a nested or
   long value, is rejected.
@@ -169,5 +173,8 @@ re-verified".
   document carries no public keys or trust anchors to re-verify it with.
 - Consent `verify` checks the receipt is intact. It does not say the consent is still current, and
   never that it was valid.
+- The shape checks cannot recognise every name. `alice` as a turn id and `human:alice` as an identity
+  ref are both accepted, stored and printed. Use a random id for a turn and `human:fp:<hex>` or a DID
+  for a person. The library does not run these fields through secret redaction when it builds a record.
 - NovaFabric does not verify that the human was really the person named by the pseudonymous ref;
   that is the job of the identity layer that issued it.

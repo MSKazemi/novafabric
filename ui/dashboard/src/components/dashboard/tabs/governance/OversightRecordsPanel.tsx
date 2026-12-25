@@ -4,6 +4,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { api } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ROW_LIMIT, readOversightRecords, type OversightView } from '../../../../lib/oversightRecords';
+import { shownRef, shownText } from '../../../../lib/shownText';
 import ActionButton from '../../../ui/ActionButton';
 import EmptyState from '../../../ui/EmptyState';
 import LoadError from '../../../ui/LoadError';
@@ -82,15 +83,15 @@ function View({ view }: { view: OversightView }) {
     <div className="space-y-3">
       {view.duplicateTurnIds.length > 0 && (
         <p className="text-[10px] font-mono text-[var(--color-status-failure)]">
-          Duplicate turn_id: {view.duplicateTurnIds.join(', ')}
+          Duplicate turn_id: {view.duplicateTurnIds.map(shownRef).join(', ')}
         </p>
       )}
       <Records
         title="Conversation thread"
         columns={['Turn', 'Parent', 'Role', 'Author', 'At', 'Content digest']}
         rows={view.turns.map((t) => [
-          <>{t.turnId}{t.brokenParent && flag('broken parent')}</>,
-          t.parent ?? '—', t.role, t.author, t.at,
+          <>{shownRef(t.turnId)}{t.brokenParent && flag('broken parent')}</>,
+          t.parent === null ? '—' : shownRef(t.parent), t.role, shownRef(t.author), t.at,
           <span title={t.digest}>{short(t.digest)}</span>,
         ])}
         total={view.turnTotal}
@@ -100,8 +101,8 @@ function View({ view }: { view: OversightView }) {
         title="Overrides"
         columns={['Turn', 'Overrider', 'Reason', 'At', 'Action replaced', 'By']}
         rows={view.overrides.records.map((r) => [
-          <>{r.turnRef}{r.dangling && flag('dangling turn_ref')}</>,
-          r.overrider, r.reason, r.at,
+          <>{shownRef(r.turnRef)}{r.dangling && flag('dangling turn_ref')}</>,
+          shownRef(r.overrider), r.reason, r.at,
           <span title={r.overridden}>{short(r.overridden)}</span>,
           <span title={r.replacement}>{short(r.replacement)}</span>,
         ])}
@@ -112,8 +113,8 @@ function View({ view }: { view: OversightView }) {
         title="Rationale"
         columns={['Turn', 'Model', 'Surfaced at', 'Stated-reason digest']}
         rows={view.rationales.records.map((r) => [
-          <>{r.turnRef}{r.dangling && flag('dangling turn_ref')}</>,
-          r.modelRef, r.surfacedAt,
+          <>{shownRef(r.turnRef)}{r.dangling && flag('dangling turn_ref')}</>,
+          shownText(r.modelRef), r.surfacedAt,
           <span title={r.digest}>{short(r.digest)}</span>,
         ])}
         total={view.rationales.total}

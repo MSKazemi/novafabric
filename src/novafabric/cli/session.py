@@ -52,7 +52,7 @@ from novafabric.session import (
 )
 
 session_app = typer.Typer(no_args_is_help=True)
-console = Console()
+console = Console(emoji=False)
 
 _SESSION_DIR_HELP = (
     "Root directory holding session manifests. Defaults to "
@@ -129,7 +129,8 @@ def new_cmd(
     path = save_session(manifest, root=session_dir)
     # session_id on stdout (script-friendly: SID=$(nova session new)); hint on stderr.
     typer.echo(manifest.session_id)
-    Console(stderr=True).print(f"[dim]Session manifest written: {escape(str(path))}[/dim]")
+    note = f"[dim]Session manifest written: {escape(str(path))}[/dim]"
+    Console(emoji=False, stderr=True).print(note)
 
 
 @session_app.command("add")
@@ -217,7 +218,7 @@ def list_cmd(
     root (same output), with a hint on stderr to run `nova session reindex`.
     """
     require_directory(session_dir, "--session-dir")
-    err = Console(stderr=True)
+    err = Console(emoji=False, stderr=True)
     if rebuild_index_first:
         try:
             rebuild_index(root=session_dir)

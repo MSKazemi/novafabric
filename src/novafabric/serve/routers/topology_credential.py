@@ -19,8 +19,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from novafabric.serve import audit, token_store
+from novafabric.serve import refusal_descriptions as about_refusal
 from novafabric.serve.browser_session import SESSION_SCOPE_KEY, BrowserSessions
 from novafabric.serve.link_files import TOPOLOGY_VIEWER_LABEL
+from novafabric.serve.mutation_audit import refusal_recorder, withdraw_unrecorded
 
 #: The token a topology viewer on another origin receives instead of the server token.
 TOPOLOGY_CREDENTIAL_LABEL = TOPOLOGY_VIEWER_LABEL
@@ -42,6 +44,7 @@ def build_topology_credential_router(
 ) -> APIRouter:
     """Build the viewer-token router."""
     router = APIRouter(tags=["topology"])
+    record_refusal = refusal_recorder(verify_token)
 
     @router.post(
         "/api/topology/credential",
@@ -49,6 +52,7 @@ def build_topology_credential_router(
         responses={200: {"model": TopologyCredentialResponse}},
         response_model=None,
     )
+    @record_refusal("issue_topology_credential", about_refusal.on(""))
     async def mint_topology_credential(
         request: Request,
         actor_fp: str = Depends(verify_token),
@@ -74,6 +78,7 @@ def build_topology_credential_router(
             actor_token_fp=actor_fp,
             extra={"fingerprint": record["fingerprint"]},
         )
+        withdraw_unrecorded(record["token_digest"])
         return JSONResponse(
             content={
                 "token": new_token,

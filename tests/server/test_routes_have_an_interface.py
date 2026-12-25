@@ -284,6 +284,8 @@ SERVE_CLI: dict[str, str] = {
     "POST /api/console/read/prompt-history": "nova prompt history",
     "POST /api/console/read/session-list": "nova session list",
     "POST /api/console/read/view-list": "nova view list",
+    "POST /api/console/read/consent-verify": "nova consent verify",
+    "POST /api/console/read/hitl-context-verify": "nova hitl context verify",
     # administration and operations
     "POST /api/admin/reindex-runs": "nova ingest-capsule",
     "POST /api/ingest-capsule": "nova ingest-capsule",

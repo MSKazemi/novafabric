@@ -18,8 +18,8 @@ from novafabric._paths import nova_home
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 def seal_init_cmd(

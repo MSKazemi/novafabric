@@ -13,6 +13,7 @@ import yaml
 from fastapi import HTTPException
 
 from novafabric.serve import app as serve_app
+from novafabric.serve import capsule_access
 
 ULID_A = "01HZZZZZZZZZZZZZZZZZZZZZZA"
 ULID_B = "01HZZZZZZZZZZZZZZZZZZZZZZB"
@@ -28,13 +29,13 @@ def _capsule(store: Path, dirname: str, run_id: str) -> Path:
 @pytest.fixture()
 def parses(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     seen: list[Path] = []
-    real = serve_app.load_capsule_manifest
+    real = capsule_access.load_capsule_manifest
 
     def counting(d: Path) -> dict[str, object]:
         seen.append(d)
         return real(d)
 
-    monkeypatch.setattr(serve_app, "load_capsule_manifest", counting)
+    monkeypatch.setattr(capsule_access, "load_capsule_manifest", counting)
     return seen
 
 
@@ -43,6 +44,7 @@ def test_a_manifest_run_id_still_resolves(tmp_path: Path, parses: list[Path]) ->
     store.mkdir()
     d = _capsule(store, "adapter-capsule", ULID_A)
     assert serve_app._resolve_capsule(ULID_A, store) == d
+    assert parses == [d]  # the count sees the lookup's reads
 
 
 def test_repeated_misses_parse_the_store_at_most_once(tmp_path: Path, parses: list[Path]) -> None:
@@ -54,7 +56,7 @@ def test_repeated_misses_parse_the_store_at_most_once(tmp_path: Path, parses: li
         with pytest.raises(HTTPException) as exc:
             serve_app._resolve_capsule(ULID_B, store)
         assert exc.value.status_code == 404
-    assert len(parses) <= 5
+    assert 0 < len(parses) <= 5
 
 
 def test_a_run_id_that_is_not_a_ulid_parses_nothing(tmp_path: Path, parses: list[Path]) -> None:

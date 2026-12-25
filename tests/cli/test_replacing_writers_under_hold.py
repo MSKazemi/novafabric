@@ -6,6 +6,7 @@ and the tool calls are kept as they are once they exist.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from collections.abc import Callable
@@ -578,3 +579,213 @@ def test_a_failure_of_the_log_after_the_change_prints_the_record(
     code, output = _run(capsule, "validate", "@", "--schemas", "--write")
     assert code == 1, output
     assert "Keep this record" in output
+
+
+# --- a link at an output, or on the way to it ----------------------------------------------
+
+#: A command that ends in ``--output`` and reads ``SOURCE``, and the name it is given there.
+LINKED_OUTPUTS = [
+    pytest.param(
+        ["export-evidence", "SOURCE", "--key", "KEY", "--output"], "b.zip", id="evidence"
+    ),
+    pytest.param(["export-aibom", "SOURCE", "--output"], "bom.json", id="aibom"),
+    pytest.param(["eval", "export-inspect", "SOURCE", "--output"], "log.json", id="inspect-json"),
+    pytest.param(["eval", "export-inspect", "SOURCE", "--output"], "log.eval", id="inspect-eval"),
+]
+
+
+def _from_another(capsule: Path, args: list[str]) -> list[str]:
+    """*args* reading a second capsule: an export refuses a link in the one it reads."""
+    source = capsule.parents[2] / "other"
+    shutil.copytree(capsule, source)
+    names = {"SOURCE": str(source), "KEY": str(capsule.parents[2] / "k.pem")}
+    return [names.get(a, a) for a in args]
+
+
+@pytest.mark.parametrize("target", ["elsewhere", "missing"])
+@pytest.mark.parametrize(("args", "name"), LINKED_OUTPUTS)
+def test_an_output_that_is_a_link_of_a_held_capsule_is_refused(
+    capsule: Path, tmp_path: Path, args: list[str], name: str, target: str
+) -> None:
+    args = _from_another(capsule, args)
+    (tmp_path / "elsewhere").write_bytes(OLD)
+    link = capsule / name
+    link.symlink_to(tmp_path / target)
+    before = _snapshot(capsule)
+    _hold(capsule)
+    code, output = _run(capsule, *args, str(link))
+    assert code == 2, output
+    assert "legal hold" in output and "Nothing was written" in output
+    assert link.is_symlink() and link.readlink() == tmp_path / target
+    assert _snapshot(capsule) == before
+    assert (tmp_path / "elsewhere").read_bytes() == OLD and not (tmp_path / "missing").exists()
+
+
+@pytest.mark.parametrize(("args", "name"), LINKED_OUTPUTS)
+def test_an_output_reached_through_a_link_of_a_held_capsule_is_refused(
+    capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], name: str
+) -> None:
+    """A linked directory, a relative path, and a link elsewhere that leads through one."""
+    args = _from_another(capsule, args)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / name).write_bytes(OLD)
+    (capsule / "dir").symlink_to(outside)
+    (capsule / "file").symlink_to(outside / name)
+    (tmp_path / f"alias-{name}").symlink_to(capsule / "file")
+    _hold(capsule)
+    monkeypatch.chdir(capsule)
+    for target in (
+        capsule / "dir" / f"new-{name}",
+        capsule / "dir" / name,
+        Path("dir") / name,
+        tmp_path / f"alias-{name}",
+    ):
+        code, output = _run(capsule, *args, str(target))
+        assert code == 2, f"{target}: {output}"
+        assert "legal hold" in output
+    assert [p.name for p in outside.iterdir()] == [name]
+    assert (outside / name).read_bytes() == OLD
+
+
+@pytest.mark.parametrize(("args", "name"), LINKED_OUTPUTS)
+def test_a_link_of_a_capsule_that_is_not_held_is_no_refusal(
+    capsule: Path, tmp_path: Path, args: list[str], name: str
+) -> None:
+    args = _from_another(capsule, args)
+    (capsule / name).symlink_to(tmp_path / "new")
+    code, output = _run(capsule, *args, str(capsule / name))
+    assert "legal hold" not in output, (code, output)
+
+
+@pytest.mark.parametrize(("args", "name"), LINKED_OUTPUTS)
+def test_a_link_outside_a_held_capsule_is_no_refusal(
+    capsule: Path, tmp_path: Path, args: list[str], name: str
+) -> None:
+    args = _from_another(capsule, args)
+    (tmp_path / "there").mkdir()
+    (tmp_path / "way").symlink_to(tmp_path / "there")
+    _hold(capsule)
+    code, output = _run(capsule, *args, str(tmp_path / "way" / name))
+    assert code == 0, output
+    assert (tmp_path / "there" / name).is_file()
+
+
+def test_a_relative_output_without_a_working_directory_is_no_traceback(
+    capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.capsule._held import output_blocked
+
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    assert output_blocked(Path("out.json")) is None
+
+
+def test_a_server_config_of_a_held_capsule_is_not_rewritten(
+    capsule: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "server.yaml").write_text("{}\n")
+    (capsule / "link.yaml").symlink_to(tmp_path / "server.yaml")
+    (capsule / "server.yaml").write_text("{}\n")
+    before = _snapshot(capsule)
+    _hold(capsule)
+    for name in ("server.yaml", "link.yaml"):
+        args = ["server", "scim-map-group", "g", "writer", "--config", str(capsule / name)]
+        code, output = _run(capsule, *args)
+        assert code == 2, output
+        assert "legal hold" in output
+    assert _snapshot(capsule) == before
+
+
+# --- a name the command chooses in a directory it is given ---------------------------------
+
+#: What to run for a capsule, with ``{dir}`` for the directory the command writes into.
+Named = Callable[[Path], list[str]]
+
+
+def _bag(capsule: Path) -> list[str]:
+    run_id = "01KR2E9P1TRANFT6EP0JAMTTQM"
+    return ["export-examiner", "bagit", run_id, "--data-dir", str(capsule), "--output-dir", "{dir}"]
+
+
+def _annex(capsule: Path) -> list[str]:
+    return ["export-annex-iv", str(capsule), "--deployment-id", "d1", "--output-dir", "{dir}"]
+
+
+def _a2a(capsule: Path) -> list[str]:
+    card = capsule.parents[2] / "card.json"
+    card.write_text(json.dumps({"name": "a", "url": "https://a.example", "version": "1"}))
+    out = str(capsule.parents[2] / "facet.json")
+    return ["a2a-card", "capture", "--card", str(card), "--out", out, "--outputs", "{dir}"]
+
+
+def _blob(capsule: Path) -> list[str]:
+    return ["export-blob", "-c", str(capsule), "--dest", "{dir}", "--allow-unsafe-skips"]
+
+
+def _view(capsule: Path) -> list[str]:
+    return ["view", "save", "v", "--select", "count()", "--force", "--views-dir", "{dir}"]
+
+
+def _drafts(capsule: Path) -> list[str]:
+    record = {"request": {"model": "some-model-1"}, "provider": "openai"}
+    other = capsule.parent / "calls"
+    shutil.copytree(capsule, other)
+    (other / "model-calls.jsonl").write_text(json.dumps(record) + "\n")
+    return ["suggest-register", str(other), "--draft-only", "--output-dir", "{dir}"]
+
+
+def _dashboard(capsule: Path) -> list[str]:
+    widget = {
+        "$novafabricWidget": True,
+        "version": 1,
+        "id": "w",
+        "title": "w",
+        "query": {"select": ["count()"], "group_by": ["status"], "since": "3650d"},
+        "presentation": {"chart": "bar"},
+    }
+    store = capsule.parents[1] / "dashboards"
+    store.mkdir()
+    (store / "w.widget.json").write_text(json.dumps(widget))
+    return ["dashboard", "export", "w", "--out", "{dir}"]
+
+
+NAMED = [_bag, _annex, _a2a, _blob, _view, _drafts, _dashboard]
+
+
+def _seed(path: Path, written: Path) -> None:
+    """A file the command would replace: a draft only while it is as generated."""
+    if written.read_bytes().startswith(b"# generated draft"):
+        digest = hashlib.sha256(OLD).hexdigest()
+        path.write_bytes(f"# generated draft, sha256 {digest}\n".encode() + OLD)
+    else:
+        path.write_bytes(OLD)
+
+
+@pytest.mark.parametrize("kind", ["file", "link"])
+@pytest.mark.parametrize("writer", NAMED)
+def test_a_name_the_command_chooses_is_not_replaced_under_a_hold(
+    capsule: Path, tmp_path: Path, writer: Named, kind: str
+) -> None:
+    args = writer(capsule)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    _, first = _run(capsule, *(str(scratch) if a == "{dir}" else a for a in args))
+    names = [p.name for p in scratch.iterdir() if p.is_file()]
+    assert names, first
+    for name in names:
+        if kind == "file":
+            _seed(capsule / name, scratch / name)
+        else:
+            (capsule / name).symlink_to(tmp_path / f"missing-{name}")
+    before = _snapshot(capsule)
+    _hold(capsule)
+    code, output = _run(capsule, *(str(capsule) if a == "{dir}" else a for a in args))
+    assert code in (1, 2), output  # a command reports its own failures as 1
+    assert "legal hold" in output
+    assert _snapshot(capsule) == before
+    for name in names:
+        assert (capsule / name).is_symlink() == (kind == "link")
+        assert not (tmp_path / f"missing-{name}").exists()

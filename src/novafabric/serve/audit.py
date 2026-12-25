@@ -8,6 +8,7 @@ is no rotation / no truncation; entries are tiny (few hundred bytes each).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -15,12 +16,13 @@ import os
 import re
 import threading
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, ParamSpec
 
 from novafabric._command_line import CommandLine, changed_words, join_words
 from novafabric._lines import cut_text
@@ -38,6 +40,8 @@ AUDIT_ENV: Final[str] = "NOVAFABRIC_DASHBOARD_AUDIT_FILE"
 TAIL_BLOCK_SIZE: Final[int] = 64 * 1024
 
 logger = logging.getLogger(__name__)
+
+_P = ParamSpec("_P")
 
 
 @dataclass
@@ -329,6 +333,84 @@ def room() -> Iterator[None]:
         yield
 
 
+#: The actions appended by the call in progress, when something asks (:func:`noting_writes`).
+_written: ContextVar[list[str] | None] = ContextVar("dashboard_audit_written", default=None)
+
+
+@contextmanager
+def noting_writes() -> Iterator[list[str]]:
+    """The actions this call appends, here or on a thread that carries its context."""
+    written: list[str] = []
+    token = _written.set(written)
+    try:
+        yield written
+    finally:
+        _written.reset(token)
+
+
+#: The records lost by the call in progress, when it answers all the same.
+_lost: ContextVar[list[str] | None] = ContextVar("dashboard_audit_lost", default=None)
+
+
+@contextmanager
+def keeping_answers() -> Iterator[list[str]]:
+    """Have :func:`append` log a record it cannot write, not raise, until the block ends.
+
+    For a call that may already have acted: an error answer would have it repeated.
+    Yields the actions whose record was not written.
+    """
+    lost: list[str] = []
+    token = _lost.set(lost)
+    try:
+        yield lost
+    finally:
+        _lost.reset(token)
+
+
+def record_lost() -> bool:
+    """True when a record of the call in progress was not written."""
+    return bool(_lost.get())
+
+
+#: Actions that go ahead unrecorded: the server log then says what they took access from.
+_NAMED_WHEN_LOST: Final[tuple[str, ...]] = ("revoke_token", "revoke_role")
+
+
+def _lost_target(action: str, args: Any) -> str:
+    """What the lost record of *action* named, masked as in a record; else empty."""
+    if action not in _NAMED_WHEN_LOST or not isinstance(args, dict):
+        return ""
+    try:
+        return f" for {json.dumps(_safe_args(args))}"  # one line, whatever was sent
+    except Exception:  # noqa: BLE001 — the line is logged without it
+        return ""
+
+
+def _kept(write: Callable[_P, dict[str, Any]]) -> Callable[_P, dict[str, Any]]:
+    """:func:`append` as :func:`keeping_answers` has it: an empty record when not written."""
+
+    @functools.wraps(write)
+    def append(*args: _P.args, **record: _P.kwargs) -> dict[str, Any]:
+        try:
+            return write(*args, **record)
+        except Exception as exc:  # noqa: BLE001
+            if (lost := _lost.get()) is None:
+                raise
+            action = str(record.get("action"))
+            # The type only: the message of an error may quote a value.
+            logger.error(
+                "dashboard audit: the record of a %s call%s was not written (%s)",
+                action,
+                _lost_target(action, record.get("args")),
+                type(exc).__name__,
+            )
+            lost.append(action)
+            return {}
+
+    return append
+
+
+@_kept
 def append(
     *,
     action: str,
@@ -414,6 +496,8 @@ def append(
         with p.open("a+b") as f:
             line = json.dumps(record, separators=(",", ":")) + "\n"
             append_line(f, line.encode("utf-8"), name=p.name)
+    if (written := _written.get()) is not None:
+        written.append(action)
     return record
 
 

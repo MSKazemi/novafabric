@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from novafabric.eval.experiment import Experiment
     from novafabric.eval.experiment_compare import ExperimentComparison
 
-console = Console()
+console = Console(emoji=False)
 
 experiment_app = typer.Typer(
     name="experiment",

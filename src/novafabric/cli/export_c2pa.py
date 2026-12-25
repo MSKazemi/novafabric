@@ -8,7 +8,7 @@ from rich.console import Console
 
 from novafabric.cli._markup import safe
 
-console = Console()
+console = Console(emoji=False)
 
 
 def export_c2pa_cmd(

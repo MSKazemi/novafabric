@@ -2091,7 +2091,9 @@ info:
     analytics: GET /api/analytics/summary
     backup_status: GET /api/infra/backups
     console_read_annotate_queue_list: POST /api/console/read/annotate-queue-list
+    console_read_consent_verify: POST /api/console/read/consent-verify
     console_read_eval_score_config_list: POST /api/console/read/eval-score-config-list
+    console_read_hitl_context_verify: POST /api/console/read/hitl-context-verify
     console_read_label_get: POST /api/console/read/label-get
     console_read_label_history: POST /api/console/read/label-history
     console_read_label_list: POST /api/console/read/label-list

@@ -31,7 +31,7 @@ from novafabric._safe_path import is_safe_path_segment
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_directory
 
-console = Console()
+console = Console(emoji=False)
 
 app = typer.Typer(
     help="Export examiner-mode evidence packages (BagIt, FDA PCCP, ISO 42001).",

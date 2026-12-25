@@ -220,6 +220,7 @@ def _index(
         KeyError,
         TypeError,
         ValueError,
+        RecursionError,  # a line nested too deeply
     ) as exc:
         return ImportResult(
             capsule_run_id=capsule_run_id,

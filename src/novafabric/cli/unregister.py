@@ -17,7 +17,7 @@ from novafabric.registry.service import (
     unregister_asset,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 
 def unregister_cmd(

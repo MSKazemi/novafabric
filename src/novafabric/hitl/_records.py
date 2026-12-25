@@ -45,8 +45,10 @@ from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from novafabric.capture._credential_names import STORED_CONTEXT
 from novafabric.hitl.conversation import (
     FACET_NAME,
+    MAX_TURN_ID_LENGTH,
     ConversationError,
     ConversationFacet,
     IdentityRefError,
@@ -64,7 +66,7 @@ logger = logging.getLogger(__name__)
 MAX_RECORDS_PER_KIND = 10_000
 
 #: A ``turn_ref`` is an identifier; anything longer is inlined content.
-MAX_TURN_REF_LENGTH = 256
+MAX_TURN_REF_LENGTH = MAX_TURN_ID_LENGTH
 
 #: Extension (``extra``) values are bounded scalars — the same limit the
 #: conversation module applies to identity refs.
@@ -198,9 +200,9 @@ def check_code_or_digest(value: object, *, field_name: str) -> str:
     )
 
 
-def check_human_ref(value: object, *, field_name: str) -> str:
+def check_human_ref(value: object, *, field_name: str, stored: bool = False) -> str:
     """Return ``value`` if it is a pseudonymous ``human:`` identity ref."""
-    ref = _validate_identity_ref(value, field=field_name)
+    ref = _validate_identity_ref(value, field=field_name, stored=stored)
     if not ref.startswith("human:"):
         raise IdentityRefError(
             f"{field_name} must be a 'human:' identity ref — the person who "
@@ -382,7 +384,8 @@ def load_records(capsule: Mapping[str, Any], key: str, model: type[M]) -> Loaded
         raw = raw[:MAX_RECORDS_PER_KIND]
     for index, item in enumerate(raw):
         try:
-            loaded.records.append((index, model.model_validate(item)))
+            record = model.model_validate(item, context={STORED_CONTEXT: True})
+            loaded.records.append((index, record))
         except (ConversationError, ValidationError, TypeError) as exc:
             loaded.defects.append(RecordDefect(index, type(exc).__name__))
     return loaded

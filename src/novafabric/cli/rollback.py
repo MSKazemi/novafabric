@@ -25,7 +25,7 @@ from novafabric.registry.service import (
     rollback_asset,
 )
 
-console = Console()
+console = Console(emoji=False)
 log = logging.getLogger(__name__)
 
 _DEFAULT_ACTOR = "cli-user"

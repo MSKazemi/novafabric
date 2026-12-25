@@ -69,8 +69,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
+from novafabric.capture._credential_names import is_stored_read
 from novafabric.hitl._records import (
     LoadedRecords,
     RecordOutcome,
@@ -150,8 +151,10 @@ class ActedOnBehalfRecord(BaseModel):
 
     @field_validator("principal_ref", mode="before")
     @classmethod
-    def _check_principal(cls, v: object) -> str:
-        ref = _validate_identity_ref(v, field="principal_ref")
+    def _check_principal(cls, v: object, info: ValidationInfo) -> str:
+        ref = _validate_identity_ref(
+            v, field="principal_ref", stored=is_stored_read(info.context)
+        )
         if not ref.startswith(("human:", "agent:")):
             raise IdentityRefError(
                 "principal_ref must be a 'human:' or 'agent:' ref — the party on "

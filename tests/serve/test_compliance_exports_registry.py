@@ -313,8 +313,10 @@ class TestRunExport:
         detail = res.json()["detail"]
         assert "'partal'" in detail
         assert "partial" in detail  # the allowed keys are listed
-        assert not [
-            e for e in _audit_entries(audit_file) if e["action"] == "export_model_risk"
+        records = [e for e in _audit_entries(audit_file) if e["action"] == "export_model_risk"]
+        # Recorded as refused, never as an export, and without the text of the request.
+        assert [(e["result"], e["error"]) for e in records] == [
+            ("error", "the request was refused (HTTP 400)")
         ]
 
     def test_every_unknown_key_is_named(self, client: TestClient) -> None:

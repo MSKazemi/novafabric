@@ -14,7 +14,7 @@ from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path
 from novafabric.support_bundle import BundleNotWritten, PlannedMember, build_support_bundle
 
-console = Console()
+console = Console(emoji=False)
 
 
 def support_bundle_cmd(

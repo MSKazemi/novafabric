@@ -12,6 +12,7 @@ import errno
 import functools
 import importlib.metadata as importlib_metadata
 import importlib.util
+import inspect
 import json
 import logging
 import os
@@ -22,9 +23,8 @@ import tempfile
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping, Sequence, Sized
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar, copy_context
+from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO, Final
@@ -56,6 +56,7 @@ from novafabric._capsule_fs import (
     CapsuleFileTooLargeError,
     CapsuleLinkError,
     CapsuleRequiredFileError,
+    CapsuleRootChangedError,
     capsule_dirs_with_entry,
     is_capsule_regular_file,
     iter_capsule_dirs,
@@ -66,6 +67,7 @@ from novafabric._capsule_fs import (
 from novafabric._command_line import gap, nova_argv, nova_command, or_gap
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
+from novafabric._names import checked_name
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._skipped_lines import count_skipped_lines
 from novafabric._sqlite_util import read_database
@@ -92,6 +94,7 @@ from novafabric.registry.runs_cache import (
 from novafabric.serve import audit, token_store
 from novafabric.serve import csp as _csp
 from novafabric.serve import paths as _serve_paths
+from novafabric.serve import refusal_descriptions as about_refusal
 from novafabric.serve import reports as _reports
 from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
@@ -116,12 +119,32 @@ from novafabric.serve.browser_session import (
     BrowserSessions,
     SessionCookieMiddleware,
 )
+from novafabric.serve.capsule_access import (
+    RUN_CHANGED,
+    ContextThreadPoolExecutor,
+    hold_capsule,
+    holding_capsules,
+)
+from novafabric.serve.capsule_access import (
+    confine_capsule_root as _confine_capsule_root,
+)
+from novafabric.serve.capsule_access import (
+    manifest_run_ids as _manifest_run_ids,
+)
+from novafabric.serve.capsule_access import (
+    refuse_top_level_links as _refuse_top_level_links,
+)
+from novafabric.serve.capsule_access import (
+    request_bounds as _request_bounds,
+)
+from novafabric.serve.capsule_access import (
+    resolve_capsule as _resolve_capsule,
+)
 from novafabric.serve.capsule_loader import (
     CAPTURE_INCOMPLETE_FIELD,
     IncompleteRunCounter,
     TooManyCapsulesError,
     Truncation,
-    confined_capsule_root,
     discover_capsule_dirs,
     discover_ingestable_dirs,
     ended_before,
@@ -129,7 +152,6 @@ from novafabric.serve.capsule_loader import (
     fallback_truncation,
     list_run_summaries,
     list_run_summaries_bounded,
-    load_capsule_manifest,
     load_full_capsule,
     mark_capture_incomplete,
     mark_sealed,
@@ -185,7 +207,9 @@ from novafabric.serve.mutation_audit import (
     named,
     of_command,
     of_field,
+    refusal_recorder,
     sent,
+    withdraw_unrecorded,
     write_record,
 )
 from novafabric.serve.object_store_view import (
@@ -883,13 +907,7 @@ class AssignRoleRequest(BaseModel):
     @field_validator("subject")
     @classmethod
     def _subject_names_someone(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must not be blank")
-        try:
-            value.encode("utf-8")
-        except UnicodeEncodeError:  # a lone surrogate, which JSON can spell
-            raise ValueError("holds a character that cannot be written as UTF-8") from None
-        return value
+        return checked_name(value)
 
 
 class ErasureRequestBody(BaseModel):
@@ -1697,7 +1715,28 @@ def create_app(
             raise exc
         return JSONResponse(status_code=404, content={"detail": "not found: name too long"})
 
+    # A held run directory that is no longer the one resolved (ADR-0028 reads).
+    @app.exception_handler(CapsuleRootChangedError)
+    async def run_changed(request: Request, exc: CapsuleRootChangedError) -> JSONResponse:
+        logger.warning("refused: %s", exc)
+        return JSONResponse(status_code=409, content={"detail": RUN_CHANGED})
+
     # ---------- middleware ----------
+
+    @app.middleware("http")
+    async def hold_run_directories(request: Request, call_next):  # type: ignore[no-untyped-def]
+        # Every route that resolves a run holds that directory until it has answered.
+        with holding_capsules() as changed:
+            try:
+                response = await call_next(request)
+            except Exception:
+                if not changed():
+                    raise
+                logger.warning("refused: a run changed while it was read", exc_info=True)
+            else:
+                if not changed():
+                    return response
+            return JSONResponse(status_code=409, content={"detail": RUN_CHANGED})
 
     @app.middleware("http")
     async def host_header_guard(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -1734,17 +1773,21 @@ def create_app(
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
     # One Sigstore signing at a time, off the event loop; further ones are refused.
-    sigstore_signers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
+    sigstore_signers = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
     sigstore_signing: asyncio.Future[tuple[dict[str, Any], Path]] | None = None
     sigstore_signing_capsule: Path | None = None  # of the signing above
     # Likewise for verification, apart, so a signing that hangs does not stop it.
-    sigstore_verifiers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-v")
+    sigstore_verifiers = ContextThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="nova-sigstore-v"
+    )
     sigstore_verifying: asyncio.Future[SigstoreVerificationResult] | None = None
     # Capsules a redaction is running on (``POST /api/runs/{run_id}/redact``).
     _redactions_running: set[str] = set()
     _redactions_lock = threading.Lock()
     # One trust root fetch at a time; whoever needs it meanwhile waits for that one.
-    sigstore_fetchers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-f")
+    sigstore_fetchers = ContextThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="nova-sigstore-f"
+    )
     sigstore_fetching: asyncio.Future[None] | None = None
     diff_concurrency = resolve_max_diff_concurrency(max_diff_concurrency, shared=False)
     diff_slots = DiffSlots()
@@ -1762,14 +1805,32 @@ def create_app(
     )
     # Bounded and paged reads of a run's detail: off the event loop, and one at a
     # time, so that their memory does not add up.
-    run_reads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
+    run_reads = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
     # RO-Crate exports hold a whole capsule and its ZIP in memory: one at a time too.
-    rocrate_exports = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
+    rocrate_exports = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
     # Validations apart from the run reads, which a long one would stall.
-    validations = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
+    validations = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
     # A replay re-checks stored schemas for up to a minute: off the event loop, and
     # a few at once, so one slow capsule does not hold back every other replay.
-    replays = ThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-replay")
+    replays = ContextThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-replay")
+
+    # An erasure waits for whoever uses dek.db, up to 30 s at a time. One at a time: a
+    # second request for the same subject must find the outcome of the first.
+    erasures = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-erasure")
+
+    def _off_the_loop(endpoint: Callable[..., Any]) -> Callable[..., Any]:
+        """Run an erasure route in the thread of the erasures.
+
+        The whole handler, so that an erasure whose request is cancelled is still recorded.
+        """
+
+        @functools.wraps(endpoint)
+        async def run(**call: Any) -> Any:
+            return await asyncio.get_running_loop().run_in_executor(
+                erasures, functools.partial(copy_context().run, endpoint, **call)
+            )
+
+        return run
 
     async def _run_replay(engine: ReplayEngine) -> ReplayResult:
         from novafabric.replay._replayability import entry_files_unread  # noqa: PLC0415
@@ -2099,6 +2160,7 @@ def create_app(
     # The same check, run first.
     install_serve_admission(app, verify_token)
     record_call = mutation_recorder(verify_token)
+    record_refusal = refusal_recorder(verify_token)
 
     # ---------- routes ----------
 
@@ -5377,7 +5439,10 @@ def create_app(
         )
 
         app.include_router(
-            build_console_read_router(verify_token, stores=ReadStores.of_this_server(db_path))
+            build_console_read_router(
+                verify_token,
+                stores=ReadStores.of_this_server(db_path, capsules=capsule_dir),
+            )
         )
 
     # ---------- version identity + served capabilities (issues #263/#283) ----------
@@ -5399,6 +5464,7 @@ def create_app(
     # remains gated by additional review.
 
     @app.post("/api/assets")
+    @record_refusal("register_asset", about_refusal.spec_register, confirmed=True)
     async def register_asset_endpoint(
         body: RegisterAssetRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -5481,6 +5547,11 @@ def create_app(
         return {**registered, "warnings": warnings} if warnings else registered
 
     @app.post("/api/assets/register-from-yaml")
+    @record_refusal(
+        "register_asset",
+        about_refusal.spec_register,
+        about=lambda call, actor: {"extra": {"route": "register-from-yaml"}},
+    )
     async def register_asset_from_yaml_endpoint(
         body: dict[str, Any],
         actor_fp: str = Depends(verify_token),
@@ -5566,6 +5637,11 @@ def create_app(
             )
 
     @app.post("/api/assets/{asset_id}/eval", responses=documented_refusals(422))
+    @record_refusal(
+        "eval_asset",
+        about_refusal.evaluate_by_id,
+        confirmed=True,
+    )
     async def eval_asset_by_id_endpoint(
         asset_id: str,
         body: EvalRequest = Body(...),
@@ -5588,9 +5664,16 @@ def create_app(
             conn.close()
         if not row:
             raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
-        return await eval_asset_endpoint(row["name"], row["version"], body, actor_fp)
+        handler = inspect.unwrap(eval_asset_endpoint)  # its record is this call's
+        answer: dict[str, Any] = await handler(row["name"], row["version"], body, actor_fp)
+        return answer
 
     @app.post("/api/assets/{name}/{version}/eval", responses=documented_refusals(422))
+    @record_refusal(
+        "eval_asset",
+        about_refusal.evaluate,
+        confirmed=True,
+    )
     async def eval_asset_endpoint(
         name: str,
         version: str,
@@ -5692,6 +5775,11 @@ def create_app(
             return {"ok": False, "regression_detected": False, "summary": summary, "metrics": []}
 
     @app.post("/api/evidence/{run_id}")
+    @record_refusal(
+        "export_evidence",
+        about_refusal.on("nova export-evidence <capsule_dir>", "run_id"),
+        confirmed=True,
+    )
     async def export_evidence_endpoint(
         request: Request,
         run_id: str,
@@ -5909,6 +5997,7 @@ def create_app(
     # ---------- Layer B: Promote ----------
 
     @app.post("/api/assets/{asset_id}/promote", responses=documented_refusals(422))
+    @record_refusal("promote_asset", about_refusal.promote, confirmed=True)
     async def promote_asset_by_id_endpoint(
         asset_id: str,
         body: PromoteRequest = Body(...),
@@ -5931,9 +6020,12 @@ def create_app(
             conn.close()
         if not row:
             raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
-        return await promote_asset_endpoint(row["name"], row["version"], body, actor_fp)
+        handler = inspect.unwrap(promote_asset_endpoint)  # its record is this call's
+        answer: dict[str, Any] = await handler(row["name"], row["version"], body, actor_fp)
+        return answer
 
     @app.post("/api/assets/{name}/{version}/promote", responses=documented_refusals(422))
+    @record_refusal("promote_asset", about_refusal.promote, confirmed=True)
     async def promote_asset_endpoint(
         name: str,
         version: str,
@@ -6031,6 +6123,7 @@ def create_app(
         response_model=dict[str, Any],
         responses=documented_refusals(422),
     )
+    @record_refusal("rollback_asset", about_refusal.rollback, confirmed=True)
     async def rollback_asset_endpoint(
         name: str,
         body: RollbackRequest = Body(...),
@@ -6122,6 +6215,7 @@ def create_app(
     # ---------- Layer B: Approvals ----------
 
     @app.post("/api/assets/{asset_id}/approve")
+    @record_refusal("approve_asset", about_refusal.approve, confirmed=True)
     async def approve_asset_endpoint(
         asset_id: str,
         body: ApproveRequest = Body(...),
@@ -6202,6 +6296,11 @@ def create_app(
     # ---------- Layer B: Forensic replay ----------
 
     @app.post("/api/runs/{run_id}/replay/forensic")
+    @record_refusal(
+        "forensic_replay",
+        about_refusal.replay("forensic"),
+        confirmed=True,
+    )
     async def forensic_replay_endpoint(
         request: Request,
         run_id: str,
@@ -6257,6 +6356,11 @@ def create_app(
         return {"ok": True, "result": report}
 
     @app.post("/api/runs/{run_id}/replay/dry-run")
+    @record_refusal(
+        "dry_run_replay",
+        about_refusal.replay("forensic", "--dry-run"),
+        confirmed=True,
+    )
     async def dry_run_replay_endpoint(
         request: Request,
         run_id: str,
@@ -6347,6 +6451,11 @@ def create_app(
         return {"ok": True, "result": report}
 
     @app.post("/api/runs/{run_id}/replay/semantic")
+    @record_refusal(
+        "semantic_replay",
+        about_refusal.replay("semantic"),
+        confirmed=True,
+    )
     async def semantic_replay_endpoint(
         request: Request,
         run_id: str,
@@ -6405,6 +6514,11 @@ def create_app(
         return {"ok": True, "result": report}
 
     @app.post("/api/runs/{run_id}/replay/exact")
+    @record_refusal(
+        "exact_replay",
+        about_refusal.replay("exact"),
+        confirmed=True,
+    )
     async def exact_replay_endpoint(
         request: Request,
         run_id: str,
@@ -6501,6 +6615,11 @@ def create_app(
             )
 
     @app.post("/api/runs/{run_id}/redact")
+    @record_refusal(
+        "redact",
+        about_refusal.on("nova redact <capsule_dir>", "run_id"),
+        confirmed=True,
+    )
     async def redact_endpoint(
         request: Request,
         run_id: str,
@@ -6817,6 +6936,11 @@ def create_app(
     # ---------- Layer B: External score submission (ADR-0119, experimental) ----------
 
     @app.post("/api/runs/{run_id}/scores", status_code=201)
+    @record_refusal(
+        "score_submit",
+        about_refusal.score,
+        say=lambda status, reason: "malformed score submission" if status == 400 else reason,
+    )
     async def submit_score_endpoint(
         run_id: str,
         http_request: Request,
@@ -7170,6 +7294,7 @@ def create_app(
         }
 
     @app.post("/api/admin/tokens")
+    @record_refusal("issue_token", about_refusal.issue_token, confirmed=True)
     async def issue_token_endpoint(
         body: IssueTokenRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -7201,6 +7326,7 @@ def create_app(
             actor_token_fp=actor_fp,
             extra={"fingerprint": fp},
         )
+        withdraw_unrecorded(record["token_digest"])
         # Return the token value ONCE — it is not recoverable from the store.
         return {
             "ok": True,
@@ -7217,6 +7343,7 @@ def create_app(
         }
 
     @app.delete("/api/admin/tokens/{fingerprint}")
+    @record_refusal("revoke_token", about_refusal.revoke_token, unrecordable="act")
     async def revoke_token_endpoint(
         fingerprint: str,
         actor_fp: str = Depends(verify_token),
@@ -7276,6 +7403,11 @@ def create_app(
         }
 
     @app.post("/api/admin/roles", status_code=201)
+    @record_refusal(
+        "assign_role",
+        about_refusal.assign_role,
+        say=lambda status, reason: "invalid role" if status == 422 else reason,
+    )
     async def assign_role_endpoint(
         body: AssignRoleRequest,
         actor_fp: str = Depends(verify_token),
@@ -7321,6 +7453,11 @@ def create_app(
         }
 
     @app.delete("/api/admin/roles/{subject}/{role}")
+    @record_refusal(
+        "revoke_role",
+        about_refusal.revoke_role,
+        unrecordable="act",
+    )
     async def revoke_role_endpoint(
         subject: str,
         role: str,
@@ -8518,6 +8655,7 @@ def create_app(
             return capsule_dir / capsule_id
 
     @app.post("/api/seal/{capsule_id}/bypass")
+    @record_refusal("seal_bypass", about_refusal.seal_bypass, unrecordable="handler")
     async def seal_bypass_endpoint(
         capsule_id: str,
         body: dict[str, Any],
@@ -9216,7 +9354,9 @@ def create_app(
         return None
 
     @app.post("/api/compliance/erasure/request")
-    async def erasure_request_endpoint(
+    @record_refusal("erasure_request", about_refusal.erasure, confirmed=True)
+    @_off_the_loop
+    def erasure_request_endpoint(
         body: ErasureRequestBody = Body(...),
         actor_fp: str = Depends(verify_token),
     ) -> Any:
@@ -9297,6 +9437,8 @@ def create_app(
         # Keys that stay, and may be further keys of this subject.
         unreadable_keys = (record.receipt or {}).get("unreadable_keys")
         more = {"unreadable_keys": unreadable_keys} if unreadable_keys else {}
+        if eq.key_text_may_remain(record):
+            more["key_text_may_remain"] = True
         audit.append(
             action="erasure_request",
             args={
@@ -10229,7 +10371,7 @@ def create_app(
     # for it, so queued requests do not occupy the default executor. Each graph has
     # its own directory, created and removed here, so no database file is opened
     # twice and a dead worker leaves nothing behind.
-    spkg_graphs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="spkg-graph")
+    spkg_graphs = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="spkg-graph")
 
     async def _spkg_query(
         request: Request, op: str, target: Path, args: dict[str, Any], where: str
@@ -10839,7 +10981,9 @@ def create_app(
         parent_dir = capsule_dir / _require_path_segment(run_id, "run_id")
         if not parent_dir.is_dir():
             raise HTTPException(status_code=404, detail=f"Capsule directory not found: {run_id}")
-        parent_dir = _refuse_top_level_links(_confine_capsule_root(parent_dir, capsule_dir))
+        parent_dir = hold_capsule(
+            _refuse_top_level_links(_confine_capsule_root(parent_dir, capsule_dir))
+        )
         from novafabric._capsule_manifest import (  # noqa: PLC0415
             CapsuleManifestError,
             read_capsule_manifest,
@@ -10920,7 +11064,9 @@ def create_app(
         parent_dir = capsule_dir / _require_path_segment(run_id, "run_id")
         if not parent_dir.is_dir():
             raise HTTPException(status_code=404, detail=f"Capsule directory not found: {run_id}")
-        parent_dir = _refuse_top_level_links(_confine_capsule_root(parent_dir, capsule_dir))
+        parent_dir = hold_capsule(
+            _refuse_top_level_links(_confine_capsule_root(parent_dir, capsule_dir))
+        )
         try:
             from novafabric.capsule.validator import DistributedCapsuleValidator
         except ImportError as exc:
@@ -10954,6 +11100,13 @@ def create_app(
     # ---------- v0.27.0: capsule delete ----------
 
     @app.delete("/api/runs/{run_id}", dependencies=[Depends(verify_token)])
+    @record_refusal(
+        "capsule_delete",
+        about_refusal.delete_run,
+        also=("capsule_delete_refused", "capsule_delete_failed"),
+        named_as=about_refusal.delete_outcome,
+        unrecordable="handler",
+    )
     async def delete_run_endpoint(
         run_id: str,
         force: bool = Query(False),
@@ -11154,6 +11307,10 @@ def create_app(
         "/api/assets/{name}/{version}",
         dependencies=[Depends(verify_token)],
         responses=documented_refusals(422),
+    )
+    @record_refusal(
+        "unregister_asset",
+        about_refusal.unregister,
     )
     async def unregister_asset_endpoint(
         name: str,
@@ -12525,7 +12682,8 @@ def create_app(
     # ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
 
     @app.post("/api/compliance/pii/erase", responses=documented_refusals(422))
-    async def compliance_pii_erase_endpoint(
+    @_off_the_loop
+    def compliance_pii_erase_endpoint(
         body: dict[str, Any] = Body(...),
         actor_fp: str = Depends(verify_token),
     ) -> Any:
@@ -12577,7 +12735,9 @@ def create_app(
         }
         try:
             from novafabric.pii.dek.store import (  # noqa: PLC0415
+                KEY_TEXT_NOTICE,
                 ErasureReceipt,
+                key_was_kept,
                 open_dek_store,
                 unreadable_keys_notice,
             )
@@ -12586,6 +12746,7 @@ def create_app(
                 status_code=501,
                 detail=client_error_text(exc, where="POST /api/compliance/pii/erase"),
             ) from exc
+        receipt = None
         try:
             from novafabric.pii.dek.store import ErasureHeldReceipt  # noqa: PLC0415
 
@@ -12637,6 +12798,9 @@ def create_app(
             more = receipt.unreadable_keys if isinstance(receipt, ErasureReceipt) else None
             if more:
                 note += f" {unreadable_keys_notice(more)}."
+            text_left = isinstance(receipt, ErasureReceipt) and receipt.key_text_may_remain
+            if text_left:
+                note += f" {KEY_TEXT_NOTICE}."
             left: list[str] = []
             if erased:
                 from novafabric.retention.derived import not_erased  # noqa: PLC0415
@@ -12646,6 +12810,7 @@ def create_app(
                 "ok": True,
                 **({"not_erased": left} if left else {}),
                 **({"unreadable_keys": more} if more else {}),
+                **({"key_text_may_remain": True} if text_left else {}),
                 "subject_id": subject_id,
                 "erased": erased,
                 "receipt": receipt.model_dump(mode="json"),
@@ -12662,9 +12827,17 @@ def create_app(
         except StoredRecordError:
             raise  # nothing was erased; the handler answers 422
         except Exception as exc:  # noqa: BLE001
+            kept = (
+                "dek.db is in use or cannot be written, so the key was kept and nothing was "
+                "erased. Stop what is using it, or free disk space, and send the request again"
+            )
             raise HTTPException(
                 status_code=500,
-                detail=client_error_text(exc, where="POST /api/compliance/pii/erase"),
+                detail=client_error_text(
+                    exc,
+                    where="POST /api/compliance/pii/erase",
+                    message=kept if receipt is None and key_was_kept(exc) else None,
+                ),
             ) from exc
 
     # ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------
@@ -14222,6 +14395,7 @@ def create_app(
         )
 
     @app.post("/api/incidents")
+    @record_refusal("incident_open", about_refusal.on("nova incident open"))
     async def api_incidents_create(
         body: dict[str, Any] = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -14336,6 +14510,10 @@ def create_app(
             404: {"description": "No incident has this id."},
             409: {"description": "The incident moved, or the move is not allowed from its state."},
         },
+    )
+    @record_refusal(
+        "incident_transition",
+        about_refusal.on("nova incident transition {incident_id}", "incident_id"),
     )
     async def api_incidents_transition(
         incident_id: str,
@@ -14629,6 +14807,10 @@ def create_app(
     # ---------- System card (nova export-system-card, ADR-0085) ----------
 
     @app.post("/api/runs/{run_id}/export-system-card")
+    @record_refusal(
+        "export_system_card",
+        about_refusal.on("nova export-system-card <capsule_dir>", "run_id"),
+    )
     async def api_export_system_card(
         request: Request, run_id: str, actor_fp: str = Depends(verify_token)
     ) -> dict[str, Any]:
@@ -14696,6 +14878,11 @@ def create_app(
     _rebuild_turn = asyncio.Lock()
 
     @app.post("/api/admin/rebuild-metadata-db")
+    @record_refusal(
+        "rebuild_metadata_db",
+        about_refusal.on("nova rebuild-metadata-db"),
+        confirmed=True,
+    )
     async def api_rebuild_metadata_db(
         body: dict[str, Any] = Body(default={}), actor_fp: str = Depends(verify_token)
     ) -> dict[str, Any]:
@@ -15253,80 +15440,6 @@ def _file_response(filepath: str, handle: BinaryIO, cap: int) -> dict[str, Any]:
     return {"filename": filepath, "content": content, "truncated": True, "size_bytes": size}
 
 
-def _refuse_top_level_links(cdir: Path) -> Path:
-    """Refuse (403) a capsule whose top level holds a symbolic link or a special file.
-
-    Every ``{run_id}`` route reads well-known top-level files (``capsule.yaml``,
-    the JSONL streams, ``redaction-proof.json``) or the ``inputs``/``outputs``
-    directories. A link planted there would hand its target to a read-scope
-    caller. NovaFabric never writes a link into a capsule, so one at the top
-    level means the capsule was tampered with. One ``scandir`` per request keeps
-    this cheap; files under ``inputs``/``outputs`` are opened through
-    :mod:`novafabric._capsule_fs` by the file route itself.
-    """
-    try:
-        with os.scandir(cdir) as entries:
-            linked: list[str] = []
-            special: list[str] = []
-            for e in entries:
-                if e.is_symlink():
-                    linked.append(e.name)
-                elif not (e.is_file(follow_symlinks=False) or e.is_dir(follow_symlinks=False)):
-                    special.append(e.name)  # a FIFO, socket or device: a read would hang
-    except OSError as exc:
-        raise HTTPException(status_code=404, detail="run not readable") from exc
-    if linked:
-        linked.sort()
-        logger.warning(
-            "capsule_symlink_refused", extra={"capsule": str(cdir), "links": linked[:20]}
-        )
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"capsule holds {len(linked)} symlink(s) at its top level "
-                f"({', '.join(linked[:20])}); nova serve never follows a link in a capsule"
-            ),
-        )
-    if special:
-        special.sort()
-        logger.warning(
-            "capsule_special_file_refused",
-            extra={"capsule": str(cdir), "entries": special[:20]},
-        )
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"capsule holds {len(special)} special file(s) at its top level "
-                f"({', '.join(special[:20])}); a capsule holds only regular files "
-                "and directories"
-            ),
-        )
-    return cdir
-
-
-def _confine_capsule_root(candidate: Path, capsule_dir: Path) -> Path:
-    """Refuse (403) a capsule-dir entry that is a link resolving outside the read roots.
-
-    ``nova serve`` lists only real directories (see
-    :func:`novafabric._capsule_fs.iter_capsule_dirs`), but a run can still be
-    named directly. An alias inside the capsule dir (``latest -> 01J...``) keeps
-    working; a link to a directory elsewhere would put that directory's files
-    behind every ``{run_id}`` route, past the confinement every request-supplied
-    path gets, so it is refused. The *resolved* path is returned, so a link
-    swapped after this check is not followed by the read.
-    """
-    confined = confined_capsule_root(candidate, capsule_dir)
-    if confined is None:
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"run {candidate.name} is a symlink that resolves outside the "
-                "directories this server reads; nova serve never follows it"
-            ),
-        )
-    return confined
-
-
 def _kg_status_public(status: dict[str, Any]) -> dict[str, Any]:
     """The known fields of ``KGStore.get_status()``, its error text withheld.
 
@@ -15426,26 +15539,6 @@ def _kg_init_note(path: Path, *, full: bool) -> str:
     return "Run `nova kg init` on the server to create the store."
 
 
-def _resolve_capsule(run_id: str, capsule_dir: Path) -> Path:
-    """Find the capsule directory for a run_id; 404 if absent, 403 if linked or out of roots."""
-    if not is_safe_path_segment(run_id):
-        raise HTTPException(status_code=400, detail="invalid run_id")
-    candidate = capsule_dir / run_id
-    if candidate.is_symlink() and candidate.is_dir():
-        candidate = _confine_capsule_root(candidate, capsule_dir)
-    if candidate.is_dir() and (candidate / "capsule.yaml").exists():
-        return _refuse_top_level_links(candidate)
-    if candidate.is_dir() and (candidate / "capsule.yaml").is_symlink():
-        return _refuse_top_level_links(candidate)  # a dangling linked manifest: 403
-    # Fallback: run_id may be the manifest's run_id, not the directory name. Run
-    # ids are ULIDs; anything else cannot match, and a miss costs no manifest
-    # parse per request (review serve-10).
-    found = _manifest_run_ids.lookup(run_id, capsule_dir) if _ULID_RE.match(run_id) else None
-    if found is not None:
-        return _refuse_top_level_links(found)
-    raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
-
-
 def _shown_replays(
     run_ids: Iterable[str], capsule_dir: Path, *, full: bool
 ) -> dict[str, str | None]:
@@ -15478,10 +15571,7 @@ def _resolve_run_or_replay(run_id: str, capsule_dir: Path) -> Path:
             raise
     cdir, source_run_id = found
     _resolve_capsule(source_run_id, capsule_dir)
-    return _refuse_top_level_links(cdir)
-
-
-_ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
+    return hold_capsule(_refuse_top_level_links(cdir))
 
 
 def _iso_period(value: object) -> tuple[_dt.datetime, _dt.datetime]:
@@ -15528,106 +15618,6 @@ class _RefreshFailureLog:
             self._last = None
 
 
-#: The limits of the current request, as ``read_bounds`` gives them, for the
-#: manifest lookup of ``_resolve_capsule`` (ADR-0339). ``None`` where none apply.
-_request_bounds: ContextVar[tuple[int, int, int, int, int] | None] = ContextVar(
-    "novafabric_serve_request_bounds", default=None
-)
-
-
-def _manifest_limits() -> tuple[int, int, int] | None:
-    """The value, depth and manifest-size limits of this request, if it has any."""
-    bounds = _request_bounds.get()
-    if bounds is None or all(bound == sys.maxsize for bound in bounds[2:]):
-        return None
-    return bounds[2], bounds[3], bounds[4]
-
-
-class _ManifestRunIdIndex:
-    """``run_id -> capsule dir`` for the manifest-run-id fallback, rebuilt on change.
-
-    Valid while the store's own mtime is unchanged — capsule directories are
-    direct children, so adding or removing one changes it. A directory that had
-    no manifest when the index was built (a capture still writing) is rechecked
-    on a miss, since writing the manifest inside it does not touch the store.
-
-    Each manifest is held to the request's limits; one over them is left out of
-    the index, so its run is found by its directory name only. There is an index
-    for each set of limits, as they decide what is in it.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._by_store: dict[
-            tuple[Path, tuple[int, int, int] | None], tuple[int, dict[str, Path], set[Path]]
-        ] = {}
-
-    def lookup(self, run_id: str, store: Path) -> Path | None:
-        try:
-            mtime = store.stat().st_mtime_ns
-        except OSError:
-            return None
-        limits = _manifest_limits()
-        with self._lock:
-            cached = self._by_store.get((store, limits))
-            if cached is None or cached[0] != mtime:
-                cached = (mtime, *self._build(store, limits))
-                self._by_store[(store, limits)] = cached
-            _, index, pending = cached
-            if run_id not in index and pending:
-                for d in [d for d in pending if (d / "capsule.yaml").exists()]:
-                    pending.discard(d)
-                    self._add(index, d, limits)
-            return index.get(run_id)
-
-    @staticmethod
-    def _add(
-        index: dict[str, Path], d: Path, limits: tuple[int, int, int] | None
-    ) -> None:
-        try:
-            if limits is None:
-                run_id = load_capsule_manifest(d).get("run_id")
-            else:
-                from novafabric.diff._engine import (  # noqa: PLC0415
-                    ComparisonTooLargeError,
-                    ReadLimits,
-                    manifest_reader,
-                )
-
-                values, depth, size = limits
-                read = manifest_reader(
-                    ReadLimits(max_values=values, max_depth=depth, max_manifest_bytes=size)
-                )
-                try:
-                    run_id = load_capsule_manifest(d, read).get("run_id")
-                except ComparisonTooLargeError as exc:
-                    logger.warning(
-                        "manifest not indexed by run id: %s is over the %s limit",
-                        d.name, exc.measure,
-                    )
-                    return
-        except (FileNotFoundError, ValueError, OSError):
-            return
-        if isinstance(run_id, str) and run_id not in index:
-            index[run_id] = d
-
-    def _build(
-        self, store: Path, limits: tuple[int, int, int] | None
-    ) -> tuple[dict[str, Path], set[Path]]:
-        index: dict[str, Path] = {}
-        for d in discover_capsule_dirs(store):
-            self._add(index, d, limits)
-        try:
-            listed = {d for d in store.iterdir() if d.is_dir() and not d.is_symlink()}
-        except OSError:
-            listed = set()
-        pending = {d for d in listed if not (d / "capsule.yaml").exists()}
-        return index, pending
-
-
-_manifest_run_ids = _ManifestRunIdIndex()
-
-
 def _resolve_sealed_capsule(run_id: str, capsule_dir: Path) -> Path:
     """:func:`_resolve_capsule`, plus a sealed directory whose ``capsule.yaml`` is gone.
 
@@ -15643,7 +15633,7 @@ def _resolve_sealed_capsule(run_id: str, capsule_dir: Path) -> Path:
             raise
         if not os.path.lexists(candidate / ".seal"):
             raise
-        return _refuse_top_level_links(candidate)
+        return hold_capsule(_refuse_top_level_links(candidate))
 
 
 def _log_seed_omissions(result: dict[str, Any]) -> None:

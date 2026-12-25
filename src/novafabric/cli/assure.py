@@ -15,8 +15,8 @@ from novafabric.cli._markup import safe as escape
 if TYPE_CHECKING:
     from novafabric.assure.models import AssuranceReport
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 class AssureOutputFormat(str, Enum):

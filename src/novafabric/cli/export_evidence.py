@@ -24,7 +24,6 @@ from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import (
     refuse_chosen_output,
     refuse_default_output,
-    refuse_renamed_output,
 )
 from novafabric.evidence.bundle import (
     CapsuleValidationError,
@@ -45,7 +44,7 @@ from novafabric.policy import PolicyDeniedError
 from novafabric.proxy._url import redacted_url
 from novafabric.trust._rfc3161 import DEFAULT_TSA_URL, TimestampError, add_rfc3161_timestamp
 
-console = Console()
+console = Console(emoji=False)
 logger = logging.getLogger(__name__)
 
 # Environment variable name for TSA URL
@@ -493,7 +492,7 @@ def export_evidence_cmd(
     if dsse:
         refuse_chosen_output(_dsse_path(output))
     if pq_key is not None:
-        refuse_renamed_output(sidecar_path(output))
+        refuse_chosen_output(sidecar_path(output))
     if key is None:
         # L5: `nova init` is the command that writes the evidence-signing key.
         default_key = _nf_paths.local_key_path()

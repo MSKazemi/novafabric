@@ -48,7 +48,7 @@ from novafabric.cli._path_arg import require_directory
 if TYPE_CHECKING:
     from novafabric.retention.holds import HoldLocations
 
-console = Console()
+console = Console(emoji=False)
 
 # The sentinel version that triggers migration.
 _V1 = "1.0.0"

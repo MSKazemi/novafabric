@@ -28,8 +28,7 @@ from novafabric.capture.record_roles import (
 )
 from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits
 from novafabric.diff._shape import YAML_VALUE_WEIGHT, scan_json_line, scan_yaml
-from novafabric.serve import app as serve_app
-from novafabric.serve import capsule_loader, diff_limits, run_detail_read
+from novafabric.serve import capsule_access, capsule_loader, diff_limits, run_detail_read
 from novafabric.serve.app import create_app
 
 TOKEN = "test-token-1234567890abcdef"
@@ -408,11 +407,11 @@ def test_the_run_id_lookup_does_not_parse_a_manifest_over_a_limit(
         _bounded_yaml, "safe_load_capsule", lambda text: built.append(text) or real(text)
     )
     unlimited = sys.maxsize
-    token = serve_app._request_bounds.set((unlimited, unlimited, unlimited, unlimited, most))
+    token = capsule_access.request_bounds.set((unlimited, unlimited, unlimited, unlimited, most))
     try:
-        found = serve_app._ManifestRunIdIndex().lookup(RUN_ID, tmp_path)
+        found = capsule_access._ManifestRunIdIndex().lookup(RUN_ID, tmp_path)
     finally:
-        serve_app._request_bounds.reset(token)
+        capsule_access.request_bounds.reset(token)
     assert (found is not None, len(built)) == (bool(parsed), parsed)
 
 

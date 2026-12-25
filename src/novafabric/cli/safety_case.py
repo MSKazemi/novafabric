@@ -30,8 +30,8 @@ from novafabric.safetycase.verifier import (
     verify_safety_case,
 )
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 safety_case_app = typer.Typer(
     help=(

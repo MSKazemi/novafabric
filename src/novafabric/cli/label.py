@@ -54,7 +54,7 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe as escape
 
-console = Console()
+console = Console(emoji=False)
 
 label_app = typer.Typer(
     name="label",

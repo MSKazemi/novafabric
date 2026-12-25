@@ -549,6 +549,10 @@ belong on stderr. `console.print_json` syntax-highlights whenever colour is forc
 reads `[...]` as markup; either one hands a CI step or a `> out.json` redirect
 unparseable output. `tests/cli/test_json_output_is_plain.py` fails on both.
 
+**Rich consoles — always `Console(emoji=False, ...)`.** By default Rich replaces an emoji code such
+as `:x:` in any text it prints, table cells included, so a stored `agent:x:bot` is shown as another
+value. `tests/cli/test_console_prints_emoji_codes_literally.py` fails on a console without it.
+
 **Fixed-value options — use `str` Enum types.** When an option accepts a finite set
 of values, define a `class MyOption(str, Enum)` in the same module and use it as the
 type annotation. This gives shell tab-completion (via `nova --install-completion`) and

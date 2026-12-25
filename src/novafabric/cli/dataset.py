@@ -27,7 +27,7 @@ from rich.console import Console
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 
-console = Console()
+console = Console(emoji=False)
 
 dataset_app = typer.Typer(
     name="dataset",

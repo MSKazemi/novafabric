@@ -1047,7 +1047,7 @@ class ApiProxy:
 
         gen_ai_system = self._registry.gen_ai_system(request_url)
         # Status reflects the upstream HTTP status, not just the proxy's.
-        status = "error" if upstream_error or response_status >= 400 else "success"
+        status = "error" if upstream_error or response_status >= 300 else "success"
 
         record = build_record_envelope(
             model_call_id=account.call_id if account is not None else new_ulid(),

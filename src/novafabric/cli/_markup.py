@@ -47,15 +47,27 @@ Use :func:`safe`, not :func:`rich.markup.escape`: ``escape`` leaves ESC and othe
 control characters in place. A value printed without markup (``markup=False``,
 ``typer.echo``, a :class:`rich.text.Text`) goes through
 :func:`novafabric._oneline.printable` instead.
+
+**Emoji codes.** Rich also replaces ``:name:`` in the text, with ``markup=False`` too,
+and has no escape for it: a stored ``agent:x:bot`` is shown as another value. So every
+console is built with ``Console(emoji=False, ...)``. A ``Panel`` title does not follow
+its console; pass :func:`literal` for a title that is not a constant.
+``tests/cli/test_console_prints_emoji_codes_literally.py`` enforces both.
 """
 
 from __future__ import annotations
 
 from rich.markup import escape
+from rich.text import Text
 
 from novafabric._oneline import printable
 
-__all__ = ["safe"]
+__all__ = ["literal", "safe"]
+
+
+def literal(value: object) -> Text:
+    """Return *value* as a :class:`rich.text.Text`: no markup and no emoji code is read."""
+    return Text(printable(value))
 
 
 def safe(value: object) -> str:

@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, field_validator
 
+from novafabric._names import checked_name
 from novafabric.serve import audit
 from novafabric.server import workspace_store
 from novafabric.server.auth import AuthContext
@@ -44,9 +45,7 @@ class CreateWorkspaceRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def _name_is_not_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must not be blank")
-        return value
+        return checked_name(value)
 
 
 class MembershipRequest(BaseModel):
@@ -56,9 +55,7 @@ class MembershipRequest(BaseModel):
     @field_validator("principal")
     @classmethod
     def _principal_names_someone(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must not be blank")
-        return value
+        return checked_name(value)
 
     @field_validator("role")
     @classmethod

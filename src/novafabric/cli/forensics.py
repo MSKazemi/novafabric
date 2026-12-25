@@ -23,8 +23,8 @@ from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path
 
 forensics_app = typer.Typer(help="Read-only incident forensics over sealed evidence (ADR-0155).")
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 @forensics_app.command("timeline")

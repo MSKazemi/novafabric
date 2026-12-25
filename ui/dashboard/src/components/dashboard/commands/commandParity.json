@@ -189,7 +189,10 @@
     "status": "builder-only"
   },
   "nova consent show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the consent receipts stored in a run, by its id. It checks nothing (nova consent verify and nova consent verify-attestation stay in the CLI): no receipt digest is computed again and no expiry is compared with the time of day. It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. It does not show the error name of a refused entry. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova consent verify": {
     "status": "builder-only"
@@ -311,19 +314,31 @@
     "status": "builder-only"
   },
   "nova embodied odd show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the declared operating design domain and the observed excursions stored in a run, by its id. It draws at most 200 excursions. An excursion that does not fit the record shape is left out and counted; the command reports the whole record as defective. A record that carries a verdict, or whose own fields do not fit, leaves the whole record out. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova embodied sim2real show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the simulation-to-real binding stored in a run, by its id. Checking it (nova embodied sim2real verify) stays in the CLI. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova embodied sim2real verify": {
     "status": "builder-only"
   },
   "nova embodied teleop list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the autonomy and human handoffs stored in a run, by its id, with the --direction filter. It draws at most 200 rows. It does not work out the repeated direction warnings the command prints. A handoff that does not fit the record shape is left out and counted; the command reports the whole list as defective. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova embodied timing show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the clock-domain timing entries stored in a run, by its id. It draws at most 200 rows. It does not compare the sensor clock domain names with the timing entries, so the command's warnings for a missing one are not shown. An entry that does not fit the record shape is left out and counted; the command reports the whole list as defective. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova embodied trajectory verify": {
     "status": "builder-only"
@@ -661,13 +676,19 @@
     "status": "builder-only"
   },
   "nova hitl context show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the decision-context receipts stored in a run, by its id. It can narrow them to one deciding turn, as --turn does, and draws the first 20 shown items of a receipt. It does not show what the command works out: whether the turn is in the thread, whether the context root matches the items, whether an item was rendered after the decision, a second receipt for the turn and whether the decider wrote the turn (nova hitl context verify stays in the CLI). It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova hitl context verify": {
     "status": "builder-only"
   },
   "nova hitl handoff list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the accountability handoffs stored in a run, by its id. It does not show what the command works out: the signature check, the key binding, the run binding and whether the turn is in the thread. A stored signature is shown as stored, not as verified. It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova hitl override list": {
     "status": "real-panel",
@@ -746,7 +767,10 @@
     "status": "builder-only"
   },
   "nova insurance liability show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the liability-attribution chain stored in a run, by its id. It attributes nothing and is not a finding of fault or of coverage. It shows only the stored chain: a chain file (--chain), --write and --force-unseal are not offered. A chain that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova insurance sla verify": {
     "status": "builder-only"
@@ -1020,7 +1044,10 @@
     "reason": "One-shot local SQLite-to-Postgres migration run by an operator."
   },
   "nova model chain show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the model id and the checkpoint chain stored in a run, by its id: stage, checkpoint id, digest and parents. It walks nothing: the chain status the command prints (intact, unbound, broken or absent) is not shown, and nova model chain verify stays in the CLI. The values that only --json prints (flags, findings, the recorded and computed chain head, the fingerprint results and attestation references) are not shown. It draws at most 200 checkpoints and 20 parents of each. A record that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova model chain verify": {
     "status": "builder-only"
@@ -1253,19 +1280,19 @@
     "status": "real-panel",
     "tab": "evidence",
     "api": "/api/runs/",
-    "limited": "The Evidence tab shows the external AI-control-protocol decisions stored in a run, by its id, with the --action filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
+    "limited": "The Evidence tab shows the external AI-control-protocol decisions stored in a run, by its id, with the --action filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
   },
   "nova safety signal list": {
     "status": "real-panel",
     "tab": "evidence",
     "api": "/api/runs/",
-    "limited": "The Evidence tab shows the alignment-risk signals stored in a run, by its id, with the --type filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
+    "limited": "The Evidence tab shows the alignment-risk signals stored in a run, by its id, with the --type filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
   },
   "nova safety tripwire list": {
     "status": "real-panel",
     "tab": "evidence",
     "api": "/api/runs/",
-    "limited": "The Evidence tab shows the fired tripwires stored in a run, by its id, with the --framework filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
+    "limited": "The Evidence tab shows the fired tripwires stored in a run, by its id, with the --framework filter. It draws at most 200 rows of each list and has no JSON output. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. An entry that does not fit the record shape is left out and counted; the command refuses the whole block when any record in it does not fit."
   },
   "nova safety-case build": {
     "status": "real-panel",
@@ -1289,10 +1316,16 @@
     "api": "/api/schema/list"
   },
   "nova science instrument show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the declared instrument and calibration records stored in a run, by its id. It draws at most 200 rows. It computes no record digest again (nova science lab verify does). A record that does not fit the record shape is left out and counted; the command refuses the whole block, the lab experiment included, when any record in it does not fit. The commands run the secret scanner of the capture over every text; the page looks only for common key shapes. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova science lab show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the declared lab experiment stored in a run, by its id, with its instrument records. It checks nothing (nova science lab verify stays in the CLI): no digest is computed again, no instrument reference is matched to a record and no calibration time is compared. It draws at most 200 instruments. A record that does not fit the record shape is left out; the command refuses the experiment and the instruments together when any one of them does not fit. The commands run the secret scanner of the capture over every text; the page looks only for common key shapes. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova science lab verify": {
     "status": "builder-only"
@@ -1490,7 +1523,10 @@
     "status": "builder-only"
   },
   "nova trust-path show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/runs/",
+    "limited": "The Evidence tab shows the trust path stored in a run, by its id, unverified: no signature is checked, no statement digest is computed again and no anchor is matched (nova trust-path verify, with anchors you pin, stays in the CLI). A path that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova trust-path verify": {
     "status": "builder-only"

@@ -30,7 +30,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from novafabric.server import rbac_store, scim_store, workspace_store  # noqa: E402
+from novafabric.server import api_keys, rbac_store, scim_store, workspace_store  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.config import ScimConfig, ServerConfig  # noqa: E402
 
@@ -296,18 +296,37 @@ def test_the_last_admin_guard_does_not_count_a_subject_it_cannot_read(
 
 
 @pytest.mark.parametrize("name", ["   ", " bob", "bob "], ids=repr)
-def test_creating_an_inactive_user_blocks_the_subject_whatever_its_name(
+def test_an_inactive_create_under_a_refused_name_blocks_it_and_stores_no_user(
     client: TestClient, db: Path, name: str
 ) -> None:
-    """``nova server assign-role`` and an earlier version could give such a subject a role."""
+    """Tokens and API keys can carry such a subject, so the refusal still takes access away."""
+    assert client.post("/scim/v2/Users", json=_user("bob")).status_code == 201
     rbac_store.assign_role(name, "writer", "test", db_path=db)
+    key, _ = api_keys.create_key(name, ["reader"], actor="test", db_path=db)
+    bearer = {"Authorization": f"Bearer {key}"}
+    assert client.get("/v0/assets", headers=bearer).status_code == 200
 
     answer = client.post("/scim/v2/Users", json=_user(name, active=False))
 
-    assert answer.status_code == 201, answer.text
-    assert answer.json()["active"] is False
+    _refused(answer, "userName")
     assert rbac_store.get_roles(name, db_path=db) == []
-    assert scim_store.is_deprovisioned(name, db_path=db)
+    assert client.get("/v0/assets", headers=bearer).status_code == 401
+    assert [user.user_name for user in scim_store.list_users(db_path=db)[1]] == ["bob"]
+    assert not scim_store.is_deprovisioned("bob", db_path=db)
+    assert name in [e["subject"] for e in scim_store.list_audit_events(db_path=db)
+                    if e["operation"] == "user.deactivate"]
+
+
+def test_an_inactive_create_that_would_strand_the_last_admin_changes_nothing(
+    client: TestClient, db: Path
+) -> None:
+    rbac_store.assign_role("boss ", "admin", "test", db_path=db)
+
+    answer = client.post("/scim/v2/Users", json=_user("boss ", active=False))
+
+    assert answer.status_code == 409, answer.text
+    assert rbac_store.get_roles("boss ", db_path=db) == ["admin"]
+    assert not scim_store.is_deprovisioned("boss ", db_path=db)
 
 
 def test_a_put_with_a_blank_new_name_still_removes_a_member(

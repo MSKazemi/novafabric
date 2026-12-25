@@ -36,7 +36,7 @@ from novafabric.cli._capsule_check import echo_skipped_lines, require_readable_c
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 
-console = Console()
+console = Console(emoji=False)
 
 
 def import_inspect_cmd(

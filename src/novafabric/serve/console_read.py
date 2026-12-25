@@ -37,7 +37,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Any, Final, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Final, TypeVar
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -64,6 +64,9 @@ _ENVELOPE_BYTES: Final = 64 * 1024
 #: The largest stored prompt version that is read, also to compare it.
 _MAX_PROMPT_BYTES: Final = MAX_RESPONSE_BYTES
 
+if TYPE_CHECKING:
+    from novafabric.cli.hitl import Manifest
+
 _T = TypeVar("_T")
 
 
@@ -73,6 +76,10 @@ class ReadNotFoundError(Exception):
 
 class ReadTooLargeError(Exception):
     """What was asked for is over the size that is read or sent."""
+
+
+class ReadLimitError(ReadTooLargeError):
+    """A run's ``capsule.yaml`` is over the read limit of this request."""
 
 
 @dataclass(frozen=True)
@@ -85,11 +92,15 @@ class ReadStores:
     #: The directory whose ``.novafabric/`` holds the project's price catalog.
     project: Path
     user_config: Path
+    #: The server's capsule directory. A run is found in it by id only.
+    capsules: Path | None = None
     #: The ``time.monotonic()`` until which the answer is waited for.
     deadline: float | None = None
 
     @classmethod
-    def of_this_server(cls, db_path: Path | None = None) -> ReadStores:
+    def of_this_server(
+        cls, db_path: Path | None = None, *, capsules: Path | None = None
+    ) -> ReadStores:
         """The locations the ``nova`` commands use when they are started here, now."""
         from novafabric.cost.pricing_catalog import user_catalog_dir  # noqa: PLC0415
         from novafabric.registry.store import get_db_path  # noqa: PLC0415
@@ -102,6 +113,7 @@ class ReadStores:
             views=default_views_dir().absolute(),
             project=Path.cwd(),
             user_config=user_catalog_dir().absolute(),
+            capsules=capsules.absolute() if capsules is not None else None,
         )
 
 
@@ -287,6 +299,12 @@ class PricingParams(_Params):
         | None
     ) = Field(
         default=None, description="The day whose price is wanted, YYYY-MM-DD (default: today)"
+    )
+
+
+class RunParams(_Params):
+    run_id: Annotated[_Text, Field(max_length=128)] = Field(
+        description="The id of a run in this server's capsule directory"
     )
 
 
@@ -540,6 +558,79 @@ def _session_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
 _END: Final = object()
 
 
+def _run_manifest(stores: ReadStores, run_id: str) -> Manifest:
+    """``capsule.yaml`` of the run *run_id*, as the ``--capsule`` commands read it.
+
+    The directory comes from the server's one resolver, which raises the
+    :class:`~fastapi.HTTPException` that every run route answers with.
+    """
+    from novafabric.cli.hitl import CapsuleLoadError, read_manifest_dir  # noqa: PLC0415
+    from novafabric.diff._engine import (  # noqa: PLC0415
+        ComparisonTooLargeError,
+        ReadLimits,
+        manifest_reader,
+    )
+    from novafabric.serve.capsule_access import (  # noqa: PLC0415
+        manifest_limits,
+        resolve_capsule,
+    )
+
+    if stores.capsules is None:
+        raise ReadNotFoundError("this server has no capsule directory")
+    directory = resolve_capsule(run_id, stores.capsules)
+    read = None
+    if limits := manifest_limits():
+        values, depth, size = limits
+        read = manifest_reader(
+            ReadLimits(max_values=values, max_depth=depth, max_manifest_bytes=size)
+        )
+    try:
+        return read_manifest_dir(directory, read)
+    except ComparisonTooLargeError as exc:
+        raise ReadLimitError("capsule.yaml is over the read limit") from exc
+    except CapsuleLoadError as exc:
+        # Its text names the directory: the answer is the router's fixed one.
+        raise ValueError("capsule.yaml cannot be used") from exc
+
+
+def _cut_lists(record: dict[str, Any], most: int, *keys: str) -> Answer:
+    """*record* with each list in *keys* cut as every list of an answer is."""
+    truncated = False
+    for key in keys:
+        record[key], cut = _cut(record[key], most)
+        truncated = truncated or cut
+    return Answer(record, truncated)
+
+
+def _consent_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.consent import consent_verify_record  # noqa: PLC0415
+    from novafabric.hitl.consent import CONSENT_NOTICE, verify_consents  # noqa: PLC0415
+
+    manifest = _run_manifest(stores, params.run_id)
+    record = consent_verify_record(verify_consents(manifest.data), manifest)
+    record["notice"] = CONSENT_NOTICE
+    return _cut_lists(record, most, "verdicts", "defects")
+
+
+def _hitl_context_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric.cli.hitl import (  # noqa: PLC0415
+        NOTICE,
+        CapsuleLoadError,
+        context_verify_record,
+        load_facet,
+    )
+    from novafabric.hitl.decision_context import verify_decision_contexts  # noqa: PLC0415
+
+    manifest = _run_manifest(stores, params.run_id)
+    try:
+        load_facet(manifest.data)  # the command refuses a malformed thread first
+    except CapsuleLoadError as exc:
+        raise ValueError("capsule.yaml cannot be used") from exc
+    record = context_verify_record(verify_decision_contexts(manifest.data))
+    record["notice"] = NOTICE
+    return _cut_lists(record, most, "verdicts", "defects", "duplicate_turn_ids")
+
+
 def _view_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
     from novafabric.views import count_view_files, list_views, view_summary  # noqa: PLC0415
 
@@ -635,6 +726,25 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             scope=Scope.read,
             stores=("score_configs",),
             run=_score_config_list,
+        ),
+        ReadOperation(
+            id="consent.verify",
+            slug="consent-verify",
+            command="nova consent verify",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            path_fields=frozenset({"capsule_path"}),
+            run=_consent_verify,
+        ),
+        ReadOperation(
+            id="hitl.context.verify",
+            slug="hitl-context-verify",
+            command="nova hitl context verify",
+            params=RunParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            run=_hitl_context_verify,
         ),
         ReadOperation(
             id="pricing.show",

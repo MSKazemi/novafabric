@@ -51,7 +51,7 @@ class RunnerName(str, Enum):
     lsf = "lsf"
     pbs = "pbs"
 
-console = Console()
+console = Console(emoji=False)
 
 
 def _parse_runner_option(raw: str) -> tuple[str, str]:
@@ -496,7 +496,7 @@ def capture_cmd(
                     # M10: a reachable daemon but no runnable `novacap` (not on
                     # PATH, not executable) must not block the workload — run it
                     # in-process, as if no daemon were running.
-                    Console(stderr=True).print(
+                    Console(emoji=False, stderr=True).print(
                         "[yellow]warning:[/yellow] a capture daemon is running but "
                         f"`novacap` could not be started ({escape(exc.strerror or exc)}); "
                         "capturing in-process instead."

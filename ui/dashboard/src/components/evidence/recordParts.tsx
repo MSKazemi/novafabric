@@ -2,6 +2,7 @@
 import type { ReactNode } from 'react';
 import { ROW_LIMIT } from '../../lib/mediaProvenance';
 import CopyButton from '../ui/CopyButton';
+import StatusMark from '../ui/primitives/StatusMark';
 
 export const Lines = ({ children }: { children: ReactNode }) => <div className="space-y-0.5">{children}</div>;
 export const Faint = ({ children }: { children: ReactNode }) => <span className="block text-[var(--color-text-faint)]">{children}</span>;
@@ -17,6 +18,39 @@ export function CommandLine({ testId, text }: { testId: string; text: string }) 
     <div className="flex flex-wrap items-start gap-1.5 text-[10px]">
       <code data-testid={testId} className="flex-1 min-w-0 font-mono text-[var(--color-text-muted)] [overflow-wrap:anywhere]">{text}</code>
       <CopyButton text={text} label="Copy command" />
+    </div>
+  );
+}
+
+export const count = (n: number) => n.toLocaleString('en-US');
+export const plural = (n: number, one: string, many = `${one}s`) => `${count(n)} ${n === 1 ? one : many}`;
+export const note = (text: ReactNode) => <p className="text-[11px] text-[var(--color-text-muted)] max-w-[80ch]">{text}</p>;
+export const Heading = ({ children }: { children: ReactNode }) => <h3 className="text-xs font-semibold text-[var(--color-text)]">{children}</h3>;
+export const digest = (value: string | null, none: string) =>
+  (value === null ? none : <span className="font-mono"><Short value={value} /></span>);
+
+/** What the record holds, in one line, and the boundary line under it. Never a judgement. */
+export function Summary({ testId, text, boundary }: { testId: string; text: string; boundary?: string }) {
+  return (
+    <div className="space-y-1">
+      <p data-testid={testId} className="flex items-start gap-2 text-sm font-medium text-[var(--color-text)]">
+        <StatusMark tone="neutral" size={12} className="mt-1" />
+        <span>{text}</span>
+      </p>
+      {boundary && note(boundary)}
+    </div>
+  );
+}
+
+/** A record that is there and is not shown. */
+export function Unfit({ title, what, children }: { title: string; what: string; children: ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <Heading>{title}</Heading>
+      <p role="alert" className="text-xs text-[var(--color-status-failure)]">
+        The {what} of this run does not fit the record shape, so nothing from it is shown.
+      </p>
+      {children}
     </div>
   );
 }

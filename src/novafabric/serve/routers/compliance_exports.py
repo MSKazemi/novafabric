@@ -52,6 +52,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from novafabric._safe_path import is_safe_path_segment
 from novafabric.serve.capsule_loader import confined_capsule_root
+from novafabric.serve.mutation_audit import Call, refusal_recorder
 from novafabric.serve.safe_errors import client_error_text
 
 # ---------- field + kind specs ----------
@@ -680,7 +681,22 @@ def build_compliance_exports_router(
             "count": len(EXPORT_KINDS),
         }
 
+    def _export_action(call: Call) -> str | None:
+        kind = call["kind"]  # an unknown kind names no export
+        return f"export_{kind.replace('-', '_')}" if kind in EXPORT_KINDS else None
+
+    def _about_refused(call: Call) -> tuple[dict[str, Any], str]:
+        kind, run_id = call["kind"], str(call["body"].get("run_id") or "").strip()
+        run = run_id if is_safe_path_segment(run_id) else None
+        return {"kind": kind, "run_id": run}, EXPORT_KINDS[kind].cli_equivalent
+
     @router.post("/api/compliance/export/{kind}")
+    @refusal_recorder(verify_token)(
+        _export_action,
+        _about_refused,
+        # A refusal's text can quote the payload, which never enters the log (ADR-0009).
+        say=lambda status, reason: f"the request was refused (HTTP {status})",
+    )
     async def run_export(
         kind: str,
         body: dict[str, Any] = Body(...),

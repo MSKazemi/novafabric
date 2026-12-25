@@ -45,6 +45,7 @@ from novafabric.serve.body_limits import read_body_capped
 from novafabric.serve.console_read import (
     MAX_RESPONSE_BYTES,
     OPERATIONS,
+    ReadLimitError,
     ReadNotFoundError,
     ReadOperation,
     ReadStores,
@@ -145,6 +146,10 @@ def _answer(op: ReadOperation, stores: ReadStores, params: BaseModel, full: bool
         ).encode("ascii")
     except TimeoutError:
         raise  # a copy stopped at the deadline: 504, from the endpoint
+    except HTTPException:
+        raise  # the run resolver's own 400, 403, 404 or 409
+    except ReadLimitError as exc:
+        raise _too_large(op, "capsule.yaml of this run is over this server's read limit") from exc
     except ReadTooLargeError as exc:
         raise _too_large(op) from exc
     except SnapshotTooLargeError as exc:
@@ -181,11 +186,9 @@ def _answer(op: ReadOperation, stores: ReadStores, params: BaseModel, full: bool
     return body
 
 
-def _too_large(op: ReadOperation) -> HTTPException:
-    return HTTPException(
-        status_code=413,
-        detail=f"{op.id}: the result is over {MAX_RESPONSE_BYTES} bytes; `{op.command}` prints it",
-    )
+def _too_large(op: ReadOperation, why: str = "") -> HTTPException:
+    why = why or f"the result is over {MAX_RESPONSE_BYTES} bytes"
+    return HTTPException(status_code=413, detail=f"{op.id}: {why}; `{op.command}` prints it")
 
 
 def _unusable_record() -> tuple[type[Exception], ...]:
@@ -260,6 +263,7 @@ def build_console_read_router(
             responses={
                 200: {"model": ConsoleReadResponse},
                 **documented_refusals(401, 403, 413, 422),
+                **(documented_refusals(400, 409) if "capsule_dir" in op.stores else {}),
                 404: _described("What the parameters name does not exist."),
                 429: _described("Too many console reads are in progress."),
                 503: _described("A database is damaged, or in use and too large to copy."),

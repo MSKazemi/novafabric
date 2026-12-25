@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,7 @@ from novafabric.hitl.conversation import (
     resolve_turn,
 )
 from novafabric.hitl.decision_context import (
+    ContextVerification,
     ReceiptVerdict,
     receipts_for_turn,
     verify_decision_contexts,
@@ -58,8 +60,8 @@ from novafabric.hitl.handoff import check_handoff_run, check_handoff_signature, 
 from novafabric.hitl.override import load_overrides, overrider_matches_turn
 from novafabric.hitl.rationale import load_rationales
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 #: capsule.yaml is a manifest, not a data file; anything larger is refused
 #: before parsing so a hostile capsule cannot make a read-only view expensive.
@@ -141,18 +143,33 @@ def read_manifest(ref: str) -> Manifest:
         capsule_dir = Path(resolve_capsule_ref(ref))
     except CapsuleRefError as exc:
         raise CapsuleLoadError(str(exc)) from exc
+    return read_manifest_dir(capsule_dir)
+
+
+def read_manifest_dir(
+    capsule_dir: Path, read: Callable[[Path, str], bytes] | None = None
+) -> Manifest:
+    """:func:`read_manifest` for a directory already chosen.
+
+    *read* replaces the plain file read, for a caller with a tighter limit.
+    """
     manifest = capsule_dir / "capsule.yaml"
     try:
-        size = manifest.stat().st_size
-        if size > MAX_MANIFEST_BYTES:
-            raise CapsuleLoadError(
-                f"capsule.yaml is {size} bytes, over the {MAX_MANIFEST_BYTES}-byte limit"
-            )
-        # O_NOFOLLOW + regular-file check: a linked or FIFO manifest is refused.
-        with open_capsule_file(manifest.parent, manifest.name, operation="nova hitl") as handle:
-            # Read one byte past the cap so a file that grew after stat() is
-            # still refused rather than parsed unbounded.
-            raw = handle.read(MAX_MANIFEST_BYTES + 1)
+        if read is not None:
+            raw = read(capsule_dir, manifest.name)
+        else:
+            size = manifest.stat().st_size
+            if size > MAX_MANIFEST_BYTES:
+                raise CapsuleLoadError(
+                    f"capsule.yaml is {size} bytes, over the {MAX_MANIFEST_BYTES}-byte limit"
+                )
+            # O_NOFOLLOW + regular-file check: a linked or FIFO manifest is refused.
+            with open_capsule_file(
+                manifest.parent, manifest.name, operation="nova hitl"
+            ) as handle:
+                # Read one byte past the cap so a file that grew after stat() is
+                # still refused rather than parsed unbounded.
+                raw = handle.read(MAX_MANIFEST_BYTES + 1)
         if len(raw) > MAX_MANIFEST_BYTES:
             raise CapsuleLoadError(f"capsule.yaml exceeds the {MAX_MANIFEST_BYTES}-byte limit")
         data = _bounded_yaml.safe_load(raw.decode("utf-8"))
@@ -173,7 +190,7 @@ def _load_capsule(ref: str) -> dict[str, Any]:
     return read_manifest(ref).data
 
 
-def _load_facet(capsule: dict[str, Any]) -> ConversationFacet | None:
+def load_facet(capsule: dict[str, Any]) -> ConversationFacet | None:
     """Parse ``facets.conversation``; a malformed facet is a load error."""
     try:
         return facet_from_capsule(capsule)
@@ -184,7 +201,7 @@ def _load_facet(capsule: dict[str, Any]) -> ConversationFacet | None:
 def _load_or_exit(ref: str) -> tuple[dict[str, Any], ConversationFacet | None]:
     try:
         capsule = _load_capsule(ref)
-        return capsule, _load_facet(capsule)
+        return capsule, load_facet(capsule)
     except CapsuleLoadError as exc:
         err_console.print(f"[red]Error:[/red] {escape(str(exc))}", markup=True, highlight=False)
         raise typer.Exit(EXIT_DEFECTIVE) from exc
@@ -327,6 +344,16 @@ def context_show(
     raise typer.Exit(EXIT_OK if ok else EXIT_DEFECTIVE)
 
 
+def context_verify_record(result: ContextVerification) -> dict[str, Any]:
+    """What ``hitl context verify --json`` prints, without the notice."""
+    return {
+        "status": result.status,
+        "verdicts": [v.to_dict() for v in result.verdicts],
+        "defects": _defects_json(result.defects),
+        "duplicate_turn_ids": result.duplicate_turn_ids,
+    }
+
+
 @context_app.command("verify")
 def context_verify(
     capsule: str = typer.Option(..., "--capsule", help=_CAPSULE_HELP),
@@ -347,14 +374,7 @@ def context_verify(
     result = verify_decision_contexts(cap)
     status = result.status
     if as_json:
-        _emit_json(
-            {
-                "status": status,
-                "verdicts": [v.to_dict() for v in result.verdicts],
-                "defects": _defects_json(result.defects),
-                "duplicate_turn_ids": result.duplicate_turn_ids,
-            }
-        )
+        _emit_json(context_verify_record(result))
     else:
         if status == "empty":
             console.print("Nothing to check: no decision-context receipts.")

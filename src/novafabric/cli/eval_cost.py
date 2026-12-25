@@ -22,8 +22,8 @@ from rich.console import Console
 
 from novafabric.cli._markup import safe
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 def eval_cost_cmd(

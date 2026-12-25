@@ -13,8 +13,8 @@ from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 _SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
 

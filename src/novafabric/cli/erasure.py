@@ -26,7 +26,7 @@ from rich.console import Console
 
 from novafabric.cli._markup import safe
 
-err_console = Console(stderr=True)
+err_console = Console(emoji=False, stderr=True)
 
 app = typer.Typer(
     help="NOT IMPLEMENTED — use `nova pii erase` for GDPR Art.17 erasure.",

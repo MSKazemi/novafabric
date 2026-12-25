@@ -31,8 +31,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
+from novafabric.capture._credential_names import is_stored_read
 from novafabric.hitl._records import (
     AccountabilityRecordError,
     LoadedRecords,
@@ -105,8 +106,10 @@ class OverrideRecord(BaseModel):
 
     @field_validator("overrider", mode="before")
     @classmethod
-    def _check_overrider(cls, v: object) -> str:
-        return check_human_ref(v, field_name="overrider")
+    def _check_overrider(cls, v: object, info: ValidationInfo) -> str:
+        return check_human_ref(
+            v, field_name="overrider", stored=is_stored_read(info.context)
+        )
 
     @field_validator("reason", mode="before")
     @classmethod

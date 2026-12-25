@@ -43,7 +43,7 @@ class DiffOutputFormat(str, Enum):
     json = "json"
     github_annotation = "github-annotation"
 
-console = Console()
+console = Console(emoji=False)
 
 
 def _plain(text: str) -> None:

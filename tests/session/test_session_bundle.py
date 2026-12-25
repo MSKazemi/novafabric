@@ -827,3 +827,21 @@ def test_a_member_edited_under_its_seal_is_not_imported(tmp_path: Path) -> None:
     with pytest.raises(SessionBundleError, match="broken seal"):
         import_session_bundle(forged, root=tmp_path / "elsewhere")
     assert not (tmp_path / "elsewhere" / manifest.session_id).exists()
+
+
+@pytest.mark.parametrize("member", ["session-bundle.json", "session.json"])
+def test_a_file_nested_too_deeply_is_a_problem_not_a_crash(
+    exported: tuple[str, Path, Path], tmp_path: Path, member: str
+) -> None:
+    """The JSON decoder raises RecursionError, which is not a ValueError."""
+    sid, _root, good = exported
+    deep = tmp_path / "deep.zip"
+    _rezip(good, deep, {member: b"[" * 200_000 + b"]" * 200_000})
+
+    report = verify_session_bundle(deep)
+
+    assert not report.ok
+    assert any(p.startswith(f"{member} is ") for p in report.problems), report.problems
+    with pytest.raises(SessionBundleError):
+        import_session_bundle(deep, root=tmp_path / "elsewhere")
+    assert not (tmp_path / "elsewhere" / sid).exists()

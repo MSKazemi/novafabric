@@ -4,7 +4,9 @@ A new ``POST``, ``PUT``, ``PATCH`` or ``DELETE`` route fails here until it eithe
 ``mutation_audit``'s decorator or has one entry below:
 
 * ``WRITES_ITS_OWN``: the handler appends to the dashboard audit log itself. The entry is
-  the call its source must still hold.
+  the call its source must still hold. The route also carries ``record_refusal``, for a
+  refusal or failure the handler leaves without a record, and has a case in
+  ``test_refusals_are_audited.py``.
 * ``HASH_CHAINED``: recorded in the hash-chained audit log instead, with where.
 * ``NOT_RECORDED``: no record, with the reason.
 """
@@ -39,8 +41,8 @@ WRITES_ITS_OWN = {
     "POST /api/assets": _APPEND,
     "POST /api/assets/register-from-yaml": _APPEND,
     "POST /api/assets/{asset_id}/approve": _APPEND,
-    "POST /api/assets/{asset_id}/eval": "eval_asset_endpoint(",
-    "POST /api/assets/{asset_id}/promote": "promote_asset_endpoint(",
+    "POST /api/assets/{asset_id}/eval": "eval_asset_endpoint)",
+    "POST /api/assets/{asset_id}/promote": "promote_asset_endpoint)",
     "POST /api/assets/{name}/rollback": _APPEND,
     "DELETE /api/assets/{name}/{version}": _APPEND,
     "POST /api/assets/{name}/{version}/eval": _APPEND,
@@ -90,6 +92,8 @@ NOT_RECORDED = {
     "POST /api/console/read/prompt-history": _READS,
     "POST /api/console/read/session-list": _READS,
     "POST /api/console/read/view-list": _READS,
+    "POST /api/console/read/consent-verify": _READS,
+    "POST /api/console/read/hitl-context-verify": _READS,
     "POST /api/cost/attribute": _READS,
     "POST /api/cost/fairness": _READS,
     "POST /api/cost/usage-breakdown": _READS,
@@ -180,6 +184,12 @@ def test_every_mutating_route_is_recorded_or_says_why_not() -> None:
         if call not in inspect.getsource(routes[name])
     )
     assert not lost, f"the handler no longer holds its audit call: {lost}"
+    open_ = sorted(
+        name
+        for name in WRITES_ITS_OWN
+        if not getattr(routes[name], "__audit_backstop__", False)
+    )
+    assert not open_, f"a refusal of these routes may go unrecorded: add record_refusal: {open_}"
 
 
 def test_the_guard_fails_on_a_new_silent_route() -> None:

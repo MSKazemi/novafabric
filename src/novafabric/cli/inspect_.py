@@ -6,14 +6,14 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
-from novafabric.cli._markup import safe
+from novafabric.cli._markup import literal, safe
 from novafabric.registry.service import (
     AssetNotFoundError,
     get_asset,
     latest_selector_note,
 )
 
-console = Console()
+console = Console(emoji=False)
 
 
 def inspect_cmd(
@@ -61,5 +61,5 @@ def inspect_cmd(
     lines.append(safe(json.dumps(spec_data.get("spec", {}), indent=2)))
 
     console.print(
-        Panel("\n".join(lines), title=f"{safe(asset['name'])}@{safe(asset['version'])}")
+        Panel("\n".join(lines), title=literal(f"{asset['name']}@{asset['version']}"))
     )

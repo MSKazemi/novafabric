@@ -99,7 +99,9 @@ from novafabric.query import (
     validate_query_object,
 )
 from novafabric.query.cache import ScanLimits
+from novafabric.serve import refusal_descriptions as about_refusal
 from novafabric.serve.body_limits import declared_over
+from novafabric.serve.mutation_audit import refusal_recorder
 from novafabric.serve.query_reads import QueryReads
 from novafabric.serve.reports import MAX_LISTED_ROWS
 from novafabric.serve.routers.query_panel import _cli_equivalent, capped_answer
@@ -490,6 +492,7 @@ def build_dashboards_router(
     widget execution like every other ``serve`` read.
     """
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["dashboards"])
+    record_refusal = refusal_recorder(verify_token)
     write_lock = threading.Lock()  # one writer at a time; the temp-file swap is per file
 
     def _store() -> DashboardStore:
@@ -715,6 +718,7 @@ def build_dashboards_router(
         responses=_WRITE_RESPONSES,
         response_model=None,
     )
+    @record_refusal("dashboard_apply", about_refusal.on("nova dashboard apply"))
     async def apply_document(
         request: Request,
         actor_fp: str = Depends(verify_token),

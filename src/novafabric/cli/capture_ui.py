@@ -47,8 +47,8 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 HONESTY_LINE = (
     "NovaFabric records that these GUI actions were declared. It does not perform, replay, "

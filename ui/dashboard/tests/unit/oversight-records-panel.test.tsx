@@ -6,6 +6,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import OversightRecordsPanel from '@/components/dashboard/tabs/governance/OversightRecordsPanel';
 import { ROW_LIMIT, readOversightRecords } from '@/lib/oversightRecords';
+import { HIDDEN_ADDRESS, HIDDEN_SECRET } from '@/lib/shownText';
 
 const mock = vi.hoisted(() => ({ getRunManifest: vi.fn() }));
 vi.mock('@/lib/api', () => ({
@@ -145,5 +146,23 @@ describe('readOversightRecords', () => {
     const view = ok({ turns: Array.from({ length: ROW_LIMIT + 5 }, (_, i) => turn(`t${i}`)) });
     expect(view.turns).toHaveLength(ROW_LIMIT);
     expect(view.turnTotal).toBe(ROW_LIMIT + 5);
+  });
+
+  it('prints no address and no credential of a stored record', async () => {
+    const mail = 'jane.doe@example.org';
+    const wide = 'human:jane.doe\uff20example.org';
+    mock.getRunManifest.mockResolvedValue(run({
+      turns: [turn(mail, { author: wide }), turn(mail), turn('t2', { parent_turn_id: mail })],
+      override: [override(mail, { overrider: wide })],
+      rationale: [
+        { turn_ref: mail, model_ref: 'https://jane:hunter2-long@models.example/m', surfaced_at: '2026-12-01T10:00:00Z', stated_reason_digest: D('d') },
+        { turn_ref: 't2', model_ref: 'acme/assistant@v2', surfaced_at: '2026-12-01T10:00:00Z', stated_reason_digest: D('d') },
+      ],
+    }));
+    read();
+    expect(await screen.findByText('acme/assistant@v2')).toBeInTheDocument();
+    expect(document.body).toHaveTextContent(HIDDEN_ADDRESS);
+    expect(document.body).toHaveTextContent(HIDDEN_SECRET);
+    for (const text of ['jane', 'example', 'hunter2']) expect(document.body.innerHTML).not.toContain(text);
   });
 });

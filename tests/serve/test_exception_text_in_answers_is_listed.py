@@ -184,6 +184,9 @@ REVIEWED: dict[str, str] = {
     "serve/routers/saved_views.py::delete_saved_view::ViewNotFoundError": (
         "shown_text takes the server directory out"
     ),
+    "serve/routers/saved_views.py::save_saved_view::HeldOutputError": (
+        "shown_record takes the server directory out and screens the hold's own words"
+    ),
     "serve/routers/saved_views.py::save_saved_view::ViewError": (
         "shown_text takes the server directory out"
     ),

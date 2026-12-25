@@ -32,7 +32,7 @@ from novafabric.lineage._importer import (
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LINEAGE_EDGE_TYPES, node_ref_for_asset
 
-console = Console()
+console = Console(emoji=False)
 
 
 class LineageOutputFormat(str, Enum):

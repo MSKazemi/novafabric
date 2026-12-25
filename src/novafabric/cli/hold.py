@@ -14,7 +14,7 @@ from novafabric.retention.holds import (
     release_hold,
 )
 
-console = Console()
+console = Console(emoji=False)
 app = typer.Typer(
     help="Place and release legal holds to prevent capsule deletion.",
     no_args_is_help=True,

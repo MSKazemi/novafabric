@@ -34,6 +34,9 @@ from novafabric.serve.console_read import (  # noqa: E402
 from novafabric.serve.routers import console_read as routes  # noqa: E402
 
 TOKEN = "t" * 32
+#: The run whose capsule the run operations read.
+RUN = "01HZZZZZZZZZZZZZZZZZZZZZZA"
+CONVERSATION = Path(__file__).resolve().parents[1] / "fixtures" / "conversation"
 #: The four operations at a time; repeated here so a change of the limit is seen.
 AT_A_TIME = 4
 
@@ -51,6 +54,8 @@ PARAMS: dict[str, dict[str, Any]] = {
     "pricing.show": {"model_id": "acme/model-1", "at": "2026-06-01"},
     "session.list": {},
     "view.list": {},
+    "consent.verify": {"run_id": RUN},
+    "hitl.context.verify": {"run_id": RUN},
 }
 
 #: The command line that prints the same, below its own Typer app.
@@ -70,6 +75,8 @@ COMMANDS: dict[str, tuple[str, list[str]]] = {
     "pricing.show": ("pricing.app", ["show", "acme/model-1", "--at", "2026-06-01", "--json"]),
     "session.list": ("session.session_app", ["list", "--json"]),
     "view.list": ("view.view_app", ["list", "--json"]),
+    "consent.verify": ("consent.app", ["verify", "--capsule", "{run}", "--json"]),
+    "hitl.context.verify": ("hitl.app", ["context", "verify", "--capsule", "{run}", "--json"]),
 }
 
 #: Operations with a list to cut, and the key of the list in the result.
@@ -83,6 +90,8 @@ LISTS = {
     "eval.score.config.list": None,
     "session.list": None,
     "view.list": None,
+    "consent.verify": "verdicts",
+    "hitl.context.verify": "verdicts",
 }
 
 ALL = sorted(OPERATIONS)
@@ -138,6 +147,7 @@ def _fill() -> None:
                 created_at="2026-01-01T00:00:00Z",
             )
         )
+    _capsule()
     catalog = Path(".novafabric/pricing.yaml")
     catalog.write_text(
         "schema_version: 0.1.0\n"
@@ -147,6 +157,41 @@ def _fill() -> None:
         "    pricing: {input: {amount: 2, unit: per_1m}}\n",
         encoding="utf-8",
     )
+
+
+def _run_dir() -> Path:
+    return Path(os.environ["HOME"]) / "capsules" / RUN
+
+
+def _capsule() -> None:
+    """A run with two consent receipts and two decision contexts."""
+    from novafabric.cli.consent import app as consent_app
+    from novafabric.hitl.decision_context import (
+        build_decision_context,
+        record_decision_context,
+        shown_item,
+    )
+
+    data = json.loads((CONVERSATION / "accountability-capsule.json").read_text(encoding="utf-8"))
+    receipt = build_decision_context(
+        "t0",
+        [shown_item("tool_output", content="status page", rendered_at="2026-07-15T09:00:00Z")],
+        decision="approve",
+        reason="risk_within_tolerance",
+        decided_by="human:did:example:alice",
+    )
+    outcome = record_decision_context(data, receipt)
+    assert outcome.recorded, outcome
+    directory = _run_dir()
+    directory.mkdir(parents=True)
+    (directory / "capsule.yaml").write_text(json.dumps(outcome.capsule), encoding="utf-8")
+    for purpose in ("dpv:ServiceProvision", "dpv:ResearchAndDevelopment"):
+        result = CliRunner().invoke(
+            consent_app,
+            ["record", "--capsule", str(directory), "--subject", "human:did:example:bob",
+             "--purpose", purpose, "--scope", "dpv:Store", "--given-at", "2026-07-16T00:00:00Z"],
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
 
 
 def _client(home: Path, token: str = TOKEN, **options: Any) -> TestClient:
@@ -183,7 +228,7 @@ def _printed(op_id: str) -> Any:
     where, arguments = COMMANDS[op_id]
     module, name = where.split(".")
     app: Typer = getattr(importlib.import_module(f"novafabric.cli.{module}"), name)
-    result = CliRunner().invoke(app, arguments)
+    result = CliRunner().invoke(app, [a.replace("{run}", str(_run_dir())) for a in arguments])
     expected = 1 if op_id == "prompt.diff" else 0  # a difference is its exit code 1
     assert result.exit_code == expected, result.output
     return json.loads(result.stdout)
@@ -204,7 +249,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_the_tables_of_this_file_name_every_operation() -> None:
     assert set(PARAMS) == set(COMMANDS) == set(OPERATIONS)
-    assert len(OPERATIONS) == 12
+    assert len(OPERATIONS) == 14
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -241,7 +286,8 @@ def test_a_store_that_does_not_exist_is_not_created(
 
     assert _tree(tmp_path) == {}
     assert not (home / "nova").exists()
-    if op_id in ("label.get", "prompt.get", "prompt.history", "prompt.diff", "pricing.show"):
+    missing = ("label.get", "prompt.get", "prompt.history", "prompt.diff", "pricing.show")
+    if op_id in (*missing, "consent.verify", "hitl.context.verify"):
         assert response.status_code == 404, response.text
     else:
         assert response.status_code == 200, response.text
@@ -287,6 +333,7 @@ def test_the_parameters_have_no_path() -> None:
     names = {name for op in OPERATIONS.values() for name in op.params.model_fields}
     assert names == {
         "asset", "label", "ref", "prompt_id", "ref_a", "ref_b", "all_versions", "model_id", "at",
+        "run_id",
     }  # fmt: skip
 
 

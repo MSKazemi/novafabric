@@ -5,7 +5,7 @@
  * sends.
  */
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   FAILURE_TEXT,
@@ -23,7 +23,14 @@ import { cellText, resultShape, resultSummary } from '@/components/dashboard/com
 import ResultView from '@/components/dashboard/commands/ResultView';
 import { ServeApiError, ServeTimeoutError } from '@/lib/api';
 
-afterEach(cleanup);
+// The result table is the shared virtual DataTable: jsdom has no layout, so give a row a height.
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(560);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const command = (name: string) => {
   const found = COMMANDS.find((c) => c.name === name);
@@ -166,8 +173,8 @@ describe('readOperationOf and readParams', () => {
 describe('READ_OPERATIONS, the table of commands the server can run', () => {
   const entries = Object.entries(READ_OPERATIONS);
 
-  it('holds the first batch of twelve', () => {
-    expect(entries).toHaveLength(12);
+  it('holds the fourteen operations of the server', () => {
+    expect(entries).toHaveLength(14);
   });
 
   it.each(entries)('%s: a form exists and the slug is the one the server derives', (name, entry) => {
@@ -291,6 +298,22 @@ describe('ResultView', () => {
     expect(within(rows[2]!).getAllByRole('cell').map((c) => c.textContent)).toEqual(['canary', '4', '']);
   });
 
+  it('uses the shared table: virtual rows, and every value of a long cell in its title', () => {
+    const digest = `sha256:${'ab'.repeat(32)}`;
+    render(
+      <ResultView
+        outcome={done(Array.from({ length: 500 }, (_, i) => ({ n: i, digest })))}
+        command="nova label history"
+        onCancel={() => {}}
+      />,
+    );
+    const table = screen.getByRole('table', { name: 'Result of nova label history' });
+    expect(table).toHaveAttribute('aria-rowcount', '501');
+    // Only the rows in view are in the page.
+    expect(within(table).getAllByRole('row').length).toBeLessThan(100);
+    expect(within(table).getAllByTitle(digest).length).toBeGreaterThan(0);
+  });
+
   it('switches to the raw JSON and back', () => {
     render(<ResultView outcome={done([{ name: 'prod' }])} command="nova label list" onCancel={() => {}} />);
     fireEvent.click(screen.getByRole('radio', { name: 'JSON' }));
@@ -380,5 +403,111 @@ describe('ResultView', () => {
     render(<ResultView outcome={{ state: 'cancelled' }} command="nova label list" onCancel={() => {}} />);
     expect(screen.getByText('Cancelled. Nothing is shown.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+/** What `nova consent verify --json` and `nova hitl context verify --json` answer, through the server. */
+const consentRecord = (status: string, verdicts: unknown[], defects: unknown[] = []) => ({
+  status,
+  verdicts,
+  defects,
+  manifest_digest: 'sha256:abc',
+  notice: 'Record-only: it does not assert that the consent is legally valid.',
+});
+const receipt = (index: number, extra: Record<string, unknown> = {}) => ({
+  index,
+  consent_id: `c-${index}`,
+  digest_matches: true,
+  turn_resolves: null,
+  duplicate_id: false,
+  withdrawn: false,
+  ok: true,
+  ...extra,
+});
+
+describe('the result of a verify command', () => {
+  const show = (result: unknown) =>
+    render(<ResultView outcome={done(result)} command="nova consent verify" onCancel={() => {}} />);
+  const verdict = () => screen.getByTestId('result-verdict');
+
+  it('passes an intact record, lists what was checked, and keeps the other fields', () => {
+    show(consentRecord('ok', [receipt(0), receipt(1, { turn_resolves: true })]));
+    expect(verdict()).toHaveTextContent('Passed');
+    const table = screen.getByRole('table', { name: 'Checked by nova consent verify' });
+    const rows = within(table).getAllByRole('row');
+    expect(rows).toHaveLength(3);
+    // A check that was not made is said so, never left blank as if it were nothing.
+    expect(rows[1]).toHaveTextContent('unchecked');
+    expect(screen.getByText('manifest_digest').tagName).toBe('DT');
+    expect(screen.getByText(/does not assert that the consent is legally valid/)).toBeInTheDocument();
+  });
+
+  it('fails a defective record and says why, for each entry and each defect', () => {
+    show(
+      consentRecord(
+        'defective',
+        [receipt(0, { digest_matches: false, duplicate_id: true, ok: false })],
+        [
+          { index: 1, error: 'receipt_digest is missing' },
+          { index: -1, error: 'consent is not a list' },
+        ],
+      ),
+    );
+    expect(verdict()).toHaveTextContent('Failed');
+    expect(within(verdict()).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'entry 1: receipt_digest is missing',
+      'list: consent is not a list',
+      'entry 0: digest_matches is false, duplicate_id is true',
+    ]);
+  });
+
+  it('names the failed checks of a decision context and its repeated turn ids', () => {
+    show({
+      status: 'defective',
+      verdicts: [
+        {
+          index: 2,
+          root_matches: false,
+          turn_resolves: true,
+          duplicate_for_turn: false,
+          shown_before_decision: null,
+          decider_is_turn_author: false,
+          ok: false,
+        },
+      ],
+      defects: [],
+      duplicate_turn_ids: ['t-4'],
+      notice: 'Record-only.',
+    });
+    expect(within(verdict()).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'entry 2: root_matches is false, decider_is_turn_author is false',
+      'turn ids used more than once: t-4',
+    ]);
+  });
+
+  it('says there was nothing to check, which is neither a pass nor a failure', () => {
+    show(consentRecord('empty', []));
+    expect(verdict()).toHaveTextContent('Nothing to check');
+    expect(verdict()).not.toHaveTextContent(/Passed|Failed/);
+    expect(screen.getByText('Nothing to check, in 0.2 s')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['an entry that is not ok', consentRecord('ok', [receipt(0, { ok: false })])],
+    ['an entry that does not say it is ok', consentRecord('ok', [{ index: 0 }])],
+    ['a defect', consentRecord('ok', [receipt(0)], [{ index: 1, error: 'broken' }])],
+    ['a repeated turn id', { ...consentRecord('ok', [receipt(0)]), duplicate_turn_ids: ['t-1'] }],
+    ['"empty" with something stored', consentRecord('empty', [receipt(0)])],
+  ])('never passes a record that says ok but holds %s', (_why, record) => {
+    show(record);
+    expect(verdict()).toHaveTextContent('Failed');
+  });
+
+  it.each([
+    ['a status it does not know', consentRecord('partial', [receipt(0)])],
+    ['a defect with more than an index and an error', consentRecord('defective', [], [{ index: 0, error: 'x', hint: 'y' }])],
+    ['verdicts that are not records', consentRecord('ok', ['a'])],
+  ])('shows a record with %s as its fields, with no pass or fail', (_why, record) => {
+    expect(resultShape(record).kind).toBe('record');
   });
 });

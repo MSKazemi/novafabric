@@ -59,8 +59,8 @@ from novafabric.eval.score_store import (
     score_target,
 )
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 class OfflineCheck(str, Enum):

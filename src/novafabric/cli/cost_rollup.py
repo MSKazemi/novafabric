@@ -40,8 +40,8 @@ from novafabric import _bounded_yaml
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 #: Largest input file read (either argument). Real inputs are kilobytes.
 MAX_INPUT_BYTES = 8 * 1024 * 1024

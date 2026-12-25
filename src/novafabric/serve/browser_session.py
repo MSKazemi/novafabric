@@ -426,22 +426,42 @@ class BrowserSessions:
 def _revoke_viewer_tokens(sign_in: _SignIn) -> None:
     """Revoke and audit each. A failure is logged: the session itself has ended."""
     for token_digest in sign_in.viewer_tokens:
+        args: dict[str, str] = {}
         try:
             record = token_store.find_by_digest(token_digest)
-            if record is None or not token_store.revoke_digest(token_digest):
+            if record is None:
+                continue
+            args["fingerprint"] = record["fingerprint"]
+            if not token_store.revoke_digest(token_digest):
                 continue
             audit.append(
                 action="revoke_topology_credential",
-                args={"fingerprint": record["fingerprint"]},
+                args=args,
                 cli_equivalent="",
                 actor_token_fp=sign_in.subject,
             )
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError) as exc:
             logger.warning(
                 "a sign-in was ended, but revoking a token of a topology viewer, or recording it, "
-                "failed; the token expires within 15 minutes",
+                "failed (token id %s); the token expires within 15 minutes",
+                args.get("fingerprint", "not read"),
                 exc_info=True,
             )
+            _record_failed_revocation(args, sign_in.subject, type(exc).__name__)
+
+
+def _record_failed_revocation(args: dict[str, str], subject: str, reason: str) -> None:
+    try:
+        audit.append(
+            action="revoke_topology_credential",
+            args=args,
+            cli_equivalent="",
+            actor_token_fp=subject,
+            result="error",
+            error=reason,
+        )
+    except (OSError, UnicodeError):
+        logger.warning("a failed revocation could not be recorded either")
 
 
 class SessionCookieMiddleware:

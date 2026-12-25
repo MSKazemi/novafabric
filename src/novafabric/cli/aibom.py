@@ -21,7 +21,7 @@ from novafabric.cli._output import emit_json
 from novafabric.cli._path_arg import require_local_path
 from novafabric.cli._sealed_output import held_output_reason, sealed_default_refusal
 
-console = Console()
+console = Console(emoji=False)
 
 aibom_app = typer.Typer(
     name="aibom",

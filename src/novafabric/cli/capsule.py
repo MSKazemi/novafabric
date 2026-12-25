@@ -25,7 +25,7 @@ from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
-console = Console()
+console = Console(emoji=False)
 app = typer.Typer(help="Manage capsule retention, deletion, and lifecycle.")
 
 _ACTOR = "cli-user"

@@ -40,8 +40,8 @@ from rich.table import Table
 from novafabric.cli._markup import safe as escape
 from novafabric.pii import erasure_queue as eq
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 app = typer.Typer(
     help=(
@@ -66,6 +66,8 @@ def _row(record: eq.ErasureRequestRecord | eq.UnreadableErasureRequest) -> dict[
     """The API's hash-only row view without the receipt body (plaintext subject)."""
     view = record.api_view()
     view.pop("receipt", None)
+    if eq.key_text_may_remain(record):
+        view["key_text_may_remain"] = True
     return view
 
 
@@ -187,6 +189,14 @@ def _print(
             escape(view["error_class"] or ""),
         )
     console.print(table)
+    text_left = sum(eq.key_text_may_remain(r) for r in records)
+    if text_left:
+        console.print(
+            f"The text of the destroyed key of {text_left} listed request(s) may still be in "
+            "dek.db or dek.db-wal: another program was reading the file. Stop every program that "
+            "uses this home to clear it.",
+            markup=False, highlight=False, soft_wrap=True,
+        )
     if left:
         console.print(
             f"Erasure is incomplete: copies may remain in {', '.join(left)}.",

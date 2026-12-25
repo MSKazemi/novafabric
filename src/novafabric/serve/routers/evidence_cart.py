@@ -91,6 +91,7 @@ from novafabric._capsule_fs import CapsuleEntryError, CapsuleLinkError
 from novafabric._command_line import nova_command
 from novafabric._safe_path import fsync_dir, fsync_file
 from novafabric.retention.holds import HoldLocations
+from novafabric.serve.mutation_audit import Call, refusal_recorder
 from novafabric.serve.safe_errors import client_error_text
 
 if TYPE_CHECKING:
@@ -915,11 +916,33 @@ def build_evidence_cart_router(
         would create. Writes nothing. Experimental."""
         return await _alone(_preview, body, actor_fp)
 
+    def _about_refused(call: Call) -> tuple[dict[str, Any], str]:
+        body: CartExportRequest = call["body"]
+        args: dict[str, Any] = {"cart_id": body.cart_id} if body.cart_id else {}
+        if len(body.items) > MAX_CART_ITEMS:
+            return {**args, "item_count": len(body.items)}, ""
+        return {**args, "items": [{"kind": i.kind, "ref": i.ref} for i in body.items]}, ""
+
+    def _identity_of_refused(call: Call, actor_fp: str) -> dict[str, Any]:
+        label, source = _identity(actor_fp)
+        return {"identity_source": source, "actor_id": label, "required_scope": "admin"}
+
+    def _reason_of_refused(status: int, reason: str) -> str:
+        kind = "unknown cart item kind"  # its text quotes the kind sent
+        return kind if reason.startswith(kind) else reason
+
     @router.post(
         "/api/evidence/cart/export",
         operation_id="dashboardExportEvidenceCart",
         responses={200: {"model": CartExportResponse}},
         response_model=None,
+    )
+    @refusal_recorder(verify_token)(
+        "evidence_cart_export",
+        _about_refused,
+        confirmed=True,
+        say=_reason_of_refused,
+        about=_identity_of_refused,
     )
     async def export_cart(
         body: CartExportRequest = Body(...),

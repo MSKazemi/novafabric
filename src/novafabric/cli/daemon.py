@@ -20,7 +20,7 @@ from novafabric.daemon.client import SOCKET_TIMEOUT_S, connect
 from novafabric.daemon.server import _SO_PEERCRED, _UCRED, CaptureDaemon, DaemonSocketError
 
 app = typer.Typer(help="Control the warm capture daemon (resident emitter).")
-console = Console()
+console = Console(emoji=False)
 
 
 def _not_answering() -> str:

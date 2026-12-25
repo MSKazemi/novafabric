@@ -17,7 +17,7 @@ from novafabric.cli._path_arg import require_local_path
 if TYPE_CHECKING:
     from novafabric.compliance.euaiact import EuAiActConfig
 
-console = Console()
+console = Console(emoji=False)
 
 euaiact_app = typer.Typer(
     name="euaiact",
@@ -142,7 +142,7 @@ def euaiact_export_cmd(
         # stderr: stdout may carry the JSON export, a list with no place for this.
         summary = skipped_summary(skipped)
         more = " …" if summary["count"] > len(summary["names"]) else ""
-        Console(stderr=True).print(
+        Console(emoji=False, stderr=True).print(
             f"Notice: not in this export, {escape(summary['reason'])}: {int(summary['count'])} "
             f"directory(ies): {escape(', '.join(summary['names']))}{escape(more)}",
             soft_wrap=True,

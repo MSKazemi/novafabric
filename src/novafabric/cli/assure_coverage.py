@@ -27,8 +27,8 @@ from rich.console import Console
 from novafabric.cli._markup import safe as escape
 from novafabric.cli.assure_case import _misspelled_key, resolvable_digests_from
 
-console = Console()
-err_console = Console(stderr=True)
+console = Console(emoji=False)
+err_console = Console(emoji=False, stderr=True)
 
 
 def _parse_as_of(raw: str) -> datetime:

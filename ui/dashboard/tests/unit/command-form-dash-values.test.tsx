@@ -85,6 +85,34 @@ describe('an argument that starts with -', () => {
   });
 });
 
+describe('each shape of command, with each kind of value that starts with -', () => {
+  // [the value, how it is written, whether `nova` would read it as an option]
+  const values = [['--force', '--force', true], ['-', '-', false], ['--to x', "'--to x'", true]] as const;
+
+  it.each(values)('one argument: %s', (value, word, dashed) => {
+    expect(line('nova register', { 'spec-file': value })).toBe(`nova register ${dashed ? '-- ' : ''}${word}`);
+  });
+
+  it.each(values)('two arguments: %s, first and second', (value, word, dashed) => {
+    const compare = (a: string, b: string) =>
+      line('nova eval compare', { 'baseline-path': a, 'candidate-path': b, alpha: '', 'min-samples': '' });
+    const marked = dashed ? '-- ' : '';
+    expect(compare(value, 'b.json')).toBe(`nova eval compare ${marked}${word} b.json`);
+    expect(compare('a.json', value)).toBe(`nova eval compare ${marked}a.json ${word}`);
+  });
+
+  it.each(values)('an argument and options: %s', (value, word, dashed) => {
+    expect(line('nova unregister', { 'asset-ref': value, force: 'true', actor: 'me' })).toBe(
+      dashed ? `nova unregister --force --actor me -- ${word}` : `nova unregister ${word} --force --actor me`,
+    );
+  });
+
+  it.each(values)('the command line of capture: %s', (_, word) => {
+    // The user types a command line, so the word with a space is quoted as they type it.
+    expect(line('nova capture', { command: word })).toBe(`nova capture --runner local --daemon -- ${word}`);
+  });
+});
+
 describe('a command with no such argument is built as before', () => {
   it('keeps an option value that starts with - after its option', () => {
     expect(line('nova approve', { 'asset-ref': 'x@1', note: '--force' })).toBe('nova approve x@1 --note --force');

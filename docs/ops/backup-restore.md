@@ -599,7 +599,9 @@ published.
   `outcome` is `destroyed`, `kept` or `failed`, and a kept key has a `reason`: `newer_key`, `cannot_be_told`,
   `not_proven` (only the queue names the erasure) or `legal_hold_active`, with `hold_ids`. The entry names
   the key by `dek_fingerprint`, the evidence by `record_id` or `request_id`, and the restored `home`; it
-  never names the subject. A key that nothing names has no entry. When the log does not take an entry, the
+  never names the subject. `key_text_may_remain: true` beside `destroyed` means that another program began to
+  read `dek.db` meanwhile, so the text of the key can stay in the file until every program that uses it is
+  stopped; the step says so too. A key that nothing names has no entry. When the log does not take an entry, the
   step fails and prints it: keep that line.
 
   An erasure destroys the subject's key and deletes no capsule, so the restore removes no
@@ -947,6 +949,8 @@ PRAGMA wal_checkpoint(TRUNCATE);
 `VACUUM` writes the file again without its free space: an earlier change of the row, made without `secure_delete`, can have
 left a copy of the key there, which the `DELETE` does not reach. `temp_store` keeps the keys of the other subjects out of a
 temporary file on disk. `VACUUM` can give the other rows new numbers: before you delete another row, find its `<n>` again.
+`nova pii erase` and the other erasures do the same before they destroy a key. A copy that an erasure of an earlier release
+left stays until the next erasure that destroys a key, of any subject (a held or deferred request rewrites nothing), or until you run the last three lines above.
 
 The first answer must be `1`, and the first number of the last answer must be `0`. A `1` there means that something still has
 the store open, and the key can still be in the files: stop it, and run the last line again.

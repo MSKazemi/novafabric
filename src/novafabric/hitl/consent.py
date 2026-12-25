@@ -59,8 +59,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
+from novafabric.capture._credential_names import STORED_CONTEXT, is_stored_read
 from novafabric.hitl._records import (
     MAX_RECORDS_PER_KIND,
     AccountabilityRecordError,
@@ -180,8 +181,10 @@ class ConsentReceipt(BaseModel):
 
     @field_validator("subject_ref", mode="before")
     @classmethod
-    def _check_subject(cls, v: object) -> str:
-        return check_human_ref(v, field_name="subject_ref")
+    def _check_subject(cls, v: object, info: ValidationInfo) -> str:
+        return check_human_ref(
+            v, field_name="subject_ref", stored=is_stored_read(info.context)
+        )
 
     @field_validator("purpose", mode="before")
     @classmethod
@@ -324,7 +327,8 @@ def withdraw_consent(receipt: ConsentReceipt, *, withdrawn_at: str) -> ConsentRe
         raise ConsentReceiptError("consent receipt is already withdrawn")
     data = receipt.model_dump(exclude_none=True)
     data["withdrawn_at"] = withdrawn_at
-    return ConsentReceipt.model_validate(data)
+    # The receipt exists already, so its subject is read as stored.
+    return ConsentReceipt.model_validate(data, context={STORED_CONTEXT: True})
 
 
 #: Clock skew tolerated when refusing a withdrawal time in the future.
@@ -388,7 +392,9 @@ def withdraw_recorded_consent(
         )
     index = matches[0]
     try:
-        stored = ConsentReceipt.model_validate(entries[index])
+        stored = ConsentReceipt.model_validate(
+            entries[index], context={STORED_CONTEXT: True}
+        )
     except (ConversationError, ValueError) as exc:  # record error or ValidationError
         raise ConsentWithdrawalError(
             f"stored consent receipt {consent_id!r} is malformed ({type(exc).__name__})"

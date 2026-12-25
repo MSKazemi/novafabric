@@ -129,8 +129,10 @@ in the token instead (OIDC `nova_roles`/`roles` claim, or `issue-token --roles`)
 
 **Experimental:** org/workspace-scoped role bindings and named service accounts
 (`/v0/orgs`, `/v0/workspaces`, `/v0/service-accounts`) —
-[ADR-0178](../decisions.md). The `name` of a new organization or workspace that is
-empty or only spaces is a `422`; one that is stored already can be read and deleted.
+[ADR-0178](../decisions.md). The `name` of a new organization or workspace that shows
+nothing, or holds one of the characters that are refused, is a `422`
+([what a name may hold](./server-deployment.md)); one that is stored already can be read
+and deleted.
 Creating the first membership or service account is
 what switches `role_assignments` rows on.
 
@@ -411,6 +413,10 @@ HTTP 201 as proof that all derived indexes were updated successfully.
   index up to date in memory. It is slower, and the log says
   `capsule_list_index_not_written`. If the index cannot be read either, every
   manifest is read, and the log adds `capsule_list_index_not_read`.
+- List requests that arrive together at one server process share one update of the
+  index, and uploads take turns writing their row of it. The first list on a new or
+  deleted index reads every capsule, and the requests that arrive meanwhile wait
+  for it.
 - `total` appears on first-page (and legacy-cursor) responses only; cursor
   pages omit it by design.
 - A corrupted/tampered cursor is now a **400 `invalid_cursor`** — it no

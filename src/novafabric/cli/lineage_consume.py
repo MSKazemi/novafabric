@@ -20,7 +20,7 @@ from novafabric._dsn import redact_url_credentials
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path, require_text
 
-console = Console()
+console = Console(emoji=False)
 
 
 def consume_cmd(
