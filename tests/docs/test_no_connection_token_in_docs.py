@@ -89,7 +89,8 @@ def _swept() -> list[str]:
 
 def test_the_sweep_is_not_vacuous() -> None:
     files = _swept()
-    assert len(files) > 1000, f"expected the public documents, got {len(files)} files"
+    # The floor must hold without changelog.d/: a release folds every fragment away.
+    assert len(files) > 500, f"expected the public documents, got {len(files)} files"
     for path in ("README.md", "docs/dashboard.md", "docs/assets/demo.svg"):
         assert path in files
     assert any(path.startswith("examples/") for path in files)
