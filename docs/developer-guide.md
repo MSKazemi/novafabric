@@ -777,22 +777,23 @@ Nine of the state tokens have no user yet: a view that shows such a state should
 #### State names
 
 Use these names for a state, in code and on screen (`not-verified` is written "not verified"). Components are
-under `ui/dashboard/src/components/`. The last column lists the other words in use today; new code does not
-add to it.
+under `ui/dashboard/src/components/`. The last column lists the other words that stay, and why. The words
+"unverified", "incomplete", "truncated", "inferred", "n/a" and the label "recorded" were replaced:
+`tests/unit/shared-states-guard.test.ts` fails when a view uses one outside its `KEPT` list.
 
-| Name | Shown today by | Other words in use, and where |
+| Name | Shown today by | Other words, and why they stay |
 |---|---|---|
 | `loading` | `ui/Skeleton.tsx` | plain "Loading…" text in many views instead of the skeleton |
 | `empty` | `ui/EmptyState.tsx` | own "No …" lines, for example in `dashboard/tabs/ReportsTab.tsx` and `capsule/ConversationThread.tsx` |
 | `error` | `ui/LoadError.tsx`; `LoadFailedNotice` in `ui/SuggestionsNotice.tsx` when the view works without the read | own lines with the same words, counted per file by the guard below. Kept: "Error: …" of `ErrorBox` in `dashboard/helpers.tsx`, for an action that failed and for a table that could not load (`ui/DataTable.tsx`) |
-| `denied` | `ui/LoadError.tsx` (a read), `ui/ActionGateNote.tsx` (an action) | "Refused", "Refused by the server", "Not permitted" |
-| `partial` | `ui/PartNotice.tsx`, `ui/TruncationNotice.tsx` | "incomplete" in `dashboard/triage/recordState.ts`, `diff/AlignedDiffView.tsx` and `diff/MultiAlignedTable.tsx`; "truncated" in `dashboard/tabs/compliance/NIS2Panel.tsx` |
+| `denied` | `ui/LoadError.tsx` (a read), `ui/ActionGateNote.tsx` (an action) | kept: "Refused" and "Refused by the server" say the server answered no; "Not permitted" says the control was disabled before anything was sent |
+| `partial` | `ui/PartNotice.tsx`, `ui/TruncationNotice.tsx` | kept: "incomplete" for something that did not finish: a capture, an erasure, the runs index, a record of the EU AI Act export |
 | `stale` | `ui/LoadError.tsx` with `stale` ("Stale: could not refresh …"), `dashboard/triage/StateBadge.tsx`, `ui/FreshnessIndicator.tsx`, `ui/PollFreshnessIndicator.tsx` | kept: "update failed" and "offline" in the two freshness indicators, because they say why the data is stale |
-| `not-verified` | `dashboard/trust/checks.ts` ("Not established") | "unverified" in `dashboard/triage/TriagePanel.tsx`, `dashboard/triage/EvidenceLinks.tsx`, `dashboard/incidents/IncidentOpenForm.tsx` and `dashboard/tabs/HomeTab.tsx`; "not checked" in `dashboard/tabs/seal/CapsuleVerifyPanel.tsx`, `dashboard/tabs/runs/ExplorerPanels.tsx` and `ui/SealCountNotice.tsx` |
-| `captured` | `dashboard/tabs/runs/EventInspector.tsx` | that source tag says "recorded" |
-| `derived` | `dashboard/tabs/runs/EventInspector.tsx` | "inferred" in `dashboard/tabs/GovernanceTab.tsx` |
-| `unknown` | `ui/primitives/StatusMark.tsx` (neutral tone) | "n/a" in `dashboard/tabs/CostTab.tsx` and `dashboard/tabs/compliance/NISTRMFExportPanel.tsx`; "not recorded"; a bare dash |
-| `proven` | `dashboard/trust/checks.ts` ("Passed"), `ui/primitives/StatusMark.tsx` (success tone) | "verified" |
+| `not-verified` | `dashboard/trust/checks.ts` ("Not established") | kept: "UNVERIFIED" in capitals quotes the CLI; "not checked" says that no check ran at all |
+| `captured` | `dashboard/tabs/runs/EventInspector.tsx` | kept: "recorded" in a sentence and in the provenance badge ("Recorded", "Recorded in replay"), which say which record holds it |
+| `derived` | `dashboard/tabs/runs/EventInspector.tsx` | |
+| `unknown` | `ui/primitives/StatusMark.tsx` (neutral tone) | kept: "not recorded" says why it is unknown; a bare dash in a table cell, where a word in every cell would hide the values; "n/a" on the Trust Radar, which means not applicable |
+| `proven` | `dashboard/trust/checks.ts` ("Passed"), `ui/primitives/StatusMark.tsx` (success tone) | kept: "verified", the word of `nova verify` and the Verify button, which names the check that was made |
 
 A view does not draw its own failed, stale or empty state: `tests/unit/shared-states-guard.test.ts` fails when
 one does. Its `REMAINING` list holds the places from before the rule, and a count there can only go down.
@@ -937,13 +938,14 @@ that refuses to report good news gets switched off.
 
 Any new backing store must declare its tenancy in `STORE_TENANCY`
 (`src/novafabric/serve/tenancy.py`). `tests/serve/test_tenancy_store_guard.py` fails when a module
-that `serve` or `server` imports defines a SQL table and is not declared. It cannot see a store made
-of plain files, so declare that one yourself. The three classes are:
+that `serve` or `server` imports, directly or through other modules, defines a SQL table and is not
+declared. It cannot see a store made of plain files, so declare that one yourself. The three classes
+are:
 
 | Class | Means |
 |---|---|
 | `aware` | it can answer *"show me only tenant X's rows"* — it carries a real discriminator |
-| `agnostic` | it does not filter by tenant because the **deployment** supplies the isolation |
+| `agnostic` | it does not filter by tenant because the **deployment** supplies the isolation, or it holds nothing of any caller |
 | `unsafe` | it does not filter by tenant and nothing else does either |
 
 `agnostic` and `unsafe` both mean "does not filter by tenant" and have **opposite** safety

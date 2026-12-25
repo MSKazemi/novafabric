@@ -20,10 +20,12 @@ from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleLinkError,
     CapsuleSpecialFileError,
+    check_capsule_root_pins,
     copy_capsule_tree,
     find_capsule_links,
     read_capsule_file,
     refuse_capsule_links,
+    resolve_capsule_root,
 )
 from novafabric._capsule_incomplete import holds_unredacted_streams
 from novafabric._decode_error import without_document
@@ -733,7 +735,7 @@ class EvidenceBundleBuilder:
         #: export_workspace`); the system's temporary folder when ``None``.
         self._workspace = workspace
         #: Resolved capsule directory -> the Merkle root its copy must have.
-        self._expected_roots: Mapping[Path, str] = {}
+        self._expected_roots: Mapping[Path, str] | None = None
         #: Carry the allowlisted post-seal files under ``derived/``. Off by default.
         self._include_derived = include_derived
         #: Refuse a capsule that carries no ``.seal`` (default: it exports, visibly unsealed).
@@ -794,7 +796,7 @@ class EvidenceBundleBuilder:
         from novafabric.trust.novaseal.capsule_verify import redaction_proof_not_covered
 
         if seal_is_valid_or_refuse(capsule_dir, require=self._require_seal):
-            self._sealed.add(capsule_dir.resolve())
+            self._sealed.add(resolve_capsule_root(capsule_dir, operation=_OPERATION))
 
         proof_data = _read_proof(capsule_dir)
         if redaction_proof_not_covered(capsule_dir):
@@ -940,7 +942,7 @@ class EvidenceBundleBuilder:
         """
         dest = staging / dest_rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        source = (capsule_dir or self._capsule_dir).resolve()
+        source = resolve_capsule_root(capsule_dir or self._capsule_dir, operation=_OPERATION)
         # Never shutil.copytree: even with symlinks=True it re-resolves each path
         # between its link check and the copy, so a file swapped for a link in
         # that window was copied *through* the link. copy_capsule_tree opens every
@@ -976,18 +978,24 @@ class EvidenceBundleBuilder:
         if source in self._sealed and not sealed:
             # The seal was removed after validation: not the same as never sealed.
             raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir)
-        expected = self._expected_roots.get(source)
-        if expected is not None and _capsule_hash(dest) != expected:
-            raise CapsuleChangedError(
-                f"capsule {source.name} changed after it was resolved; nothing was signed"
-            )
+        if self._expected_roots is not None:
+            expected = self._expected_roots.get(source)
+            if expected is None:
+                raise CapsuleChangedError(
+                    f"capsule {source.name} has no digest from when it was resolved; "
+                    "nothing was signed"
+                )
+            if _capsule_hash(dest) != expected:
+                raise CapsuleChangedError(
+                    f"capsule {source.name} changed after it was resolved; nothing was signed"
+                )
         # A set bundle stages each capsule at run-capsule/<run_id>: its carried files go
         # under derived/<run_id>/. A single capsule stages at run-capsule: under derived/.
         suffix = dest_rel.removeprefix("run-capsule").strip("/")
         prefix = f"derived/{suffix}/" if suffix else "derived/"
         self._exclude_uncovered(
             dest,
-            run=(capsule_dir or self._capsule_dir).resolve().name,
+            run=source.name,
             carry_root=staging / prefix if self._include_derived else None,
             bundle_prefix=prefix,
         )
@@ -1360,6 +1368,8 @@ class EvidenceBundleBuilder:
                 tmp.unlink(missing_ok=True)
                 raise
         try:
+            # A capsule that changed while it was read gets no bundle under this name.
+            check_capsule_root_pins(operation=_OPERATION)
             os.replace(tmp, out)
         except BaseException:
             tmp.unlink(missing_ok=True)
@@ -1519,8 +1529,9 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
     ) -> None:
         """*expected_roots*: the Merkle root each capsule had when the caller resolved it.
 
-        A copy with another root raises :class:`CapsuleChangedError` before anything is
-        signed, so a digest in *curation* always names what the bundle carries.
+        A copy with another root, or a capsule that has no root here, raises
+        :class:`CapsuleChangedError` before anything is signed, so a digest in *curation*
+        always names what the bundle carries.
 
         *population*: every run ID in scope. The bundle then carries ``selection.json``,
         which names the runs it holds and the ones it leaves out
@@ -1545,9 +1556,11 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         self._stated = {"exported_by": exported_by, "authority": authority}
         #: What ``selection.json`` says, once built. ``None`` without a *population*.
         self.selection: BundleSelection | None = None
-        self._expected_roots = {
-            Path(d).resolve(): root for d, root in (expected_roots or {}).items()
-        }
+        if expected_roots is not None:
+            self._expected_roots = {
+                resolve_capsule_root(Path(d), operation=_OPERATION): root
+                for d, root in expected_roots.items()
+            }
 
     @staticmethod
     def _normalize(capsule_dirs: Sequence[Path]) -> tuple[Path, ...]:
@@ -1563,7 +1576,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         collapsing them would instead hide that the caller's selection was
         wrong.
         """
-        resolved = [Path(d).resolve() for d in capsule_dirs]
+        resolved = [resolve_capsule_root(Path(d), operation=_OPERATION) for d in capsule_dirs]
         if not resolved:
             raise CapsuleValidationError(
                 "an evidence bundle needs at least one capsule; a bundle of nothing "

@@ -1,7 +1,7 @@
 /**
  * Event inspector (issue #268, first slice): the run's model calls, HTTP
  * attempts and tool calls as one time-ordered list, and the selected event's
- * fields — each marked *recorded* (read verbatim from the capsule) or
+ * fields — each marked *captured* (read verbatim from the capsule) or
  * *derived* (computed by this view) — with the record's provenance, masked
  * values and related calls.
  *
@@ -59,12 +59,12 @@ function fmtOffset(ms: number | null, t0: number | null): string {
   return d < 1000 ? `+${d} ms` : `+${(d / 1000).toFixed(2)} s`;
 }
 
-function SourceTag({ source }: { source: 'recorded' | 'derived' }) {
+function SourceTag({ source }: { source: 'captured' | 'derived' }) {
   return (
     <span
       className={clsx(
         'ml-1.5 text-[9px] uppercase tracking-wider px-1 py-px rounded border',
-        source === 'recorded'
+        source === 'captured'
           ? 'border-[var(--color-border)] text-[var(--color-text-faint)]'
           : 'border-[var(--color-border-strong)] text-[var(--color-state-derived)]',
       )}
@@ -74,7 +74,7 @@ function SourceTag({ source }: { source: 'recorded' | 'derived' }) {
   );
 }
 
-function Field({ label, source, children }: { label: string; source: 'recorded' | 'derived'; children: ReactNode }) {
+function Field({ label, source, children }: { label: string; source: 'captured' | 'derived'; children: ReactNode }) {
   return (
     <div className="grid sm:grid-cols-[8.5rem_1fr] gap-x-2 gap-y-0.5 py-1 text-xs min-w-0">
       <dt className="text-[var(--color-text-faint)]">
@@ -184,32 +184,32 @@ function EventDetail({ event, notHeld, byRecordId, onSelect, hasRootSpan, onShow
         <Field label="Provenance" source="derived">
           {PROVENANCE_LABEL[event.provenance]} — {PROVENANCE_HELP[event.provenance]}
         </Field>
-        <Field label="Source file" source="recorded">
+        <Field label="Source file" source="captured">
           <code className="font-mono">{STREAM_FILE[event.stream]}</code>, record #{event.index + 1}
         </Field>
-        <Field label="Record id" source="recorded">
+        <Field label="Record id" source="captured">
           {event.recordId ? <code className="font-mono">{event.recordId}</code> : <NotRecorded />}
         </Field>
-        <Field label="Status" source="recorded">
+        <Field label="Status" source="captured">
           {event.status ? <code className="font-mono">{event.status}</code> : <NotRecorded />}
         </Field>
         <Field label="Outcome" source="derived">{outcomeText(event)}</Field>
-        <Field label="Started at" source="recorded">
+        <Field label="Started at" source="captured">
           {event.startedAt ? <code className="font-mono">{event.startedAt}</code> : <NotRecorded />}
           {event.startedAt && event.startedMs === null && <NotRecorded> (not a readable time)</NotRecorded>}
         </Field>
-        <Field label="Duration" source="recorded">
+        <Field label="Duration" source="captured">
           {event.durationMs !== null
             ? `${event.durationMs} ms`
             : <NotRecorded>{event.durationWithheld ? "withheld by the run's content policy" : 'not recorded'}</NotRecorded>}
         </Field>
-        <Field label="Severity" source="recorded">
+        <Field label="Severity" source="captured">
           {event.logLevel
             ? <>{event.logLevel}{event.logLevelSource ? <> (set by {event.logLevelSource})</> : null}</>
             : <NotRecorded>not recorded (filters read an absent level as info)</NotRecorded>}
         </Field>
-        {event.statusMessage && <Field label="Status message" source="recorded">{event.statusMessage}</Field>}
-        <Field label="Error" source="recorded">
+        {event.statusMessage && <Field label="Status message" source="captured">{event.statusMessage}</Field>}
+        <Field label="Error" source="captured">
           {event.error
             ? <><code className="font-mono">{event.error.type ?? 'error'}</code>{isWithheldText(event.error.message)
                 ? <NotRecorded>: message withheld by the run&apos;s content policy</NotRecorded>
@@ -228,7 +228,7 @@ function EventDetail({ event, notHeld, byRecordId, onSelect, hasRootSpan, onShow
             : <NotRecorded>no [REDACTED:…] marker in this record</NotRecorded>}
         </Field>
         {event.parentSpanId && (
-          <Field label="Parent span" source="recorded"><code className="font-mono">{event.parentSpanId}</code></Field>
+          <Field label="Parent span" source="captured"><code className="font-mono">{event.parentSpanId}</code></Field>
         )}
         {event.agentCallId && (
           <Field label="Chosen by" source="derived">
@@ -501,8 +501,8 @@ export default function EventInspector({
             {(Object.keys(PROVENANCE_LABEL) as Array<keyof typeof PROVENANCE_LABEL>).map(p => (
               <li key={p}><strong>{PROVENANCE_LABEL[p]}</strong> — {PROVENANCE_HELP[p]}</li>
             ))}
-            <li><strong>recorded / derived</strong> — a recorded field is read verbatim from the record; a derived one (outcome,
-              provenance, what the request and response fields hold, masked values, related calls, the time offset) is computed by this view from recorded fields.</li>
+            <li><strong>captured / derived</strong> — a captured field is read verbatim from the record; a derived one (outcome,
+              provenance, what the request and response fields hold, masked values, related calls, the time offset) is computed by this view from captured fields.</li>
             <li><strong>First observed failure</strong> — the earliest event by recorded start time whose recorded status is not
               <code className="font-mono"> success</code>. It is where the evidence first shows a failure, not a root cause.</li>
             <li>Keys: ↑/↓ or j/k move between events, Home/End jump to the ends.</li>

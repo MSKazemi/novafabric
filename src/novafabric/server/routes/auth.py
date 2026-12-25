@@ -10,6 +10,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 import threading
 import time
@@ -20,8 +21,10 @@ from typing import Any
 import jwt
 from fastapi import APIRouter
 
-from novafabric.server.errors import BadRequestError
+from novafabric.server import route_audit
+from novafabric.server.errors import BadRequestError, error_response
 from novafabric.server.rbac import Role
+from novafabric.server.route_audit import audited, note
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -53,6 +56,11 @@ _DC_TTL = 300
 _INTERVAL = 5
 
 
+def _sign_in_id(device_code: str) -> str:
+    """What the records of one device sign-in share. It does not give the code back."""
+    return hashlib.sha256(device_code.encode(errors="replace")).hexdigest()[:16]
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -63,6 +71,7 @@ def _now_iso() -> str:
 
 
 @router.post("/device/code", response_model=None)
+@audited("start_device_sign_in", operation="POST /v0/auth/device/code", refusals=False)
 async def issue_device_code(body: dict[str, Any]) -> dict[str, Any]:
     """Issue a device code for the Device Authorization Grant.
 
@@ -89,6 +98,7 @@ async def issue_device_code(body: dict[str, Any]) -> dict[str, Any]:
             raise BadRequestError("device-code store is full; retry shortly")
         _DEVICE_CODES[device_code] = entry
 
+    note(sign_in_id=_sign_in_id(device_code))
     return {
         "device_code": device_code,
         "user_code": user_code,
@@ -99,7 +109,7 @@ async def issue_device_code(body: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.post("/token", response_model=None)
-async def poll_for_token(body: dict[str, Any]) -> dict[str, Any]:
+async def poll_for_token(body: dict[str, Any]) -> Any:
     """Poll for a token after the user has approved the device code.
 
     Returns ``{"error": "authorization_pending"}`` until approved.
@@ -132,6 +142,19 @@ async def poll_for_token(body: dict[str, Any]) -> dict[str, Any]:
             roles=entry["roles"],
         )
         refresh_token = str(uuid.uuid4())
+        # Recorded before the approval is used up, so a refused hand-out can be retried.
+        subject = entry["subject"] or "device-user"
+        if not route_audit.write(
+            "issue_token",
+            operation="POST /v0/auth/token",
+            actor=subject,
+            args={
+                "sign_in_id": _sign_in_id(device_code),
+                "subject": subject,
+                "roles": entry["roles"],
+            },
+        ):
+            return error_response(503, route_audit.UNAVAILABLE_CODE, route_audit.NOT_ISSUED)
         # Clean up
         with _DC_LOCK:
             _DEVICE_CODES.pop(device_code, None)
@@ -146,6 +169,7 @@ async def poll_for_token(body: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.post("/approve", response_model=None)
+@audited("approve_sign_in", operation="POST /v0/auth/approve", refusals=False)
 async def approve_device_code(body: dict[str, Any]) -> dict[str, Any]:
     """Admin endpoint to approve a pending device code (testing / demo).
 
@@ -181,6 +205,7 @@ async def approve_device_code(body: dict[str, Any]) -> dict[str, Any]:
         _DEVICE_CODES[matched]["subject"] = subject
         _DEVICE_CODES[matched]["roles"] = roles
 
+    note(sign_in_id=_sign_in_id(matched), subject=subject, roles=roles)
     return {"ok": True, "message": f"Device code for '{user_code}' approved"}
 
 

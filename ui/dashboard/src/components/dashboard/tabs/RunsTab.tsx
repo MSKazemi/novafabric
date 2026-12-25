@@ -498,7 +498,7 @@ export default function RunsTab({
             className="shrink-0 border-b border-[var(--color-border)] bg-[var(--color-danger-tint)] px-3 py-1.5 text-[11px] font-mono text-[var(--color-status-failure)]"
           >
             Loading runs failed ({error}). The list shows what loaded before and may be
-            incomplete or out of date.
+            partial or out of date.
           </p>
         )}
         <RunList

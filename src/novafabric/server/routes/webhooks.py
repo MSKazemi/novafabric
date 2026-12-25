@@ -49,6 +49,7 @@ from novafabric.server.resource_schemas import (
     WebhookRedelivered,
     WebhookResponse,
 )
+from novafabric.server.route_audit import audited
 from novafabric.server.schemas import answers
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -121,6 +122,7 @@ def _enforce_bound_hook(request: Request, auth: AuthContext, hook_id: str) -> No
 
 
 @router.post("", status_code=201, responses=answers(201, WebhookCreated, 400))
+@audited("webhook.create", logs=("chained",))
 async def create_webhook(
     body: CreateWebhookRequest,
     request: Request,
@@ -179,7 +181,19 @@ async def get_webhook(
         raise NotFoundError(f"webhook {hook_id!r} not found") from exc
 
 
+def _only_disables(call: dict[str, Any]) -> bool:
+    """True for a change that stops deliveries and does nothing else.
+
+    A null `url` or `description` changes nothing; a null `event_types` or `workspace`
+    widens what is delivered.
+    """
+    body: UpdateWebhookRequest = call["body"]
+    widens = body.model_fields_set & {"event_types", "workspace", "secret"}
+    return body.disabled is True and body.url is None and body.description is None and not widens
+
+
 @router.patch("/{hook_id}", responses=answers(200, WebhookResponse, 400, 404, 422))
+@audited("webhook.update", logs=("chained",), takes_access_away=_only_disables)
 async def update_webhook(
     hook_id: str,
     body: UpdateWebhookRequest,
@@ -231,6 +245,7 @@ async def update_webhook(
 
 
 @router.delete("/{hook_id}", responses=answers(200, WebhookDeleted, 404, 422))
+@audited("webhook.delete", logs=("chained",), takes_access_away=True)
 async def delete_webhook(
     hook_id: str,
     request: Request,
@@ -248,6 +263,7 @@ async def delete_webhook(
 @router.post(
     "/{hook_id}/ping", status_code=202, responses=answers(202, WebhookPinged, 404, 409, 422)
 )
+@audited("webhook.ping", logs=("chained",))
 async def ping_webhook(
     hook_id: str,
     request: Request,
@@ -317,6 +333,7 @@ async def list_deliveries(
     status_code=202,
     responses=answers(202, WebhookRedelivered, 404, 409, 422),
 )
+@audited("webhook.redeliver", logs=("chained",))
 async def redeliver(
     hook_id: str,
     delivery_id: str,

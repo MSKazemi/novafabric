@@ -887,9 +887,9 @@ export interface paths {
          * @description Replay progress. The stream ends if the credential stops being accepted.
          *
          *     Progress events are numbered with `id`. The last event names the final state
-         *     (`completed`, `failed` or `cancelled`) and has no `id`. A standard client
-         *     reconnects whenever a stream ends: resuming a finished replay after its last
-         *     numbered event is answered 204, which stops it.
+         *     (`completed`, `failed` or `cancelled`) and has the `id` `end`. A standard
+         *     client reconnects whenever a stream ends: resuming a finished replay after
+         *     `end`, or after its last numbered event, is answered 204, which stops it.
          */
         get: operations["replay_events_v0_replays__replay_id__events_get"];
         put?: never;
@@ -2945,7 +2945,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"] | components["schemas"]["StepUpError"];
             };
         };
-        /** @description The server cannot answer now: it is busy, or the registry or the capsule store did not answer or cannot be written. `Retry-After` is present when the server knows how long to wait. */
+        /** @description The server cannot answer now: it is busy, the registry or the capsule store did not answer or cannot be written, or the audit log cannot take the record of the call (`audit_unavailable`, nothing was done); or a new credential's record was lost, and it was withdrawn (`credential_withdrawn`) or is still live (`credential_not_withdrawn`, named in `details`). `Retry-After` is present when the server knows how long to wait. */
         Unavailable: {
             headers: {
                 /** @description Seconds to wait before a retry. */
@@ -6317,7 +6317,7 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
-            /** @description The replay has ended and the client has every numbered event: do not reconnect. `GET /v0/replays/{replay_id}` has the final state. */
+            /** @description The replay has ended and the client has its final event, or every numbered event: do not reconnect. `GET /v0/replays/{replay_id}` has the final state. */
             204: {
                 headers: {
                     [name: string]: unknown;

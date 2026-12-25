@@ -76,7 +76,7 @@ describe('Alerts tab states', () => {
     expect(screen.getByTestId('alert-data-state')).toHaveTextContent('Active or resolved: unknown');
     expect(screen.queryByText(/^(active|resolved)$/i)).toBeNull();
     expect(screen.queryByTestId('data-state-stale')).toBeNull();
-    expect(screen.queryByTestId('data-state-incomplete')).toBeNull();
+    expect(screen.queryByTestId('data-state-partial')).toBeNull();
   });
 
   it('marks the kept rows stale after a failed refresh, and clears it on success', async () => {
@@ -112,7 +112,7 @@ describe('Alerts tab states', () => {
     alertsRecent.mockResolvedValue({ ...FEED, ...over });
     render(<AlertsTab />);
     await flush();
-    expect(screen.getByTestId('data-state-incomplete')).toHaveTextContent('incomplete');
+    expect(screen.getByTestId('data-state-partial')).toHaveTextContent('partial');
     expect(screen.queryByTestId('data-state-stale')).toBeNull();
   });
 });
@@ -285,15 +285,15 @@ describe('Incidents tab states', () => {
     incidentList.mockResolvedValue(list([incident()], over));
     render(<IncidentsTab />);
     await screen.findByRole('button', { name: 'Triage incident First' });
-    expect(within(screen.getByTestId('incident-data-state')).getByTestId('data-state-incomplete'))
-      .toHaveTextContent('incomplete');
+    expect(within(screen.getByTestId('incident-data-state')).getByTestId('data-state-partial'))
+      .toHaveTextContent('partial');
   });
 
   it('a complete list is not marked incomplete or stale', async () => {
     incidentList.mockResolvedValue(list([incident()]));
     render(<IncidentsTab />);
     await screen.findByRole('button', { name: 'Triage incident First' });
-    expect(screen.queryByTestId('data-state-incomplete')).toBeNull();
+    expect(screen.queryByTestId('data-state-partial')).toBeNull();
     expect(screen.queryByTestId('data-state-stale')).toBeNull();
   });
 });

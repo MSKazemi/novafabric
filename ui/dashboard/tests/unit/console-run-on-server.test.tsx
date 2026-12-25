@@ -228,8 +228,22 @@ describe('a parameter that is a run id', () => {
     .filter(([, op]) => 'run_id' in op.params)
     .map(([name, op]) => [name, op.params.run_id!] as const);
 
-  it('is taken by the two verify commands', () => {
-    expect(RUN_COMMANDS.map(([name]) => name)).toEqual(['nova consent verify', 'nova hitl context verify']);
+  it('is taken by the verify commands of a run', () => {
+    expect(RUN_COMMANDS.map(([name]) => name)).toEqual([
+      'nova consent verify',
+      'nova embodied odd show',
+      'nova embodied sim2real show',
+      'nova embodied sim2real verify',
+      'nova embodied teleop list',
+      'nova embodied timing show',
+      'nova embodied trajectory verify',
+      'nova hitl context verify',
+      'nova model chain verify',
+      'nova science instrument show',
+      'nova science lab show',
+      'nova science lab verify',
+      'nova science receipt verify',
+    ]);
   });
 
   it.each(RUN_COMMANDS)('%s offers the run ids the server lists, and sends the one picked', async (name, key) => {

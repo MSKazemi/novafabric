@@ -367,6 +367,20 @@ def keeping_answers() -> Iterator[list[str]]:
         _lost.reset(token)
 
 
+def note_lost(action: str, exc: BaseException) -> bool:
+    """For the writer of another audit log, when it could not write a record.
+
+    True when the call in progress keeps its answer (:func:`keeping_answers`): the loss
+    is logged and noted. False: the caller handles the error as it did before.
+    """
+    if (lost := _lost.get()) is None:
+        return False
+    # The type only: the message of an error may quote a value.
+    logger.error("audit: the record of a %s call was not written (%s)", action, type(exc).__name__)
+    lost.append(action)
+    return True
+
+
 def record_lost() -> bool:
     """True when a record of the call in progress was not written."""
     return bool(_lost.get())
@@ -451,11 +465,14 @@ def append(
         identity_source = "shared-token"
 
     actor: dict[str, Any] = {"identity_source": identity_source}
+    # A `nova server` caller's subject is recorded here, and a subject is text somebody
+    # chose: it gets the masking and the length cut that `args` get.
+    shown_actor = _safe_text(actor_token_fp)
     # Deliberately absent, not null: a shared token has no actor id, and an
     # explicit null still invites a SIEM to render an empty user column as if
     # the field meant something.
     if actor_id and identity_source != "shared-token":
-        actor["id"] = actor_id
+        actor["id"] = _safe_text(actor_id)
 
     record: dict[str, Any] = {
         "audit_id": str(uuid.uuid4()),
@@ -463,7 +480,7 @@ def append(
         "action": action,
         "args": _safe_args(args),
         "cli_equivalent": _safe_command(cli_equivalent),
-        "actor_token_fp": actor_token_fp,
+        "actor_token_fp": shown_actor,
         "actor": actor,
         "result": result,
     }

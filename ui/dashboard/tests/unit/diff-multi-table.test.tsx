@@ -124,8 +124,8 @@ describe('the aligned table of several runs', () => {
     await shown();
 
     expect(cellsOf(/MC-2/)[1]).toHaveTextContent('Not listed');
-    expect(within(region()).getByRole('columnheader', { name: /Run 2/ })).not.toHaveTextContent('Incomplete comparison');
-    expect(within(region()).getByRole('columnheader', { name: /Run 3/ })).toHaveTextContent('Incomplete comparison');
+    expect(within(region()).getByRole('columnheader', { name: /Run 2/ })).not.toHaveTextContent('Partial comparison');
+    expect(within(region()).getByRole('columnheader', { name: /Run 3/ })).toHaveTextContent('Partial comparison');
   });
 
   it('leaves out calls no record id names, and counts them', async () => {

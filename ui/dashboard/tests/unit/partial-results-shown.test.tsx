@@ -143,7 +143,7 @@ describe('cost total that leaves runs out', () => {
   it('Cost tab says when the runs could not be checked', async () => {
     costReport.mockResolvedValue(report({ unreadable_runs_checked: false }));
     render(<CostTab />);
-    expect(await screen.findByTestId('cost-unchecked')).toHaveTextContent('may be incomplete');
+    expect(await screen.findByTestId('cost-unchecked')).toHaveTextContent('may be partial');
   });
 
   it('Cost tab shows a whole total bare', async () => {

@@ -169,7 +169,7 @@ describe('capability gating of the linked views', () => {
     render(<EvidenceLinks refs={alertEvidenceRefs(sealAlert, 'run-1')} capabilities={{ runs: { state: 'available' } }} />);
     const link = within(screen.getByTestId('evidence-ref-run')).getByRole('link');
     expect(link).toHaveTextContent('Open in the Run Explorer');
-    expect(link).toHaveAccessibleName('Open in the Run Explorer (unverified): Run run-1');
+    expect(link).toHaveAccessibleName('Open in the Run Explorer (not verified): Run run-1');
     expect(within(screen.getByTestId('evidence-ref-event')).getByRole('link').getAttribute('href')).toMatch(/view=events/);
     expect(within(screen.getByTestId('evidence-ref-rule')).queryByRole('link')).toBeNull();
     expect(screen.getByTestId('evidence-ref-rule')).toHaveTextContent(/Missing: Alerts carry no rule id/);

@@ -37,6 +37,7 @@ from novafabric.server.resource_schemas import (
     RoleListResponse,
     RoleRevoked,
 )
+from novafabric.server.route_audit import audited
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
@@ -60,8 +61,9 @@ def _chained_audit(event_value: str, actor: str, subject: str, details: "dict[st
             resource_id=subject,
             details=details,
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         logging.getLogger(__name__).exception("chained audit append failed")
+        audit.note_lost(event_value, exc)
 
 
 class AssignRoleRequest(BaseModel):
@@ -127,6 +129,7 @@ async def list_roles(
     dependencies=[Depends(require_step_up("role.assign"))],
     responses=answers(201, RoleAssigned),
 )
+@audited("assign_role", logs=("dashboard", "chained"))
 async def assign_role(
     body: AssignRoleRequest,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -168,6 +171,7 @@ async def assign_role(
         },
     },
 )
+@audited("revoke_role", logs=("dashboard", "chained"), takes_access_away=True)
 async def revoke_role(
     subject: str,
     role: str,

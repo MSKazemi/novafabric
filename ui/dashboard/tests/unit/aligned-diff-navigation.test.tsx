@@ -99,12 +99,12 @@ describe('comparisonVerdict', () => {
 
   it('is "incomplete", not "no differences", when record lines were skipped', () => {
     const v = comparisonVerdict(buildAlignedComparison({ ...IDENTICAL, skipped_malformed_lines: ONE_SKIPPED }));
-    expect(v).toEqual({ kind: 'incomplete', label: 'incomplete' });
+    expect(v).toEqual({ kind: 'partial', label: 'partial' });
   });
 
   it('keeps the difference count beside "incomplete"', () => {
     const v = comparisonVerdict(buildAlignedComparison(apiResponse({ skipped_malformed_lines: ONE_SKIPPED })));
-    expect(v).toEqual({ kind: 'incomplete', label: '4 differences · incomplete' });
+    expect(v).toEqual({ kind: 'partial', label: '4 differences · partial' });
   });
 
   it('follows the server when it reports changes it does not list', () => {
@@ -233,7 +233,7 @@ describe('<AlignedDiffView> difference navigation', () => {
 });
 
 describe('DiffTab N-run cards', () => {
-  it('reads the server verdict per card: differs, no differences, incomplete — never "identical"', async () => {
+  it('reads the server verdict per card: differs, no differences, partial — never "identical"', async () => {
     diffMock.mockImplementation(async (_base: string, other: string) => {
       if (other === 'CHANGED') return apiResponse();
       if (other === 'SAME') return IDENTICAL;
@@ -241,11 +241,11 @@ describe('DiffTab N-run cards', () => {
       throw new Error('run not found');
     });
     render(<DiffTab initialIds={['BASE', 'CHANGED', 'SAME', 'PARTIAL', 'MISSING']} />);
-    await waitFor(() => expect(document.querySelectorAll('[data-verdict="differs"], [data-verdict="no_differences"], [data-verdict="incomplete"]')).toHaveLength(3));
+    await waitFor(() => expect(document.querySelectorAll('[data-verdict="differs"], [data-verdict="no_differences"], [data-verdict="partial"]')).toHaveLength(3));
 
     expect(screen.getByText('4 differences')).toHaveAttribute('data-verdict', 'differs');
     expect(screen.getByText('no differences')).toHaveAttribute('data-verdict', 'no_differences');
-    expect(screen.getByText('incomplete')).toHaveAttribute('data-verdict', 'incomplete');
+    expect(screen.getByText('partial')).toHaveAttribute('data-verdict', 'partial');
     expect(screen.queryByText(/identical/i)).toBeNull();
     expect(screen.getByText('Error: run not found')).toBeInTheDocument();
 

@@ -57,6 +57,17 @@ const CONSOLE_READ_LABELS: Readonly<Record<string, string>> = {
   console_read_view_list: 'View file list',
   console_read_consent_verify: 'Consent check',
   console_read_hitl_context_verify: 'Decision context check',
+  console_read_model_chain_verify: 'Model chain check',
+  console_read_embodied_trajectory_verify: 'Trajectory chain check',
+  console_read_science_lab_verify: 'Lab experiment check',
+  console_read_science_receipt_verify: 'Reproducibility receipt check',
+  console_read_science_instrument_show: 'Instrument records',
+  console_read_science_lab_show: 'Lab experiment record',
+  console_read_embodied_odd_show: 'Operating domain record',
+  console_read_embodied_sim2real_show: 'Sim-to-real binding',
+  console_read_embodied_sim2real_verify: 'Sim-to-real check',
+  console_read_embodied_teleop_list: 'Teleoperation handoffs',
+  console_read_embodied_timing_show: 'Clock timing record',
 };
 
 const forConsoleReads = (value: string): Record<string, string> =>

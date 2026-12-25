@@ -195,7 +195,7 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 246 entries at the time of writing: 168 ``read``,
+# router prefixes included. 257 entries at the time of writing: 179 ``read``,
 # 33 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
@@ -386,6 +386,10 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/console/read/consent-verify"): Scope.read,
     ("POST", "/api/console/read/eval-score-config-list"): Scope.read,
     ("POST", "/api/console/read/hitl-context-verify"): Scope.read,
+    ("POST", "/api/console/read/model-chain-verify"): Scope.read,
+    ("POST", "/api/console/read/embodied-trajectory-verify"): Scope.read,
+    ("POST", "/api/console/read/science-lab-verify"): Scope.read,
+    ("POST", "/api/console/read/science-receipt-verify"): Scope.read,
     ("POST", "/api/console/read/label-get"): Scope.read,
     ("POST", "/api/console/read/label-history"): Scope.read,
     ("POST", "/api/console/read/label-list"): Scope.read,
@@ -396,6 +400,13 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/console/read/prompt-history"): Scope.read,
     ("POST", "/api/console/read/session-list"): Scope.read,
     ("POST", "/api/console/read/view-list"): Scope.read,
+    ("POST", "/api/console/read/science-instrument-show"): Scope.read,
+    ("POST", "/api/console/read/science-lab-show"): Scope.read,
+    ("POST", "/api/console/read/embodied-odd-show"): Scope.read,
+    ("POST", "/api/console/read/embodied-sim2real-show"): Scope.read,
+    ("POST", "/api/console/read/embodied-sim2real-verify"): Scope.read,
+    ("POST", "/api/console/read/embodied-teleop-list"): Scope.read,
+    ("POST", "/api/console/read/embodied-timing-show"): Scope.read,
     # ADR-0235/0236 Dashboards view: list/show/export the user's own widget
     # files and run a widget's stored, DSL-validated query. Nothing is written.
     # ADR-0232 D4: saved views are the ADR-0130 `nova view` files. Writes change

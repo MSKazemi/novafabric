@@ -31,6 +31,7 @@ from novafabric.server.resource_schemas import (
     OrgListResponse,
     OrgResponse,
 )
+from novafabric.server.route_audit import audited
 from novafabric.server.schemas import answers
 
 router = APIRouter(prefix="/orgs", tags=["orgs"])
@@ -53,6 +54,7 @@ def _actor_fp(auth: AuthContext) -> str:
 
 
 @router.post("", status_code=201, responses=answers(201, OrgResponse, 409, 501))
+@audited("create_org")
 async def create_org(
     body: CreateOrgRequest,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -125,6 +127,7 @@ async def get_org(
 
 
 @router.delete("/{org_id}", responses=answers(200, DeletedById, 404, 409))
+@audited("delete_org")
 async def delete_org(
     org_id: str,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],

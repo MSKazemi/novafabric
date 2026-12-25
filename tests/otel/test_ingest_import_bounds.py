@@ -165,7 +165,9 @@ def test_the_python_result_still_holds_every_left_out_key_as_sent() -> None:
 
     result = ingest_otlp_json(_payload(keys))
 
-    assert result.dropped_keys == sorted(keys)
+    # The body of this token is a run of hex digits: a key with an identifier is searched
+    # for secrets before the identifier is masked, so the token goes whole.
+    assert result.dropped_keys == sorted([*keys[:-1], "header.[REDACTED:github-token]"])
 
 
 def test_several_results_list_a_shared_key_once() -> None:

@@ -71,7 +71,7 @@ describe('triage model', () => {
     expect(m.claimedRun?.caveat).toMatch(/does not vouch for/);
     expect(m.noRunReason).toBeNull();
     expect(m.failedCapsule).toEqual({ capsuleId: '3f2a', dir: '/data/capsules/3f2a' });
-    expect(m.timeline.some((t) => /names run run-1 — unverified/.test(t.text))).toBe(true);
+    expect(m.timeline.some((t) => /names run run-1 — not verified/.test(t.text))).toBe(true);
     expect(m.timeline.some((t) => /source recorded run/.test(t.text))).toBe(false);
   });
 
@@ -186,12 +186,12 @@ describe('TriagePanel', () => {
     expect(screen.getByRole('dialog', { name: /Triage — ops.seal.verify_failed/ })).toBeTruthy();
     expect(loadRun).not.toHaveBeenCalled(); // the claimed run is never loaded as the subject
     expect(screen.getByText('/data/capsules/3f2a')).toBeTruthy();
-    const claim = screen.getByRole('note', { name: 'Unverified run claim' });
-    expect(within(claim).getByText('unverified')).toBeTruthy();
+    const claim = screen.getByRole('note', { name: 'Run claim, not verified' });
+    expect(within(claim).getByText('not verified')).toBeTruthy();
     expect(claim.textContent).toMatch(/does not vouch for/);
     // One run link for the claimed id, in "What this alert points to" (none in the claim note).
     expect(within(claim).queryByRole('link')).toBeNull();
-    expect(screen.getByRole('link', { name: /^Open in the Run Explorer \(unverified\): Run run-1$/ }).getAttribute('href'))
+    expect(screen.getByRole('link', { name: /^Open in the Run Explorer \(not verified\): Run run-1$/ }).getAttribute('href'))
       .toMatch(/\?tab=runs&run=run-1$/);
     expect(screen.getByText('seal failed')).toBeTruthy();
     expect(screen.getByText('model-calls.jsonl')).toBeTruthy();

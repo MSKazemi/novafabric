@@ -140,8 +140,8 @@ export default function ObjectStoreCard({ serverReachable = true }: { serverReac
         ) : (
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
             <StatRow label="Backend" value={stats.backend_type} />
-            <StatRow label="Chunks" value={stats.total_chunks != null ? stats.total_chunks.toLocaleString() : 'N/A'} />
-            <StatRow label="Total size" value={stats.total_size_bytes != null ? formatBytes(stats.total_size_bytes) : 'N/A'} />
+            <StatRow label="Chunks" value={stats.total_chunks != null ? stats.total_chunks.toLocaleString() : 'unknown'} />
+            <StatRow label="Total size" value={stats.total_size_bytes != null ? formatBytes(stats.total_size_bytes) : 'unknown'} />
             <p className="col-span-2 text-[11px] text-[var(--color-text-faint)]">{OBJECT_STORE_LIMIT}</p>
             {stats.error && (
               <div className="col-span-2 text-[10px] text-[var(--color-status-pending)]">{stats.error}</div>

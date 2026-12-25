@@ -246,7 +246,7 @@ describe('<AlignedDiffView>', () => {
 
   it('flags an incomplete comparison instead of calling it identical', () => {
     render(<AlignedDiffView raw={{ ...IDENTICAL, skipped_malformed_lines: { a: { model_calls: 1, tool_calls: 0 }, b: { model_calls: 0, tool_calls: 0 } } }} />);
-    expect(screen.getByText(/Comparison incomplete: 1 record line could not be read/)).toBeInTheDocument();
+    expect(screen.getByText(/Partial comparison: 1 record line could not be read/)).toBeInTheDocument();
     expect(screen.queryByText(/No differences: the server found/)).toBeNull();
   });
 

@@ -499,7 +499,10 @@ published.
   any mismatch, on a set that lists no members, on an archive entry the manifest
   does not list (an added file, or a second entry under a listed name;
   directory entries are ignored), and on an archive that cannot be read at all (truncated,
-  corrupt, or a manifest that is not UTF-8 JSON). No live deployment, network, or private keys required. Member
+  corrupt, or a manifest that is not UTF-8 JSON). The manifest is read up to 64 MiB,
+  or 256 times the size of the set's file where that is more. `nova backup create`
+  checks the same limit and writes no set over it (exit 1, `No set was written`),
+  which takes very many files with long names and little content. No live deployment, network, or private keys required. Member
   paths, the set id and the profile come from the set and are printed as typed,
   never as terminal markup (this applies to `nova restore` output too). The
   signature is checked under the key the set itself carries, so it shows the set
@@ -680,7 +683,9 @@ files aside together with it.
 receipts (restored 0600), the erasure queue `erasure.db` (restored 0600) and
 `import-receipts/`. Restore adds the missing ones and never overwrites a live one,
 even with `--force`. Crypto-shred replay reads a receipt from the restored home when
-the absolute path in the audit log no longer exists.
+the absolute path in the audit log no longer exists, and after that from the present
+home (`NOVAFABRIC_HOME`): see
+[A shred whose receipt is not found](#a-shred-whose-receipt-is-not-found).
 
 **Not in a `local` set**, and named in its coverage table: `tokens.jsonl`,
 `.serve-token` and `.server-token` (issue new ones after a restore);
@@ -847,6 +852,14 @@ key. The restored key store holds a key of that subject, and nothing shows wheth
   log record got its time. The key is new and in use.
 - **The receipt or the key has no usable time**: either is possible.
 
+The step also fails with `a sweep recorded for item(s) <run> found no key although the key kept here
+was made before it`. A sweep that shreds a subject over several capsules logs, for each further
+capsule, that it found the key gone, and so does a later sweep of a capsule whose key is already
+gone. Here such a record is later than a key that the shred in the
+receipt leaves in place, so a shred may be missing from the log. If that record is this
+deployment's, the key is the destroyed one: destroy it with the command below. If another deployment
+that writes to the same log made it, keep the key.
+
 The key stays, because a destroyed key cannot be brought back. The files of the set are in the home.
 **What to do:** compare two times.
 
@@ -867,6 +880,75 @@ key and decide by hand. Otherwise:
 Asking only whether the subject was captured again is not enough: it can have been captured again and
 the set can still hold the key that a later shred destroyed. A restore that reads the same log and set
 fails the same way again.
+
+### A shred whose receipt is not found
+
+**Status: experimental**, like the crypto-shred itself.
+
+A set taken before a shred has no copy of its erasure receipt, and the audit log records the
+receipt's absolute path. After the home was moved or renamed, that path is gone. The replay then
+reads the file of the same name from the restored home, and after that from the present home,
+the one `NOVAFABRIC_HOME` names. So a restore into another directory needs `NOVAFABRIC_HOME` to
+name the home the deployment uses now, however often it was moved before.
+
+An audit record does not name the data subject, so a receipt from the present home is used only
+when all of this holds:
+
+- It lists the capsule of the record.
+- Its time is within five minutes of the time in the record of the shred.
+- No second shred in the logs has a receipt of that file name (the same capsule name shredded
+  twice).
+- It names a key of the restored key store: a key of its subject there has its fingerprint, or
+  this restore has already destroyed that key.
+- For a record that found the key already gone, the logs hold the record of the shred itself,
+  with a receipt of the same file name. The path can differ: a sweep that runs after a move logs
+  the receipt where it is then.
+
+Otherwise the `crypto-shred-replay` step fails, with `record(s) unresolvable` or `does not name a
+key of the restored store`. The restore does not guess which key to destroy. So it also fails for
+a receipt without a fingerprint, for a set taken before the subject had a key, and for a subject
+that was shredded, captured again and shredded again after the set was taken: the second receipt
+names a key that the set does not hold, although the key it does hold was destroyed.
+
+**The restored home may then still hold the erased keys. Do not use it.** Copy the receipts from
+`evidence/erasure/` of the home that ran the sweep, and from no other home, into
+`evidence/erasure/` of the restored home, then run the same restore again with `--force`. Restore
+keeps receipts that are already there. A receipt that you copy there is trusted like one from the
+set, so check that it names the capsules of the failed records. When two shreds have a receipt of
+the same file name, find each record in the audit log by its id, and copy the file from the home
+that its `erasure_receipt_ref` names, or that home's new location. Where no copy of a receipt is
+left, nothing proves which key was destroyed: delete the restored home.
+
+**Receipts are not signed, and the checks above do not prove that one is genuine.** Anyone who can
+write into the present home, and can read a key store or a set, can put a receipt there that
+passes them. The replay then destroys the key that this receipt names in the restored home, and
+reports the record as replayed, while the key that was really shredded stays. Restore with
+`NOVAFABRIC_HOME` naming only a home that no one else can write to. If you cannot trust the
+receipts there, put receipts that you trust into `evidence/erasure/` of the restored home before
+you run the restore: a file there is read, and the present home's file of that name is not.
+
+**The replay destroys only what the log records, so keep one audit log per deployment.**
+`NOVAFABRIC_HOME` does not move the log: two homes of one user write to the same file unless
+`NOVAFABRIC_AUDIT_LOG_PATH` separates them. A log that two deployments share, one merged from both,
+or one that lost entries can lack the record of a shred. When no other record of that shred is left
+in it, the restore exits 0 and the key comes back. A record that is left, one that says a sweep
+found the key already gone, can be taken for a record of another deployment's shred of the same
+capsule name. Then the restore also exits 0 while the key stays:
+
+- The record is that of a later sweep, and the receipt read for it is the other deployment's: that
+  deployment is installed at the same path, or its receipt was copied into the restored home, or
+  `NOVAFABRIC_HOME` names it and the restored key store holds the key that the receipt names (a
+  `dek.db` copied from one deployment to the other).
+- The record is that of a further capsule of the same sweep, and the other deployment is installed
+  at the same path and used another subject name.
+
+One deployment alone can meet this too: a subject is shredded, captured again (which makes a new
+key), backed up and shredded a second time; the log loses the record of the second shred; and a
+later sweep records the same capsule. After a move of the home, the restore reads the receipt of
+the first shred in the set, exits 0, and the second key comes back. Where a log may have lost
+entries, check the subject with `nova pii erase` again after the restore.
+
+The restore cannot detect these cases.
 
 ### A key that cannot be read
 

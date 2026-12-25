@@ -57,7 +57,7 @@ function RefRow({ evidenceRef: ref, override, onOpen }: { evidenceRef: EvidenceR
           )}
           {ref.unverified && (
             <>
-              {' '}<Badge tone="pending">unverified</Badge>
+              {' '}<Badge tone="pending">not verified</Badge>
             </>
           )}
         </span>
@@ -71,7 +71,7 @@ function RefRow({ evidenceRef: ref, override, onOpen }: { evidenceRef: EvidenceR
               e.preventDefault();
               onOpen(ref.open.target, { runId: ref.open.runId });
             }}
-            aria-label={`${ref.linkText}${ref.unverified ? ' (unverified)' : ''}: ${ref.label}${ref.id ? ` ${ref.id}` : ''}`}
+            aria-label={`${ref.linkText}${ref.unverified ? ' (not verified)' : ''}: ${ref.label}${ref.id ? ` ${ref.id}` : ''}`}
           >
             {ref.linkText}
           </a>

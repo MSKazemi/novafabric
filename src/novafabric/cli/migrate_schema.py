@@ -34,7 +34,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
-from novafabric._capsule_fs import find_capsule_links
+from novafabric._capsule_fs import find_capsule_links, read_manifest_text
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, is_reserved_store_name
 from novafabric.audit._rewrite import (
     RewriteNotRecordableError,
@@ -163,7 +163,7 @@ def migrate_capsule(
         )
 
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(read_manifest_text(manifest_path))
     except (OSError, ValueError, RecursionError) as exc:
         # ValueError covers bad JSON and non-UTF-8 bytes.
         return _CapsuleResult(

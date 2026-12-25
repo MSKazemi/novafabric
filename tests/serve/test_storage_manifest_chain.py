@@ -538,7 +538,7 @@ def test_a_record_that_drips_is_cut_off_at_the_time_of_the_read(
     # Long enough for the listing and the fast record on a loaded machine; the slow record
     # drips for far longer than the bound below.
     assert len(dripping.records[dripping.slow]) * 0.05 > 12
-    monkeypatch.setattr(object_store_view, "CHAIN_READ_SECONDS", 3.0)
+    monkeypatch.setattr(object_store_view, "CHAIN_READ_SECONDS", 6.0)
 
     started = time.monotonic()
     answer = _chain(client, limit=100)
@@ -639,7 +639,8 @@ def test_the_whole_read_is_answered_by_its_time(
             started = time.monotonic()
             answer = _chain(live, limit=100)
 
-            assert time.monotonic() - started < 6, "the answer waited for the store"
+            # What is slow takes over 20 s to arrive; the slack is for a loaded runner.
+            assert time.monotonic() - started < 10, "the answer waited for the store"
             assert answer["timed_out"] is True
             assert [e["run_id"] for e in answer["entries"]] == shown
             # The thread is still at the store, so its place is not free.

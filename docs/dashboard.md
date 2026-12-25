@@ -140,7 +140,7 @@ cannot serve sample data: sample mode exists only in the dashboard.
 
 The Commands tab has one form for each `nova` command. It writes a command line that you copy and run in
 your own terminal. It runs nothing, with one exception: on a server started with `--console-read`, the forms
-of fourteen read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
+of twenty-five read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
 *(experimental)*.
 
 - **A missing value blocks Copy.** While a required argument, a required option or the command to capture
@@ -270,10 +270,10 @@ status:error asset:"my agent"     # terms are ANDed; quote values with spaces
   capsule tree containing a match; `tree` lists every capsule in those trees, siblings
   included.
 - **Honest results** (ADR-0234 D2): at most 200 runs are listed; the header says
-  "N of M" and *truncated* when there are more, and a tree that is still filling is listed
-  as a reason the result may be incomplete. A capsule that cannot be indexed is left out
+  "N of M" and *partial list* when there are more, and a tree that is still filling is listed
+  as a reason the result may be partial. A capsule that cannot be indexed is left out
   and named in a note, here and on dashboard widgets and the query panel; with `root` or
-  `tree` scope the tree is also reported as incomplete.
+  `tree` scope the tree is also reported as partial.
 - While a filter is applied it owns the list: free-text search and the status chips are
   disabled (use `status:` in the bar). The date window still applies.
 - **Saved views are `nova view` files** (ADR-0232 D4, experimental). "Save current as" writes
@@ -313,7 +313,7 @@ list|validate|apply|show|export` ([CLI reference](cli-reference.md#nova-dashboar
   refused, the same on every Python version.
 - **Refusals are visible.** A file the validator refuses is listed by name with the
   validator's reason, so one bad paste cannot blank the page. A dashboard that references a
-  missing or refused widget still shows that panel, says why, and is flagged incomplete.
+  missing or refused widget still shows that panel, says why, and is flagged partial.
 - **Absent is not zero** (ADR-0234 D2). An undefined value reads "no value" and charts draw
   it as a gap; a measured `0` stays `0`. A `ratio()` (ADR-0236) is always shown with its
   numerator and denominator, and an undefined one says why (zero denominator, absent operand).
@@ -399,7 +399,7 @@ or written.
   | Recorded in replay | `manifest.replay_of_run_id` | Written while a replay ran, not by the original run |
   | Replay placeholder | `extensions["io.novafabric.replay_placeholder"]` (`live`, `refused`, `unmatched`) | Written by a mocked replay for a call it did not serve; a `live` one has no observed outcome |
 
-  The detail pane marks every field **recorded** (verbatim from the record) or **derived**
+  The detail pane marks every field **captured** (verbatim from the record) or **derived**
   (computed by the view: outcome, provenance, masked values, related calls, time offset).
   Missing values read "not recorded". *Request* and *Response* (*Arguments* and *Result* for a
   tool call) say what the record holds, never the content itself: how much is stored; "withheld",
@@ -802,7 +802,7 @@ not run reads *Not established* there too, never *Passed*. The verdict is always
 line, written before any value taken from the capsule; every such value (run and capsule id,
 names, reasons, files, errors) stays on one line with control characters shown as escapes
 (`\n`, `\r`, `\u001b`) and is cut after 300 characters, and the capsule id is labelled *as
-recorded, unverified*, so a crafted capsule cannot add a line that looks like a verdict.
+recorded, not verified*, so a crafted capsule cannot add a line that looks like a verdict.
 `file://` URIs and quoted paths with spaces are redacted whole. An unquoted path whose last
 part has a space is redacted whole when it reads as a name: capitalised words or numbers
 that run to the end of the text, a `:`, a bracket, a quote, a comma or a full stop
@@ -1019,7 +1019,8 @@ exception is a jump from an alert's triage panel (below), which Back undoes.
 *(works today)* The Storage tab shows **Rebuild metadata DB** only when `rebuild_source` in
 `GET /api/storage/stats` says `configured: true`. The dialog then names the kind of store that the rebuild
 reads. In every other case the tab has no button: it says why, and gives
-`nova rebuild-metadata-db --backend <kind>` to copy.
+`nova rebuild-metadata-db --backend <kind>` to copy. Where the store is configured but this server or your
+credential does not allow the call, the button is disabled, and the tab says why and gives the same command.
 
 | The server's settings | The tab shows |
 |---|---|
@@ -1132,9 +1133,9 @@ Both tabs name a state only when the API's answer supports it:
 | **closed** | the record's status is `closed`. It does not say the problem was resolved: a wrongly opened incident is closed too | never shown |
 | **unknown** | a status this dashboard does not know, or none | every current row: whether the condition is active or resolved is not reported, and *delivered* is about the notification |
 | **stale** | a refresh failed; the rows of the last good read are kept | a refresh failed, or none has succeeded for longer than the refresh interval allows (paused, background tab) |
-| **incomplete** | the server capped the list, or does not say whether it did | the counts are lower bounds (see below) |
+| **partial** | the server capped the list, or does not say whether it did | the counts are lower bounds (see below) |
 
-No state reads *resolved*, because neither API reports it. **stale** and **incomplete** describe the
+No state reads *resolved*, because neither API reports it. **stale** and **partial** describe the
 read, not the record, and can appear together. A refused refresh (HTTP 401 or 403) removes the rows instead
 of marking them stale. After a failed or refused Incidents read the sidebar shows no open count, and
 an older read that answers late is ignored. In the Incidents deadline column, a closed incident reads *✓ filed* only when
@@ -1153,7 +1154,7 @@ three questions without leaving the page, and for an incident it also shows the 
   **Diff**. When the server refuses or cannot find a run, the panel shows the HTTP status and
   the server's message and fills nothing in. For a seal alert, the panel shows the **capsule
   that failed** (its directory and seal capsule id) and, separately, the run that capsule's own
-  `capsule.yaml` *claims* — badged **unverified** (see below), never loaded as the alert's
+  `capsule.yaml` *claims* — badged **not verified** (see below), never loaded as the alert's
   subject. A run id that is not a plain ref (only dots, or containing `/`) is listed but never
   put into a request or a link.
 - **What happened?** A timeline in words, built only from fields the record holds: for an
@@ -1182,7 +1183,7 @@ Today only `ops.seal.verify_failed` records anything run-related: the directory 
 (`capsule_dir`), the first evidence file that no longer matches the seal (`first_divergence`,
 file granularity), and `claimed_run_id` — the run id **named by the failed capsule's own
 `capsule.yaml`, which the failed seal does not vouch for**. A tampered capsule can name an
-innocent run, so the panel labels it *unverified — verify independently*, does not load it,
+innocent run, so the panel labels it *not verified — verify independently*, does not load it,
 and points every command at the failed capsule instead. A seal alert's subject
 `capsule:<id>` is the seal's capsule id, a digest of the signed payload, and is never turned
 into a run id. Alerts raised before this change carry none of these fields. Quota, rate-limit, policy, drift and backup alerts are
@@ -1192,7 +1193,7 @@ about a system condition, not one run. An incident links runs only when it is op
 **Verification status** is what the record says: a seal alert is shown as a *recorded* failure
 with its time; everything else reads **not checked here** — the panel never runs a check.
 API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsule_dir`,
-`claimed_run_id` (unverified, as above), `first_divergence`
+`claimed_run_id` (not verified, as above), `first_divergence`
 (`{path, reason, stream, divergent_files}`) and `failed_run` (`{state, run_id}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
 **Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false` and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
@@ -1207,7 +1208,7 @@ API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsul
 | Storage and Infra, object store | chunk count and total size of chunk files in the local store folder (NovaFabric does not write them, so a dash is usual; never a count of an S3 bucket's contents) | no per-chunk list. The WORM score, chain head and put p99 are not collected, so neither view has a tile for them (`GET /api/storage/stats` still returns the three keys as `null`). The manifest chain below lists only the newest record of the newest chains |
 | Storage and Infra, collector | the summary an external writer put in the health file | the events behind spool lag, signing p99 and events/sec |
 
-The Infra **Backups** card lists the backup sets its count covers, and says when that list is truncated. Covered by `tests/unit/metric-limits.test.tsx`.
+The Infra **Backups** card lists the backup sets its count covers, and says when that list is partial. Covered by `tests/unit/metric-limits.test.tsx`.
 
 **With no alert endpoint configured** *(experimental)*. The built-in alert sources record nothing unless a `NOVA_ALERTS_*` endpoint is configured in the process that raises the alert, so an empty feed is not an all-clear. When the server reports `alerting_configured: false`, the tab says so, a zero tile reads *unknown*, a non-zero tile reads *at least N*, and the source line says *not a confirmed zero*. The server can only report its own setting: set the endpoint for the server and for the commands that should raise alerts (for example `nova verify`). The **Alert Digest** report says the same: its JSON carries a `notes` list, and the Reports tab and the HTML/PDF export show it (CSV does not; `tests/serve/test_alert_digest_alerting_off.py`, `tests/unit/report-notes.test.tsx`). Covered by `tests/unit/triage-alert-unconfigured.test.tsx` and `tests/live/serve-smoke.spec.ts`.
 
@@ -1225,7 +1226,7 @@ what is missing:
   when the server is too old to answer. The panel names no cause: the alert records only that
   the check failed. Covered by `tests/unit/triage-failed-capsule.test.tsx`.
 - **Run** — *Open in the Run Explorer*, only when the alert carries `claimed_run_id`; badged
-  **unverified**, for the reason above.
+  **not verified**, for the reason above.
 - **Recorded event** — the same run's **Events** view with nothing selected. No alert names a
   recorded event of a run (the seal check compares whole files), so the panel says so. The
   alert's own id is its delivery record in the audit log (delivery rows) or its
@@ -1245,7 +1246,7 @@ the link is shown and the server answers.
 **Open incident from this alert…** opens the same form as **Incidents** → **Open incident** in
 a dialog (focus moves to its first field; **Esc** cancels and returns focus to the button).
 The title is prefilled with the alert type, and when the alert carries `claimed_run_id` the
-**Linked run id** field is prefilled with it, badged **unverified** with the same caveat as
+**Linked run id** field is prefilled with it, badged **not verified** with the same caveat as
 above — clear the field unless you have checked that run. Nothing changes until you press
 **Open incident**; the server then writes the incident (`POST /api/incidents`, the same record
 as `nova incident open`) and a dashboard audit record. The action needs the `operate` scope:
@@ -1972,7 +1973,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
   [a key that cannot be read](ops/backup-restore.md#a-key-that-cannot-be-read). Covered by
   `tests/unit/erasure-unreadable.test.tsx`.
 - **Partial totals and comparisons are marked** *(experimental).* A cost total that may leave
-  runs out, or that has unpriced calls, is shown with `≥` or a "may be incomplete" note. An eval
+  runs out, or that has unpriced calls, is shown with `≥` or a "may be partial" note. An eval
   pair the server cannot compare shows "not judged" instead of a per-metric verdict.
 - **Scope-based authorization** *(experimental, v0.102.0, ADR-0228).* Authentication alone used to grant every endpoint: one token, and `DELETE /api/runs/{run_id}`, `POST /api/compliance/pii/erase` and `POST /api/admin/roles` were all reachable with it. Each route now carries one of four scopes and a credential is checked against it:
 
@@ -2009,12 +2010,13 @@ A short list, for completeness — the dashboard is not strictly a subset:
   | Store | Class | Why |
   |---|---|---|
   | metadata store · evidence fabric · cost store · object capsule store | **aware** | each carries a real tenant discriminator — RLS + `begin_tenant_context()`, a `tenant` column, a `tenant_id` column, and the `capsules/<tenant>/…` object key respectively |
-  | capsule directory · object store files read by the storage routes · runs index · knowledge graph · lineage store · audit log · events log · dashboard audit log · issued tokens · asset registry · asset labels · protected labels · annotation queues · score configs · price catalog · sessions · incidents · legal holds · erasure queue · redaction subject index · tool permission index · entity review queue · entity aliases · saved views · dashboards · topology store · scores · evidence bundle folder · promotion proposals and approvals · Sigstore bundles · API keys · promotion policies · role assignments · content search index · query row cache · backup sets · ratchet state · seal log · KG ingest tracker · recorded replays · WORM locks · OTLP resend index · subject keys · replay jobs · S3 capsule store · organizations and workspaces · SCIM users and groups · offline token records and revocations · webhooks · usage ledger | **unsafe** | no route can scope them by tenant, so they cannot answer "show me only tenant X" |
+  | TSA nonce store · collector health file | **agnostic** | neither holds anything of a caller: a random number and a time, and process figures of the whole deployment |
+  | capsule directory · object store files read by the storage routes · runs index · knowledge graph · lineage store · audit log · events log · dashboard audit log · issued tokens · asset registry · asset labels · protected labels · annotation queues · score configs · price catalog · sessions · incidents · legal holds · erasure queue · redaction subject index · tool permission index · entity review queue · entity aliases · saved views · dashboards · topology store · scores · evidence bundle folder · promotion proposals and approvals · Sigstore bundles · API keys · promotion policies · role assignments · content search index · query row cache · backup sets · ratchet state · seal log · KG ingest tracker · recorded replays · WORM locks · OTLP resend index · subject keys · replay jobs · 3D topology snapshots · exports folder · OTLP log files · S3 capsule store · organizations and workspaces · SCIM users and groups · offline token records and revocations · webhooks · usage ledger | **unsafe** | no route can scope them by tenant, so they cannot answer "show me only tenant X" |
 
   Because stores are unsafe — including the runs index behind `/api/runs` — **multi-tenant mode is refused rather than served**. Setting `NOVAFABRIC_SERVE_TENANCY=multi` makes `nova serve` exit before binding a socket, naming every blocking store and why (a direct `create_app()` call raises the same message):
 
   ```
-  NOVAFABRIC_SERVE_TENANCY=multi was requested, but 51 store(s) behind the serve
+  NOVAFABRIC_SERVE_TENANCY=multi was requested, but 54 store(s) behind the serve
   and server routes cannot answer a tenant-scoped question:
     - annotation_queues: no tenant field, so
       /api/console/read/annotate-queue-list would span every tenant
@@ -2246,7 +2248,7 @@ See [ADR-0037](./decisions.md).
 
 The Evidence Tab is a fully operational view over real bundles on disk. It needs at least one exported bundle. A single-run export and an evidence cart export both write to the folder this tab lists: `$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence/` (works today). `nova export-evidence` writes where its `--output` says.
 
-**Bundle list view** — table of all bundles found in the evidence directory, showing `run_id`, timestamp, file size, and a manifest-hash integrity badge. The badge is a shallow check (SHA-256 of `manifest.json` fields) that runs at list time; use the Verify button for cryptographic assurance. *(Works today.)* The server lists only the newest bundles; when there are more, the list says how many are not shown, and Home counts `verified` and `unverified` over the listed ones only. A verify request that gets no verdict reads `Not verified` with the reason.
+**Bundle list view** — table of all bundles found in the evidence directory, showing `run_id`, timestamp, file size, and a manifest-hash integrity badge. The badge is a shallow check (SHA-256 of `manifest.json` fields) that runs at list time; use the Verify button for cryptographic assurance. *(Works today.)* The server lists only the newest bundles; when there are more, the list says how many are not shown, and Home counts `verified` and `not verified` over the listed ones only. A verify request that gets no verdict reads `Not verified` with the reason.
 
 **Detail pane** — selecting a bundle opens a detail pane showing the DSSE statement (pretty-printed JSON), attestation hashes for each artifact, and the signing key fingerprint (first 16 hex chars of the SHA-256 of the public key).
 
@@ -2384,8 +2386,9 @@ What differs from the CLI:
 - The page does not show the two warnings the commands work out from the record: a handoff
   direction repeated twice in a row (`teleop list`) and a sensor clock domain with no timing
   entry (`timing show`).
-- **The page checks nothing.** `nova embodied trajectory verify` and
-  `nova embodied sim2real verify` stay in the CLI; the page shows each command to copy.
+- **The page checks nothing.** A server started with `--console-read`
+  can run `nova embodied trajectory verify` and `nova embodied sim2real verify` from the Commands tab
+  (experimental); there, `sim2real verify` re-hashes no local file. The page shows each command to copy.
 - The page never refuses a run for its seal, and the commands do not check it.
 - At most 200 rows of each list are drawn, numbers are shown as stored, and there is no
   `--json` output.
@@ -2416,8 +2419,9 @@ What differs from the CLI:
 - The commands run the secret scanner of the capture over every text. The page looks only for
   common key shapes, so it can show a text that the command refuses as a secret.
 - **The page checks nothing.** It computes no digest again, matches no instrument reference and
-  compares no calibration time. `nova science lab verify` and `nova science receipt verify` stay
-  in the CLI; the page shows each command to copy. The reproducibility receipt
+  compares no calibration time. A server started with `--console-read` can run
+  `nova science lab verify` and `nova science receipt verify` from the Commands tab (experimental); the page
+  shows each command to copy. The reproducibility receipt
   (`nova science receipt build`) and the hypothesis lineage in the same block are not shown.
 - The page never refuses a run for its seal, and the commands do not check it.
 - At most 200 instruments are drawn, and there is no `--json` output.
@@ -2484,7 +2488,7 @@ from the run's `facets.model_provenance`, `facets.federation.trust_path` and
   command writes it. A model id, a checkpoint id or an organisation that looks like a credential, or
   is a URL with a password, is replaced by *(not shown: looks like a credential)*; the command prints
   it as stored. Only common key shapes are looked for, so this is no replacement for redaction.
-- **Trust path**, unverified: hop, from and to organisation, statement digest, anchor digest and
+- **Trust path**, not verified: hop, from and to organisation, statement digest, anchor digest and
   maximum path length (`-` when none). No signature is checked.
 - **Liability-attribution chain (evidence, not a fault finding)**: role, party, acted as, basis
   and contribution marker. Parties and sources are digests, never names. A marker records what a
@@ -2504,8 +2508,9 @@ What differs from the CLI:
 
 - **The page checks nothing.** It walks no chain, computes no head, verifies no signature and
   attributes nothing. The command also says whether the checkpoint chain is intact, unbound,
-  broken or absent; the page does not. `nova model chain verify` and `nova trust-path verify`
-  (with trust anchors that you pin) stay in the CLI; the page shows each command to copy.
+  broken or absent; the page does not. A server started with `--console-read` can run
+  `nova model chain verify` from the Commands tab (experimental). `nova trust-path verify` (with trust anchors
+  that you pin) stays in the CLI. The page shows each command to copy.
 - The values that only `nova model chain show --json` prints are not shown: flags, findings, the
   recorded and computed chain head, the fingerprint results and attestation references.
 - `nova insurance liability show` can read a chain from a file (`--chain`) and store it
@@ -2540,15 +2545,15 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 
 **Experimental** (implemented; the layout may change). After a two-run diff (the **Diff** button, a Runs-tab compare, or a `?run_a=…&run_b=…` link), the Diff tab shows an **Aligned comparison** panel above the structural diff. Everything in it comes from `GET /api/diff`, which runs the same diff engine as `nova diff`; the browser does not re-diff anything.
 
-- **Approximate alignment** *(works today)*. When the engine reached its alignment work limit (long runs that differ; see [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b)), this panel and the structural diff below both say `Alignment approximate` and name the calls affected, and an N-run card adds `approximate` to its badge. Which calls are paired, and the counts, may then differ from an exact alignment. A comparison the server marks `complete: false` (for example an approximate one that lists no difference, or content that cannot be compared) is shown as **incomplete**, never as `no differences`.
+- **Approximate alignment** *(works today)*. When the engine reached its alignment work limit (long runs that differ; see [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b)), this panel and the structural diff below both say `Alignment approximate` and name the calls affected, and an N-run card adds `approximate` to its badge. Which calls are paired, and the counts, may then differ from an exact alignment. A comparison the server marks `complete: false` (for example an approximate one that lists no difference, or content that cannot be compared) is shown as **partial**, never as `no differences`.
 - **Trace comparison is limited** *(works today)*. The **Trace comparison** section below is computed in the browser from the two runs' records. It compares span names, nesting and duration (more than 50 ms or 10% counts as retimed), not what a span contains. When it finds nothing it says the comparison was limited, and it counts `trace.jsonl` lines that could not be read. `GET /api/diff` does not compare trace spans, so this panel's `No differences` says that too.
 - **Pairs in alignment order.** One table for model calls and one for tool calls. Each row is one aligned pair from the engine, numbered from 0, with its verdict in words: `Changed`, `Added in B` (only run B has the call), `Removed in B` (only run A has it), `Content not compared`, or `Unchanged`. Colour is never the only signal. **What differs** lists the engine's flags: `request`, `response`, `provider`, `params` (with the parameter names) for model calls; `arguments`, `result`, `status` (with both statuses) for tool calls, and `content` when the difference was found by comparing keyed content digests. The tables show record ids, tool names and statuses only, never a prompt, response, argument or result.
 - **First divergence.** The panel names the earliest changed, added or removed call exactly as `nova diff` prints it (`Step N: model call changed (response)`), with each run's step and record id, and says how steps were counted: by `started_at` across model and tool calls, or per stream when a call has no `started_at`. The matching row is highlighted, marked `First divergence` and scrolled into view. **Go to first divergence** moves keyboard focus to that row (screen readers hear it as the current step).
-- **When it cannot say.** If the server sends no first divergence (a `nova serve` older than this field), or sends one this view cannot read, the panel shows **Not derivable** instead. If the divergence names no unique record id, no row is highlighted. If the calls agree but the environment or outputs differ, it says so and points to the structural diff below. If the engine skipped malformed record lines, the comparison is marked **incomplete** and is never called identical.
+- **When it cannot say.** If the server sends no first divergence (a `nova serve` older than this field), or sends one this view cannot read, the panel shows **Not derivable** instead. If the divergence names no unique record id, no row is highlighted. If the calls agree but the environment or outputs differ, it says so and points to the structural diff below. If the engine skipped malformed record lines, the comparison is marked **partial** and is never called identical.
 - **Content that was not compared** *(works today)*. When a capsule keeps keyed digests in place of content and two digests cannot be compared (another installation's key, or no digest), the pair is not known to be equal. It reads `Content not compared` with the engine's reason (a pair that also changed stays `Changed` and names both), is never folded or hidden with the unchanged pairs, and has its own **Next pair not compared** button (↓/↑ move between such pairs from there). A notice states how many calls this affects, also when the runs differ elsewhere; the first divergence is then marked as the first one that could be established, or **Not derivable** when no call was found to differ. The structural diff carries the same notice, and N-run badges add `content not compared`.
 - **To the run and the event** *(works today)*. Under the heading, **Run A** and **Run B** each link to that run and to its verification view. Each record id, in the tables and in the first-divergence panel, opens that event in the run's Events view (the `?run=…&event=…` link; no token). In the app it is a new history entry, so **Back** returns to the comparison, which is asked from the server again. An id that several pairs or records share, or that the loaded run does not hold, stays plain text. Only the selected row's two links are in the Tab order (the other rows' links are for the pointer), so a long table can still be passed with Tab.
 - **Show only differences** hides unchanged pairs; the counts in each table caption stay complete.
-- **Long traces** *(experimental)*. A run of 50 or more unchanged pairs in a row is not drawn as rows: one line says `Show 200 of N hidden unchanged pairs (#a to #b)` and each click opens the next 200. Changed, added and removed pairs are never folded into such a line. Each table draws at most 300 rows: a row above or below says how many are not drawn (and how many of them differ) with a button that draws them, the table declares its full row count, and **Next difference** and the arrow keys reach every loaded differing pair, moving the window to it. Caption counts, the verdict and the `incomplete` mark are the server's and do not depend on what is drawn. Measured in jsdom on a 5,000-pair stream with three differences: 5,001 table rows and about 3.1 s to render before, 6 rows and about 50 ms after; shaping 100,000 pairs takes about 50 ms. Those are jsdom figures. In Chromium against a mocked server, `tests/e2e/diff-scale.spec.ts` bounds what the page mounts for 10,000 model and tool calls (counts, never timings), and [Diff of two long runs](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate) has one-off browser timings, including every pair changed and choosing runs on a 100,000-run store (issue #270).
+- **Long traces** *(experimental)*. A run of 50 or more unchanged pairs in a row is not drawn as rows: one line says `Show 200 of N hidden unchanged pairs (#a to #b)` and each click opens the next 200. Changed, added and removed pairs are never folded into such a line. Each table draws at most 300 rows: a row above or below says how many are not drawn (and how many of them differ) with a button that draws them, the table declares its full row count, and **Next difference** and the arrow keys reach every loaded differing pair, moving the window to it. Caption counts, the verdict and the `partial` mark are the server's and do not depend on what is drawn. Measured in jsdom on a 5,000-pair stream with three differences: 5,001 table rows and about 3.1 s to render before, 6 rows and about 50 ms after; shaping 100,000 pairs takes about 50 ms. Those are jsdom figures. In Chromium against a mocked server, `tests/e2e/diff-scale.spec.ts` bounds what the page mounts for 10,000 model and tool calls (counts, never timings), and [Diff of two long runs](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate) has one-off browser timings, including every pair changed and choosing runs on a 100,000-run store (issue #270).
 - **Comparisons read in parts** *(experimental)*. The tab reads the first 2,000 pairs of model calls and of tool calls, and the first 2,000 of each kind of record of the two runs; most runs hold fewer, and then nothing below appears. For a longer pair a notice says `First 2,000 of 10,000 model calls shown.` and **Load more** reads the next 2,000. The server compares the two runs again for each part, so no part is read until you ask. The verdict, the counts and the first divergence are of the whole comparison from the start. **Next difference** stops at the last loaded difference, and the notice says how many differences are in calls that are not loaded; the panel also says when the first divergence is one of them. A call whose record is not loaded says so in place of its fields. **Trace comparison** needs every span: for a longer trace it says how many are loaded and offers **Load all spans and compare**. If a run changed between two parts, they are not put together and the tab asks you to compare again. With several runs, one **Load more** reads the next part of each long comparison, a call whose pair may be in an unread part reads `Not loaded`, a line under each table says how many differences are not in it yet, and the time order says when calls may be missing from it (of the baseline's records at most the first 10,000 of each kind are read). An older server that does not answer in parts sends everything, which is shown as before.
 - **Step through differences.** **Next difference** and **Previous difference** move keyboard focus from one changed, added or removed pair to the next, model calls first and then tool calls, each in alignment order. This is list order, not time order: the time-ordered earliest change is the first divergence above, and after **Go to first divergence** the buttons continue from that row. Once focus is on a differing row, `↓`/`↑` (and `j`/`k`, unless single-key shortcuts are turned off) move between differences and `Home`/`End` go to the first and last. Each step is announced to screen readers (`Difference 2 of 4: Model calls pair #2 — Added in B.`). Differing rows stay out of the Tab order, so a long diff does not trap the Tab key; unchanged pairs are skipped, and **Show only differences** does not change which pairs you can reach.
 - **Long runs in the structural diff** *(works today)*. A model-call or tool-call list of more than 200 pairs names the differing pairs only, 200 at a time with a **Show more** button, and says how many unchanged pairs it leaves out; a shorter list is shown in full. Measured sizes and their limits: [Diff of two long runs](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate).
@@ -2557,7 +2562,7 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 - **Records as readable JSON.** Below the table, **Show run A record as stored** and **Show run B record as stored** open each record as indented JSON. Content renders only after you open a record. String values over 200 characters are shortened (`… (N more characters)`), the text is capped at 20,000 characters, and a note says when either happened. The JSON block is a named, focusable region, so it can be scrolled from the keyboard. **Copy run A/B record JSON** copies the record as stored, in full and unshortened, and announces the result (or says how to copy by hand when the clipboard is unavailable).
 - **First divergence announced.** When a comparison loads, screen readers hear where the runs first diverge (`First divergence is at step 1, a model call changed (response).`). **Go to first divergence** announces the pair it moves to.
 - **Swap.** The **Swap** button beside **Diff** exchanges run A and run B. If a comparison is on screen it is fetched again the other way round, so B→A results are never shown under A→B labels.
-- **N-run cards say what the server found.** With three to five runs, each card's badge comes from the same server verdict as this panel: `N differences`, `no differences` (only when the comparison was complete and found nothing), or `incomplete` (the engine skipped malformed record lines, the case where `nova diff --assert-no-regressions` exits 2). A card never says "identical". An open card also gives that pair's first divergence in `nova diff`'s words, `none in model or tool calls`, or `not derivable`, and says when an earlier call may differ in content that could not be compared.
+- **N-run cards say what the server found.** With three to five runs, each card's badge comes from the same server verdict as this panel: `N differences`, `no differences` (only when the comparison was complete and found nothing), or `partial` (the engine skipped malformed record lines, the case where `nova diff --assert-no-regressions` exits 2). A card never says "identical". An open card also gives that pair's first divergence in `nova diff`'s words, `none in model or tool calls`, or `not derivable`, and says when an earlier call may differ in content that could not be compared.
 - **Three to five runs side by side** *(works today)*. Above the cards, one table has a row for each call of the baseline (the first run) and a column for each other run: `Unchanged`, `Changed` with what changed, `Not in this run`, `Content not compared`, or `Not listed` when that run's comparison has no pair for the call. Each column gives that run's own first divergence from the baseline, linked to the two events, and a row counts the calls only that run has. Calls are lined up across runs by the baseline's record id, never by position; calls that no record id names are left out and counted under the table. A column whose comparison has not arrived or failed reads `comparing…` or `no comparison`, never a verdict. **Only rows that differ** hides the rest, and each stream draws 300 rows until you ask for more. **Open pair** shows that run against the baseline in the two-run view above, with its fields and records. With more than five runs there is no table, only the cards.
 - **Calls in time order** *(experimental)*. The tables list model calls and tool calls separately. **Show calls in time order**, below the two-run tables and below the table of three to five runs, lists the baseline's (run A's) calls of both kinds by their recorded `started_at`, with the time after the first call, each run's verdict beside each call, and a line per run saying at which row it first diverges. Only the baseline's calls are placed: the clocks of two runs are not compared, so calls only another run has are counted, not placed. When a baseline call has no start time, no order is shown. It draws 300 rows at a time, and can list only the calls that differ. For three to five runs the baseline's records are loaded when it is opened.
 - **Refused or missing runs** *(works today)*. When the server refuses the comparison (HTTP 401 or 403) the Diff tab shows `Access refused (<server reason>)` and no aligned panel, diff or verdict; a 404 says a run in the pair was not found; a run list that cannot be loaded is reported with a **Retry** button instead of leaving the run picker empty. N-run cards word a refused pair the same way.
@@ -2721,7 +2726,7 @@ keep working either way.
 - **Names start with the visible text** (WCAG 2.5.3), so speech-input users can say what they
   see: the replay workspace's start button reads "Run in dashboard: *mode* (asks for
   confirmation)" or "… (not permitted)", and the triage panel's claimed-run link reads "Open
-  in the Run Explorer (unverified): Run *run id*".
+  in the Run Explorer (not verified): Run *run id*".
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says
   "Loading 2 linked runs…" and then "Loaded 1 of 2 linked runs; 1 could not be loaded." The
   per-run lines are not live regions of their own, so nothing is spoken twice.
@@ -3141,12 +3146,13 @@ address (`?tab=commands&cmdview=coverage&cov=cli`), so a filtered view can be sh
 you to copy. A form whose command a server can also run says so in its row: "Runs on a server started
 with --console-read (experimental)".
 
-**Run on the server (experimental).** Fourteen read commands can run on the server and show their result
+**Run on the server (experimental).** Twenty-five read commands can run on the server and show their result
 below the form: `nova label get`, `label list`, `label history`, `label status`, `prompt get`,
 `prompt history`, `prompt diff`, `annotate queue list`, `eval score config list`, `pricing show`,
-`session list`, `view list`, `consent verify` and `hitl context verify`. All other commands stay copy only.
-For the last two, pick a run in the **capsule** field or type its id: the field suggests the newest 200 runs
-the server lists, and the server takes no directory. When that list cannot be read, the form says so.
+`session list`, `view list`, `consent verify`, `hitl context verify`, `model chain verify`, `science lab verify`, `science receipt verify`, `embodied trajectory verify`, `science instrument show`, `science lab show`, `embodied odd show`, `embodied sim2real show`, `embodied sim2real verify`, `embodied teleop list`, `embodied timing show`.
+All other commands stay copy only. For a command that reads a run, pick the run in the **capsule** field or type
+its id: the field suggests the newest 200 runs the server lists, and the server takes no directory. When that list
+cannot be read, the form says so.
 
 - **When it is offered.** Only when the server was started with `nova serve --experimental --console-read`
   and lists the operation of that command in `GET /api/version`. Otherwise the form stays copy only, under
@@ -3165,7 +3171,7 @@ the server lists, and the server takes no directory. When that list cannot be re
 - **The result.** A list is a table, one record is a list of fields, and every result can be read as the
   raw JSON. `consent verify` and `hitl context verify` show **Passed**, **Failed** with the reason for each
   failed entry, or **Nothing to check**, then a table of the checked entries; a check that was not made
-  reads *unchecked*. The line above it gives the row count and the time. When the server cut a long list, the view
+  reads *unchecked*. `science lab verify` and `embodied trajectory verify` show **Passed** or **Failed** above their fields. The line above it gives the row count and the time. When the server cut a long list, the view
   says so. When the form changed after a run, the view says that the result is of the earlier values.
 - **When it does not work.** Each ending has its own words: refused by the token, nothing with that name,
   a value the server refused (with the server's reason), a result that is too large, a busy server, a
@@ -3544,7 +3550,9 @@ One panel runs three read-only analyses of a run's lineage in the browser. Nothi
 | **Blast radius** | a run, an entity, a direction, a greatest depth | what the entity affects, or what it comes from, as a list of kind and name; a search cut at its depth says so | `nova kg blast-radius` |
 
 - The panel shows the command line of the analysis, ready to copy. The panel takes a run id (or a capsule
-  folder inside the server's capsule directory); in a terminal the command takes the capsule folder.
+  folder inside the server's capsule directory). In a terminal the command takes the run id too, or a
+  capsule folder; it looks the id up in your own capsule store, so set `NOVAFABRIC_CAPSULE_DIR` when the
+  server reads another one.
 - The anomaly scan always learns what is normal from the run itself. `--baseline`, `--json` and `--output`
   are CLI only.
 - The panel reads the lineage of a capsule, not the KG store, so it stays usable when KuzuDB is not

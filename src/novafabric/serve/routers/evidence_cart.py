@@ -87,7 +87,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, FailFast, Field
 
 from novafabric import _paths as _nf_paths
-from novafabric._capsule_fs import CapsuleEntryError, CapsuleLinkError
+from novafabric._capsule_fs import CapsuleEntryError, CapsuleLinkError, resolve_capsule_root
 from novafabric._command_line import nova_command
 from novafabric._safe_path import fsync_dir, fsync_file
 from novafabric.retention.holds import HoldLocations
@@ -548,15 +548,20 @@ def build_evidence_cart_router(
         unique: list[Path] = []
         refs: dict[Path, str] = {}
         roots: dict[Path, str] = {}
+        seen: set[Path] = set()
         for item in resolved.items:
             found = dirs.get((item.kind, item.ref))
             if item.digest is None or found is None:
                 continue
             real = found.resolve()
-            if real not in roots:
+            if real not in seen:
+                seen.add(real)
+                # Keyed as the builder names it: a held directory keeps the path it was
+                # held by, which is not the real one when that path goes through a link.
+                key = resolve_capsule_root(found, operation="evidence cart")
                 unique.append(found)
-                refs[real] = item.ref
-                roots[real] = item.digest
+                refs[key] = item.ref
+                roots[key] = item.digest
         cart_id = body.cart_id or hashlib.sha256(
             json.dumps(
                 [list(i.identity()) for i in cart.items], separators=(",", ":")

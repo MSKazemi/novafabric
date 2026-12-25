@@ -51,6 +51,7 @@ from novafabric.server.errors import (
 )
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_run
+from novafabric.server.route_audit import audited, note
 from novafabric.server.schemas import (
     ATTACHMENT_HEADERS,
     BundleSummary,
@@ -139,6 +140,7 @@ def _discard_bundle(bundle_id: str) -> None:
         **error_responses(400, 401, 403, 404, 409, 413, 422),
     },
 )
+@audited("export_evidence", operation="POST /v0/evidence")
 async def export_evidence(
     body: dict[str, Any],
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
@@ -150,12 +152,14 @@ async def export_evidence(
         store = FilesystemCapsuleStore(capsule_dir)
     if keeps_capsules_locally(store):
         run_id, capsule_path, out_path = _export_paths(body, capsule_dir)
+        note(run_id=run_id)
         async with _one_build_of(run_id):
             return await _build_in_thread(body, run_id, capsule_path, out_path, auth)
     # Another store: the capsule is lent as a checked temporary copy (503 when the
     # store does not answer, 500 when what it holds fails a check), never read
     # from the local capsule directory.
     run_id, out_path = _export_names(body)
+    note(run_id=run_id)
     async with _one_build_of(run_id):
         try:
             lease = await lend_capsule(store, run_id)
@@ -288,6 +292,7 @@ def _export_bundle(
     with _BUNDLES_LOCK:
         meta = dict(_BUNDLES[bundle_id])
 
+    note(bundle_id=bundle_id)
     return _bundle_summary(meta, auth)
 
 

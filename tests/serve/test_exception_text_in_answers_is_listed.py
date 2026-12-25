@@ -108,6 +108,9 @@ REVIEWED: dict[str, str] = {
     "serve/app.py::validate_spec_endpoint::SpecValidationError": (
         "the validator's sentence about the submitted spec"
     ),
+    "serve/capsule_loader.py::load_capsule_manifest::CapsuleFileTooLargeError": (
+        "internal error; the YAMLError handler answers a fixed text"
+    ),
     "serve/capsule_loader.py::load_capsule_manifest::CapsuleEntryError": (
         "internal error; the YAMLError handler answers a fixed text"
     ),
@@ -185,7 +188,7 @@ REVIEWED: dict[str, str] = {
         "shown_text takes the server directory out"
     ),
     "serve/routers/saved_views.py::save_saved_view::HeldOutputError": (
-        "shown_record takes the server directory out and screens the hold's own words"
+        "shown_record takes the server directory out"
     ),
     "serve/routers/saved_views.py::save_saved_view::ViewError": (
         "shown_text takes the server directory out"

@@ -445,6 +445,7 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
     "checks the seal before it writes": (
         "capsule/comments.py:append_comment",
         "capture/schema_validation.py:write_back_verdicts",
+        "compliance/export/aibom.py:export_json",
         "cli/eval_interop.py:import_inspect_cmd",
         "energy/_attribution.py:write_receipts",
         "eval/dataset_provenance.py:write_facet",

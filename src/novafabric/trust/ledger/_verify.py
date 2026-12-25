@@ -71,7 +71,12 @@ from typing import TYPE_CHECKING, Any, Callable, TypeGuard
 
 import yaml
 
-from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    capsule_root_is_pinned,
+    list_capsule_dir_files,
+    read_file_held_to_pin,
+)
 from novafabric._oneline import visible
 from novafabric._safe_path import require_path_segment
 from novafabric.evidence.intoto import (
@@ -91,10 +96,12 @@ from novafabric.trust.ledger._anchor import (
     verify_attestation_lines,
 )
 from novafabric.trust.ledger._chain import (
+    LEDGER_DIRNAME,
     ChainTamperClass,
     verify_chain,
 )
 from novafabric.trust.ledger._checkpoint import (
+    CHECKPOINT_FILENAME,
     CHECKPOINT_PREDICATE_TYPE,
     checkpoint_path,
 )
@@ -184,14 +191,20 @@ _TAMPER_TO_EXIT = {
 
 
 def _load_checkpoint(capsule_dir: Path) -> dict[str, Any] | None:
-    path = checkpoint_path(capsule_dir)
-    if not path.exists():
-        return None
+    rel = f"{LEDGER_DIRNAME}/{CHECKPOINT_FILENAME}"
     try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
+        data = json.loads(read_file_held_to_pin(capsule_dir, rel, operation="ledger verify"))
+    except (OSError, ValueError):  # FileNotFoundError: no checkpoint
         return None
     return data if isinstance(data, dict) else None
+
+
+def _streams_present(capsule_dir: Path) -> list[str]:
+    """:func:`discover_jsonl_streams`, listed from the pinned directory when there is a pin."""
+    if not capsule_root_is_pinned(capsule_dir):
+        return discover_jsonl_streams(capsule_dir)
+    listed = list_capsule_dir_files(capsule_dir, ".", operation="ledger verify")
+    return [name.removesuffix(".jsonl") for name, _ in listed if name.endswith(".jsonl")]
 
 
 def _verify_streams(
@@ -616,7 +629,7 @@ def verify_ledger(
         exit=LedgerExit.OK,
         unanchored_streams=tuple(
             f"{name}.jsonl"
-            for name in discover_jsonl_streams(capsule_dir)
+            for name in _streams_present(capsule_dir)
             if name not in signed_streams
         ),
         merkle_inclusion=merkle_inclusion,

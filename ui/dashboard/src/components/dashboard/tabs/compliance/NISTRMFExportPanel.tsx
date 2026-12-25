@@ -88,7 +88,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
               className="text-sm font-mono font-bold"
               style={{ color: riskColor(result.risk_level) }}
             >
-              {result.overall_score !== null ? result.overall_score.toFixed(2) : 'n/a'}
+              {result.overall_score !== null ? result.overall_score.toFixed(2) : 'unknown'}
             </span>
             <span
               className="text-[10px] font-semibold px-1.5 py-0.5 rounded uppercase tracking-wider"

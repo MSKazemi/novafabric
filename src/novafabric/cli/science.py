@@ -39,6 +39,7 @@ import yaml
 from rich.console import Console
 
 from novafabric import _bounded_yaml
+from novafabric._capsule_fs import read_manifest_text
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
 from novafabric.cli._markup import safe as escape
 
@@ -106,7 +107,7 @@ def _write_manifest(capsule_dir: Path, updated: dict[str, Any], *, force_unseal:
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     path = capsule_dir / _MANIFEST_NAME
     try:
-        data = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = _bounded_yaml.safe_load(read_manifest_text(path))
     except (OSError, yaml.YAMLError) as exc:
         err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
@@ -239,6 +240,34 @@ def receipt_build(
     _boundary()
 
 
+def receipt_verification_of(manifest: dict[str, Any]) -> Any:
+    """What ``receipt verify`` checks for *manifest*; ``None`` when no receipt is recorded.
+
+    Raises ``pydantic.ValidationError`` or ``ScienceProvenanceError`` for a
+    block that is present and malformed.
+    """
+    from novafabric.science.reproducibility import (
+        check_receipt_block,
+        receipt_from_capsule,
+        science_root_from_capsule,
+        verify_receipt,
+    )
+
+    check_receipt_block(manifest)
+    receipt = receipt_from_capsule(manifest)
+    if receipt is None:
+        return None
+    return verify_receipt(receipt, science_root=science_root_from_capsule(manifest))
+
+
+def receipt_verify_record(result: Any) -> dict[str, Any]:
+    """The record ``receipt verify --json`` prints for *result*."""
+    if result is None:
+        return {"reproducibility_receipt": None}
+    record: dict[str, Any] = result.model_dump(mode="json")
+    return record
+
+
 @receipt_app.command("verify")
 def receipt_verify(
     capsule: Annotated[str, typer.Option("--capsule", help="Capsule directory or run id.")],
@@ -266,34 +295,26 @@ def receipt_verify(
     from pydantic import ValidationError
 
     from novafabric.science.provenance import ScienceProvenanceError
-    from novafabric.science.reproducibility import (
-        check_receipt_block,
-        receipt_from_capsule,
-        science_root_from_capsule,
-        verify_receipt,
-    )
 
     capsule_dir = _capsule_dir(capsule)
     manifest = _read_manifest(capsule_dir)
     try:
-        check_receipt_block(manifest)
-        receipt = receipt_from_capsule(manifest)
+        result = receipt_verification_of(manifest)
     except (ValidationError, ScienceProvenanceError) as exc:
         err_console.print(f"[red]Malformed reproducibility_receipt:[/red] {escape(exc)}")
         _boundary()
         raise typer.Exit(1) from exc
-    if receipt is None:
+    if result is None:
         if json_out:
-            print(json.dumps({"reproducibility_receipt": None}, indent=2))
+            print(json.dumps(receipt_verify_record(result), indent=2))
         else:
             console.print("No reproducibility_receipt in this capsule.")
             _boundary()
         raise typer.Exit(1)
 
-    result = verify_receipt(receipt, science_root=science_root_from_capsule(manifest))
     failed = not result.ok or (strict and not result.complete)
     if json_out:
-        print(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
+        print(json.dumps(receipt_verify_record(result), indent=2, sort_keys=True))
         raise typer.Exit(1 if failed else 0)
 
     mark = "[green]ok[/green]" if result.sealed_into_root else "[red]MISMATCH[/red]"
@@ -339,6 +360,27 @@ def _instrument_rows(lab: Any) -> list[dict[str, Any]]:
     return [r.model_dump(mode="json", exclude_none=True) for r in lab.instruments]
 
 
+def lab_show_record(lab: Any) -> dict[str, Any]:
+    """The record ``lab show --json`` prints for *lab* (``None``: nothing recorded)."""
+    body: dict[str, Any] = {
+        "lab_experiment": None,
+        "instrument_provenance": [],
+        "controls_lab": False,
+        "reads_telemetry": False,
+    }
+    if lab is not None:
+        if lab.experiment is not None:
+            body["lab_experiment"] = lab.experiment.model_dump(mode="json", exclude_none=True)
+        body["instrument_provenance"] = _instrument_rows(lab)
+    return body
+
+
+def instrument_show_record(lab: Any) -> dict[str, Any]:
+    """The record ``instrument show --json`` prints for *lab* (``None``: nothing recorded)."""
+    rows = _instrument_rows(lab) if lab is not None else []
+    return {"instrument_provenance": rows, "reads_telemetry": False}
+
+
 @lab_app.command("show")
 def lab_show(
     capsule: Annotated[str, typer.Option("--capsule", help="Capsule directory or run id.")],
@@ -356,17 +398,7 @@ def lab_show(
     """
     lab = _load_lab(_read_manifest(_capsule_dir(capsule)))
     if json_out:
-        body: dict[str, Any] = {
-            "lab_experiment": None,
-            "instrument_provenance": [],
-            "controls_lab": False,
-            "reads_telemetry": False,
-        }
-        if lab is not None:
-            if lab.experiment is not None:
-                body["lab_experiment"] = lab.experiment.model_dump(mode="json", exclude_none=True)
-            body["instrument_provenance"] = _instrument_rows(lab)
-        print(json.dumps(body, indent=2, sort_keys=True))
+        print(json.dumps(lab_show_record(lab), indent=2, sort_keys=True))
         raise typer.Exit(0)
     if lab is None or lab.experiment is None:
         console.print("No lab_experiment in this capsule.")
@@ -383,6 +415,24 @@ def lab_show(
     if lab is not None and lab.instruments:
         console.print(f"instruments recorded: {len(lab.instruments)}")
     _lab_boundary()
+
+
+def lab_verification_of(manifest: dict[str, Any], lab: Any) -> Any:
+    """What ``lab verify`` checks for *lab*; ``None`` when no experiment is declared."""
+    from novafabric.science.lab import verify_lab
+
+    if lab is None or lab.experiment is None:
+        return None
+    return verify_lab(lab, capsule=manifest)
+
+
+def lab_verify_record(result: Any) -> dict[str, Any]:
+    """The record ``lab verify --json`` prints for *result*."""
+    if result is None:
+        return {"lab_experiment": None, "verdict": None}
+    record: dict[str, Any] = result.model_dump(mode="json")
+    record["ok"] = result.ok
+    return record
 
 
 @lab_app.command("verify")
@@ -406,23 +456,18 @@ def lab_verify(
       nova science lab verify --capsule runs/run_1
       nova science lab verify --capsule run_1 --json
     """
-    from novafabric.science.lab import verify_lab
-
     manifest = _read_manifest(_capsule_dir(capsule))
-    lab = _load_lab(manifest)
-    if lab is None or lab.experiment is None:
+    result = lab_verification_of(manifest, _load_lab(manifest))
+    if result is None:
         if json_out:
-            print(json.dumps({"lab_experiment": None, "verdict": None}, indent=2))
+            print(json.dumps(lab_verify_record(result), indent=2))
         else:
             console.print("No lab_experiment in this capsule.")
             _lab_boundary()
         raise typer.Exit(1)
 
-    result = verify_lab(lab, capsule=manifest)
     if json_out:
-        body = result.model_dump(mode="json")
-        body["ok"] = result.ok
-        print(json.dumps(body, indent=2, sort_keys=True))
+        print(json.dumps(lab_verify_record(result), indent=2, sort_keys=True))
         raise typer.Exit(0 if result.ok else 1)
 
     def _mark(flag: bool | None) -> str:
@@ -481,8 +526,7 @@ def instrument_show(
     lab = _load_lab(_read_manifest(_capsule_dir(capsule)))
     rows = _instrument_rows(lab) if lab is not None else []
     if json_out:
-        body = {"instrument_provenance": rows, "reads_telemetry": False}
-        print(json.dumps(body, indent=2, sort_keys=True))
+        print(json.dumps(instrument_show_record(lab), indent=2, sort_keys=True))
         raise typer.Exit(0)
     if not rows:
         console.print("No instrument_provenance in this capsule.")

@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
+from novafabric.serve.mutation_audit import unrecorded
+from novafabric.server import route_audit
 from novafabric.server.challenge import bearer_challenge
 from novafabric.server.config import ServerConfig
 from novafabric.server.errors import NotFoundError, error_response
@@ -265,17 +267,24 @@ async def assertion_consumer_service(request: Request) -> Response:
 
     if parsed.in_response_to:
         pending.discard(parsed.in_response_to)
-    del subject, roles  # resolved and validated; nothing can carry them yet
+    recorded = route_audit.write(
+        "saml_sign_in",
+        operation="POST /v0/auth/saml/acs",
+        actor=subject,
+        args={"subject": subject, "roles": roles},
+        error="saml_session_unavailable",
+    )
 
     # The assertion verified, but no credential this server issues for it is
     # accepted by any auth path: the HS256 demo token it once returned was
     # refused in every mode, so "200 + access_token" was a login that could not
     # authenticate a request (review server-12). Say so until a session
     # credential exists (ADR-0138).
-    return error_response(
+    answer = error_response(
         501,
         "saml_session_unavailable",
         "The SAML assertion verified, but this server cannot yet issue a session "
         "for a SAML login. Authenticate with OIDC, an API key or an offline token.",
         {"assertion_verified": True},
     )
+    return answer if recorded else unrecorded(answer)

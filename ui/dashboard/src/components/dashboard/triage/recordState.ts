@@ -5,13 +5,13 @@
  *   `closed` is the end state. Closed is not "resolved": a wrongly opened incident is closed too.
  * - `GET /api/alerts/recent` returns no lifecycle field: it records that an alert was raised and how
  *   its delivery went. Whether the condition is active or resolved is unknown.
- * - `stale` and `incomplete` are about the read, not the record: rows kept from an earlier read,
+ * - `stale` and `partial` are about the read, not the record: rows kept from an earlier read,
  *   and a list the server did not prove it returned in full.
  */
 import type { IncidentView } from '../../../lib/api';
 
 export type RecordState = 'active' | 'closed' | 'unknown' | 'stale';
-export type DataState = 'stale' | 'incomplete';
+export type DataState = 'stale' | 'partial';
 
 /** A status this build does not know is `unknown`, never active. */
 export function incidentState(status: string | null | undefined): RecordState {

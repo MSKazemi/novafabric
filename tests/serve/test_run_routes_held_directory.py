@@ -7,9 +7,14 @@ reach the caller.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
+import os
 import re
 import shutil
+import sys
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -21,15 +26,26 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric import _capsule_fs  # noqa: E402
 from novafabric._capsule_fs import (  # noqa: E402
     CapsuleRootChangedError,
     capsule_root_pin_scope,
+    list_capsule,
     list_capsule_dir_files,
     pin_capsule_root,
+    read_capsule_file,
 )
+from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
+from novafabric.compliance.export import _seal_guard, ro_crate  # noqa: E402
+from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: E402
+from novafabric.evidence.bundle import EvidenceBundleBuilder  # noqa: E402
+from novafabric.kg.spkg import provo_mapping  # noqa: E402
+from novafabric.lineage import _importer  # noqa: E402
 from novafabric.serve import app as serve_app  # noqa: E402
 from novafabric.serve import capsule_access  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.serve.seal_listing import SealListing  # noqa: E402
+from novafabric.trust.ledger import _chain, _verify  # noqa: E402
 
 TOKEN = "t" * 32
 RUN = "01HZZZZZZZZZZZZZZZZZZZZZZA"
@@ -204,3 +220,318 @@ def test_a_linked_subdirectory_is_not_listed(tmp_path: Path) -> None:
 def test_a_run_outside_a_request_is_not_held(tmp_path: Path) -> None:
     run = _capsule(tmp_path / "run")
     assert capsule_access.hold_capsule(run) == run
+
+
+def _pin(run: Path) -> None:
+    found = run.lstat()
+    pin_capsule_root(run, (found.st_dev, found.st_ino))
+
+
+def _undo(run: Path) -> None:
+    run.unlink()
+    run.with_name("moved").rename(run)
+
+
+def test_a_pinned_capsule_is_not_listed_after_a_swap(tmp_path: Path) -> None:
+    run = _capsule(tmp_path / "run")
+    outside = _capsule(tmp_path / "outside", SECRET)
+    with capsule_root_pin_scope() as refusals:
+        _pin(run)
+        _swap(run, outside)
+        with pytest.raises(CapsuleRootChangedError):
+            list_capsule(run, operation="test")
+        assert refusals
+
+
+def test_a_listing_of_a_pinned_capsule_stays_under_the_pin(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    run = _capsule(store / "run")
+    outside = _capsule(tmp_path / "outside", SECRET)
+    linked = tmp_path / "linked-store"  # the capsule directory itself may be a link
+    linked.symlink_to(store, target_is_directory=True)
+    with capsule_root_pin_scope():
+        _pin(linked / "run")
+        listing = list_capsule(linked / "run", operation="test")
+        _swap(run, outside)
+        with pytest.raises(CapsuleRootChangedError):
+            read_capsule_file(listing.root, "trace.jsonl", operation="test")
+
+
+def test_a_pinned_listing_names_only_what_the_pinned_directory_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _capsule(tmp_path / "run")
+    outside = _capsule(tmp_path / "outside", SECRET)
+
+    def swapping(walk: Any) -> Any:
+        def walked(*args: Any, **kwargs: Any) -> Any:
+            if not run.is_symlink():
+                _swap(run, outside)  # as the walk of the checked directory starts
+            yield from walk(*args, **kwargs)
+
+        return walked
+
+    with capsule_root_pin_scope():
+        _pin(run)
+        for name in ("walk", "fwalk"):
+            monkeypatch.setattr(os, name, swapping(getattr(os, name)))
+        listing = list_capsule(run, operation="test")
+    assert listing.files == ("capsule.yaml", "inputs/inside.txt", "trace.jsonl")
+
+
+def test_a_sealed_view_copies_nothing_through_a_swapped_run(tmp_path: Path) -> None:
+    run = _capsule(tmp_path / "run")
+    outside = _capsule(tmp_path / "outside", SECRET)
+    with capsule_root_pin_scope():
+        _pin(run)
+        _swap(run, outside)
+        with pytest.raises(CapsuleRootChangedError), _seal_guard._without(run, ["trace.jsonl"]):
+            pass
+
+
+def test_a_ledger_chain_is_not_read_through_a_swapped_run(tmp_path: Path) -> None:
+    run = _capsule(tmp_path / "run")
+    outside = _capsule(tmp_path / "outside", SECRET)
+    _chain.write_chain(run, "trace")
+    _chain.write_chain(outside, "trace")
+    with capsule_root_pin_scope():
+        _pin(run)
+        assert _chain.verify_chain(run, "trace").ok
+        _swap(run, outside)
+        with pytest.raises(CapsuleRootChangedError):
+            _chain.verify_chain(run, "trace")
+        with pytest.raises(CapsuleRootChangedError):
+            _chain.build_chain(run, "trace")
+
+
+# ---------- routes ----------
+
+
+def _captured(home: Path, tmp_path: Path) -> tuple[Path, Path]:
+    """A captured run, and a copy of it outside that also holds the marker."""
+    cap = CaptureOrchestrator(base_dir=home / "capsules").run(
+        command=[sys.executable, "-c", "pass"]
+    )
+    run = Path(cap.capsule_dir)
+    outside = tmp_path / "outside"
+    shutil.copytree(run, outside)
+    (outside / "inputs").mkdir(exist_ok=True)
+    (outside / "inputs" / f"{SECRET}.txt").write_text(SECRET, encoding="utf-8")
+    (outside / f"{SECRET}.txt").write_text(SECRET, encoding="utf-8")
+    return run, outside
+
+
+def _swapped_while_listed(
+    monkeypatch: pytest.MonkeyPatch, run: Path, outside: Path, *, undo: bool
+) -> None:
+    """Swap just before an export lists the run; with *undo*, put it back at the end."""
+    real = _capsule_fs.list_capsule
+
+    def swapping(root: Path, **kwargs: Any) -> Any:
+        if Path(root) == run and not run.is_symlink():
+            _swap(run, outside)
+        return real(root, **kwargs)
+
+    monkeypatch.setattr(_capsule_fs, "list_capsule", swapping)
+    if not undo:
+        return
+    real_rocrate, real_build = ro_crate.export_ro_crate, EvidenceBundleBuilder.build
+
+    def rocrate(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return real_rocrate(*args, **kwargs)
+        finally:
+            if run.is_symlink():
+                _undo(run)
+
+    def build(self: EvidenceBundleBuilder) -> Path:
+        try:
+            return real_build(self)
+        finally:
+            if run.is_symlink():
+                _undo(run)
+
+    monkeypatch.setattr(ro_crate, "export_ro_crate", rocrate)
+    monkeypatch.setattr(EvidenceBundleBuilder, "build", build)
+
+
+def _bundle_files(home: Path) -> list[str]:
+    folder = home / "nova" / "evidence"
+    return sorted(p.name for p in folder.rglob("*") if p.is_file() and ".zip" in p.name)
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_an_ro_crate_export_packs_nothing_from_a_swapped_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, undo: bool
+) -> None:
+    client = _client(home)
+    run, outside = _captured(home, tmp_path)
+    _swapped_while_listed(monkeypatch, run, outside, undo=undo)
+    response = client.post("/api/compliance/export/rocrate", json={"run_id": run.name})
+    packed = ""
+    if response.status_code == 200:
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(response.json()["zip_base64"]))) as zf:
+            packed = " ".join(zf.namelist())
+    assert response.status_code == 409, f"{response.status_code} {packed}"
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_an_evidence_export_leaves_no_bundle_of_a_swapped_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, undo: bool
+) -> None:
+    client = _client(home)
+    run, outside = _captured(home, tmp_path)
+    _swapped_while_listed(monkeypatch, run, outside, undo=undo)
+    response = client.post(f"/api/evidence/{run.name}", json={"confirmed": True})
+    assert response.status_code == 409, response.text
+    assert _bundle_files(home) == []
+
+
+def test_an_evidence_bundle_is_not_published_after_the_run_was_swapped(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    run, outside = _captured(home, tmp_path)
+    real = EvidenceBundleBuilder._stage_schemas  # after the capsule was copied
+
+    def swapping(self: EvidenceBundleBuilder, staging: Path) -> None:
+        _swap(run, outside)
+        real(self, staging)
+
+    monkeypatch.setattr(EvidenceBundleBuilder, "_stage_schemas", swapping)
+    response = client.post(f"/api/evidence/{run.name}", json={"confirmed": True})
+    assert response.status_code == 409, response.text
+    assert _bundle_files(home) == []
+
+
+def test_an_unchanged_run_is_still_exported(home: Path, tmp_path: Path) -> None:
+    client = _client(home)
+    run, _ = _captured(home, tmp_path)
+    crate = client.post("/api/compliance/export/rocrate", json={"run_id": run.name})
+    assert crate.status_code == 200, crate.text
+    bundle = client.post(f"/api/evidence/{run.name}", json={"confirmed": True})
+    assert bundle.status_code == 200, bundle.text
+    assert _bundle_files(home) == [f"{run.name}.zip"]
+
+
+def test_a_ledger_verdict_is_not_read_from_a_swapped_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    (outside / ".ledger").mkdir()
+    head = {"stream": SECRET, "head_link_hash": "x", "record_count": 1}
+    (outside / ".ledger" / "checkpoint.json").write_text(
+        json.dumps({"streams": [head]}), encoding="utf-8"
+    )
+    real = _verify.verify_ledger
+
+    def swapped_for_the_read(*args: Any, **kwargs: Any) -> Any:
+        _swap(run, outside)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            _undo(run)
+
+    monkeypatch.setattr(_verify, "verify_ledger", swapped_for_the_read)
+    response = client.get(f"/api/runs/{RUN}/ledger")
+    assert response.status_code == 409, response.text
+    assert SECRET not in response.text
+
+
+@pytest.mark.parametrize("body", [{"run_id": RUN}, {"all": True}])
+def test_an_aibom_is_not_written_into_a_directory_swapped_in(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
+) -> None:
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    real = AIBOMExporter.build_aibom
+
+    def swapping(self: AIBOMExporter, capsule_dir: Path) -> Any:
+        document = real(self, capsule_dir)
+        _swap(run, outside)  # after the hold checks, before the write
+        return document
+
+    monkeypatch.setattr(AIBOMExporter, "build_aibom", swapping)
+    response = client.post("/api/aibom/generate", json=body)
+    assert response.status_code == 409, response.text
+    assert not (outside / "aibom.json").exists()
+
+
+@pytest.mark.parametrize("body", [{"run_id": RUN}, {"all": True}])
+def test_an_aibom_is_written_into_an_unchanged_run(home: Path, body: dict[str, Any]) -> None:
+    client = _client(home)
+    run = _capsule(home / "capsules" / RUN)
+    response = client.post("/api/aibom/generate", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["written"] == 1, response.text
+    assert json.loads((run / "aibom.json").read_text(encoding="utf-8"))["bomFormat"]
+
+
+def test_the_seal_verdict_of_the_run_lineage_is_of_the_held_run(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    real = _seal_guard.broken_seal
+
+    def swapping(capsule_dir: Path, **kwargs: Any) -> Any:
+        _swap(run, outside)
+        return real(capsule_dir, **kwargs)
+
+    monkeypatch.setattr(_seal_guard, "broken_seal", swapping)
+    response = client.get(f"/api/runs/{RUN}/run-lineage")
+    assert response.status_code == 409, response.text
+
+
+def test_the_runs_an_edge_came_from_are_held_for_their_seal_verdict(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    _capsule(home / "capsules" / RUN)
+    child = _capsule(home / "capsules" / "01HZZZZZZZZZZZZZZZZZZZZZZB")
+    outside = _capsule(tmp_path / "outside", SECRET)
+    edge = {"source_run_id": RUN, "target_run_id": child.name, "edge_type": "contains"}
+    (child / "lineage.jsonl").write_text(json.dumps(edge) + "\n", encoding="utf-8")
+    real = SealListing.flag
+
+    def swapping(self: SealListing, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        _swap(child, outside)
+        return real(self, rows)
+
+    monkeypatch.setattr(SealListing, "flag", swapping)
+    response = client.get(f"/api/runs/{RUN}/run-lineage")
+    assert response.status_code == 409, response.text
+
+
+@pytest.mark.parametrize(
+    ("url", "body", "module", "name"),
+    [
+        ("/api/kg/detect", {"capsule_path": "{path}"}, provo_mapping, "read_lineage_edges"),
+        ("/api/lineage/import", {"capsule_path": RUN}, _importer, "index_capsule_lineage"),
+    ],
+)
+def test_a_run_named_by_capsule_path_is_held(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    body: dict[str, str],
+    module: Any,
+    name: str,
+) -> None:
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    real = getattr(module, name)
+    swapped: list[bool] = []
+
+    def swapping(*args: Any, **kwargs: Any) -> Any:
+        _swap(run, outside)
+        swapped.append(True)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, swapping)
+    body = {key: value.replace("{path}", str(run)) for key, value in body.items()}
+    response = client.post(url, json=body)
+    assert swapped, response.text
+    assert response.status_code == 409, response.text

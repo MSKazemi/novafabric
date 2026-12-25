@@ -140,7 +140,7 @@ export default function OpenIncidentFromAlert({
       <h4 id={headingId} className={sectionTitle}>Open an incident</h4>
       <p className="mb-2 text-[var(--color-text-muted)]">
         If this alert is a serious incident, record it: the form opens with
-        {claimedRun ? ' the claimed run prefilled (unverified — keep it only if you have checked it)' : ' no run prefilled (the alert names none)'}.
+        {claimedRun ? ' the claimed run prefilled (not verified — keep it only if you have checked it)' : ' no run prefilled (the alert names none)'}.
         This changes an incident record and is written to the dashboard audit log. Acknowledging, silencing or
         assigning the alert itself is done in your alert receiver, not here.
       </p>

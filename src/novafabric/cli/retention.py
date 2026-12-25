@@ -883,8 +883,9 @@ def apply_cmd(
     legal hold placed with `nova hold` or through `POST /api/holds` holds every
     item. A lock or hold of any other registry also stops every purge and
     crypto-shred it covers. Both are read again right before each action, and so
-    is, before a key is destroyed, any capsule that has arrived. The policy and
-    new seals are not read again for a crypto-shred that is under way.
+    is, before a key is destroyed, any capsule whose directory is new or
+    replaced, or had a file added, removed or replaced. The policy, new seals and
+    a file written in place are not read again for a crypto-shred under way.
     Idempotent and fail-safe: re-runs are no-ops; a per-item failure is
     recorded `error` and the sweep continues.
 

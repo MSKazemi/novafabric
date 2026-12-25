@@ -2092,16 +2092,27 @@ info:
     backup_status: GET /api/infra/backups
     console_read_annotate_queue_list: POST /api/console/read/annotate-queue-list
     console_read_consent_verify: POST /api/console/read/consent-verify
+    console_read_embodied_odd_show: POST /api/console/read/embodied-odd-show
+    console_read_embodied_sim2real_show: POST /api/console/read/embodied-sim2real-show
+    console_read_embodied_sim2real_verify: POST /api/console/read/embodied-sim2real-verify
+    console_read_embodied_teleop_list: POST /api/console/read/embodied-teleop-list
+    console_read_embodied_timing_show: POST /api/console/read/embodied-timing-show
+    console_read_embodied_trajectory_verify: POST /api/console/read/embodied-trajectory-verify
     console_read_eval_score_config_list: POST /api/console/read/eval-score-config-list
     console_read_hitl_context_verify: POST /api/console/read/hitl-context-verify
     console_read_label_get: POST /api/console/read/label-get
     console_read_label_history: POST /api/console/read/label-history
     console_read_label_list: POST /api/console/read/label-list
     console_read_label_status: POST /api/console/read/label-status
+    console_read_model_chain_verify: POST /api/console/read/model-chain-verify
     console_read_pricing_show: POST /api/console/read/pricing-show
     console_read_prompt_diff: POST /api/console/read/prompt-diff
     console_read_prompt_get: POST /api/console/read/prompt-get
     console_read_prompt_history: POST /api/console/read/prompt-history
+    console_read_science_instrument_show: POST /api/console/read/science-instrument-show
+    console_read_science_lab_show: POST /api/console/read/science-lab-show
+    console_read_science_lab_verify: POST /api/console/read/science-lab-verify
+    console_read_science_receipt_verify: POST /api/console/read/science-receipt-verify
     console_read_session_list: POST /api/console/read/session-list
     console_read_view_list: POST /api/console/read/view-list
     cost_analysis: POST /api/cost/attribute

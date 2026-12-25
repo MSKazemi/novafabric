@@ -69,9 +69,9 @@ def _ids(stream: str) -> list[str]:
 
 def test_a_client_that_echoes_the_last_id_gets_only_what_it_missed(events: Any) -> None:
     whole = events()
-    assert _ids(whole) == ["0", "1", "2"]
+    assert _ids(whole) == ["0", "1", "2", "end"]
     assert whole.endswith(f'data: {{"event": "cancelled", "replay_id": "{REPLAY}"}}\n\n')
-    assert _ids(events(header="0")) == ["1", "2"]
+    assert _ids(events(header="0")) == ["1", "2", "end"]
 
 
 def test_a_client_that_has_every_event_is_told_to_stop(
@@ -81,7 +81,10 @@ def test_a_client_that_has_every_event_is_told_to_stop(
     assert events(header="2", status=204) == ""
     assert events(query="2", status=204) == ""
 
-    final = f'data: {{"event": "cancelled", "replay_id": "{REPLAY}"}}\n\n'
+    assert events(header="end", status=204) == ""
+    assert events(header="end", query="0", status=204) == ""
+
+    final = f'id: end\ndata: {{"event": "cancelled", "replay_id": "{REPLAY}"}}\n\n'
     # Its job has ended, but its thread may still log an event.
     monkeypatch.setattr(replays, "_FINISHED", deque())
     assert events(header="2") == final
@@ -91,15 +94,79 @@ def test_a_client_that_has_every_event_is_told_to_stop(
     assert events(header="2") == final
 
 
+def _follow(client: TestClient, replay_id: str, last_id: str | None) -> list[str]:
+    """The streams a standard client is sent: it reconnects with the last id it saw, until 204."""
+    streams: list[str] = []
+    for _ in range(4):
+        headers = {} if last_id is None else {"Last-Event-ID": last_id}
+        answer = client.get(f"/v0/replays/{replay_id}/events", headers=headers)
+        if answer.status_code == 204:
+            return streams
+        assert answer.status_code == 200
+        streams.append(answer.text)
+        for line in answer.text.splitlines():
+            if line.startswith("id: "):
+                last_id = line[4:]
+    raise AssertionError(f"still reconnecting after {streams}")
+
+
+def _ended_replay(status: str) -> str:
+    """A stored replay that ended as *status*, with no event log in this process."""
+    store = replays._jobs()
+    replay_id = f"ended-{status}"
+    store.enqueue("replay", {"run_id": "run-1", "mode": "dry_run"}, job_id=replay_id)
+    if status == "cancelled":
+        store.cancel(replay_id)
+    else:
+        assert store.claim_job(replay_id, "gone-worker", lease_seconds=60) is not None
+        if status == "completed":
+            store.finish(replay_id, "gone-worker", {})
+        else:
+            store.fail(replay_id, "gone-worker", "replay failed")
+    return replay_id
+
+
+@pytest.fixture()
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_JOBS_DB", str(tmp_path / "jobs.db"))
+    config = ServerConfig(local_token=LOCAL, db_path=str(tmp_path / "registry.db"))
+    return TestClient(create_app(config), headers={"Authorization": f"Bearer {LOCAL}"})
+
+
+@pytest.mark.parametrize("last_id", [None, "2", "abc"])
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_a_replay_with_no_event_log_is_sent_its_final_state_once(
+    server: TestClient, status: str, last_id: str | None
+) -> None:
+    """After a restart, or on another worker. "2" may be an id from before it."""
+    replay_id = _ended_replay(status)
+
+    streams = _follow(server, replay_id, last_id)
+
+    assert len(streams) == 1
+    assert f'data: {{"event": "{status}", "replay_id": "{replay_id}"}}\n\n' in streams[0]
+
+
+def test_an_ended_replay_whose_runner_still_works_is_not_followed_again(
+    server: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled replay's thread runs on, so its log is not retired yet."""
+    replay_id = _ended_replay("cancelled")
+    monkeypatch.setitem(replays._EVENTS, replay_id, [{"event": "progress"}])
+
+    assert len(_follow(server, replay_id, None)) == 1
+
+
 def test_the_query_parameter_wins_over_the_header(events: Any) -> None:
-    assert _ids(events(query="1")) == ["2"]
-    assert _ids(events(header="2", query="0")) == ["1", "2"]
+    assert _ids(events(query="1")) == ["2", "end"]
+    assert _ids(events(header="2", query="0")) == ["1", "2", "end"]
 
 
 @pytest.mark.parametrize("unknown", ["3", "-2", "abc", "", "1_0", "9" * 5000])
 def test_an_id_this_stream_did_not_send_starts_it_again(events: Any, unknown: str) -> None:
-    assert _ids(events(header=unknown)) == ["0", "1", "2"]
-    assert _ids(events(query=unknown)) == ["0", "1", "2"]
+    assert _ids(events(header=unknown)) == ["0", "1", "2", "end"]
+    assert _ids(events(query=unknown)) == ["0", "1", "2", "end"]
 
 
 def test_only_a_plain_number_is_an_event_id() -> None:

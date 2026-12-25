@@ -206,11 +206,11 @@ export default function FilterBar({
         <div className="space-y-1">
           <p className="text-[10px] text-[var(--color-text-muted)]" data-testid="filter-summary">
             {result.items.length} of {result.matched} {SCOPE_LABEL[result.scope]}
-            {result.truncated && ' — list truncated, narrow the filter to see the rest'}
+            {result.truncated && ' — partial list, narrow the filter to see the rest'}
           </p>
           {!result.complete && result.incomplete_reasons.length > 0 && (
             <div role="note" className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_40%,transparent)] bg-[var(--color-pending-tint)] px-2 py-1 text-[10px] text-[var(--color-text-muted)]">
-              <p className="font-medium">This result may be incomplete:</p>
+              <p className="font-medium">This result may be partial:</p>
               <ul className="list-disc pl-4">
                 {result.incomplete_reasons.slice(0, 5).map(r => <li key={r}>{r}</li>)}
                 {result.incomplete_reasons.length > 5 && (

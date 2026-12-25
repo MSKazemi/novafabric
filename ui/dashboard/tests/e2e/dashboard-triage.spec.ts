@@ -28,7 +28,7 @@ const ALERTS = {
   ],
 };
 
-test('alert triage targets the failed capsule, labels the claimed run unverified, posts nothing', async ({ page }) => {
+test('alert triage targets the failed capsule, labels the claimed run not verified, posts nothing', async ({ page }) => {
   await mockApi(page, { '/api/alerts/recent': { body: ALERTS } });
   await gotoDashboard(page, 'tab=alerts');
   await expect(page.getByRole('button', { name: 'Triage alert ops.seal.verify_failed about capsule:3f2a' })).toBeVisible();
@@ -48,10 +48,10 @@ test('alert triage targets the failed capsule, labels the claimed run unverified
   await expect(panel.getByText('/capsules/3f2a', { exact: true })).toBeVisible();
   await expect(panel.getByText('nova verify /capsules/3f2a --json')).toBeVisible();
   await expect(panel.getByText('model-calls.jsonl', { exact: true })).toBeVisible();
-  const claim = panel.getByRole('note', { name: 'Unverified run claim' });
+  const claim = panel.getByRole('note', { name: 'Run claim, not verified' });
   await expect(claim).toContainText('does not vouch for');
   await expect(claim.getByRole('link')).toHaveCount(0);
-  await expect(panel.getByRole('link', { name: /^Open in the Run Explorer \(unverified\): Run run-001$/ })).toHaveAttribute(
+  await expect(panel.getByRole('link', { name: /^Open in the Run Explorer \(not verified\): Run run-001$/ })).toHaveAttribute(
     'href', /\?tab=runs&run=run-001$/,
   );
 
@@ -80,7 +80,7 @@ test('a run of another tenant behind an alert is reported refused, never not-fou
   await gotoDashboard(page, 'tab=alerts');
   await page.getByRole('button', { name: 'Triage alert ops.seal.verify_failed about capsule:3f2a' }).click();
   const panel = page.getByRole('dialog', { name: /Triage — ops.seal.verify_failed/ });
-  await panel.getByRole('link', { name: 'Open in the Run Explorer (unverified): Run run-001', exact: true }).click();
+  await panel.getByRole('link', { name: 'Open in the Run Explorer (not verified): Run run-001', exact: true }).click();
 
   await expect.poll(() => new URL(page.url()).searchParams.get('run')).toBe('run-001');
   const refusal = page.getByRole('alert').filter({ hasText: 'Refused: run detail' });

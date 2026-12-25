@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 
 from novafabric._sqlite_util import add_column_if_missing
 from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
+from novafabric.serve import audit as serve_audit
 
 if TYPE_CHECKING:
     # Annotation only. novafabric.server.auth imports PyJWT, which ships with the
@@ -270,12 +271,17 @@ def _audit(
     from novafabric.audit import AuditEventType, AuditLog, _paths
 
     path = audit_log_path or _paths.resolve_audit_log_path()
-    AuditLog(path).append(
-        event_type=AuditEventType(event_type_value),
-        actor=actor,
-        resource_id=key_id,
-        details=details,
-    )
+    try:
+        AuditLog(path).append(
+            event_type=AuditEventType(event_type_value),
+            actor=actor,
+            resource_id=key_id,
+            details=details,
+        )
+    except Exception as exc:
+        # A server route answers for the change it already made; anyone else gets the error.
+        if not serve_audit.note_lost(event_type_value, exc):
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -680,6 +686,39 @@ def revoke_key(
 
     _audit("api_key.revoke", actor, key_id, {}, audit_log_path)
     logger.info("Revoked API key %s", key_id)
+
+
+def undo_rotation(
+    key_id: str,
+    successor_id: str,
+    *,
+    actor: str,
+    db_path: Path | None = None,
+    audit_log_path: Path | None = None,
+) -> None:
+    """Revoke *successor_id* and give *key_id* back its state from before the rotation.
+
+    For a rotation whose successor was never handed out. In one transaction: the old key
+    must not be left expiring for a successor that nobody holds.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    conn = _get_conn(db_path)
+    try:
+        conn.execute(
+            "UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE key_id = ?",
+            (now, successor_id),
+        )
+        conn.execute(
+            "UPDATE api_keys SET rotated_to = NULL, rotate_expires_at = NULL "
+            "WHERE key_id = ? AND rotated_to = ?",
+            (key_id, successor_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    _audit("api_key.revoke", actor, successor_id, {"rotation_undone": key_id}, audit_log_path)
+    logger.info("Undid the rotation of API key %s", key_id)
 
 
 def _already_rotated(key_id: str, successor_id: str | None) -> str:

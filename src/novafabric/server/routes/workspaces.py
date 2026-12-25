@@ -29,6 +29,7 @@ from novafabric.server.resource_schemas import (
     WorkspaceListResponse,
     WorkspaceResponse,
 )
+from novafabric.server.route_audit import audited
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
@@ -73,6 +74,7 @@ def _actor_fp(auth: AuthContext) -> str:
 
 
 @router.post("", status_code=201, responses=answers(201, WorkspaceCreated, 404, 409))
+@audited("create_workspace")
 async def create_workspace(
     body: CreateWorkspaceRequest,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -134,6 +136,7 @@ async def get_workspace(
 
 
 @router.delete("/{ws_id}", responses=answers(200, DeletedById, 404, 409))
+@audited("delete_workspace")
 async def delete_workspace(
     ws_id: str,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -162,6 +165,7 @@ async def delete_workspace(
     dependencies=[Depends(require_step_up("role.assign"))],
     responses=answers(201, MembershipGranted, 404),
 )
+@audited("grant_membership")
 async def grant_membership(
     ws_id: str,
     body: MembershipRequest,
@@ -197,6 +201,7 @@ async def grant_membership(
     dependencies=[Depends(require_step_up("role.revoke"))],
     responses=answers(200, MembershipRevoked, 404),
 )
+@audited("revoke_membership", takes_access_away=True)
 async def revoke_membership(
     ws_id: str,
     principal: str,

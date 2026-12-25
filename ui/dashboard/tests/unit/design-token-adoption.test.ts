@@ -88,6 +88,10 @@ function colourFunctions(src: string): string[] {
   );
 }
 
+function walkAll(dir: string): string[] {
+  return readdirSync(dir).map((name) => join(dir, name)).filter((p) => !statSync(p).isDirectory());
+}
+
 function countPerFile(find: (src: string) => string[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const f of FILES) {
@@ -285,6 +289,61 @@ describe('design token adoption: type floor', () => {
 
   it('keeps sub-floor font sizes at or below their per-file baseline', () => {
     expect(below, 'use text-2xs (or larger); lower this table when a file is migrated').toEqual(SUB_FLOOR_BASELINE);
+  });
+});
+
+/**
+ * A token nothing reads is removed, not kept for later. A token is read by `var(--x)`, by the
+ * Tailwind 4 short form `(--x)`, by its name as a string (a `var()` built at run time), or by the
+ * utility class Tailwind makes of it (`rounded-md`; a bare `rounded` reads `--radius`).
+ */
+const UTILITY_PREFIX: Record<string, string> = {
+  color: '(?:bg|text|border|ring|outline|fill|stroke|from|via|to|divide|accent|caret|decoration|shadow|placeholder)',
+  spacing: '(?:[pm][trblxy]?|gap(?:-[xy])?|space-[xy]|(?:min-|max-)?[wh]|size|top|right|bottom|left|inset(?:-[xy])?)',
+  text: 'text',
+  radius: 'rounded(?:-[trblse]{1,2})?',
+  shadow: 'shadow',
+  font: 'font',
+  'max-width': 'max-w',
+};
+
+/** The colour of a state that no view draws yet. The list only gets shorter. */
+const UNREAD_STATE_TOKENS = [
+  'loading', 'empty', 'error', 'denied', 'stale', 'not-verified', 'captured', 'unknown', 'proven',
+].map((s) => `--color-state-${s}`);
+
+function isRead(token: string, code: string): boolean {
+  if (new RegExp(`(?:var)?\\(${token}(?![\\w-])|['"]${token}['"]`).test(code)) return true;
+  if (token === '--radius') return /(?<![\w-])rounded(?![\w-])/.test(code);
+  const m = token.match(/^--(color|spacing|text|radius|shadow|font|max-width)-(.+)$/);
+  if (!m) return false;
+  const name = m[2]!.replace('_', '\\.');
+  return new RegExp(`(?<![\\w-])-?${UTILITY_PREFIX[m[1]!]}-${name}(?![\\w-])`).test(code);
+}
+
+describe('design token adoption: every token has a reader', () => {
+  const css = TOKENS_CSS.replace(/\/\*[\s\S]*?\*\//g, '');
+  const theme = css.match(/@theme\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  const declared = [...theme.matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((m) => m[1]!);
+  const styles = walkAll(join(SRC, 'styles')).filter((p) => !p.endsWith('tokens.css'));
+  const code = [
+    ...FILES.map((f) => stripComments(f.text)),
+    ...styles.map((p) => stripComments(readFileSync(p, 'utf8'))),
+    ...(css.match(/var\([^)]*\)/g) ?? []),
+  ].join('\n');
+
+  it('declares no token that nothing under src reads', () => {
+    expect(declared.length).toBeGreaterThan(0);
+    expect(declared.filter((t) => !isRead(t, code)).sort()).toEqual([...UNREAD_STATE_TOKENS].sort());
+  });
+
+  it('knows the ways a token is read', () => {
+    expect(isRead('--color-x', 'a="text-[var(--color-x)]"')).toBe(true);
+    expect(isRead('--sidebar-w', 'a="w-(--sidebar-w)"')).toBe(true);
+    expect(isRead('--spacing-0_5', 'a="px-0.5"')).toBe(true);
+    expect(isRead('--radius-md', 'a="rounded-t-md"')).toBe(true);
+    expect(isRead('--sidebar-w', "var(${collapsed ? '--x' : '--sidebar-w'})")).toBe(true);
+    expect(isRead('--row-h', 'a="var(--row-height) row-h"')).toBe(false);
   });
 });
 

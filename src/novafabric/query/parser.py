@@ -96,6 +96,8 @@ _JOINED_PRED_RE = re.compile(
     r"(?<!\s)\s+(?:and|or|&&|\|\|)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:!=|<=|>=|=|<|>)|\s+IN\s*\()",
     re.IGNORECASE,
 )
+#: The longest ``since``/``until`` value read; a time with its offset is under 40.
+MAX_TIME_CHARS = 64
 _DURATION_RE = re.compile(r"^(?P<n>[0-9]+)(?P<unit>[dhms])\Z")
 _ISO_DURATION_RE = re.compile(
     r"^P(?:(?P<weeks>[0-9]+)W)?(?:(?P<days>[0-9]+)D)?"
@@ -343,6 +345,8 @@ def parse_group_by(value: str | list[str] | None) -> tuple[str, ...]:
 
 def parse_duration(value: str) -> timedelta | None:
     """Parse ``7d`` / ``24h`` / ``P30D``-style durations; None if not a duration."""
+    if len(value) > MAX_TIME_CHARS:  # left to parse_timestamp, which names the clause
+        return None
     parts: dict[str, int]
     short = _DURATION_RE.match(value)
     if short is not None:
@@ -373,6 +377,9 @@ def since_from(now: datetime, duration: timedelta, value: str) -> datetime:
 
 def parse_timestamp(value: str, *, clause: str) -> datetime:
     """Parse an RFC 3339 timestamp; naive values are treated as UTC."""
+    # An error here quotes the value, and it can come from a request.
+    if len(value) > MAX_TIME_CHARS:
+        raise QueryParseError(f"{clause} is longer than {MAX_TIME_CHARS} characters")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:

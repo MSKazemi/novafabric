@@ -62,7 +62,7 @@ describe('a pair whose content was not compared', () => {
     expect(describeRow(c.rows.model_calls[1])).toBe(`content not compared: ${WHY}`);
     // Not a difference either: nothing was found to differ.
     expect(c.differenceCount).toBe(0);
-    expect(comparisonVerdict(c)).toEqual({ kind: 'incomplete', label: 'incomplete · content not compared' });
+    expect(comparisonVerdict(c)).toEqual({ kind: 'partial', label: 'partial · content not compared' });
 
     render(<AlignedDiffView raw={response([model(0), notCompared(1)])} />);
     expect(rowOf('Model calls', 1)).toHaveTextContent('Content not compared');

@@ -155,7 +155,7 @@ describe('EventInspector', () => {
     const detail = screen.getByRole('region', { name: 'Event detail' });
     expect(detail).toHaveTextContent('upstream timed out');
     expect(detail).toHaveTextContent('error (set by adapter)');
-    expect(within(detail).getByText('Status').parentElement).toHaveTextContent('recorded');
+    expect(within(detail).getByText('Status').parentElement).toHaveTextContent('captured');
     expect(within(detail).getByText('Outcome').parentElement).toHaveTextContent('derived');
     expect(screen.getByTestId('event-counts')).toHaveTextContent('4 events: 1 model call, 1 HTTP attempt, 2 tool calls · 2 failed');
   });

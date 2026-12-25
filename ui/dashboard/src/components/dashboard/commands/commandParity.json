@@ -323,7 +323,7 @@
     "status": "real-panel",
     "tab": "evidence",
     "api": "/api/runs/",
-    "limited": "The Evidence tab shows the simulation-to-real binding stored in a run, by its id. Checking it (nova embodied sim2real verify) stays in the CLI. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
+    "limited": "The Evidence tab shows the simulation-to-real binding stored in a run, by its id. It checks nothing (nova embodied sim2real verify does; a server started with --console-read can run it from the Commands tab, experimental, without re-hashing local files). The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova embodied sim2real verify": {
     "status": "builder-only"
@@ -800,7 +800,7 @@
     "status": "real-panel",
     "tab": "kg",
     "api": "/api/kg/attack-path",
-    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a capsule folder on the machine where it runs. The server needs the `spkg` extra."
+    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a run id, or any capsule folder, on the machine where it runs. The server needs the `spkg` extra."
   },
   "nova kg audit": {
     "status": "real-panel",
@@ -812,7 +812,7 @@
     "status": "real-panel",
     "tab": "kg",
     "api": "/api/kg/blast-radius",
-    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a capsule folder on the machine where it runs. The server needs the `spkg` extra."
+    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a run id, or any capsule folder, on the machine where it runs. The server needs the `spkg` extra."
   },
   "nova kg build": {
     "status": "builder-only"
@@ -824,7 +824,7 @@
     "status": "real-panel",
     "tab": "kg",
     "api": "/api/kg/detect",
-    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a capsule folder on the machine where it runs. The panel always learns what is normal from the run itself: `--baseline`, `--json` and `--output` are CLI only."
+    "limited": "The panel takes a run id, or a capsule folder inside the server's capsule directory; the command takes a run id, or any capsule folder, on the machine where it runs. The panel always learns what is normal from the run itself: `--baseline`, `--json` and `--output` are CLI only."
   },
   "nova kg entity-queue approve": {
     "status": "real-panel",
@@ -1047,7 +1047,7 @@
     "status": "real-panel",
     "tab": "evidence",
     "api": "/api/runs/",
-    "limited": "The Evidence tab shows the model id and the checkpoint chain stored in a run, by its id: stage, checkpoint id, digest and parents. It walks nothing: the chain status the command prints (intact, unbound, broken or absent) is not shown, and nova model chain verify stays in the CLI. The values that only --json prints (flags, findings, the recorded and computed chain head, the fingerprint results and attestation references) are not shown. It draws at most 200 checkpoints and 20 parents of each. A record that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
+    "limited": "The Evidence tab shows the model id and the checkpoint chain stored in a run, by its id: stage, checkpoint id, digest and parents. It walks nothing: the chain status the command prints (intact, unbound, broken or absent) is not shown. nova model chain verify works it out: a server started with --console-read can run it from the Commands tab (experimental). The values that only --json prints (flags, findings, the recorded and computed chain head, the fingerprint results and attestation references) are not shown. It draws at most 200 checkpoints and 20 parents of each. A record that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova model chain verify": {
     "status": "builder-only"
@@ -1325,7 +1325,7 @@
     "status": "real-panel",
     "tab": "evidence",
     "api": "/api/runs/",
-    "limited": "The Evidence tab shows the declared lab experiment stored in a run, by its id, with its instrument records. It checks nothing (nova science lab verify stays in the CLI): no digest is computed again, no instrument reference is matched to a record and no calibration time is compared. It draws at most 200 instruments. A record that does not fit the record shape is left out; the command refuses the experiment and the instruments together when any one of them does not fit. The commands run the secret scanner of the capture over every text; the page looks only for common key shapes. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
+    "limited": "The Evidence tab shows the declared lab experiment stored in a run, by its id, with its instrument records. It checks nothing (nova science lab verify does; a server started with --console-read can run it from the Commands tab, experimental): no digest is computed again, no instrument reference is matched to a record and no calibration time is compared. It draws at most 200 instruments. A record that does not fit the record shape is left out; the command refuses the experiment and the instruments together when any one of them does not fit. The commands run the secret scanner of the capture over every text; the page looks only for common key shapes. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova science lab verify": {
     "status": "builder-only"

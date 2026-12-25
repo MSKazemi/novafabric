@@ -96,7 +96,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, Final, Literal, ParamSpec, TypeVar
+from typing import IO, BinaryIO, Final, Literal, ParamSpec, TypeVar
 
 from novafabric._decode_error import decode_utf8
 from novafabric._safe_path import fsync_dir
@@ -109,7 +109,9 @@ __all__ = [
     "CapsuleRequiredFileError",
     "CapsuleRootChangedError",
     "CapsuleSpecialFileError",
+    "capsule_root_is_pinned",
     "capsule_root_pin_scope",
+    "check_capsule_root_pins",
     "copy_capsule_tree",
     "entry_kind",
     "find_capsule_links",
@@ -125,6 +127,7 @@ __all__ = [
     "pin_capsule_root",
     "read_capsule_file",
     "read_capsule_member_or_none",
+    "read_file_held_to_pin",
     "read_capsule_text",
     "read_capsule_text_or_none",
     "read_required_capsule_file",
@@ -132,6 +135,7 @@ __all__ = [
     "read_required_capsule_text",
     "refuse_capsule_links",
     "replace_capsule_file",
+    "resolve_capsule_root",
     "sha256_required_capsule_file",
     "with_capsule_root_pins",
 ]
@@ -170,6 +174,13 @@ class CapsuleSpecialFileError(CapsuleEntryError):
 
 class CapsuleFileTooLargeError(CapsuleEntryError):
     """A capsule file is larger than the reader's ``max_bytes`` bound."""
+
+
+class CapsuleManifestTooLargeError(CapsuleFileTooLargeError, OSError):
+    """:func:`read_manifest_text` refused a manifest over the limit.
+
+    An ``OSError`` too, so that a caller which handles a manifest it cannot read handles this.
+    """
 
 
 class CapsuleRootChangedError(CapsuleEntryError):
@@ -287,14 +298,17 @@ def _pinned_root_for(root: Path) -> tuple[str, tuple[int, int], tuple[str, ...]]
     pins = _ROOT_PINS.get()
     if not pins:
         return None
-    key = os.path.abspath(root)
-    for base, identity in pins.items():
-        if key == base:
-            return base, identity, ()
-        prefix = base.rstrip(os.sep) + os.sep
-        if key.startswith(prefix):
-            return base, identity, tuple(p for p in key[len(prefix):].split(os.sep) if p)
-    return None
+    base = os.path.abspath(root)
+    below: list[str] = []
+    while True:  # up the path, not over the pins: a request may hold many runs
+        identity = pins.get(base)
+        if identity is not None:
+            return base, identity, tuple(reversed(below))
+        parent, name = os.path.split(base)
+        if parent == base:
+            return None
+        below.append(name)
+        base = parent
 
 
 def _open_root_fd(root: Path, operation: str, error: type[CapsuleLinkError]) -> int:
@@ -330,6 +344,59 @@ def _open_root_fd(root: Path, operation: str, error: type[CapsuleLinkError]) -> 
         os.close(fd)
         raise
     return fd
+
+
+def capsule_root_is_pinned(root: Path) -> bool:
+    """True when *root* is pinned, or is below a pinned capsule directory."""
+    return _pinned_root_for(root) is not None
+
+
+def resolve_capsule_root(
+    root: Path, *, operation: str, error: type[CapsuleLinkError] = CapsuleLinkError
+) -> Path:
+    """``root.resolve()``; a pinned capsule is checked and keeps the name it was pinned by.
+
+    Resolving a pinned name would follow a link put there since, and no pin covers
+    where it leads. Every later open has to stay under the pin.
+
+    Raises:
+        CapsuleRootChangedError: *root* is pinned and is not that directory any more.
+    """
+    if not capsule_root_is_pinned(root) or os.open not in os.supports_dir_fd:
+        return root.resolve()
+    os.close(_open_root_fd(root, operation, error))
+    return Path(os.path.abspath(root))
+
+
+def check_capsule_root_pins(*, operation: str) -> None:
+    """Refuse to publish what was read when a pinned capsule changed meanwhile.
+
+    Call just before the result gets a name others can open. Outside a pin scope
+    this does nothing.
+
+    Raises:
+        CapsuleRootChangedError: a pinned directory is no longer the one pinned, or
+            a read in this scope was already refused for that.
+    """
+    refusals = _ROOT_REFUSALS.get()
+    if refusals:
+        raise CapsuleRootChangedError(
+            f"capsule directory {refusals[0]} changed while it was read; {operation} "
+            "publishes nothing"
+        )
+    for base in list(_ROOT_PINS.get() or ()):
+        os.close(_open_root_fd(Path(base), operation, CapsuleLinkError))
+
+
+def read_file_held_to_pin(root: Path, rel: str, *, operation: str) -> bytes:
+    """``(root / rel).read_bytes()``, but from the pinned directory when *root* has a pin.
+
+    For a reader that opens by name outside a pin and must not be led to another
+    directory inside one.
+    """
+    if not capsule_root_is_pinned(root):
+        return (root / rel).read_bytes()
+    return read_capsule_file(root, rel, operation=operation)
 
 
 def list_capsule_dir_files(root: Path, subdir: str, *, operation: str) -> list[tuple[str, int]]:
@@ -422,7 +489,7 @@ def _describe_link(path: Path, base: Path) -> str:
 
 def find_capsule_links(root: Path) -> list[str]:
     """Describe every symlink under *root* without following any of them, sorted."""
-    base = root.resolve()
+    base = resolve_capsule_root(root, operation="the capsule link check")
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         for name in dirnames + filenames:
@@ -464,6 +531,36 @@ def _walk_error(exc: OSError) -> None:
         raise exc
 
 
+def _walk_modes(
+    base: Path, operation: str, error: type[CapsuleLinkError]
+) -> Iterator[tuple[str, int]]:
+    """``(relative POSIX path, lstat mode)`` of everything below *base*, following no link."""
+    if capsule_root_is_pinned(base) and os.open in os.supports_dir_fd:
+        root_fd = _open_root_fd(base, operation, error)
+        try:
+            for dirpath, dirnames, filenames, dir_fd in os.fwalk(
+                ".", onerror=_walk_error, follow_symlinks=False, dir_fd=root_fd
+            ):
+                for name in dirnames + filenames:
+                    try:
+                        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue  # removed during the walk: nothing to export
+                    yield PurePosixPath(dirpath, name).as_posix(), st.st_mode
+        finally:
+            os.close(root_fd)
+        return
+    for dirpath, dirnames, filenames in os.walk(base, onerror=_walk_error, followlinks=False):
+        here = Path(dirpath)
+        for name in dirnames + filenames:
+            path = here / name
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                continue  # removed during the walk: nothing to export
+            yield path.relative_to(base).as_posix(), mode
+
+
 def list_capsule(
     root: Path,
     *,
@@ -474,31 +571,26 @@ def list_capsule(
 
     A directory that cannot be read raises :class:`OSError`: ``os.walk`` skips it
     by default, and the listing is what exports and capsule roots are built from.
+
+    A pinned capsule is listed through its own descriptor, and ``root`` of the
+    listing keeps the pinned name, so the reads that follow are checked too.
     """
-    base = root.resolve()
+    base = resolve_capsule_root(root, operation=operation, error=error)
     if not base.is_dir():
         raise NotADirectoryError(f"not a capsule directory: {root}")
     dirs: list[str] = []
     files: list[str] = []
     skipped: list[str] = []
     links: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(base, onerror=_walk_error, followlinks=False):
-        here = Path(dirpath)
-        for name in dirnames + filenames:
-            path = here / name
-            rel = path.relative_to(base).as_posix()
-            try:
-                mode = path.lstat().st_mode
-            except FileNotFoundError:
-                continue  # removed during the walk: nothing to export
-            if stat.S_ISLNK(mode):
-                links.append(_describe_link(path, base))
-            elif stat.S_ISDIR(mode):
-                dirs.append(rel)
-            elif stat.S_ISREG(mode):
-                files.append(rel)
-            else:
-                skipped.append(rel)
+    for rel, mode in _walk_modes(base, operation, error):
+        if stat.S_ISLNK(mode):
+            links.append(_describe_link(base / rel, base))
+        elif stat.S_ISDIR(mode):
+            dirs.append(rel)
+        elif stat.S_ISREG(mode):
+            files.append(rel)
+        else:
+            skipped.append(rel)
     if links:
         links.sort()
         raise error(_link_message(root.name, links, operation), links=tuple(links))
@@ -614,6 +706,47 @@ def open_capsule_file(
     return os.fdopen(_open_regular_fd(root, rel, operation, error), "rb")
 
 
+#: The most that any reader takes of a capsule's manifest: what a sealed one is held to.
+MAX_CAPSULE_MANIFEST_BYTES: Final = 16 * 1024 * 1024
+CAPSULE_MANIFEST_NAMES: Final = ("capsule.yaml", "capsule.json")
+
+
+def read_at_most(handle: IO[bytes], size: int, most: int) -> bytes:
+    """Up to ``most + 1`` bytes of *handle*, a file that says it holds *size* bytes.
+
+    ``read(n)`` allocates *n* bytes before it reads, so a small file is not asked for
+    the whole limit. A file that holds more than it said is read on to the limit.
+    """
+    data = handle.read(min(size, most) + 1)
+    if size < most and len(data) > size:
+        data += handle.read(most + 1 - len(data))
+    return data
+
+
+def read_manifest_bytes(path: Path) -> bytes:
+    """``path.read_bytes`` for a capsule manifest, never more than the limit.
+
+    For a reader that follows a link, as ``read_text`` does; a capsule reader uses
+    :func:`read_capsule_text`, which has the same limit.
+
+    Raises:
+        CapsuleManifestTooLargeError: the file is larger than the limit.
+    """
+    with path.open("rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        data = read_at_most(handle, size, MAX_CAPSULE_MANIFEST_BYTES)
+    if len(data) > MAX_CAPSULE_MANIFEST_BYTES:
+        raise CapsuleManifestTooLargeError(
+            f"{path.name} is larger than {MAX_CAPSULE_MANIFEST_BYTES} bytes"
+        )
+    return data
+
+
+def read_manifest_text(path: Path) -> str:
+    """:func:`read_manifest_bytes`, decoded as UTF-8."""
+    return read_manifest_bytes(path).decode("utf-8")
+
+
 def read_capsule_file(
     root: Path,
     rel: str | PurePosixPath,
@@ -627,14 +760,21 @@ def read_capsule_file(
 
     *limit* truncates the read to that many bytes. *max_bytes* refuses a file
     larger than that with :class:`CapsuleFileTooLargeError` instead, for a
-    reader whose answer would be wrong on a partial file.
+    reader whose answer would be wrong on a partial file. A capsule's own
+    manifest is refused above :data:`MAX_CAPSULE_MANIFEST_BYTES` whatever the
+    caller says, unless it asks for a truncated read with *limit*.
     """
+    which = ""  # a batch must be able to tell the capsule that was refused
+    if limit is None and PurePosixPath(rel).as_posix() in CAPSULE_MANIFEST_NAMES:
+        most = MAX_CAPSULE_MANIFEST_BYTES
+        max_bytes = most if max_bytes is None else min(max_bytes, most)
+        which = f" (in {Path(root).name!r})"
     with open_capsule_file(root, rel, operation=operation, error=error) as handle:
         if max_bytes is not None:
-            data = handle.read(max_bytes + 1)
+            data = read_at_most(handle, os.fstat(handle.fileno()).st_size, max_bytes)
             if len(data) > max_bytes:
                 raise CapsuleFileTooLargeError(
-                    f"{PurePosixPath(rel).as_posix()} is larger than {max_bytes} bytes"
+                    f"{PurePosixPath(rel).as_posix()} is larger than {max_bytes} bytes{which}"
                 )
             return data if limit is None else data[:limit]
         return handle.read() if limit is None else handle.read(limit)

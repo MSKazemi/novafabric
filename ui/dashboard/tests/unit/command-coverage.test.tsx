@@ -92,9 +92,9 @@ describe('form commands that can also run on a server', () => {
     const forms = Object.keys(readOperations).filter((name) => PARITY[name]?.status === 'builder-only');
     expect(marked.map((row) => row.command).sort()).toEqual(forms.sort());
     expect(new Set(marked.map((row) => row.cls))).toEqual(new Set(['form']));
-    // Fourteen commands can run; one of them, `nova view list`, is on a screen already.
-    expect(Object.keys(readOperations).length).toBe(14);
-    expect(marked.length).toBe(13);
+    // The commands that can run; those that are on a screen already are not marked.
+    expect(Object.keys(readOperations).length).toBe(25);
+    expect(marked.length).toBe(18);
     expect(marked.map((row) => row.command)).not.toContain('nova view list');
   });
 
@@ -115,8 +115,8 @@ describe('form commands that can also run on a server', () => {
     expect(within(screen.getByRole('row', { name: /^nova diff\b/ })).queryByText(RUNS_NOTE)).toBeNull();
     cleanup();
     renderRowsOf('--console-read');
-    // The header row and the thirteen forms.
-    expect(screen.getAllByRole('row').length).toBe(14);
+    // The header row and the forms that can run.
+    expect(screen.getAllByRole('row').length).toBe(19);
   });
 });
 

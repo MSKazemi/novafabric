@@ -1790,7 +1790,7 @@ no head is recorded, so a truncated chain would look complete), `broken` (any fi
 `absent` (no facet or no chain).
 
 **Exit codes (`verify`):** `0` intact; `3` unbound or absent; `4` at least one finding; `2`
-the capsule or `capsule.yaml` cannot be read (missing, linked, over 64 MiB, not a YAML
+the capsule or `capsule.yaml` cannot be read (missing, linked, over 16 MiB, not a YAML
 mapping) or the facet is malformed. `show` exits `0` whenever the facet can be read.
 
 **Scope, honestly:** hop attestation signatures and producer references
@@ -6369,7 +6369,7 @@ Exit codes: `0` — shown (including "none recorded") / nothing contradicts the
 record; `1` — the recorded evidence is defective or contradicted (malformed block,
 PII-shaped operator, prose trigger, out-of-order `ts`, duplicate clock domain,
 non-finite or out-of-range milliseconds, digest or deployment mismatch); `2` —
-nothing could be checked (capsule not found/unreadable or over the 64 MiB manifest
+nothing could be checked (capsule not found/unreadable or over the 16 MiB manifest
 cap, a named artifact unreadable, an unknown `--direction`, or no `sim2real`
 recorded for `sim2real verify` — absent is not a pass).
 
@@ -12546,7 +12546,8 @@ after an escape written out (`\n--token x`), a `Bearer` credential that holds an
 is read as `client_assertion`.
 Two forms are not covered: a value that holds a space and is written without quotes is replaced only up to the space
 (`password=ab cd` keeps `cd`), and a value written right after its name with nothing between them (`passwordX`, `-pX`)
-is not recognised.
+is not recognised. After a flag, a first word shorter than four characters is not replaced either
+(`--password ab cd` stays as written).
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
@@ -14069,7 +14070,7 @@ make serve-topology-only
 | Flag | Default | Purpose |
 |---|---|---|
 | `--topology` | off | Enable topology endpoints + SPA. Automatically implies `--tv5`. Requires `--experimental`. |
-| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): fourteen commands that only read, such as `nova label list` and `nova prompt history`. See [the API reference](api-reference.md#console-read-operations-experimental). |
+| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): twenty-five commands that only read, such as `nova label list` and `nova prompt history`. See [the API reference](api-reference.md#console-read-operations-experimental). |
 | `--topology-louvain-resolution FLOAT` | `1.0` (env `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution for the topology view: lower merges into fewer, larger clusters; higher splits further. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — material that is missing, unreadable, not PEM, encrypted or not a pair refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
 
@@ -15704,20 +15705,31 @@ nova kg detect CAPSULE_DIR [--baseline DIR ...] [--top/-k K] [--json] [-o OUTPUT
 
 | Argument / Flag | Description |
 |---|---|
-| `CAPSULE_DIR` | Capsule directory to score (reads its `lineage.jsonl`). |
-| `--baseline DIR` | Capsule dir(s) to learn "normal" from — repeatable. Default: self-baseline on the target. |
+| `CAPSULE_DIR` | Capsule directory, or a [run id](#naming-the-capsule-by-run-id), to score (reads its `lineage.jsonl`). |
+| `--baseline DIR` | Capsule dir(s) or run id(s) to learn "normal" from — repeatable. Default: self-baseline on the target. |
 | `--top, -k` | Number of most-anomalous edges to report (default 5). |
 | `--json` | Emit schema-valid `AnomalyFinding` records instead of the table. |
 | `--output, -o PATH` | Write findings JSON here (with `--json`). |
 
-Exit code `0` (an anomaly scan is informational — a finding is not a failure).
+Exit code `0` (an anomaly scan is informational — a finding is not a failure); `2` for a capsule or run id
+that cannot be read.
 
 ```bash
 nova kg detect ~/.novafabric/capsules/01HXAY7M -k 10
+nova kg detect <run-id> -k 10
 # SPKG anomaly scan — 01HXAY7M (top 10, self-baseline)  → ranked table with ATT&CK column
 
 nova kg detect suspect/ --baseline normal-week-1/ --baseline normal-week-2/ --json -o findings.json
 ```
+
+#### Naming the capsule by run id
+
+`detect`, `attack-path` and `blast-radius` (and `detect --baseline`) take a run id as well as a capsule
+directory (works today). The id is looked up as `nova replay` looks it up: in the capsule store
+(`NOVAFABRIC_CAPSULE_DIR`, else under `NOVAFABRIC_HOME`), then in the adapter/SDK default directories.
+Whatever is on disk under that name in the current directory wins over the store, and a value with a
+path separator is never looked up. An id that is in no store, is in more than one, or names a run whose
+capture never finished exits `2` and says why.
 
 ### nova kg attack-path
 
@@ -15732,7 +15744,7 @@ nova kg attack-path CAPSULE_DIR --from KIND:REF --to KIND:REF [--max-depth N]
 
 | Argument / Flag | Description |
 |---|---|
-| `CAPSULE_DIR` | Capsule directory whose `lineage.jsonl` builds the SPKG graph. |
+| `CAPSULE_DIR` | Capsule directory, or a [run id](#naming-the-capsule-by-run-id), whose `lineage.jsonl` builds the SPKG graph. |
 | `--from KIND:REF` | Source entity, e.g. `run:attacker`. Required. |
 | `--to KIND:REF` | Target entity, e.g. `dataset:aws_credentials`. Required. |
 | `--max-depth N` | Maximum path length to search, `1`–`30` (default: `6`). |
@@ -15740,7 +15752,7 @@ nova kg attack-path CAPSULE_DIR --from KIND:REF --to KIND:REF [--max-depth N]
 A path follows edges in the direction they were recorded; entities are written as for
 [`nova kg blast-radius`](#nova-kg-blast-radius). An entity the lineage does not name, or a capsule
 with no lineage edges, is stated as such (exit `0`) and not reported as "no path". A `CAPSULE_DIR`
-that is not a directory exits `2` (works today).
+that is neither a directory nor a known run id exits `2` (works today).
 
 ```bash
 nova kg attack-path ~/.novafabric/capsules/01HXAY7M \
@@ -15766,7 +15778,7 @@ nova kg blast-radius CAPSULE_DIR --entity KIND:REF [--downstream|--upstream] [--
 
 | Argument / Flag | Description |
 |---|---|
-| `CAPSULE_DIR` | Capsule directory whose `lineage.jsonl` builds the SPKG graph. |
+| `CAPSULE_DIR` | Capsule directory, or a [run id](#naming-the-capsule-by-run-id), whose `lineage.jsonl` builds the SPKG graph. |
 | `--entity KIND:REF` | Entity to analyse, e.g. `model:poisoned-model`. Required. |
 | `--downstream / --upstream` | `--downstream` (default): what this entity affects (blast radius, UC3). `--upstream`: what influenced it (provenance). |
 | `--max-depth N` | Maximum traversal depth, `1`–`30` (default: `6`). |
@@ -15778,8 +15790,8 @@ the direction it was recorded. Captured edges point from the dependent side to w
 them `--upstream` lists what depends on the entity and `--downstream` what it depends on.
 
 An entity the lineage does not name, or a capsule with no lineage edges, is stated as such (exit
-`0`). A `CAPSULE_DIR` that is not a directory exits `2`. When the depth leaves entities out, a
-warning goes to stderr (works today).
+`0`). A `CAPSULE_DIR` that is neither a directory nor a known run id exits `2`. When the depth leaves
+entities out, a warning goes to stderr (works today).
 
 ```bash
 # What did the poisoned model touch? (downstream / impact)

@@ -36,6 +36,7 @@ from novafabric.server.pagination import (
 )
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.resource_schemas import CreateAssetRequest, PromoteAssetRequest
+from novafabric.server.route_audit import audited, note
 from novafabric.server.schemas import (
     LEGACY_CURSOR_HEADERS,
     AssetDetail,
@@ -162,6 +163,7 @@ async def list_assets(
         **error_responses(400, 401, 403, 409, 422),
     },
 )
+@audited("register_asset", operation="POST /v0/assets")
 async def create_asset(
     body: dict[str, Any],
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
@@ -194,6 +196,7 @@ async def create_asset(
         except SpecValidationError as exc:
             raise ValidationError(f"spec validation failed: {exc}")
 
+        note(name=spec.name, version=spec.version)
         try:
             result = register_asset(
                 spec, tmp_path, db_path=db_path, actor=f"server:{_auth.subject}"
@@ -208,6 +211,7 @@ async def create_asset(
         except OSError:
             pass
 
+    note(asset_id=result.get("id"))
     return _to_detail(result)
 
 
@@ -259,6 +263,7 @@ async def get_asset(
         **error_responses(400, 401, 403, 404, 409, 412, 422),
     },
 )
+@audited("promote_asset", operation="PUT /v0/assets/{asset_id}/promote")
 async def promote_asset(
     asset_id: str,
     body: dict[str, Any],
@@ -272,6 +277,7 @@ async def promote_asset(
     # body `actor` is ignored, so no writer can promote "as" someone else
     # (review server-18).
     actor = f"server:{_auth.subject}"
+    note(asset_id=asset_id)
     force = _bool_flag(body, "force")
 
     from novafabric.registry.service import (
@@ -302,6 +308,7 @@ async def promote_asset(
         target = AssetStatus(to_status_raw)
     except ValueError:
         raise BadRequestError(f"invalid to_status: {to_status_raw!r}")
+    note(to_status=target.value, force=force, name=name, version=version)
 
     # ADR-0312 D1: a single-actor promotion, gated exactly like
     # `nova promote direct`. `production` needs an explicit `promote_direct`

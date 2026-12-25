@@ -15,9 +15,9 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, FailFast
 
 from novafabric.object_capsule_store._failure import store_failure_text
 from novafabric.object_capsule_store.manifest_chain import (
@@ -97,7 +97,7 @@ class TenantEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tenant: str
-    runs: list[RunChainHead]
+    runs: Annotated[list[RunChainHead], FailFast()]
 
 
 class WalState(BaseModel):
@@ -116,7 +116,7 @@ class ObjectStoreListing(BaseModel):
     listing_schema_version: str = LISTING_SCHEMA_VERSION
     generated_at: str
     backend_fingerprint: BackendFingerprint
-    tenants: list[TenantEntry]
+    tenants: Annotated[list[TenantEntry], FailFast()]
     totals: dict[str, int]
     wal_state: WalState = WalState()
     #: Shallow (default) reads only heads + checkpoint bytes; deep ran a full

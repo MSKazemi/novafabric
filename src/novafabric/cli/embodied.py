@@ -54,6 +54,7 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from novafabric import _bounded_yaml
+from novafabric._capsule_fs import MAX_CAPSULE_MANIFEST_BYTES
 from novafabric.cli._markup import safe as escape
 
 embodied_app = typer.Typer(
@@ -102,7 +103,7 @@ err_console = Console(emoji=False, stderr=True)
 _MANIFEST_NAME = "capsule.yaml"
 #: A capsule manifest is metadata; anything larger is refused before parsing
 #: so a hostile capsule cannot turn a read-only ``show`` into a memory bomb.
-_MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+_MAX_MANIFEST_BYTES = MAX_CAPSULE_MANIFEST_BYTES
 
 CapsuleOpt = Annotated[
     str,
@@ -258,7 +259,7 @@ def odd_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
     raw = None if embodied is None else embodied.get("odd")
     if raw is None:
         if json_out:
-            _emit_json({"recorded": False, "boundary": _boundary()})
+            _emit_json(not_recorded_record())
         else:
             console.print(
                 "No ODD record in this capsule — nothing was recorded, which is "
@@ -283,14 +284,7 @@ def odd_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
         return  # pragma: no cover - _defect always exits
 
     if json_out:
-        _emit_json(
-            {
-                "recorded": True,
-                "odd": odd.model_dump(exclude_none=True),
-                "excursion_count": len(odd.excursions),
-                "boundary": _boundary(),
-            }
-        )
+        _emit_json(odd_show_record(odd))
         return
     console.print(f"odd_ref: {odd.odd_ref}")
     console.print(f"excursions: {len(odd.excursions)}")
@@ -313,6 +307,26 @@ def odd_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
 # ── nova embodied trajectory verify ───────────────────────────────────────
 
 
+def trajectory_hops_of(raw: Any) -> list[Any]:
+    """The hops of a recorded trajectory, as ``trajectory verify`` reads them.
+
+    Raises ``TypeError`` when *raw* is not a list, and the hop model's own
+    errors for a hop it refuses.
+    """
+    from novafabric.embodied import TrajectoryHop
+
+    if not isinstance(raw, list):
+        raise TypeError("facets.embodied.trajectory must be a list of hops")
+    return [TrajectoryHop.model_validate(hop) for hop in raw]
+
+
+def trajectory_verify_record(report: Any) -> dict[str, Any]:
+    """The record ``trajectory verify --json`` prints for *report* (``None``: nothing recorded)."""
+    if report is None:
+        return {"recorded": False, "ok": False, "boundary": _boundary()}
+    return {"recorded": True, "ok": report.ok, **report.model_dump(), "boundary": _boundary()}
+
+
 @trajectory_app.command("verify")
 def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
     """Walk the perception→actuation chain offline (NF-310): acyclic, no broken parent.
@@ -331,7 +345,6 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
         InvalidReferenceError,
         InvalidTimestampError,
         RawPayloadRejectedError,
-        TrajectoryHop,
         walk_trajectory,
     )
 
@@ -339,7 +352,7 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
     raw = None if embodied is None else embodied.get("trajectory")
     if raw is None:
         if json_out:
-            _emit_json({"recorded": False, "ok": False, "boundary": _boundary()})
+            _emit_json(trajectory_verify_record(None))
         else:
             err_console.print(
                 "No trajectory recorded in this capsule — nothing to verify (absent is not a pass)."
@@ -347,9 +360,7 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
             console.print(_boundary())
         raise typer.Exit(2)
     try:
-        if not isinstance(raw, list):
-            raise TypeError("facets.embodied.trajectory must be a list of hops")
-        hops = [TrajectoryHop.model_validate(hop) for hop in raw]
+        hops = trajectory_hops_of(raw)
     except BoundaryPayloadError as exc:
         _unwalkable(json_out, "trajectory", exc)
         return  # pragma: no cover - _unwalkable always exits
@@ -365,14 +376,7 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
 
     report = walk_trajectory(hops)
     if json_out:
-        _emit_json(
-            {
-                "recorded": True,
-                "ok": report.ok,
-                **report.model_dump(),
-                "boundary": _boundary(),
-            }
-        )
+        _emit_json(trajectory_verify_record(report))
     else:
         status = "OK" if report.ok else "BROKEN"
         console.print(f"trajectory: {report.hop_count} hop(s) — {status}")
@@ -400,13 +404,137 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
 _MAX_CHECKPOINTS = 10_000
 
 
+def not_recorded_record(*, verify: bool = False) -> dict[str, Any]:
+    """What ``--json`` prints for an object the capsule did not record."""
+    payload: dict[str, Any] = {"recorded": False, "boundary": _boundary()}
+    if verify:
+        payload["ok"] = False
+    return payload
+
+
+def odd_show_record(odd: Any) -> dict[str, Any]:
+    """The record ``odd show --json`` prints for a validated *odd*."""
+    return {
+        "recorded": True,
+        "odd": odd.model_dump(exclude_none=True),
+        "excursion_count": len(odd.excursions),
+        "boundary": _boundary(),
+    }
+
+
+def sim2real_show_record(lineage: Any) -> dict[str, Any]:
+    """The record ``sim2real show --json`` prints for a validated *lineage*."""
+    return {
+        "recorded": True,
+        "sim2real": lineage.model_dump(exclude_none=True),
+        "boundary": _boundary(),
+    }
+
+
+def sim2real_verify_record(report: Any) -> dict[str, Any]:
+    """The record ``sim2real verify --json`` prints for *report*."""
+    return {"recorded": True, "ok": report.ok, **report.model_dump(), "boundary": _boundary()}
+
+
+def sim2real_report_of(
+    lineage: Any, manifest: dict[str, Any], artifact_digests: dict[Any, str]
+) -> Any:
+    """Walk *lineage* against what the capsule *manifest* itself recorded."""
+    from novafabric.embodied import verify_sim2real
+
+    run_id = manifest.get("run_id")
+    return verify_sim2real(
+        lineage,
+        capsule_run_id=run_id if isinstance(run_id, str) else None,
+        checkpoint_digests=_checkpoint_digests(manifest),
+        artifact_digests=artifact_digests,
+    )
+
+
+def teleop_handoffs_of(raw: Any) -> list[Any]:
+    """The validated handoffs of a recorded ``teleop`` value."""
+    from novafabric.embodied import TeleopHandoff
+    from novafabric.embodied.teleop import (
+        MAX_HANDOFFS,
+        HandoffOrderError,
+        check_handoff_sequence,
+    )
+
+    if not isinstance(raw, list):
+        raise TypeError("facets.embodied.teleop must be a list of handoffs")
+    if len(raw) > MAX_HANDOFFS:  # before validating each of them
+        raise HandoffOrderError(
+            f"{len(raw)} teleop handoffs exceed the {MAX_HANDOFFS}-record cap"
+        )
+    handoffs = [TeleopHandoff.model_validate(item) for item in raw]
+    check_handoff_sequence(handoffs)
+    return handoffs
+
+
+def teleop_list_record(handoffs: list[Any], direction: str | None) -> dict[str, Any]:
+    """The record ``teleop list --json`` prints, narrowed to *direction* when given."""
+    from novafabric.embodied import handoff_findings
+
+    shown = [
+        (i, h) for i, h in enumerate(handoffs) if direction is None or h.direction == direction
+    ]
+    return {
+        "recorded": True,
+        "handoff_count": len(handoffs),
+        "shown": len(shown),
+        "handoffs": [{"index": i, **h.model_dump(exclude_none=True)} for i, h in shown],
+        "findings": [f.model_dump() for f in handoff_findings(handoffs)],
+        "boundary": _boundary(),
+    }
+
+
+def timing_entries_of(raw: Any) -> list[Any]:
+    """The validated clock-domain entries of a recorded ``timing`` value."""
+    from novafabric.embodied import ClockTiming
+    from novafabric.embodied.timing import (
+        MAX_CLOCK_DOMAINS,
+        ClockDomainConflictError,
+        check_timing_sequence,
+    )
+
+    if not isinstance(raw, list):
+        raise TypeError("facets.embodied.timing must be a list of clock-domain entries")
+    if len(raw) > MAX_CLOCK_DOMAINS:  # before validating each of them
+        raise ClockDomainConflictError(
+            f"{len(raw)} clock domains exceed the {MAX_CLOCK_DOMAINS}-entry cap"
+        )
+    entries = [ClockTiming.model_validate(item) for item in raw]
+    check_timing_sequence(entries)
+    return entries
+
+
+def timing_findings_of(entries: list[Any], embodied: dict[str, Any] | None) -> list[Any]:
+    """Warnings for *entries* against the clock domains the sensor streams name."""
+    from novafabric.embodied import timing_findings
+
+    sensors = embodied.get("sensors") if embodied is not None else None
+    domains = (
+        [s.get("clock_domain") for s in sensors or [] if isinstance(s, dict)]
+        if isinstance(sensors, list)
+        else []
+    )
+    return list(timing_findings(entries, [d for d in domains if isinstance(d, str)]))
+
+
+def timing_show_record(entries: list[Any], findings: list[Any]) -> dict[str, Any]:
+    """The record ``timing show --json`` prints."""
+    return {
+        "recorded": True,
+        "timing": [e.model_dump(exclude_none=True) for e in entries],
+        "findings": [f.model_dump() for f in findings],
+        "boundary": _boundary(),
+    }
+
+
 def _not_recorded(json_out: bool, what: str, why: str, *, verify: bool = False) -> None:
     """Report an absent object: exit 0 for ``show``/``list``, 2 for ``verify``."""
     if json_out:
-        payload: dict[str, Any] = {"recorded": False, "boundary": _boundary()}
-        if verify:
-            payload["ok"] = False
-        _emit_json(payload)
+        _emit_json(not_recorded_record(verify=verify))
     else:
         printer = err_console if verify else console
         printer.print(f"No {what} recorded in this capsule — {why}")
@@ -446,6 +574,17 @@ def _p3_errors() -> tuple[type[Exception], ...]:
         TypeError,
         ValidationError,
     )
+
+
+def embodied_record_errors() -> tuple[type[Exception], ...]:
+    """Every named error a recorded embodied object can be refused with."""
+    from novafabric.embodied import (
+        AdjudicationRefusedError,
+        BoundaryPayloadError,
+        ExcursionOrderError,
+    )
+
+    return (*_p3_errors(), AdjudicationRefusedError, BoundaryPayloadError, ExcursionOrderError)
 
 
 def _load_sim2real(json_out: bool, raw: Any) -> Any:
@@ -498,13 +637,7 @@ def sim2real_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
         return
     lineage = _load_sim2real(json_out, raw)
     if json_out:
-        _emit_json(
-            {
-                "recorded": True,
-                "sim2real": lineage.model_dump(exclude_none=True),
-                "boundary": _boundary(),
-            }
-        )
+        _emit_json(sim2real_show_record(lineage))
         return
     console.print(f"sim_policy_ref:    {lineage.sim_policy_ref or '(none recorded)'}")
     console.print(f"sim_env_ref:       {lineage.sim_env_ref}")
@@ -560,7 +693,7 @@ def sim2real_verify_cmd(
       nova embodied sim2real verify --capsule ./capsules/run-01HX
       nova embodied sim2real verify --capsule 01HXAY --policy ./policy.ckpt --json
     """
-    from novafabric.embodied import ArtifactReadError, digest_artifact_file, verify_sim2real
+    from novafabric.embodied import ArtifactReadError, digest_artifact_file
 
     manifest = _load_manifest(capsule, json_out)
     embodied = _embodied_of(manifest, json_out)
@@ -583,17 +716,9 @@ def sim2real_verify_cmd(
             err_console.print(f"[red]Could not hash {field} artifact:[/red] {escape(str(exc))}")
             raise typer.Exit(2) from exc
 
-    run_id = manifest.get("run_id")
-    report = verify_sim2real(
-        lineage,
-        capsule_run_id=run_id if isinstance(run_id, str) else None,
-        checkpoint_digests=_checkpoint_digests(manifest),
-        artifact_digests=digests,
-    )
+    report = sim2real_report_of(lineage, manifest, digests)
     if json_out:
-        _emit_json(
-            {"recorded": True, "ok": report.ok, **report.model_dump(), "boundary": _boundary()}
-        )
+        _emit_json(sim2real_verify_record(report))
     else:
         console.print(f"sim2real: {'OK' if report.ok else 'CONTRADICTED'}")
         console.print(
@@ -638,8 +763,7 @@ def teleop_list_cmd(
       nova embodied teleop list --capsule ./capsules/run-01HX
       nova embodied teleop list --capsule 01HXAY --direction autonomy_to_human --json
     """
-    from novafabric.embodied import BoundaryPayloadError, TeleopHandoff, handoff_findings
-    from novafabric.embodied.teleop import check_handoff_sequence
+    from novafabric.embodied import BoundaryPayloadError, handoff_findings
 
     if direction is not None and direction not in ("autonomy_to_human", "human_to_autonomy"):
         err_console.print("[red]--direction must be autonomy_to_human or human_to_autonomy.[/red]")
@@ -650,10 +774,7 @@ def teleop_list_cmd(
         _not_recorded(json_out, "teleop handoff", "which is not a finding that no human took over.")
         return
     try:
-        if not isinstance(raw, list):
-            raise TypeError("facets.embodied.teleop must be a list of handoffs")
-        handoffs = [TeleopHandoff.model_validate(item) for item in raw]
-        check_handoff_sequence(handoffs)
+        handoffs = teleop_handoffs_of(raw)
     except BoundaryPayloadError as exc:
         _unwalkable(json_out, "teleop", exc)
         return  # pragma: no cover - _unwalkable always exits
@@ -666,16 +787,7 @@ def teleop_list_cmd(
         (i, h) for i, h in enumerate(handoffs) if direction is None or h.direction == direction
     ]
     if json_out:
-        _emit_json(
-            {
-                "recorded": True,
-                "handoff_count": len(handoffs),
-                "shown": len(shown),
-                "handoffs": [{"index": i, **h.model_dump(exclude_none=True)} for i, h in shown],
-                "findings": [f.model_dump() for f in findings],
-                "boundary": _boundary(),
-            }
-        )
+        _emit_json(teleop_list_record(handoffs, direction))
         return
     console.print(f"teleop handoffs: {len(handoffs)} recorded, {len(shown)} shown")
     for index, handoff in shown:
@@ -709,8 +821,7 @@ def timing_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
       nova embodied timing show --capsule ./capsules/run-01HX
       nova embodied timing show --capsule 01HXAY7M5JZ8R7K4P9DPBYK2WX --json
     """
-    from novafabric.embodied import BoundaryPayloadError, ClockTiming, timing_findings
-    from novafabric.embodied.timing import check_timing_sequence
+    from novafabric.embodied import BoundaryPayloadError
 
     embodied = _load_embodied(capsule, json_out)
     raw = None if embodied is None else embodied.get("timing")
@@ -718,10 +829,7 @@ def timing_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
         _not_recorded(json_out, "timing evidence", "clock offsets and latencies are unrecorded.")
         return
     try:
-        if not isinstance(raw, list):
-            raise TypeError("facets.embodied.timing must be a list of clock-domain entries")
-        entries = [ClockTiming.model_validate(item) for item in raw]
-        check_timing_sequence(entries)
+        entries = timing_entries_of(raw)
     except BoundaryPayloadError as exc:
         _unwalkable(json_out, "timing", exc)
         return  # pragma: no cover - _unwalkable always exits
@@ -729,22 +837,9 @@ def timing_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
         _defect(json_out, "timing", exc)
         return  # pragma: no cover - _defect always exits
 
-    sensors = embodied.get("sensors") if embodied is not None else None
-    sensor_domains = (
-        [s.get("clock_domain") for s in sensors or [] if isinstance(s, dict)]
-        if isinstance(sensors, list)
-        else []
-    )
-    findings = timing_findings(entries, [d for d in sensor_domains if isinstance(d, str)])
+    findings = timing_findings_of(entries, embodied)
     if json_out:
-        _emit_json(
-            {
-                "recorded": True,
-                "timing": [e.model_dump(exclude_none=True) for e in entries],
-                "findings": [f.model_dump() for f in findings],
-                "boundary": _boundary(),
-            }
-        )
+        _emit_json(timing_show_record(entries, findings))
         return
     console.print(f"clock domains: {len(entries)}")
     for entry in entries:

@@ -46,7 +46,7 @@ describe('CostTab', () => {
     expect(screen.queryByText(/CostInterceptor/)).toBeNull();
   });
 
-  it('renders a refused report as n/a instead of crashing', async () => {
+  it('renders a refused report as unknown instead of crashing', async () => {
     costReport.mockResolvedValue({
       ok: true, backend: 'clickhouse', run_id: null, days: 7, note: '',
       totals: { input_tokens: 10, completion_tokens: 5, cost_usd: null },
@@ -54,7 +54,7 @@ describe('CostTab', () => {
     });
     render(<CostTab />);
     await waitFor(() => expect(screen.getByText(/backend: clickhouse/)).toBeTruthy());
-    expect(screen.getByText('n/a')).toBeTruthy();
+    expect(screen.getByText('unknown')).toBeTruthy();
     expect(screen.queryByText(/\$null/)).toBeNull();
   });
 
@@ -65,7 +65,7 @@ describe('CostTab', () => {
     });
     render(<CostTab />);
     await waitFor(() => expect(screen.getByText(/backend: none/)).toBeTruthy());
-    expect(screen.getAllByText('n/a').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('unknown').length).toBeGreaterThan(0);
   });
 
   it('still shows a priced total', async () => {

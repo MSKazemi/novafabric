@@ -43,7 +43,7 @@ describe('HomeTab status', () => {
       bundles: [{ verified: true }, { verified: true }, { verified: false }],
     });
     render(<HomeTab onNavigate={() => {}} />);
-    await waitFor(() => expect(screen.getByText('unverified')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('not verified')).toBeTruthy());
     expect(screen.queryByText('violations')).toBeNull();
     expect(screen.getByText('7')).toBeTruthy(); // total 9 - verified 2
   });
@@ -55,7 +55,7 @@ describe('HomeTab status', () => {
       bundles: [{ verified: true }, { verified: true }, { verified: false }],
     });
     render(<HomeTab onNavigate={() => {}} />);
-    await waitFor(() => expect(screen.getByText('unverified (newest 3)')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('not verified (newest 3)')).toBeTruthy());
     expect(screen.getByText('verified (newest 3)')).toBeTruthy();
     expect(screen.queryByText('448')).toBeNull();
   });

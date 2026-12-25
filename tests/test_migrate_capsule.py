@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -429,6 +431,20 @@ def test_migrate_reports_a_file_the_parser_gives_up_on(
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert json.loads(result.stderr)["field"] == name
     assert not out.exists()
+
+
+def test_migrate_json_errors_is_all_that_stderr_holds(src: Path, tmp_path: Path) -> None:
+    """A real process: pytest's log capture hides what Python prints without a handler."""
+    (src / "replay.yaml").write_bytes(_DEEP)
+    command = [sys.executable, "-m", "novafabric.cli.main", "migrate", str(src)]
+    result = subprocess.run(
+        [*command, "--output", str(tmp_path / "out"), "--json-errors"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert json.loads(result.stderr)["field"] == "replay.yaml"
 
 
 @pytest.mark.parametrize("line", [b'{"n": ' + _HUGE_INT + b"}", _DEEP], ids=["huge-int", "deep"])

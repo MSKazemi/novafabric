@@ -115,7 +115,7 @@ test.describe('live alert → evidence journey', () => {
         await expect(panel).toHaveCount(0);
       };
 
-      await follow(`Open in the Run Explorer (unverified): Run ${runId}`);
+      await follow(`Open in the Run Explorer (not verified): Run ${runId}`);
       await expect(page.getByRole('main').getByText(runId).first()).toBeVisible();
       await expectFitsViewport(page);
       await back();
@@ -125,12 +125,12 @@ test.describe('live alert → evidence journey', () => {
       await expect(page.getByRole('main').getByText(runId).first()).toBeVisible();
       await back();
 
-      await follow(`Open the run's Events view (no event selected) (unverified): Recorded event`);
+      await follow(`Open the run's Events view (no event selected) (not verified): Recorded event`);
       await expect.poll(param(page, 'view')).toBe('events');
       await expectFitsViewport(page);
       await back();
 
-      await follow(`Open the run's Integrity checks (unverified): Evidence (verification) ${runId}`);
+      await follow(`Open the run's Integrity checks (not verified): Evidence (verification) ${runId}`);
       const seal = page.getByRole('region', { name: 'Seal verification' });
       // Nothing is verified until asked.
       await expect(seal).toContainText('Not verified in this session.');

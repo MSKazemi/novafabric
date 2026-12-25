@@ -205,7 +205,7 @@ function StreamTable({
           {items.length === 0 && (
             <tr>
               <td colSpan={stream === 'tool_calls' ? 6 : 5} className="py-2 text-[var(--color-text-muted)]">
-                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : part && part.differencesNotLoaded > 0 ? `No difference among the calls shown; ${part.differencesNotLoaded} in the calls that are not loaded.` : part && unknownNotLoaded > 0 ? 'No difference among the calls shown; some calls that are not loaded could not be compared.' : inconclusive ? 'No difference listed for this stream; the comparison is incomplete.' : runsDiffer ? 'Every call in this stream is unchanged.' : 'No differences in this stream.'}
+                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : part && part.differencesNotLoaded > 0 ? `No difference among the calls shown; ${part.differencesNotLoaded} in the calls that are not loaded.` : part && unknownNotLoaded > 0 ? 'No difference among the calls shown; some calls that are not loaded could not be compared.' : inconclusive ? 'No difference listed for this stream; the comparison is partial.' : runsDiffer ? 'Every call in this stream is unchanged.' : 'No differences in this stream.'}
               </td>
             </tr>
           )}
@@ -328,7 +328,7 @@ function OverallVerdict({ c }: { c: AlignedComparison }) {
   if (c.skippedLines > 0) {
     return (
       <p className="text-sm text-[var(--color-status-pending)]">
-        Comparison incomplete: {c.skippedLines} record line{c.skippedLines !== 1 ? 's' : ''} could not be read and took no part in it.
+        Partial comparison: {c.skippedLines} record line{c.skippedLines !== 1 ? 's' : ''} could not be read and took no part in it.
         {c.hasChanges ? ' The runs differ in the records that were read.' : ' No difference among the records that were read — that does not make the runs identical.'}
       </p>
     );
@@ -336,14 +336,14 @@ function OverallVerdict({ c }: { c: AlignedComparison }) {
   if (isIncomplete(c) && c.hasChanges) {
     return (
       <p className="text-sm text-[var(--color-status-pending)]">
-        Comparison incomplete: the runs differ, and there may be differences that are not listed.
+        Partial comparison: the runs differ, and there may be differences that are not listed.
       </p>
     );
   }
   if (isIncomplete(c)) {
     return (
       <p className="text-sm text-[var(--color-status-pending)]">
-        Comparison incomplete: {c.approximateStreams.length > 0 ? 'the alignment is approximate and listed no difference' : 'the server could not establish that the runs agree'} — that does not make the runs identical.
+        Partial comparison: {c.approximateStreams.length > 0 ? 'the alignment is approximate and listed no difference' : 'the server could not establish that the runs agree'} — that does not make the runs identical.
       </p>
     );
   }

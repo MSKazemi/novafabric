@@ -90,6 +90,21 @@ def test_secrets_in_the_exception_are_redacted_in_the_log(
         assert secret not in text, secret
 
 
+def test_a_key_body_without_its_begin_line_is_not_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    body = ("MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASCBKcwgg" + "SjAgEAAoIBAQ", "AbC" + "d9w==")
+    exc = ValueError("bad key:\n" + "\n".join(body) + "\n-----END " + "PRIVATE KEY-----")
+    with caplog.at_level(logging.ERROR, logger="novafabric.serve.safe_errors"):
+        try:
+            raise exc  # with a traceback, the log text does not start at the message
+        except ValueError as raised:
+            client_error_text(raised, where="loading a key")
+    assert "bad key:" in caplog.text
+    for secret in body:
+        assert secret not in caplog.text
+
+
 def test_each_failure_gets_its_own_reference() -> None:
     a = client_error_text(RuntimeError(SECRET_DSN), where="x")
     b = client_error_text(RuntimeError(SECRET_DSN), where="x")

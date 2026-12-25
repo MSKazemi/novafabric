@@ -11,9 +11,9 @@ verify, per the spec.
 from __future__ import annotations
 
 import json
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, FailFast
 
 #: Manifest schema revision (spec header "Schema version").
 #: 0.1.1 adds the optional ``db_target`` field (pg-dump profile, second slice).
@@ -58,6 +58,11 @@ MemberOrigin = Literal["home", "audit", "keyring", "seal-config", "capsule-dir"]
 
 #: Coverage row status (ADR-0216 D2): what a set does NOT contain is evidence.
 CoverageStatus = Literal["included", "absent", "skipped", "excluded"]
+
+
+#: A set's ``manifest.json`` is always read up to this size. A larger set may hold more:
+#: see :func:`novafabric.backup._archive.manifest_limits`.
+MANIFEST_BYTES_FLOOR = 64 * 1024 * 1024
 
 
 class BackupMember(BaseModel):
@@ -108,7 +113,8 @@ class BackupManifest(BaseModel):
     profile: str = PROFILE_LOCAL_FULL
     nova_version: str
     schema_revision: Optional[str] = None
-    members: list[BackupMember]
+    #: ``FailFast``: a set may hold any number of members, and each bad one is an error.
+    members: Annotated[list[BackupMember], FailFast()]
     db_dump: Optional[str] = None
     object_store_manifest: Optional[str] = None
     redacted_config: Optional[str] = None
@@ -116,7 +122,7 @@ class BackupManifest(BaseModel):
     #: never credentials (ADR-0181 D3 hygiene applies to connection strings too).
     db_target: Optional[str] = None
     #: ADR-0216 D2: one row per component; absences are signed, never silent.
-    coverage: list[CoverageEntry] = []
+    coverage: Annotated[list[CoverageEntry], FailFast()] = []
     #: ADR-0216 D4: True only when key material was explicitly opted in.
     includes_keys: bool = False
     #: ADR-0217 D5: dump-time alembic revision of the Postgres metadata store.

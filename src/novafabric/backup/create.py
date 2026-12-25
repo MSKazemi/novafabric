@@ -51,6 +51,7 @@ from novafabric._dsn import connect_bounds, libpq_args, redact_dsn
 from novafabric._paths import capsule_dir_for_home, looks_like_url
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.backup._archive import ManifestLimitError, check_readable
 from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
@@ -1106,6 +1107,26 @@ def _unsigned(manifest: BackupManifest, detail: str) -> BackupManifest:
     )
 
 
+def _refuse_unreadable_set(
+    written: Path, manifest_path: Path, members: list[BackupMember], stage: Path
+) -> None:
+    """Never put a set in place that ``verify`` and ``restore`` would refuse."""
+    manifests = [(MANIFEST_NAME, manifest_path)] + [
+        (m.path, stage / m.path) for m in members if m.kind == "object_manifest"
+    ]
+    try:
+        for name, path in manifests:
+            check_readable(path.read_bytes(), written.stat().st_size, name)
+    except ManifestLimitError as exc:
+        # The names are the only part of a manifest that a user can change.
+        longest = max((m.path for m in members), key=lambda p: len(json.dumps(p)), default="")
+        raise BackupCreateError(
+            f"No set was written: {exc}. This happens with very many files with long "
+            "names and little content. Shorten or move such files and create the set "
+            f"again; the longest name begins {longest[:120]!r}."
+        ) from None
+
+
 def _write_archive(
     archive_path: Path,
     manifest_path: Path,
@@ -1155,6 +1176,7 @@ def _write_archive(
                     tar.add(stage / member.path, arcname=member.path)
             raw.flush()
             os.fsync(raw.fileno())
+        _refuse_unreadable_set(tmp_path, manifest_path, members, stage)
         os.replace(tmp_path, archive_path)
         created = False
         fsync_dir(archive_path.parent)

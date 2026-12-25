@@ -4,15 +4,41 @@
 that a JSON string may hold unescaped, so it cuts a JSONL record in two and both
 halves are then dropped or refused. Use this to read JSONL (and SSE) text.
 ``bytes.splitlines`` does not have the problem.
+
+:func:`iter_bounded_lines` reads a file of records line by line without holding a line
+that is over a limit.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import IO, Any, Iterator
 
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
+
+#: The longest line read as one JSONL record by the readers that bound it.
+MAX_JSONL_LINE_BYTES = 16 * 1024 * 1024
+_DRAIN_BYTES = 64 * 1024
+
+
+def iter_bounded_lines(handle: IO[bytes], max_bytes: int) -> Iterator[tuple[int, bytes | None]]:
+    """``(line_no, line)`` for each line of *handle*, read one line at a time.
+
+    A line longer than *max_bytes*, its ``\n`` not counted, is read past without being
+    held and yields ``None``.
+    """
+    line_no = 0
+    while raw := handle.readline(max_bytes + 1):
+        line_no += 1
+        # Not "ends with \n": a ZIP member's readline may pass the size asked for by a
+        # few hundred bytes, and so return a whole line that is over the limit.
+        if len(raw) - raw.endswith(b"\n") <= max_bytes:
+            yield line_no, raw
+            continue
+        while raw and not raw.endswith(b"\n"):
+            raw = handle.readline(_DRAIN_BYTES)
+        yield line_no, None
 
 
 def cut_text(text: str, most: int) -> str:

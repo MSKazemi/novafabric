@@ -219,7 +219,7 @@ def test_finished_event_logs_are_bounded(
     recent = client.get(f"/v0/replays/{ids[-1]}/events").text
     assert "Replay complete." in recent
     old = client.get(f"/v0/replays/{ids[0]}/events", params={"Last-Event-ID": "1"}).text
-    assert old == f'data: {{"event": "completed", "replay_id": "{ids[0]}"}}\n\n'
+    assert old == f'id: end\ndata: {{"event": "completed", "replay_id": "{ids[0]}"}}\n\n'
     assert client.get(f"/v0/replays/{ids[0]}").json()["status"] == "completed"
 
 
@@ -254,6 +254,52 @@ def test_running_replay_keeps_its_events_while_others_finish(
     release.set()
     assert finished.get(timeout=30) == slow["replay_id"]
     assert set(replays._EVENTS) == {slow["replay_id"]}
+
+
+def test_the_stream_waits_for_the_last_event_of_a_replay_that_just_ended(
+    tmp_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job's state is stored before its last event is logged. A stream that
+    reads in between must not end without that event: its client would then be
+    answered 200, not 204, after the last id it was sent."""
+    logging_last, release = threading.Event(), threading.Event()
+    real_push = replays._push_event
+    real_read = replays._current_job
+    ended_reads: list[str] = []
+
+    def held_push(replay_id: str, event_type: str, data: dict[str, Any]) -> None:
+        if event_type == "completed":
+            logging_last.set()
+            release.wait(30)
+        real_push(replay_id, event_type, data)
+
+    def counted_read(replay_id: str) -> Any:
+        job = real_read(replay_id)
+        if job.state is JobState.SUCCEEDED:
+            ended_reads.append(replay_id)
+            # The request's own read, one poll that must not end the stream, a
+            # second poll: only then may the runner go on. No clock involved.
+            if len(ended_reads) == 3:
+                release.set()
+        return job
+
+    monkeypatch.setattr(replays, "_push_event", held_push)
+    finished = _track_finished(monkeypatch)
+    _make_capsule(tmp_path / "capsules", "run-1")
+    resp = client.post("/v0/replays", json={"run_id": "run-1", "mode": "dry_run"})
+    assert resp.status_code == 202, resp.text
+    replay_id = resp.json()["replay_id"]
+    assert logging_last.wait(30)
+    monkeypatch.setattr(replays, "_current_job", counted_read)
+
+    try:
+        url = f"/v0/replays/{replay_id}/events"
+        body = client.get(url).text
+        assert "id: 2\n" in body, body
+        assert client.get(url, params={"Last-Event-ID": "2"}).status_code == 204
+    finally:
+        release.set()
+        assert finished.get(timeout=30) == replay_id
 
 
 # ---------- request body types ----------

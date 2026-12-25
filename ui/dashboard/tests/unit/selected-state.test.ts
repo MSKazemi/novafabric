@@ -2,10 +2,10 @@
  * A control that looks selected says so to a screen reader, and shows the shared sign.
  *
  * `global.css` draws one sign, a bar along the bottom edge, on every control whose ARIA state says
- * that it is selected. So a control needs the state and nothing else, and this static JSX scan
+ * that it is selected. So a control needs such a state and nothing else, and this static JSX scan
  * (no rendering, so controls behind a click are covered too) fails when a class or a `variant`
- * changes to a selected look and the state is missing. The bar itself is measured in a browser:
- * tests/e2e/dashboard-a11y.spec.ts.
+ * changes to a selected look and no state that draws the bar (or opens a panel) is there. The bar
+ * itself is measured in a browser: tests/e2e/dashboard-a11y.spec.ts.
  *
  * Not seen: a class that a prop or a function of another file brings in.
  */
@@ -15,8 +15,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const SRC = join(__dirname, '../../src');
-const STATES = ['aria-pressed', 'aria-selected', 'aria-current', 'aria-checked', 'aria-expanded'];
-const CONTROLS = ['button', 'Button', 'a', 'summary'];
+const CONTROLS = ['button', 'Button', 'ActionButton', 'a', 'summary'];
 const CONTROL_ROLES = /\b(button|tab|option|radio|switch|checkbox|treeitem|menuitem)/;
 /** The looks that mean "this one": the accent, a raised or sunken ground, the full text colour. */
 const SELECTED = /(accent|bg-raised|bg-sunken|surface-active|color-text\))/;
@@ -76,7 +75,21 @@ export function selectedWithoutState(src: string): Finding[] {
   };
 
   const attr = (el: N, name: string) => el.openingElement.attributes.find((a: N) => a.name?.name === name);
-  const hasState = (el: N) => STATES.some((s) => attr(el, s));
+  /**
+   * A state that global.css draws the bar for, or `aria-expanded`, where the panel that opens is the
+   * visible sign. Others (`aria-current="step"`, `aria-selected` on a plain button) draw nothing, so
+   * they would leave a selected look to colour alone.
+   */
+  const hasState = (el: N) => {
+    const role = attr(el, 'role')?.value;
+    const is = (roles: RegExp) => !!role && roles.test(text(role));
+    const current = attr(el, 'aria-current')?.value;
+    return !!attr(el, 'aria-pressed')
+      || !!attr(el, 'aria-expanded')
+      || (!!attr(el, 'aria-current') && !(current && /['"](step|location|date|time)['"]/.test(text(current))))
+      || (!!attr(el, 'aria-checked') && is(/\bradio\b/))
+      || (!!attr(el, 'aria-selected') && is(/\b(tab|option|treeitem)\b/));
+  };
   const holdsState = (n: N): boolean => (n.type === 'JSXElement' && hasState(n)) || children(n).some(holdsState);
 
   const found: Finding[] = [];
@@ -113,10 +126,19 @@ describe('scanner self-test', () => {
     ['a role', '<li role="option" className={on ? ON : ""} />'],
     ['a button variant', '<Button variant={on ? "primary" : "ghost"} />'],
     ['a row without a state inside', '<div className={isSelected ? ON : ""}><button /></div>'],
+    ['aria-selected on a plain button, which draws no bar', '<button aria-selected={on} className={on ? ON : ""} />'],
+    ['aria-checked outside a radio', '<button role="switch" aria-checked={on} className={on ? ON : ""} />'],
+    ['aria-current="step"', '<button aria-current={on ? "step" : undefined} className={on ? ON : ""} />'],
+    ['the variant of an action button', '<ActionButton variant={on ? "primary" : "ghost"} />'],
   ])('finds a selected look without a state: %s', (_, jsx) => expect(scan(jsx)).toHaveLength(1));
 
   it.each([
     ['a state', '<button aria-pressed={on} className={on ? ON : ""} />'],
+    ['a radio', '<button role="radio" aria-checked={on} className={on ? ON : ""} />'],
+    ['a tab', '<button role="tab" aria-selected={on} className={on ? ON : ""} />'],
+    ['a role chosen by a condition', '<button role={radio ? "radio" : "tab"} aria-selected={radio ? undefined : on} className={on ? ON : ""} />'],
+    ['an open panel, which is its own sign', '<button aria-expanded={on} className={on ? ON : ""} />'],
+    ['the current page', '<a aria-current={on ? "page" : undefined} className={on ? ON : ""} />'],
     ['a state on the button in the row', '<div className={isSelected ? ON : ""}><button aria-current={on} /></div>'],
     ['a look inside a control with a state', '<button aria-current={on}><span className={active ? ON : ""} /></button>'],
     ['the hover look only', '<button className={on ? "hover:text-[var(--color-accent)]" : ""} />'],

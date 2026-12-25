@@ -46,9 +46,9 @@ describe('the verdict wording', () => {
 
   it('does not say "no differences" for a comparison that is not complete', () => {
     const raw = response({ has_changes: false, complete: false });
-    expect(view(raw).textContent).toContain('Comparison incomplete');
+    expect(view(raw).textContent).toContain('Partial comparison');
     expect(screen.queryByText(/^No differences/)).toBeNull();
-    expect(comparisonVerdict(buildAlignedComparison(raw)).kind).toBe('incomplete');
+    expect(comparisonVerdict(buildAlignedComparison(raw)).kind).toBe('partial');
   });
 
   // An older server sends no `complete`: the earlier behaviour is kept.

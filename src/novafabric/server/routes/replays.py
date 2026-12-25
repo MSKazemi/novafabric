@@ -55,6 +55,7 @@ from novafabric.server.errors import (
 from novafabric.server.rbac import Role, check_role, require_role
 from novafabric.server.read_limits import hold_run
 from novafabric.server.resource_schemas import ReplayJob, ScheduleReplayRequest
+from novafabric.server.route_audit import audited, note
 from novafabric.server.schemas import (
     ErrorEnvelope,
     answers,
@@ -85,11 +86,17 @@ _poll_slots = threading.BoundedSemaphore(_POLL_THREADS)
 # jobs kept; the durable store carries state. One lock guards both structures.
 _EVENTS: dict[str, list[dict[str, Any]]] = {}
 _FINISHED: deque[str] = deque()  # finished jobs still in _EVENTS, oldest first
+# Jobs whose runner is storing the final state and has not logged its last event yet.
+_SETTLING: set[str] = set()
 _EVENTS_LOCK = threading.Lock()
 _MAX_EVENTS_PER_JOB = 1000
 _MAX_FINISHED_EVENT_LOGS = 100
 
 _ENDED = (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED)
+
+# The id of the final event. A client echoes it, so any process can tell that it has the final
+# state: after a restart, or on another worker, there is no log to count its events against.
+_FINAL_ID = "end"
 
 # Path-keyed cache: NOVAFABRIC_HOME can differ per process configuration (and
 # per test); the store for a given db path is constructed once. Recovery
@@ -166,6 +173,7 @@ def _require_server_execution(request: Request, auth: AuthContext) -> None:
         },
     },
 )
+@audited("schedule_replay", operation="POST /v0/replays")
 async def schedule_replay(
     request: Request,
     body: dict[str, Any],
@@ -184,6 +192,7 @@ async def schedule_replay(
         raise BadRequestError(f"mode must be one of {sorted(valid_modes)}")
     if mode == "mocked":
         _require_server_execution(request, _auth)
+    note(mode=mode)
 
     # Verify the capsule exists. run_id must be one safe path segment: an
     # absolute or ``..`` value once named a directory outside the store.
@@ -193,10 +202,12 @@ async def schedule_replay(
         raise BadRequestError(path_refusal(exc, field="run_id")) from exc
     if not capsule_is_there(capsule_path, run_id):
         raise NotFoundError(f"Capsule '{run_id}' not found.")
+    note(run_id=run_id)
     # The engine loads the run whole. Refused here, before a job exists.
     await run_in_threadpool(hold_run, capsule_path)
 
     replay_id = str(uuid.uuid4())
+    note(replay_id=replay_id)
     store = _jobs()
     store.enqueue(
         _KIND,
@@ -240,10 +251,14 @@ async def get_replay(
 @router.delete(
     "/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404, 409, 422)
 )
+@audited(
+    "cancel_replay", operation="DELETE /v0/replays/{replay_id}", takes_access_away=True
+)
 async def cancel_replay(
     replay_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
+    note(replay_id=replay_id)
     job = _get_job(replay_id)
     if job.state in (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED):
         raise ConflictError(
@@ -267,8 +282,9 @@ async def cancel_replay(
             "content": {"text/event-stream": {"schema": {"type": "string"}}},
         },
         204: {
-            "description": "The replay has ended and the client has every numbered event: "
-            "do not reconnect. `GET /v0/replays/{replay_id}` has the final state.",
+            "description": "The replay has ended and the client has its final event, or every "
+            "numbered event: do not reconnect. `GET /v0/replays/{replay_id}` has the final "
+            "state.",
         },
         **error_responses(404, 422),
     },
@@ -296,15 +312,17 @@ async def replay_events(
     """Replay progress. The stream ends if the credential stops being accepted.
 
     Progress events are numbered with `id`. The last event names the final state
-    (`completed`, `failed` or `cancelled`) and has no `id`. A standard client
-    reconnects whenever a stream ends: resuming a finished replay after its last
-    numbered event is answered 204, which stops it.
+    (`completed`, `failed` or `cancelled`) and has the `id` `end`. A standard
+    client reconnects whenever a stream ends: resuming a finished replay after
+    `end`, or after its last numbered event, is answered 204, which stops it.
     """
     job = _get_job(replay_id)  # validates existence
     resume_at = next_event_index(
         last_event_id if last_event_id is not None else last_event_id_header
     )
-    if job.state in _ENDED and _has_every_event(replay_id, resume_at):
+    # Either place: a client that put a resume point in the URL reports `end` in the header.
+    has_final = _FINAL_ID in (last_event_id, last_event_id_header)
+    if job.state in _ENDED and (has_final or _has_every_event(replay_id, resume_at)):
         return Response(status_code=204, headers={"Cache-Control": "no-cache"})
 
     async def event_generator() -> Any:
@@ -334,6 +352,8 @@ async def replay_events(
 
             with _EVENTS_LOCK:
                 events = list(_EVENTS.get(replay_id, ()))
+                # One lock hold with the copy: not settling means the copy is whole.
+                settling = replay_id in _SETTLING
             if resuming and from_idx > len(events):
                 # Not an id of this log: a restarted server, or another one, sent it.
                 from_idx = 0
@@ -343,11 +363,11 @@ async def replay_events(
                 yield f"id: {i}\ndata: {data}\n\n"
                 from_idx = i + 1
 
-            if job.state in _ENDED:
+            if job.state in _ENDED and not settling:
                 terminal_data = json.dumps(
                     {"event": _STATE_TO_API[job.state], "replay_id": replay_id}
                 )
-                yield f"data: {terminal_data}\n\n"
+                yield f"id: {_FINAL_ID}\ndata: {terminal_data}\n\n"
                 break
 
             await asyncio.sleep(0.1)
@@ -388,16 +408,26 @@ def _has_every_event(replay_id: str, resume_at: int) -> bool:
     """Whether a client resuming at *resume_at* has all of a log that grows no more.
 
     The job's state is stored before its last event is logged, so an ended job alone
-    does not say that; a retired log does.
+    does not say that; a retired log does. A stream on a settling job waits for it.
     """
     with _EVENTS_LOCK:
         events = _EVENTS.get(replay_id)
         return bool(events) and replay_id in _FINISHED and resume_at == len(events or ())
 
 
+def _settle_events(replay_id: str) -> None:
+    """Keep streams open over the final state write, until the log is retired.
+
+    Called before that write: a reader must not see the ended job without the mark.
+    """
+    with _EVENTS_LOCK:
+        _SETTLING.add(replay_id)
+
+
 def _retire_events(replay_id: str) -> None:
     """Count *replay_id* as finished and drop the oldest finished event logs."""
     with _EVENTS_LOCK:
+        _SETTLING.discard(replay_id)
         _FINISHED.append(replay_id)
         while len(_FINISHED) > _MAX_FINISHED_EVENT_LOGS:
             _EVENTS.pop(_FINISHED.popleft(), None)
@@ -479,6 +509,7 @@ def _run_replay_job(
         # An aborted replay was refused or cut short: the job must not read as
         # completed to a caller that checks the status alone.
         aborted = report.get("status") == "aborted"
+        _settle_events(replay_id)
         try:
             if aborted:
                 _jobs().fail(replay_id, worker_id, _abort_text(report), {"report": report})
@@ -495,6 +526,7 @@ def _run_replay_job(
     except Exception as exc:  # noqa: BLE001  # pragma: no cover
         err_msg = client_error_text(exc, where="replay")
         _push_event(replay_id, "error", {"message": err_msg})
+        _settle_events(replay_id)
         try:
             _jobs().fail(replay_id, worker_id, err_msg)
         except StaleWorkerError:

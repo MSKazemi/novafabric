@@ -14,14 +14,14 @@ showing, not a fact to hide.
 
 from __future__ import annotations
 
-import json
 import tarfile
 import zlib
 from pathlib import Path
 
 from pydantic import BaseModel
 
-from novafabric.backup._archive import open_set
+from novafabric._capsule_fs import read_at_most
+from novafabric.backup._archive import load_manifest_json, manifest_limits, open_set
 from novafabric.backup.create import MANIFEST_NAME
 from novafabric.backup.models import BackupManifest
 
@@ -55,6 +55,7 @@ def _summarize(archive: Path) -> BackupSetSummary:
         archive_bytes = None
     try:
         with open_set(archive) as tar:
+            size = tar.getmember(MANIFEST_NAME).size
             member = tar.extractfile(MANIFEST_NAME)
             if member is None:
                 return BackupSetSummary(
@@ -63,8 +64,11 @@ def _summarize(archive: Path) -> BackupSetSummary:
                     archive_bytes=archive_bytes,
                     error=f"no {MANIFEST_NAME} in archive",
                 )
-            raw = member.read()
-        manifest = BackupManifest.model_validate(json.loads(raw))
+            most, most_values = manifest_limits(archive_bytes or 0)
+            raw = read_at_most(member, size, most)
+        if len(raw) > most:
+            raise ValueError(f"{MANIFEST_NAME} is larger than {most} bytes")
+        manifest = BackupManifest.model_validate(load_manifest_json(raw, most_values))
     except (
         tarfile.TarError,
         OSError,

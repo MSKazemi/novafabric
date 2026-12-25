@@ -57,7 +57,12 @@ _REASON_IN_TEXT: Final = re.compile(
 #: An absolute path inside free text. A "/" that follows a word character, ".", "~",
 #: "}", "-" or "/" is part of a relative path, a route template or a URL instead.
 _PATH_IN_TEXT: Final = re.compile(
-    r"(?:(?<=file://)|(?<![\w.~/}\-]))/(?!/)[^\s'\"`,;:()\[\]<>|]+"
+    r"(?:(?<=(?i:file)://)|(?<![\w.~/}\-]))/(?!/)[^\s'\"`,;:()\[\]<>|]+"
+)
+#: What a ``file:`` URL holds between ``//`` and its path: the host (``localhost``, a file
+#: server) and repeated slashes. Left there, it keeps the path from being found.
+_FILE_HOST: Final = re.compile(
+    r"""(?<=\bfile://)(?!~/)[^\s/'"`,;()<>|]*+/*(?=/)""", re.IGNORECASE
 )
 #: This server's own routes, which audit records name and which are not files.
 _ROUTE_PREFIXES: Final = ("/api/", "/v0/", "/v1/")
@@ -127,6 +132,7 @@ def shown_record(value: Any, *, full: bool) -> Any:
         return [shown_record(item, full=False) for item in value]
     if not isinstance(value, str):
         return value
+    value = _FILE_HOST.sub("", value)
     # The home goes first and whole, so a space in it does not split the path.
     if prefix := _home_prefix():
         value = value.replace(prefix, "~/")
@@ -148,6 +154,7 @@ def _shown_command(line: str) -> str:
     A shell expands ``~/`` only outside quotes. A name that is left alone and starts with
     ``-`` would be read as an option, and zsh reads ``=ls`` as the path of ``ls``.
     """
+    line = _FILE_HOST.sub("", line)
     if prefix := _home_prefix():
         line = re.sub(rf"(?<!\S)(\$?'){re.escape(prefix)}", r"~/\1", line).replace(prefix, "~/")
 

@@ -46,6 +46,7 @@ from novafabric._stored_record import StoredRecordError, reading_stored_record, 
 from novafabric.capture._ulid import new_ulid
 from novafabric.events.hygiene import redact_url, sanitize_stored_error
 from novafabric.events.model import EventType
+from novafabric.serve import audit as serve_audit
 from novafabric.trust.novaseal.signing_backend import (
     KeyWrappingBackend,
     _aes_gcm_unwrap,
@@ -225,12 +226,17 @@ def _audit(
     from novafabric.audit import AuditEventType, AuditLog, _paths
 
     path = audit_log_path or _paths.resolve_audit_log_path()
-    AuditLog(path).append(
-        event_type=AuditEventType(event_type_value),
-        actor=actor,
-        resource_id=resource_id,
-        details=details,
-    )
+    try:
+        AuditLog(path).append(
+            event_type=AuditEventType(event_type_value),
+            actor=actor,
+            resource_id=resource_id,
+            details=details,
+        )
+    except Exception as exc:
+        # A server route answers for the change it already made; anyone else gets the error.
+        if not serve_audit.note_lost(event_type_value, exc):
+            raise
 
 
 # ---------------------------------------------------------------------------

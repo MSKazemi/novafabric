@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Optional
 
@@ -22,12 +23,14 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._oneline import printable
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.cli._capsule_check import (
     require_readable_capsule,
     require_readable_seal,
     say_broken_seal,
     unusable_seal_problem,
 )
+from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path, require_sqlite_database
@@ -1096,6 +1099,20 @@ def _require_lineage_capsule(
     )
 
 
+def _capsule_dir_or_run(ref: str) -> Path:
+    """The folder *ref* names as typed, else the capsule of the run id *ref*; exit 2 if none."""
+    path = Path(ref)
+    # Whatever is on disk here (a bare folder, a file, a dangling link) is what the
+    # user named, and a value that is not one safe name is a path: neither is looked up.
+    if os.path.lexists(path) or not is_safe_path_segment(ref):
+        return path
+    try:
+        return resolve_capsule_ref(ref)
+    except CapsuleRefError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+
 @kg_app.command("build-provenance")
 def kg_build_provenance_cmd(
     capsule_dir: Annotated[
@@ -1274,14 +1291,16 @@ def kg_build_cmd(
 @kg_app.command("detect")
 def kg_detect_cmd(
     capsule_dir: Annotated[
-        Path,
-        typer.Argument(help="Capsule directory to score for anomalous lineage edges."),
+        str,
+        typer.Argument(
+            help="Capsule directory, or a run id, to score for anomalous lineage edges."
+        ),
     ],
     baseline: Annotated[
-        list[Path],
+        list[str],
         typer.Option(
             "--baseline",
-            help="Capsule dir(s) to learn 'normal' from (repeatable). "
+            help="Capsule dir(s) or run id(s) to learn 'normal' from (repeatable). "
             "Default: self-baseline on the target capsule.",
         ),
     ] = [],
@@ -1311,22 +1330,25 @@ def kg_detect_cmd(
     \b
     Examples:
       nova kg detect path/to/capsule/
+      nova kg detect <run-id> --top 10
       nova kg detect path/to/capsule/ --baseline normal1/ --baseline normal2/ -k 10
       nova kg detect path/to/capsule/ --json -o findings.json
     """
-    for directory in (capsule_dir, *baseline):
+    target = _capsule_dir_or_run(capsule_dir)
+    baselines = [_capsule_dir_or_run(ref) for ref in baseline]
+    for directory in (target, *baselines):
         # A bare directory has its own answer here ("No lineage edges").
         _require_lineage_capsule(directory, "nova kg detect", manifest_optional=True)
     from novafabric.kg.spkg.detect import StructuralAnomalyDetector, to_findings
     from novafabric.kg.spkg.provo_mapping import read_lineage_edges
 
-    target_edges = read_lineage_edges(capsule_dir)
+    target_edges = read_lineage_edges(target)
     if not target_edges:
-        console.print(f"[yellow]No lineage edges in {capsule_dir.name}.[/yellow]")
+        console.print(f"[yellow]No lineage edges in {target.name}.[/yellow]")
         return
 
     fit_edges: list[dict[str, Any]] = []
-    for b in baseline:
+    for b in baselines:
         fit_edges.extend(read_lineage_edges(b))
     if not fit_edges:
         fit_edges = target_edges  # self-baseline
@@ -1350,7 +1372,7 @@ def kg_detect_cmd(
         f"{len(fit_edges)} baseline edges" if baseline else "self-baseline"
     )
     table = Table(
-        title=f"SPKG anomaly scan — {capsule_dir.name} (top {len(scored)}, {baseline_note})"
+        title=f"SPKG anomaly scan — {target.name} (top {len(scored)}, {baseline_note})"
     )
     table.add_column("#", justify="right")
     table.add_column("score", justify="right")
@@ -1440,7 +1462,10 @@ def _spkg_store(edges: list[dict[str, Any]]) -> SpkgGraphStore:
 @kg_app.command("attack-path")
 def kg_attack_path_cmd(
     capsule_dir: Annotated[
-        Path, typer.Argument(help="Capsule directory (its lineage builds the SPKG graph).")
+        str,
+        typer.Argument(
+            help="Capsule directory, or a run id (its lineage builds the SPKG graph)."
+        ),
     ],
     from_entity: Annotated[
         str, typer.Option("--from", help="Source entity as 'kind:ref', e.g. run:attacker.")
@@ -1461,16 +1486,17 @@ def kg_attack_path_cmd(
     \b
     Examples:
       nova kg attack-path capsule/ --from run:attacker --to dataset:aws_credentials
-      nova kg attack-path capsule/ --from agent:a1 --to artifact:report.md --max-depth 4
+      nova kg attack-path <run-id> --from agent:a1 --to artifact:report.md --max-depth 4
     """
     from novafabric.lineage._types import node_id_for
 
     s_kind, s_ref = _parse_entity(from_entity)
     t_kind, t_ref = _parse_entity(to_entity)
     source_id, target_id = node_id_for(s_kind, s_ref), node_id_for(t_kind, t_ref)
-    edges = _spkg_query_edges(capsule_dir, "nova kg attack-path")
+    directory = _capsule_dir_or_run(capsule_dir)
+    edges = _spkg_query_edges(directory, "nova kg attack-path")
     if _spkg_unknown_entities(
-        edges, [(from_entity, source_id), (to_entity, target_id)], capsule_dir
+        edges, [(from_entity, source_id), (to_entity, target_id)], directory
     ):
         return
     store = _spkg_store(edges)
@@ -1496,7 +1522,10 @@ def kg_attack_path_cmd(
 @kg_app.command("blast-radius")
 def kg_blast_radius_cmd(
     capsule_dir: Annotated[
-        Path, typer.Argument(help="Capsule directory (its lineage builds the SPKG graph).")
+        str,
+        typer.Argument(
+            help="Capsule directory, or a run id (its lineage builds the SPKG graph)."
+        ),
     ],
     entity: Annotated[
         str, typer.Option("--entity", help="Entity as 'kind:ref', e.g. model:gpt-4o.")
@@ -1521,14 +1550,15 @@ def kg_blast_radius_cmd(
     \b
     Examples:
       nova kg blast-radius capsule/ --entity model:poisoned-model
-      nova kg blast-radius capsule/ --entity artifact:report.md --upstream
+      nova kg blast-radius <run-id> --entity artifact:report.md --upstream
     """
     from novafabric.lineage._types import node_id_for
 
     kind, ref = _parse_entity(entity)
     node_id = node_id_for(kind, ref)
-    edges = _spkg_query_edges(capsule_dir, "nova kg blast-radius")
-    if _spkg_unknown_entities(edges, [(entity, node_id)], capsule_dir):
+    directory = _capsule_dir_or_run(capsule_dir)
+    edges = _spkg_query_edges(directory, "nova kg blast-radius")
+    if _spkg_unknown_entities(edges, [(entity, node_id)], directory):
         return
     store = _spkg_store(edges)
     try:

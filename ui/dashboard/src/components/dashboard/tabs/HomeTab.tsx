@@ -578,7 +578,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
             // page does know is how many bundles are not verified.
             {
               value: evidence !== null ? Math.max(evidence.examined - evidence.verified, 0) : '—',
-              label: `unverified${newestOnly}`,
+              label: `not verified${newestOnly}`,
               tone: evidence !== null && evidence.examined > evidence.verified ? 'pending' : 'normal',
             },
           ]}
@@ -597,7 +597,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
                 value: costSummary.cost_usd == null ? '—' : `${costSummary.costAtLeast ? '≥ ' : ''}$${costSummary.cost_usd.toFixed(4)}`,
                 label: costSummary.refusal ? `7d spend — ${costSummary.refusal}`
                   : costSummary.costAtLeast ? '7d spend — lower bound'
-                  : costSummary.unchecked ? '7d spend — may be incomplete'
+                  : costSummary.unchecked ? '7d spend — may be partial'
                   : '7d spend',
               },
             ]}

@@ -195,7 +195,9 @@ def test_an_older_record_is_masked_when_exported(args: dict[str, object]) -> Non
     assert _X not in repr(out)
 
 
-@pytest.mark.parametrize("line", [f"password=ab {_X}", f"password{_X}", f"-p{_X}"])
+@pytest.mark.parametrize(
+    "line", [f"password=ab {_X}", f"password{_X}", f"-p{_X}", f"--password ab {_X}"]
+)
 def test_the_forms_the_rules_do_not_cover(line: str) -> None:
     """Pinned so the documented limits stay true; masking more means editing the docs."""
     assert _X in redact_line(line)
@@ -204,7 +206,11 @@ def test_the_forms_the_rules_do_not_cover(line: str) -> None:
 def test_the_manifest_and_the_reference_state_the_limits() -> None:
     text = " ".join(MASKING_LIMIT_LINES)
     reference = " ".join((_ROOT / "docs" / "cli-reference.md").read_text("utf-8").split())
-    for phrase in ("without quotes is replaced only up to the space", "right after its name"):
+    for phrase in (
+        "without quotes is replaced only up to the space",
+        "right after its name",
+        "shorter than four characters is not replaced either",
+    ):
         assert phrase in text
         assert phrase in reference
 

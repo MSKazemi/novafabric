@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import CapsuleManifestTooLargeError, read_manifest_text
 from novafabric._decode_error import without_document
 from novafabric._oneline import one_line
 from novafabric.capsule._atomic import atomic_replace, write_text_fsync
@@ -135,7 +136,9 @@ class OrphanManager:
         if not p.exists():
             return None
         try:
-            result = json.loads(p.read_text(encoding="utf-8"))
+            result = json.loads(read_manifest_text(p))
+        except CapsuleManifestTooLargeError as exc:
+            raise OrphanManifestError(f"{run_id}/{exc}") from None
         except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
             raise OrphanManifestError(
                 f"{run_id}/capsule.json is not readable JSON: {type(exc).__name__}"
@@ -270,9 +273,10 @@ class OrphanManager:
             if not manifest_path.exists():
                 continue
             try:
-                data: dict[str, Any] = json.loads(
-                    manifest_path.read_text(encoding="utf-8")
-                )
+                data: dict[str, Any] = json.loads(read_manifest_text(manifest_path))
+            except CapsuleManifestTooLargeError as exc:
+                logger.warning("novafabric.orphan: %s: %s; skipped", one_line(entry.name), exc)
+                continue
             except Exception:
                 continue
             if not isinstance(data, dict):

@@ -73,11 +73,11 @@ describe('approximate alignment', () => {
 
   it('is incomplete, never "no differences", when nothing is listed', () => {
     const c = buildAlignedComparison(nothingListed(['model_calls']));
-    expect(comparisonVerdict(c)).toEqual({ kind: 'incomplete', label: 'incomplete · approximate' });
+    expect(comparisonVerdict(c)).toEqual({ kind: 'partial', label: 'partial · approximate' });
     expect(c.firstDivergence.kind).toBe('not_derivable');
 
     const { container } = render(<AlignedDiffView raw={nothingListed(['model_calls'])} />);
-    expect(container).toHaveTextContent('Comparison incomplete');
+    expect(container).toHaveTextContent('Partial comparison');
     expect(container).not.toHaveTextContent('No differences:');
     fireEvent.click(screen.getByRole('checkbox', { name: /only differences/i }));
     expect(container).not.toHaveTextContent('No differences in this stream.');
@@ -93,12 +93,12 @@ describe('approximate alignment', () => {
   it('takes the server\'s `complete: false` whatever the reason', () => {
     const raw = { ...nothingListed(), complete: false };
     const c = buildAlignedComparison(raw);
-    expect(comparisonVerdict(c)).toEqual({ kind: 'incomplete', label: 'incomplete' });
+    expect(comparisonVerdict(c)).toEqual({ kind: 'partial', label: 'partial' });
     expect(c.firstDivergence.kind).toBe('not_derivable');
 
     const { container } = render(<AlignedDiffView raw={raw} />);
     fireEvent.click(screen.getByRole('checkbox', { name: /only differences/i }));
-    expect(container).toHaveTextContent('Comparison incomplete');
+    expect(container).toHaveTextContent('Partial comparison');
     expect(container).not.toHaveTextContent('No differences:');
     expect(container).not.toHaveTextContent('No differences in this stream.');
     expect(container).not.toHaveTextContent('None in model or tool calls');

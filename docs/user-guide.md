@@ -272,10 +272,18 @@ and `attributes_dropped` in the response count them, once for each span that had
 sender's text, searched for secrets and cut like names, at most 32 entries, the last of which
 then says how many more there are. The response's `unmapped_attribute_keys` and
 `content_fields_withheld` are lists of the sender's keys too and follow the same rules.
-The search for secrets is by pattern: an e-mail address, or a token of no known form, used as
-a key name is listed as sent. In Python, `result.dropped_keys`, `result.unmapped_keys` and
-`result.withheld_keys` hold every key as sent; `attribute_keys_listed` gives any of them as
-the response does. A key that was read under a `gen_ai.*` name, as OpenInference
+In a key name, in these lists and in the records (experimental), an e-mail address is written
+as `[REDACTED:email]`, together with any dotted words joined to it, a UUID as
+`[REDACTED:uuid]`, and a run of 16 or more hex digits that holds both a digit and a letter as
+`[REDACTED:hex]` (a trace id or a commit hash in a key name too; where the secret search, which
+goes first, takes it for a key, it has that rule's mark); two keys that then read the
+same are told apart by a `#<number>` suffix. The search for other secrets is by pattern: a
+token of no known form used as a key name is listed as sent, for example one of 16, 24 or 48
+mixed letters and digits that is not hex, which reads like a camel-case name. In Python,
+`result.dropped_keys`, `result.unmapped_keys` and `result.withheld_keys` hold every key as
+sent, except one with such an identifier: it is searched for secrets first, then masked (one
+that is past the search limits is `[withheld: N characters]`); `attribute_keys_listed` gives any of them as the response
+does. A key that was read under a `gen_ai.*` name, as OpenInference
 keys are, is listed too. The count does not cover the attributes of spans counted as skipped,
 of resources and scopes, or the known `gen_ai.*` keys on a tool or agent span that its record
 has no field for.
@@ -783,7 +791,8 @@ digests are comparable only within one installation, under one `key_id`). Set
 with the capture secret rules and truncated. Attribute keys, severity text, service and event names
 are always redacted; one over 4,096 characters, and each further one once a request's names reach
 131,072 characters, is kept as `[withheld: N characters]` and counted in the answer's
-`names_withheld` (experimental). Bounds: 16 MiB per request, 10 000 records per
+`names_withheld` (experimental). An e-mail address, a UUID and a run of hex digits in an
+attribute key are masked as trace ingest masks them (experimental). Bounds: 16 MiB per request, 10 000 records per
 request, 64 MiB per stream file; records over the file cap come back as OTLP
 `partialSuccess.rejectedLogRecords`.
 

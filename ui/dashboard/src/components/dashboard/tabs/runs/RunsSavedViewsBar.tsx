@@ -231,7 +231,7 @@ export default function RunsSavedViewsBar({
       </div>
       {shown && <SavedViewDetails view={shown} id={detailsId} />}
       {server.kind === 'ok' && server.more && (
-        <p role="note" className="text-[10px] text-[var(--color-status-pending)]">Truncated: {server.more}.</p>
+        <p role="note" className="text-[10px] text-[var(--color-status-pending)]">Partial: {server.more}.</p>
       )}
       {server.kind === 'unavailable' && (
         <p className="text-[10px] text-[var(--color-text-faint)]" data-testid="views-local-fallback">

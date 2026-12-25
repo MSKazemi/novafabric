@@ -541,3 +541,70 @@ def test_an_orphan_body_with_trailing_blanks_on_header_lines_is_still_redacted()
     for secret in PEM_BODY:
         assert secret not in redacted
     assert "-----END RSA PRIVATE KEY-----" in redacted
+
+
+# ---------- an END line alone, after other text ----------
+
+KEY_LINES = ("MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASCBKcwgg" + "SjAgEAAoIBAQ", "AbC" + "d9w==")
+END_LINE = "-----END " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "bad key:\n",
+        "Traceback (most recent call last):\n  File \"x.py\", line 1\nValueError: bad key:\n",
+    ],
+)
+@pytest.mark.parametrize("indent", ["", "    "])
+def test_a_key_body_after_other_text_and_before_a_lone_end_line_is_redacted(
+    lead: str, indent: str
+) -> None:
+    body = "".join(f"{indent}{line}\n" for line in (KEY_LINES[0], "", KEY_LINES[0]))
+    text = f"{lead}{body}{indent}{KEY_LINES[1]}\n{indent}{END_LINE}\nINFO after"
+
+    redacted = redact_private_key_blocks(text)
+
+    for secret in KEY_LINES:
+        assert secret not in redacted
+    assert redacted.startswith(lead)
+    assert redacted.endswith(f"{indent}{END_LINE}\nINFO after")
+
+
+def test_a_key_body_that_starts_on_the_line_of_the_message_is_redacted() -> None:
+    text = f"bad key: {KEY_LINES[0]}\n{KEY_LINES[1]}\n{END_LINE}"
+
+    redacted = redact_private_key_blocks(text)
+
+    assert redacted == f"bad key: {REDACTED}\n{REDACTED}\n{END_LINE}"
+
+
+@pytest.mark.parametrize("lead", ["key '", 'key "', "key=", "key:"])
+def test_a_key_body_joined_to_its_message_without_a_space_is_redacted(lead: str) -> None:
+    text = f"cannot load {lead}{KEY_LINES[0]}\n{END_LINE}"
+
+    redacted = redact_private_key_blocks(text)
+
+    assert redacted == f"cannot load {lead}{REDACTED}\n{END_LINE}"
+
+
+def test_a_short_lower_case_last_line_does_not_keep_the_body_above_it() -> None:
+    text = f"bad key:\n{KEY_LINES[0]}\nabcd\n{END_LINE}"
+
+    redacted = redact_private_key_blocks(text)
+
+    assert redacted == f"bad key:\n{REDACTED}\n{REDACTED}\n{END_LINE}"
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        "INFO reading the key file",
+        "done",
+        "INFO key stored at /srv/nova/private/keys",
+        "INFO capsule abc123 validated\n",
+    ],
+)
+def test_ordinary_log_text_before_a_lone_end_line_is_kept(above: str) -> None:
+    text = f"INFO start\n{above}\n{END_LINE}\nINFO after"
+    assert redact_private_key_blocks(text) == text

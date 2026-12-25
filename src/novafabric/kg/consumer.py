@@ -25,7 +25,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._decode_error import without_document
 from novafabric._dsn import redact_url_credentials
-from novafabric._lines import split_lines
+from novafabric._lines import MAX_JSONL_LINE_BYTES, iter_bounded_lines, split_lines
 from novafabric._paths import evidence_dir
 from novafabric._safe_path import in_store_tombstones
 from novafabric._staging import EXPORT_STAGING
@@ -86,9 +86,23 @@ def _walk_no_follow(base: Path) -> list[Path]:
     return sorted(out)
 
 
-def _member_lines(fh: IO[bytes]) -> Iterator[str]:
-    """The non-blank lines of a zip member."""
-    for line in fh:
+def _member_lines(fh: IO[bytes], too_long_in: str | None = None) -> Iterator[str]:
+    """The non-blank lines of a zip member, without those over the record limit.
+
+    Both reads of a member must leave out the same lines, or the ADR-0305 roles
+    would not line up with them; *too_long_in* names the member in the warning of
+    the read that warns.
+    """
+    for line_no, line in iter_bounded_lines(fh, MAX_JSONL_LINE_BYTES):
+        if line is None:
+            if too_long_in is not None:
+                logger.warning(
+                    "CapsuleEventConsumer: line %d of %s is longer than %d bytes; skipped",
+                    line_no,
+                    too_long_in,
+                    MAX_JSONL_LINE_BYTES,
+                )
+            continue
         text = line.decode("utf-8", errors="replace").strip()
         if text:
             yield text
@@ -211,7 +225,8 @@ class CapsuleEventConsumer:
                                 slim = [_role_input(text) for text in _member_lines(fh)]
                             counts = [r.counts for r in classify_model_calls(slim)]
                         with open_member(zf, matches[0]) as fh:
-                            for index, line_str in enumerate(_member_lines(fh)):
+                            lines = _member_lines(fh, f"{zip_path}/{matches[0]}")
+                            for index, line_str in enumerate(lines):
                                 if counts is not None and not counts[index]:
                                     continue
                                 try:

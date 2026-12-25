@@ -543,6 +543,21 @@ def set_service_account_token(
         conn.close()
 
 
+def delete_service_account(account_id: str, *, db_path: Path | None = None) -> None:
+    """Remove *account_id*: one whose token was never handed out, so its name is free again.
+
+    An account that has been in use is disabled, not deleted.
+    """
+    conn = _get_conn(db_path)
+    try:
+        cur = conn.execute("DELETE FROM service_accounts WHERE id = ?", (account_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise UnknownScopeError(f"service account {account_id!r} not found")
+    finally:
+        conn.close()
+
+
 def disable_service_account(
     account_id: str, *, db_path: Path | None = None
 ) -> dict[str, Any]:

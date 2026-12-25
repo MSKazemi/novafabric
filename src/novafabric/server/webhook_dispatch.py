@@ -50,6 +50,7 @@ from novafabric._stored_record import StoredRecordError
 from novafabric.events.hygiene import sanitize_record
 from novafabric.events.model import LifecycleEvent
 from novafabric.events.sinks import MAX_ERROR_CHARS, DeliveryResult, WebhookSink
+from novafabric.serve import audit as serve_audit
 from novafabric.server import webhooks as store
 from novafabric.trust.novaseal.signing_backend import KeyWrappingBackend
 
@@ -658,6 +659,7 @@ class WebhookDispatcher:
             )
         except Exception as exc:  # noqa: BLE001 — audit must never break dispatch
             logger.warning("webhook audit append failed: %s", exc)
+            serve_audit.note_lost(event_type_value, exc)
 
     # -- small helpers -----------------------------------------------------
 

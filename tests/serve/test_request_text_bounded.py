@@ -5,6 +5,7 @@ The tests count the characters a step is given, not time.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,6 +17,7 @@ pytest.importorskip("fastapi")
 from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.query.parser import QueryParseError, build_plan  # noqa: E402
 from novafabric.serve import paths, safe_errors  # noqa: E402
 from novafabric.serve.app import _iso_period, _utc_bound, create_app  # noqa: E402
 from novafabric.support_bundle import _redact as ruleset  # noqa: E402
@@ -120,6 +122,47 @@ def test_withheld_text_is_cut_too(
     assert sum(redacted_chars) <= safe_errors.MAX_REDACTED_CHARS
 
 
+# A made-up key, put together here so that no scanner takes this file for a leak.
+BEGIN_KEY = "-----BEGIN " + "PRIVATE KEY-----"
+END_KEY = "-----END " + "PRIVATE KEY-----"
+KEY_BODY = [f"{'S3cr' * 15}{i:04d}" for i in range(20)]
+PEM = "\n".join([BEGIN_KEY, *KEY_BODY, END_KEY])
+
+
+@pytest.mark.parametrize("pem", [PEM, "\n".join([BEGIN_KEY, *KEY_BODY])], ids=["whole", "no end"])
+def test_a_private_key_in_an_error_is_not_logged(pem: str) -> None:
+    try:
+        raise ValueError(f"cannot load the key:\n{pem}")
+    except ValueError as exc:
+        out = safe_errors.redacted_exception_text(exc)
+    assert "S3cr" not in out
+    assert "ValueError: cannot load the key:" in out
+
+
+def test_a_private_key_without_an_end_does_not_hide_the_exception_type() -> None:
+    try:
+        try:
+            raise ValueError("\n".join([BEGIN_KEY, *KEY_BODY]))
+        except ValueError as cause:
+            raise KeyError("signing key") from cause
+    except KeyError as exc:
+        out = safe_errors.redacted_exception_text(exc)
+    assert "S3cr" not in out
+    assert out.endswith("KeyError")
+
+
+def test_a_cut_never_leaves_part_of_a_private_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key stands across each place where the text could be cut."""
+    monkeypatch.setattr(safe_errors, "MAX_REDACTED_CHARS", 4_096)
+    half = 2_048
+    filler = "\n".join(["z" * 99] * 60)
+    for shift in range(-len(PEM) - 70, 71, 7):
+        padding = "z" * (half + shift)
+        for text in (f"{padding}\n{PEM}\n{filler}", f"{filler}\n{PEM}\n{padding}"):
+            out = safe_errors._redact(text)
+            assert "S3cr" not in out, shift
+
+
 # --- dates --------------------------------------------------------------------
 
 
@@ -201,3 +244,28 @@ def test_a_read_route_refuses_a_path_with_too_many_segments(
     answer = client.request(method, route, headers=AUTH, **sent)
     assert answer.status_code == 400, answer.text
     assert "a/a" not in answer.text
+
+
+@pytest.mark.parametrize("value", ["x" * LONG, "2" * 5_000 + "d", "P" + "2" * 5_000 + "D"])
+@pytest.mark.parametrize("clause", ["since", "until"])
+def test_a_long_query_date_is_refused_without_repeating_it(clause: str, value: str) -> None:
+    with pytest.raises(QueryParseError) as refused:
+        build_plan(select="count()", **{clause: value})
+    assert clause in str(refused.value) and len(str(refused.value)) < 100
+
+
+@pytest.mark.parametrize("clause", ["since", "until"])
+def test_the_query_route_refuses_a_long_date(client: TestClient, clause: str) -> None:
+    query = json.dumps({"select": ["count()"], clause: "x" * LONG})
+    answer = client.post("/api/query", headers=AUTH, json={"q": query})
+    assert answer.status_code == 422
+    assert len(answer.text) < 200
+
+
+@pytest.mark.parametrize("field", ["severity", "occurred_at", "aware_at"])
+def test_opening_an_incident_refuses_a_long_field_without_repeating_it(
+    client: TestClient, field: str
+) -> None:
+    body = {"title": "t", "classification": "c", field: "x" * LONG}
+    answer = client.post("/api/incidents", headers=AUTH, json=body)
+    assert answer.json() == {"ok": False, "error": f"{field} is longer than 64 characters"}

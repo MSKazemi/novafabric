@@ -23,6 +23,7 @@ from rich.console import Console
 from rich.text import Text
 
 from novafabric import _paths as _nf_paths
+from novafabric._capsule_fs import CapsuleManifestTooLargeError, read_manifest_bytes
 from novafabric._oneline import visible_text
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import (
@@ -307,7 +308,13 @@ def seal_sign_cmd(
     manifest_path = _Path(capsule_manifest)
     if manifest_path.exists():
         try:
-            manifest_bytes = manifest_path.read_bytes()
+            # A seal of a larger manifest could not be checked.
+            manifest_bytes = read_manifest_bytes(manifest_path)
+        except CapsuleManifestTooLargeError as exc:
+            err_console.print(
+                f"{exc}; nothing was signed.", markup=False, highlight=False, soft_wrap=True
+            )
+            raise typer.Exit(code=1) from None
         except OSError as exc:
             hint = " Pass its capsule.yaml." if manifest_path.is_dir() else ""
             err_console.print(

@@ -85,6 +85,7 @@ from novafabric.otel.content_gate import (
     NameScan,
     _unavailable_reason,
     withheld_name,
+    without_identifiers,
 )
 from novafabric.otel.genai_ingest import (
     OTLPIngestError,
@@ -342,6 +343,17 @@ class _Redactor:
             self.count += 1
         return cleaned[:limit]
 
+    def key(self, text: str, limit: int) -> str:
+        """:meth:`name` for an attribute key, its identifiers masked as trace ingest
+        masks them (:func:`~novafabric.otel.content_gate.without_identifiers`)."""
+        withheld = self.names.withheld
+        cleaned = without_identifiers(text, self.names)
+        if cleaned == text:
+            return self.name(text, limit)
+        if self.names.withheld == withheld:
+            self.count += 1
+        return cleaned[:limit]
+
 
 def _run_id(record: dict[str, Any]) -> str | None:
     for source in (record["attributes"], record["resource"]):
@@ -382,7 +394,7 @@ def _shape(
     names: dict[str, str] = {}
     taken: set[str] = set()
     for key in keys[:MAX_ATTRIBUTE_KEYS]:
-        masked = redact.name(key, MAX_ATTRIBUTE_VALUE_CHARS)
+        masked = redact.key(key, MAX_ATTRIBUTE_VALUE_CHARS)
         name, n = masked, 2
         while name in taken:
             name, n = f"{masked}~{n}", n + 1
