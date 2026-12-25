@@ -2,7 +2,7 @@
 
 [Architecture, as built](README.md) › Overview
 
-> Verified against code on 2026-11-27.
+> Verified against code on 2026-11-27; the code map and the processes that read capsules were updated on 2026-12-24.
 
 NovaFabric is built from **five primitives**: Asset Registry, Run Capsule,
 Replay, Lineage and Evidence Bundle. **Capture → Seal → Replay → Diff → Audit**
@@ -59,7 +59,8 @@ flowchart LR
 ## How the code is organised
 
 Everything is in `src/novafabric/`. The [subsystem map](../architecture.md#subsystem-map)
-lists every package. The ones that implement the five primitives:
+lists every package. The ones that implement the five primitives, and the
+processes that read them:
 
 ```mermaid
 flowchart TB
@@ -78,6 +79,18 @@ flowchart TB
         lin["lineage/"]
         aud["compliance/audit/  (nova audit)"]
     end
+    subgraph readers["Read surfaces and servers"]
+        ui["serve/  local dashboard"]
+        srv["server/  team API"]
+        mcp["mcp/  read-only evidence server (stdio)"]
+        kg["kg/  knowledge graph worker (Kuzu)"]
+        jobs[("jobs/  jobs.db<br/>server replay jobs")]
+    end
+    ui --> capsule
+    srv --> capsule
+    mcp --> capsule
+    ui --> kg
+    srv --> jobs
     cap --> seal
     cap --> lin
     rep & diff & aud & ev --> capsule[("capsule directory")]
@@ -97,6 +110,14 @@ flowchart TB
 - **Servers are optional.** See [Deployment topologies](deployment-topologies.md)
   for `nova serve` (local dashboard, experimental) and `nova server` (team server,
   experimental).
+- **The MCP evidence server is a separate boundary.** `nova mcp serve --scope DIR`
+  (experimental) answers an MCP client over stdio about the capsules and bundles
+  under the scope directories. It opens no network listener, writes nothing and
+  returns no prompt or response content
+  ([MCP evidence server](../integrations/mcp-evidence-server.md)).
+- **The knowledge graph runs out of process.** `nova serve` never opens the Kuzu
+  store itself: each operation runs in a `kg.worker` process, one at a time, so a
+  damaged store cannot take the server down (experimental; `kg/isolated.py`).
 
 ## Read next
 

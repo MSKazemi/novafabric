@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from novafabric.serve.app import create_app
@@ -34,7 +35,8 @@ def _status(client: TestClient, bearer: str) -> int:
     import asyncio
 
     route = next(r for r in client.app.routes if getattr(r, "path", "") == "/api/runs/stream")
-    response = asyncio.run(route.endpoint(authorization=f"Bearer {bearer}"))
+    request = Request({"type": "http", "headers": []})  # no browser session behind it
+    response = asyncio.run(route.endpoint(request, authorization=f"Bearer {bearer}"))
     return int(response.status_code)
 
 

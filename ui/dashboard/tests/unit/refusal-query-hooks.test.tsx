@@ -1,5 +1,5 @@
 /**
- * Issue #282 — every data-loading path follows one rule on HTTP 403: drop the
+ * Issue #282 — every data-loading path follows one rule on HTTP 401 and 403: drop the
  * data it holds and show the server's reason in the shared refusal wording; a
  * later success restores it; network errors and 5xx keep the stale data.
  * This file: `useQuery`, `usePaginatedQuery` and the Runs-list freshness
@@ -17,9 +17,9 @@ import { usePaginatedQuery, type CursorPage } from '@/lib/usePaginatedQuery';
 const REASON = "scope 'read' required for GET /api/x; credential holds no recognised scope";
 
 describe('isRefusal', () => {
-  it('is true for a 403 only', () => {
+  it('is true for a 401 and a 403 only', () => {
     expect(isRefusal(new ServeApiError(403, 'no'))).toBe(true);
-    expect(isRefusal(new ServeApiError(401, 'no'))).toBe(false);
+    expect(isRefusal(new ServeApiError(401, 'no'))).toBe(true);
     expect(isRefusal(new ServeApiError(503, 'no'))).toBe(false);
     expect(isRefusal(new ServeApiError(422, 'no'))).toBe(false);
     expect(isRefusal(new Error('403'))).toBe(false);

@@ -1,4 +1,4 @@
-import { shellQuote, splitCommandLine } from '../../../lib/shell';
+import { looksLikeOption, shellQuote, splitCommandLine } from '../../../lib/shell';
 import { GENERATED_COMMANDS } from './generatedCommands';
 
 export type FieldType = 'text' | 'number' | 'select' | 'toggle';
@@ -9,7 +9,7 @@ export type Journey = 'debug' | 'govern' | 'audit' | 'infra';
 // Generated defs always set `flag` so the exact CLI option name is preserved
 // even when it differs from the field key (e.g. key `output-dir` → `--output-dir`).
 export type CommandField =
-  | { key: string; label: string; type: 'text' | 'number' | 'toggle'; required?: boolean; positional?: boolean; argv?: boolean; defaultValue?: string; suggestions?: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string }
+  | { key: string; label: string; type: 'text' | 'number' | 'toggle'; offFlag?: string; required?: boolean; positional?: boolean; argv?: boolean; defaultValue?: string; suggestions?: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string }
   | { key: string; label: string; type: 'select'; required?: boolean; positional?: boolean; argv?: boolean; defaultValue?: string; options: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string };
 
 export interface CommandDef {
@@ -25,13 +25,41 @@ export interface CommandDef {
   generated?: boolean;
 }
 
-export function buildCommandString(
-  cmd: CommandDef,
-  values: Record<string, string>,
-): string {
-  const parts: string[] = [cmd.name];
+/** One word group of the command; `missing` is a value the user still has to give. */
+export interface CommandPart {
+  text: string;
+  missing?: CommandField;
+}
+
+/**
+ * Options whose command hands the value to a second parser, which refuses one that starts
+ * with `-`. The value is a directory, and `./-name` names the same one.
+ */
+const READ_TWICE: ReadonlySet<string> = new Set(['nova mcp serve --scope']);
+
+/**
+ * The command as the form shows it. A required value that is empty stays in its place as
+ * `‹name›` (not `<name>`, which a shell reads as a redirect), and so does an empty
+ * argument that a later one would otherwise move into.
+ *
+ * `nova` reads a word that starts with `-` as an option wherever it stands, unless it
+ * follows `--`. If an argument starts so, all arguments go last, after `--`. An option's
+ * value needs nothing: the word after the option is always its value.
+ */
+export function commandParts(cmd: CommandDef, values: Record<string, string>): CommandPart[] {
+  const parts: CommandPart[] = [{ text: cmd.name }];
   // A command line the user typed: it goes last, after `--`, one word per argument.
-  const workload: string[] = [];
+  const workload: CommandPart[] = [];
+  // Empty optional arguments so far: a gap only if a later argument is given.
+  let skipped: CommandField[] = [];
+  const args: CommandPart[] = [];
+  let dashed = false;
+  const argument = (part: CommandPart) => {
+    const added = [...skipped.map((f) => ({ text: `‹${f.label}›`, missing: f })), part];
+    parts.push(...added);
+    args.push(...added);
+    skipped = [];
+  };
 
   for (const field of cmd.fields) {
     // Skip fields whose visibility condition is not met
@@ -40,25 +68,43 @@ export function buildCommandString(
     }
 
     const val = values[field.key] ?? field.defaultValue ?? '';
-    if (!val) continue;
-
     const flag = field.flag ?? `--${field.key}`;
+
     if (field.type === 'toggle') {
-      if (val === 'true') parts.push(flag);
+      if (val === 'true') parts.push({ text: flag });
+      else if (field.offFlag) parts.push({ text: field.offFlag });
     } else if (field.argv) {
-      const split = splitCommandLine(val);
-      if (split.ok) workload.push(...split.argv.map(shellQuote));
+      const split = val.trim() ? splitCommandLine(val) : null;
+      if (split?.ok && split.argv[0]) workload.push(...split.argv.map((word) => ({ text: shellQuote(word) })));
+      // A line that cannot be split is reported by commandLineError instead.
+      else if (field.required && split?.ok !== false) workload.push({ text: `‹${field.label}›`, missing: field });
+    } else if (field.required && !val.trim()) {
+      const text = field.positional ? `‹${field.label}›` : `${flag} ‹value›`;
+      if (field.positional) argument({ text, missing: field });
+      else parts.push({ text, missing: field });
+    } else if (!val) {
+      if (field.positional) skipped.push(field);
     } else if (field.positional) {
-      parts.push(shellQuote(val));
+      dashed ||= looksLikeOption(val);
+      argument({ text: shellQuote(val) });
     } else if (field.runnerOption) {
-      parts.push('--runner-option', shellQuote(`${field.key}=${val}`));
+      parts.push({ text: `--runner-option ${shellQuote(`${field.key}=${val}`)}` });
     } else {
-      parts.push(flag, shellQuote(val));
+      const word = looksLikeOption(val) && READ_TWICE.has(`${cmd.name} ${flag}`) ? `./${val}` : val;
+      parts.push({ text: `${flag} ${shellQuote(word)}` });
     }
   }
 
-  if (workload.length) parts.push('--', ...workload);
-  return parts.join(' ');
+  const last = dashed ? [...args, ...workload] : workload;
+  if (!last.length) return parts;
+  return [...parts.filter((p) => !last.includes(p)), { text: '--' }, ...last];
+}
+
+export function buildCommandString(
+  cmd: CommandDef,
+  values: Record<string, string>,
+): string {
+  return commandParts(cmd, values).filter((p) => !p.missing).map((p) => p.text).join(' ');
 }
 
 /** Why a typed command line cannot be written literally, or null when it can. */
@@ -528,7 +574,7 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     description: 'Create a time-limited bypass of the maker-checker SoD requirement (ADR-0059). Maximum 7 days (168 hours), or less if the promotion policy says so. It is signed and recorded in the hash-chained audit log. Needs --reason with at least 50 characters, a key and a certificate.',
     fields: [
       { key: 'capsule-id', label: 'capsule-id', type: 'text', required: true, positional: true, hint: 'The run_id of the capsule to bypass SoD for.' },
-      { key: 'duration', label: '--duration', type: 'text', required: true, defaultValue: '24h', hint: 'Bypass window (e.g. 24h, 48h). Maximum: 168h (7 days).' },
+      { key: 'duration', label: '--duration', type: 'text', defaultValue: '24h', hint: 'Bypass window (e.g. 24h, 48h). Maximum: 168h (7 days).' },
       { key: 'key', label: '--key', type: 'text', required: true, hint: 'Path to the ECDSA P-256 private key PEM.' },
     ],
     docsPath: '/docs/cli-reference/',
@@ -804,7 +850,8 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     journey: 'infra',
     description: 'Disaster recovery: rebuild the metadata database from the WORM object store\'s manifest chain log (checkpoint + delta replay). The in-memory `local` backend is refused — rebuild from the store that holds the chain log.',
     fields: [
-      { key: 'backend', label: '--backend', type: 'select', options: ['s3', 'minio', 'ceph_rgw', 'azure_blob', 'gcs'], hint: 'WORM backend holding the chain log (env NOVA_OCS_BACKEND). `local` is an in-memory test adapter and exits 2.' },
+      // Empty, not the CLI's `local` default, which the command refuses.
+      { key: 'backend', label: '--backend', type: 'select', options: ['', 's3', 'minio', 'ceph_rgw', 'azure_blob', 'gcs'], defaultValue: '', hint: 'WORM backend holding the chain log (env NOVA_OCS_BACKEND). `local` is an in-memory test adapter and exits 2.' },
       { key: 'prefix', label: '--prefix', type: 'text', hint: 'Tenant or tenant/run_id prefix to scan (empty = all tenants).' },
       { key: 'target-db', label: '--target-db', type: 'text', hint: 'Output SQLite database. Default: nova-metadata-rebuild.db.' },
     ],

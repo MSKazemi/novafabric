@@ -178,6 +178,14 @@ def sealed_capsule(capsule_dir: Path, run_id: str) -> bool:
     A *run_id* that is not one safe path segment counts as sealed too: nothing
     outside *capsule_dir* is looked at, and nothing is called deletable for it.
     """
+    try:
+        return _holds_seal(capsule_dir, run_id)
+    except OSError:
+        return True
+
+
+def _holds_seal(capsule_dir: Path, run_id: str) -> bool:
+    """:func:`sealed_capsule`, raising the ``OSError`` of a look that is denied or fails."""
     if not is_valid_run_id(run_id):
         return True
     base = os.path.realpath(capsule_dir)
@@ -189,15 +197,11 @@ def sealed_capsule(capsule_dir: Path, run_id: str) -> bool:
         return True
     except (FileNotFoundError, NotADirectoryError):
         pass
-    except OSError:
-        return True
     try:
         with os.scandir(run_path) as entries:
             return any(e.name.startswith(UNSEALED_SEAL_PREFIX) for e in entries)
     except (FileNotFoundError, NotADirectoryError):
         return False
-    except OSError:
-        return True
 
 
 def sealed_delete_allowed() -> bool:
@@ -552,7 +556,17 @@ def check_deletable(
             )
     if allow_sealed is None:
         allow_sealed = sealed_delete_allowed()
-    if not allow_sealed and sealed_capsule(capsule_dir, run_id):
+    try:
+        sealed = not allow_sealed and _holds_seal(capsule_dir, run_id)
+    except OSError as exc:
+        # Refused as a sealed one is, but not called one: the opt-out would not help.
+        raise DeleteBlockedError(
+            f"Deletion blocked: the folder of '{run_id}' cannot be looked into "
+            f"({exc.strerror or type(exc).__name__}), so it counts as sealed.",
+            code="sealed_capsule",
+            details={"seal_dir": SEAL_DIR_NAME},
+        ) from exc
+    if sealed:
         raise DeleteBlockedError(
             f"Deletion blocked: '{run_id}' is NovaSeal-sealed.",
             code="sealed_capsule",

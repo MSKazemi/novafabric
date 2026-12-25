@@ -1,6 +1,7 @@
 // Shared chrome for the Admin tab panels — section heading, panel card,
 // confirm dialog, CLI-reference row. Extracted verbatim from AdminTab.tsx
 // (dashboard-modernization split).
+import { Fragment } from 'react';
 import { clsx } from 'clsx';
 import BaseConfirmDialog from '../../../ui/ConfirmDialog';
 import CopyButton from '../../../ui/CopyButton';
@@ -42,6 +43,76 @@ export function ConfirmDialog({
   danger?: boolean;
 }) {
   return <BaseConfirmDialog {...rest} tone={danger ? 'danger' : 'default'} body={<p>{message}</p>} />;
+}
+
+/** A browser may break a line after `--`, which reads as another command: an option stays whole. */
+function CommandText({ command }: { command: string }) {
+  return command.split(' ').map((word, i) => (
+    <Fragment key={i}>
+      {i > 0 && ' '}
+      {word.startsWith('--') ? <span className="whitespace-nowrap">{word}</span> : word}
+    </Fragment>
+  ));
+}
+
+/** The server's own name for the database that holds the runs index and the role assignments. */
+export function RegistryDb({ what }: { what: string }) {
+  return (
+    <>
+      {what} in the server's registry database: <code className="font-mono">$NOVAFABRIC_HOME/registry.db</code>,
+      unless the server is set to use another file.
+    </>
+  );
+}
+
+/**
+ * Asks before a panel writes: the command that does the same, what changes, and where it is
+ * written. The routes behind these panels do not ask for a confirmation themselves, so the
+ * dialog guards this page only and must not claim more.
+ */
+export function WriteConfirmDialog({
+  command,
+  changes,
+  writtenTo,
+  ...rest
+}: {
+  title: string;
+  command: string;
+  changes: React.ReactNode;
+  writtenTo: React.ReactNode;
+  confirmLabel: string;
+  tone?: 'default' | 'danger';
+  /** The request is running: the dialog stays open and cannot be closed. */
+  pending: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const term = 'text-xs font-medium text-[var(--color-text)]';
+  return (
+    <BaseConfirmDialog
+      {...rest}
+      body={
+        <dl className="space-y-3 text-xs [overflow-wrap:anywhere]">
+          <div className="space-y-1">
+            <dt className={term}>What changes</dt>
+            <dd className="space-y-1">{changes}</dd>
+          </div>
+          <div className="space-y-1">
+            <dt className={term}>Written to</dt>
+            <dd className="space-y-1">{writtenTo}</dd>
+          </div>
+          <div className="space-y-1">
+            <dt className={term}>Same action in a terminal</dt>
+            <dd>
+              <code className="block rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 font-mono text-[11px]">
+                <CommandText command={command} />
+              </code>
+            </dd>
+          </div>
+        </dl>
+      }
+    />
+  );
 }
 
 export function CliRefRow({ cmd, label }: { cmd: string; label: string }) {

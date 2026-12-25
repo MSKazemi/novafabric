@@ -4,6 +4,8 @@ import { api } from '../../../lib/api';
 import type { RunSummary } from '../../../lib/api';
 import { adapterFrameworkLabel } from '../../../lib/capabilities';
 import CopyButton from '../../ui/CopyButton';
+import LoadError from '../../ui/LoadError';
+import { readFailureText } from '../../../lib/capabilityState';
 
 function CmdRow({ cmd, desc }: { cmd: string; desc: string }) {
   return (
@@ -38,7 +40,7 @@ export default function CaptureTab() {
         }
         setRecentRuns(r.runs.slice(0, 5));
       })
-      .catch((e: unknown) => setRecentError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => setRecentError(readFailureText(e)));
   }, []);
 
   return (
@@ -184,9 +186,11 @@ COPY . .`}</pre>
       {/* Recent capsules */}
       {recentError !== null && (
         <Section title="Recent capsules">
-          <p role="alert" className="text-xs text-[var(--color-status-failure)]">
-            Could not load the recent capsules ({recentError}). This is a failed read, not an empty capsule store.
-          </p>
+          <LoadError
+            what="the recent capsules"
+            error={recentError}
+            note="This is a failed read, not an empty capsule store."
+          />
         </Section>
       )}
       {recentError === null && recentRuns.length > 0 && (

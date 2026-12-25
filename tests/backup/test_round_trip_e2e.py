@@ -246,7 +246,13 @@ def test_backup_everything_restore_open_and_read(
     # Spool + dashboard audit + audit log restored to their roots.
     assert (home_b / "spool" / "00000001.jsonl").read_text() == '{"spooled": true}\n'
     assert (home_b / "dashboard-audit.jsonl").is_file()
-    assert audit_b.read_text() == audit_a.read_text()
+    before, after = audit_a.read_text(), audit_b.read_text()
+    assert after.startswith(before)
+    # The one entry that is new says that the key of subject-2 was destroyed again.
+    [replay] = [json.loads(line) for line in after[len(before):].splitlines()]
+    assert replay["event_type"] == "restore.key_replay"
+    assert replay["details"]["outcome"] == "destroyed"
+    assert "subject-2" not in after[len(before):]
 
     # Doctor agrees the restored home is healthy (CLI, exit 0).
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home_b))

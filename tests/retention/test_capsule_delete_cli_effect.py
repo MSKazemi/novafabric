@@ -464,3 +464,55 @@ def test_the_look_does_not_depend_on_path_exists(
     finally:
         capsule.chmod(0o700)
     assert not core.capsule_exists(ws.capsules, "no-such-run")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+@pytest.mark.parametrize("closed", ["capsule", "store"])
+def test_a_closed_folder_is_not_called_sealed(ws: WS, closed: str) -> None:
+    """It counts as sealed, but nobody saw a seal, and the opt-out for one does not help."""
+    capsule = ws.capsule()
+    folder = capsule if closed == "capsule" else ws.capsules
+    folder.chmod(0)
+    try:
+        res = _delete()
+    finally:
+        folder.chmod(0o700)
+    shown = " ".join(res.output.split())
+    assert res.exit_code == 1, shown
+    assert "cannot be looked into (Permission denied), so it counts as sealed" in shown
+    assert "is NovaSeal-sealed" not in shown and core.ALLOW_SEALED_ENV not in shown
+    assert (capsule / "capsule.yaml").is_file()
+    assert "capsule.delete" not in ws.audit_events()
+
+
+def _link_to_storage_that_is_away(ws: WS) -> None:
+    ws.capsules.mkdir(parents=True, exist_ok=True)
+    (ws.capsules / RUN).symlink_to(ws.home / "not-mounted")
+
+
+def _manifest_link_to_nothing(ws: WS) -> None:
+    manifest = ws.capsule() / "capsule.yaml"
+    manifest.unlink()
+    manifest.symlink_to("gone.yaml")
+
+
+def _stopped_capture(ws: WS) -> None:
+    capsule = ws.capsule()
+    (capsule / "capsule.yaml").rename(capsule / "redaction_manifest.json")
+
+
+@pytest.mark.parametrize(
+    "there", [_link_to_storage_that_is_away, _manifest_link_to_nothing, _stopped_capture]
+)
+def test_a_folder_without_a_manifest_to_read_is_not_reported_as_absent(
+    ws: WS, there: Callable[[WS], None]
+) -> None:
+    """The retention sweep counts each of these as a capsule that cannot be read."""
+    there(ws)
+    res = _delete()
+    shown = " ".join(res.output.split())
+    assert res.exit_code == 1, shown
+    assert "not found" not in shown
+    assert f"{ws.capsules / RUN} is there, but has no capsule.yaml that can be read" in shown
+    assert os.path.lexists(ws.capsules / RUN)
+    assert "capsule.delete" not in ws.audit_events()

@@ -88,6 +88,7 @@ from pydantic import BaseModel, FailFast, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import CapsuleEntryError, CapsuleLinkError
+from novafabric._command_line import nova_command
 from novafabric._safe_path import fsync_dir, fsync_file
 from novafabric.retention.holds import HoldLocations
 from novafabric.serve.safe_errors import client_error_text
@@ -748,7 +749,7 @@ def build_evidence_cart_router(
                 out_dir, f"cart-{cart_id}-{read_point[:19].replace(':', '')}"
             )
             partial = work / final_path.name
-            cli_verify = f"nova verify {final_path}"
+            cli_verify = nova_command("nova verify", final_path)
             refs = [{"kind": i.kind, "ref": i.ref} for i in resolved.items]
 
             def _record_failure(error: str) -> None:

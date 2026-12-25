@@ -2,9 +2,9 @@
  * Reviews frontend-dashboard-11 and -12 — a response that lands after the question changed
  * must not be shown as the answer to the new question.
  */
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ToastProvider } from '@/lib/ToastContext';
 import { useMutation } from '@/lib/useMutation';
@@ -86,9 +86,14 @@ describe('useMutation', () => {
 });
 
 describe('IntegrityPanel', () => {
+  // The panel's module is large. Loading it in a hook with its own limit keeps a slow
+  // import on a busy machine out of the test's 5 s: the test timed out there twice.
+  let IntegrityPanel: typeof import('@/components/dashboard/tabs/runs/ExplorerPanels').IntegrityPanel;
+  beforeAll(async () => {
+    ({ IntegrityPanel } = await import('@/components/dashboard/tabs/runs/ExplorerPanels'));
+  }, 60_000);
+
   it("drops run A's verdict when the user switched to run B before it returned", async () => {
-    const { render, screen, fireEvent } = await import('@testing-library/react');
-    const { IntegrityPanel } = await import('@/components/dashboard/tabs/runs/ExplorerPanels');
     const pending = deferred<never>();
     const verify = vi.fn(() => pending.promise);
     const { rerender } = render(<IntegrityPanel runId="run-A" verify={verify} />);

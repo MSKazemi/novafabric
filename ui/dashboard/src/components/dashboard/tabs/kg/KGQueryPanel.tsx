@@ -31,7 +31,7 @@ export default function KGQueryPanel() {
       <div>
         <h3 className="text-xs font-semibold text-[var(--color-text)]">KG Agent Query</h3>
         <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-          nova kg query &lt;agent_id&gt; — list models and tools observed for an agent
+          nova kg query &apos;&lt;agent_id&gt;&apos; — list models and tools observed for an agent
         </p>
       </div>
       <div className="space-y-1">

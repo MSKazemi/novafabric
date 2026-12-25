@@ -319,7 +319,7 @@ def load_manifest_file(path: Path) -> SessionManifest:
     return manifest
 
 
-def session_dir_entries(base: Path) -> list[tuple[str, Path]]:
+def session_dir_entries(base: Path, *, follow_links: bool = True) -> list[tuple[str, Path]]:
     """``(dir_name, manifest_path)`` for every session directory under *base*.
 
     The single entry filter shared by the authoritative scan
@@ -327,7 +327,8 @@ def session_dir_entries(base: Path) -> list[tuple[str, Path]]:
     (:mod:`novafabric.session.index`), so the two can never disagree about
     which sessions exist. A candidate is a *real* directory (a symlinked
     directory is skipped — it could alias another session or point outside
-    the root) holding a regular-file ``session.json``. Sorted by name.
+    the root) holding a regular-file ``session.json``. Sorted by name. Without
+    *follow_links* a manifest that is a link is left out too.
     """
     if not base.is_dir():
         return []
@@ -337,7 +338,7 @@ def session_dir_entries(base: Path) -> list[tuple[str, Path]]:
             if not entry.is_dir(follow_symlinks=False):
                 continue
             path = Path(entry.path) / SESSION_MANIFEST_FILENAME
-            if path.is_file():
+            if path.is_file() and (follow_links or not path.is_symlink()):
                 found.append((entry.name, path))
     return sorted(found)
 
@@ -352,13 +353,22 @@ def list_sessions(root: Path | None = None) -> list[SessionManifest]:
     Unreadable manifests are warned about and skipped, never fatal;
     symlinked session directories are skipped (:func:`session_dir_entries`).
     """
-    manifests: list[SessionManifest] = []
-    for _name, path in reversed(session_dir_entries(sessions_root(root))):
+    return [manifest for manifest in iter_sessions(root) if manifest is not None]
+
+
+def iter_sessions(
+    root: Path | None = None, *, follow_links: bool = True
+) -> Iterator[SessionManifest | None]:
+    """Each session of :func:`list_sessions`, read when asked for; ``None`` if unreadable."""
+    entries = session_dir_entries(sessions_root(root), follow_links=follow_links)
+    for _name, path in reversed(entries):
         try:
-            manifests.append(load_manifest_file(path))
+            manifest = load_manifest_file(path)
         except SessionIntegrityError as exc:
             logger.warning("Skipping unreadable session manifest: %s", exc)
-    return manifests
+            yield None
+        else:
+            yield manifest
 
 
 def capsule_manifest_digest(capsule_dir: Path) -> str:

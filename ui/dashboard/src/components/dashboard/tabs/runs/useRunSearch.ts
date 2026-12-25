@@ -75,6 +75,8 @@ export interface RunSearchState {
   error: string | null;
   /** The server's reason when the list or its stream was refused (HTTP 403); `runs` was cleared. */
   refusal: string | null;
+  /** `runs` answers the search and filters applied now, not the ones before them. */
+  settled: boolean;
   totalApprox: number;
   hasMore: boolean;
   loadingMore: boolean;
@@ -108,7 +110,8 @@ export function useRunSearch({
   since: string;
   until: string;
   refreshTick: number;
-  onCountChange?: (n: number) => void;
+  /** undefined: the count is not known (a refused read). */
+  onCountChange?: (n: number | undefined) => void;
   /** The selected run is never the one dropped when the list is at its cap. */
   selectedRunId?: string | null;
 }): RunSearchState {
@@ -157,6 +160,12 @@ export function useRunSearch({
     setRuns(null);
     setNextCursor(null);
     setHasMore(false);
+    // Counts and notices of the list go with it, the sidebar's included.
+    setTotalApprox(0);
+    totalApproxRef.current = 0;
+    setTruncation(null);
+    partialRef.current = false;
+    onCountChangeRef.current?.(undefined);
     setRefusal(reason);
     setError(refusalText(reason, 'the runs list'));
     dispatchLive({ type: 'refused', at: Date.now() });
@@ -170,6 +179,7 @@ export function useRunSearch({
     since: since || undefined,
     until: endOfDay(until),
   }), [search, statusFilter, since, until]);
+  const [answered, setAnswered] = useState<typeof query | null>(null);
   const queryRef = useRef(query);
   useEffect(() => { queryRef.current = query; }, [query]);
   const runsRef = useRef(runs);
@@ -184,6 +194,7 @@ export function useRunSearch({
       if (mine !== generation.current) return;
       refusedRef.current = false;
       setRuns(r.items);
+      setAnswered(query);
       setNextCursor(r.next_cursor);
       setTotalApprox(r.total_approx);
       totalApproxRef.current = r.total_approx;
@@ -366,7 +377,7 @@ export function useRunSearch({
   }, [runs]);
 
   return {
-    runs, setRuns, error, refusal, totalApprox,
+    runs, setRuns, error, refusal, settled: answered === query, totalApprox,
     // At the cap there is no further page to load: the UI says "showing the latest N".
     hasMore: hasMore && !capped,
     loadingMore, liveConnected, liveNotice, liveTracker, capped, listMax: LIVE_RUNS_MAX,

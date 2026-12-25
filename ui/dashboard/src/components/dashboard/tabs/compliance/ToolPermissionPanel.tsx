@@ -3,6 +3,7 @@ import { api } from '../../../../lib/api';
 import type { ToolPermissionEventRecord } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 // ---------- Tool Permission Events panel ----------
 
@@ -76,14 +77,14 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
         <button
           onClick={load}
           disabled={loading || !runId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           {loading ? '…' : 'Load'}
         </button>
       </div>
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
-        $ nova lineage provenance {runId || '<run_id>'}
+        $ {novaCommand('nova lineage provenance', { args: [orPlaceholder(runId, 'run_id')] })}
       </div>
 
       {error && current && (

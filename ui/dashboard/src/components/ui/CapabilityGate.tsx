@@ -36,7 +36,7 @@ export function CapabilityPending() {
   );
 }
 
-/** Gate for a whole tab: a tab with no entry in TAB_CAPABILITY is never gated. */
+/** Gate for a whole tab: a tab with no `gate` in lib/tabRegistry.ts is never gated. */
 export function TabCapabilityGate({ gate, children }: { gate: GatedFeature | undefined; children: ReactNode }) {
   if (!gate) return <>{children}</>;
   return <CapabilityGate gate={gate}>{children}</CapabilityGate>;

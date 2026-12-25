@@ -2,7 +2,7 @@
  * Contrast gate for the dashboard colour tokens (issue #267, first slice).
  *
  * Parses `src/styles/tokens.css` (no rendering, no browser), resolves every
- * theme the dashboard ships (dark, light and the five accent presets in each)
+ * theme in it (dark, light and the six accent presets in each)
  * and computes the WCAG 2.x contrast ratio for every pairing in PAIRINGS:
  *   - text (body, muted, faint, links, status colours): >= 4.5:1  (SC 1.4.3)
  *   - non-text UI that carries meaning (focus ring, form-field borders,
@@ -16,7 +16,7 @@
  * no pairing and not in NOT_GATED fails the test, and so does a theme block
  * this file does not know about (e.g. a future high-contrast theme).
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agentTextColor, buildAgentColors } from '@/lib/traceUtils';
@@ -33,15 +33,34 @@ const STRONGEST_BADGE_MIX = 20;
 
 /** The strongest accent mix under accent text (hovered buttons), and under a selected row. */
 const STRONGEST_ACCENT_MIX = 20;
+/** The strongest accent mix that text in the plain accent may sit on; above it, use accent-on-tint. */
+const STRONGEST_PLAIN_ACCENT_MIX = 15;
 const STRONGEST_ROW_MIX = 14;
 
 const SURFACES = ['bg', 'bg-raised', 'bg-sunken'] as const;
-const ACCENTS = ['green', 'violet', 'cyan', 'amber', 'rose'] as const;
+const ACCENTS = ['indigo', 'green', 'violet', 'cyan', 'amber', 'rose'] as const;
 const STATUSES = ['success', 'failure', 'pending', 'warning'] as const;
 const EDGES = [
   'consumed', 'produced-by', 'replayed-from', 'derived-from', 'evaluated-by',
   'attested-by', 'contains', 'delegated-to', 'spawned',
 ] as const;
+/** What a screen can say about its data, and the colour each name takes. One name per state. */
+const STATES = {
+  loading: 'text-muted',
+  empty: 'text-muted',
+  error: 'status-failure',
+  denied: 'status-failure',
+  partial: 'status-pending',
+  stale: 'status-pending',
+  'not-verified': 'status-pending',
+  captured: 'text',
+  derived: 'text-muted',
+  unknown: 'text-faint',
+  proven: 'status-success',
+} as const;
+const STATE_NAMES = Object.keys(STATES) as (keyof typeof STATES)[];
+/** The strongest mix of its own colour a state name may sit on. */
+const STRONGEST_STATE_MIX = 12;
 const STATUS_TINT: Record<(typeof STATUSES)[number], string> = {
   success: 'success-tint',
   failure: 'danger-tint',
@@ -75,7 +94,11 @@ const PAIRINGS: Pairing[] = [
     { role: 'link / accent text', fg: 'accent', bg: s, min: TEXT },
     {
       role: `accent text on the strongest accent mix (${STRONGEST_ACCENT_MIX}%)`,
-      fg: 'accent', bg: tint('accent', STRONGEST_ACCENT_MIX), over: s, min: TEXT,
+      fg: 'accent-on-tint', bg: tint('accent', STRONGEST_ACCENT_MIX), over: s, min: TEXT,
+    },
+    {
+      role: `accent text on an accent mix (${STRONGEST_PLAIN_ACCENT_MIX}%)`,
+      fg: 'accent', bg: tint('accent', STRONGEST_PLAIN_ACCENT_MIX), over: s, min: TEXT,
     },
     // Faint text turns muted there: QUIET_TEXT_ON_TINT in src/lib/quietText.ts.
     {
@@ -93,6 +116,11 @@ const PAIRINGS: Pairing[] = [
     ...STATUSES.map((st): Pairing => ({
       role: `${st} status text on the strongest badge mix (${STRONGEST_BADGE_MIX}%)`,
       fg: `status-${st}`, bg: tint(`status-${st}`, STRONGEST_BADGE_MIX), over: s, min: TEXT,
+    })),
+    ...STATE_NAMES.map((n): Pairing => ({ role: `state name: ${n}`, fg: `state-${n}`, bg: s, min: TEXT })),
+    ...STATE_NAMES.map((n): Pairing => ({
+      role: `state name on its own ${STRONGEST_STATE_MIX}% mix: ${n}`,
+      fg: `state-${n}`, bg: tint(`state-${n}`, STRONGEST_STATE_MIX), over: s, min: TEXT,
     })),
     ...EDGES.map((e): Pairing => ({ role: `lineage edge stroke: ${e}`, fg: `edge-${e}`, bg: s, min: NON_TEXT })),
   ]),
@@ -115,7 +143,6 @@ const NOT_GATED: Record<string, string> = {
   'focus-canvas': 'focus on the lineage canvas only, which is dark in both themes; gated against it below',
   'bg-overlay': 'modal scrim; no text is painted directly on it',
   'surface-hover': 'hover feedback on a control already identified by its text',
-  'surface-active': 'pressed feedback on a control already identified by its text',
 };
 
 // ─── WCAG 2.x maths ─────────────────────────────────────────────────────────
@@ -308,6 +335,121 @@ describe('tokens.css structure', () => {
 
   it('draws the keyboard focus ring with the accent token gated above', () => {
     expect(GLOBAL_CSS).toMatch(/:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
+  });
+});
+
+describe('state names', () => {
+  it('declares one token per name, and no other', () => {
+    const declared = RULES.flatMap((r) => Object.keys(r.decls)).filter((k) => k.startsWith('--color-state-'));
+    expect(declared.sort()).toEqual(STATE_NAMES.map((n) => `--color-state-${n}`).sort());
+  });
+
+  it('takes each colour from the token of its meaning, so both themes follow', () => {
+    const theme = block('', '@theme');
+    for (const n of STATE_NAMES) expect(theme[`--color-state-${n}`], n).toBe(`var(--color-${STATES[n]})`);
+  });
+
+  it('keeps the colour of a passed check for "proven" alone, in every theme and accent', () => {
+    for (const theme of ['dark', 'light'] as const) {
+      for (const a of ACCENTS) {
+        const vars = themeVars(theme, a);
+        const colour = (t: string) => parseColour(`var(--color-${t})`, vars).join();
+        const green = STATE_NAMES.filter((n) => colour(`state-${n}`) === colour('status-success'));
+        expect(green, `${theme} ${a}`).toEqual(['proven']);
+      }
+    }
+  });
+});
+
+describe('accent presets', () => {
+  const PANEL = readFileSync(join(STYLES, '../components/dashboard/AppearancePanel.tsx'), 'utf8');
+  const accentOf = (decls: Record<string, string>) =>
+    Object.fromEntries(Object.entries(decls).filter(([k]) => k.startsWith('--color-accent') && !k.includes('tint')));
+
+  /** The theme with no `data-accent` on the page: what a user sees who never chose an accent. */
+  const defaultVars = (theme: 'dark' | 'light' | 'automatic light'): Record<string, string> => ({
+    ...block('', '@theme'),
+    ...(theme === 'light' ? block('', "[data-theme='light']") : {}),
+    ...(theme === 'automatic light' ? block(LIGHT_MEDIA, AUTO_LIGHT) : {}),
+  });
+  const THEMES = ['dark', 'light', 'automatic light'] as const;
+
+  it('makes indigo the default accent in the dark, light and automatic themes', () => {
+    const dark = { '--color-accent': '#818cf8', '--color-accent-hover': '#a5b4fc', '--color-accent-fg': '#0a0a0c' };
+    const light = { '--color-accent': '#4f46e5', '--color-accent-hover': '#4338ca', '--color-accent-fg': '#ffffff' };
+    expect(accentOf(block('', '@theme'))).toEqual(dark);
+    expect(accentOf(block('', "[data-theme='light']"))).toEqual(light);
+    expect(accentOf(block(LIGHT_MEDIA, AUTO_LIGHT))).toEqual(light);
+    expect(PANEL).toMatch(/readLocal\(ACCENT_KEY, [^)]*, 'indigo'\)/);
+  });
+
+  it('never gives the default accent the colour of a passed check', () => {
+    for (const theme of THEMES) {
+      const vars = defaultVars(theme);
+      const colour = (t: string) => parseColour(`var(--color-${t})`, vars).join();
+      for (const t of ['accent', 'accent-hover', 'accent-on-tint']) {
+        expect(colour(t), `${theme}: --color-${t}`).not.toBe(colour('status-success'));
+      }
+    }
+  });
+
+  it('shows the same colours without a choice as with indigo chosen, and meets every pairing', () => {
+    for (const theme of THEMES) {
+      const vars = defaultVars(theme);
+      const chosen = themeVars(theme === 'dark' ? 'dark' : 'light', 'indigo');
+      for (const t of ['accent', 'accent-hover', 'accent-fg', 'accent-on-tint']) {
+        const value = (v: Record<string, string>) => parseColour(`var(--color-${t})`, v).join();
+        expect(value(vars), `${theme}: --color-${t}`).toBe(value(chosen));
+      }
+      const failures = PAIRINGS.filter((p) => ratio(p, vars) < p.min).map((p) => `${theme}: ${p.role}`);
+      expect(failures).toEqual([]);
+    }
+  });
+
+  it('keeps the green a user may have chosen before', () => {
+    const green = { '--color-accent': '#c4f0a8', '--color-accent-hover': '#d4f5be', '--color-accent-fg': '#0a0a0c' };
+    const lightGreen = { '--color-accent': '#2e6714', '--color-accent-hover': '#265411', '--color-accent-fg': '#ffffff' };
+    expect(accentOf(block('', "[data-accent='green']"))).toEqual(green);
+    expect(accentOf(block('', "[data-theme='light'][data-accent='green']"))).toEqual(lightGreen);
+    expect(PANEL).toMatch(/id: 'green',/);
+  });
+
+  it('sets nothing but the accent in a preset, so a preset that is not chosen changes nothing', () => {
+    const presets = RULES.filter((r) => r.selector.includes('data-accent'));
+    expect(presets).toHaveLength(ACCENTS.length * 3);
+    for (const p of presets) {
+      const other = Object.keys(p.decls).filter((k) => !/^--color-accent(-hover|-fg|-on-tint)?$/.test(k));
+      expect(other, p.selector).toEqual([]);
+    }
+  });
+
+  it('writes accent text on a tint in the accent itself, except for indigo in the light theme', () => {
+    const differs = (['dark', 'light'] as const).flatMap((theme) =>
+      ACCENTS.filter((a) => {
+        const vars = themeVars(theme, a);
+        return parseColour('var(--color-accent-on-tint)', vars).join() !== parseColour('var(--color-accent)', vars).join();
+      }).map((a) => `${theme} ${a}`),
+    );
+    expect(differs).toEqual(['light indigo']);
+  });
+
+  // The light indigo is 4.22:1 on a 20% mix of itself, so text there needs --color-accent-on-tint.
+  it('writes no text in the plain accent on a strong accent mix', () => {
+    const vars = themeVars('light', 'indigo');
+    const lowest = (pct: number) => Math.min(...SURFACES.map((s) =>
+      ratio({ role: 'x', fg: 'accent', bg: tint('accent', pct), over: s, min: TEXT }, vars)));
+    expect(lowest(STRONGEST_ACCENT_MIX)).toBeLessThan(TEXT);
+    expect(lowest(STRONGEST_PLAIN_ACCENT_MIX)).toBeGreaterThanOrEqual(TEXT);
+
+    const strongMix = /text-\[var\(--color-accent\)\].*color-accent\)_(1[6-9]|[2-9]\d)%,transparent\)\]/;
+    const src = join(STYLES, '..');
+    const unsafe = (readdirSync(src, { recursive: true }) as string[])
+      .filter((f) => /\.(tsx?|astro)$/.test(f))
+      .flatMap((f) => readFileSync(join(src, f), 'utf8').split('\n')
+        // A border may be any mix: only a background sits under the text.
+        .map((l) => l.replace(/border-\[color-mix[^\]]*\]/g, ''))
+        .filter((l) => strongMix.test(l)).map(() => f));
+    expect(unsafe, 'use --color-accent-on-tint for the text').toEqual([]);
   });
 });
 

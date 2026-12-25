@@ -2,7 +2,7 @@
  * Review frontend-dashboard-14 — the Home tab showed a constant "0 violations" (green) and
  * "Registry OK" whatever the server state ("absent is not zero", ADR-0234).
  */
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getStats = vi.fn();
@@ -19,6 +19,7 @@ vi.mock('@/lib/api', () => ({
 }));
 
 import HomeTab from '@/components/dashboard/tabs/HomeTab';
+import StatusPill from '@/components/ui/primitives/StatusPill';
 
 const stats = {
   run_count: 3, failed_run_count: 0, passed_run_count: 3,
@@ -95,6 +96,29 @@ describe('HomeTab status', () => {
     expect(screen.queryByText('All runs passing')).toBeNull();
     expect(screen.getByText('recorded success')).toBeTruthy();
     expect(screen.getByText('capture incomplete')).toBeTruthy(); // the activity row
+  });
+
+  // The status says what the run recorded; only a failure takes the colour and the mark of one.
+  it.each([
+    ['success', 'success', 'success'],
+    ['failure', 'failure', 'failure'],
+    ['error', 'error', 'failure'],
+    ['running', 'running', 'pending'],
+    ['partial', 'partial', 'neutral'],
+    ['aborted', 'aborted', 'neutral'],
+    ['no_such_status', 'no_such_status', 'neutral'],
+    [null, '—', 'neutral'],
+  ])('draws a recent run with status %s as the Runs list does', async (status, word, tone) => {
+    getStats.mockResolvedValue(stats);
+    listEvidence.mockResolvedValue({ total: 0, count: 0, bundles: [] });
+    listRuns.mockResolvedValue({ runs: [{ run_id: 'R-1', status, created_at: '2026-12-01T10:00:00Z', command: ['agent.py'] }] });
+    render(<><HomeTab onNavigate={() => {}} /><StatusPill status={status} variant="dot" /></>);
+    const row = (await screen.findByTitle('agent.py')).parentElement!;
+    const chip = within(row).getByText(word);
+    const token = { success: 'status-success', failure: 'status-failure', pending: 'status-pending', neutral: 'text-faint' }[tone];
+    expect(chip.className).toContain(`text-[var(--color-${token})]`);
+    expect(row.querySelector('svg')!.innerHTML).toBe(screen.getByRole('img', { name: /^Status:/ }).querySelector('svg')!.innerHTML);
+    if (tone !== 'failure') expect(row.innerHTML).not.toContain('status-failure');
   });
 
   it('shows no incomplete pill when no recent run is flagged', async () => {

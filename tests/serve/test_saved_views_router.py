@@ -16,6 +16,7 @@ Acceptance criteria:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -178,3 +179,41 @@ def test_routes_are_classified() -> None:
     assert ROUTE_SCOPES[("GET", "/api/views")] is Scope.read
     assert ROUTE_SCOPES[("POST", "/api/views")] is Scope.operate
     assert ROUTE_SCOPES[("DELETE", "/api/views/{view_id}")] is Scope.operate
+
+
+def _view_cli(views_dir: Path, *args: str) -> str:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.view import view_app
+
+    result = CliRunner().invoke(view_app, [*args, "--views-dir", str(views_dir)])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def _listed_by_cli(views_dir: Path) -> list[str]:
+    return [v["view_id"] for v in json.loads(_view_cli(views_dir, "list", "--json"))]
+
+
+def _listed_by_bar(client: TestClient) -> list[str]:
+    body = client.get("/api/views", headers=AUTH_HEADERS).json()
+    return [v["view_id"] for v in body["views"]]
+
+
+def test_a_view_saved_in_the_bar_is_listed_and_removed_by_the_cli(
+    client: TestClient, views_dir: Path
+) -> None:
+    _save(client, name="from the bar", f="status:error")
+    assert _listed_by_cli(views_dir) == ["from-the-bar"]
+    _view_cli(views_dir, "rm", "from-the-bar")
+    assert _listed_by_bar(client) == []
+
+
+def test_a_view_saved_by_the_cli_is_listed_and_removed_in_the_bar(
+    client: TestClient, views_dir: Path
+) -> None:
+    _view_cli(views_dir, "save", "from the cli", "--select", "count()", "--where", "status = error")
+    assert _listed_by_bar(client) == ["from-the-cli"]
+    r = client.delete("/api/views/from-the-cli", headers=AUTH_HEADERS)
+    assert r.status_code == 200, r.text
+    assert _listed_by_cli(views_dir) == []

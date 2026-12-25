@@ -10,7 +10,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import EvidenceTab from '@/components/dashboard/tabs/EvidenceTab';
 import EvidenceDetailPanel from '@/components/evidence/EvidenceDetail';
-import { api, type EvidenceDetail, type VerifyResult } from '@/lib/api';
+import { api, ServeApiError, type EvidenceDetail, type VerifyResult } from '@/lib/api';
 
 const DETAIL: EvidenceDetail = {
   bundle_id: 'b1',
@@ -99,6 +99,64 @@ describe('EvidenceDetail verify', () => {
     expect(screen.getByText('README.md: digest mismatch')).toBeTruthy();
   });
 
+  // An archive the verifier cannot accept (a second manifest.json, a member the ZIP index
+  // points to at a wrong offset) is answered 422 with `valid: false`: that is a verdict.
+  it('fails for a refusal that carries the verdict "not valid", with the server\'s reason', async () => {
+    const reason = "Bundle 'b1' holds more than one manifest.json.";
+    vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
+    vi.spyOn(api, 'verifyEvidence').mockRejectedValue(
+      new ServeApiError(422, reason, undefined, { detail: reason, valid: false }),
+    );
+    render(<EvidenceDetailPanel bundleId="b1" onBack={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /verify bundle/i }));
+    const status = screen.getByRole('status');
+    await waitFor(() => expect(status).toHaveTextContent(/Verification FAILED/));
+    expect(status).toHaveTextContent(reason);
+    expect(status).not.toHaveTextContent(/Not verified|says nothing|✓/);
+    expect(status.querySelector('[class*="status-failure"]')).not.toBeNull();
+  });
+
+  it('says "Not verified" after a 422 that carries no verdict', async () => {
+    vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
+    vi.spyOn(api, 'verifyEvidence').mockRejectedValue(
+      new ServeApiError(422, 'a capsule file is not a regular file', undefined, {
+        detail: 'a capsule file is not a regular file',
+      }),
+    );
+    render(<EvidenceDetailPanel bundleId="b1" onBack={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /verify bundle/i }));
+    const status = screen.getByRole('status');
+    await waitFor(() => expect(status).toHaveTextContent(/^Not verified/));
+    expect(status).not.toHaveTextContent(/FAILED|✗|✓/);
+  });
+
+  it.each([
+    ['a refusal', new ServeApiError(403, 'read-only credential'), /read-only credential/],
+    ['a gateway timeout', new ServeApiError(504, '504 Gateway Timeout'), /504 Gateway Timeout/],
+    ['a lost connection', new TypeError('Failed to fetch'), /Failed to fetch/],
+  ])('says "Not verified" after %s, never that the bundle failed, and can be asked again', async (_how, error, reason) => {
+    vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
+    vi.spyOn(api, 'verifyEvidence').mockRejectedValueOnce(error).mockResolvedValueOnce(OK);
+    render(<EvidenceDetailPanel bundleId="b1" onBack={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /verify bundle/i }));
+    const status = screen.getByRole('status');
+    await waitFor(() => expect(status).toHaveTextContent(/^Not verified/));
+    expect(status).toHaveTextContent(reason);
+    expect(status).not.toHaveTextContent(/✗|✓|FAILED|tampered/);
+    expect(status.querySelector('[class*="status-failure"]')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /verify bundle/i }));
+    await waitFor(() => expect(status).toHaveTextContent(/operator-trusted key/));
+    expect(status).not.toHaveTextContent(/Not verified/);
+  });
+
+  it('says "Not verified" for an answer without a verdict', async () => {
+    await verifyWith({ ...OK, valid: undefined } as unknown as VerifyResult);
+    const status = screen.getByRole('status');
+    await waitFor(() => expect(status).toHaveTextContent(/^Not verified: the server returned no verdict/));
+    expect(status).not.toHaveTextContent(/✗|✓|FAILED/);
+  });
+
   it('announces the verdict and takes the focus the Verify button had', async () => {
     vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
     vi.spyOn(api, 'verifyEvidence').mockResolvedValue(OK);
@@ -124,5 +182,31 @@ describe('EvidenceDetail verify', () => {
     await waitFor(() => expect(document.activeElement).toBe(back));
     fireEvent.click(back);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'r1: show details for run r1' })));
+  });
+});
+
+describe('Evidence list verify', () => {
+  async function verifyRow(error: ServeApiError) {
+    vi.spyOn(api, 'listEvidence').mockResolvedValue({
+      bundles: [{ bundle_id: 'b1', run_id: 'r1', timestamp: '', size_bytes: 10, verified: true }], count: 1,
+    } as Awaited<ReturnType<typeof api.listEvidence>>);
+    vi.spyOn(api, 'verifyEvidence').mockRejectedValue(error);
+    render(<EvidenceTab />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Verify' }));
+  }
+
+  it('shows a refusal that carries the verdict "not valid" as invalid, with the reason', async () => {
+    const reason = "Bundle 'b1' is not a valid ZIP.";
+    await verifyRow(new ServeApiError(422, reason, undefined, { detail: reason, valid: false }));
+    expect(await screen.findByText(`Verification FAILED: ${reason}`)).toBeTruthy();
+    expect(screen.getByTitle(reason)).toHaveTextContent(/^invalid ✗/);
+    expect(screen.queryByText(/Not verified/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+  });
+
+  it('keeps "Not verified" for a refusal without a verdict', async () => {
+    await verifyRow(new ServeApiError(504, '504 Gateway Timeout'));
+    expect(await screen.findByText('Not verified: 504 Gateway Timeout')).toBeTruthy();
+    expect(screen.queryByText(/FAILED|invalid/)).toBeNull();
   });
 });

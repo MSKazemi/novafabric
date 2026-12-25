@@ -32,6 +32,8 @@ export default defineConfig({
     'dashboard-a11y.spec.ts',
     // #280: 200 % and 400 % zoom reflow of the same views (no sideways page scroll, axe).
     'dashboard-reflow.spec.ts',
+    // A refused, failed or stale read says so in the same words in every view (axe, 390 and 1440 px).
+    'dashboard-failed-reads.spec.ts',
     // #813: WCAG 2.2 target size on the Runs view.
     'dashboard-target-size.spec.ts',
     'dashboard-runs.spec.ts',
@@ -91,6 +93,41 @@ export default defineConfig({
     // Another run or event in the Runs view is a history entry: Back, Forward and a reload
     // return to it with the selection and the focus; on a phone the list and the run are two steps.
     'dashboard-run-history.spec.ts',
+    // The Commands tab's Coverage view: where each command lives, its filters in the
+    // URL, the links to a tab and to a form, no sideways scroll and axe at 1440 and 390 px.
+    'dashboard-command-coverage.spec.ts',
+    // Run on the server from a command form: offered only when the server lists the operation,
+    // what it sends, the result and its focus, a refusal, a value the server would not use,
+    // no sideways scroll and axe at 1440 and 390 px.
+    'dashboard-command-run.spec.ts',
+    // KG tab → Analyse a run's lineage: what each analysis sends, its answer, a missing extra and
+    // a refused token named as such, keyboard only, no sideways scroll and axe at 1440 and 390 px.
+    'dashboard-kg-analysis.spec.ts',
+    // The Storage tab's rebuild offer: when it shows, what it asks first and what it sends.
+    'dashboard-storage-rebuild.spec.ts',
+    // Incidents: the record and every reporting deadline of one incident, from a row or by id
+    // (also one the list does not hold), an unknown and a refused id, keyboard only, axe.
+    'dashboard-incident-record.spec.ts',
+    // Runs → Search inside runs: what a content search sends, the matches and their notes,
+    // each failure named, a snippet shown as text, keyboard only, axe at 1440 and 390 px.
+    'dashboard-run-search.spec.ts',
+    // Runs → saved views bar: the record of a saved view opens with the keyboard and without
+    // a request, and every control of a view is at least 24 x 24 px.
+    'dashboard-saved-view-record.spec.ts',
+    // Evidence → Media provenance of a run: the stored record with the keyboard only, one
+    // bounded read and no write, a refused read shown as that, 1440 and 390 px.
+    'dashboard-provenance-record.spec.ts',
+    // Evidence → Records of a run → Frontier safety: the kind and the three filters with the
+    // keyboard only, one bounded read and no write, a refused read, 1440 and 390 px.
+    'dashboard-run-records.spec.ts',
+    // The Admin tab's writes, keyboard only: the dialog comes first, leaving it sends nothing and
+    // gives the focus back, and it can be read whole on a phone.
+    'dashboard-admin-writes.spec.ts',
+    // The command palette finds every `nova` command, keyboard only: a screen, a form, or why it
+    // is CLI only; its list loads with the palette. axe in both themes at 1440 and 390 px.
+    'dashboard-palette-commands.spec.ts',
+    // The component gallery of the dev server is in no built page and in no file that ships.
+    'component-gallery-not-built.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },
@@ -105,6 +142,15 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      grepInvert: /@timing/,
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      // After every other test, with the processor to itself: it reports times (no budget).
+      // On its own: `--project=timing --no-deps`.
+      name: 'timing',
+      grep: /@timing/,
+      dependencies: ['chromium'],
       use: { ...devices['Desktop Chrome'] },
     },
   ],

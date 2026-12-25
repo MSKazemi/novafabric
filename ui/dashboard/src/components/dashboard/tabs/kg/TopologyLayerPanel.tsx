@@ -2,11 +2,12 @@
 // (dashboard-modernization split).
 import { useCallback, useRef, useState } from 'react';
 import { api } from '../../../../lib/api';
+import { isRefusal } from '../../../../lib/freshness';
 import { labelClass, type KGTopology } from './shared';
 
 const LAYER_COLORS: Record<string, string> = {
   Agent: 'text-[var(--color-accent)]',
-  Model: 'text-[var(--color-status-success)]',
+  Model: 'text-[var(--color-edge-attested-by)]',
   MCPServer: 'text-[var(--color-status-pending)]',
   Tool: 'text-[var(--color-text)]',
   InferenceEndpoint: 'text-[var(--color-text-muted)]',
@@ -38,9 +39,11 @@ export default function TopologyLayerPanel() {
       // no message, as if the query had answered with an empty graph.
       if (!r.ok) setError(r.error || 'the server reported a failure (ok: false)');
     } catch (e) {
-      // A failed refresh keeps the last counts on screen: say they are not current.
+      // A failed refresh keeps the last counts on screen: say they are not current. A refused one takes them away.
       const message = (e as Error).message;
-      setError(topoRef.current?.ok
+      const refused = isRefusal(e);
+      if (refused) setTopo(null);
+      setError(topoRef.current?.ok && !refused
         ? `${message} — the counts below are from the last successful load`
         : message);
     } finally {

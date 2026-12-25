@@ -39,7 +39,7 @@ describe('AIBOMStatusPanel counts', () => {
     expect(count('missing')).toBe('2');
     expect(count('sealed')).toBe('5');
     expect(count('invalid')).toBe('7');
-    expect(screen.getByText(/nova export-aibom <capsule_dir> --output <path>/)).toBeTruthy();
+    expect(screen.getByText(/nova export-aibom '<capsule_dir>' --output <path>/)).toBeTruthy();
   });
 
   it('says nothing about sealed capsules when there are none', async () => {

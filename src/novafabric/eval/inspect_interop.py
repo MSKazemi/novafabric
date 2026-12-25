@@ -97,6 +97,12 @@ MAX_JSON_LOG_BYTES = 256 * 1024 * 1024
 #: two, a comma or colon one): a parsed value costs far more than its two or three bytes.
 MAX_LOG_VALUES = 16_000_000
 
+#: ``eval.metadata`` key of an exported log: what it leaves out or does not know.
+EXPORT_NOTES_KEY = "dev.novafabric.export_notes"
+_UNLISTED = "sample(s) are counted in the totals but not listed"
+#: Marks an aggregate the export computed itself, so no import takes it for a source score.
+_COMPUTED_KEY = "dev.novafabric.computed_by_export"
+
 #: Capsule-relative path of the import record written by ``nova eval import-inspect``.
 IMPORT_RECORD_PATH = Path("extensions") / INSPECT_EXTENSION_NS / "import.json"
 
@@ -478,6 +484,11 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
             if not isinstance(entry, dict):
                 unmapped[f"results.scores[{entry_idx}]"] = entry
                 continue
+            marks = entry.get("metadata")
+            if isinstance(marks, dict) and marks.get(_COMPUTED_KEY) is True:
+                # Our own export's average over the sample scores, which are imported.
+                omitted.append(f"results.scores[{entry_idx}]")
+                continue
             scorer = score_name(entry.get("scorer") or entry.get("name"))
             if not scorer:
                 unmapped[f"results.scores[{entry_idx}]"] = entry
@@ -521,12 +532,92 @@ def _read_import_record(capsule_dir: Path) -> dict[str, Any]:
     """The ``org.inspect`` import record, if this capsule was imported (else {})."""
     record_path = capsule_dir / IMPORT_RECORD_PATH
     if not record_path.is_file():
-        return {}
+        return _read_eval_ledger(capsule_dir)
     try:
         loaded = json.loads(record_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _read_eval_ledger(capsule_dir: Path) -> dict[str, Any]:
+    """The ``.eval`` import ledger in the shape of the JSON import record ({} if none).
+
+    Raises:
+        InspectLogError: the ledger is there and cannot be read; an export without it
+            would state a status, model and task it does not know.
+    """
+    from novafabric.eval.inspect_eval_log import _load_ledger  # noqa: PLC0415
+
+    ledger = _load_ledger(capsule_dir)
+    if not ledger:
+        return {}
+    results = ledger.get("results")
+    totals = results.items() if isinstance(results, dict) else ()
+    return {
+        "provenance": ledger.get("provenance"),
+        "samples": ledger.get("samples"),
+        "unmapped": {
+            "status": ledger.get("status"),
+            **{f"results.{key}": value for key, value in totals},
+        },
+    }
+
+
+def _export_notes(
+    run: CapturedRun | None,
+    prov: dict[str, Any],
+    *,
+    status_known: bool,
+    scored: bool,
+    computed: bool,
+    numbered: int,
+    unlisted: int,
+) -> list[str]:
+    """What the exported log leaves out or states without knowing, one line each."""
+    notes = [
+        "sample inputs, targets, messages, events and model outputs are not in the "
+        "export; input and target are empty"
+    ]
+    if scored:
+        notes.append("scorer answers and explanations are not in the export")
+    if computed:
+        notes.append(
+            "the aggregate metrics over sample scores are computed by NovaFabric, not "
+            "taken from the source"
+        )
+    if run is None:
+        notes.append("token usage and the run's start and end times are not in the export")
+    else:
+        if run.error:
+            notes.append("the error text is not copied; only the error type and exit code are")
+        if run.lost_calls_unknown:
+            notes.append(
+                "how many model calls capture lost is unknown, so no token usage is written"
+            )
+        elif run.unknown_usage:
+            notes.append(
+                f"token usage is unknown for {', '.join(sorted(run.unknown_usage))}: "
+                "it is left out, not written as 0"
+            )
+    if unlisted > 0:
+        notes.append(f"{unlisted} {_UNLISTED}")
+    if not (run.model if run else prov.get("model")):
+        notes.append("the model name is unknown: novafabric/unknown is a placeholder")
+    if not prov.get("task"):
+        notes.append(
+            "no evaluation task name is recorded: novafabric/capsule is a placeholder"
+        )
+    if not (run.created_at if run else prov.get("created")):
+        notes.append(
+            "the creation time is unknown: the export time is written, because Inspect "
+            "requires one"
+        )
+    if not status_known:
+        notes.append("the run status is unknown: it is written as started")
+    if numbered:
+        notes.append(f"no sample id is recorded for {numbered} sample(s): they are numbered")
+    return notes
 
 
 def _source_identities(kept: object) -> dict[str, tuple[int | str, int]]:
@@ -611,8 +702,8 @@ def export_inspect_log(
 ) -> dict[str, Any]:
     """Export a capsule's ``scores.jsonl`` as an Inspect-compatible JSON log dict.
 
-    A capsule without a score log exports a valid, honest, empty log (additive-
-    first). When the capsule was itself imported from Inspect, the preserved
+    A capsule with no score log and no run of its own exports a valid, honest,
+    empty log (additive-first). When the capsule was itself imported from Inspect, the preserved
     ``org.inspect`` header (task/model/run id) is restored so the Inspect-native
     header portion round-trips. So are the ids and epochs of its samples; a sample the
     record does not name is numbered. So are its sample totals: a sample that errored
@@ -653,6 +744,7 @@ def export_inspect_log(
     if run and skipped is not None:
         skipped.update(count_skipped_lines(capsule_dir, "model-calls.jsonl"))
     samples: list[dict[str, Any]] = [_run_sample(run, capsule_scores)] if run else []
+    numbered = sum(1 for subject in subjects if subject not in identities)
     for subject in subjects:
         sample_id, epoch = identities.get(subject) or (next(numbers), 1)
         samples.append(
@@ -665,28 +757,9 @@ def export_inspect_log(
             }
         )
 
-    # Aggregate metrics: booleans → accuracy (pass rate), numerics → mean.
+    # Capsule-level scores (e.g. re-exported Inspect aggregates) pass through, first:
+    # Inspect's viewer shows the first metric as the run's score.
     results_scores: list[dict[str, Any]] = []
-    names: list[str] = []
-    for s in span_scores:
-        if s.name not in names:
-            names.append(s.name)
-    for name in names:
-        group = [s for s in span_scores if s.name == name]
-        metrics: dict[str, Any] = {}
-        booleans = [s for s in group if s.value_type is ScoreValueType.BOOLEAN]
-        numerics = [s for s in group if s.value_type is ScoreValueType.NUMERIC]
-        if booleans:
-            rate = sum(1 for s in booleans if s.value) / len(booleans)
-            metrics["accuracy"] = {"name": "accuracy", "value": rate}
-        if numerics:
-            mean = sum(float(s.value) for s in numerics) / len(numerics)
-            metrics["mean"] = {"name": "mean", "value": mean}
-        metrics["count"] = {"name": "count", "value": len(group)}
-        results_scores.append(
-            {"name": name, "scorer": name, "metrics": metrics, "params": {}}
-        )
-    # Capsule-level scores (e.g. re-exported Inspect aggregates) pass through.
     for s in capsule_scores:
         scorer, _, metric = s.name.partition("/")
         if isinstance(s.value, str):
@@ -711,20 +784,57 @@ def export_inspect_log(
                 "params": {},
             }
         )
+    # Aggregate metrics: booleans → accuracy (pass rate), numerics → mean.
+    names: list[str] = []
+    for s in span_scores:
+        if s.name not in names:
+            names.append(s.name)
+    for name in names:
+        group = [s for s in span_scores if s.name == name]
+        metrics: dict[str, Any] = {}
+        booleans = [s for s in group if s.value_type is ScoreValueType.BOOLEAN]
+        numerics = [s for s in group if s.value_type is ScoreValueType.NUMERIC]
+        if booleans:
+            rate = sum(1 for s in booleans if s.value) / len(booleans)
+            metrics["accuracy"] = {"name": "accuracy", "value": rate}
+        if numerics:
+            mean = sum(float(s.value) for s in numerics) / len(numerics)
+            metrics["mean"] = {"name": "mean", "value": mean}
+        metrics["count"] = {"name": "count", "value": len(group)}
+        results_scores.append(
+            {
+                "name": name,
+                "scorer": name,
+                "metrics": metrics,
+                "params": {},
+                "metadata": {_COMPUTED_KEY: True},
+            }
+        )
 
     total = _source_total(kept, "total_samples")
     completed = _source_total(kept, "completed_samples")
     finished = sum(1 for sample in samples if "error" not in sample)
+    total_samples = len(samples) if total is None else max(total, len(samples))
     metadata = {
+        EXPORT_NOTES_KEY: _export_notes(
+            run,
+            prov,
+            status_known=run is not None or isinstance(status, str),
+            scored=bool(scores),
+            computed=bool(span_scores),
+            numbered=numbered,
+            unlisted=total_samples - len(samples),
+        ),
         "dev.novafabric.exporter": "novafabric",
         "dev.novafabric.mapping_version": INSPECT_MAPPING_VERSION,
         "dev.novafabric.token_usage": run.usage_state if run else "not-exported",
     }
 
     return {
-        "version": prov.get("log_version", SUPPORTED_LOG_VERSIONS[-1]),
+        # Pinned: what a capsule states about its source does not choose the format.
+        "version": SUPPORTED_LOG_VERSIONS[-1],
         "status": (
-            run.inspect_status if run else status if isinstance(status, str) else "success"
+            run.inspect_status if run else status if isinstance(status, str) else "started"
         ),
         "eval": {
             "run_id": run.run_id if run else prov.get("inspect_run_id", ""),
@@ -742,7 +852,7 @@ def export_inspect_log(
         "plan": {"name": "plan", "steps": []},
         "results": {
             # Scores added after the import can name samples the source did not have.
-            "total_samples": len(samples) if total is None else max(total, len(samples)),
+            "total_samples": total_samples,
             "completed_samples": finished if completed is None else completed,
             "scores": results_scores,
         },

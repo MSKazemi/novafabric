@@ -15,8 +15,10 @@ import TabShell from './TabShell';
 import ResultCard from './ResultCard';
 import ScanCoverage, { scanIsPartial } from '../trust/ScanCoverage';
 import ActionButton from '../../ui/ActionButton';
+import LoadError from '../../ui/LoadError';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
+import { readFailureText } from '../../../lib/capabilityState';
 
 function StatusChip({ status }: { status: string }) {
   const s = status.toLowerCase();
@@ -83,7 +85,7 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         }
         setVocabularies(r.vocabularies ?? []);
       })
-      .catch((e: unknown) => setVocabError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => setVocabError(readFailureText(e)));
   }, []);
 
   const assure = useMutation((rid: string) => api.assureRun(rid), { silentSuccess: true });
@@ -197,9 +199,7 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
       <section className="rounded border border-[var(--color-border)] p-4 space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Classification vocabularies</h3>
         {vocabError ? (
-          <p role="alert" className="text-xs text-[var(--color-status-failure)]">
-            Could not load the vocabularies ({vocabError}).
-          </p>
+          <LoadError what="the vocabularies" error={vocabError} />
         ) : vocabularies.length === 0 ? (
           <p className="text-xs text-[var(--color-text-faint)]">No vocabularies loaded.</p>
         ) : (

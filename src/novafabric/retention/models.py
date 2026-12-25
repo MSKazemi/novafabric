@@ -122,6 +122,14 @@ class RetentionBinding(BaseModel):
 PURGE_RESIDUE_REASON = "backend_error: capsule removed from the store but bytes remain"
 
 
+def shred_receipt_name(record_id: str) -> str:
+    """File name of a crypto-shred's receipt when ``<item_id>.receipt.json`` is not to be had.
+
+    The id of the record in the audit log ties the file to that record, and it always fits.
+    """
+    return f"shred.{record_id}.receipt.json"
+
+
 class RetentionActionRecord(BaseModel):
     """One append-only evidence entry per sweep decision (who/what/when/why).
 

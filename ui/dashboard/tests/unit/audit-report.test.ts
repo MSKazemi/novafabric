@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { NAV_GROUPS } from '@/components/dashboard/Sidebar';
+import { TAB_REGISTRY } from '@/lib/tabRegistry';
 import {
   compareWithOpenApi, credentialIn, missingViews, SIZES, tabsOf, THEMES, toIndex, type AuditInput, type ViewRecord,
 } from '../live/audit-report';
@@ -16,9 +16,9 @@ const input = (over: Partial<AuditInput> = {}): AuditInput => ({
 });
 
 describe('dashboard audit report', () => {
-  it('reads every tab of the sidebar from its source, so that a new view is in the audit', () => {
-    const source = readFileSync(join(__dirname, '../../src/components/dashboard/Sidebar.tsx'), 'utf8');
-    expect(tabsOf(source)).toEqual(NAV_GROUPS.flatMap((g) => g.items.map(({ id, label }) => ({ id, label }))));
+  it('reads every tab of the registry from its source, so that a new view is in the audit', () => {
+    const source = readFileSync(join(__dirname, '../../src/lib/tabRegistry.ts'), 'utf8');
+    expect(tabsOf(source)).toEqual(TAB_REGISTRY.map(({ id, label }) => ({ id, label })));
   });
 
   it('finds the token, a shortened token and a link with a credential, and nothing in a redacted text', () => {

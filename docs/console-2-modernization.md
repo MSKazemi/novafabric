@@ -20,7 +20,7 @@ These are *proposed* design variants, not separate deployed applications, and no
 ## Verified existing implementation
 
 - `ui/dashboard/` ships **Astro 7 + React 19 + TypeScript + Tailwind CSS 4**.
-- `src/components/dashboard/Sidebar.tsx` defines 30 tabs across 7 groups. Tab IDs and `?tab=` deep links are stable and must remain valid.
+- `src/lib/tabRegistry.ts` defines 30 tabs across 7 groups; the sidebar, palette and shortcuts read it. Tab IDs and `?tab=` deep links are stable and must remain valid.
 - `DashboardApp.tsx` includes lazy-loaded tabs, connection handling and command palette.
 - `RunsTab.tsx` includes run search/filter, URL state, capsule details and replay-result panes.
 - `DiffTab.tsx` already handles aligned, multi-run comparison. `LineageTab` and `EvidenceTab` exist.
@@ -30,7 +30,7 @@ These are *proposed* design variants, not separate deployed applications, and no
 - The **CLI is canonical**; the dashboard displays CLI-equivalent commands, adheres to server rules and must not imply additional capabilities.
 - No actual live-browser audit, full current issue inventory or CI run was executed as part of this planning document.
 
-Sources: [dashboard README](../ui/dashboard/README.md), [user guide](dashboard.md), [source sidebar](../ui/dashboard/src/components/dashboard/Sidebar.tsx), [app shell](../ui/dashboard/src/components/dashboard/DashboardApp.tsx), [frontend package](../ui/dashboard/package.json), [architecture](architecture.md), [AGENTS](../AGENTS.md).
+Sources: [dashboard README](../ui/dashboard/README.md), [user guide](dashboard.md), [tab registry](../ui/dashboard/src/lib/tabRegistry.ts), [app shell](../ui/dashboard/src/components/dashboard/DashboardApp.tsx), [frontend package](../ui/dashboard/package.json), [architecture](architecture.md), [AGENTS](../AGENTS.md).
 
 ## Technology decisions
 

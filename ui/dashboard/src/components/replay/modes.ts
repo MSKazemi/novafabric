@@ -14,6 +14,7 @@
  * workspace shows their command to copy.
  */
 import type { RunAction } from '../dashboard/tabs/runs/types';
+import { novaCommand, pathWord, type CommandOption } from '../../lib/shell';
 
 /** A `dashboard_modes` key the server reports. */
 export type StartableKey = 'forensic' | 'dry_run' | 'semantic' | 'exact' | 'mocked' | 'intervention';
@@ -32,7 +33,7 @@ export interface ReplayModeContract {
   /** The `--mode` value. */
   cliMode: 'forensic' | 'semantic' | 'exact' | 'mocked' | 'intervention';
   /** Extra flags, in order, after `--mode`. */
-  flags: readonly string[];
+  flags: readonly CommandOption[];
   /** Re-runs the captured command. */
   executesWorkload: boolean;
   /** Something may run live (a tool, a model call, the workload's own writes). */
@@ -142,7 +143,7 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
     id: 'intervention',
     title: 'Intervention',
     cliMode: 'intervention',
-    flags: ['--intervention-file', 'spec.yaml'],
+    flags: [['--intervention-file', 'spec.yaml']],
     executesWorkload: true,
     sideEffecting: true,
     executes:
@@ -158,17 +159,9 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
   },
 ];
 
-/** POSIX shell quoting: bare when safe, else single-quoted. */
-export function shellQuote(arg: string): string {
-  // "~/..." is how a non-admin is shown a capsule path; quoted, it would not expand.
-  if (arg.length > 2 && arg.startsWith('~/')) return `~/${shellQuote(arg.slice(2))}`;
-  if (arg !== '' && /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg)) return arg;
-  return `'${arg.replace(/'/g, `'\\''`)}'`;
-}
-
 /** The exact `nova replay …` command for *mode* against the capsule at *capsuleRef*. */
 export function replayCommand(mode: ReplayModeContract, capsuleRef: string): string {
-  return ['nova', 'replay', shellQuote(capsuleRef), '--mode', mode.cliMode, ...mode.flags].join(' ');
+  return novaCommand('nova replay', { args: [pathWord(capsuleRef)], options: [['--mode', mode.cliMode], ...mode.flags] });
 }
 
 /**
@@ -178,7 +171,7 @@ export function replayCommand(mode: ReplayModeContract, capsuleRef: string): str
  * dashboard's dry-run action, which is `--mode forensic --dry-run` (tool policy only).
  */
 export function mockedDryRunCommand(capsuleRef: string): string {
-  return `nova replay ${shellQuote(capsuleRef)} --dry-run`;
+  return novaCommand('nova replay', { args: [pathWord(capsuleRef)], options: ['--dry-run'] });
 }
 
 /** Per startable mode: the scope its route requires and whether this credential holds it. */

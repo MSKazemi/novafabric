@@ -1,15 +1,18 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api, type HoldRecord, type HoldRegistry } from '../../../lib/api';
-import { ErrorBox, Loading } from '../helpers';
+import { Loading } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import EmptyState from '../../ui/EmptyState';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import SuggestionsNotice from '../../ui/SuggestionsNotice';
+import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 import { useSuggestions } from '../../../lib/useSuggestions';
+import { readFailureText } from '../../../lib/capabilityState';
+import { isRefusal } from '../../../lib/freshness';
 
 function HoldRow({
   hold,
@@ -194,7 +197,7 @@ export default function HoldsTab({
   onCountChange,
 }: {
   refreshTick: number;
-  onCountChange?: (n: number) => void;
+  onCountChange?: (n: number | undefined) => void;
 }) {
   const [data, setData] = useState<{ total_active: number; registries: HoldRegistry[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -211,21 +214,33 @@ export default function HoldsTab({
     return [...names].sort();
   });
 
+  // Counts the refusals: an answer to a request sent before one must not bring the holds back.
+  const refusals = useRef(0);
   const refresh = useCallback(() => {
+    const sentAt = refusals.current;
     setError(null);
     api.listHolds()
       .then(r => {
+        if (sentAt !== refusals.current) return;
         setData(r);
         onCountChange?.(r.total_active);
       })
-      .catch(e => setError((e as Error).message));
+      .catch(e => {
+        if (sentAt !== refusals.current) return;
+        if (isRefusal(e)) {
+          refusals.current++;
+          setData(null);
+          onCountChange?.(undefined);
+        }
+        setError(readFailureText(e));
+      });
   }, [onCountChange]);
 
   useEffect(() => { refresh(); }, [refresh, refreshTick]);
 
   const handleRelease = useCallback((_hold_id: string) => { refresh(); }, [refresh]);
 
-  if (error && !data) return <ErrorBox message={error} onRetry={refresh} />;
+  if (error && !data) return <LoadError variant="bordered" what="legal holds" error={error} onRetry={refresh} />;
   if (!data) return <Loading />;
 
   const hasHolds = data.total_active > 0;
@@ -249,13 +264,14 @@ export default function HoldsTab({
       {error && (
         // A failed reload keeps the last list on screen; say so, or a hold placed or
         // released a moment ago looks missing or still active and invites a repeat.
-        <p
-          role="alert"
-          className="rounded border border-[var(--color-status-failure)] bg-[var(--color-danger-tint)] px-3 py-2 text-xs font-mono text-[var(--color-status-failure)]"
-        >
-          Refresh failed ({error}). The holds below are from the last successful load and may
-          not be current.
-        </p>
+        <LoadError
+          stale
+          variant="bordered"
+          what="legal holds"
+          error={error}
+          note="The holds below are from the last successful load and may not be current."
+          onRetry={refresh}
+        />
       )}
 
       <PlaceHoldForm
@@ -269,7 +285,7 @@ export default function HoldsTab({
       {!hasHolds ? (
         <EmptyState
           message="No active holds."
-          hint={<>Use the form above or <code className="font-mono text-xs">nova hold create &lt;registry&gt; --reason …</code> in the CLI.</>}
+          hint={<>Use the form above or <code className="font-mono text-xs">nova hold create &apos;&lt;registry&gt;&apos; --reason …</code> in the CLI.</>}
         />
       ) : (
         <div className="space-y-3">

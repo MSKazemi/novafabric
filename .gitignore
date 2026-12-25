@@ -151,6 +151,7 @@ celerybeat.pid
 !docs/**/*.png
 !ui/dashboard/public/**/*.png
 !ui/dashboard/src/**/*.png
+!integrations/claude-plugin/.claude-plugin/icon.png
 # Manuscript figures. Every figure in papers/ is TikZ today, so nothing has
 # been lost yet -- but a raster figure dropped into a paper's figures/ would
 # be silently ignored by the blanket *.png rule above, and `git status` would

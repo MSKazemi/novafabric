@@ -10,6 +10,7 @@ import { useMutation } from '../../../../lib/useMutation';
 import PanelScaffold from '../../PanelScaffold';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand } from '../../../../lib/shell';
 
 type CoverageEntry = {
   control_id: string;
@@ -86,7 +87,7 @@ export default function AuditCoveragePanel() {
           Measure how many controls your run capsules cover — <code className="font-mono">nova audit coverage</code>
         </>
       }
-      cli={`nova audit coverage --profile ${profile} --threshold ${threshold}`}
+      cli={novaCommand('nova audit coverage', { options: [['--profile', profile], ['--threshold', String(threshold)]] })}
       form={
         <div className="flex flex-wrap gap-2 items-end">
           <label className="block space-y-1">

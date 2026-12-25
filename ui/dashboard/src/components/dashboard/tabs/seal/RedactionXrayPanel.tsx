@@ -153,6 +153,7 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
             <button
               type="button"
               onClick={() => setFilter('all')}
+              aria-pressed={filter === 'all'}
               className={`text-2xs px-1.5 py-px rounded border transition-colors ${
                 filter === 'all'
                   ? 'border-[var(--color-accent)] text-[var(--color-accent)]'
@@ -166,6 +167,7 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
                 key={state}
                 type="button"
                 onClick={() => setFilter(filter === state ? 'all' : state)}
+                aria-pressed={filter === state}
                 title={STATE_HINT[state]}
                 className={`flex items-center gap-1 text-2xs px-1.5 py-px rounded border transition-colors ${
                   filter === state

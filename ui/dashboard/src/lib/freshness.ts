@@ -13,28 +13,31 @@
  *   access refused — nothing shown
  *
  * plus a secondary "last updated 2 min ago". Stale data is never labelled
- * "live". A refusal (HTTP 403, on the list reload or on the stream's handshake)
+ * "live". A refusal (`isRefusal` on a list reload, HTTP 403 on the stream's handshake)
  * is the one failure that drops the list instead of keeping it, labelled.
  * Pure functions, no React: tests/unit/freshness.test.ts.
  */
 
 /**
- * A refusal (HTTP 403): the token is known but its scope may not read this.
+ * A refusal (HTTP 401 or 403): this credential may not, or may no longer, read this.
  * Every data-loading path drops the data it holds on one and shows the reason
- * (`refusalText`) instead of keeping it on screen as "stale". Only a 403 is a
- * refusal: a 422 (a validation refusal some panels render themselves), a 401
- * (the session ends in `api.ts`) and every other failure are not.
+ * (`refusalText`) instead of keeping it on screen as "stale". A 401 counts: when only
+ * one route answers it the session goes on (`refused401`), so nothing else would clear
+ * the view. A 422 (a validation refusal some panels render themselves) and every other
+ * failure do not.
  *
- * Structural on purpose (an `Error` carrying `status === 403`, which is what
+ * Structural on purpose (an `Error` carrying the `status`, which is what
  * `ServeApiError` is): this module imports nothing, so the shared hooks keep
  * working where `api.ts` is replaced by a test double.
  */
-export function isRefusal(e: unknown): e is Error & { status: 403 } {
-  return e instanceof Error && (e as { status?: unknown }).status === 403;
+export function isRefusal(e: unknown): e is Error & { status: 401 | 403 } {
+  if (!(e instanceof Error)) return false;
+  const { status } = e as { status?: unknown };
+  return status === 401 || status === 403;
 }
 
 /**
- * The one wording for a refusal (HTTP 403), shared by every data-loading path
+ * The one wording for a refusal, shared by every data-loading path
  * (polled panels, `useQuery`, `usePaginatedQuery`, the Runs list and its
  * stream): the state word of the freshness indicators ...
  */
@@ -69,7 +72,7 @@ export interface LiveTracker {
   /** The last reload failed; the list shows older data. */
   syncFailed: boolean;
   /**
-   * The last reload or stream handshake was refused (HTTP 403) and the list was
+   * The last reload or stream handshake was refused and the list was
    * cleared. Cleared by the next outcome of any other kind (a reload, an open
    * stream, a failure that is not a refusal), so it never names the wrong cause.
    * Optional: absent means false.
@@ -239,7 +242,7 @@ export function describeFreshness(
         detail: null,
         tone: 'bad',
         title:
-          'The server refused this request (HTTP 403): the token in use may not read this list. The runs shown before were cleared; the live stream keeps retrying with growing delays and the list comes back on the next successful load.',
+          'The server refused this request (HTTP 401 or 403): the token in use may not read this list. The runs shown before were cleared; the live stream keeps retrying with growing delays and the list comes back on the next successful load.',
       };
     case 'connecting':
     default:

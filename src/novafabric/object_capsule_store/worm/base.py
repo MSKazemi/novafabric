@@ -23,6 +23,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 
 
 @dataclass
@@ -159,6 +160,15 @@ class WormAdapter(ABC):
         that need sorted output must use :meth:`list_objects`.
         """
         yield from self.list_objects(prefix)
+
+    def iter_objects_with_time(self, prefix: str) -> Iterator[tuple[str, datetime | None]]:
+        """Stream keys like :meth:`iter_objects`, each with when the store recorded it.
+
+        ``None`` for an adapter that does not report a time. Reads only the
+        listing, never an object.
+        """
+        for key in self.iter_objects(prefix):
+            yield key, None
 
     @abstractmethod
     def delete_object(self, key: str) -> None:

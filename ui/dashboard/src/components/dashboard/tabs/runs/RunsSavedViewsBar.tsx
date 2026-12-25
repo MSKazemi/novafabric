@@ -13,7 +13,7 @@
  * bar falls back to browser-local views (`localStorage`, E2) and says so.
  * Views saved locally before this existed stay visible, marked *local*.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type RunsViewState, type ServerSavedView } from '../../../../lib/api';
 import { useSavedViews } from '../../../../lib/savedViews';
@@ -21,6 +21,7 @@ import type { RunSort, StatusFilter } from './types';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
+import SavedViewDetails from './SavedViewDetails';
 
 /** The shape the pre-D4 local views stored (E2). */
 export interface LocalRunsView {
@@ -38,7 +39,9 @@ type ServerState =
   | { kind: 'ok'; views: ServerSavedView[]; more: string | null }
   | { kind: 'unavailable'; reason: string };
 
-const pill = 'inline-flex items-center rounded border border-[var(--color-border)] overflow-hidden text-[10px]';
+const pill = 'inline-flex items-stretch rounded border border-[var(--color-border)] overflow-hidden text-[10px]';
+/** A small control of a pill: at least 24 x 24 CSS px (WCAG 2.2, 2.5.8). */
+const pillControl = 'inline-flex min-h-6 min-w-6 items-center justify-center px-1.5 py-0.5 border-l border-[var(--color-border)]';
 
 export default function RunsSavedViewsBar({
   current,
@@ -52,6 +55,9 @@ export default function RunsSavedViewsBar({
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
+  // The server view whose record is open (`nova view show`), by id; one at a time.
+  const [shownId, setShownId] = useState<string | null>(null);
+  const detailsId = useId();
 
   // #283: when /api/version says /api/views is not mounted, saving and
   // deleting server views are not offered at all (no call to an absent route):
@@ -143,6 +149,9 @@ export default function RunsSavedViewsBar({
     }
   };
 
+  // A view that left the list (deleted here or elsewhere) has no record to show.
+  const shown = server.kind === 'ok' ? server.views.find(v => v.view_id === shownId) ?? null : null;
+
   return (
     <div className="space-y-1" data-testid="runs-saved-views">
       <div className="flex items-center gap-1.5 flex-wrap">
@@ -158,14 +167,23 @@ export default function RunsSavedViewsBar({
               title={v.dashboard
                 ? `Apply nova view "${v.view_id}" — ${v.cli_equivalent}`
                 : (v.dashboard_unavailable_reason ?? 'not expressible in the Runs view')}
-              className="px-2 py-0.5 font-mono text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] disabled:opacity-40 disabled:cursor-not-allowed"
+              className="min-h-6 px-2 py-0.5 font-mono text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] disabled:opacity-40 disabled:cursor-not-allowed"
             >{v.name}</button>
+            <button
+              type="button"
+              onClick={() => setShownId(shownId === v.view_id ? null : v.view_id)}
+              aria-expanded={shownId === v.view_id}
+              aria-controls={shownId === v.view_id ? detailsId : undefined}
+              aria-label={`Show view ${v.name}`}
+              title={`What nova view "${v.view_id}" stores (nova view show)`}
+              className={`${pillControl} font-mono text-[var(--color-text-faint)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)]`}
+            >{shownId === v.view_id ? '▾' : '▸'}</button>
             <button
               type="button"
               onClick={() => removeServer(v)}
               title={`Delete nova view "${v.view_id}" (nova view rm)`}
               aria-label={`Delete view ${v.name}`}
-              className="px-1.5 py-0.5 text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)] border-l border-[var(--color-border)]"
+              className={`${pillControl} text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)]`}
             >×</button>
           </span>
         ))}
@@ -175,13 +193,13 @@ export default function RunsSavedViewsBar({
               type="button"
               onClick={() => onApply(v.value)}
               title={`Apply browser-local view "${v.name}"`}
-              className="px-2 py-0.5 font-mono text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)]"
+              className="min-h-6 px-2 py-0.5 font-mono text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)]"
             >{v.name}<span className="ml-1 text-[var(--color-text-faint)]">local</span></button>
             <button
               type="button"
               onClick={() => local.remove(v.name)}
               aria-label={`Delete local view ${v.name}`}
-              className="px-1.5 py-0.5 text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)] border-l border-[var(--color-border)]"
+              className={`${pillControl} text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)]`}
             >×</button>
           </span>
         ))}
@@ -211,6 +229,7 @@ export default function RunsSavedViewsBar({
           )}
         >Save</button>
       </div>
+      {shown && <SavedViewDetails view={shown} id={detailsId} />}
       {server.kind === 'ok' && server.more && (
         <p role="note" className="text-[10px] text-[var(--color-status-pending)]">Truncated: {server.more}.</p>
       )}

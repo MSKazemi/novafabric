@@ -63,7 +63,7 @@ describe('AssetList trend cell', () => {
   it('marks an earlier trend as not current', () => {
     list({ sparklineHistory: { 'a-1': HISTORY }, sparklineErrors: { 'a-1': '503' } });
     expect(retry()).toHaveTextContent('not current, retry');
-    expect(screen.getByLabelText('Eval trend sparkline')).toBeInTheDocument();
+    expect(screen.getByLabelText('Eval trend sparkline: 1 passed, 0 failed')).toBeInTheDocument();
   });
 
   it('adds nothing for an asset that was never evaluated', () => {

@@ -637,7 +637,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    "lines": [
     "LangGraph · CrewAI",
     "ADK · AutoGen · DSPy",
-    "LlamaIndex · +5 more",
+    "LlamaIndex · +6 more",
     "in-process capsule"
    ],
    "mono": false,
@@ -721,7 +721,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    "id": "diff",
    "lines": [
     "logical calls only",
-    "env · model · tool",
+    "env · calls · assets",
     "outputs/ by sha256",
     "has_changes"
    ],
@@ -852,7 +852,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    "h": 116,
    "id": "next",
    "lines": [
-    "3 more tool seams",
+    "2 more tool seams",
     "→ planned (ADR-0306)",
     "HTTP/exec · federation",
     "→ future design"
@@ -865,7 +865,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    "y": 560
   }
  ],
- "note": "on main, unreleased (after v0.123.0)",
+ "note": "on main, not in a published release yet",
  "page": "README.md",
  "stages": [
   {
@@ -927,7 +927,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "nova capture runs your command as a child process; the runner puts a sitecustomize hook loader on its PYTHONPATH.",
    "color": "cap",
-   "detail": "<p>Pre-flight gates run before anything is written: required asset status, deployment environment, A/B variant, session. A 26-character ULID names the run and <code>CapsuleWriter.open()</code> creates its directory. The default runner is <code>local</code>; <code>docker</code>, <code>slurm</code> and <code>kubernetes</code> also work (<code>lsf</code> and <code>pbs</code> are experimental).</p>",
+   "detail": "<p>Pre-flight gates run before anything is written: required asset status, deployment environment, A/B variant, session. A 26-character ULID names the run and <code>CapsuleWriter.open()</code> creates its directory. The default runner is <code>local</code>; <code>docker</code>, <code>kubernetes</code>, <code>slurm</code>, <code>lsf</code> and <code>pbs</code> are experimental.</p>",
    "edges": [
     "wl_hooks"
    ],
@@ -952,7 +952,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "Or capture in-process: a framework adapter, or the sdk agent decorator, writes its own capsule with capture_mode sdk-decorator.",
    "color": "cap",
-   "detail": "<p>Twelve framework adapters ship: LangGraph, CrewAI, AutoGen, DSPy, Google ADK, OpenAI Agents, A2A, Bedrock AgentCore, LlamaIndex, Pydantic AI, Haystack and smolagents, plus <code>novafabric.sdk.agent</code>. Each records the measured host block and finalizes through the same path as <code>nova capture</code>: secret scan, manifest redaction, <code>lineage.jsonl</code>, residual pass, <code>evidence_digests</code>, and a seal when a signing profile exists. A finalization failure leaves the capsule unsealed with <code>metadata.finalization_error</code>, never failing the wrapped call. Its <code>command</code> is a label such as <code>@langgraph:demo</code>, so mocked replay refuses it up front.</p>",
+   "detail": "<p>Twelve framework adapters ship: LangGraph, CrewAI, AutoGen, DSPy, Google ADK, OpenAI Agents, A2A, Bedrock AgentCore, LlamaIndex, Pydantic AI, Haystack and smolagents, plus <code>novafabric.sdk.agent</code>. Ray Core tasks, Ray Train workers and Ray Serve requests have opt-in capture decorators of their own (experimental). Each adapter records the measured host block and finalizes through the same path as <code>nova capture</code>: secret scan, manifest redaction, <code>lineage.jsonl</code>, residual pass, <code>evidence_digests</code>, and a seal when a signing profile exists. A finalization failure leaves the capsule unsealed with <code>metadata.finalization_error</code>, never failing the wrapped call. Its <code>command</code> is a label such as <code>@langgraph:demo</code>, so mocked replay re-runs its recorded process invocation when every guard passes and refuses it otherwise (experimental).</p>",
    "edges": [
     "wl_adapt",
     "adapt_cap"
@@ -980,7 +980,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "In the child, install_all patches the OpenAI and Anthropic SDKs: sync, async, streamed and Responses API calls each become one record.",
    "color": "cap",
-   "detail": "<p>A <code>stream=True</code> call is folded into one record when the stream ends; an abandoned stream is flagged <code>io.novafabric.stream_complete: false</code>. Each SDK record names its API surface (<code>io.novafabric.api_surface</code>). A call that raised is recorded once, with the exception class, status, body and retry headers. MCP <code>call_tool</code> results go to <code>tool-calls.jsonl</code>.</p>",
+   "detail": "<p>A <code>stream=True</code> call is folded into one record when the stream ends; an abandoned stream is flagged <code>io.novafabric.stream_complete: false</code>. Each SDK record names its API surface (<code>io.novafabric.api_surface</code>). A call that raised is recorded once, with the exception class, status, body and retry headers. MCP <code>call_tool</code> results go to <code>tool-calls.jsonl</code>. The wire layer also covers <code>requests</code>, <code>urllib3</code> (Amazon Bedrock through boto3), <code>aiohttp</code> and Ollama; a <code>urllib.request</code> model call is only counted; <code>record.tool</code> functions are recorded as tool calls.</p>",
    "edges": [
     "wl_hooks"
    ],
@@ -1030,7 +1030,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "When the workload exits, env.lock is written with the measured host block; then SecretScannerV0 redacts matches in place.",
    "color": "warn",
-   "detail": "<p>The scan covers the call and event streams, <code>env.lock</code>, <code>assets.jsonl</code> and everything under <code>inputs/</code> and <code>outputs/</code>; configured maskers (experimental) run next. The proof records hashes and rule IDs, never the secret. Detection is rule-based: PEM keys, JWTs and passwords, for example, are <strong>not</strong> matched. One <code>host_info()</code> measures arch, CPU count and memory for every capsule.</p>",
+   "detail": "<p>The scan covers the call and event streams, <code>env.lock</code>, <code>assets.jsonl</code> and everything under <code>inputs/</code> and <code>outputs/</code>; configured maskers (experimental) run next. The proof records hashes and rule IDs, never the secret. Detection is rule-based: known key formats, PEM private keys, JWTs, passwords in URLs and values named like secrets are matched; a secret no rule describes is <strong>not</strong>. One <code>host_info()</code> measures arch, CPU count and memory for every capsule.</p>",
    "edges": [
     "hooks_scan",
     "wire_scan"
@@ -1180,7 +1180,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "nova replay re-runs the command (mocked, the default) and serves recorded model calls per API surface, sync, async or streamed.",
    "color": "rep",
-   "detail": "<p>What tool calls a mocked replay serves today: <strong>MCP</strong> <code>call_tool</code> results (works today); functions declared with <code>record.tool</code>, Google ADK tools through the tool plugin, OpenAI Agents SDK function tools and LangChain/LangGraph tools passed through their <code>wrap_tools</code> (all <strong>experimental</strong>, ADR-0306), each matched one-to-one and fail-closed. LangChain and Agents SDK tools <em>not</em> wrapped are recorded and served the same way when the capsule holds their results (capture level <code>forensic</code>); otherwise a strict replay refuses, and under <code>--permissive --allow-unknown-mutation</code> they run live and are counted (experimental). Every other tool (HTTP, shell, files, other frameworks' tools) runs live, so replay in a sandbox. Divergence fails closed. Every IPv4/IPv6 connect() the re-run makes on a Python socket is reported in <code>replay_contract.network_*</code>, never blocked. <code>forensic</code>, <code>semantic</code> and <code>exact</code> read the capsule without executing anything. Zoom in: <a href=\"#flow-mocked-replay-3\">the mocked replay flow</a>.</p>",
+   "detail": "<p>What tool calls a mocked replay serves today: <strong>MCP</strong> <code>call_tool</code> results (works today); functions declared with <code>record.tool</code>, Google ADK tools through the tool plugin, OpenAI Agents SDK function tools and LangChain/LangGraph tools passed through their <code>wrap_tools</code>, and Pydantic AI tools under its tool capability (all <strong>experimental</strong>, ADR-0306; the Pydantic AI one is on main, not in a published release yet), each matched one-to-one and fail-closed. LangChain and Agents SDK tools <em>not</em> wrapped are recorded and served the same way when the capsule holds their results (capture level <code>forensic</code>); otherwise a strict replay refuses, and under <code>--permissive --allow-unknown-mutation</code> they run live and are counted (experimental). Every other tool (HTTP, shell, files, other frameworks' tools) runs live, so replay in a sandbox. Divergence fails closed. Every IPv4/IPv6 connect() the re-run makes on a Python socket is reported in <code>replay_contract.network_*</code>, never blocked. <code>forensic</code>, <code>semantic</code> and <code>exact</code> read the capsule without executing anything. Zoom in: <a href=\"#flow-mocked-replay-3\">the mocked replay flow</a>.</p>",
    "edges": [
     "cap_replay",
     "replay_wl"
@@ -1260,7 +1260,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "intervention substitutes one event and writes a counterfactual capsule; it records whether the substitute reached the workload.",
    "color": "rep",
-   "detail": "<p>A substituted model response reaches the re-run unless replay answers that call as recorded (wire bytes, a recorded error) or has nothing it can serve; a substituted tool result does not, because tools run live. <code>substitution_delivered_to_workload: false</code> says so. A capsule with no command to re-run (adapter, OTLP import) is refused by <code>mocked</code> before anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
+   "detail": "<p>A substituted model response reaches the re-run unless replay answers that call as recorded (wire bytes, a recorded error) or has nothing it can serve; a substituted tool result does not, because tools run live. <code>substitution_delivered_to_workload: false</code> says so. A capsule with no command to re-run (an OTLP import, or an adapter capsule whose invocation fails a guard) is refused by <code>mocked</code> before anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
    "edges": [
     "replay_diff"
    ],
@@ -1285,7 +1285,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "nova diff A B pairs logical model calls, tool calls and outputs/; a provider or request-parameter change is a changed call.",
    "color": "amb",
-   "detail": "<p>It compares the environment keys of <code>env.lock</code>, model calls, tool calls and every file under <code>outputs/</code> by SHA-256. Malformed record lines are skipped and counted, never dropped silently. Zoom in: <a href=\"#flow-diff-gate-1\">the diff gate flow</a>.</p>",
+   "detail": "<p>It compares how each run ended, the environment keys of <code>env.lock</code>, model calls, tool calls, recorded assets and every file under <code>outputs/</code> by SHA-256. Malformed record lines are skipped and counted, never dropped silently. Zoom in: <a href=\"#flow-diff-gate-1\">the diff gate flow</a>.</p>",
    "edges": [
     "cap_diff"
    ],
@@ -1335,7 +1335,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "nova verify checks signature, timestamp, Merkle inclusion, manifest binding and every file digest; one changed byte exits 1.",
    "color": "ver",
-   "detail": "<p>A missing timestamp is reported as NOT PRESENT and an unconfigured log as NOT CHECKED; neither fails verification. Editing a file breaks its digest; editing <code>capsule.yaml</code> breaks the binding. The signature stays valid in both cases, which is why the binding and digest checks exist.</p>",
+   "detail": "<p>A missing timestamp is reported as NOT PRESENT and does not fail unless TSA CA certificates are configured. Merkle inclusion is checked from the proof in the capsule, so no log is needed; it reads NOT CHECKED, without failing, only when there is no carried proof and the entry is in no local log.</p><p>Editing a file breaks its digest; editing <code>capsule.yaml</code> breaks the binding. The signature stays valid in both cases, which is why the binding and digest checks exist.</p>",
    "edges": [
     "seal_verify",
     "cap_verify"
@@ -1459,7 +1459,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "Planned: LlamaIndex and CrewAI tool seams (ADR-0306 slice 3). Their tools run live in a mocked replay today.",
    "color": "amb",
-   "detail": "<p><strong>Planned</strong> (ADR-0306 slice 3, one seam and one end-to-end test per framework): serving LlamaIndex and CrewAI tool calls. Until then, declare the underlying function with <code>record.tool</code> to have it served. Already implemented, see <a href=\"#story-11\">step 11</a>: MCP results (works today); <code>record.tool</code>, the Google ADK tool plugin, and the OpenAI Agents SDK and LangChain <code>wrap_tools</code> seams (experimental); unwrapped LangChain and Agents SDK tools recorded and served when their results were kept (experimental). Functions a model asks the workload to run that are not declared are only compared with the recording (the report-only echo check, experimental).</p>",
+   "detail": "<p><strong>Planned</strong> (ADR-0306 slice 3, one seam and one end-to-end test per framework): serving LlamaIndex and CrewAI tool calls. Until then, declare the underlying function with <code>record.tool</code> to have it served. Already implemented, see <a href=\"#story-11\">step 11</a>: MCP results (works today); <code>record.tool</code>, the Google ADK tool plugin, the OpenAI Agents SDK and LangChain <code>wrap_tools</code> seams and the Pydantic AI tool capability (experimental; the last is on main, not in a published release yet); unwrapped LangChain and Agents SDK tools recorded and served when their results were kept (experimental). Functions a model asks the workload to run that are not declared are only compared with the recording (the report-only echo check, experimental).</p>",
    "edges": [],
    "mat": "planned",
    "nodes": [
@@ -1839,15 +1839,15 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
       on: [], term: [["c", "  run_id 01J9Z… · capsule opened"]] },
     { p: 0, title: "Run the workload with hooks", mat: "works today",
       body: "<p>The runner puts a <code>sitecustomize.py</code> hook loader on the child's <code>PYTHONPATH</code>. Inside the workload, <code>install_all()</code> patches the supported SDKs and HTTP clients, and every LLM call, tool call and span is appended to its stream. Your code is unchanged. Since v0.105.0, async, streamed and Responses API SDK calls are recorded with their response too, and the <code>httpx</code> record of each HTTP attempt under an SDK call is marked <code>transport</code>, so one SDK call counts once (ADR-0305).</p>",
-      ref: "runners/_sitecustomize.py · capture/hooks/__init__.py:install_all · capture/record_roles.py", rel: true,
+      ref: "runners/_sitecustomize.py · capture/hooks/__init__.py:install_all · capture/record_roles.py",
       on: ["b-cmd", "b-hooks", "b-llm", "b-tool"], flow: true, term: [["c", "  [agent] calling model… calling tool search_docs…"]] },
     { p: 0, title: "Workload exits", mat: "works today",
       body: "<p>The orchestrator writes stdout and stderr to <code>outputs/</code> and joins the environment snapshot into <code>env.lock</code>; the manifest's <code>host</code> block (arch, CPU count, memory) is measured by one <code>host_info()</code>. A failing workload still produces a complete capsule, with <code>status: failure</code> and an <code>error</code> block.</p>",
       ref: "capture/orchestrator.py · capture/env.py:capture_environment",
       on: ["b-cmd"], term: [["c", "  exit 0 · 2 model calls · 1 tool call"]] },
     { p: 0, title: "Scan and redact secrets", mat: "works today",
-      body: "<p>The built-in scanner always runs, followed by any configured maskers. Matches in the call streams, <code>env.lock</code>, <code>inputs/</code> and <code>outputs/</code> are redacted in place. Detection is rule-based, so a secret in a format no rule matches (a PEM key, a JWT, a password) is not found. If the recorder dropped events, <code>capture-health.json</code> is written now, before the residual pass rescans the finished capsule. <code>redaction-proof.json</code> records the hashes before and after redaction, the rule IDs and the hash of each match, never the secret itself.</p>",
-      ref: "capture/secrets.py:SecretScannerV0.scan_and_redact · residual_scan · capture/event_recorder.py:finalize_health", rel: true,
+      body: "<p>The built-in scanner always runs, followed by any configured maskers. Matches in the call streams, <code>env.lock</code>, <code>inputs/</code> and <code>outputs/</code> are redacted in place. Detection is rule-based: known key formats, PEM private keys, JWTs, passwords in URLs and values named like secrets are matched, but a secret no rule describes is not found. If the recorder dropped events, <code>capture-health.json</code> is written now, before the residual pass rescans the finished capsule. <code>redaction-proof.json</code> records the hashes before and after redaction, the rule IDs and the hash of each match, never the secret itself.</p>",
+      ref: "capture/secrets.py:SecretScannerV0.scan_and_redact · residual_scan · capture/event_recorder.py:finalize_health",
       on: ["b-scan"], term: [["c", "  redaction: 1 finding (rule api-key) · proof written"]] },
     { p: 0, title: "Write the manifest and lineage", mat: "works today",
       body: "<p>The orchestrator writes <code>replay.yaml</code> and the run manifest <code>capsule.yaml</code>. Then <code>LineageWriter</code> writes typed edges (<code>consumed</code>, <code>produced_by</code>, <code>replayed_from</code>) to <code>lineage.jsonl</code> and indexes them into SQLite.</p>",
@@ -1865,17 +1865,17 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
       body: "<p>An RFC 3161 token is requested for the envelope (opt-in: only the <code>tsa_url</code> you configure is contacted; with none, no timestamp and no network call). The seal is then appended to a domain-separated SHA-256 Merkle log. <code>log-entry.json</code> records its leaf index, the root and the inclusion proof, so verification needs nothing but the capsule.</p>",
       ref: "trust/novaseal/timestamp.py · trust/_rfc3161.py · trust/novaseal/merkle.py",
       on: ["b-tsa", "b-log"], hashed: true, term: [["ok", "✓ capsule written  ~/.novafabric/capsules/01J9Z…/"]] },
-    { p: 2, title: "Replay in mocked mode", mat: "works today", rel: true,
-      body: "<p><code>nova replay</code> defaults to <code>mocked</code>. It re-runs the captured command in a subprocess, and <code>MockModelDispatcher</code> serves the recorded OpenAI and Anthropic responses in order, so a served call spends no tokens; a model call that replay does not intercept still runs live. A capsule with no command to re-run (a framework-adapter or OTLP-import capsule) is refused before anything is spawned. Since v0.105.0 (experimental): async, streamed and Responses API calls are served too, a recorded model error is raised again as the SDK's own exception class, MCP <code>call_tool</code> results are served one-to-one, divergence fails closed, and live IPv4/IPv6 connect calls on Python sockets are reported. <strong>Other tools still run live</strong>, so replay in a sandbox.</p>",
+    { p: 2, title: "Replay in mocked mode", mat: "works today",
+      body: "<p><code>nova replay</code> defaults to <code>mocked</code>. It re-runs the captured command in a subprocess, and <code>MockModelDispatcher</code> serves the recorded OpenAI and Anthropic responses (experimentally also Ollama, Bedrock and other HTTP model calls) in order, so a served call spends no tokens; a model call that replay does not intercept still runs live. A capsule with nothing to re-run (an OTLP import, or an adapter capsule whose recorded invocation fails a guard) is refused before anything is spawned. Since v0.105.0 (experimental): async, streamed and Responses API calls are served too, a recorded model error is raised again as the SDK's own exception class, MCP <code>call_tool</code> results, <code>record.tool</code> functions and wrapped ADK, Agents SDK and LangChain tools are served one-to-one (Pydantic AI tools too, on main, not in a published release yet), divergence fails closed, and live IPv4/IPv6 connect calls on Python sockets are reported. <strong>Other tools still run live</strong>, so replay in a sandbox.</p>",
       ref: "cli/replay.py → replay/_engine.py:ReplayEngine.run · replay/_dispatcher.py · replay/_model_errors.py",
-      on: ["b-cmd", "b-llm", "b-tool"], llm: "served from the record (MockModelDispatcher)", tool: "MCP: served · other tools: run live", flow: true, hashed: true,
+      on: ["b-cmd", "b-llm", "b-tool"], llm: "served from the record (MockModelDispatcher)", tool: "MCP + seams: served · others: live", flow: true, hashed: true,
       term: [["p", "$ nova replay 01J9Z…"], ["c", "  mode mocked · 2 model calls served from record"]] },
     { p: 2, title: "Read the replay result", mat: "works today",
-      body: "<p>Every mode writes <code>.novafabric/replays/&lt;ulid&gt;/replay_result.yaml</code>: status, exit code, environment warnings and tool-schema drift. <code>forensic</code>, <code>semantic</code> and <code>exact</code> read the capsule without executing anything. <code>intervention</code> (experimental) re-runs with one event substituted, writes a counterfactual capsule you can <code>nova diff</code> against the original, and (on main) records <code>substitution_delivered_to_workload</code>: false for a tool substitution, because tools run live.</p>",
+      body: "<p>Every mode writes <code>$NOVAFABRIC_HOME/replays/&lt;ulid&gt;/replay_result.yaml</code> by default: status, exit code, environment warnings and tool-schema drift. <code>forensic</code>, <code>semantic</code> and <code>exact</code> read the capsule without executing anything. <code>intervention</code> (experimental) re-runs with one event substituted, writes a counterfactual capsule you can <code>nova diff</code> against the original, and records <code>substitution_delivered_to_workload</code>: false for a tool substitution, because tools run live.</p>",
       ref: "replay/_result.py:write_replay_result · schemas/replay-result.schema.json",
       on: [], hashed: true, term: [["ok", "✓ replay success · replay_result.yaml written"]] },
     { p: 3, title: "Verify the seal", mat: "experimental",
-      body: "<p><code>nova verify</code> checks five layers in order: the DSSE signature, the RFC 3161 token, Merkle inclusion against the configured log, that <code>capsule.yaml</code> equals the signed payload, and every per-file digest. A missing timestamp is reported as NOT PRESENT and an unconfigured log as NOT CHECKED, without failing. It exits <code>0</code> only if every check that ran passes.</p>",
+      body: "<p><code>nova verify</code> checks five layers in order: the DSSE signature, the RFC 3161 token, Merkle inclusion, that <code>capsule.yaml</code> equals the signed payload, and every per-file digest. Inclusion is checked from the proof in the capsule, and against the sealer's log as well when one is configured; it reads NOT CHECKED, without failing, only when there is no carried proof and the entry is in no local log. A missing timestamp is reported as NOT PRESENT and does not fail unless TSA CA certificates are configured. It exits <code>0</code> only if every check that ran passes.</p>",
       ref: "cli/verify.py:verify_cmd",
       on: ["b-dsse", "b-tsa", "b-log"], hashed: true, checks: [1, 1, 1, 1, 1],
       term: [["p", "$ nova verify ~/.novafabric/capsules/01J9Z…/"], ["ok", "✓ signature  ✓ timestamp  ✓ log  ✓ binding  ✓ digests"], ["c", "  exit 0"]] },
@@ -1885,7 +1885,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
       on: ["b-dsse"], hashed: true, tamper: true, checks: [1, 1, 1, 1, 0],
       term: [["p", "$ echo x >> outputs/stdout.txt && nova verify …"], ["bad", "✗ digests: outputs/stdout.txt modified"], ["c", "  exit 1"]] },
     { p: 3, title: "Hand evidence to a third party", mat: "works today",
-      body: "<p><code>nova export-evidence</code> builds an Evidence Bundle ZIP: the capsule, a lineage subgraph and Ed25519-signed in-toto attestations (run, redaction, lineage), whose subject is the capsule's Merkle root. Its <code>manifest.json</code> carries a verification recipe that needs only a SHA-256 tool and an Ed25519 verifier.</p>",
+      body: "<p><code>nova export-evidence</code> builds an Evidence Bundle ZIP: the capsule, a lineage subgraph and Ed25519-signed in-toto attestations: the run statement's subject is the capsule's Merkle root, and the redaction and lineage statements name the digest of what they cover. Its <code>manifest.json</code> carries a verification recipe that needs only a SHA-256 tool and an Ed25519 verifier.</p>",
       ref: "cli/export_evidence.py → evidence/bundle.py:EvidenceBundleBuilder · evidence/intoto.py",
       on: ["b-dsse"], hashed: true, checks: [1, 1, 1, 1, 1],
       term: [["p", "$ nova export-evidence 01J9Z… -o bundle.zip"], ["ok", "✓ bundle.zip  (manifest.json · attestations/*.intoto.json · run-capsule/)"]] }
@@ -2247,8 +2247,8 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "id": "model",
     "lines": [
      "one queue per API surface:",
-     "Chat Completions · Responses API",
-     "· Anthropic Messages",
+     "Chat Completions · Responses · Messages",
+     "Ollama · Bedrock · other HTTP (exp.)",
      "sync · async · stream=True"
     ],
     "mono": false,
@@ -2282,7 +2282,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "lines": [
      "MCP · record.tool",
      "ADK · Agents · LangChain",
-     "seams: served 1:1",
+     "Pydantic AI seams: 1:1",
      "other tools: run live"
     ],
     "mono": false,
@@ -2339,7 +2339,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "y": 404
    }
   ],
-  "note": "on main, unreleased (after v0.123.0)",
+  "note": "on main, not in a published release yet",
   "page": "replay-modes.md",
   "steps": [
    {
@@ -2388,7 +2388,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "The command re-runs in a subprocess; MockModelDispatcher serves each surface's recorded calls in order, sync, async or streamed.",
     "color": "rep",
-    "detail": "<p>Chat Completions, the Responses API and Anthropic Messages each have their own queue (ADR-0304). A <code>stream=True</code> call gets the record back as the chunk or event stream the SDK would have produced, so no tokens are spent. Wire records are transport (ADR-0305) and are never served. Serving sync Chat Completions and Messages calls shipped earlier; async, streamed and Responses API serving shipped in v0.105.0.</p>",
+    "detail": "<p>Chat Completions, the Responses API and Anthropic Messages each have their own queue (ADR-0304). A <code>stream=True</code> call gets the record back as the chunk or event stream the SDK would have produced, so no tokens are spent. A wire record marked transport (ADR-0305) is never served. Ollama, Bedrock Converse and other known model hosts are served at the HTTP transport (experimental). Serving sync Chat Completions and Messages calls shipped earlier; async, streamed and Responses API serving shipped in v0.105.0.</p>",
     "edges": [
      "m3",
      "dmod"
@@ -2425,9 +2425,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      564,
      238
     ],
-    "caption": "MCP results, record.tool functions and wrapped ADK, Agents SDK and LangChain tools are served 1:1; unmatched fails closed.",
+    "caption": "MCP, record.tool and wrapped ADK, Agents SDK, LangChain and Pydantic AI tool results are served 1:1, fail-closed.",
     "color": "rep",
-    "detail": "<p>MCP <code>call_tool</code> results are served (works today); <code>record.tool</code> functions and the ADK, Agents SDK and LangChain <code>wrap_tools</code> seams are served too (experimental, ADR-0306). Unwrapped LangChain tools and Agents SDK function tools are recorded and served too when the capsule holds their results (capture level forensic; experimental); one that cannot be served is refused. Every other tool still runs live: a tool that writes files or calls an API does so again on replay, so replay in a sandbox. LlamaIndex and CrewAI seams are <strong>planned</strong>.</p>",
+    "detail": "<p>MCP <code>call_tool</code> results are served (works today); <code>record.tool</code> functions, the ADK, Agents SDK and LangChain <code>wrap_tools</code> seams and the Pydantic AI tool capability are served too (experimental, ADR-0306; the Pydantic AI one is on main, not in a published release yet). Unwrapped LangChain tools and Agents SDK function tools are recorded and served too when the capsule holds their results (capture level forensic; experimental); one that cannot be served is refused. Every other tool still runs live: a tool that writes files or calls an API does so again on replay, so replay in a sandbox. LlamaIndex and CrewAI seams are <strong>planned</strong>.</p>",
     "edges": [
      "dtool",
      "ddiv"
@@ -2658,9 +2658,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "h": 104,
     "id": "facets",
     "lines": [
-     "env.lock keys",
+     "env.lock · status",
      "model and tool calls",
-     "outputs/ by sha256"
+     "assets · outputs/"
     ],
     "mono": false,
     "style": "card",
@@ -2690,7 +2690,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "h": 104,
     "id": "gate",
     "lines": [
-     "1  read incomplete?  → exit 2",
+     "1  incomplete?  → exit 2",
      "2  has_changes?  → exit 1",
      "3  otherwise  → exit 0"
     ],
@@ -2707,7 +2707,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "id": "e2",
     "lines": [
      "unresolvable ref · unknown asset · usage",
-     "or malformed lines under the gate"
+     "or, under the gate, an incomplete one"
     ],
     "mono": false,
     "style": "warn",
@@ -2747,7 +2747,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "y": 388
    }
   ],
-  "note": "on main, unreleased (after v0.123.0)",
+  "note": "on main, not in a published release yet",
   "page": "pipeline.md",
   "steps": [
    {
@@ -2812,7 +2812,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      794,
      80
     ],
-    "caption": "Environment, model calls, tool calls and outputs/ are compared; a provider change under the same model is a changed call.",
+    "caption": "Run status, environment, model and tool calls, assets and outputs/ are compared; a provider change is a changed call.",
     "color": "amb",
     "detail": "<p>A changed <code>gen_ai.system</code> sets <code>request_changed</code> and the additive <code>provider_changed</code> flag. Output files compare by SHA-256; symlinks are skipped and never followed.</p>",
     "edges": [
@@ -2848,9 +2848,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      484,
      238
     ],
-    "caption": "With --assert-no-regressions an incomplete read is checked first: the runs were not fully compared, so the gate exits 2.",
+    "caption": "With --assert-no-regressions completeness is checked first: a comparison that establishes no verdict exits 2.",
     "color": "warn",
-    "detail": "<p>A skipped line could be the very record that pairs with an added or removed entry, so over an incomplete read neither <em>the runs differ</em> nor <em>they do not</em> is established (ADR-0303 Amendment 1).</p>",
+    "detail": "<p>A skipped line could be the very record that pairs with an added or removed entry, so it exits 2 whatever else is listed (ADR-0303 Amendment 1). With nothing listed, an unfinished capture, an approximate alignment, an unresolved asset version or content that cannot be compared exits 2 too.</p>",
     "edges": [
      "a6",
      "xbad",
@@ -2887,7 +2887,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    }
   ],
   "subtitle": "nova diff --assert-no-regressions · ADR-0303 and Amendment 1, ADR-0305",
-  "summary": "How nova diff compares two runs and how its exit code gates CI. A ref that does not resolve exits 2. Malformed record lines are skipped and counted. Only logical model calls are aligned. Under --assert-no-regressions an incomplete read exits 2, any difference exits 1, and otherwise the gate exits 0.",
+  "summary": "How nova diff compares two runs and how its exit code gates CI. A ref that does not resolve exits 2. Malformed record lines are skipped and counted. Only logical model calls are aligned. Under --assert-no-regressions an incomplete comparison exits 2, any difference exits 1, and otherwise the gate exits 0.",
   "svg": "../assets/architecture/diff-gate.svg",
   "title": "The diff gate: nova diff A B and its exit codes"
  },
@@ -3016,7 +3016,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "h": 104,
     "id": "tr",
     "lines": [
-     "keeps gen_ai.* spans",
+     "keeps GenAI spans",
      "others: counted as skipped",
      "none: no capsule"
     ],
@@ -3032,7 +3032,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "h": 104,
     "id": "newcap",
     "lines": [
-     "one per export; never an existing run",
+     "per export or trace; none for a resend",
      "secret-scanned (ADR-0009)",
      "capture_mode: otel-import"
     ],
@@ -3106,7 +3106,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "y": 398
    }
   ],
-  "note": "on main, unreleased (after v0.123.0)",
+  "note": "on main, not in a published release yet",
   "page": "otlp-ingest.md",
   "steps": [
    {
@@ -3133,7 +3133,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      404,
      82
     ],
-    "caption": "Only spans carrying a gen_ai.* attribute become events; the rest are counted as skipped, never guessed at.",
+    "caption": "GenAI spans (gen_ai.*, or mapped from OpenInference or Langfuse) become events; the rest are counted as skipped.",
     "color": "rep",
     "detail": "<p><code>ingest_otlp_json</code> / <code>ingest_otlp_protobuf</code> map GenAI spans to model and tool calls. If the export holds no GenAI span the response says so and <strong>no capsule is written</strong>.</p>",
     "edges": [
@@ -3151,9 +3151,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      650,
      82
     ],
-    "caption": "write_ingest_capsule creates a new capsule under a fresh ULID; no existing capsule is ever opened for writing.",
+    "caption": "write_ingest_capsule_finalized creates a new capsule under a fresh ULID; no record is ever added to an existing one.",
     "color": "ver",
-    "detail": "<p>It reuses the native <code>CapsuleWriter</code>, environment lock and replay policy, records <code>capture_mode: otel-import</code> and <code>capture_level: ingested-otlp</code>, then finalizes through the same path as <code>nova capture</code>: secret scan, manifest redaction, residual pass, <code>evidence_digests</code>, and a seal when a signing profile exists (since v0.105.0). A finalization failure keeps the data, leaves the capsule unsealed and is reported in <code>finalization_error</code>.</p>",
+    "detail": "<p>It reuses the native <code>CapsuleWriter</code>, environment lock and replay policy, records <code>capture_mode: otel-import</code> and <code>capture_level: ingested-otlp</code>, then finalizes through the same path as <code>nova capture</code>: secret scan, manifest redaction, residual pass, <code>evidence_digests</code>, and a seal when a signing profile exists (since v0.105.0). A finalization failure keeps the data, leaves the capsule unsealed and is reported in <code>finalization_error</code>. With the server's <code>NOVA_OTLP_SPLIT_TRACES=1</code> each trace gets its own capsule; a request sent again writes no second one, and only adds a received-again count to an unsealed capsule (both experimental; the resend handling is on main, not in a published release yet).</p>",
     "edges": [
      "t3"
     ],
@@ -3169,7 +3169,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      404,
      238
     ],
-    "caption": "Logs: the exporter POSTs to /api/otlp/v1/logs (scope operate); over 16 MiB or 10,000 records is a 400 and nothing is written.",
+    "caption": "Logs: POST /api/otlp/v1/logs (scope operate); a body over 16 MiB is a 413, more than 10,000 records a 400.",
     "color": "amb",
     "detail": "<p>The body is decoded from JSON or protobuf. By default only metadata is kept: times, severity, ids, <code>service.name</code>, attribute keys and the body's type, length and keyed digest. <code>NOVAFABRIC_OTLP_LOGS_STORE_BODY=1</code> also keeps redacted, truncated text.</p>",
     "edges": [
@@ -3357,8 +3357,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "id": "stores",
     "lines": [
      "aware: metadata_store · evidence_fabric · cost_store · object_capsule_store",
-     "agnostic: capsule_dir (isolated by the deployment)",
-     "unsafe: runs_cache · knowledge_graph · lineage_store",
+     "unsafe: runs_cache · capsule_dir · lineage_store · audit_log · and others",
      "posture reported by GET /api/doctor → tenancy_posture"
     ],
     "mono": false,
@@ -3374,8 +3373,8 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "id": "client",
     "lines": [
      "Bearer header",
-     "(SSE: ?ticket=)",
-     "browser / curl"
+     "or cookie + key",
+     "(SSE: ?ticket=)"
     ],
     "mono": false,
     "style": "card",
@@ -3497,7 +3496,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "y": 384
    }
   ],
-  "note": "on main, unreleased (after v0.123.0)",
+  "note": "on main, not in a published release yet",
   "page": "serve-request-path.md",
   "steps": [
    {
@@ -3507,7 +3506,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "Start-up: NOVAFABRIC_SERVE_TENANCY=multi exits with code 2 while any read-path store is unsafe. The default is single-tenant.",
     "color": "seal",
-    "detail": "<p>The check runs before the token is minted or a socket is bound, and the error names every blocking store. Three are unsafe today, including the runs index behind <code>/api/runs</code>, so multi-tenant <code>serve</code> is refused. <code>nova server</code> is single-tenant today too: run a separate deployment for each tenant.</p>",
+    "detail": "<p>The check runs before the token is minted or a socket is bound, and the error names every blocking store. Unsafe today: the runs index behind <code>/api/runs</code>, lineage, the audit and events logs and others, so multi-tenant <code>serve</code> is refused. <code>nova server</code> is single-tenant today too: run a separate deployment for each tenant.</p>",
     "edges": [
      "s1"
     ],
@@ -3526,7 +3525,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "Every HTTP request first meets the Host guard: a Host neither loopback nor listed gets 403 host_not_localhost.",
     "color": "rep",
-    "detail": "<p>This is the DNS-rebinding defence. It is middleware, so it runs before any dependency, and it does not write an audit record.</p>",
+    "detail": "<p>This is the DNS-rebinding defence. It is middleware, so it runs before any dependency, and it does not write an audit record. A <code>?token=</code> query parameter is removed before it. After it, a dashboard session cookie sent with its page key from this server's own page becomes <code>Authorization: Bearer</code>. On a route that reads a body, the credential is checked before the body is read.</p>",
     "edges": [
      "r1",
      "hd"
@@ -3537,7 +3536,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      "host",
      "hostdeny"
     ],
-    "ref": "serve/app.py:host_header_guard · serve/auth.py:is_localhost_host",
+    "ref": "serve/app.py:host_header_guard · serve/allowed_hosts.py:is_allowed_host · serve/browser_session.py:SessionCookieMiddleware · serve/admission.py",
     "unreleased": false
    },
    {
@@ -3547,7 +3546,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "One app-level dependency, enforce_scope, maps the credential: the server token holds admin, an issued token its minted scope.",
     "color": "seal",
-    "detail": "<p>A token issued before scopes existed (no <code>scope</code> field) reads as <code>admin</code>, so a laptop behaves exactly as before. A record whose <code>scope</code> is not recognised, such as a typo, holds <em>no</em> scope and is refused everywhere but public routes. WebSocket routes are skipped here and keep their inline host and token checks (ADR-0228 OQ-2).</p>",
+    "detail": "<p>A token issued before scopes existed (no <code>scope</code> field) reads as <code>admin</code>, so a laptop behaves exactly as before. A record whose <code>scope</code> is not recognised, such as a typo, holds <em>no</em> scope and is refused everywhere but public routes. WebSocket routes are skipped here and check the upgrade themselves: Host, Origin, a credential that may read (header or single-use ticket) and a limit on open streams.</p>",
     "edges": [
      "r2"
     ],
@@ -3618,7 +3617,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    }
   ],
   "subtitle": "Host guard → scope table (ADR-0228) → handler, with the tenancy gate (ADR-0229) at start-up",
-  "summary": "How nova serve decides whether a request may run. Start-up refuses multi-tenant mode while any read-path store is tenant-unsafe. Each request passes a Host guard, then one app-level dependency that maps the credential to a scope and the route to its required scope. Unclassified routes and insufficient scopes get 403 and an audit record.",
+  "summary": "How nova serve decides whether a request may run. Start-up refuses multi-tenant mode while any read-path store is tenant-unsafe. Each request passes a Host guard (a signed-in browser's session cookie becomes a Bearer header), then one app-level dependency that maps the credential to a scope and the route to its required scope. Unclassified routes and insufficient scopes get 403 and an audit record.",
   "svg": "../assets/architecture/serve-request-path.svg",
   "title": "nova serve: from request to handler"
  },
@@ -3974,7 +3973,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "y": 504
    }
   ],
-  "note": "on main, unreleased (after v0.123.0)",
+  "note": "on main, not in a published release yet",
   "page": "encryption-at-rest.md",
   "steps": [
    {
@@ -3984,7 +3983,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "put_object first checks the caller's SHA-256 over the plaintext, so a CAS mismatch fails before any cryptography runs.",
     "color": "rep",
-    "detail": "<p>Encryption is opt-in: <code>NOVA_OBJECT_STORE_ENCRYPTION=1</code> plus <code>NOVA_OBJECT_STORE_KEK_PATH</code>. Without both, the adapter is not installed and stored bytes are unchanged.</p>",
+    "detail": "<p>Encryption is opt-in: <code>NOVA_OBJECT_STORE_ENCRYPTION=1</code> plus <code>NOVA_OBJECT_STORE_KEK_PATH</code>. Without the flag the adapter is not installed and stored bytes are unchanged; the flag without a loadable KEK refuses start-up.</p>",
     "edges": [
      "ew1"
     ],
@@ -4021,7 +4020,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "The KEK wraps the DEK; the envelope JSON is WORM-written and hashed as ciphertext, so integrity checks never need the key.",
     "color": "seal",
-    "detail": "<p><code>content_sha256</code> and the checksum handed to the backend are computed over ciphertext (encrypt-before-WORM). The KEK itself never enters the envelope.</p>",
+    "detail": "<p><code>content_sha256</code> covers the ciphertext and the checksum handed to the backend covers the stored envelope (encrypt-before-WORM). The KEK itself never enters the envelope.</p>",
     "edges": [
      "ew3",
      "ew4"
@@ -4420,7 +4419,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "id": "c2",
     "lines": [
      "WHERE (created_at, run_id) < (?, ?)",
-     "   OR created_at IS NULL",
+     "then, if short, created_at IS NULL",
      "ORDER BY created_at DESC, run_id DESC"
     ],
     "mono": true,
@@ -4447,7 +4446,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "y": 424
    }
   ],
-  "note": "on main, unreleased (after v0.123.0)",
+  "note": "on main, not in a published release yet",
   "page": "server-data-plane.md",
   "steps": [
    {
@@ -4476,7 +4475,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "With enforcement on, a bound key is refused (403, audited) for a missing or other workspace, or a closed route.",
     "color": "warn",
-    "detail": "<p>The declared workspace comes from the <code>X-NovaFabric-Workspace</code> header or the <code>workspace</code> query parameter. An unreadable workspace store fails closed. Refusals are audited as <code>api_key.binding_refused</code>, at most once per (subject, reason, requested, operation) per 60 s.</p>",
+    "detail": "<p>The declared workspace comes from the <code>X-NovaFabric-Workspace</code> header, the <code>workspace</code> query parameter or a workspace id in the path. An unreadable workspace store fails closed. Refusals are audited as <code>api_key.binding_refused</code>, at most once per (subject, reason, requested, operation) per 60 s.</p>",
     "edges": [
      "ea2",
      "ea3"

@@ -35,6 +35,7 @@ import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
 import { callOutcome, durationText } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
 import { loadedCount, type TracePart } from './tracePart';
+import StatusMark from '../ui/primitives/StatusMark';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -60,8 +61,23 @@ const OUTCOME_FILL: Record<TraceRowEvent['outcome'], string> = {
   unknown: 'bg-[var(--color-text-muted)]',
 };
 
-function outcomeFill(bar: CallBar): string {
-  return OUTCOME_FILL[callOutcome(bar.data.raw, bar.kind === 'tool' && bar.data.resultError)];
+function outcomeOf(bar: CallBar): TraceRowEvent['outcome'] {
+  return callOutcome(bar.data.raw, bar.kind === 'tool' && bar.data.resultError);
+}
+
+/** Above the bar, not in it: a bar can be 4 px wide. An ok bar has no mark. */
+function BarMark({ outcome, leftPct }: { outcome: TraceRowEvent['outcome']; leftPct: number }) {
+  if (outcome === 'ok') return null;
+  return (
+    <span
+      data-bar-mark={outcome}
+      aria-hidden="true"
+      className="absolute top-0 flex pointer-events-none"
+      style={{ left: `${leftPct}%` }}
+    >
+      <StatusMark tone={outcome === 'failed' ? 'failure' : 'neutral'} size={7} />
+    </span>
+  );
 }
 
 function callLabel(bar: CallBar): string {
@@ -177,10 +193,13 @@ function Bar({
 
   const label = callLabel(bar);
   const event = sync?.rows.get(bar.data.raw);
+  const outcome = outcomeOf(bar);
 
   if (sync && event) {
     const isSelected = sync.selectedKey === event.key;
     return (
+      <>
+      <BarMark outcome={outcome} leftPct={leftPct} />
       <button
         type="button"
         id={callRowId('Swimlane', event.key)}
@@ -190,9 +209,9 @@ function Bar({
         tabIndex={event.key === tabKey ? 0 : -1}
         onClick={() => sync.onSelect(event.key)}
         className={clsx(
-          'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden hover:brightness-110',
+          'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden hover:brightness-110 text-[var(--color-bg)]',
           'focus:outline-none focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[var(--color-text)]',
-          outcomeFill(bar),
+          OUTCOME_FILL[outcome],
           isSelected && 'z-10 ring-2 ring-offset-1 ring-[var(--color-accent)]',
         )}
         style={{ left: `${leftPct}%`, width: `${finalWidthPct}%`, minWidth: `${MIN_BAR_PX}px` }}
@@ -200,20 +219,26 @@ function Bar({
       >
         <span className="text-[9px] font-mono text-[var(--color-bg)] truncate leading-none">{label}</span>
       </button>
+      </>
     );
   }
 
   return (
+    <>
+    <BarMark outcome={outcome} leftPct={leftPct} />
     <div
+      role="img"
+      aria-label={`${label}, ${outcomeWords(outcome)}`}
       className={clsx(
         'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden cursor-default hover:brightness-110',
-        outcomeFill(bar),
+        OUTCOME_FILL[outcome],
       )}
       style={{ left: `${leftPct}%`, width: `${finalWidthPct}%`, minWidth: `${MIN_BAR_PX}px` }}
       title={barTitle(bar)}
     >
       <span className="text-[9px] font-mono text-[var(--color-bg)] truncate leading-none">{label}</span>
     </div>
+    </>
   );
 }
 
@@ -419,12 +444,15 @@ export default function AgentSwimlane({ modelCalls, toolCalls, part, sync }: Age
       )}
 
       {/* Legend */}
-      <div className="flex items-center gap-4 px-2 mb-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-2 mb-2">
         <span className="flex items-center gap-1 text-[9px] text-[var(--color-text-faint)]">
           <span className="w-3 h-2 rounded bg-[var(--color-status-success)] inline-block" /> success
         </span>
         <span className="flex items-center gap-1 text-[9px] text-[var(--color-text-faint)]">
-          <span className="w-3 h-2 rounded bg-[var(--color-status-failure)] inline-block" /> error
+          <span className="w-3 h-2 rounded bg-[var(--color-status-failure)] inline-block" /> <StatusMark tone="failure" size={7} /> error
+        </span>
+        <span className="flex items-center gap-1 text-2xs text-[var(--color-text-faint)]">
+          <span className="w-3 h-2 rounded bg-[var(--color-text-muted)] inline-block" /> <StatusMark tone="neutral" size={7} /> unknown
         </span>
         <span className="text-[9px] text-[var(--color-text-faint)]">
           {sync

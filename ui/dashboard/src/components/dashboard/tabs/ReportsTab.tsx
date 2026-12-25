@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api, type AggregateVerdict } from '../../../lib/api';
+import { isRefusal } from '../../../lib/freshness';
 import AggregateRefusal from '../AggregateRefusal';
 import ReportChart, { type ReportChartSpec } from '../ReportChart';
 import '../../../styles/reports-print.css';
@@ -179,16 +180,26 @@ export default function ReportsTab() {
     };
   }, [chartsTry]);
 
-  const selectReport = useCallback((def: ReportDef) => {
-    setSelected(def);
-    setFilterValues({});
+  const clearPreview = useCallback(() => {
     setRows(null);
     setColumns([]);
     setNotes([]);
-    setError(null);
     setVerdict(null);
     setSeals(null);
   }, []);
+
+  const failed = useCallback((e: unknown) => {
+    // A refusal (401, 403): the rows of an earlier run may no longer be read, so they go.
+    if (isRefusal(e)) clearPreview();
+    setError(String(e));
+  }, [clearPreview]);
+
+  const selectReport = useCallback((def: ReportDef) => {
+    setSelected(def);
+    setFilterValues({});
+    clearPreview();
+    setError(null);
+  }, [clearPreview]);
 
   const runReport = useCallback(async (def: ReportDef, filters: Record<string, string>) => {
     const ticket = ++latestRun.current;
@@ -209,11 +220,12 @@ export default function ReportsTab() {
       setVerdict(result.aggregate ?? null);
       setSeals(result);
     } catch (e) {
-      if (ticket === latestRun.current) setError(String(e));
+      if (ticket !== latestRun.current) return;
+      failed(e);
     } finally {
       if (ticket === latestRun.current) setLoading(false);
     }
-  }, []);
+  }, [failed]);
 
   useEffect(() => {
     void runReport(selected, {});
@@ -228,9 +240,9 @@ export default function ReportsTab() {
       a.href = url; a.download = `${selected.id}.csv`; a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
-      setError(String(e));
+      failed(e);
     }
-  }, [selected, filterValues]);
+  }, [selected, filterValues, failed]);
 
   const downloadJson = useCallback(async () => {
     try {
@@ -243,9 +255,9 @@ export default function ReportsTab() {
       a.href = url; a.download = `${selected.id}.json`; a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
-      setError(String(e));
+      failed(e);
     }
-  }, [selected, filterValues]);
+  }, [selected, filterValues, failed]);
 
   const printPage = useCallback(() => { window.print(); }, []);
 
@@ -258,9 +270,9 @@ export default function ReportsTab() {
       URL.revokeObjectURL(url);
     } catch (e) {
       // 501 carries the WeasyPrint install hint verbatim — surface it.
-      setError(String(e));
+      failed(e);
     }
-  }, [selected, filterValues]);
+  }, [selected, filterValues, failed]);
 
   return (
     <div className="flex max-sm:flex-col sm:h-full gap-0 rounded-lg border border-[var(--color-border)] overflow-hidden bg-[var(--color-bg-raised)]" style={{ minHeight: 520 }}>
@@ -277,16 +289,14 @@ export default function ReportsTab() {
                 key={def.id}
                 type="button"
                 onClick={() => selectReport(def)}
+                aria-current={selected.id === def.id ? 'true' : undefined}
                 className={clsx(
-                  'relative w-full text-left px-3 py-2 text-xs transition-colors',
+                  'w-full text-left px-3 py-2 text-xs transition-colors',
                   selected.id === def.id
                     ? 'bg-[var(--color-bg-raised)] text-[var(--color-text)]'
                     : 'text-[var(--color-text-muted)] hover:bg-[var(--color-bg-raised)] hover:text-[var(--color-text)]',
                 )}
               >
-                {selected.id === def.id && (
-                  <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-[var(--color-accent)]" aria-hidden="true" />
-                )}
                 <span className="font-medium">{def.label}</span>
               </button>
             ))}

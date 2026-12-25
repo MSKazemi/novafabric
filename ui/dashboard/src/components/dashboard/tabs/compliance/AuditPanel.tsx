@@ -5,6 +5,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 // ---------- Compliance Audit panel ----------
 
@@ -43,7 +44,10 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
   const partialControls = typeof report?.partial_controls === 'number' ? report.partial_controls as number : null;
   const missingControls = typeof report?.missing_controls === 'number' ? report.missing_controls as number : null;
   const coverages = Array.isArray(report?.coverages) ? report!.coverages as Array<Record<string, unknown>> : null;
-  const cliCmd = `nova audit report ${runId || '<capsule_dir>'} --profile ${profile}`;
+  // `nova audit report` always covers every capsule; `map` is the one that takes a single run.
+  const cliCmd = novaCommand('nova audit map', {
+    options: [['--capsule', orPlaceholder(runId.trim(), 'run_id')], ['--profile', profile]],
+  });
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -87,7 +91,7 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
         <button
           onClick={run}
           disabled={loading || !runId.trim()}
-          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+          className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
         >
           {loading ? '…' : 'Run Audit'}
         </button>

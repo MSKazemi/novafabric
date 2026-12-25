@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { isRefusal } from './freshness';
 
 export interface Suggestions {
   values: string[];
@@ -41,6 +42,7 @@ export function useSuggestions(load: () => Promise<string[]>, skip = false): Sug
         },
         (e: unknown) => {
           if (mine !== round.current) return;
+          if (isRefusal(e)) setValues([]);
           setError(e instanceof Error ? e.message : String(e));
           setLoading(false);
         },

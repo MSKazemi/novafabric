@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../../../lib/api';
 import type { FullCapsule } from '../../../../lib/api';
+import { isRefusal } from '../../../../lib/freshness';
 import { readFailureText } from '../../../../lib/capabilityState';
 import { classifyRunLookupError, parseRunParam, runLookupMessage } from '../../../../lib/investigationContext';
 import { runEventsFor } from './eventModel';
@@ -60,6 +61,13 @@ export function useRunDetail(runId: string | null, { hold = false, seek = '' }: 
       setRest({ ...IDLE, changed: joined === null });
     } catch (e) {
       if (current.current !== reading) return;
+      if (isRefusal(e)) {
+        // The parts read before may no longer be read either.
+        const failure = classifyRunLookupError(e);
+        setRead({ runId: run.run_id, capsule: null, error: runLookupMessage(failure.kind, failure.detail) });
+        setRest(IDLE);
+        return;
+      }
       // 409: the server saw the files change while it read them.
       const changed = (e as { status?: unknown } | null)?.status === 409;
       setRest({ loading: false, changed, error: changed ? null : readFailureText(e) });

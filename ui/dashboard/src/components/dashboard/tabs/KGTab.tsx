@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from 'react';
 import SuggestionsNotice, { LoadFailedNotice } from '../../ui/SuggestionsNotice';
 import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import { api } from '../../../lib/api';
+import { isRefusal } from '../../../lib/freshness';
 import { FEATURE_EXTRAS, FEATURE_NEEDS, useExtraState } from '../../../lib/capabilities';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
@@ -21,6 +22,7 @@ import {
   KGIngestPanel,
   KGInitPanel,
   KGQueryPanel,
+  LineageAnalysisPanel,
   StatusPanel,
   TopologyLayerPanel,
   type KGStatus,
@@ -45,7 +47,10 @@ export default function KGTab() {
   const loadStatus = useCallback(() => {
     api.kgStatus()
       .then((s) => { setStatus(s); setStatusErr(null); })
-      .catch((e) => setStatusErr((e as Error).message));
+      .catch((e) => {
+        if (isRefusal(e)) setStatus(null);
+        setStatusErr((e as Error).message);
+      });
   }, []);
   useEffect(() => {
     if (!routeHeld) loadStatus();
@@ -102,6 +107,8 @@ export default function KGTab() {
           <KGAuditPanel />
         </>
       )}
+      {/* Reads a capsule's lineage, not the KG store: shown without KuzuDB too. */}
+      <LineageAnalysisPanel runIds={runIds} />
       <EntityQueuePanel />
       <KGAliasPanel />
 

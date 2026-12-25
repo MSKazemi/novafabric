@@ -60,6 +60,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._lines import split_lines
+from novafabric._stored_record import StoredRecordError
 from novafabric.pii.dek.store import DataSubjectDEK, DEKStore
 
 ENVELOPE_VERSION = 1
@@ -101,7 +102,7 @@ class SubjectKeyErasedError(PIIEnvelopeError):
 
 
 class SubjectKeyUnavailableError(PIIEnvelopeError):
-    """The reader cannot resolve subjects: no DEK store or no ``NOVA_PII_PEPPER``."""
+    """The reader cannot resolve subjects: no DEK store, no ``NOVA_PII_PEPPER``, a damaged key."""
 
 
 # ---------------------------------------------------------------------------
@@ -246,12 +247,15 @@ class EnvelopeKeyring:
 
     An authorised reader holds both the DEK store and ``NOVA_PII_PEPPER``. Without
     either, every envelope stays sealed (:class:`SubjectKeyUnavailableError`). A
-    subject absent from a present store has been erased (:class:`SubjectKeyErasedError`).
+    subject absent from a present store has been erased (:class:`SubjectKeyErasedError`),
+    unless the store holds a key that cannot be read: it may be that subject's.
     """
 
     dek_store: DEKStore | None
     pepper: bytes | None
-    _by_ref: dict[str, DataSubjectDEK] | None = field(default=None, repr=False)
+    #: None is the key of a subject that has one, which cannot be read.
+    _by_ref: dict[str, DataSubjectDEK | None] | None = field(default=None, repr=False)
+    _damaged: int = field(default=0, repr=False)
 
     @classmethod
     def from_home(cls, home: Path, pepper: bytes | None = None) -> EnvelopeKeyring:
@@ -273,14 +277,23 @@ class EnvelopeKeyring:
             # ADR-0069: a lost dek.db leaves the same guarantee as an erased DEK.
             raise SubjectKeyErasedError("no DEK store: subject keys are gone")
         if self._by_ref is None:
-            by_ref: dict[str, DataSubjectDEK] = {}
-            for record in self.dek_store.list_subjects():
-                dek = self.dek_store.get_dek(record.subject_id)
-                if dek is not None:
-                    by_ref[subject_ref(self.pepper, record.subject_id)] = dek
+            by_ref: dict[str, DataSubjectDEK | None] = {}
+            subjects, self._damaged = self.dek_store.read_subjects()
+            for record in subjects:
+                own = subject_ref(self.pepper, record.subject_id)
+                try:
+                    found = self.dek_store.get_dek(record.subject_id)
+                except StoredRecordError:
+                    by_ref[own] = None
+                    continue
+                if found is not None:
+                    by_ref[own] = found
             self._by_ref = by_ref
         dek = self._by_ref.get(ref)
         if dek is None:
+            if ref in self._by_ref or self._damaged:
+                # Not "erased": the key may be the one that cannot be read.
+                raise SubjectKeyUnavailableError("a subject key in the DEK store cannot be read")
             raise SubjectKeyErasedError("no DEK for this subject: erased")
         return dek
 

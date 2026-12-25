@@ -26,7 +26,7 @@ import os
 import shlex
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn, Optional
@@ -44,7 +44,13 @@ from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory, require_local_path
-from novafabric.pii.dek import DEKStore, open_dek_store
+from novafabric.pii.dek import (
+    DEKStore,
+    count_unreadable_rows,
+    has_unrecorded_erasures,
+    open_dek_store,
+)
+from novafabric.pii.dek.store import DAMAGED_KEY_DOC
 from novafabric.retention.actions import SweepExecutor, bounded_names
 from novafabric.retention.holds import (
     RETENTION_POLICY_FILENAME,
@@ -68,8 +74,10 @@ from novafabric.retention.models import (
 )
 from novafabric.retention.sweep import (
     MANIFEST_YAML,
+    CapsuleInventory,
     HoldContext,
     UnreadableCapsule,
+    arrived_since,
     capture_exclusion_notice,
     enumerate_capsules,
     load_bindings,
@@ -77,7 +85,9 @@ from novafabric.retention.sweep import (
     matches,
     plan_sweep,
     scan_capsules,
+    shreds_due_in_both,
     split_by_scope,
+    unreadable_since,
     within_retention,
 )
 from novafabric.retention.windows import compute_due_at
@@ -108,7 +118,8 @@ _WORM_DB_HELP = (
     "capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. "
     "A worm.db that exists but cannot be read (or a --worm-db that does not exist) "
     "refuses the whole command with worm_state_unavailable; no worm.db anywhere "
-    "means no local WORM is configured."
+    "means no local WORM is configured. A purge and a crypto-shred are also stopped by "
+    "a lock in the worm.db of any other registry; one that cannot be read skips the item."
 )
 
 #: Refusal code for a retention-policy.yaml that exists but cannot be read.
@@ -193,6 +204,25 @@ def _discover_worm_dbs(
     return tuple(worm_db_paths(registry, extra_roots=locations)), ()
 
 
+def _shred_worm_locks(
+    locations: HoldLocations, worm_db: Optional[Path]  # noqa: UP045
+) -> dict[str, datetime]:
+    """The WORM locks of **every** registry, and those of ``--worm-db``.
+
+    A capsule belongs to no registry, and a crypto-shred erases like a purge does.
+
+    Raises:
+        WormStateUnavailableError: a database or location cannot be read.
+    """
+    return read_worm_locks(
+        worm_db_paths(extra_roots=locations), required=() if worm_db is None else (worm_db,)
+    )
+
+
+def _worm_refusal(exc: WormStateUnavailableError) -> str:
+    return f"{exc.code}: {exc.path}: {exc.reason}"
+
+
 def _default_capsule_dir() -> Path:
     """Where ``nova capture`` writes: ``$NOVAFABRIC_CAPSULE_DIR``, else ``<home>/capsules``."""
     return _nf_paths.default_capsule_dir()
@@ -272,15 +302,20 @@ def _apply_time_hold_check(
     from novafabric.retention.holds import active_hold_ids
 
     def check(decision: PlannedDecision) -> Optional[str]:  # noqa: UP045
-        scope = None if decision.action is RetentionAction.PURGE else registry
-        ids = active_hold_ids(scope, extra_roots=locations)
+        # What erases is stopped by the holds and locks of every registry. For a purge the
+        # executor adds the other registries' locks (the checks of the delete paths).
+        expires = decision.action is RetentionAction.EXPIRE_METADATA
+        ids = active_hold_ids(registry if expires else None, extra_roots=locations)
         if ids:
             return f"legal_hold_active: {', '.join(ids)}"
         try:
-            paths, required = _discover_worm_dbs(registry, locations, worm_db)
-            locks = read_worm_locks(paths, required=required)
+            if decision.action is RetentionAction.CRYPTO_SHRED:
+                locks = _shred_worm_locks(locations, worm_db)
+            else:
+                paths, required = _discover_worm_dbs(registry, locations, worm_db)
+                locks = read_worm_locks(paths, required=required)
         except WormStateUnavailableError as exc:
-            return f"{exc.code}: {exc.path}: {exc.reason}"
+            return _worm_refusal(exc)
         item = decision.item
         lock = worm_hold(locks, item.item_id, item.path, now=datetime.now(tz=timezone.utc))
         if lock is not None:
@@ -288,6 +323,46 @@ def _apply_time_hold_check(
         if decision.action is RetentionAction.PURGE:
             return _purge_refused_now(registry, locations, decision.item.created_at)
         return None
+
+    return check
+
+
+#: How often the locks may change under the last look before it gives up.
+_LOCK_READS = 5
+
+
+def _shred_time_lock_check(
+    locations: HoldLocations, worm_db: Optional[Path]  # noqa: UP045
+) -> Callable[[list[PlannedDecision]], dict[str, str]]:
+    """The WORM locks on all capsules of a subject, right before its key is destroyed.
+
+    Judging many capsules takes a while (a manifest each, when a lock is active), and a
+    lock may land on one already judged. So the locks are read again at the end, and the
+    capsules are free only when these are the locks they were judged by. The legal holds
+    are not read here: the executor reads those of every registry after this.
+    """
+
+    def check(decisions: list[PlannedDecision]) -> dict[str, str]:
+        why = f"hold_check_failed: the WORM locks changed {_LOCK_READS} times in a row"
+        try:
+            locks = _shred_worm_locks(locations, worm_db)
+            for _ in range(_LOCK_READS):
+                now = datetime.now(tz=timezone.utc)
+                held = {}
+                for item in (d.item for d in decisions):
+                    lock = worm_hold(locks, item.item_id, item.path, now=now)
+                    if lock is not None:
+                        held[item.item_id] = lock.reason(item.item_id)
+                if held:
+                    return held
+                judged_by, locks = locks, _shred_worm_locks(locations, worm_db)
+                if locks == judged_by:
+                    return {}
+        except WormStateUnavailableError as exc:
+            why = _worm_refusal(exc)
+        except Exception as exc:  # noqa: BLE001 — fail closed, never destroy on doubt
+            why = f"hold_check_failed: {exc}"
+        return {d.item.item_id: why for d in decisions}
 
     return check
 
@@ -388,10 +463,16 @@ class _Sweep:
     locations: HoldLocations
     #: Capsule dirs whose manifest could not be read (crypto-shred refuses).
     unreadable: tuple[UnreadableCapsule, ...] = ()
+    #: Rows of ``dek.db`` that make apply record a crypto-shred as ``error``: of any subject,
+    #: and of their own only.
+    unreadable_keys: tuple[int, int] = (0, 0)
 
     @property
     def capture_capsules(self) -> int:
         return sum(1 for i in self.items if i.manifest == MANIFEST_YAML)
+
+    def inventory(self) -> CapsuleInventory:
+        return CapsuleInventory(self.items, list(self.unreadable))
 
     def in_scope(self, item: SweepItem) -> bool:
         return self.options.include_capture_capsules or item.manifest != MANIFEST_YAML
@@ -403,14 +484,20 @@ class _Sweep:
             self.capture_capsules, len(self.excluded), self.files.policy
         )
 
-    def unknown_subjects(self) -> dict[str, list[str]]:
+    def unknown_subjects(self) -> dict[str, list[str] | int]:
         """Every capsule whose subjects are unknown, in full (the JSON output)."""
         return {
             "unreadable_capsules": sorted(u.name for u in self.unreadable),
             "redaction_manifest_unreadable": sorted(
                 i.item_id for i in self.items if i.redaction_manifest_error is not None
             ),
+            **({"unreadable_keys": n} if (n := sum(self.unreadable_keys)) else {}),
         }
+
+    def names(self) -> set[str]:
+        """The directory names of all capsules that were found, readable or not."""
+        paths = [item.path for item in self.items] + [u.path for u in self.unreadable]
+        return {path.name for path in paths if path is not None}
 
     def blocking(self) -> list[str]:
         """The directories of :attr:`unreadable`: a skip reason says where to look.
@@ -420,14 +507,99 @@ class _Sweep:
         return sorted(str(u.path.absolute()) for u in self.unreadable)
 
     def preview(self, registry: str, plan: list[PlannedDecision]) -> list[RetentionActionRecord]:
-        """Dry-run *plan* over apply's own inventory: shows the skips apply would make."""
-        return SweepExecutor(
+        """Dry-run *plan* over apply's own inventory: shows the skips apply would make.
+
+        The excluded items are shown as if the policy included them: beside the others,
+        which are then as due as they are.
+        """
+        excluded = plan is self.excluded
+        records = SweepExecutor(
             registry=registry,
             principal="dry-run",
             audit_log=None,
             hold_roots=self.locations,
+            pepper=_pii_pepper(),
         ).execute(
-            plan, dry_run=True, inventory=self.items, unreadable=self.blocking()
+            self.plan if excluded else plan,
+            dry_run=True, inventory=self.items, unreadable=self.blocking(),
+        )
+        if not excluded:
+            return records
+        shown = {d.item.item_id for d in plan}
+        return [r for r in records if r.item_id in shown]
+
+
+def _shreds_a_key(sweep: _Sweep) -> bool:
+    return any(
+        d.decision is Decision.DUE and d.action is RetentionAction.CRYPTO_SHRED
+        for d in sweep.acted
+    )
+
+
+def _unreadable_keys(acted: list[PlannedDecision]) -> tuple[int, int]:
+    """:func:`count_unreadable_rows`, when a crypto-shred of a subject is due in *acted*."""
+    if not any(
+        d.decision is Decision.DUE and d.action is RetentionAction.CRYPTO_SHRED
+        and (d.item.pii_subject_id is not None or d.item.pii_subject_refs)
+        for d in acted
+    ):
+        return 0, 0
+    try:
+        return count_unreadable_rows(_nova_home() / "dek.db")
+    except (DatabaseUnusableError, OSError, sqlite3.Error) as exc:
+        typer.echo(
+            f"Warning: cannot read {_nova_home() / 'dek.db'} ({exc}); while that is so, apply "
+            "destroys no key.",
+            err=True,
+        )
+        return 0, 0
+
+
+def _shreds_to_record() -> bool:
+    """Whether an earlier run destroyed a key and did not record it. Warns when unknown.
+
+    A run that destroys no key does not depend on the key store, so it goes on.
+    """
+    try:
+        return has_unrecorded_erasures(_nova_home() / "dek.db")
+    except (DatabaseUnusableError, OSError, sqlite3.Error) as exc:
+        typer.echo(
+            f"Warning: cannot read {_nova_home() / 'dek.db'} ({exc}); if an earlier run "
+            "destroyed a key and did not record it, that is still not on record.",
+            err=True,
+        )
+        return False
+
+
+def _say_what_is_not_checked(sweep: _Sweep, capsule_dir: Path) -> None:
+    """Name, on stderr, the capsules a due crypto-shred does not look at.
+
+    They are not looked for: two stores that hold capsules of one subject, each swept on
+    its own, would keep the key for each other for ever.
+    """
+    if _shreds_a_key(sweep):
+        typer.echo(
+            f"Note: only capsules directly in {capsule_dir} are checked for a subject whose "
+            f"key is to be destroyed. The key is shared by all of the subject's capsules in "
+            f"{_nova_home()}: one in another store, or in a deeper folder, is not seen, and "
+            "its encrypted text can no longer be read.",
+            err=True,
+        )
+    anybodys, own = sweep.unreadable_keys
+    if anybodys:
+        typer.echo(
+            f"Warning: {anybodys} row(s) of {_nova_home() / 'dek.db'} cannot be read, and may be "
+            "keys of any subject. Until they are repaired, apply records every crypto-shred of "
+            "a capsule that names a subject as error, destroys no key for it, and exits 1 "
+            f"(see {DAMAGED_KEY_DOC}).",
+            err=True,
+        )
+    if own:
+        typer.echo(
+            f"Warning: {own} key(s) in {_nova_home() / 'dek.db'} are damaged. If a due "
+            "crypto-shred is of such a subject, apply records it as error and exits 1 "
+            f"(see {DAMAGED_KEY_DOC}).",
+            err=True,
         )
 
 
@@ -450,9 +622,15 @@ def _build_plan(
     action_filter: Optional[str],  # noqa: UP045
     *,
     include_sealed: bool = False,
+    locations: HoldLocations | None = None,
 ) -> _Sweep:
+    """Read policy, holds, locks and capsules, and plan the sweep.
+
+    *locations*: those of an earlier plan, when this one is made to check it.
+    """
     # Before anything else is read: what goes away from here on refuses.
-    locations = HoldLocations(capsule_dir)
+    if locations is None:
+        locations = HoldLocations(capsule_dir)
     files = _resolve_registry_files(registry, locations, worm_db)
     bindings = _load_bindings_or_exit(files.policy)
     options = _load_options_or_exit(files.policy)
@@ -472,18 +650,26 @@ def _build_plan(
     hold_ids = _read_active_hold_ids(registry, locations)
     purge_hold_ids = _read_active_hold_ids(None, locations)
     deletion_mode, retention_days = _read_deletion_rules(files.policies)
+    shred_locks, shred_refusal = None, None
+    if any(b.action is RetentionAction.CRYPTO_SHRED for b in bindings):
+        try:
+            shred_locks = _shred_worm_locks(locations, worm_db)
+        except WormStateUnavailableError as exc:
+            shred_refusal = _worm_refusal(exc)
     holds = HoldContext(
         active_hold_ids=hold_ids,
         purge_hold_ids=purge_hold_ids,
         deletion_mode=deletion_mode,  # type: ignore[arg-type]
         retention_days=retention_days,
         worm_locks=_read_worm_locks(files),
+        shred_worm_locks=shred_locks,
+        shred_worm_refusal=shred_refusal,
     )
     plan = plan_sweep(items, bindings, holds, include_sealed=include_sealed)
     acted, excluded = split_by_scope(plan, options)
     return _Sweep(
         plan, bindings, items, options, acted, excluded, files, locations,
-        tuple(inventory.unreadable),
+        tuple(inventory.unreadable), _unreadable_keys(acted),
     )
 
 
@@ -537,6 +723,12 @@ def _emit_records(
     *excluded* are previewed (never applied) so the operator sees what opting in
     with ``include_capture_capsules: true`` would do to them.
     """
+    if any(r.reason == "pii_pepper_unavailable" for r in records):  # a table cuts it
+        typer.echo(
+            "Note: NOVA_PII_PEPPER is not set. A crypto-shred is skipped where it is needed to "
+            "tell which subject a capsule names (pii_pepper_unavailable).",
+            err=True,
+        )
     _acted = (SweepOutcome.DRY_RUN, SweepOutcome.APPLIED)
     due = [r for r in records if r.outcome in _acted]
     other = [r for r in records if r.outcome not in _acted]
@@ -609,10 +801,14 @@ def plan_cmd(
     """Dry-run: list what WOULD be affected by the retention bindings. Touches nothing.
 
     Identical due-computation code path as `nova retention apply` (ADR-0134 D3).
-    A crypto-shred apply would refuse because a capsule's subjects are unknown is
-    shown `skipped` with apply's reason.
+    A crypto-shred apply would refuse because a capsule's subjects are unknown, or
+    because a capsule that stays needs the key, is shown `skipped` with apply's
+    reason. A key in dek.db that cannot be read stops every crypto-shred of a
+    subject: stderr says so.
 
-    Scope: one registry's bindings over one capsule directory.
+    Scope: one registry's bindings over one capsule directory. A crypto-shred
+    checks only the capsules directly in it; the key is shared with every other
+    store of the home, and capsules there or in a deeper folder are not seen.
 
     \b
     Examples:
@@ -623,6 +819,7 @@ def plan_cmd(
     require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, action)
+    _say_what_is_not_checked(sweep, resolved_dir)
     records = sweep.preview(registry, sweep.acted)
     excluded = sweep.preview(registry, sweep.excluded)
     _emit_records(
@@ -678,10 +875,13 @@ def apply_cmd(
 ) -> None:
     """Apply due retention actions; every decision is appended to the audit log.
 
-    WORM/legal holds always win: a WORM-retained capsule is never purged or
-    shredded before its retention date (recorded `skipped: worm_hold`), and a
+    WORM/legal holds always win: a sweep never purges or shreds a WORM-retained
+    capsule before its retention date (recorded `skipped: worm_hold`), and a
     legal hold placed with `nova hold` or through `POST /api/holds` holds every
-    item. A hold on any other registry also holds every purge.
+    item. A lock or hold of any other registry also stops every purge and
+    crypto-shred it covers. Both are read again right before each action, and so
+    is, before a key is destroyed, any capsule that has arrived. The policy and
+    new seals are not read again for a crypto-shred that is under way.
     Idempotent and fail-safe: re-runs are no-ops; a per-item failure is
     recorded `error` and the sweep continues.
 
@@ -692,7 +892,9 @@ def apply_cmd(
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
-    Exit code 1: an action failed (outcome `error`, reason `backend_error`), an
+    Exit code 1: an action failed (outcome `error`, reason `backend_error`), the
+    receipt of a crypto-shred could not be written (`receipt_not_written`), a key
+    that an earlier run destroyed could not be put on record, an
     item was not acted on because its bindings conflict (`ambiguous_binding`; a
     --dry-run only warns), or an
     earlier delete left capsule data behind (warned with its path). A failed purge
@@ -700,8 +902,9 @@ def apply_cmd(
 
     Exit code 4: something was purged while a store that was not cleared is
     configured or present: a PostgreSQL metadata store (cleared only for the tenant
-    in NOVAFABRIC_METADATA_TENANT_ID) or registry, a KuzuDB file that was busy or
-    refused, JanusGraph or another lineage backend, NATS JetStream, OpenLineage
+    in NOVAFABRIC_METADATA_TENANT_ID), a PostgreSQL or JanusGraph lineage
+    store (cleared only with NOVAFABRIC_PURGE_SHARED_LINEAGE=1), a KuzuDB file that was
+    busy or refused, another lineage backend, NATS JetStream, OpenLineage
     output, spool segments, or a DuckDB or ClickHouse evidence store. The
     erasure is incomplete; the records
     name each store under `not_erased`. Exit code 0 does not prove that no other
@@ -727,11 +930,14 @@ def apply_cmd(
     the item is skipped; a capsule with no subject records `no_dek`. Unknown
     subjects fail closed: an unusable redaction_manifest.json is skipped
     (`redaction_manifest_unreadable`), and no key is destroyed while any capsule
-    could not be read (`inventory_incomplete`). Subjects are compared under the
+    could not be read (`inventory_incomplete`). A capsule of several subjects is
+    skipped (`several_pii_subjects`): use `nova pii erase` for each. Subjects are compared under the
     current pepper only: after it changed, a key that an earlier capsule still
     needs may be destroyed.
 
-    Scope: one registry's bindings over one capsule directory.
+    Scope: one registry's bindings over one capsule directory. A crypto-shred
+    checks only the capsules directly in it; the key is shared with every other
+    store of the home, and capsules there or in a deeper folder are not seen.
 
     \b
     Examples:
@@ -749,10 +955,7 @@ def apply_cmd(
     plan = sweep.acted  # capture capsules only when the policy opts in
     due_count = sum(1 for d in plan if d.decision is Decision.DUE)
 
-    needs_shred = any(
-        d.decision is Decision.DUE and d.action is RetentionAction.CRYPTO_SHRED
-        for d in plan
-    )
+    needs_shred = _shreds_a_key(sweep)
     from novafabric.pii.erasure_queue import (
         DEFAULT_RETENTION_MONTHS,
         retention_months_from_env,
@@ -774,6 +977,7 @@ def apply_cmd(
         typer.echo(
             retention_window_notice(retention_months, from_option=from_option), err=True
         )
+        _say_what_is_not_checked(sweep, resolved_dir)
 
     if not dry_run and due_count > 0 and not yes:
         console.print(
@@ -786,9 +990,34 @@ def apply_cmd(
             raise typer.Exit(code=1)
 
     dek_store: DEKStore | None = None
+    shred_unrecorded = False  # a key is gone, and this run cannot put that on record either
     if not dry_run and needs_shred:
+        # The question can wait for hours, and a key destroyed is destroyed for good: only
+        # what is due by everything as it is now, too. A capsule that is not keeps the key.
+        again = _build_plan(
+            registry, resolved_dir, worm_db, action,
+            include_sealed=include_sealed, locations=sweep.locations,
+        )
+        plan = shreds_due_in_both(plan, again.acted)
+        sweep = replace(
+            sweep,
+            items=again.items,
+            unreadable=tuple(unreadable_since(sweep.inventory(), again.inventory())),
+        )
         dek_store = open_dek_store(_nova_home())
+    elif not dry_run and _shreds_to_record():
+        # No key is due, but an earlier run destroyed one and could not say so.
+        try:
+            dek_store = open_dek_store(_nova_home())
+        except (SealedCapsuleError, DatabaseUnusableError, OSError, sqlite3.Error) as exc:
+            shred_unrecorded = True
+            typer.echo(
+                "Error: an earlier run destroyed a key and did not record it, and this run "
+                f"cannot either: {exc}",
+                err=True,
+            )
     executor: SweepExecutor | None = None
+    known = sweep.names()
     try:
         executor = SweepExecutor(
             registry=registry,
@@ -798,6 +1027,8 @@ def apply_cmd(
             receipt_dir=_nova_home() / "evidence" / "erasure",
             retention_months=retention_months,
             hold_check=_apply_time_hold_check(registry, sweep.locations, worm_db),
+            hold_check_all=_shred_time_lock_check(sweep.locations, worm_db),
+            late_capsules=lambda: arrived_since(resolved_dir, known),
             hold_roots=sweep.locations,
             pepper=_pii_pepper(),
             include_sealed=include_sealed,
@@ -813,6 +1044,33 @@ def apply_cmd(
     finally:
         if dek_store is not None:
             dek_store.close()
+
+    for late in executor.recorded_late:
+        typer.echo(
+            f"Note: an earlier run destroyed the key of {late.item_id} and did not record it. "
+            f"It is on record now ({late.record_id}).",
+            err=True,
+        )
+    if executor.unusable_notes:
+        shred_unrecorded = True
+        typer.echo(
+            "Error: a key was destroyed and there is no record of it, because the note in "
+            f"{_nova_home() / 'dek.db'}, table unrecorded_erasures, cannot be used: record_id "
+            f"{bounded_names([repr(n[:40]) for n in executor.unusable_notes])}. A restore of an "
+            "older backup can bring that key back and report no problem. Repair the row; delete "
+            "it only when you know whose key it was.",
+            err=True,
+        )
+    if executor.receipts_missing:
+        shred_unrecorded = True
+        typer.echo(
+            "Error: the key is destroyed, but the receipt of "
+            f"{bounded_names(executor.receipts_missing)} could not be written. Until it is, a "
+            "restore of an older backup fails. Free or repair "
+            f"{_nova_home() / 'evidence' / 'erasure'} and run this command again: it writes "
+            "the receipt.",
+            err=True,
+        )
 
     from novafabric.server.capsule_delete import leftover_tombstones
 
@@ -858,6 +1116,10 @@ def apply_cmd(
         typer.echo(
             "Error: a retention action failed; see the records with outcome error.", err=True
         )
+        if executor.storage_full:
+            typer.echo(DELETE_ADVICE, err=True)
+        raise typer.Exit(code=1)
+    if shred_unrecorded:  # said above
         if executor.storage_full:
             typer.echo(DELETE_ADVICE, err=True)
         raise typer.Exit(code=1)
@@ -911,7 +1173,9 @@ def status_cmd(
 ) -> None:
     """Read-only: per binding, how many items are due, held, and the next due date.
 
-    Scope: one registry's bindings over one capsule directory.
+    Scope: one registry's bindings over one capsule directory. A crypto-shred
+    checks only the capsules directly in it; the key is shared with every other
+    store of the home, and capsules there or in a deeper folder are not seen.
 
     \b
     Examples:
@@ -980,7 +1244,7 @@ def status_cmd(
     table.add_column("due now")
     table.add_column("held")
     if refused:
-        table.add_column("refused")  # due, but apply would skip: subjects unknown
+        table.add_column("refused")  # due, but apply would skip it
     if show_excluded:
         table.add_column("excluded")  # capture capsules apply does not act on
     table.add_column("next due")
@@ -1048,11 +1312,16 @@ def explain_cmd(
         for b in bindings
         if b.enabled and matches(b, item, now)
     ]
+    # What erases is stopped by the holds and locks of every registry.
+    erases = any(m["action"] != RetentionAction.EXPIRE_METADATA.value for m in matched)
+    if erases:
+        try:
+            locks = _shred_worm_locks(locations, worm_db)
+        except WormStateUnavailableError as exc:
+            _refuse(str(exc))
     lock = worm_hold(locks, capsule_id, item.path, now=now)
     locked_until = lock.locked_until if lock is not None else locks.get(capsule_id)
-    # A hold on any registry stops a purge, so it is named when a purge binding matches.
-    purges = any(m["action"] == RetentionAction.PURGE.value for m in matched)
-    hold_ids = _read_active_hold_ids(None if purges else registry, locations)
+    hold_ids = _read_active_hold_ids(None if erases else registry, locations)
     payload = {
         "schema_version": _SCHEMA_VERSION,
         "registry": registry,

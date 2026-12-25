@@ -15,6 +15,8 @@
  *   shows the remainder as a count with a "narrow the scope" control.
  */
 
+import { novaCommand, type CommandOption } from './shell';
+
 /** The fields of a lineage edge this module reads. */
 export interface ScopeEdge {
   edge_id: string;
@@ -235,12 +237,6 @@ export function overview(edges: ScopeEdge[]): { clusters: KindCluster[]; links: 
   return { clusters, links: linkList };
 }
 
-/** Quote a CLI argument for a POSIX shell only when it needs it. */
-export function shellArg(s: string): string {
-  if (s !== '' && /^[A-Za-z0-9_@%+=:,./-]+$/.test(s)) return s;
-  return `'${s.replace(/'/g, `'\\''`)}'`;
-}
-
 /**
  * The `nova lineage` commands equivalent to the current scope. Flags verified against
  * `nova lineage export-graph|provenance|blast-radius --help`:
@@ -251,12 +247,11 @@ export function shellArg(s: string): string {
 export function scopeCliCommands(focus: string | null, depth: number): string[] {
   if (!focus) return ['nova lineage export-graph'];
   const { kind, ref } = splitNodeId(focus);
-  const kindFlag = kind ? ` --kind ${shellArg(kind)}` : '';
-  const r = shellArg(ref);
+  const options: CommandOption[] = [kind ? ['--kind', kind] : null, ['--depth', String(depth)]];
   return [
-    `nova lineage export-graph --ref ${r}${kindFlag} --depth ${depth}`,
-    `nova lineage provenance ${r}${kindFlag} --depth ${depth}`,
-    `nova lineage blast-radius ${r}${kindFlag} --depth ${depth}`,
+    novaCommand('nova lineage export-graph', { options: [['--ref', ref], ...options] }),
+    novaCommand('nova lineage provenance', { args: [ref], options }),
+    novaCommand('nova lineage blast-radius', { args: [ref], options }),
   ];
 }
 

@@ -74,6 +74,7 @@ from novafabric.proxy import _bounded
 from novafabric.proxy._bounded import Answer, BoundedMessage
 from novafabric.proxy._relay import (
     HandlerSink,
+    QuietHangUp,
     ResponseSink,
     browser_refusal,
     read_request_body,
@@ -1402,7 +1403,7 @@ class MCPHttpProxy:
 
         proxy_self = self
 
-        class _Handler(BaseHTTPRequestHandler):
+        class _Handler(QuietHangUp, BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802 — stdlib API
                 refusal = browser_refusal(
                     self.headers, proxy_self._listen_host, proxy_self._allowed_hosts

@@ -56,9 +56,9 @@ export type Line =
   | { notCovered: { what: string; reason: string } }
   | { fact: Record<string, unknown> };
 
-/** `{ id: 'home', label: 'Home', ... }` of the sidebar's source, in its order. */
-export function tabsOf(sidebarSource: string): Array<{ id: string; label: string }> {
-  return [...sidebarSource.matchAll(/\{ id: '([a-z]+)', label: '([^']+)'/g)].map((m) => ({ id: m[1], label: m[2] }));
+/** `{ id: 'home', label: 'Home', ... }` of the source of lib/tabRegistry.ts, in its order. */
+export function tabsOf(registrySource: string): Array<{ id: string; label: string }> {
+  return [...registrySource.matchAll(/\{ id: '([a-z]+)', label: '([^']+)'/g)].map((m) => ({ id: m[1], label: m[2] }));
 }
 
 /** Pieces of `secret` this long are looked for, so that a shortened one is found too. */

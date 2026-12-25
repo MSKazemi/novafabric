@@ -21,6 +21,7 @@
  * - Every row also says how it was checked and what it does not show.
  */
 import type { CapsuleVerifyResult } from '../../../lib/api';
+import { novaCommand, pathWord, placeholder, type CommandOption } from '../../../lib/shell';
 
 export type TrustStatus = 'passed' | 'failed' | 'not_established' | 'not_applicable';
 
@@ -80,24 +81,18 @@ export function logInclusionOk(r: CapsuleVerifyResult): boolean | undefined | nu
   return r.log_inclusion === 'not-checked' ? null : r.log_integrity_ok;
 }
 
-/** POSIX shell quoting for a path an auditor will paste into a terminal. */
-export function shellQuote(value: string): string {
-  if (value === CAPSULE_PLACEHOLDER || value === BUNDLE_PLACEHOLDER) return value;
-  // "~/..." is how a non-admin is shown a capsule path; quoted, it would not expand.
-  if (value.length > 2 && value.startsWith('~/')) return `~/${shellQuote(value.slice(2))}`;
-  if (/^[\w@%+=:,./-]+$/.test(value)) return value;
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 /** The `nova verify` commands each check points to (flags as in `nova verify --help`). */
 export function verifyCommands(capsulePath?: string | null) {
-  const dir = shellQuote(capsulePath && capsulePath.trim() ? capsulePath : CAPSULE_PLACEHOLDER);
+  const verify = (...options: CommandOption[]) =>
+    novaCommand('nova verify', { args: [pathWord(capsulePath)], options, optionsFirst: true });
+  const caBundle: CommandOption = ['--ca-bundle', placeholder('ca-bundle.pem')];
+  const tsaBundle: CommandOption = ['--tsa-ca-bundle', placeholder('tsa-ca.pem')];
   return {
-    json: `nova verify --json ${dir}`,
-    caBundle: `nova verify --json --ca-bundle <ca-bundle.pem> ${dir}`,
-    tsaBundle: `nova verify --json --tsa-ca-bundle <tsa-ca.pem> ${dir}`,
-    sealConfig: `nova verify --json --seal-config <sealer-novaseal.yaml> ${dir}`,
-    strict: `nova verify --strict --ca-bundle <ca-bundle.pem> --tsa-ca-bundle <tsa-ca.pem> ${dir}`,
+    json: verify('--json'),
+    caBundle: verify('--json', caBundle),
+    tsaBundle: verify('--json', tsaBundle),
+    sealConfig: verify('--json', ['--seal-config', placeholder('sealer-novaseal.yaml')]),
+    strict: verify('--strict', caBundle, tsaBundle),
   };
 }
 
@@ -610,7 +605,7 @@ export function cliProofFor(id: string, capsulePath?: string | null): Pick<Trust
 
 /** `nova validate` re-checks a capture's completeness (`metadata.capture_incomplete`, #273). */
 export function validateCommand(capsulePath?: string | null): string {
-  return `nova validate ${shellQuote(capsulePath && capsulePath.trim() ? capsulePath : CAPSULE_PLACEHOLDER)}`;
+  return novaCommand('nova validate', { args: [pathWord(capsulePath)] });
 }
 
 /**
@@ -622,7 +617,7 @@ export function validateCommand(capsulePath?: string | null): string {
  * runs it on a real exported bundle.
  */
 export function bundleVerifyCommand(): string {
-  return `nova verify ${shellQuote(BUNDLE_PLACEHOLDER)}`;
+  return novaCommand('nova verify', { args: [{ literal: BUNDLE_PLACEHOLDER }] });
 }
 
 /** Shown with `bundleVerifyCommand`: which artifact it is for, and why it has no --json. */

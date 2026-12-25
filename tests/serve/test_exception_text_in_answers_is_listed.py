@@ -117,6 +117,9 @@ REVIEWED: dict[str, str] = {
     "serve/evidence_verify.py::_compute_verdict::_VERDICT_ERRORS": (
         "a verdict's reason; the bundle routes answer a fixed text"
     ),
+    "serve/object_store_view.py::read_manifest_chain::BackendNotConfiguredError": (
+        "our two sentences: the backend's kind and the names of the settings, no value"
+    ),
     "serve/paths.py::confine::OSError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::RuntimeError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::ValueError": "replaced by the caller (_path_refusal_text)",
@@ -218,6 +221,10 @@ REVIEWED: dict[str, str] = {
     ),
     "server/capsule_delete.py::_room_for_entry::OSError": (
         "replaced by the delete routes (delete_refusal, withheld_text)"
+    ),
+    "server/capsule_delete.py::check_deletable::OSError": (
+        "only the operating system's sentence for a folder it cannot look into (strerror), "
+        "which names no file"
     ),
     "server/capsule_delete.py::active_worm_hold::WormStateUnavailableError": (
         "replaced by the delete routes (delete_refusal, withheld_text)"

@@ -3,107 +3,9 @@ import { clsx } from 'clsx';
 import AppearancePanel from './AppearancePanel';
 import Badge from '../ui/primitives/Badge';
 import Icon from '../ui/primitives/Icon';
+import { NAV_GROUPS, TAB_SHORTCUT, type Tab } from '../../lib/tabRegistry';
 
-export type Tab = 'home' | 'analytics' | 'runs' | 'registry' | 'lineage' | 'diff' | 'capture' | 'audit' | 'evidence' | 'holds' | 'policy' | 'seal' | 'infra' | 'commands' | 'admin' | 'compliance' | 'governance' | 'kg' | 'cost' | 'schema' | 'reports' | 'eval' | 'risk' | 'storage' | 'incidents' | 'spine' | 'ops' | 'alerts' | 'export' | 'dashboards';
-
-export interface NavItem {
-  id: Tab;
-  label: string;
-  badge?: string;
-  /** Second key of the stable `g`-prefixed navigation shortcut (e.g. 'h' → g h). */
-  shortcut: string;
-}
-
-export interface NavGroup {
-  label: string;
-  items: NavItem[];
-}
-
-/**
- * Information architecture: 7 balanced groups (max 6 tabs each).
- * Tab ids are FROZEN — commandParity.json and ?tab= deep links reference them;
- * only the grouping/order here may change (the parity guard reads the `Tab`
- * union above, never this structure).
- */
-export const NAV_GROUPS: NavGroup[] = [
-  {
-    label: 'Overview',
-    items: [
-      { id: 'home', label: 'Home', shortcut: 'h' },
-      { id: 'analytics', label: 'Analytics', shortcut: 'a' },
-      { id: 'cost', label: 'Cost', badge: 'cost', shortcut: 'x' },
-      { id: 'dashboards', label: 'Dashboards', badge: 'exp', shortcut: '4' },
-    ],
-  },
-  {
-    label: 'Runs & Debug',
-    items: [
-      { id: 'runs', label: 'Runs', shortcut: 'r' },
-      { id: 'diff', label: 'Diff', shortcut: 'd' },
-      { id: 'capture', label: 'Capture', badge: 'L·C', shortcut: 't' },
-    ],
-  },
-  {
-    label: 'Govern & Promote',
-    items: [
-      { id: 'registry', label: 'Registry', shortcut: 'g' },
-      { id: 'governance', label: 'Governance', badge: 'Gov', shortcut: 'v' },
-      { id: 'eval', label: 'Eval', badge: 'eval', shortcut: 'e' },
-      { id: 'risk', label: 'Risk', badge: 'risk', shortcut: 'k' },
-      { id: 'policy', label: 'Policy', shortcut: 'p' },
-      { id: 'holds', label: 'Holds', shortcut: 'z' },
-    ],
-  },
-  {
-    label: 'Provenance & Trust',
-    items: [
-      { id: 'lineage', label: 'Lineage', shortcut: 'l' },
-      { id: 'kg', label: 'KG', badge: 'KG', shortcut: 'n' },
-      { id: 'evidence', label: 'Evidence', shortcut: 'w' },
-      { id: 'seal', label: 'Seal', badge: 'SoD', shortcut: 's' },
-      { id: 'spine', label: 'Spine', badge: 'D3', shortcut: 'y' },
-      { id: 'audit', label: 'Audit', shortcut: 'u' },
-    ],
-  },
-  {
-    label: 'Compliance',
-    items: [
-      { id: 'compliance', label: 'Compliance', badge: 'Reg', shortcut: 'c' },
-      { id: 'incidents', label: 'Incidents', badge: 'Art73', shortcut: 'i' },
-      { id: 'schema', label: 'Schema', badge: 'spec', shortcut: 'm' },
-    ],
-  },
-  {
-    label: 'Platform',
-    items: [
-      { id: 'infra', label: 'Infra', shortcut: 'f' },
-      { id: 'storage', label: 'Storage', badge: 'WORM', shortcut: 'b' },
-      { id: 'ops', label: 'Ops', shortcut: 'o' },
-      { id: 'alerts', label: 'Alerts', badge: 'ops', shortcut: 'j' },
-      { id: 'admin', label: 'Admin', shortcut: 'q' },
-      { id: 'commands', label: 'Commands', badge: 'CLI', shortcut: '1' },
-    ],
-  },
-  {
-    label: 'Reports & Export',
-    items: [
-      { id: 'reports', label: 'Reports', shortcut: '2' },
-      { id: 'export', label: 'Export', badge: 'hub', shortcut: '3' },
-    ],
-  },
-];
-
-export const ALL_TABS: Tab[] = NAV_GROUPS.flatMap((g) => g.items.map((i) => i.id));
-
-/** `g`-sequence second key → tab. Stable across reorders (unlike the old positional 1–9). */
-export const SHORTCUT_TAB: Record<string, Tab> = Object.fromEntries(
-  NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.shortcut, i.id])),
-) as Record<string, Tab>;
-
-/** Per-tab shortcut display string, e.g. 'g h'. */
-export const TAB_SHORTCUT: Partial<Record<Tab, string>> = Object.fromEntries(
-  NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.id, `g ${i.shortcut}`])),
-);
+export type { Tab };
 
 interface SidebarProps {
   tab: Tab;
@@ -267,7 +169,7 @@ export default function Sidebar({
               {!groupCollapsed && group.items.map((item) => {
                 const active = tab === item.id;
                 const count = counts[item.id];
-                const shortcut = `g ${item.shortcut}`;
+                const shortcut = TAB_SHORTCUT[item.id];
                 return (
                   <button
                     key={item.id}
@@ -275,18 +177,12 @@ export default function Sidebar({
                     title={collapsed ? `${item.label} (${shortcut})` : `${item.label} — press ${shortcut}`}
                     aria-current={active ? 'page' : undefined}
                     className={clsx(
-                      'relative w-full flex items-center gap-2.5 px-3 py-2 text-xs transition-colors group',
+                      'w-full flex items-center gap-2.5 px-3 py-2 text-xs transition-colors group',
                       active
                         ? 'text-[var(--color-text)] bg-[var(--color-bg-raised)]'
                         : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]',
                     )}
                   >
-                    {active && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-[var(--color-accent)]"
-                      />
-                    )}
                     <span
                       aria-hidden="true"
                       className={clsx(

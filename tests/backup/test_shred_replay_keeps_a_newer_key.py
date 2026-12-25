@@ -226,21 +226,20 @@ def test_a_key_older_than_the_logged_shred_is_not_called_newer(home: Path) -> No
 def test_a_key_made_while_the_sweep_finishes_is_not_destroyed(
     home: Path, monkeypatch: pytest.MonkeyPatch, fingerprint: bool
 ) -> None:
-    """A capture may get in after the key is gone and before the record has its time.
+    """A capture may get in after the key is gone and before its receipt is written.
 
-    The sweep still has to empty the WAL and write the receipt then; a reader of the key
-    store can make that last seconds.
+    The time in the record is taken before the key is destroyed, so the new key is later.
     """
-    write_receipt = SweepExecutor._write_receipt
+    shredded = SweepExecutor._shredded
     made: list[str] = []
 
-    def write_while_a_capture_runs(self: SweepExecutor, *args: Any) -> str | None:
+    def while_a_capture_runs(self: SweepExecutor, *args: Any) -> Any:
         capture = threading.Thread(target=lambda: made.append(_capture(home)))
         capture.start()
         capture.join(timeout=60)
-        return write_receipt(self, *args)
+        return shredded(self, *args)
 
-    monkeypatch.setattr(SweepExecutor, "_write_receipt", write_while_a_capture_runs)
+    monkeypatch.setattr(SweepExecutor, "_shredded", while_a_capture_runs)
     receipt = _shred(home, key_after=True)
     if not fingerprint:
         _edit(receipt, dek_fingerprint=None)
@@ -248,9 +247,7 @@ def test_a_key_made_while_the_sweep_finishes_is_not_destroyed(
     step, key = _restore(_backup(home), home)
 
     assert [key] == made, "the restore destroyed the key of a later capture"
-    assert step.ok is False
-    assert RUN in step.detail and "cannot be told" in step.detail
-    assert "nova pii erase" in step.detail and "keep it" in step.detail  # what to do
+    assert step.ok is True, step.detail
 
 
 def test_a_record_that_destroyed_nothing_does_not_date_a_shred(home: Path) -> None:

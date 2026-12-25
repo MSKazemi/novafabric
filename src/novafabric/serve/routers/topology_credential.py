@@ -2,7 +2,8 @@
 
 ``POST /api/topology/credential`` needs the server token or an ``admin`` token
 (the route scope), so a viewer token cannot mint or renew itself. The token is
-returned once and lives :data:`TOPOLOGY_CREDENTIAL_TTL_S` seconds.
+returned once and lives :data:`TOPOLOGY_CREDENTIAL_TTL_S` seconds, or until the browser
+session that asked for it signs out.
 
 A router, not an inline route: ``serve/app.py``'s inline-route count is frozen.
 """
@@ -13,11 +14,12 @@ import secrets
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from novafabric.serve import audit, token_store
+from novafabric.serve.browser_session import SESSION_SCOPE_KEY, BrowserSessions
 from novafabric.serve.link_files import TOPOLOGY_VIEWER_LABEL
 
 #: The token a topology viewer on another origin receives instead of the server token.
@@ -35,7 +37,9 @@ class TopologyCredentialResponse(BaseModel):
     """Seconds until the token stops being accepted."""
 
 
-def build_topology_credential_router(verify_token: Callable[..., Any]) -> APIRouter:
+def build_topology_credential_router(
+    verify_token: Callable[..., Any], *, sessions: BrowserSessions
+) -> APIRouter:
     """Build the viewer-token router."""
     router = APIRouter(tags=["topology"])
 
@@ -46,6 +50,7 @@ def build_topology_credential_router(verify_token: Callable[..., Any]) -> APIRou
         response_model=None,
     )
     async def mint_topology_credential(
+        request: Request,
         actor_fp: str = Depends(verify_token),
     ) -> JSONResponse:
         """Mint a short-lived, read-only token for a topology viewer on another origin."""
@@ -56,6 +61,12 @@ def build_topology_credential_router(verify_token: Callable[..., Any]) -> APIRou
             "read",
             ttl_s=TOPOLOGY_CREDENTIAL_TTL_S,
         )
+        session = request.scope.get(SESSION_SCOPE_KEY)
+        if session is not None and not sessions.add_viewer_token(
+            session, record["token_digest"], TOPOLOGY_CREDENTIAL_TTL_S
+        ):
+            token_store.revoke_digest(record["token_digest"])
+            raise HTTPException(status_code=401, detail="the browser session has ended")
         audit.append(
             action="issue_topology_credential",
             args={"scope": record["scope"], "expires_at": record["expires_at"]},

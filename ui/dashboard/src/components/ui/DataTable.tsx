@@ -158,15 +158,13 @@ export default function DataTable<T>({
   const hasTabStop = Boolean(onRowClick || rowActions) || columns.some((c) => c.sortValue);
 
   return (
-    // ARIA table semantics on the div layout: the body is virtualized, so
-    // aria-rowcount / aria-rowindex give screen readers the real size and position.
-    <div
-      role="table"
-      aria-rowcount={sorted.length + 1}
-      className={clsx('rounded border border-[var(--color-border)] overflow-hidden', className)}
-    >
+    <div className={clsx('rounded border border-[var(--color-border)] overflow-hidden', className)}>
+      {/* ARIA table semantics on the div layout: the body is virtualized, so
+          aria-rowcount / aria-rowindex give screen readers the real size and position.
+          Not on the frame around it: a table may hold only rows, and the frame has the footer. */}
       <div
-        role="presentation"
+        role="table"
+        aria-rowcount={sorted.length + 1}
         data-testid="table-scroll"
         className="relative overflow-x-auto"
         tabIndex={minWidth !== undefined && !hasTabStop ? 0 : undefined}

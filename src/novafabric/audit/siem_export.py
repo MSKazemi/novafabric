@@ -84,7 +84,7 @@ from typing import Any, BinaryIO, Final, Protocol
 
 from novafabric.support_bundle._redact import (
     REDACTION_RULESET_VERSION,
-    redact_line,
+    mask_record_text,
     redact_value,
 )
 
@@ -162,6 +162,9 @@ OCSF_CLASS_MAP: Final[dict[str, tuple[int, str, int]]] = {
     # through the product's API surface — DEK destruction, so Delete; failed
     # and deferred outcomes ride the same event with state in details).
     "erasure.request": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # ADR-0181 D4: a key the replay of `nova restore` destroyed again, or kept: the
+    # outcome is in details.
+    "restore.key_replay": (_API_ACTIVITY, "API Activity", _ACTIVITY_OTHER),
     # ADR-0243: a tenant was revoked and its key-encryption key deleted.
     "tenant_key.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
     # ADR-0089: a node's signing key advanced one epoch.
@@ -254,7 +257,8 @@ _FREEFORM_FIELDS: Final[frozenset[str]] = frozenset(
     # exactly the shape this list exists for. The writer already redacts them at
     # append time; applying the ruleset again on export is deliberate defence in
     # depth — a record written by an older build has not been through it.
-    {"details", "args", "extra", "error", "prior", "current"}
+    # `cli_equivalent` holds what the caller sent, so a connection string can be in it.
+    {"details", "args", "extra", "error", "prior", "current", "cli_equivalent"}
 )
 
 _TIMESTAMP_FIELD: Final[dict[str, str]] = {"audit": "timestamp", "dashboard": "ts"}
@@ -408,14 +412,15 @@ def _scrub_freeform(value: Any) -> Any:
 
     def _scrub_strings(v: Any) -> Any:
         if isinstance(v, str):
-            return redact_line(v)
+            return mask_record_text(v)
         if isinstance(v, dict):
             return {k: _scrub_strings(x) for k, x in v.items()}
         if isinstance(v, list):
             return [_scrub_strings(x) for x in v]
         return v
 
-    return _scrub_strings(redact_value(value))
+    # The strings first, as they were recorded; the key rules then read a masked tree.
+    return redact_value(_scrub_strings(value))
 
 
 def redact_record(record: dict[str, Any], source: str) -> dict[str, Any]:

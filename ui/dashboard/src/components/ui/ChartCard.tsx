@@ -57,7 +57,7 @@ export default function ChartCard({
         </span>
       </div>
       {loading ? (
-        <div className="space-y-2 py-2" aria-label="Loading chart">
+        <div role="status" aria-label="Loading chart" className="space-y-2 py-2">
           <Skeleton height="h-3" width="w-full" />
           <Skeleton height="h-3" width="w-5/6" />
           <Skeleton height="h-3" width="w-2/3" />

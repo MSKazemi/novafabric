@@ -15,6 +15,7 @@
  */
 
 import { pageOf } from '../../lib/diffPage';
+import { novaCommand, pathWord } from '../../lib/shell';
 
 export type StreamKey = 'model_calls' | 'tool_calls';
 export type Verdict = 'changed' | 'added' | 'removed' | 'unchanged' | 'not_compared';
@@ -438,13 +439,6 @@ export function differenceKeys(c: AlignedComparison): string[] {
   return [...c.rows.model_calls, ...c.rows.tool_calls].filter(isDifference).map(r => r.key);
 }
 
-/** POSIX-shell quoting: bare when safe, else `'…'` (same rule as the Commands tab). */
-export function shellQuote(value: string): string {
-  // "~/..." is how a non-admin is shown a capsule path; quoted, it would not expand.
-  if (value.length > 2 && value.startsWith('~/')) return `~/${shellQuote(value.slice(2))}`;
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 /**
  * What names a compared run in a `nova diff` command: its id, or for a replay the path of
  * its capsule, since `nova diff` looks an id up among captured runs only.
@@ -462,11 +456,10 @@ export function cliRef(runId: string, records: unknown): string {
  * text output; `--output-format json` gives the report this view reads.
  */
 export function diffCliCommand(runA: string, runB: string, opts: { json?: boolean } = {}): string {
-  // A missing id stays a visible, unquoted placeholder; only real refs are quoted.
-  const ref = (id: string, placeholder: string) => (id ? shellQuote(id) : placeholder);
-  const parts = ['nova', 'diff', ref(runA, '<run-a>'), ref(runB, '<run-b>')];
-  if (opts.json) parts.push('--output-format', 'json');
-  return parts.join(' ');
+  return novaCommand('nova diff', {
+    args: [pathWord(runA, 'run-a'), pathWord(runB, 'run-b')],
+    options: [opts.json && ['--output-format', 'json']],
+  });
 }
 
 const VERDICT_WORDS: Record<Verdict, string> = {

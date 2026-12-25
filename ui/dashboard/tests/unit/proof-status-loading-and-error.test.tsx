@@ -99,12 +99,12 @@ describe('EvidenceDetail while verifying and after a failed request', () => {
     expect(await screen.findByText(/operator-trusted key/)).toBeInTheDocument();
   });
 
-  it('reads failed, not passed, when the verify request fails', async () => {
+  it('reads not verified, neither passed nor failed, when the verify request fails', async () => {
     vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
     vi.spyOn(api, 'verifyEvidence').mockRejectedValue(new Error('server error 500'));
     render(<EvidenceDetailPanel bundleId="b1" onBack={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /verify bundle/i }));
-    expect(await screen.findByText(/Verification error: server error 500/)).toHaveTextContent(/^✗/);
+    expect(await screen.findByText(/^Not verified: server error 500/)).not.toHaveTextContent(/✗|FAILED/);
     expectNoBundlePass();
   });
 

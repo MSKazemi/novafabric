@@ -15,7 +15,8 @@
  * - a modal dialog keeps Tab inside it and gives focus back on Escape;
  * - each screen has one h1 and a main landmark.
  *
- * Journeys: connect → open a run from the list → open an event in Events →
+ * Journeys: first run (connect → sample mode and back → copy the capture command);
+ * connect → open a run from the list → open an event in Events →
  * verify the seal in the Trust Center (Integrity) → compare two runs in Diff.
  *
  * No axe in this file: these checks read the browser's own focus state. The
@@ -24,7 +25,7 @@
  * `scripts/check-licenses.mjs`; it never ships in `dist/`).
  */
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { TOKEN, gotoDashboard, mockApi } from './fixtures/dashboard';
+import { RUNS_LIST, STATS, TOKEN, gotoDashboard, mockApi } from './fixtures/dashboard';
 import { expectVisibleStop, readFocus, tabTo } from './fixtures/keyboard';
 
 const RUN = 'run-001';
@@ -138,6 +139,55 @@ test('connect to the server with the keyboard only', async ({ page }) => {
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to main content' })).toBeFocused();
   expectVisibleStop(await readFocus(page), 'shell: skip link');
+});
+
+test('finish onboarding with the keyboard only: connect, sample mode, copy the capture command', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await mockApi(page, {
+    '/api/stats': { body: { ...STATS, run_count: 0, failed_run_count: 0, passed_run_count: 0 } },
+    '/api/runs': { body: { ...RUNS_LIST, runs: [], count: 0, total: 0 } },
+  });
+  await page.goto('/dashboard');
+  await expectPageStructure(page, /Connect to/, { shell: false });
+
+  // Connect.
+  await tabTo(page, page.getByRole('textbox', { name: 'Server URL' }), 'connect: Server URL');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type(new URL(page.url()).origin);
+  await tabTo(page, page.getByLabel('Session token'), 'connect: Session token');
+  await page.keyboard.type(TOKEN);
+  await page.keyboard.press('Enter');
+  const guide = page.getByTestId('onboarding-panel');
+  await expect(guide).toBeVisible();
+  await expectPageStructure(page, 'Home');
+
+  // Sample mode takes focus when it opens and gives it back when it closes.
+  const explore = guide.getByRole('button', { name: 'Explore sample data', exact: true });
+  await tabTo(page, explore, 'guide: Explore sample data');
+  await page.keyboard.press('Enter');
+  const sample = page.getByTestId('sample-mode');
+  await expectFocusInside(sample, 'sample mode');
+  const secondRun = sample.getByRole('button', { name: /sample-run-2/ });
+  await tabTo(page, secondRun, 'sample mode: second run');
+  await page.keyboard.press('Space');
+  await expect(secondRun).toHaveAttribute('aria-pressed', 'true');
+  await tabTo(page, sample.getByRole('button', { name: 'Leave sample mode', exact: true }), 'sample mode: leave', { back: true });
+  await page.keyboard.press('Enter');
+  await expect(explore).toBeFocused();
+  expectVisibleStop(await readFocus(page), 'guide: back on Explore sample data');
+
+  // Describe the workload, pick a level with the arrow keys, copy the command.
+  await tabTo(page, guide.getByLabel('Command to capture'), 'guide: Command to capture');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('python -m my_agent');
+  await tabTo(page, guide.getByRole('radio', { name: 'standard (default)' }), 'guide: capture level');
+  await page.keyboard.press('ArrowRight');
+  await expect(guide.getByRole('radio', { name: 'forensic' })).toBeChecked();
+  await tabTo(page, guide.getByRole('button', { name: 'Copy capture command' }), 'guide: Copy capture command');
+  await page.keyboard.press('Enter');
+  await expect(guide.getByRole('status').first()).toHaveText(/^Command copied/);
+  expect(await page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(`NOVA_CAPTURE_LEVEL=forensic nova capture --output-dir ${RUNS_LIST.capsule_dir} -- python -m my_agent`);
 });
 
 test('open a run from the list, then an event in Events, with the keyboard only', async ({ page }) => {

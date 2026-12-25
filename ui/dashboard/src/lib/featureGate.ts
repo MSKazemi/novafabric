@@ -62,7 +62,7 @@ export type CapabilityState =
   | { state: 'pending' }
   | { state: 'unknown' };
 
-/** The `nova serve` flag that mounts each flag-dependent capability (see FLAG_HINTS). */
+/** The `nova serve` flag that mounts each flag-dependent capability a view needs (see FLAG_HINTS). */
 export const ENABLE_FLAG: Readonly<Record<string, string>> = {
   topology: '--topology',
   topology_live: '--tv5',
@@ -368,24 +368,7 @@ export interface GatedFeature {
   route?: string;
 }
 
-/**
- * Tabs whose primary view reads one capability's route. A tab not listed here
- * is never gated (runs, home and the rest keep their own error handling).
- * The KG tab is gated inside KGTab: only its store panels need the route.
- */
-export const TAB_CAPABILITY: Readonly<Record<string, GatedFeature>> = {
-  analytics: { capability: 'analytics' },
-  dashboards: { capability: 'dashboards', cli: 'nova dashboard list' },
-  registry: { capability: 'registry', cli: 'nova list' },
-  lineage: { capability: 'lineage', cli: 'nova lineage export-graph' },
-  evidence: { capability: 'evidence' },
-  holds: { capability: 'holds', cli: 'nova hold list REGISTRY' },
-  reports: { capability: 'reports' },
-  incidents: { capability: 'incidents', cli: 'nova incident list' },
-  alerts: { capability: 'alerts' },
-};
-
-/** Gated surfaces that are not whole tabs. */
+/** Gated surfaces that are not whole tabs. A tab's own gate is in lib/tabRegistry.ts. */
 export const FEATURE_CAPABILITY = {
   knowledgeGraph: { capability: 'knowledge_graph', feature: 'Capsule Knowledge Graph store', cli: 'nova kg status' },
   liveTopology: { capability: 'topology', feature: 'Live topology' },
@@ -410,9 +393,7 @@ export const FEATURE_CAPABILITY = {
   holdPlace: { capability: 'holds', feature: 'Placing a legal hold', route: 'POST /api/holds' },
   holdRelease: { capability: 'holds', feature: 'Releasing a legal hold', route: 'POST /api/holds/{hold_id}/release' },
   // `runs` stands for the app factory that registers these next to GET /api/runs.
-  jwksFlush: { capability: 'runs', feature: 'Flushing the JWKS cache', route: 'POST /api/admin/flush-jwks-cache' },
   runsReindex: { capability: 'runs', feature: 'Reindexing the runs cache', route: 'POST /api/admin/reindex-runs' },
-  dbUpgrade: { capability: 'runs', feature: 'Upgrading the metadata database', route: 'POST /api/db/upgrade' },
   dbRebuild: {
     capability: 'runs',
     feature: 'Rebuilding the metadata database',
@@ -443,6 +424,11 @@ export const FEATURE_CAPABILITY = {
     feature: 'Re-ingesting all capsules into the KG',
     route: 'POST /api/kg/ingest-all',
   },
+  // Read a capsule's lineage, not the KG store: served by the app factory, like GET /api/runs.
+  // No `route`: they are POSTs of scope `read`, which every credential that sees the tab holds.
+  kgDetect: { capability: 'runs', feature: "Scanning a run's lineage for unusual edges" },
+  kgAttackPath: { capability: 'runs', feature: "Finding an attack path in a run's lineage" },
+  kgBlastRadius: { capability: 'runs', feature: "Tracing an entity through a run's lineage" },
   // SQLite, served without the KG store: gated on scope only, like the panels that hold them.
   kgAlias: { capability: 'runs', feature: 'Registering an alias', route: 'POST /api/kg/aliases' },
   kgReview: { capability: 'runs', feature: 'Reviewing an entity', route: 'POST /api/kg/entity-queue/{item_id}/approve' },

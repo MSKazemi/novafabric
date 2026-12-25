@@ -41,10 +41,24 @@ class CreateWorkspaceRequest(BaseModel):
     slug: str = Field(..., min_length=1, max_length=64, pattern=_SLUG_PATTERN)
     name: str = Field(..., min_length=1, max_length=256)
 
+    @field_validator("name")
+    @classmethod
+    def _name_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
 
 class MembershipRequest(BaseModel):
     principal: str = Field(..., min_length=1, max_length=256)
     role: str = Field(..., min_length=1, max_length=32)
+
+    @field_validator("principal")
+    @classmethod
+    def _principal_names_someone(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
     @field_validator("role")
     @classmethod
@@ -93,7 +107,9 @@ async def list_workspaces(
     org_id: str | None = None,
 ) -> dict[str, Any]:
     """List workspaces, optionally filtered by org (admin only)."""
-    rows = workspace_store.list_workspaces(org_id=org_id, db_path=db_path, limit=MAX_LIST_ROWS + 1)
+    rows = workspace_store.list_workspaces(
+        org_id=org_id, db_path=db_path, limit=MAX_LIST_ROWS + 1, for_display=True
+    )
     return {"workspaces": rows[:MAX_LIST_ROWS], "truncated": len(rows) > MAX_LIST_ROWS}
 
 

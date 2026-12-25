@@ -9,6 +9,7 @@ import { FEATURE_CAPABILITY, type GatedFeature } from '../../../../lib/featureGa
 import { isReplayAction, replayActionErrorText } from './replayOutcome';
 import type { RunAction } from './types';
 import { REPLAY_BOUNDARIES, boundarySentence } from '../../../replay/boundary';
+import { novaCommand, pathWord } from '../../../../lib/shell';
 
 /**
  * The route capability and CLI equivalent behind each run action (#283): the
@@ -56,6 +57,7 @@ export interface ActionMeta {
 
 export function buildActionMeta(actionTarget: { run: RunSummary; action: RunAction } | null): ActionMeta | null {
   if (!actionTarget) return null;
+  const capsule = pathWord(actionTarget.run.capsule_path);
   return {
     title: actionTarget.action === 'export' ? 'Export signed evidence bundle'
          : actionTarget.action === 'replay' ? 'Run forensic replay'
@@ -78,18 +80,24 @@ export function buildActionMeta(actionTarget: { run: RunSummary; action: RunActi
       ? `This permanently deletes capsule ${actionTarget.run.run_id} and cannot be undone. Refused while any legal hold is active, a WORM lock or NovaSeal seal protects it, a retention policy prohibits deletion or cannot be read, or it is inside a retention window.`
       : 'Re-run the secret scanner against this capsule and overwrite redaction-proof.json. Existing unsafe_skips are preserved.',
     cliEquivalent: actionTarget.action === 'export'
-      ? `nova export-evidence ${actionTarget.run.capsule_path} --output ~/.novafabric/evidence/${actionTarget.run.run_id}.zip --key ~/.novafabric/keys/signing_key.pem`
+      ? novaCommand('nova export-evidence', {
+          args: [capsule],
+          options: [
+            ['--output', pathWord(`~/.novafabric/evidence/${actionTarget.run.run_id}.zip`)],
+            ['--key', pathWord('~/.novafabric/keys/signing_key.pem')],
+          ],
+        })
       : actionTarget.action === 'replay'
-      ? `nova replay ${actionTarget.run.capsule_path} --mode forensic`
+      ? novaCommand('nova replay', { args: [capsule], options: [['--mode', 'forensic']] })
       : actionTarget.action === 'dry-run'
-      ? `nova replay ${actionTarget.run.capsule_path} --mode forensic --dry-run`
+      ? novaCommand('nova replay', { args: [capsule], options: [['--mode', 'forensic'], '--dry-run'] })
       : actionTarget.action === 'semantic'
-      ? `nova replay ${actionTarget.run.capsule_path} --mode semantic`
+      ? novaCommand('nova replay', { args: [capsule], options: [['--mode', 'semantic']] })
       : actionTarget.action === 'exact'
-      ? `nova replay ${actionTarget.run.capsule_path} --mode exact`
+      ? novaCommand('nova replay', { args: [capsule], options: [['--mode', 'exact']] })
       : actionTarget.action === 'delete'
-      ? `nova capsule delete ${actionTarget.run.run_id} --registry default`
-      : `nova redact ${actionTarget.run.capsule_path}`,
+      ? novaCommand('nova capsule delete', { args: [actionTarget.run.run_id], options: [['--registry', 'default']] })
+      : novaCommand('nova redact', { args: [capsule] }),
     confirmLabel: actionTarget.action === 'export' ? 'Export bundle'
                 : actionTarget.action === 'replay' ? 'Run forensic replay'
                 : actionTarget.action === 'dry-run' ? 'Run dry-run check'

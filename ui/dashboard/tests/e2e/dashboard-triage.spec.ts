@@ -83,7 +83,7 @@ test('a run of another tenant behind an alert is reported refused, never not-fou
   await panel.getByRole('link', { name: 'Open in the Run Explorer (unverified): Run run-001', exact: true }).click();
 
   await expect.poll(() => new URL(page.url()).searchParams.get('run')).toBe('run-001');
-  const refusal = page.getByRole('alert').filter({ hasText: 'Could not load run detail' });
+  const refusal = page.getByRole('alert').filter({ hasText: 'Refused: run detail' });
   await expect(refusal).toContainText('the server refused access to this run, so nothing from it is shown.');
   await expect(refusal).toContainText(REASON);
   await expect(page.getByText(/no run with this ID is in the store/)).toHaveCount(0);

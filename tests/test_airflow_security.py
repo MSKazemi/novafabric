@@ -13,7 +13,9 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
+import zipfile
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -36,6 +38,7 @@ from novafabric_airflow import (  # noqa: E402
 )
 
 from novafabric.evidence.merkle import capsule_root as nova_capsule_root  # noqa: E402
+from novafabric.evidence.signing import generate_keypair  # noqa: E402
 
 OPERATORS = "novafabric_airflow.operators"
 RUN_ID = "01MAHV03GR9WB4G9YZR1YXFRFF"
@@ -363,3 +366,105 @@ def test_an_uncaptured_command_with_tokens_logs_none_of_them(
     assert (outcome.exit_code, outcome.evidence) == (4, evidence.UNAVAILABLE)
     assert "running uncaptured" in caplog.text and PARAM not in caplog.text
     assert PARAM not in json.dumps(outcome.reference(ATTEMPT))
+
+
+# -- corrupted bundles and unsupported replay ----------------------------------
+
+
+def _captured(tmp_path: Path, nova: str, command: list[str]) -> tuple[Path, Path]:
+    """One attempt captured by the real ``nova``; the task check accepts its capsule."""
+    capsules, _ = _roots(tmp_path)
+    outcome = evidence.capture(command, str(capsules), ATTEMPT, nova=nova)
+    assert (outcome.exit_code, outcome.evidence) == (0, evidence.CAPTURED)
+    assert outcome.capsule_dir is not None
+    assert evidence.check(
+        outcome.reference(ATTEMPT), str(capsules), **TASK, nova=nova) == evidence.VALID
+    return capsules, Path(outcome.capsule_dir)
+
+
+def _run(*argv: str) -> tuple[int, str]:
+    done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=120)
+    said = done.stdout + done.stderr
+    assert "Traceback" not in said
+    return done.returncode, " ".join(said.split())
+
+
+def _rewrite(bundle: Path, change: str) -> None:
+    """Cut the bundle short, or write its ZIP again with a capsule file edited or dropped."""
+    if change == "truncated":
+        bundle.write_bytes(bundle.read_bytes()[: bundle.stat().st_size // 2])
+        return
+    if change == "not-a-zip":
+        bundle.write_bytes(b"not a zip")
+        return
+    with zipfile.ZipFile(bundle) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    (target,) = [name for name in members if name.endswith("outputs/stdout.txt")]
+    if change == "member-edited":
+        members[target] = members[target].replace(b"kept", b"made")
+    elif change == "member-removed":
+        del members[target]
+    with zipfile.ZipFile(bundle, "w") as sink:
+        for name, data in members.items():
+            sink.writestr(name, data)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("truncated", "not a readable ZIP"),
+        ("not-a-zip", "not a readable ZIP"),
+        ("member-edited", "outputs/stdout.txt differs from the digest"),
+        ("member-removed", "outputs/stdout.txt is listed in the signed members statement but"),
+    ],
+)
+def test_a_corrupted_evidence_bundle_of_an_attempt_does_not_verify(
+    tmp_path: Path, change: str, reason: str
+) -> None:
+    nova = _real_nova()
+    _, capsule = _captured(tmp_path, nova, [sys.executable, "-c", "print('kept')"])
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    private, public = generate_keypair(keys)
+    bundle = tmp_path / "evidence.zip"
+    code, said = _run(nova, "export-evidence", str(capsule), "--key", str(private),
+                      "--output", str(bundle))
+    assert code == 0, said
+    verify = (nova, "verify", "--public-key", str(public), str(bundle))
+    _rewrite(bundle, "repacked")  # writing the ZIP again is not what fails below
+    code, said = _run(*verify)
+    assert code == 0, said
+    _rewrite(bundle, change)
+    code, said = _run(*verify)
+    assert code == 1 and reason in said, said
+
+
+def test_an_attempt_that_replay_cannot_serve_is_refused_and_not_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nova = _real_nova()
+    # A model call recorded without its response: no surface of mocked replay can serve it.
+    monkeypatch.setenv("NOVAFABRIC_CAPTURE_WIRE_RESPONSES", "off")
+    runs = tmp_path / "runs"
+    program = (
+        "import httpx, sys\n"
+        "open(sys.argv[1], 'a').write('ran\\n')\n"
+        "answer = httpx.MockTransport(lambda request: httpx.Response(200, json={}))\n"
+        "httpx.Client(transport=answer).post(\n"
+        "    'http://127.0.0.1:11434/api/embed', json={'model': 'm', 'input': 'hi'})\n")
+    _, capsule = _captured(tmp_path, nova, [sys.executable, "-c", program, str(runs)])
+    for extra in ([], ["--dry-run"]):
+        code, said = _run(nova, "replay", str(capsule), "--mode", "mocked",
+                          "--output-dir", str(tmp_path / "replays"), *extra)
+        assert code == 1, said
+        assert "model call mocked replay cannot serve" in said, said
+    assert runs.read_text(encoding="utf-8") == "ran\n"
+
+
+def test_replay_of_a_shell_command_attempt_is_never_called_faithful(tmp_path: Path) -> None:
+    nova = _real_nova()
+    _, capsule = _captured(tmp_path, nova, ["/bin/sh", "-c", "echo kept"])
+    code, said = _run(nova, "replay", str(capsule), "--mode", "mocked", "--require-faithful",
+                      "--output-dir", str(tmp_path / "replays"))
+    assert code == 4, said
+    assert "not_compared" in said, said

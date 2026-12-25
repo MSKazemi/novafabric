@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from novafabric.serve.body_types import require_types
+from novafabric.serve.mutation_audit import mutation_recorder, named
 
 
 def build_maintenance_router(
@@ -37,7 +38,15 @@ def build_maintenance_router(
     """Build the maintenance safe-mutation router."""
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["maintenance"])
 
+    record_call = mutation_recorder(verify_token)
+
     @router.post("/api/admin/reindex-runs")
+    @record_call(
+        "reindex_runs",
+        lambda call: (named(call.get("body"), "prune"), ["nova", "ingest-capsule", "--all"]),
+        confirmed=True,
+        keep=("reindexed", "pruned"),
+    )
     async def reindex_runs(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         if body.get("confirmed") is not True:
             raise HTTPException(status_code=400, detail="reindex requires confirmed=true")

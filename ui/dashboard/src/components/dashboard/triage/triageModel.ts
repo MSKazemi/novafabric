@@ -22,8 +22,10 @@
  *    (and present in the generated command catalog; a unit test pins that).
  */
 import type { AlertRow, IncidentView } from '../../../lib/api';
-import { shellQuote } from '../../../lib/shell';
+import { novaCommand, pathWord, type CommandWord } from '../../../lib/shell';
 import { alertEvidenceRefs, failedRunId, type EvidenceRef } from './evidenceRefs';
+import { filingState } from './recordState';
+import { untilDeadline } from '../incidents/countdown';
 
 export interface TimelineEntry {
   /** ISO timestamp, or null when the record holds no time for this step. */
@@ -36,8 +38,8 @@ export interface SafeCommand {
   name: string;
   /** Flags used, e.g. `['--json']` — checked against the catalog. */
   flags: string[];
-  /** Full command line, shell-quoted; `capsuleDir` placeholders filled by `renderCommand`. */
-  template: string;
+  /** Full command line, shell-quoted, for the capsule directory `renderCommand` knows. */
+  line: (capsuleDir: CommandWord) => string;
   /** What it does, in words — including what it writes, if anything. */
   purpose: string;
   /** Run id whose capsule directory fills the placeholder, when the command needs one. */
@@ -72,10 +74,94 @@ export interface TriageModel {
   commands: SafeCommand[];
   /** Alerts: what the alert points to, as links or named missing ids (empty for incidents). */
   evidenceRefs: EvidenceRef[];
+  /** Incidents: the record and every reporting deadline, as `nova incident status` prints them. */
+  record: IncidentRecord | null;
 }
 
-/** Placeholder token replaced by a run's capsule directory once it is known. */
-export const CAPSULE_DIR_TOKEN = '{{capsule-dir}}';
+/** One line of an incident record. */
+export interface RecordField {
+  label: string;
+  value: string;
+  /** The value is a time, shown in the panel's time format. */
+  time?: true;
+  /** What an unset value means. */
+  note?: string;
+}
+
+/** One reporting deadline of an incident. */
+export interface RecordDeadline {
+  /** The obligation in words, for example `Art. 73(2) standard`. */
+  obligation: string;
+  /** The deadline as the server computed it (ISO time). */
+  due: string;
+  /** Where the deadline stands, in words: never a colour alone. */
+  state: string;
+  overdue: boolean;
+  /** The rule the deadline comes from, in the server's words. */
+  basis: string;
+}
+
+export interface IncidentRecord {
+  fields: RecordField[];
+  deadlines: RecordDeadline[];
+}
+
+/** The same note the command prints under its deadline table. */
+export const DEADLINE_NOTE = 'Note: deadlines are operational aids, not legal advice (ADR-0088).';
+
+const OBLIGATION_LABEL: Record<string, string> = {
+  art73_2_standard: 'Art. 73(2) standard',
+  art73_3_widespread_or_critical_infra: 'Art. 73(3) widespread or critical infrastructure',
+  art73_4_death: 'Art. 73(4) death',
+};
+
+/** An obligation in words; one this dashboard does not know keeps the server's own value. */
+export function obligationLabel(obligation: string): string {
+  return OBLIGATION_LABEL[obligation] ?? obligation;
+}
+
+/**
+ * Where one deadline stands. Only an open incident is counted against the clock: once it
+ * is reported or closed the deadline is no longer something to act on, so the state says
+ * what the record says about the report.
+ */
+function deadlineState(inc: IncidentView, due: string, nowMs: number): { state: string; overdue: boolean } {
+  if (inc.status === 'open') {
+    const { span, overdue } = untilDeadline(due, nowMs);
+    return { state: overdue ? `Overdue by ${span}` : `Due in ${span}`, overdue };
+  }
+  const filing = filingState(inc);
+  if (filing === 'filed') return { state: 'Report filed', overdue: false };
+  const prefix = inc.status === 'closed' ? 'Closed, ' : '';
+  const text = filing === 'not-marked' ? 'not marked reported' : 'filing unknown';
+  return { state: prefix ? `${prefix}${text}` : `${text[0].toUpperCase()}${text.slice(1)}`, overdue: false };
+}
+
+/** The record of one incident: the fields and the deadline table of `nova incident status`. */
+export function incidentRecord(inc: IncidentView, nowMs: number): IncidentRecord {
+  const runs = inc.run_ids ?? [];
+  return {
+    fields: [
+      { label: 'Id', value: inc.id },
+      { label: 'Title', value: inc.title },
+      { label: 'Classification', value: inc.classification },
+      { label: 'Severity', value: inc.severity },
+      { label: 'Status', value: inc.status },
+      { label: 'Occurred', value: inc.occurred_at, time: true },
+      inc.aware_at
+        ? { label: 'Aware', value: inc.aware_at, time: true }
+        : { label: 'Aware', value: 'Not set', note: 'The clock uses the time of occurrence.' },
+      { label: 'Linked runs', value: runs.length ? runs.join(', ') : 'None' },
+      { label: 'Attestation', value: inc.attestation_ref || 'None' },
+    ],
+    deadlines: (inc.deadlines ?? []).map((d) => ({
+      obligation: obligationLabel(d.obligation),
+      due: d.deadline,
+      basis: d.basis,
+      ...deadlineState(inc, d.deadline, nowMs),
+    })),
+  };
+}
 
 /** Shown wherever a claimed run id appears. */
 export const CLAIM_CAVEAT =
@@ -118,12 +204,11 @@ function divergenceSentence(fd: NonNullable<AlertRow['first_divergence']>): stri
 
 /** Commands for one linked run, by run id (capsule directory filled in later). */
 function runCommands(runId: string): SafeCommand[] {
-  const zip = shellQuote(`${runId}-evidence.zip`);
   return [
     {
       name: 'nova verify',
       flags: ['--json'],
-      template: `nova verify ${CAPSULE_DIR_TOKEN} --json`,
+      line: (dir) => novaCommand('nova verify', { args: [dir], options: ['--json'] }),
       purpose:
         `Re-check run ${runId}'s seal, timestamp and log inclusion. Reads only; if alerting is ` +
         'configured, a failed check raises a new alert.',
@@ -133,7 +218,10 @@ function runCommands(runId: string): SafeCommand[] {
       name: 'nova export-evidence',
       flags: ['--output', '--key'],
       // The CLI creates no key and refuses to export without one.
-      template: `nova export-evidence ${CAPSULE_DIR_TOKEN} --output ${zip} --key ~/.novafabric/keys/signing_key.pem`,
+      line: (dir) => novaCommand('nova export-evidence', {
+        args: [dir],
+        options: [['--output', `${runId}-evidence.zip`], ['--key', pathWord('~/.novafabric/keys/signing_key.pem')]],
+      }),
       purpose: `Write a new signed Evidence Bundle ZIP for run ${runId}. Changes nothing in the capsule.`,
       needsCapsuleDir: runId,
     },
@@ -144,16 +232,14 @@ function diffCommand(a: string, b: string): SafeCommand {
   return {
     name: 'nova diff',
     flags: ['--json'],
-    template: `nova diff ${shellQuote(a)} ${shellQuote(b)} --json`,
+    line: () => novaCommand('nova diff', { args: [a, b], options: ['--json'] }),
     purpose: `Compare runs ${a} and ${b}; the JSON names the first divergent step. Read-only.`,
   };
 }
 
-/** Fill a command template with a run's capsule directory, or a visible placeholder. */
+/** The command line for a run's capsule directory, or with a visible placeholder for it. */
 export function renderCommand(cmd: SafeCommand, capsuleDir: string | null): string {
-  if (!cmd.template.includes(CAPSULE_DIR_TOKEN)) return cmd.template;
-  const dir = capsuleDir ? shellQuote(capsuleDir) : `<capsule-dir-of-${cmd.needsCapsuleDir ?? 'run'}>`;
-  return cmd.template.split(CAPSULE_DIR_TOKEN).join(dir);
+  return cmd.line(pathWord(capsuleDir, `capsule-dir-of-${cmd.needsCapsuleDir ?? 'run'}`));
 }
 
 function unique(ids: Array<string | null | undefined>): string[] {
@@ -199,11 +285,11 @@ export function alertTriage(row: AlertRow): TriageModel {
 
   const commands: SafeCommand[] = [];
   if (isSeal) {
-    const target = capsuleDir ? shellQuote(capsuleDir) : `<capsule-dir-of-capsule:${capsuleId ?? 'unknown'}>`;
+    const target = pathWord(capsuleDir, `capsule-dir-of-capsule:${capsuleId ?? 'unknown'}`);
     commands.push({
       name: 'nova verify',
       flags: ['--json'],
-      template: `nova verify ${target} --json`,
+      line: () => novaCommand('nova verify', { args: [target], options: ['--json'] }),
       purpose:
         'Re-check the capsule that failed (the directory `nova verify` reported) — not the run its manifest ' +
         'names. Reads only; if alerting is configured, a failed check raises a new alert.',
@@ -212,7 +298,7 @@ export function alertTriage(row: AlertRow): TriageModel {
   commands.push({
     name: 'nova audit-log export',
     flags: ['--since'],
-    template: `nova audit-log export --since ${shellQuote(row.timestamp)}`,
+    line: () => novaCommand('nova audit-log export', { options: [['--since', row.timestamp]] }),
     purpose:
       "Print the hash-chained audit log from this alert's time onward (JSONL to stdout): delivery " +
       'records and other audited actions. Read-only.',
@@ -241,6 +327,7 @@ export function alertTriage(row: AlertRow): TriageModel {
     timeline,
     commands,
     evidenceRefs: alertEvidenceRefs(row, claimedId),
+    record: null,
   };
 }
 
@@ -282,7 +369,7 @@ export function incidentTriage(inc: IncidentView, nowMs: number = Date.now()): T
     {
       name: 'nova incident status',
       flags: [],
-      template: `nova incident status ${shellQuote(inc.id)}`,
+      line: () => novaCommand('nova incident status', { args: [inc.id] }),
       purpose: 'Show the full incident record and its deadline table. Read-only.',
     },
     ...runIds.flatMap(runCommands),
@@ -291,7 +378,7 @@ export function incidentTriage(inc: IncidentView, nowMs: number = Date.now()): T
   commands.push({
     name: 'nova incident export',
     flags: ['--format'],
-    template: `nova incident export ${shellQuote(inc.id)} --format aim`,
+    line: () => novaCommand('nova incident export', { args: [inc.id], options: [['--format', 'aim']] }),
     purpose:
       'Write an OECD AIM report JSON for this incident (incident-<id>-aim.json). If the incident is open, ' +
       'this also moves it to reported, which cannot be undone.',
@@ -314,5 +401,6 @@ export function incidentTriage(inc: IncidentView, nowMs: number = Date.now()): T
     timeline,
     commands,
     evidenceRefs: [],
+    record: incidentRecord(inc, nowMs),
   };
 }

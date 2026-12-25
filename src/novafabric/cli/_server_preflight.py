@@ -40,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from novafabric._token_env import UnusableTokenError, read_token_env
+from novafabric._token_env import UnusableTokenError, check_header_token, read_token_env
 from novafabric.cli._extras import install_command
 
 if TYPE_CHECKING:
@@ -773,9 +773,10 @@ def check_auth_token(cfg: ServerConfig) -> PreflightResult:
         )
 
     try:
-        env_token = read_token_env(TOKEN_ENV)
+        env_token = read_token_env(TOKEN_ENV, header=True)
     except UnusableTokenError as exc:
-        return _result("auth-token", "FAIL", str(exc), f"set {TOKEN_ENV} to a UTF-8 token")
+        fix = f"set {TOKEN_ENV} to printable ASCII on one line"
+        return _result("auth-token", "FAIL", str(exc), fix)
     token_file = _paths.server_token_path()
     if env_token:
         token, source = env_token, TOKEN_ENV
@@ -790,6 +791,15 @@ def check_auth_token(cfg: ServerConfig) -> PreflightResult:
                 f"chown {token_file} to the service user",
             )
         source = str(token_file)
+        try:
+            check_header_token(token, source)
+        except UnusableTokenError as exc:
+            return _result(
+                "auth-token",
+                "FAIL",
+                f"{exc}: the server will not start",
+                f"write the token your clients use into {token_file}, or delete it",
+            )
         if not token:
             return _result(
                 "auth-token",

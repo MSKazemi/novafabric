@@ -415,6 +415,13 @@ def revoke(fp: str) -> bool:
     return _revoke_where(lambda r: r.get("fingerprint") == fp) > 0
 
 
+def revoke_digest(token_digest: str) -> bool:
+    """Revoke the active record stored under *token_digest*. False if there is none."""
+    return _revoke_where(
+        lambda r: r.get("token_digest") == token_digest and not r.get("revoked")
+    ) > 0
+
+
 def revoke_label(label: str) -> int:
     """Revoke every active record issued under *label*; returns how many."""
     return _revoke_where(lambda r: r.get("label") == label and not r.get("revoked"))

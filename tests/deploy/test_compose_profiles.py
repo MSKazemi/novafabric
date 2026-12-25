@@ -128,28 +128,29 @@ def test_age_service_container_name_matches_convention() -> None:
 SRC = REPO_ROOT / "src" / "novafabric"
 
 
-def _read_by_code(name: str) -> bool:
-    """True when some source file reads *name* from the environment."""
+def _readers(name: str) -> set[str]:
+    """The source files that read *name* from the environment."""
     needles = (f'environ.get("{name}"', f'getenv("{name}"', f'environ["{name}"]')
-    return any(
-        needle in path.read_text(encoding="utf-8")
+    return {
+        path.relative_to(SRC).as_posix()
         for path in SRC.rglob("*.py")
-        for needle in needles
-    )
+        if any(needle in path.read_text(encoding="utf-8") for needle in needles)
+    }
 
 
-def test_nova_sets_no_janusgraph_url_since_no_code_reads_one() -> None:
-    # It was set with a comment saying the prod profile made JanusGraph active;
-    # nothing reads it, so it selected nothing (docs/lineage/migration-guide.md).
+def test_nova_sets_no_janusgraph_url_since_none_selects_a_backend() -> None:
+    # It was set with a comment saying the prod profile made JanusGraph active, but it
+    # selects nothing (docs/lineage/migration-guide.md): only a capsule delete or purge
+    # reads it, to report or remove the run. Another reader needs a look at the compose file.
     env = _load_compose()["services"]["nova"]["environment"]
     assert "NOVA_JANUSGRAPH_URL" not in env
-    assert not _read_by_code("NOVA_JANUSGRAPH_URL")
+    assert _readers("NOVA_JANUSGRAPH_URL") == {"retention/external.py"}
 
 
 def test_the_clickhouse_url_the_nova_service_sets_is_read_by_code() -> None:
     env = _load_compose()["services"]["nova"]["environment"]
     assert "NOVA_CLICKHOUSE_URL" in env
-    assert _read_by_code("NOVA_CLICKHOUSE_URL")
+    assert _readers("NOVA_CLICKHOUSE_URL")
 
 
 def test_the_compose_file_no_longer_promises_a_stub_or_janusgraph_fallback() -> None:

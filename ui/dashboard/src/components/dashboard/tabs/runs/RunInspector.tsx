@@ -41,6 +41,7 @@ import { useBeforeHistoryMove } from '../../../../lib/useUrlState';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
+import LoadError from '../../../ui/LoadError';
 import { shortId } from '../../../../lib/shortId';
 
 export interface SecretsState {
@@ -68,6 +69,8 @@ export interface RunInspectorProps {
   selected: RunSummary | null;
   capsule: FullCapsule | null;
   detailError: string | null;
+  /** The filtered list does not hold the run: `hidden` by the filter, or perhaps only `not-loaded`. */
+  outsideFilter?: 'hidden' | 'not-loaded' | null;
   runs: RunSummary[] | null;
   isDistributed: boolean;
   detailView: DetailView;
@@ -99,6 +102,7 @@ export default function RunInspector({
   selected,
   capsule,
   detailError,
+  outsideFilter = null,
   runs,
   isDistributed,
   detailView,
@@ -158,6 +162,18 @@ export default function RunInspector({
           <span aria-hidden="true">← </span>Back to runs
         </Button>
       )}
+      {selected && outsideFilter && (
+        <p
+          role="status"
+          data-testid="run-outside-filter"
+          className="mb-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3 text-xs text-[var(--color-text)]"
+        >
+          {outsideFilter === 'hidden'
+            ? 'The current filter hides this run in the list.'
+            : 'This run is not among the runs loaded with the current filter. The filter may hide it, or it may be further down.'}
+          {' '}The open run and its selected event stay as they are.
+        </p>
+      )}
       {!selected && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-12 text-center h-full flex items-center justify-center">
           <p className="text-sm text-[var(--color-text-muted)]">
@@ -167,10 +183,8 @@ export default function RunInspector({
       )}
       {selected && !capsule && !detailError && <Loading />}
       {selected && !capsule && detailError && (
-        <div role="alert" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-8 text-center h-full flex items-center justify-center">
-          <p className="text-sm text-[var(--color-text-muted)]">
-            Could not load run detail: {detailError}
-          </p>
+        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-8 text-center h-full flex items-center justify-center">
+          <LoadError what="run detail" error={detailError} />
         </div>
       )}
       {selected && capsule && (() => {
@@ -478,6 +492,7 @@ function ValidateDistributedBlock({
   async function runValidate() {
     setBusy(true);
     setErr(null);
+    setResult(null);
     try {
       const r = await api.validateDistributed(runId);
       setResult(r);

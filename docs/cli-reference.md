@@ -336,7 +336,7 @@ These commands write or print nothing and exit non-zero, with one `error:` line,
 | `cost estimate` | 1 | `model-calls.jsonl` |
 | `memory lineage`, `memory trace` | 2 | `memory_operations.jsonl` |
 | `energy report`, `energy verify` | 2 | `energy-receipts.jsonl` |
-| `eval export-inspect` | 2 | `scores.jsonl` or an Inspect import record |
+| `eval export-inspect` | 2 | `scores.jsonl`, an Inspect import record or an `.eval` import ledger |
 | `media list` | 2 | nothing |
 | `lineage import`, `lineage emit-openlineage` | 1 | nothing |
 | `comment add`, `provenance bind` | 2 | nothing |
@@ -775,7 +775,7 @@ patterns:
     transport: "http"
 ```
 
-Since ADR-0324 (**experimental**) a call to a registry host made outside an SDK call is also recorded with its response body and served by mocked replay from those bytes (generic wire; see [replay modes](architecture/replay-modes.md)), so adding a host here also makes it replayable. For such a call the model name (`gen_ai.response.model`; otherwise it mirrors the request), the token counts (`gen_ai.usage.*`, `nova.usage`) and the finish reason are read from the recorded response when it has the Anthropic Messages, OpenAI Chat Completions or Gemini `generateContent` shape, buffered or SSE (**experimental**; for Gemini also the JSON-array stream, without the finish reason); `nova cost estimate` prices those counts, using the requested model when the catalog has no entry for the reported one. A `gzip` or `deflate` stream is decompressed for the record and replayed as plain text, without `content-encoding`. Other shapes, a body that was not recorded (recording off; a `br` or `zstd` stream read over `httpx`) and counts the provider did not send (a stream without `stream_options.include_usage`, or abandoned before its end) are left out of `nova.usage`; the `gen_ai.usage.*` scalars, which every record must hold, stay 0. Gemini and Vertex requests name the model in the URL path, so `gen_ai.request.model` is read from there when the body has none. Gemini counts are copied as sent into `nova.usage`, where `output_tokens` is `candidatesTokenCount` and `reasoning_tokens` the thinking tokens; `gen_ai.usage.output_tokens` is their sum. `nova api-proxy` reads Gemini replies the same way. A user-override file **replaces** the vendored default — copy the entries you still want from the default before editing. To override per-invocation, set `NOVAFABRIC_URL_REGISTRY=/abs/path/to/registry.yaml`. Per RFC-0001 §"Adoption / migration plan," merge semantics for overrides are deferred to v0.6 with a dedicated ADR.
+Since ADR-0324 (**experimental**) a call to a registry host made outside an SDK call is also recorded with its response body and served by mocked replay from those bytes (generic wire; see [replay modes](architecture/replay-modes.md)), so adding a host here also makes it replayable. For such a call the model name (`gen_ai.response.model`; otherwise it mirrors the request), the token counts (`gen_ai.usage.*`, `nova.usage`) and the finish reason are read from the recorded response when it has the Anthropic Messages, OpenAI Chat Completions, Gemini `generateContent` or Gemini Interactions API shape, buffered or SSE (**experimental**; for `generateContent` also the JSON-array stream; no finish reason is read for Gemini); `nova cost estimate` prices those counts, using the requested model when the catalog has no entry for the reported one. A `gzip` or `deflate` stream is decompressed for the record and replayed as plain text, without `content-encoding`. Other shapes, a body that was not recorded (recording off; a `br` or `zstd` stream read over `httpx`) and counts the provider did not send (a stream without `stream_options.include_usage`, or abandoned before its end) are left out of `nova.usage`; the `gen_ai.usage.*` scalars, which every record must hold, stay 0. Gemini and Vertex requests name the model in the URL path, so `gen_ai.request.model` is read from there when the body has none. Gemini counts are copied as sent into `nova.usage`, where `output_tokens` is `candidatesTokenCount` and `reasoning_tokens` the thinking tokens; `gen_ai.usage.output_tokens` is their sum (for a reply that only thought, the thinking tokens, when the reply's total confirms it). A Gemini `GET` records no counts, so a background interaction, whose counts are only read back that way, has none. The reply to a Gemini or Vertex interaction cancel request records no counts either, because the API reference does not say whether its `usage` repeats what an earlier call already reported; the record says so under `extensions["io.novafabric.usage_not_recorded"]`. `nova api-proxy` reads Gemini replies the same way. A user-override file **replaces** the vendored default — copy the entries you still want from the default before editing. To override per-invocation, set `NOVAFABRIC_URL_REGISTRY=/abs/path/to/registry.yaml`. Per RFC-0001 §"Adoption / migration plan," merge semantics for overrides are deferred to v0.6 with a dedicated ADR.
 
 **MCP capture (v0.5).** Each `call_tool` invocation produces a `tool-calls.jsonl`
 record with `transport: "mcp"` and a complete `mcp` sub-object:
@@ -2780,8 +2780,9 @@ of its two counts has no `total_tokens` (works today).
   The authoritative answer, and slower.
 
 **The persistent index (ADR-0225).** Since the cache landed, a capsule is
-re-parsed only when it has actually changed, which is worth roughly **5×** on the
-scan (measured: 1841 ms → 375 ms at 10,000 capsules). Two things follow:
+re-parsed only when it has actually changed, which made the
+same query about **4.5×** faster at 10,000 small capsules (1601 ms → 357 ms) and 4.66× at 2,000
+([SLO catalog](slo.md), `query.persistent-index.speedup`, one 8-vCPU VM, 2026-12-25). Two things follow:
 
 - On a terminal, `nova query` shows "indexing N of M runs" on stderr while it adds new runs to its index.
 - `nova query` **writes to `$NOVAFABRIC_HOME/query-index.db`**. It is a command
@@ -4183,9 +4184,9 @@ Requires the `scale` extra (nats-py) and the `scale-kg` extra (kuzu):
 - `--batch-size` — max messages pulled per NATS fetch (default 500, `1` to `100000`)
 - `--fetch-timeout` — seconds per NATS fetch (default 1.0, at most `86400`)
 - `--flush-batch-size` — edges accumulated before a KuzuDB COPY flush (default
-  2,000 — measured by the maintainers (benchmark not published): the 10K-edges/second
-  write-throughput gate passes at this batch size and above, and falls short
-  below it)
+  2,000). The database write alone, without NATS: on one 8-vCPU VM (2026-12-25) batches of 500 stored
+  1180 edges/s and batches of 2,000 stored 1610 edges/s. Other sizes were not measured. Neither reaches our own objective of
+  10,000 edges/s ([SLO catalog](slo.md), `lineage.bulk-copy.throughput`)
 - `--flush-interval-s` — max seconds between flushes even below
   `--flush-batch-size` (default 15.0)
 
@@ -4380,7 +4381,8 @@ nova rebuild-metadata-db [--prefix TEXT] [--target-db PATH]
 (Before 2026-10-23 it was forwarded to the adapter — the in-memory `local` backend ignored it
 and the command printed "Done" with 0 capsules, a false success on a disaster-recovery path,
 while every real backend failed with a `TypeError`.) `POST /api/admin/rebuild-metadata-db`
-applies the same rule and answers `ok: false` for the `local` backend.
+applies the same rule and answers `ok: false` for the `local` backend. A request that names no
+`backend` (the dashboard's button) uses the server's `NOVA_OCS_BACKEND`.
 
 ```bash
 # Rebuild every tenant from an S3 Object Lock bucket
@@ -4652,6 +4654,10 @@ audit log: the capsule, the number of findings, the files that were redacted (th
 the count), the id of the proof that was replaced, and where a removed seal was moved. `completed` is
 `false` when the command stopped part way. When the log cannot take the entry, nothing is changed
 (exit `1`). When the log fails after the change, the record is printed (exit `1`): keep it.
+
+**Time.** A re-scan takes time in proportion to the size of the run and has no limit. Expect
+[1 to 6 seconds of CPU per MB](benchmarks.md#redacting-a-run-of-tiny-values) on a laptop, most when
+nearly every record holds a key.
 
 `--mark-unsafe-skip` cannot be combined with `--strategy-override` or `--review` (exit `1`,
 nothing changed): a re-scan issues new `finding_id`s.
@@ -7727,6 +7733,11 @@ A completed erasure's receipt and its `erasure.request` audit entry carry `dek_f
 a domain-separated SHA-256 of the destroyed key, never of the subject. `nova restore` uses it
 to destroy the same key again if a backup taken before the erasure brings it back.
 
+When `dek.db` also holds keys whose subject cannot be read, the readable key is destroyed all the same (exit 0), and stderr
+says how many of them stay: each may be a further key of this subject, for PII captured with `--pii-subject` that can then still be
+read. The receipt then has the number as `unreadable_keys`
+([what to do](ops/backup-restore.md#a-key-that-cannot-be-read)).
+
 Scope: single data subject. Requires DEK store at `$NOVAFABRIC_HOME/dek.db`.
 
 #### nova pii erasure-queue list
@@ -7753,16 +7764,22 @@ Options:
 - `--state {PENDING,COMPLETED,DEFERRED,FAILED,HELD}` — only requests in this state
 - `--limit N` — newest requests to show, `1`–`10000` (default `200`). When more match, the
   table says so and the JSON carries `"truncated": true`
-- `--json` — `{"queue": "present"|"absent", "path", "count", "truncated", "requests": [...]}`
+- `--json` — `{"queue": "present"|"absent", "path", "count", "truncated", "unreadable", "requests": [...]}`
+
+A request whose row is damaged is listed in the state `UNKNOWN`, with its id and the hash of its subject if these
+can still be read, and `null` for the rest. It may be in any state, so `--state` never leaves it out, and `--subject` does
+only when the row shows that it is of another subject. `unreadable` counts these rows, also those beyond `--limit`, and
+the exit code is `1`. A `COMPLETED` request whose receipt is missing, or does not match its hash, is such a row
+(an erasure concerns only PII captured with `--pii-subject`; [what to do](ops/backup-restore.md#an-erasure-request-that-cannot-be-read)).
 
 When a listed request is `COMPLETED` and a
 [store that is not cleared](#nova-capsule-delete-capsule-id) is configured or present, the
 output names it (`not_erased` in the JSON; experimental).
 
 Exit codes: `0` (listed, including no match, and when no queue exists — reported as
-`"queue": "absent"`, nothing created), `1` (`erasure.db` exists but is not a readable queue:
-not a SQLite database, no `erasure_requests` table, or a row that does not parse — never an
-empty list in its place), `2` (usage error).
+`"queue": "absent"`, nothing created), `1` (a request cannot be read: the others are listed; or
+`erasure.db` exists but is not a readable queue: not a SQLite database, or no `erasure_requests`
+table — never an empty list in its place), `2` (usage error).
 
 #### nova pii status \<capsule_id\>
 
@@ -7786,7 +7803,7 @@ Options:
 Per-subject `dek_state`:
 - `active` — a live DEK exists; ciphertext is still recoverable by the key holder
 - `erased` — no DEK exists (crypto-shredded via `nova pii erase`, or `dek.db` absent)
-- `unknown` — `dek.db` is present but `NOVA_PII_PEPPER` is not set, so manifest HMACs cannot be correlated; **or** `dek.db` holds live DEKs and none of them matches any subject of this capsule — the pepper may be wrong (rotated, mistyped, another deployment's), so absence of a match is not taken as erasure. Releases up to v0.107.0 reported `erased` here, an erasure confirmation for data that was still decryptable.
+- `unknown` — `dek.db` is present but `NOVA_PII_PEPPER` is not set, so manifest HMACs cannot be correlated; **or** `dek.db` holds live DEKs and none of them matches any subject of this capsule — the pepper may be wrong (rotated, mistyped, another deployment's), so absence of a match is not taken as erasure; **or** a row of `dek.db` is damaged (not UTF-8 text) and may be this subject's key. Releases up to v0.107.0 reported `erased` here, an erasure confirmation for data that was still decryptable.
 
 When a subject is `erased` and a
 [store that is not cleared](#nova-capsule-delete-capsule-id) is configured or present, the
@@ -9852,15 +9869,17 @@ every dataset clean. One list on its own, empty or not, is enough.
 > **Experimental — NF-024, [ADR-0108](./decisions.md).** Score-level bridge
 > between [Inspect AI](https://inspect.aisi.org.uk) (UK AISI) JSON eval logs and NovaFabric's
 > evidence-grade `scores.jsonl`. Pure stdlib JSON parsing against the documented Inspect log structure —
-> **no `inspect-ai` dependency**. The Solver-steps → span-tree import and byte-equal native round-trip
-> from the NF-024 spec remain *planned*.
+> **no `inspect-ai` dependency**. Import of `.eval` archives and the byte-equal round-trip are a
+> [library API](inspect-eval-logs.md) (experimental). The Solver-steps → span-tree import from the
+> NF-024 spec remains *planned*.
 
 ```bash
 # import an Inspect JSON eval log's scorer results into a capsule's score log
 nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
 
-# export a capsule's scores.jsonl as an Inspect-compatible JSON log
+# export a capsule (its scores, and its run if NovaFabric captured it) as an Inspect log
 nova eval export-inspect ./my-capsule --output inspect-log.json   # or stdout
+nova eval export-inspect ./my-capsule --output run.eval           # .eval archive
 ```
 
 **Sealed capsules** (works today): `import-inspect` writes nothing into a sealed capsule. Its
@@ -9919,8 +9938,15 @@ outcome, model and token usage ([mapping](inspect-eval-logs.md#a-run-novafabric-
 one per span subject, per-scorer aggregates under `results.scores` (booleans → `accuracy`, numerics → `mean`), and
 NovaFabric identities carried in score `metadata` under `dev.novafabric.*` keys. A capsule imported from
 Inspect restores the preserved task/model/run-id header; a capsule with no scores and no recorded outcome
-exports a valid empty log. **Exit codes:** `0` on success, `2` on a usage error (missing/invalid log, unsupported version,
-not a capsule directory).
+exports a valid empty log, with status `started`.
+
+An `--output` name ending `.eval` writes an [`.eval` archive](inspect-eval-logs.md#export) that Inspect's
+reader and viewer open; an existing file of that name is not replaced. What the log leaves out or does not
+know is [named](inspect-eval-logs.md#what-the-export-names-as-missing) on stderr and in the log's metadata.
+
+**Exit codes:** `0` on success, `2` on a usage error (missing/invalid log, unsupported version,
+not a capsule directory, an existing `.eval` output, a preserved archive or import ledger that cannot be
+used).
 
 ### nova eval offline (experimental)
 
@@ -11162,7 +11188,7 @@ or the environment to have them checked.
 | `database` | sqlite: the registry file's migration stamp; postgres: the DSN is reachable and the registry track is at head | the server would refuse to start (schema behind, ahead/foreign, or an empty Postgres), or Postgres is unreachable within 2 s |
 | `listen-port` | nothing accepts connections on the configured address | something does (a privileged port as non-root is WARN) |
 | `tls` | when `tls.enabled`: both files exist and are readable, the key is owner-only, the certificate is PEM and inside its validity window | any of those fails (expiry within 30 days is WARN; TLS off on a non-loopback host is WARN) |
-| `auth-token` | without OIDC: the pinned `NOVAFABRIC_SERVER_TOKEN` or the `.server-token` file | the token file is empty (the server writes a new token into it at the next start, so any copy of the old token stops working) |
+| `auth-token` | without OIDC: the pinned `NOVAFABRIC_SERVER_TOKEN` or the `.server-token` file | the token file is empty (the server writes a new token into it at the next start, so any copy of the old token stops working), or it holds a character no HTTP header can carry (the server will not start), or the variable holds one (the server will not start) |
 | `audit-log` | the hash-chained audit log is, or can be created, writable | it cannot be written |
 | `seal-key` | when NovaSeal is configured: the profile parses, the certificate is readable, a `local` key is readable and owner-only | any of those fails (not configured is SKIP; a KMS profile is not contacted) |
 
@@ -12563,14 +12589,15 @@ OCSF classes (API Activity 6003, Application Lifecycle 6002, Authentication
 3002) per a mapping table kept in the maintainers' internal design notes (not published); fields
 OCSF has no slot for are preserved verbatim under `unmapped` — no silent loss.
 
-These entries record a change to stored evidence or to a signing key (experimental). In `ocsf` format
-all three are API Activity (6003):
+These entries record a change to stored evidence or to a key (experimental). In `ocsf` format
+all of them are API Activity (6003):
 
 | `event_type` | Written when | OCSF activity |
 |---|---|---|
 | `capsule.rewrite` | files of a stored capsule are changed in place: `nova redact`, `nova migrate-schema`, `nova doctor --recover`, `nova validate --schemas --write`, and [the writers of `capsule.yaml`](#commands-that-rewrite-capsuleyaml). The details name the capsule's `run_id` when its manifest does | Update (3) |
 | `seal.ratchet.rotate` | a [signing-key ratchet](#nova-seal-ratchet-experimental-v0500-adr-0089) moves to its next epoch | Update (3) |
 | `run.index_delete_refused` | a delete is refused by a hold, a WORM lock, a seal or the retention window | Other (99) |
+| `restore.key_replay` | `nova restore` finds a key that an earlier crypto-shred or erasure names, and destroys it again or keeps it ([what it says](ops/backup-restore.md)) | Other (99) |
 
 Text that UTF-8 cannot hold, such as a file name with other bytes in it, is stored escaped in an entry
 (`outputs/\udcff.txt`). If the entry of a change that is already made cannot be written, the command
@@ -12730,7 +12757,7 @@ create`, for example) also exit `1`.
 | `NOVAFABRIC_CAPSULE_DIR` | `$NOVAFABRIC_HOME/capsules` | Capsule storage root; overrides the `NOVAFABRIC_HOME`-derived default for all commands |
 | `NOVA_OBJECT_STORE_BACKEND` | `local-wal` | **Display only:** the `backend_type` label `nova serve` reports in `GET /api/storage/stats`. It selects no backend. The object-store backend for `nova backup`/`nova restore`/`nova rebuild-metadata-db` is `--backend` / `NOVA_OCS_BACKEND`. |
 | `NOVA_OBJECT_STORE_PATH` | — | Display only: when set (or `NOVA_S3_BUCKET` is), `GET /api/storage/stats` reports the store as configured. It moves no data. |
-| `NOVA_OCS_BACKEND` | — | Object-store backend for `nova backup create --profile manifest`, `nova restore` and `nova rebuild-metadata-db`: `s3`, `minio` or `ceph_rgw`, which need `NOVA_S3_BUCKET` (`local` is the in-memory test adapter). Same as their `--backend` flag. `gcs` and `azure_blob` have no bucket or container setting yet, so these commands exit 1 for them. |
+| `NOVA_OCS_BACKEND` | — | Object-store backend for `nova backup create --profile manifest`, `nova restore` and `nova rebuild-metadata-db`: `s3`, `minio` or `ceph_rgw`, which need `NOVA_S3_BUCKET` (`local` is the in-memory test adapter). Same as their `--backend` flag. `nova serve` shows the manifest chain of this store and offers the metadata rebuild from it. `gcs` and `azure_blob` have no bucket or container setting yet, so these commands exit 1 for them. |
 | `NOVA_S3_BUCKET` | `nova-capsules` | S3 bucket for the `nova storage` commands and the `nova serve` storage views. The commands that take `NOVA_OCS_BACKEND` use it too, but with no default. Setting it, or `NOVA_S3_ENDPOINT_URL`, makes those paths use S3. |
 | `NOVA_S3_ENDPOINT_URL` | — | S3-compatible endpoint URL (e.g. `http://minio:9000` for MinIO). Defaults to AWS S3 when unset. |
 | `NOVAFABRIC_KG_WORKER_MAX_MB` | `4096` | **Works today, Linux only.** Most resident memory, in MiB, of a knowledge-graph worker of `nova serve` or of a purge; one that uses more is stopped ([the graph in `nova serve`](#the-graph-in-nova-serve-isolation-and-recovery)). At least `512`. A value that is not such a whole number is refused: `nova serve` does not start (exit 2), and a purge does not touch the graph and reports that it failed. |
@@ -12764,7 +12791,8 @@ create`, for example) also exit `1`.
 | `NOVAFABRIC_INFERENCE_SEED` | — | Inference-determinism contract: inference RNG seed (integer). |
 | `NOVAFABRIC_INFERENCE_DETERMINISTIC` | — | Inference-determinism contract: `1`/`true`/`yes`/`on` if the engine ran in a documented deterministic mode. |
 | `NOVAFABRIC_POSTGRES_DSN` | — | Postgres DSN for `nova server start` (with `--backend postgres`), `nova doctor --check-storage`, `nova migrate-to-postgres`, `nova db upgrade` (postgres) and — as the fallback after `NOVA_DSN` — `nova backup create`/`nova restore`. Environment only: a `postgres_dsn` key in `server.yaml` is ignored. |
-| `NOVA_DSN` | — | Postgres DSN for `nova backup create --profile pg` and `nova restore` only (checked before `NOVAFABRIC_POSTGRES_DSN`). The server does not read it. |
+| `NOVA_DSN` | — | Postgres DSN for `nova backup create --profile pg` and `nova restore` (checked before `NOVAFABRIC_POSTGRES_DSN`). The server does not read it as its backend. A capsule delete or purge names this database under `not_erased`, and removes the run's lineage from it when `NOVAFABRIC_PURGE_SHARED_LINEAGE=1` (experimental). |
+| `NOVAFABRIC_PURGE_SHARED_LINEAGE` | off | Experimental. `1` lets a capsule delete or purge remove the run's lineage from the databases in `NOVAFABRIC_POSTGRES_DSN` and `NOVA_DSN` and from the graph at `NOVA_JANUSGRAPH_URL` ([details](#nova-capsule-delete-capsule-id)). Any other value: they are only named under `not_erased`. |
 | `NOVAFABRIC_SERVER_HOST` | `127.0.0.1` | Bind address for `nova server start`. |
 | `NOVAFABRIC_SERVER_PORT` | `7433` | TCP port for `nova server start`. |
 | `NOVAFABRIC_SERVER_BACKEND` | `sqlite` | Storage backend for `nova server start`: `sqlite` or `postgres`. |
@@ -13179,8 +13207,9 @@ purged a second time after them. If that fails, each deleted item reports `error
 may still hold its run. No command removes one run afterwards: to clear it, move the graph files
 and `ingest_tracker.db` aside, run `nova kg init` and ingest the remaining capsules again.
 
-**PostgreSQL metadata store and KuzuDB lineage file** (experimental). Once the capsule is deleted
-for good, the same commands and routes also remove the run from these two. A failure or Ctrl-C
+**PostgreSQL metadata store and other lineage stores** (experimental). Once the capsule is deleted
+for good, the same commands and routes also remove the run from a PostgreSQL metadata store and
+from a KuzuDB, PostgreSQL or JanusGraph lineage store, as far as the settings allow. A failure or Ctrl-C
 there never brings the capsule back: the store is named under `not_erased` instead. After three
 failures in a row a store is not tried again in the same `retention apply` or bulk delete. Those
 two purge up to 20 deleted capsules together, and write the audit entries of the group after it: a
@@ -13191,16 +13220,22 @@ delete still answers 200: a capsule that was deleted without its entry reports `
 `audit_append_failed`, one that was therefore kept reports `audit_unavailable`, and the top-level
 `audit_errors` counts the entries that are missing, the batch's own summary entry included.
 
-- **Which runs go.** Both stores keep the run, and are named, when the capsule's manifest names
+- **Which runs go.** These stores keep the run, and are named, when the capsule's manifest names
   another run than its directory, and when another capsule in the same store has or may have the
   run id. They also keep it when, at that moment, any legal hold is active, a WORM lock names the
   run (any lock, when the manifest does not say which run it has), or the holds or locks cannot be
   read. All registries that this process can see count.
-- **Capsule stores that share these two are not compared.** NovaFabric keeps no list of your other
+- **Capsule stores that share these stores are not compared.** NovaFabric keeps no list of your other
   capsule stores, and the rows do not say which one they came from. Deleting the staging copy of a
   run therefore also removes the rows of a production copy in another capsule store, even one that
   is WORM-locked in a registry this process cannot see, and does not report it. Give each capsule
-  store its own metadata tenant and its own lineage file.
+  store its own metadata tenant and its own lineage store.
+- **`NOVAFABRIC_PURGE_SHARED_LINEAGE=1`** allows the removal from a PostgreSQL and a JanusGraph
+  lineage store. Without it, or with any other value, those two are not opened, stay named and the
+  command exits 4. Do not set it where you delete a staging copy and `NOVAFABRIC_POSTGRES_DSN`,
+  `NOVA_DSN` or `NOVA_JANUSGRAPH_URL` names the production store. Each run that these two stores are
+  asked to remove gets a `run.index_delete` entry in the chained audit log, with `scope:
+  shared_lineage` and the stores under `cleared` and `may_remain`.
 
 - **PostgreSQL metadata store** (`NOVAFABRIC_METADATA_BACKEND=postgres`). Set
   `NOVAFABRIC_METADATA_TENANT_ID` to the UUID of the tenant whose rows may be removed. The rows of
@@ -13218,16 +13253,36 @@ delete still answers 200: a capsule that was deleted without its entry reports `
   running consumer does), when KuzuDB is not installed or cannot open it, when it holds tables that
   NovaFabric did not write or the run has an edge of such a type, and when a file that a setting
   names is not on this host. Its free pages are not scrubbed. Events still in the NATS stream can add the run again.
+- **PostgreSQL registry or lineage store** (with the setting above; a `backend: postgres` server, a
+  `nova migrate-to-postgres` copy, or your own `PostgresLineageStore`), in the databases that
+  `NOVAFABRIC_POSTGRES_DSN` and `NOVA_DSN` name. The edges that the run recorded go from
+  `lineage_edges`, then the nodes in `lineage_nodes` that no edge uses, in one transaction for each
+  database. An edge that another run recorded stays, also when it names the run, and so does the node
+  of any other run. Writes to the two tables wait while the transaction runs. The tables have no
+  tenant column: the rows go whichever tenant the run belongs to. Connecting and lock waits are
+  bounded to 5 seconds, each statement to 15. The store stays named when either database is
+  unreachable or refuses, when the backend is `postgres` and `NOVAFABRIC_POSTGRES_DSN` is not set,
+  when row-level security is active on the tables, when the database also has such tables outside
+  the `search_path` or an Apache AGE lineage graph, and when an edge that stays at the run or at one
+  of its artifacts does not say which run recorded it, or its record names the run. When a database
+  also has `runs`, `capsules` or `signatures` tables with a `run_id` and is not the configured
+  metadata store, `postgresql-metadata-store` is named: those tables are not cleared.
+- **JanusGraph lineage store** (with the setting above), at `NOVA_JANUSGRAPH_URL`. The same edges go, then their vertices that
+  no edge uses. The vertices of other runs stay. The server commits each step by itself, so a failure
+  can leave a part removed; the store is then named. Pause imports into the graph while you delete:
+  one that runs at the same time can lose an edge. Without an index on `capsule_run_id` and `run_id`, which NovaFabric does not
+  create, each step reads the whole graph. All steps together are bounded to 30 seconds, so a large
+  graph without these indexes stays named. It also stays named when only
+  `NOVA_LINEAGE_BACKEND=janusgraph` is set, when the driver (`novafabric[janusgraph]`) is not
+  installed, when an edge at the run or at one of its artifacts does not say which run recorded it,
+  and when an edge stays that only the run itself records.
 
 **What is not erased** (experimental). This command and `nova retention apply` do not clear:
 
-- **A PostgreSQL metadata store or KuzuDB lineage file in the cases above.** Delete the run there
-  yourself.
-- **A PostgreSQL registry or lineage store** (a `backend: postgres` server, a
-  `nova migrate-to-postgres` copy, or your own `PostgresLineageStore`). Delete the run's rows
-  from `lineage_edges` and `lineage_nodes` yourself.
-- **Other non-SQLite lineage backends**: Apache AGE and JanusGraph. Remove the run there
-  yourself.
+- **A PostgreSQL metadata store, or a KuzuDB, PostgreSQL or JanusGraph lineage store, in the cases
+  above.** Delete the run there yourself.
+- **Apache AGE.** Its edges do not say which run recorded them, and no setting names its database.
+  Remove the run there yourself.
 - **NATS JetStream** (experimental). The lineage and evidence streams keep published events
   until the stream's own limits drop them, so purge or expire them on the NATS server.
 - **OpenLineage output** (experimental). Events appended to `OPENLINEAGE_FILE` or sent to
@@ -13251,7 +13306,7 @@ delete still answers 200: a capsule that was deleted without its entry reports `
   exports or bundles written to a path of your choice.
 
 When one of these is configured or present for the run, the command names it, records `not_erased` in the audit log
-and exits **4**: deleted, but the erasure is incomplete. Apart from the two stores above, none is
+and exits **4**: deleted, but the erasure is incomplete. Apart from the stores above, none is
 opened over the network, so a named store *may* hold the run's data. It is detected from:
 
 | Name under `not_erased` | Detected from |
@@ -13260,10 +13315,10 @@ opened over the network, so a named store *may* hold the run's data. It is detec
 | `local-search-index` | the same for the content-search index (`nova search`), which is also in the registry database: indexed text of the run may still be searchable |
 | `local-metadata-store` | the same in the local metadata database |
 | `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
-| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres`, unless the delete removed the run's rows; named even then when the capsule's manifest does not say which run it has. Not named does not mean that no other capsule store used the removed rows |
-| `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set |
+| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres`, unless the delete removed the run's rows; named even then when the capsule's manifest does not say which run it has. Also metadata tables that a lineage removal found in another database. Not named does not mean that no other capsule store used the removed rows |
+| `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set, unless the delete cleared the run from every database they name. Not named does not mean that no other capsule store used the removed rows |
 | `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set, unless the delete cleared the run from the file. Not named does not mean that no other capsule store used the removed rows |
-| `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set |
+| `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set, unless the delete cleared the run from the graph. Not named does not mean that no other capsule store used the removed rows |
 | `non-sqlite-lineage` | any other value of `NOVA_LINEAGE_BACKEND` except `sqlite` |
 | `nats-jetstream` | `NOVA_NATS_URL`, `NOVA_NATS_STREAM` or `NOVAFABRIC_SPOOL_STREAM` set |
 | `openlineage-file` | `OPENLINEAGE_FILE` set |
@@ -13501,16 +13556,31 @@ dashboard show the stored token, which can no longer be opened. Know before you 
 - The DEK is **per subject, not per capsule**: destroying it makes the subject's PII
   unreadable in *every* capsule captured with that `--pii-subject`. So `apply` destroys it
   only when **every** capsule carrying the subject is itself due for crypto-shred in the same
-  sweep. If any sibling is WORM-locked, legal-held, not yet due, or under no crypto-shred
-  binding, the due capsule is `skipped` with reason `subject_in_retained_capsule: <ids>` and
+  sweep. If any sibling is WORM-locked, legal-held, not yet due, under no crypto-shred
+  binding, or names the subject but has an unusable `redaction_manifest.json`, the due capsule is
+  `skipped` with reason `subject_in_retained_capsule: <ids>` (the first 20, then `… and N more`) and
   the key is kept. When all are due, the first records `applied` and the rest
   `already_shredded` with its receipt. Releases up to v0.107.0 shredded anyway, erasing a
   WORM-held capsule's PII the same plan reported as held.
-- `apply` needs `NOVA_PII_PEPPER` in its environment (for example in the cron job). Without
+- `apply` needs `NOVA_PII_PEPPER` in its environment (for example in the cron job) for capsules captured with
+  `--pii-subject`. Without
   it the item is recorded `skipped` (`pii_pepper_unavailable`) and no key is touched. If no
   live DEK matches — a different pepper or `dek.db`, or a subject already erased with
-  `nova pii erase` — it is `skipped` (`pii_subject_unresolved`); a capsule this sweep already
-  shredded records `applied` (`already_shredded`).
+  `nova pii erase` — it is `skipped` (`pii_subject_unresolved`); a capsule that a sweep already
+  shredded records `applied` (`already_shredded`), when there is a readable receipt of that capsule **and of the
+  subject it names**. A row of `dek.db` whose subject, tenant or time cannot be read may be a key of any subject: while there
+  is one, every such item is `error` and the command exits 1; `plan` and `--dry-run` warn on stderr, with the number
+  in `unknown_subjects.unreadable_keys` of the JSON
+  ([repair the row](ops/backup-restore.md#a-key-that-cannot-be-read)). Without the pepper, a capsule that names its subject
+  by `metadata.pii_subject_id` is `skipped` the same way while it or any other capsule
+  names one by HMAC: the two cannot be compared. `plan` and `apply` then name the variable on stderr;
+  the exit code does not change.
+- **A capsule of more than one subject is never shredded** (`skipped`, `several_pii_subjects`), also when it names
+  one by `metadata.pii_subject_id` and another by HMAC (an HMAC made with another pepper counts as another
+  subject). It keeps the keys of its subjects for their other capsules too. An item has one receipt, and a restore could repeat the
+  shred of one subject only. `nova capture --pii-subject` records one subject per capsule, so this
+  concerns manifests written by other tools: use [`nova pii erase`](#nova-pii-erase-subject_id) for each
+  subject.
 - **Keep one `NOVA_PII_PEPPER` for as long as the capsules are kept.** `apply` compares subjects by
   their HMAC under the current pepper. After a change it does not see that a capsule captured
   before belongs to the same subject, and may destroy a key that capsule still needs. See
@@ -13518,11 +13588,11 @@ dashboard show the stored token, which can no longer be opened. Know before you 
 - **Unknown subjects fail closed.** "Cannot read which subjects" is never treated as "no
   subject" (subjects, and their keys, exist only in capsules captured with `--pii-subject`). A capsule whose `redaction_manifest.json` is present but unusable (a symbolic
   link, a FIFO or device, over 32 MiB, not UTF-8, not JSON, not `{"entries": [...]}`, or with an
-  `envelope` entry that names no subject) is
+  entry that is not marked `mask` and names no subject) is
   recorded `skipped` with reason `redaction_manifest_unreadable`. No key is destroyed and
   no erasure is claimed, even when the manifest also names `metadata.pii_subject_id`.
   When the capsule directory holds a capsule whose `capsule.json`/`capsule.yaml` cannot be
-  read, a directory the command may not enter (the file system's own `lost+found` aside), a
+  read, a directory the command may not enter (see `lost+found` below), a
   directory with a `redaction_manifest.json` but no capsule manifest (a capture that stopped),
   or a sibling that is not due for crypto-shred and has an unusable
   `redaction_manifest.json`, every crypto-shred that would destroy a key in that sweep is
@@ -13532,12 +13602,45 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   the first 20 capsules, then
   `… and N more`; `--json` lists every one under `unknown_subjects`. Repair or remove the
   named capsules and re-run. A directory that a stopped capture left has no manifest, so
-  `nova capsule delete` does not find it: when no capture is still writing to it, move it away or
+  `nova capsule delete` refuses it: when no capture is still writing to it, move it away or
   delete it by hand. `plan`, `apply --dry-run` and `status` show the same
   refusals, from the same check. Other actions are unaffected,
   and the unreadable capsules are never acted on. Releases up to v0.110.0 recorded the first
   case as `applied` / `no_dek` while the key stayed live, and in the second case could
   destroy a key that a WORM-locked or held sibling still needed.
+- **What the check for other capsules covers.** Every directory directly in the swept capsule
+  directory: capsules in either manifest format, also those the policy does not act on, and the ones
+  listed above that cannot be read. After you confirm (or at once with `--yes`), `apply` reads the policy,
+  the holds, the locks and the capsules again and makes the whole plan a second time. A crypto-shred
+  is done only when it is due in both plans; one that is not any more is `skipped`, with the reason
+  the second plan gives or `no_longer_due`, and that capsule keeps its subject's key. So does a
+  capsule that arrived meanwhile, or that is due only in the second plan. When a capsule is gone or
+  has changed, also one that could not be read before, no key is destroyed in that run
+  (`inventory_incomplete`): run the command again. When the policy, the locks or the holds cannot be
+  read the second time, the command stops with exit code 1 and nothing is applied. Right before a
+  key is destroyed, three things are read once more: the legal holds, and the WORM locks on the capsule,
+  on the subject's other capsules and on due capsules whose `redaction_manifest.json` is unusable, both
+  in **every** registry; and the capsules that have arrived in the directory since the second plan. One
+  that carries the subject keeps the key, and so does one whose subjects cannot be read. When a crypto-shred is `skipped`, `deferred` or fails, the key is kept for the
+  rest of that run, also when the reason ends meanwhile; the next run judges it anew. Such a record says
+  that this run destroyed no key for the capsule, not that a key exists: an earlier run or `nova pii erase`
+  may have destroyed it.
+- **What is not read again after the second plan.** The policy (a longer window, `legal_hold: true`, a
+  binding that was disabled), new seals, and what is in the capsules that it had read. A change made to one of these
+  while the sweep is running counts from the next run on. To stop a sweep that is running, place a
+  legal hold.
+- **What it does not cover.** The key in `$NOVAFABRIC_HOME/dek.db` serves every capsule store of
+  that home, and these are **not** looked at: capsules in another store (another `--capsule-dir`,
+  `$NOVAFABRIC_HOME/runs`), capsules deeper than one folder, copies and exports. A capture folder that
+  has neither a capsule manifest nor a `redaction_manifest.json` yet is not seen either: a capture that
+  has only just started does not keep the key. One captured under another `NOVA_PII_PEPPER` is read
+  but not recognised. If such a capsule holds the subject, its encrypted text can no longer be read.
+  When a crypto-shred is due, `plan` and `apply` name the first two on stderr, `apply` before the
+  question.
+- `lost+found` is passed over only when it is the file system's own: closed to the command, owned by
+  root, and in the root of a mounted file system. Any other directory of that name counts like the
+  rest. In a container with a user namespace root can show as another user; the directory then blocks,
+  so use a folder below the mount as the capsule directory.
 - A capsule captured without `--pii-subject` has no subject: it records `applied` with
   reason `no_dek` and no key is destroyed. A truly absent `redaction_manifest.json` means
   no subject. Only PII captured with `--pii-subject` is
@@ -13551,10 +13654,13 @@ in `capsule.json`; the top-level field `nova capture` writes in `capsule.yaml`),
 capture capsules by `age`, `deployment_environment` or `asset`.
 
 Safety invariants (fixed, not configurable): a **WORM/legal hold always wins**
-— a WORM-retained capsule is never purged or shredded before its `locked_until`
-(recorded `skipped: worm_hold`), and an active legal hold on the registry — placed with
-`nova hold` **or** through `POST /api/holds`, read from the shared hold store — holds every
-item (`legal_hold_active`), and a hold on **any** registry holds every `purge`; `purge` is refused under
+— a sweep never purges or shreds a WORM-retained capsule before its `locked_until`, whichever
+registry's `worm.db` has the lock (recorded `skipped: worm_hold`), and an active legal hold on the
+registry — placed with `nova hold` **or** through `POST /api/holds`, read from the shared hold store —
+holds every item (`legal_hold_active`), and a hold on **any** registry holds every `purge` and
+`crypto-shred` (`expire-metadata`, which erases nothing, looks only at the registry it is run for;
+[`nova pii erase`](#nova-pii-erase-subject_id) and the erasure queue honour legal holds but do not read
+WORM locks); `purge` is refused under
 `deletion_mode: prohibited`; a `purge` of a capsule younger than the policy's `retention_days`
 (the longest of the copies found) is held (`retention_window`), as `nova capsule delete` refuses
 it; any matching binding with `legal_hold: true` holds the item, whatever its order or window; a
@@ -13562,8 +13668,8 @@ purge removes the capsule's runs-cache, content-search, lineage, local metadata-
 query-cache rows before its files (if that fails, the capsule is kept and recorded `error`), then
 runs `VACUUM` once on those SQLite databases so deleted text does not stay on free pages (time and
 free disk grow with their size; a database that cannot be scrubbed is named on stderr; a
-PostgreSQL metadata store and a KuzuDB lineage file are cleared under conditions, and other
-non-SQLite lineage backends are not, see
+PostgreSQL metadata store and a KuzuDB, PostgreSQL or JanusGraph lineage store are cleared under
+conditions, and Apache AGE is not, see
 [what is not erased](#nova-capsule-delete-capsule-id), and with one left uncleared
 `apply` adds `not_erased` to each purge record and exits 4; `nova capsule
 delete` and the server delete routes remove the same rows); they also remove the run from the
@@ -13580,9 +13686,11 @@ writes no audit records, and uses the identical due-computation code path as
 `apply`. Capture capsules (`capsule.yaml`) that `apply` will not act on are listed in a
 separate table (and under `capture_capsules.excluded` with `--json`).
 A crypto-shred that `apply` would refuse because a capsule's subjects (which exist only in
-capsules captured with `--pii-subject`) are unknown is shown
-`skipped` with `apply`'s reason (`redaction_manifest_unreadable` or
-`inventory_incomplete: <capsules>`), not as due. A preview cannot resolve subjects without
+capsules captured with `--pii-subject`) are unknown, or because a capsule that stays needs the key, is
+shown `skipped` with `apply`'s reason (`redaction_manifest_unreadable`,
+`several_pii_subjects`, `inventory_incomplete: <capsules>` or `subject_in_retained_capsule: <capsules>`),
+not as due. When one manifest names the subject by `metadata.pii_subject_id` and another only by its HMAC,
+both need `NOVA_PII_PEPPER` to match them (`pii_pepper_unavailable`). A preview cannot resolve subjects without
 `dek.db`, so a refused item that `apply` would record `pii_pepper_unavailable`,
 `pii_subject_unresolved` or `already_shredded` is shown with the inventory reason instead;
 either way no key is destroyed. `--json` adds `unknown_subjects`: every capsule that could
@@ -13619,11 +13727,37 @@ in any other way, the item is `skipped` (`hold_check_failed`). A `crypto-shred` 
 refuses under a hold is recorded `skipped` (`legal_hold_active`), never `applied`, so a later
 `nova restore` does not replay it.
 
+**A `crypto-shred` looks at every registry too** (experimental). The key serves capsules that belong to
+no registry, so a WORM lock or legal hold of **any** registry stops it (`worm_hold`,
+`legal_hold_active: <ids>`), with `--worm-db` as well. Another registry's `worm.db` that cannot be read
+skips each crypto-shred (`worm_state_unavailable: …`); the other actions go on. `plan`, `--dry-run`
+and `status` show the same.
+
+**A key that `crypto-shred` destroys is noted in `dek.db` itself** (experimental), in the same database
+transaction that deletes it. The note holds the receipt, which names the subject. The run then writes
+`evidence/erasure/<run>.receipt.json` (mode 0600) and the audit entry, and drops the note. If it is killed
+before that, or the audit log takes no entry, the next `nova retention apply` of **any** registry writes
+both, also when the capsule is locked or gone or nothing is due, and says so on stderr (not in
+`--json`). A receipt written that late is `evidence/erasure/shred.<record_id>.receipt.json`. So is
+one whose usual name cannot be written, or already holds anything but a receipt of the same subject (the
+directory name was used again): what is there stays. If only the receipt cannot be written, the record is
+`applied`, because the key is gone, with
+reason `receipt_not_written: <path>: <error>`, and the command exits 1; the next `apply` writes the receipt,
+and until then a restore of an older backup fails. A symbolic link at the receipt's path is never followed:
+a due capsule there is recorded `error` (`backend_error`) and its key is kept; remove the link. A note that cannot be used (a damaged row) no longer
+says whose key it was: every `apply` then names its `record_id` and exits 1 until you repair the row in
+the table `unrecorded_erasures`, or delete it because you know whose key it was and have erased it in every
+backup. When no shred is due and `dek.db` cannot be read, `apply` warns on stderr and goes on; the exit
+code does not change. The limit: from the kill until that next `apply`, no
+audit entry says that the key is gone, and if `dek.db` is lost or replaced by an older copy meanwhile, none
+ever will. So run `apply` again before you restore. Two runs at the same moment can record one shred twice,
+with the same `record_id`.
+
 Every check keys on the capsule **directory name**, which is the item id in the output and
 the audit log. A capsule whose manifest `run_id` names another run is never acted on
 (`skipped`, `identity_mismatch: …`): the WORM lock lookup and the deletion would otherwise
 disagree about which capsule it is. A capsule whose manifest has no `run_id` is `skipped`
-(`worm_hold: …`, with what to repair) by every action while any WORM lock that the command
+(`worm_hold: …`, with what to repair) by every action while any WORM lock that the action
 reads is active, because the lock may be on it (experimental). A `purge` skips a NovaSeal-sealed capsule (one with a
 `.seal/` directory, the same check `nova capsule delete` makes) with reason
 `sealed_capsule`, re-checked right before the deletion. With `--include-sealed` it is
@@ -13677,7 +13811,8 @@ Options:
   legacy `./.novafabric/registries/<registry>/worm.db` (read with a warning) and the swept
   capsule base's `../registries/<registry>/worm.db`; a lock in any of them holds, and one
   that cannot be read refuses the sweep — see
-  [where the per-registry files are read](#retention-scheduler-adr-0134)). A `--worm-db`
+  [where the per-registry files are read](#retention-scheduler-adr-0134)). A `purge` and a
+  `crypto-shred` also honour the locks of every other registry, with or without `--worm-db`. A `--worm-db`
   path that does not exist refuses with `worm_state_unavailable`
 - `--action NAME` — only consider bindings with this action
 - `--limit N` — bound the number of applied actions per pass (the rest carries over)
@@ -13694,7 +13829,8 @@ Read-only: per binding, how many items are due now, how many are held
 `include_capture_capsules: true`, an `excluded` column (`excluded_capture_capsules` in
 `--json`, plus top-level `include_capture_capsules` and `capture_capsules_enumerated`) counts
 the capture capsules each binding matches that `apply` will not touch. When a due
-crypto-shred would be refused because a capsule's subjects are unknown, a `refused` column
+crypto-shred would be refused because a capsule's subjects are unknown, or because a capsule that
+stays needs the key, a `refused` column
 (`due_now_refused` in `--json`) counts those items within `due now`; `--json` also carries
 `unknown_subjects`, as for `plan`.
 
@@ -13814,7 +13950,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--max-diff-manifest-bytes N` | none on a local server, `4000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES`) | Largest `capsule.yaml` or `env.lock` that `GET /api/diff` and `GET /api/runs/{id}` read; larger is a 413. |
 | `--new-link` | off | Print a new single-use dashboard link for the server already running on `--port` (with `--topology`, a topology link too), then exit; nothing is started. A link works once, within 10 minutes. Run it with the server's `NOVAFABRIC_HOME`, as the same user; it exits `1` when nothing listens on the port or no server has used that home (**experimental**). |
 | `--scope read\|operate` | unset: the link holds `admin` | With `--new-link` only (else exit `2`): issue a token of that scope and make the link stand for it; the token's fingerprint is printed, and revoking it ends the session ([API reference](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie), **experimental**). |
-| `--end-sessions` | off | End every dashboard session and unused link of the server that uses this `NOVAFABRIC_HOME`, without restarting it, and revoke the `dashboard-link` tokens of scoped links and the `topology-viewer` tokens, then exit. Other tokens stay valid, and an event stream or WebSocket already open on the server token stays open. Exits `1` when no server has used that home; not with `--new-link` (exit `2`) (**experimental**). |
+| `--end-sessions` | off | End every dashboard session and unused link of the server that uses this `NOVAFABRIC_HOME`, without restarting it, and revoke the `dashboard-link` tokens of scoped links and the `topology-viewer` tokens, then exit. The event streams and WebSockets those sessions opened are closed within 15 seconds (`NOVA_SERVE_STREAM_RECHECK_SECONDS`). Other tokens stay valid, and a stream opened with a token and no session stays open. Exits `1` when no server has used that home; not with `--new-link` (exit `2`) (**experimental**). |
 | `FORWARDED_ALLOW_IPS` (environment) | unset: no proxy is trusted | Addresses of the reverse proxies whose `X-Forwarded-Proto` / `X-Forwarded-For` `nova serve` believes. A TLS proxy on the same host needs `127.0.0.1`, or the session cookie is not marked `Secure` and redirects use `http`. |
 | `--allowed-host NAME` | none (env `NOVAFABRIC_SERVE_ALLOWED_HOSTS`, comma-separated) | Also answer requests whose `Host` header is this name or IP address; repeatable ([Allowed hosts](#allowed-hosts), **experimental**). |
 | `NOVAFABRIC_SERVE_DEV_CORS` (environment) | off | Allow a development dashboard on another loopback port to call this server ([development CORS](api-reference.md#cross-origin-dashboards-development-cors), **experimental**). |
@@ -13897,6 +14033,7 @@ make serve-topology-only
 | Flag | Default | Purpose |
 |---|---|---|
 | `--topology` | off | Enable topology endpoints + SPA. Automatically implies `--tv5`. Requires `--experimental`. |
+| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): twelve commands that only read, such as `nova label list` and `nova prompt history`. See [the API reference](api-reference.md#console-read-operations-experimental). |
 | `--topology-louvain-resolution FLOAT` | `1.0` (env `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution for the topology view: lower merges into fewer, larger clusters; higher splits further. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — material that is missing, unreadable, not PEM, encrypted or not a pair refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
 

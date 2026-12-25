@@ -1,3 +1,4 @@
+import { loadFailureHeadline } from '../../lib/loadFailure';
 import type { Suggestions } from '../../lib/useSuggestions';
 import Button from './primitives/Button';
 
@@ -20,7 +21,7 @@ export function LoadFailedNotice({ what, effect, error, retrying = false, onRetr
       className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--color-text-muted)]"
     >
       <span>
-        <span className="text-[var(--color-status-failure)]">Could not load {what}</span> ({error}). {effect}
+        <span className="text-[var(--color-status-failure)]">{loadFailureHeadline(what, error)}</span> ({error}). {effect}
       </span>
       <Button size="sm" pending={retrying} onClick={onRetry} aria-label={`Retry loading ${what}`}>Retry</Button>
     </div>

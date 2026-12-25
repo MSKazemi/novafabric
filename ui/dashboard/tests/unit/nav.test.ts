@@ -1,10 +1,10 @@
 /**
  * Navigation invariants — the JS mirror of the Python parity guard
  * (tests/serve/test_command_parity_classification.py), so a breaking change
- * to Sidebar navigation fails locally in vitest before it fails in CI.
+ * to the tab registry fails locally in vitest before it fails in CI.
  */
 import { describe, expect, it } from 'vitest';
-import { ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_SHORTCUT, type Tab } from '@/components/dashboard/Sidebar';
+import { ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_CAPABILITY, TAB_REGISTRY, TAB_SHORTCUT } from '@/lib/tabRegistry';
 import parity from '@/components/dashboard/commands/commandParity.json';
 
 describe('navigation invariants', () => {
@@ -52,11 +52,31 @@ describe('navigation invariants', () => {
     expect(new Set(labels).size).toBe(labels.length);
     for (const label of labels) expect(label.length).toBeGreaterThan(0);
   });
+});
 
-  it('the Tab union stays assignable from ALL_TABS (compile-time exhaustiveness)', () => {
-    // If a tab id were removed from the union but left in NAV_GROUPS (or vice
-    // versa) this file stops compiling — tsc is part of `npm run lint`.
-    const witness: readonly Tab[] = ALL_TABS;
-    expect(witness.length).toBeGreaterThan(0);
+describe('what the registry adds to each view', () => {
+  it('its place in the planned five destinations', () => {
+    const places = Object.groupBy(TAB_REGISTRY, (t) => t.destination);
+    expect(Object.fromEntries(Object.entries(places).map(([d, tabs]) => [d, tabs.map((t) => t.id).sort()]))).toEqual({
+      'Overview': ['analytics', 'cost', 'dashboards', 'home'],
+      'Investigate': ['diff', 'eval', 'lineage', 'runs'],
+      'Evidence & Trust': ['audit', 'compliance', 'evidence', 'export', 'governance', 'holds', 'policy', 'reports', 'risk', 'seal'],
+      'Operations': ['admin', 'alerts', 'capture', 'incidents', 'infra', 'ops', 'storage'],
+      'Advanced Tools': ['commands', 'kg', 'registry', 'schema', 'spine'],
+    });
+  });
+
+  it('the capability its main read needs, for these views and no other', () => {
+    expect(TAB_CAPABILITY).toEqual({
+      analytics: { capability: 'analytics' },
+      dashboards: { capability: 'dashboards', cli: 'nova dashboard list' },
+      registry: { capability: 'registry', cli: 'nova list' },
+      lineage: { capability: 'lineage', cli: 'nova lineage export-graph' },
+      evidence: { capability: 'evidence' },
+      holds: { capability: 'holds', cli: 'nova hold list REGISTRY' },
+      reports: { capability: 'reports' },
+      incidents: { capability: 'incidents', cli: 'nova incident list' },
+      alerts: { capability: 'alerts' },
+    });
   });
 });

@@ -2,9 +2,8 @@
 
 The dashboard (``ui/dashboard/src/components/dashboard/trust/checks.ts``) tells an
 auditor which ``nova verify`` command re-checks each per-check row. Nothing proved
-those strings are runnable as written. This test reads the command templates out of
-the TypeScript source, fills in the capsule path the way ``verifyCommands`` does,
-and runs them through the real CLI (``CliRunner``, never a subprocess): exit 0 for an
+those strings are runnable as written. This test takes the commands from the list the
+page is tested against (``_trust_commands.py``), fills in the capsule path and runs them through the real CLI (``CliRunner``, never a subprocess): exit 0 for an
 intact sealed capsule, a clear nonzero ``SystemExit`` once a byte of a sealed member
 is flipped. It also pins that every per-check row names a non-empty proof command.
 """
@@ -15,7 +14,6 @@ import datetime
 import json
 import os
 import re
-import shlex
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -30,6 +28,7 @@ from typer.testing import CliRunner
 from novafabric.capture.finalize import evidence_digests
 from novafabric.cli.main import app as cli_app
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
+from serve._trust_commands import TEMPLATES, displayed_argv
 
 RUN_ID = "01HTRUSTPROOFCOMMAND00000"
 
@@ -49,14 +48,6 @@ def _ts() -> str:
     return _CHECKS_TS.read_text(encoding="utf-8")
 
 
-def _command_templates() -> dict[str, str]:
-    """``verifyCommands`` entries as ``{key: "nova verify ... ${dir}"}``."""
-    block = _ts().split("export function verifyCommands", 1)[1].split("\n}\n", 1)[0]
-    found = dict(re.findall(r"^\s+(\w+): `(nova verify[^`]*)`,?$", block, flags=re.M))
-    assert {"json", "caBundle", "tsaBundle", "sealConfig", "strict"} <= set(found), found
-    return found
-
-
 def _cli_proof() -> dict[str, str]:
     """``CLI_PROOF``: check id -> the ``verifyCommands`` key that re-checks it."""
     block = _ts().split("export const CLI_PROOF", 1)[1].split("};", 1)[0]
@@ -69,17 +60,6 @@ def _json_fields() -> dict[str, list[str]]:
         check: re.findall(r"'([a-z_]+)'", values)
         for check, values in re.findall(r"'([a-z-]+)':\s*\[([^\]]*)\]", block)
     }
-
-
-def _argv(template: str, capsule: Path, fill: dict[str, Path]) -> list[str]:
-    """The displayed command as argv for the in-process CLI (``nova`` dropped)."""
-    text = template.replace("${dir}", shlex.quote(str(capsule)))
-    for placeholder, path in fill.items():
-        text = text.replace(placeholder, shlex.quote(str(path)))
-    argv = shlex.split(text)
-    assert argv[0] == "nova", argv
-    assert "<" not in text, f"unfilled placeholder in {text!r}"
-    return argv[1:]
 
 
 def _identity(tmp_path: Path) -> tuple[Path, Path]:
@@ -149,7 +129,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]
 
 def test_the_displayed_verify_command_passes_on_an_intact_capsule(tmp_path: Path) -> None:
     capsule, _ = _sealed_capsule(tmp_path)
-    argv = _argv(_command_templates()["json"], capsule, {})
+    argv = displayed_argv(TEMPLATES["json"], capsule)
     result = CliRunner().invoke(cli_app, argv)
     assert isinstance(result.exception, (SystemExit, type(None))), result.output
     assert result.exit_code == 0, result.output
@@ -162,7 +142,7 @@ def test_the_displayed_verify_command_fails_clearly_on_a_flipped_byte(tmp_path: 
     data = bytearray(member.read_bytes())
     data[0] ^= 0x01
     member.write_bytes(bytes(data))
-    argv = _argv(_command_templates()["json"], capsule, {})
+    argv = displayed_argv(TEMPLATES["json"], capsule)
     result = CliRunner().invoke(cli_app, argv)
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 1, result.output
@@ -195,8 +175,8 @@ def test_every_displayed_command_is_accepted_by_the_cli(tmp_path: Path) -> None:
         "<tsa-ca.pem>": cert,
         "<sealer-novaseal.yaml>": novaseal_yaml,
     }
-    for key, template in _command_templates().items():
-        result = CliRunner().invoke(cli_app, _argv(template, capsule, fill))
+    for key, template in TEMPLATES.items():
+        result = CliRunner().invoke(cli_app, displayed_argv(template, capsule, fill))
         assert isinstance(result.exception, (SystemExit, type(None))), (key, result.output)
         assert result.exit_code in (0, 1), (key, result.exit_code, result.output)
 
@@ -204,13 +184,11 @@ def test_every_displayed_command_is_accepted_by_the_cli(tmp_path: Path) -> None:
 def test_every_per_check_row_has_a_non_empty_cli_proof_command() -> None:
     fields = _json_fields()
     proofs = _cli_proof()
-    templates = _command_templates()
     # Guards the parsers: an empty parse must not pass vacuously.
     assert {"signature", "signer-identity", "special-entries"} <= set(fields), fields
     assert set(fields) == set(proofs), (sorted(fields), sorted(proofs))
     for check_id, key in proofs.items():
         assert fields[check_id], f"{check_id} names no nova verify --json key"
-        assert key in templates, f"{check_id} points at unknown command {key!r}"
-        command = templates[key].replace("${dir}", "<capsule-dir>").strip()
-        assert command.startswith("nova verify "), (check_id, command)
-        assert len(command.split()) > 3, (check_id, command)
+        assert key in TEMPLATES, f"{check_id} points at unknown command {key!r}"
+        assert TEMPLATES[key].startswith("nova verify "), (check_id, TEMPLATES[key])
+        assert len(TEMPLATES[key].split()) > 3, (check_id, TEMPLATES[key])

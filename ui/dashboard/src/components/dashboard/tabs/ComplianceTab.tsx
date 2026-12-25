@@ -10,6 +10,8 @@ import { api } from '../../../lib/api';
 import { useUrlState } from '../../../lib/useUrlState';
 import SegmentedControl from '../../ui/primitives/SegmentedControl';
 import TabShell from './TabShell';
+import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
+import { readFailureText } from '../../../lib/capabilityState';
 import {
   COMPLIANCE_GROUPS,
   COMPLIANCE_PANELS,
@@ -51,7 +53,7 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
         setFetchedRunIds(r.runs.map((run) => run.run_id));
         setRunTotal(r.has_more && typeof r.total === 'number' ? r.total : null);
       })
-      .catch((e: unknown) => setRunListError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => setRunListError(readFailureText(e)));
   }, [runListTry]);
   const ids = [...new Set([...(initialRunIds ?? []), ...fetchedRunIds])];
 
@@ -87,13 +89,12 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
       }
     >
       <div className="space-y-4">
-        {runListError !== null && (
-          <p role="alert" className="text-xs text-[var(--color-status-failure)]">
-            Could not load the run list ({runListError}); run pickers list only the runs already known to this page.
-            {' '}
-            <button type="button" onClick={() => setRunListTry((n) => n + 1)} className="underline">Retry</button>
-          </p>
-        )}
+        <LoadFailedNotice
+          what="the run list"
+          effect="Run pickers list only the runs already known to this page."
+          error={runListError}
+          onRetry={() => setRunListTry((n) => n + 1)}
+        />
         {runListError === null && runTotal !== null && (
           <p className="text-xs text-[var(--color-text-faint)]">
             Run pickers list the first {fetchedRunIds.length} of {runTotal} runs.

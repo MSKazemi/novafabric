@@ -65,7 +65,13 @@ export const VERSION = {
     'registry_write', 'replay_workspace', 'reports', 'runs', 'saved_views', 'seal_bypass',
     'trust_surfaces',
   ],
-  flag_dependent: ['topology', 'topology_live'],
+  flag_dependent: [
+    'console_read_annotate_queue_list', 'console_read_eval_score_config_list',
+    'console_read_label_get', 'console_read_label_history', 'console_read_label_list',
+    'console_read_label_status', 'console_read_pricing_show', 'console_read_prompt_diff',
+    'console_read_prompt_get', 'console_read_prompt_history', 'console_read_session_list',
+    'console_read_view_list', 'topology', 'topology_live',
+  ],
 };
 
 export const STATS = {

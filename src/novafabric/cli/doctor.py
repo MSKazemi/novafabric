@@ -17,7 +17,7 @@ from novafabric.cli._extras import (
     rich_install_command,
 )
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._path_arg import non_empty_path, require_local_path
 from novafabric.promote.state_migration import uncopied_capsules
 from novafabric.storage import StorageInfo, get_backend
 
@@ -143,6 +143,7 @@ def doctor_cmd(
             help="Capsule store for --recover (default: the configured capsule directory).",
             show_default=False,
             file_okay=False,
+            parser=non_empty_path,
         ),
     ] = None,
     legacy: Annotated[

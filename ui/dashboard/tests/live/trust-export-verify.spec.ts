@@ -38,6 +38,8 @@ if (reason !== null && process.env.NOVA_E2E_REQUIRED === '1') {
 
 /** What the Trust Center shows for an exported bundle (trust/checks.ts BUNDLE_PLACEHOLDER). */
 const BUNDLE_PLACEHOLDER = '<bundle>.zip';
+/** As it stands in the line: quoted, as a shell would write to a file named `.zip`. */
+const BUNDLE_WORD = `'${BUNDLE_PLACEHOLDER}'`;
 /** The member the tamper test edits: the capsule manifest inside the bundle. */
 const CAPSULE_MEMBER = 'run-capsule/capsule.yaml';
 /** Bundle id (file stem) of the tampered copy placed in the server's evidence dir. */
@@ -202,8 +204,8 @@ test.describe('live Trust Center: exported Evidence Bundle verifies offline (#27
   /** The command the Trust Center shows for an exported bundle, with the placeholder filled in. */
   const filledIn = (displayed: string, bundle: string): string[] => {
     const argv = displayed.trim().split(/\s+/);
-    expect(argv).toEqual(['nova', 'verify', BUNDLE_PLACEHOLDER]);
-    return argv.slice(1).map((a) => (a === BUNDLE_PLACEHOLDER ? bundle : a));
+    expect(argv).toEqual(['nova', 'verify', BUNDLE_WORD]);
+    return argv.slice(1).map((a) => (a === BUNDLE_WORD ? bundle : a));
   };
 
   /** The seeded run's id, from the real runs list. */
@@ -260,7 +262,7 @@ test.describe('live Trust Center: exported Evidence Bundle verifies offline (#27
     // The run really is sealed: its signature check passed on the server.
     await expect(page.getByTestId('trust-check-signature')).toHaveAttribute('data-status', 'passed');
     const command = page.getByTestId('trust-bundle-command').locator('code');
-    await expect(command).toHaveText(`nova verify ${BUNDLE_PLACEHOLDER}`);
+    await expect(command).toHaveText(`nova verify ${BUNDLE_WORD}`);
     const displayed = (await command.textContent()) ?? '';
 
     exported = await exportAndDownload(page, request, runId);
@@ -299,7 +301,7 @@ test.describe('live Trust Center: exported Evidence Bundle verifies offline (#27
 
     // The same displayed command, on the tampered copy: the verifier's own exit 1,
     // naming the edited member (a well-formed ZIP, so this is the digest check).
-    const res = auditorNova(filledIn(`nova verify ${BUNDLE_PLACEHOLDER}`, tamperedPath));
+    const res = auditorNova(filledIn(`nova verify ${BUNDLE_WORD}`, tamperedPath));
     expect(res.status, res.all).toBe(1);
     expect(res.stdout).toContain('Evidence Bundle verification FAILED');
     expect(res.stdout).toContain(`modified: ${CAPSULE_MEMBER}`);

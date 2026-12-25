@@ -63,6 +63,7 @@ KNOWN_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "stream_body", "stream_complete", "stream_error_event", "stream_failed", "stream_fragments",
     "streamed", "streaming", "temporal", "tool_calls_dropped", "tool_qualname",
     "tool_returned_error", "tool_surface", "transport_kind", "unserved_sdk_surface",
+    "usage_not_recorded",
     "wire.request", "wire.response", "within_tool_call_id",
 })
 

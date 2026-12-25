@@ -708,8 +708,8 @@ def _current(cdir: Path) -> tuple[dict[str, Any] | None, str | None, OverLimit |
         return (
             None,
             f"{info.member} is {info.size_bytes} bytes, over the {info.max_bytes}-byte bound "
-            "this view classifies; nothing was classified. Run `nova replay <capsule> "
-            "--dry-run` for the full answer.",
+            "this view classifies; nothing was classified. Run `nova replay --dry-run "
+            "<capsule>` for the full answer.",
             info,
         )
     except Exception as exc:  # noqa: BLE001 -- reported to the user, never a 500

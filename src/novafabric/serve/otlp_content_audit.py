@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Final
 
+from novafabric._command_line import quote
 from novafabric.otel.content_gate import DIGESTS_RECORD_KEY, ContentMode
 from novafabric.policies.capture_level import PAYLOAD_LEVELS, CaptureLevelPolicy
 from novafabric.serve import audit
@@ -110,7 +111,7 @@ def record_content_stored(
                 "model_call_count": len(result.model_calls),
                 "tool_call_count": len(result.tool_calls),
             },
-            cli_equivalent=f"NOVA_CAPTURE_LEVEL={level} nova serve",
+            cli_equivalent=f"NOVA_CAPTURE_LEVEL={quote(level)} nova serve",
             actor_token_fp=actor_token_fp,
             result=outcome,
             error=error,

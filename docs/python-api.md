@@ -1330,6 +1330,18 @@ from novafabric.trust.novaseal import verify_seal_dir
 result = verify_seal_dir(".novafabric/runs/01HX.../.seal")  # merkle_log=None
 ```
 
+`seal.verify()` and `verify_seal_dir()` check the seal only: the signature, the timestamp and
+the log entry. They never open the capsule around it, so they do not notice a capsule file that
+was changed after sealing. To check the capsule against its seal, as `nova verify` does, call:
+
+```python
+from pathlib import Path
+from novafabric.trust.novaseal.capsule_verify import verify_capsule
+
+report = verify_capsule(Path(".novafabric/runs/01HX..."))
+assert report.valid, report
+```
+
 Signatures: `seal.verify(capsule_id, seal_dir, *, previous_logs=(), tsa_anchors_pem=None)`
 and `verify_seal_dir(seal_dir, merkle_log=None, *, previous_logs=(), tsa_anchors_pem=None)`.
 `verify()`'s `capsule_id` is unused and kept for compatibility: the capsule id is

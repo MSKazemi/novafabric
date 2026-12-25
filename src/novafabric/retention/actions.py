@@ -30,13 +30,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sqlite3
 from collections.abc import Callable, Iterable
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from novafabric._safe_path import safe_child
+from novafabric._safe_path import atomic_write_bytes, safe_child
 from novafabric._storage_full import caused_by_full_volume
 from novafabric.audit import AuditEventType, AuditLog, audit_room
 from novafabric.pii.dek import (
@@ -44,6 +46,7 @@ from novafabric.pii.dek import (
     ErasureDeferredReceipt,
     ErasureHeldReceipt,
     ErasureReceipt,
+    active_erasure_holds,
 )
 from novafabric.retention.derived import (
     RunIdDirs,
@@ -62,11 +65,13 @@ from novafabric.retention.models import (
     RetentionActionRecord,
     SweepItem,
     SweepOutcome,
+    shred_receipt_name,
 )
 from novafabric.retention.sweep import (
     EXPIRED_MARKER,
     NO_SEAL_DIGEST,
     SEALED_SKIPPED,
+    CapsuleInventory,
     is_sealed,
     read_seal_root_digest,
     within_retention,
@@ -79,7 +84,10 @@ log = logging.getLogger(__name__)
 #: is held *now* (``"legal_hold_active: <ids>"``, ``"worm_hold"``), or ``None``.
 HoldCheck = Callable[[PlannedDecision], "str | None"]
 
-#: How many capsules an ``inventory_incomplete`` reason names; the rest are counted.
+#: The same for several items that must all be free at one moment: ``{item_id: why held}``.
+HoldCheckAll = Callable[[list[PlannedDecision]], dict[str, str]]
+
+#: How many capsules a reason names; the rest are counted.
 #: The reason is written to the audit log once per refused item, so it stays bounded.
 INVENTORY_INCOMPLETE_SHOWN = 20
 
@@ -94,6 +102,41 @@ def bounded_names(names: list[str]) -> str:
 def inventory_incomplete_reason(unknown: list[str]) -> str:
     """``inventory_incomplete: <first 20 capsules> … and N more`` (bounded)."""
     return "inventory_incomplete: " + bounded_names(unknown)
+
+
+#: Reason prefix of an applied shred whose receipt only the key store has.
+RECEIPT_NOT_WRITTEN = "receipt_not_written"
+
+
+def _receipt_bytes(
+    receipt: ErasureReceipt | ErasureDeferredReceipt | ErasureHeldReceipt,
+) -> bytes:
+    """The receipt as its file holds it. It names the subject: the file is mode 0600."""
+    return (receipt.model_dump_json(indent=2) + "\n").encode("utf-8")
+
+
+def _receipt_at(path: Path) -> ErasureReceipt | None:
+    """The receipt at *path*; ``None`` when there is none, or nothing that is one."""
+    if path.is_file():
+        with suppress(ValueError):
+            return ErasureReceipt.model_validate_json(path.read_bytes())
+    return None
+
+
+def _is_due_shred(decision: PlannedDecision) -> bool:
+    return (
+        decision.decision is Decision.DUE
+        and decision.action is RetentionAction.CRYPTO_SHRED
+    )
+
+
+class _KeyStillNeededError(Exception):
+    """The last check before a key is destroyed refused; the text is the reason."""
+
+
+def _retained_reason(capsules: set[str]) -> str:
+    """``subject_in_retained_capsule: <first 20 capsules> … and N more`` (bounded)."""
+    return "subject_in_retained_capsule: " + bounded_names(sorted(capsules))
 
 
 def _may_have_acted(record: RetentionActionRecord) -> bool:
@@ -150,6 +193,8 @@ class SweepExecutor:
         hold_roots: Iterable[Path] = (),
         pepper: bytes | None = None,
         include_sealed: bool = False,
+        hold_check_all: HoldCheckAll | None = None,
+        late_capsules: Callable[[], CapsuleInventory] | None = None,
     ) -> None:
         self._registry = registry
         self._principal = principal
@@ -165,12 +210,29 @@ class SweepExecutor:
             else HoldLocations(roots=hold_roots)
         )
         self._hold_check: HoldCheck = hold_check or self._registry_hold_check
+        self._hold_check_all: HoldCheckAll = hold_check_all or self._check_one_by_one
+        #: The capsules that came after the plan's inventory; read before each key.
+        self._late_capsules = late_capsules or (lambda: CapsuleInventory(items=[]))
         self._pepper = pepper
         self._include_sealed = include_sealed
         self._shred_siblings: list[SweepItem] = []
         self._shred_unreadable: list[str] = []
         self._shred_due: set[str] = set()
         self._shredded_this_pass: dict[str, str] = {}
+        #: Items whose crypto-shred was not done in this pass; see :meth:`_check_earlier`.
+        self._shred_not_done: set[str] = set()
+        #: Records whose receipt is written: with the audit entry, nothing is left to do.
+        self._receipt_written: set[str] = set()
+        #: ``(capsule, subject HMAC)`` -> receipt with the name of its record; read once.
+        self._named_receipts: dict[tuple[str, str], Path] | None = None
+        #: After :meth:`execute`: the shreds of earlier sweeps that this one put on record.
+        self.recorded_late: list[RetentionActionRecord] = []
+        #: After :meth:`execute`: the items whose key is gone and whose receipt is not written.
+        self.receipts_missing: list[str] = []
+        #: After :meth:`execute`: the notes of a destroyed key that say nothing usable.
+        self.unusable_notes: list[str] = []
+        #: What each retained capsule of the inventory carries, for the preview.
+        self._retained_by_subject: dict[str, set[str]] | None = None
         self._purged = False
         self._refused = 0
         #: After :meth:`execute`: whether an action failed because a volume was full.
@@ -187,12 +249,25 @@ class SweepExecutor:
         self.scrub_failures: list[str] = []
 
     def _registry_hold_check(self, decision: PlannedDecision) -> str | None:
-        """Default re-check: active holds, read fresh (any registry's for a purge)."""
+        """Default re-check: active holds, read fresh (any registry's, unless it expires)."""
         from novafabric.retention.holds import active_hold_ids  # noqa: PLC0415
 
-        registry = None if decision.action is RetentionAction.PURGE else self._registry
+        registry = (
+            self._registry if decision.action is RetentionAction.EXPIRE_METADATA else None
+        )
         ids = active_hold_ids(registry, extra_roots=self._hold_roots)
         return f"legal_hold_active: {', '.join(ids)}" if ids else None
+
+    def _check_one_by_one(self, decisions: list[PlannedDecision]) -> dict[str, str]:
+        held = {}
+        for decision in decisions:
+            try:
+                reason = self._hold_check(decision)
+            except Exception as exc:  # noqa: BLE001 — fail closed: this one is held
+                reason = f"hold_check_failed: {exc}"
+            if reason:
+                held[decision.item.item_id] = reason
+        return held
 
     # ------------------------------------------------------------------
     # Public API
@@ -232,11 +307,9 @@ class SweepExecutor:
             d.item for d in plan
         ]
         self._shred_unreadable = sorted(set(unreadable))
-        self._shred_due = {
-            d.item.item_id
-            for d in plan
-            if d.decision is Decision.DUE and d.action is RetentionAction.CRYPTO_SHRED
-        }
+        self._shred_due = {d.item.item_id for d in plan if _is_due_shred(d)}
+        self._shred_not_done = set()
+        self._retained_by_subject = None
         records: list[RetentionActionRecord] = []
         applied_count = 0
         self._refused = 0
@@ -248,6 +321,12 @@ class SweepExecutor:
         self._external = ExternalStores(actor=self._principal, locations=self._hold_roots)
         self._gone = []
         group = 1 if dry_run else self._external.group_size()
+        self.recorded_late = []
+        self.receipts_missing = []
+        self.unusable_notes = []
+        self._named_receipts = None
+        if not dry_run:
+            self._record_earlier_shreds()
         waiting: list[RetentionActionRecord] = []  # in order, not yet in the audit log
         try:
             for decision in plan:
@@ -257,6 +336,11 @@ class SweepExecutor:
                     applied_count += 1
                 refused_before = self._refused
                 record = self._dispatch(decision, dry_run=dry_run)
+                if (
+                    record.action is RetentionAction.CRYPTO_SHRED
+                    and record.outcome is not SweepOutcome.APPLIED
+                ):
+                    self._shred_not_done.add(record.item_id)
                 # A standing refusal must not use up --limit on every pass.
                 applied_count -= self._refused - refused_before
                 waiting.append(record)
@@ -290,8 +374,10 @@ class SweepExecutor:
         finally:
             for record in done:
                 cleared = self._external.cleared(record.item_id)
-                if record.not_erased and cleared:
-                    left = [store for store in record.not_erased if store not in cleared]
+                found = self._external.found(record.item_id)
+                if found or (record.not_erased and cleared):
+                    left = [s for s in record.not_erased or [] if s not in cleared]
+                    left = list(dict.fromkeys(found + left))
                     record = record.model_copy(update={"not_erased": left or None})
                 records.append(record)
                 if dry_run or self._audit_log is None:
@@ -303,6 +389,7 @@ class SweepExecutor:
                         resource_id=record.item_id,
                         details=record.model_dump(mode="json", exclude_none=True),
                     )
+                    self._forget_shred(record.record_id)
                 except Exception as exc:  # noqa: BLE001 — raised below, after the others
                     log.error(
                         "retention: no audit entry for %s (%s, %s)",
@@ -334,23 +421,38 @@ class SweepExecutor:
         seal_root_digest: str | None = None,
         not_erased: list[str] | None = None,
     ) -> RetentionActionRecord:
+        record = self._new_record(
+            decision, outcome, reason, erasure_receipt_ref, seal_root_digest, not_erased
+        )
         # ADR-0137 lifecycle event. Only the APPLIED outcome counts as
         # "retention applied": emitting for SKIPPED/HELD/DRY_RUN/ERROR would
         # make a consumer counting deletions over-count, which is the number a
         # retention consumer is most likely to trust.
         if outcome is SweepOutcome.APPLIED:
-            from novafabric.events.lifecycle_sources import (  # noqa: PLC0415
-                emit_retention_applied,
-            )
+            self._emit_applied(record)
+        return record
 
-            emit_retention_applied(
-                item_id=decision.item.item_id,
-                item_kind=str(decision.item.item_kind),
-                action=str(decision.action),
-                binding_id=decision.binding_id,
-                reason=reason if reason is not None else decision.reason,
-            )
+    @staticmethod
+    def _emit_applied(record: RetentionActionRecord) -> None:
+        from novafabric.events.lifecycle_sources import emit_retention_applied  # noqa: PLC0415
 
+        emit_retention_applied(
+            item_id=record.item_id,
+            item_kind=str(record.item_kind),
+            action=str(record.action),
+            binding_id=record.binding_id,
+            reason=record.reason,
+        )
+
+    def _new_record(
+        self,
+        decision: PlannedDecision,
+        outcome: SweepOutcome,
+        reason: str | None = None,
+        erasure_receipt_ref: str | None = None,
+        seal_root_digest: str | None = None,
+        not_erased: list[str] | None = None,
+    ) -> RetentionActionRecord:
         return RetentionActionRecord(
             swept_at=datetime.now(tz=timezone.utc),
             principal=self._principal,
@@ -388,7 +490,7 @@ class SweepExecutor:
                 return self._record(decision, SweepOutcome.SKIPPED, reason=refused)
             # Preview the inventory refusals apply would make (same check, same reason).
             refusal = (
-                self._shred_refusal(decision.item)
+                self._shred_refusal(decision.item) or self._retained_refusal(decision.item)
                 if decision.action is RetentionAction.CRYPTO_SHRED
                 else None
             )
@@ -405,10 +507,9 @@ class SweepExecutor:
                 decision.item.item_id,
                 exc,
             )
-            return self._record(
-                decision, SweepOutcome.SKIPPED, reason=f"hold_check_failed: {exc}"
-            )
+            held = f"hold_check_failed: {exc}"
         if held:
+            self._shred_due.discard(decision.item.item_id)  # for the rest of the pass
             return self._record(decision, SweepOutcome.SKIPPED, reason=held)
         refused = self._delete_refusal(decision)
         if refused is not None:
@@ -614,7 +715,10 @@ class SweepExecutor:
         if store is None or (item.pii_subject_id is None and not item.pii_subject_refs):
             # No PII subject / no DEK store: no-op erasure (spec edge case).
             return self._record(decision, SweepOutcome.APPLIED, reason="no_dek")
+        # list_subjects raises (recorded ``error``) when a row cannot be read: it may be a key
+        # of this subject, so neither "no key" nor "its key is destroyed" could be said.
         if item.pii_subject_id is not None:
+            store.list_subjects()
             subject_ids = [item.pii_subject_id]
         elif self._pepper is None:
             return self._record(decision, SweepOutcome.SKIPPED, reason="pii_pepper_unavailable")
@@ -637,8 +741,8 @@ class SweepExecutor:
                         reason="already_shredded",
                         erasure_receipt_ref=earlier,
                     )
-                receipt = self._receipt_path(item.item_id)
-                if receipt.is_file():
+                receipt = self._own_receipt(item, self._pepper)
+                if receipt is not None:
                     # Carry the receipt so a restore can still re-shred this subject.
                     return self._record(
                         decision,
@@ -661,15 +765,10 @@ class SweepExecutor:
             return self._record(
                 decision,
                 SweepOutcome.SKIPPED,
-                reason="subject_in_retained_capsule: " + ", ".join(sorted(retained)),
+                reason=_retained_reason(retained),
             )
-        records = [self._shred_one(decision, store, subject_id) for subject_id in subject_ids]
-        # The least final outcome speaks for the item: held > error > deferred > applied.
-        for outcome in (SweepOutcome.SKIPPED, SweepOutcome.ERROR, SweepOutcome.DEFERRED):
-            for record in records:
-                if record.outcome is outcome:
-                    return record
-        return records[0]
+        # One: _shred_refusal leaves no capsule of several subjects.
+        return self._shred_one(decision, store, subject_ids[0])
 
     def _shred_refusal(self, item: SweepItem) -> str | None:
         """Why no crypto-shred of *item* may destroy a key, judged from the inventory.
@@ -677,16 +776,64 @@ class SweepExecutor:
         One check for both apply and the dry-run preview (``plan``,
         ``apply --dry-run``, ``status``), so a preview never shows an action
         apply then refuses: ``redaction_manifest_unreadable`` when the item's own
-        bookkeeping is unusable, ``inventory_incomplete: <capsules>`` when it
+        bookkeeping is unusable, ``several_pii_subjects`` when it names more than one
+        (an item has one record and one receipt, and a restore repeats the shred of the
+        subject in that receipt only), ``pii_pepper_unavailable`` when it names its
+        subject by id and it or another capsule by HMAC, which cannot be compared without
+        the pepper, and ``inventory_incomplete: <capsules>`` when it
         names a subject and a capsule whose subjects are unknown is present.
         ``None`` for an item with no subject (no key to destroy, ``no_dek``).
         """
-        if item.redaction_manifest_error is not None:
-            return "redaction_manifest_unreadable"
-        if item.pii_subject_id is None and not item.pii_subject_refs:
-            return None
+        own = self._own_refusal(item)
+        if own is not None or (item.pii_subject_id is None and not item.pii_subject_refs):
+            return own
+        if item.pii_subject_id is not None and self._pepper is None and any(
+            other.pii_subject_refs for other in self._shred_siblings  # it may name an id too
+        ):
+            return "pii_pepper_unavailable"
         unknown = self._unknown_siblings(item)
         return inventory_incomplete_reason(unknown) if unknown else None
+
+    def _own_refusal(self, item: SweepItem) -> str | None:
+        """Why no crypto-shred of *item* is ever done, from what its own files say."""
+        from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
+
+        if item.redaction_manifest_error is not None:
+            return "redaction_manifest_unreadable"
+        refs = set(item.pii_subject_refs)
+        if refs and item.pii_subject_id is not None:
+            if self._pepper is None:
+                return "pii_pepper_unavailable"  # are the two one subject? nobody can tell
+            refs.add(subject_ref(self._pepper, item.pii_subject_id))
+        return "several_pii_subjects" if len(refs) > 1 else None
+
+    def _retained_refusal(self, item: SweepItem) -> str | None:
+        """The preview of the retained siblings, without a key store to ask for subjects.
+
+        The capsules are matched by the subject's HMAC, or by its id where a manifest
+        names it; an id and an HMAC only match when the pepper is known.
+        """
+        if self._retained_by_subject is None:
+            self._retained_by_subject = {}
+            for other in self._shred_siblings:
+                if other.item_id not in self._shred_due or self._own_refusal(other):
+                    for mark in self._subject_marks(other):
+                        self._retained_by_subject.setdefault(mark, set()).add(other.item_id)
+        found: set[str] = set()
+        for mark in self._subject_marks(item):
+            found |= self._retained_by_subject.get(mark, set())
+        found.discard(item.item_id)
+        return _retained_reason(found) if found else None
+
+    def _subject_marks(self, item: SweepItem) -> set[str]:
+        from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
+
+        marks = {f"ref:{ref}" for ref in item.pii_subject_refs}
+        if item.pii_subject_id is not None:
+            marks.add(f"id:{item.pii_subject_id}")
+            if self._pepper is not None:
+                marks.add(f"ref:{subject_ref(self._pepper, item.pii_subject_id)}")
+        return marks
 
     def _unknown_siblings(self, item: SweepItem) -> list[str]:
         """Capsules whose subjects are unknown and that a shred of *item* could harm.
@@ -705,7 +852,96 @@ class SweepExecutor:
         return sorted(torn.union(self._shred_unreadable))
 
     def _retained_siblings(self, item: SweepItem, subject_ids: list[str]) -> set[str]:
-        """Other inventory items carrying one of *subject_ids* that are not due to shred."""
+        """Other inventory items carrying one of *subject_ids* that are not to be shredded.
+
+        Not due, or due with an unusable ``redaction_manifest.json`` or several subjects:
+        that shred is refused at its own turn, which may come after this one.
+        """
+        return {
+            other.item_id
+            for other in self._carrying(self._shred_siblings, item, subject_ids)
+            if other.item_id not in self._shred_due or self._own_refusal(other)
+        }
+
+    def _due_shreds(self) -> dict[str, PlannedDecision]:
+        return {d.item.item_id: d for d in self._plan if _is_due_shred(d)}
+
+    def _check_earlier(self, decision: PlannedDecision, subject_ids: list[str]) -> None:
+        """Refuse when the shred of a sibling was not done earlier in this pass.
+
+        It was held, or it failed. Its record is written and says that the key is kept,
+        so the key stays, also when the reason for it has ended meanwhile.
+
+        Raises:
+            _KeyStillNeededError: the key must stay; it carries the reason to record.
+        """
+        due = [d.item for d in self._due_shreds().values()]
+        siblings = {s.item_id for s in self._carrying(due, decision.item, subject_ids)}
+        not_done = self._shred_not_done & siblings
+        if not_done:
+            raise _KeyStillNeededError(_retained_reason(not_done))
+
+    def _check_all(self, decision: PlannedDecision, subject_ids: list[str]) -> None:
+        """Refuse when a lock or hold placed since the plan keeps a capsule of the subject.
+
+        The last look before the key is destroyed, at the item itself and at the siblings,
+        whose own turn comes after it. So are the due capsules whose subjects cannot be
+        read looked at: any of them may be a sibling. One that is held, or whose check
+        fails, is not due for the rest of the pass.
+
+        Raises:
+            _KeyStillNeededError: the key must stay; it carries the reason to record.
+        """
+        due = self._due_shreds()
+        item_id = decision.item.item_id
+        items = [d.item for d in due.values()]
+        siblings = {s.item_id for s in self._carrying(items, decision.item, subject_ids)}
+        unknown = {i.item_id for i in items if i.redaction_manifest_error is not None}
+        others = sorted((siblings | unknown) - {item_id})
+        held = self._hold_check_all([decision, *(due[other] for other in others)])
+        self._shred_due -= held.keys()
+        if item_id in held:
+            raise _KeyStillNeededError(held[item_id])
+        if siblings & held.keys():
+            raise _KeyStillNeededError(_retained_reason(siblings & held.keys()))
+        if held:
+            raise _KeyStillNeededError(inventory_incomplete_reason(sorted(held)))
+        self._check_late(decision, subject_ids)
+        # Many siblings take a while, and the store read the holds before them.
+        if active_erasure_holds(self._hold_roots):
+            raise _KeyStillNeededError("legal_hold_active")
+
+    def _check_late(self, decision: PlannedDecision, subject_ids: list[str]) -> None:
+        """Refuse when a capsule that arrived since the plan needs the key, or may.
+
+        Also one that a binding covers: nobody was asked about it. One whose subjects
+        cannot be read, or not be compared without the pepper, may need it.
+
+        Raises:
+            _KeyStillNeededError: the key must stay; it carries the reason to record.
+        """
+        late = self._late_capsules()
+        carrying = self._carrying(late.items, decision.item, subject_ids)
+        if carrying:
+            raise _KeyStillNeededError(_retained_reason({item.item_id for item in carrying}))
+        unknown = [u.path for u in late.unreadable] + [
+            item.path
+            for item in late.items
+            if item.path is not None
+            and (
+                item.redaction_manifest_error is not None
+                or (item.pii_subject_refs and self._pepper is None)
+            )
+        ]
+        if unknown:
+            raise _KeyStillNeededError(
+                inventory_incomplete_reason(sorted(str(path.absolute()) for path in unknown))
+            )
+
+    def _carrying(
+        self, items: Iterable[SweepItem], item: SweepItem, subject_ids: list[str]
+    ) -> list[SweepItem]:
+        """The *items* other than *item* that carry one of *subject_ids*."""
         from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
 
         ids = set(subject_ids)
@@ -714,13 +950,12 @@ class SweepExecutor:
             if self._pepper is not None
             else set()
         )
-        return {
-            other.item_id
-            for other in self._shred_siblings
+        return [
+            other
+            for other in items
             if other.item_id != item.item_id
-            and other.item_id not in self._shred_due
             and (other.pii_subject_id in ids or refs.intersection(other.pii_subject_refs))
-        }
+        ]
 
     @staticmethod
     def _resolve_subject_refs(store: DEKStore, refs: list[str], pepper: bytes) -> list[str]:
@@ -737,17 +972,36 @@ class SweepExecutor:
     def _shred_one(
         self, decision: PlannedDecision, store: DEKStore, subject_id: str
     ) -> RetentionActionRecord:
+        item_id = decision.item.item_id
+        done: list[RetentionActionRecord] = []
+
+        def before_destroy(_: ErasureReceipt) -> tuple[str, str]:
+            self._check_earlier(decision, [subject_id])
+            self._check_all(decision, [subject_id])
+            ref = str(self._receipt_path(item_id)) if self._receipt_dir is not None else None
+            record = self._new_record(decision, SweepOutcome.APPLIED, erasure_receipt_ref=ref)
+            done.append(record)
+            # The store keeps it with the receipt when, and only when, the key is deleted.
+            return record.record_id, record.model_dump_json(exclude_none=True)
+
         try:
             result = store.erase_subject(
                 subject_id=subject_id,
-                capsule_ids=[decision.item.item_id],
+                capsule_ids=[item_id],
                 retention_months=self._retention_months,
                 hold_roots=self._hold_roots,
+                before_destroy=before_destroy,
             )
+        except _KeyStillNeededError as exc:
+            return self._record(decision, SweepOutcome.SKIPPED, reason=str(exc))
         except KeyError:
             # Already shredded or never registered: idempotent no-op (D2).
             return self._record(decision, SweepOutcome.APPLIED, reason="no_dek")
-        receipt_ref = self._write_receipt(decision.item.item_id, result)
+        if isinstance(result, ErasureReceipt):
+            record = self._shredded(done[-1], result)
+            self._emit_applied(record)
+            return record
+        receipt_ref = self._write_receipt(item_id, result)
         if isinstance(result, ErasureHeldReceipt):
             # Never APPLIED: a restore replays applied shreds as evidenced erasures.
             return self._record(
@@ -756,20 +1010,130 @@ class SweepExecutor:
                 reason="legal_hold_active",
                 erasure_receipt_ref=receipt_ref,
             )
-        if isinstance(result, ErasureDeferredReceipt):
-            return self._record(
-                decision,
-                SweepOutcome.DEFERRED,
-                reason="art17_retention_window",
-                erasure_receipt_ref=receipt_ref,
-            )
-        if self._pepper is not None and receipt_ref is not None:
+        return self._record(
+            decision,
+            SweepOutcome.DEFERRED,
+            reason="art17_retention_window",
+            erasure_receipt_ref=receipt_ref,
+        )
+
+    def _shredded(
+        self, record: RetentionActionRecord, receipt: ErasureReceipt, *, late: bool = False
+    ) -> RetentionActionRecord:
+        """*record* of a key that is gone, with its receipt written.
+
+        The receipt gets the item's name, or the record's own name
+        (:func:`shred_receipt_name`) when the first cannot be written or something else is
+        there. Whatever is not known to be this subject's receipt is never replaced, and
+        never named in the record: a restore would take it for this shred's. So a *late*
+        one, and one that cannot be written, always has the record's own name.
+
+        The record stays ``applied`` when the receipt cannot be written: the reason says so,
+        and the key store keeps the receipt for the next sweep.
+        """
+        ref = problem = None
+        if self._receipt_dir is not None:
+            own = self._receipt_dir / shred_receipt_name(record.record_id)
+            ref = str(own)
+            try:
+                if not late and self._write_item_receipt(record.item_id, receipt):
+                    ref = str(self._receipt_path(record.item_id))
+                else:
+                    atomic_write_bytes(own, _receipt_bytes(receipt), mode=0o600)
+            except OSError as exc:
+                self.storage_full = self.storage_full or caused_by_full_volume(exc)
+                log.warning("retention: the receipt of a shred is not written: %s", exc)
+                problem = f"{RECEIPT_NOT_WRITTEN}: {ref}: {exc.strerror or exc}"
+                self.receipts_missing.append(record.item_id)
+        if problem is None:
+            self._receipt_written.add(record.record_id)
+        if self._pepper is not None and ref is not None:
             from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
 
-            self._shredded_this_pass[subject_ref(self._pepper, subject_id)] = receipt_ref
-        return self._record(
-            decision, SweepOutcome.APPLIED, erasure_receipt_ref=receipt_ref
+            self._shredded_this_pass[subject_ref(self._pepper, receipt.subject_id)] = ref
+        return record.model_copy(
+            update={"erasure_receipt_ref": ref, "reason": problem or record.reason}
         )
+
+    def _write_item_receipt(self, item_id: str, receipt: ErasureReceipt) -> bool:
+        """Write ``<item_id>.receipt.json``, unless that is not possible, or not safe."""
+        try:
+            path = self._receipt_path(item_id)
+            if os.path.lexists(path):
+                there = _receipt_at(path)
+                if there is None or there.subject_id != receipt.subject_id:
+                    return False
+            atomic_write_bytes(path, _receipt_bytes(receipt), mode=0o600)
+        except (OSError, ValueError) as exc:  # ValueError: a link, which is not followed
+            log.warning("retention: the receipt of a shred gets the record's name: %s", exc)
+            return False
+        return True
+
+    def _own_receipt(self, item: SweepItem, pepper: bytes) -> Path | None:
+        """The receipt of a shred of *item* and of the subject it names, if there is one.
+
+        The one with the item's name can be of another subject, whose capsule had the name
+        before. One that cannot be read, or that was made with another pepper, shows nothing.
+        """
+        from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
+
+        path = self._receipt_path(item.item_id)
+        with suppress(OSError):
+            there = _receipt_at(path)
+            if there and subject_ref(pepper, there.subject_id) in item.pii_subject_refs:
+                return path
+        if self._named_receipts is None:
+            self._named_receipts = {}
+            folder = self._receipt_dir
+            for path in sorted(folder.glob(shred_receipt_name("*"))) if folder else []:
+                receipt = None
+                with suppress(OSError):  # one that cannot be read shows nothing
+                    receipt = None if path.is_symlink() else _receipt_at(path)
+                if receipt is not None:
+                    ref = subject_ref(pepper, receipt.subject_id)
+                    for capsule in receipt.capsule_ids_affected:
+                        self._named_receipts[capsule, ref] = path
+        found = (self._named_receipts.get((item.item_id, r)) for r in item.pii_subject_refs)
+        return next(filter(None, found), None)
+
+    def _record_earlier_shreds(self) -> None:
+        """Put on record the keys that earlier sweeps destroyed without saying so.
+
+        Such a sweep was cut off, or could not write the receipt or the audit entry. The
+        plan is not asked: the capsule may be locked or gone by now, the key is gone anyway.
+        """
+        store, audit = self._dek_store, self._audit_log
+        rows = store.unrecorded_erasures() if store is not None else []
+        if not rows or audit is None:
+            return
+        on_record = {
+            (entry.get("details") or {}).get("record_id")
+            for entry in audit.select([AuditEventType.RETENTION_ACTION])
+        }
+        for record_id, receipt_json, record_json in rows:
+            try:
+                record = RetentionActionRecord.model_validate_json(record_json)
+                receipt = ErasureReceipt.model_validate_json(receipt_json)
+            except ValueError:  # its text is not shown: it can name the subject
+                record = None
+            if record is None or record.record_id != record_id:
+                self.unusable_notes.append(str(record_id))
+                continue
+            record = self._shredded(record, receipt, late=True)
+            if record_id in on_record:
+                self._forget_shred(record_id)
+                continue
+            self._emit_applied(record)
+            self._finish([record], self.recorded_late, dry_run=False)
+
+    def _forget_shred(self, record_id: str) -> None:
+        """Drop the note of a shred whose receipt is written, now that it is on record."""
+        if self._dek_store is None or record_id not in self._receipt_written:
+            return
+        try:
+            self._dek_store.forget_erasure(record_id)
+        except (sqlite3.Error, OSError) as exc:  # the next sweep finds the entry, and drops it
+            log.warning("retention: the note of a recorded shred stays: %s", exc)
 
     def _receipt_path(self, item_id: str, suffix: str = "receipt.json") -> Path:
         """``<receipt_dir>/<item_id>.<suffix>``, refused unless it stays a direct child.
@@ -788,17 +1152,12 @@ class SweepExecutor:
     def _write_receipt(
         self,
         item_id: str,
-        result: ErasureReceipt | ErasureDeferredReceipt | ErasureHeldReceipt,
+        result: ErasureDeferredReceipt | ErasureHeldReceipt,
     ) -> str | None:
         if self._receipt_dir is None:
             return None
-        self._receipt_dir.mkdir(parents=True, exist_ok=True)
-        if isinstance(result, ErasureHeldReceipt):
-            suffix = "held.receipt.json"
-        elif isinstance(result, ErasureDeferredReceipt):
-            suffix = "deferred.receipt.json"
-        else:
-            suffix = "receipt.json"
+        held = isinstance(result, ErasureHeldReceipt)
+        suffix = "held.receipt.json" if held else "deferred.receipt.json"
         path = self._receipt_path(item_id, suffix)
-        path.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        atomic_write_bytes(path, _receipt_bytes(result), mode=0o600)
         return str(path)

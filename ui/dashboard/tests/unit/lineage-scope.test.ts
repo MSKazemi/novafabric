@@ -13,7 +13,6 @@ import {
   parseDepth,
   parseZoom,
   scopeCliCommands,
-  shellArg,
   splitNodeId,
   type ScopeEdge,
 } from '@/lib/lineageScope';
@@ -145,7 +144,7 @@ describe('scopeCliCommands', () => {
     expect(scopeCliCommands("artifact:out dir/it's.txt", 1)[0]).toBe(
       "nova lineage export-graph --ref 'out dir/it'\\''s.txt' --kind artifact --depth 1",
     );
-    expect(shellArg('$(rm -rf ~)')).toBe("'$(rm -rf ~)'");
+    expect(scopeCliCommands('asset:$(rm -rf ~)', 1)[1]).toBe("nova lineage provenance '$(rm -rf ~)' --kind asset --depth 1");
   });
 });
 

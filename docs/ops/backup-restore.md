@@ -381,7 +381,9 @@ in any registry location — `$NOVAFABRIC_HOME/registries/<r>/`, the legacy
 `./.novafabric/registries/<r>/`, or a capsule store's `../registries/<r>/` — but cannot be
 read, **every** deletion refuses with `worm_state_unavailable`: `nova capsule delete`,
 `DELETE /v0/capsules/{id}` and bulk delete (HTTP 409), the dashboard's
-`DELETE /api/runs/{id}`, metadata-index delete, and `nova retention plan|apply|status|explain`.
+`DELETE /api/runs/{id}`, metadata-index delete, and `nova retention plan|apply|status|explain`
+for the registry they are run for. For another registry's `worm.db`, `nova retention` skips each `purge`
+and `crypto-shred` with that reason, and still runs `expire-metadata`, which erases nothing.
 An unreadable `retention-policy.yaml` refuses `nova capsule delete` and `nova retention` with
 `retention_policy_unavailable`; in any registry location it also refuses `DELETE /v0/capsules/{id}`,
 bulk delete and the dashboard's `DELETE /api/runs/{id}` (HTTP 409), which read every registry's
@@ -390,7 +392,8 @@ policy for `deletion_mode`. Nothing is deleted, and there is no override flag.
 PII erasure (`nova pii erase`, the erasure queue, REST erasure) and the restore-time
 crypto-shred replay do not read `worm.db` at all: crypto-shred destroys a key, not the
 WORM-locked object (ADR-0134 D4, ADR-0062), so they are not blocked by it. The retention
-sweep's own `crypto-shred` action does honour WORM locks and is refused like `purge`.
+sweep's own `crypto-shred` action does honour WORM locks, those of every registry, and is refused
+like `purge`.
 
 Recovery:
 
@@ -538,8 +541,13 @@ published.
   outside the audit chain writer fails the step; the step names the log, its
   first broken line and the reason (see
   [Decision log chain breaks](#decision-log-chain-breaks)). A record's erasure receipt must be a
-  regular file named `<item_id>.receipt.json` for that record; a symbolic link
-  or another item's receipt makes the record unresolvable, and the step fails. When one sweep
+  regular file named `<item_id>.receipt.json` for that record, or
+  `shred.<record_id>.receipt.json` where a sweep could not safely use that name; a symbolic link
+  or another item's receipt makes the record unresolvable, and the step fails. So does a record with
+  reason `receipt_not_written`, until the next `nova retention apply` has written its receipt. A sweep that
+  was killed between destroying a key and writing its record leaves a note in `dek.db` and no record, so
+  the replay does not know of it: run `nova retention apply` once more, which records it, **before** you
+  restore. A restore over the home replaces that `dek.db`, and the note with it. When one sweep
   shreds a subject with several capsules, the later records (`already_shredded`) name the receipt of
   the first; they count as repeats when the record that owns the receipt is in the logs too.
   A subject captured again after its shred has a new key, which is **kept**: only a key with the
@@ -581,6 +589,18 @@ published.
     or `$NOVAFABRIC_HOME/evidence/erasure/`, and run `nova pii erase` again. Restoring the
     same set again fails again: the log entry stays as it is. A set taken after the
     erasure is not affected.
+  - If a row of the queue cannot be read, the step does all of the above for the others, and then fails, unless
+    the row shows a subject that has no key in the restored store
+    ([what to do](#an-erasure-request-that-cannot-be-read)).
+
+  **Which keys it destroyed and which it kept is in the audit log** (experimental). For each key in the
+  restored `dek.db` that a shred record, an erasure entry or the queue names, the restore appends one
+  `restore.key_replay` entry to the log it writes to, and a `key-replay-record` step gives the numbers.
+  `outcome` is `destroyed`, `kept` or `failed`, and a kept key has a `reason`: `newer_key`, `cannot_be_told`,
+  `not_proven` (only the queue names the erasure) or `legal_hold_active`, with `hold_ids`. The entry names
+  the key by `dek_fingerprint`, the evidence by `record_id` or `request_id`, and the restored `home`; it
+  never names the subject. A key that nothing names has no entry. When the log does not take an entry, the
+  step fails and prints it: keep that line.
 
   An erasure destroys the subject's key and deletes no capsule, so the restore removes no
   capsule for it. An erasure made with `nova pii erase` or `POST /api/compliance/pii/erase`
@@ -845,6 +865,136 @@ key and decide by hand. Otherwise:
 Asking only whether the subject was captured again is not enough: it can have been captured again and
 the set can still hold the key that a later shred destroyed. A restore that reads the same log and set
 fails the same way again.
+
+### A key that cannot be read
+
+**Status: experimental**, like the crypto-shred itself.
+
+`nova restore` fails the `crypto-shred-replay` or the `erasure-record-check` step with `<n> key(s) in the DEK
+store cannot be read, and may be erased ones`. A row of the table `data_subject_deks` in the restored `dek.db`
+is damaged: its subject, or its key, is not UTF-8 text. The erased keys of all other subjects are destroyed
+again; the damaged row is left as it is, because nothing shows whose key it is, or which.
+
+**Do not use the restored home yet, and do not delete the row.** Without its key, the encrypted text of its subject
+can never be read again. Another backup set in which the row is whole is the simplest way out. Otherwise repair the
+row in the `dek.db` of the restored home, with nothing running on it and after a copy of the file. Start each session
+that changes it with `PRAGMA secure_delete=ON;`, or the old text of the row, with its key, can stay in the file:
+
+1. **Find it.** Never print `dek_hex`: it is the key.
+   `SELECT rowid, typeof(subject_id), hex(subject_id), hex(created_at) FROM data_subject_deks;`
+   The hex text of a damaged name usually still shows whose it is.
+2. **The name is damaged, and you know the subject** (the value of `--pii-subject`):
+   `UPDATE data_subject_deks SET subject_id = '<subject>' WHERE rowid = <n>;`
+   With `NOVA_PII_PEPPER` set, `nova pii status <run>` for a capsule of that subject then says `active`. If SQLite answers
+   `UNIQUE constraint failed`, the subject was captured again and has a second key: change nothing, and go to step 5.
+3. **The key is damaged:** take it from the `dek.db` of another set or home that has the same `subject_id` **and** the same
+   `created_at`; a row with another time holds another key.
+   `ATTACH '<other dek.db>' AS o;` then
+   `UPDATE data_subject_deks SET dek_hex = (SELECT k.dek_hex FROM o.data_subject_deks k WHERE k.subject_id =
+   data_subject_deks.subject_id AND k.created_at = data_subject_deks.created_at) WHERE rowid = <n> AND EXISTS (SELECT 1
+   FROM o.data_subject_deks k WHERE k.subject_id = data_subject_deks.subject_id AND k.created_at =
+   data_subject_deks.created_at);`
+4. **Let the restore check the repaired row:** `nova backup create --home <restored home> -o repaired.tar.gz`, then
+   `nova restore repaired.tar.gz --home <new home> --force`, with the same audit log. If the key is an erased one, this
+   destroys it; if its subject is live, it stays. **Use the new home when this restore exits 0** and the damaged row was the
+   only problem that the first restore named. An erasure logged without a key fingerprint is compared with the first set
+   only.
+5. **The row cannot be repaired.** Find out whether its subject was ever erased. Look in the restored home, in the home that
+   was in use last, and in the audit log:
+   - the receipts in `evidence/erasure/` name the subject;
+   - `nova pii erasure-queue list` shows the start of `printf %s '<subject>' | sha256sum`;
+   - `nova pii erase` leaves no receipt there, only the one that it printed or wrote to `--output`, and an `erasure.request`
+     entry in the audit log. Its `subject_ref` is the subject's HMAC, as `subject_id_hmac` in the `redaction_manifest.json`
+     of the subject's capsules, and is empty when `NOVA_PII_PEPPER` was not set: such an entry can be of any subject.
+
+   Then:
+   - **Never erased (a live subject):** keep the row. The restored home may be used if the damaged row is the only problem
+     that the restore named. The text encrypted with that key cannot be read, and a restore of any set with this row fails
+     the same way, so make the same check again.
+   - **Erased, and the row is no newer than the erasure:** the key must not come back. Only then
+     [delete the row for good](#delete-the-row-of-an-erased-key), and go to step 4.
+   - **You cannot tell:** do not use the home, and do not delete the row.
+
+`nova pii status` says `unknown`, not `erased`, for a subject without a readable key while there is a damaged row. After the
+row is deleted it still says `unknown` as long as the store holds keys and none of them is of a subject of that capsule,
+because the pepper could be the wrong one. It says `erased` when another subject of the capsule has a key, or when no key is
+left. **After a delete by hand, `erased` means only that there is no key in this store**: see below.
+
+While the subject, the tenant or the creation time of a row cannot be read, `nova retention apply` records every
+`crypto-shred` of a capsule that names a subject as `error` and exits 1, because the row may be the key of that subject.
+`nova retention plan` and `apply --dry-run` say so on stderr, and exit 0.
+
+**`nova pii erase` says `<n> other key(s) in dek.db have a subject that cannot be read`** when it destroyed the subject's key
+and such rows stay. The subject may have been captured again with `--pii-subject` after their first key was damaged. The REST answers, the
+receipt and the `erasure.request` audit entry have the number as `unreadable_keys`. Find out whose the rows are (steps 1
+and 5). A row that is known to be of the erased subject, and is no newer than the erasure, is an erased key:
+[delete it for good](#delete-the-row-of-an-erased-key). Keep any other.
+
+#### Delete the row of an erased key
+
+Only for a row that is known to be an erased key. A `DELETE` alone can leave the text of the key in `dek.db` and `dek.db-wal`.
+Stop everything that uses the home: `nova serve`, `nova server`, captures and scheduled commands. Then, in one session on its
+`dek.db`:
+
+```sql
+PRAGMA secure_delete=ON;
+DELETE FROM data_subject_deks WHERE rowid = <n>;
+PRAGMA temp_store=MEMORY;
+VACUUM;
+PRAGMA wal_checkpoint(TRUNCATE);
+```
+
+`VACUUM` writes the file again without its free space: an earlier change of the row, made without `secure_delete`, can have
+left a copy of the key there, which the `DELETE` does not reach. `temp_store` keeps the keys of the other subjects out of a
+temporary file on disk. `VACUUM` can give the other rows new numbers: before you delete another row, find its `<n>` again.
+
+The first answer must be `1`, and the first number of the last answer must be `0`. A `1` there means that something still has
+the store open, and the key can still be in the files: stop it, and run the last line again.
+
+This is not an erasure by NovaFabric. It leaves no receipt and no audit entry, so keep your own record of what you deleted and
+why. The key can still be in every backup set, in a disk snapshot, and in the copy of the file that you made before the
+repair: destroy that copy, and let the sets expire or destroy them. A restore of such a set brings the damaged row back.
+
+### An erasure request that cannot be read
+
+**Status: experimental**, like the erasure queue itself.
+
+A row of the table `erasure_requests` in `erasure.db` is damaged: a column is not the text that a queue writes, the subject
+does not match its hash, a `COMPLETED` request has no receipt that matches its hash, or a request in another state has the
+receipt of a completed erasure. Nothing shows the state of
+such a request, so it is `UNKNOWN`: it may be a completed erasure.
+
+- `nova pii erasure-queue list` and the status route show it as `UNKNOWN`, next to the others.
+- **A new erasure request works for every subject that has a key.** For a subject without one it ends `FAILED`, not
+  `COMPLETED`, while a damaged row may be the proof that their key was erased. A subject whose own older request can be read
+  is not affected.
+- `nova restore` fails the `erasure-record-check` step with `<n> request(s) in the erasure queue cannot be read` when the
+  restored store has a key that the row may be about.
+
+**Do not use a restored home yet when that step fails, and do not delete the row**: it may be the only record of an
+erasure. With nothing running on the home, and after a copy of the file:
+
+1. **Find it.** `SELECT rowid, request_id, subject_sha256, hex(subject_id), hex(state), hex(requested_at) FROM
+   erasure_requests;` The hex text of a damaged value usually still shows what it was. `subject_sha256` is `printf %s
+   '<subject>' | sha256sum`.
+2. **Find out what became of the request.** `evidence/erasure/<request_id>.receipt.json`, in this home or in the one that
+   was in use last, is the receipt of a completed erasure and names its subject, or, for a repeat, the first request; a file
+   that ends in `.deferred.receipt.json` or `.held.receipt.json` says that no key was destroyed. The audit log has an `erasure.request` entry whose `resource_id`
+   is the request id, with its state.
+3. **Another copy of `erasure.db` has the row whole:** replace the damaged one.
+   `ATTACH '<other erasure.db>' AS o;` then `REPLACE INTO erasure_requests SELECT * FROM o.erasure_requests WHERE request_id =
+   '<request id>';` If the request id itself is damaged, this adds the whole row beside the damaged one, which stays
+   `UNKNOWN`. After a failed restore, let the restore check the repaired row, as in step 4 of
+   [A key that cannot be read](#a-key-that-cannot-be-read).
+4. **No whole copy, and the request was completed:** compare the key of its subject in the restored `dek.db`
+   (`SELECT created_at FROM data_subject_deks WHERE subject_id = '<subject>';`) with `erased_at` in the receipt. A key that is
+   older than the erasure is the erased one: run `nova pii erase` for the subject, with `NOVAFABRIC_HOME` set to the
+   restored home. A newer key belongs to a later capture: keep it.
+5. **You cannot tell whose request it was, or whether it was completed:** do not use the restored home. A set that was
+   taken after the last erasure brings no erased key back.
+
+After step 4 the home may be used if the damaged row was the only problem that the restore named. The row stays, so a
+restore of a set that has it can fail the same way: make the same check again.
 
 ### Decision log chain breaks
 

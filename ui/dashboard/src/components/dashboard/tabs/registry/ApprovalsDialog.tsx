@@ -8,6 +8,7 @@ import type { ApprovalRecord } from './useRegistryActions';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { novaCommand } from '../../../../lib/shell';
 
 export default function ApprovalsDialog({
   asset,
@@ -47,7 +48,7 @@ export default function ApprovalsDialog({
               Approvals — {asset.name}@{asset.version}
             </h2>
             <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-              CLI equivalent: <code className="font-mono">nova approve {asset.name}@{asset.version}</code>
+              CLI equivalent: <code className="font-mono">{novaCommand('nova approve', { args: [`${asset.name}@${asset.version}`] })}</code>
             </p>
           </div>
           <button

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { api } from '../../../../lib/api';
+import { isRefusal } from '../../../../lib/freshness';
 
 // ---------- AIBOM status panel (nova aibom status — cap-008) ----------
 
@@ -24,7 +25,10 @@ export default function AIBOMStatusPanel() {
     setError(null);
     api.aibomStatus()
       .then(r => setResult(r))
-      .catch(e => setError(e.message ?? String(e)))
+      .catch(e => {
+        if (isRefusal(e)) setResult(null);
+        setError(e.message ?? String(e));
+      })
       .finally(() => setLoading(false));
   }
 
@@ -74,7 +78,7 @@ export default function AIBOMStatusPanel() {
           {result.capsules_sealed_without_aibom > 0 && (
             <p className="text-[10px] text-[var(--color-text-faint)]">
               A sealed capsule without an AIBOM takes no new file: export its AI-BOM with{' '}
-              <code className="font-mono">nova export-aibom &lt;capsule_dir&gt; --output &lt;path&gt;</code>.
+              <code className="font-mono">nova export-aibom &apos;&lt;capsule_dir&gt;&apos; --output &lt;path&gt;</code>.
               This count does not read files outside capsules.
             </p>
           )}

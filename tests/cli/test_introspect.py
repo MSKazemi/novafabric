@@ -15,6 +15,7 @@ with one message that names the cause.
 from __future__ import annotations
 
 import pytest
+import typer
 
 from novafabric.cli.introspect import (
     CliIntrospectionError,
@@ -129,3 +130,23 @@ def test_walk_commands_returns_command_objects() -> None:
             assert hasattr(command, "params")
             return
     pytest.fail("nova capture not found")
+
+
+def test_a_group_that_is_itself_the_command_is_counted() -> None:
+    """`nova rebuild-metadata-db` has no sub-command: its callback is what runs."""
+    assert "nova rebuild-metadata-db" in command_paths()
+
+
+def test_only_an_empty_group_that_runs_by_itself_is_a_leaf() -> None:
+    app = typer.Typer()
+    alone = typer.Typer()
+    alone.callback(invoke_without_command=True)(lambda: None)
+    idle = typer.Typer()
+    idle.callback()(lambda: None)
+    parent = typer.Typer()
+    parent.callback(invoke_without_command=True)(lambda: None)
+    parent.command("child")(lambda: None)
+    app.add_typer(alone, name="alone")
+    app.add_typer(idle, name="idle")
+    app.add_typer(parent, name="parent")
+    assert command_paths(app) == {"nova alone", "nova parent child"}

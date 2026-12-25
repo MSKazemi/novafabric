@@ -20,8 +20,9 @@ run (``nova retention apply``) share this exact code path (ADR-0134 D3).
 Safety invariant (D4, fixed, not configurable): a WORM/legal hold always
 wins. No action — not even ``crypto-shred`` — is applied to an item whose
 WORM ``locked_until`` is in the future or whose registry has an active legal
-hold, and no ``purge`` runs while any registry has one. Such items are recorded
-``skipped`` and never silently dropped.
+hold, and no ``purge`` or ``crypto-shred`` runs while any registry has one, or for
+an item that is locked in any registry. Such items are recorded ``skipped`` and never
+silently dropped.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import json
 import logging
 import os
 import stat
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -80,10 +81,15 @@ class HoldContext(BaseModel):
 
     active_hold_ids: list[str] = Field(default_factory=list)
     #: Active holds on **any** registry. A capsule belongs to no registry, so these
-    #: stop a purge whichever registry the sweep runs for.
+    #: stop a purge or a crypto-shred whichever registry the sweep runs for.
     purge_hold_ids: list[str] = Field(default_factory=list)
     deletion_mode: Literal["defensible", "prohibited"] = "defensible"
     worm_locks: Mapping[str, datetime] = Field(default_factory=dict)
+    #: The locks of every registry, for a crypto-shred. ``None``: :attr:`worm_locks`.
+    #: (A purge is checked against every registry by the executor, in the preview too.)
+    shred_worm_locks: Mapping[str, datetime] | None = None
+    #: Why :attr:`shred_worm_locks` could not be read: no crypto-shred is due.
+    shred_worm_refusal: str | None = None
     #: The longest ``retention_days`` of the registry's policy copies: no purge before it.
     retention_days: int = 0
 
@@ -225,16 +231,17 @@ def _redaction_manifest_present(path: Path) -> bool:
 def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
     """Subject HMACs whose PII ``nova capture --pii-subject`` encrypted in this capsule.
 
-    Read from ``redaction_manifest.json`` entries with ``protection: envelope``
-    (ADR-0314 D5; only capsules captured with ``--pii-subject`` have them). The
+    Read from every ``redaction_manifest.json`` entry that does not say
+    ``protection: mask`` (ADR-0314 D5; only capsules captured with ``--pii-subject``
+    have them, and that capture writes ``envelope`` or ``mask`` in each entry). The
     raw subject id is never in the capsule; it is resolved against ``dek.db``
     with ``NOVA_PII_PEPPER`` at apply time. Absent bookkeeping yields ``[]``.
 
     Raises:
         RedactionManifestUnreadableError: the file is present but is a link, a
             special file, over-size, not UTF-8, not JSON, or not shaped as
-            ``{"entries": [{...}, ...]}``, or an envelope entry names no subject.
-            "Unknown subjects" is never read as "none".
+            ``{"entries": [{...}, ...]}``, or an entry that may have used a key names
+            no subject. "Unknown subjects" is never read as "none".
     """
     path = capsule_dir / REDACTION_MANIFEST
     if not _redaction_manifest_present(path):
@@ -260,11 +267,11 @@ def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
     for entry in entries:
         if not isinstance(entry, dict):
             raise RedactionManifestUnreadableError(path, "an entry is not an object")
-        if entry.get("protection") != "envelope":
-            continue  # masked: no key was used
+        if entry.get("protection") == "mask":
+            continue  # the only word for "no key was used"
         ref = entry.get("subject_id_hmac")
         if not isinstance(ref, str) or not ref:
-            raise RedactionManifestUnreadableError(path, "an envelope entry names no subject")
+            raise RedactionManifestUnreadableError(path, "an entry not masked names no subject")
         refs.add(ref)
     return sorted(refs)
 
@@ -350,7 +357,32 @@ def read_seal_root_digest(item_dir: Path) -> str | None:
     return f"sha256:{digest}" if digest else None
 
 
-def _hidden_capsules(capsule_dir: Path, listed: Collection[Path]) -> list[UnreadableCapsule]:
+#: Owner of the ``lost+found`` a file system makes.
+_ROOT_UID = 0
+
+
+def _file_systems_own(run_dir: Path) -> bool:
+    """Whether *run_dir* is the ``lost+found`` that ``mkfs`` makes, closed to all but root.
+
+    A capsule can have that name too. The real one is a directory of root, in the root of
+    a mounted file system.
+    """
+    if run_dir.name != "lost+found":
+        return False
+    try:
+        found = run_dir.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(found.st_mode)
+        and found.st_uid == _ROOT_UID
+        and os.path.ismount(run_dir.parent.resolve())
+    )
+
+
+def _hidden_capsules(
+    capsule_dir: Path, listed: Collection[Path], only: Collection[str] | None = None
+) -> list[UnreadableCapsule]:
     """The run directories not in *listed* that may still hold a capsule.
 
     ``Path.glob`` leaves these out without a word: a directory the sweep may not
@@ -361,13 +393,13 @@ def _hidden_capsules(capsule_dir: Path, listed: Collection[Path]) -> list[Unread
     """
     hidden = []
     try:
-        run_dirs = sorted(capsule_dir.iterdir())
+        run_dirs = (
+            sorted(capsule_dir.iterdir()) if only is None else [capsule_dir / n for n in only]
+        )
     except OSError as exc:
         log.warning("retention: cannot list %s: %s", capsule_dir, exc)
         return [UnreadableCapsule(path=capsule_dir, reason=str(exc)[:200])]
     for run_dir in run_dirs:
-        if run_dir.name == "lost+found":  # the file system's own, closed to all but root
-            continue
         if run_dir in listed:
             continue
         reason = None
@@ -378,6 +410,8 @@ def _hidden_capsules(capsule_dir: Path, listed: Collection[Path]) -> list[Unread
                         (run_dir / name).lstat()
                         reason = f"holds {name}, but no capsule manifest was found"
         except OSError as exc:
+            if _file_systems_own(run_dir):
+                continue
             reason = str(exc)[:200]
         if reason is not None:
             log.warning("retention: cannot look into %s: %s", run_dir, reason)
@@ -385,7 +419,9 @@ def _hidden_capsules(capsule_dir: Path, listed: Collection[Path]) -> list[Unread
     return hidden
 
 
-def _manifest_paths(capsule_dir: Path) -> tuple[list[Path], list[Path]]:
+def _manifest_paths(
+    capsule_dir: Path, only: Collection[str] | None = None
+) -> tuple[list[Path], list[Path]]:
     """One manifest per capsule directory; ``capsule.json`` wins when both exist.
 
     Preferring ``capsule.json`` keeps a directory that has both manifests swept
@@ -395,7 +431,12 @@ def _manifest_paths(capsule_dir: Path) -> tuple[list[Path], list[Path]]:
     found: dict[Path, Path] = {}
     linked: set[Path] = set()
     for name in (MANIFEST_YAML, MANIFEST_JSON):  # JSON last, so it overrides
-        for manifest_path in capsule_dir.glob(f"*/{name}"):
+        manifests: Iterable[Path] = (
+            capsule_dir.glob(f"*/{name}")
+            if only is None
+            else filter(os.path.lexists, (capsule_dir / run / name for run in only))
+        )
+        for manifest_path in manifests:
             if manifest_path.parent.is_symlink():
                 # A linked run directory is not a capsule this sweep owns: never
                 # expire, purge or shred through a link.
@@ -415,7 +456,23 @@ def enumerate_capsules(capsule_dir: Path) -> list[SweepItem]:
     return scan_capsules(capsule_dir).items
 
 
-def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
+def arrived_since(capsule_dir: Path, known: Collection[str]) -> CapsuleInventory:
+    """The capsules in the directories of *capsule_dir* whose names are not in *known*.
+
+    Only what is new is read, so it can be asked before every key that a sweep destroys.
+    A *capsule_dir* that cannot be listed is ``unreadable`` itself, one that is gone too:
+    unlike :func:`scan_capsules`, this is asked about a store that was there.
+    """
+    try:
+        new = sorted(set(os.listdir(capsule_dir)).difference(known))
+    except OSError as exc:
+        return CapsuleInventory([], [UnreadableCapsule(capsule_dir, str(exc)[:200])])
+    return scan_capsules(capsule_dir, only=new) if new else CapsuleInventory(items=[])
+
+
+def scan_capsules(
+    capsule_dir: Path, *, only: Collection[str] | None = None
+) -> CapsuleInventory:
     """Inventory sweepable capsules: ``<capsule_dir>/<run_id>/capsule.{json,yaml}``.
 
     An item's id is its directory name. A manifest whose ``run_id`` differs
@@ -440,20 +497,30 @@ def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
     ``redaction_manifest.json`` is present but unusable carries
     ``redaction_manifest_error``. A linked run
     directory holding a manifest is never followed: it is listed in
-    ``unreadable`` too.
+    ``unreadable`` too, and so is *capsule_dir* itself when the look at it is denied.
+
+    *only*: the names of the run directories to look at, instead of all.
     """
     inventory = CapsuleInventory(items=[])
-    if not capsule_dir.is_dir():
+    # Not Path.is_dir(): it hides a denied look or raises it, by Python version.
+    try:
+        if not stat.S_ISDIR(capsule_dir.stat().st_mode):
+            return inventory
+    except (FileNotFoundError, NotADirectoryError):
+        return inventory
+    except OSError as exc:
+        log.warning("retention: cannot look at %s: %s", capsule_dir, exc)
+        inventory.unreadable.append(UnreadableCapsule(path=capsule_dir, reason=str(exc)[:200]))
         return inventory
     items = inventory.items
-    manifest_paths, linked = _manifest_paths(capsule_dir)
+    manifest_paths, linked = _manifest_paths(capsule_dir, only)
     # A linked run directory is never read through, so its subjects are unknown.
     inventory.unreadable.extend(
         UnreadableCapsule(path=d, reason="linked capsule directory (not followed)")
         for d in linked
     )
     listed = {*linked, *(path.parent for path in manifest_paths)}
-    inventory.unreadable.extend(_hidden_capsules(capsule_dir, listed))
+    inventory.unreadable.extend(_hidden_capsules(capsule_dir, listed, only))
     for manifest_path in manifest_paths:
         try:
             data = _read_manifest(manifest_path)
@@ -508,6 +575,79 @@ def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
             )
         )
     return inventory
+
+
+def unreadable_since(
+    before: CapsuleInventory, now: CapsuleInventory
+) -> list[UnreadableCapsule]:
+    """``now.unreadable``, and the capsules of *before* that are gone or changed.
+
+    What is gone may only have been moved (storage that went away looks the same), so
+    whose key it needs is unknown. That holds for one that could not be read before, too:
+    nobody ever saw whose data it is.
+    """
+    unreadable = {u.path for u in now.unreadable}
+    found = {item.path: item for item in now.items}
+    changed = [
+        UnreadableCapsule(u.path, "gone since the plan was made")
+        for u in before.unreadable
+        if u.path not in unreadable and u.path not in found
+    ]
+    for item in before.items:
+        if item.path is None or item.path in unreadable:
+            continue
+        same = found.get(item.path)
+        if same is None:
+            changed.append(UnreadableCapsule(item.path, "gone since the plan was made"))
+        elif _shred_facts(same) != _shred_facts(item):
+            changed.append(UnreadableCapsule(item.path, "changed since the plan was made"))
+    return [*now.unreadable, *changed]
+
+
+def _shred_facts(item: SweepItem) -> tuple[object, ...]:
+    """What decides whether a crypto-shred of *item* is due, and whose key it is."""
+    return (
+        item.created_at,
+        item.pii_subject_id,
+        item.pii_subject_refs,
+        item.redaction_manifest_error is None,
+        item.deployment_environment,
+        item.tags,
+        item.asset_ids,
+    )
+
+
+#: A crypto-shred that was due when the plan was made and is not when it is applied.
+NO_LONGER_DUE = "no_longer_due: the capsule or the policy changed since the plan was made"
+
+
+def shreds_due_in_both(
+    plan: list[PlannedDecision], again: list[PlannedDecision]
+) -> list[PlannedDecision]:
+    """*plan* with only the crypto-shreds that *again*, the same plan made later, has too.
+
+    The others are held, with the reason *again* gives when it has one. What is due only
+    in *again* is left out: nobody was asked about it. The other actions stay as they are;
+    each is checked again right before it is done, and concerns one capsule only.
+    """
+    later = {d.item.item_id: d for d in again}
+    both = []
+    for decision in plan:
+        if (
+            decision.decision is Decision.DUE
+            and decision.action is RetentionAction.CRYPTO_SHRED
+        ):
+            now = later.get(decision.item.item_id)
+            if now is not None and (
+                now.action is RetentionAction.CRYPTO_SHRED or now.decision is Decision.ERROR
+            ):
+                decision = now
+            else:
+                decision = decision.model_copy(
+                    update={"decision": Decision.HELD, "reason": NO_LONGER_DUE}
+                )
+        both.append(decision)
+    return both
 
 
 def split_by_scope(
@@ -682,12 +822,19 @@ def plan_sweep(
         # of the bindings, or a hold window that has not passed, decides it.
         if (
             holds.active_hold_ids
-            or (action is RetentionAction.PURGE and holds.purge_hold_ids)
+            or (action is not RetentionAction.EXPIRE_METADATA and holds.purge_hold_ids)
             or any(b.legal_hold for b in matched)
         ):
             decisions.append(_make(Decision.HELD, "legal_hold_active"))
             continue
-        lock = worm_hold(holds.worm_locks, item.item_id, item.path, now=now)
+        locks = holds.worm_locks
+        if action is RetentionAction.CRYPTO_SHRED:
+            if holds.shred_worm_refusal is not None:
+                decisions.append(_make(Decision.HELD, holds.shred_worm_refusal))
+                continue
+            if holds.shred_worm_locks is not None:
+                locks = holds.shred_worm_locks
+        lock = worm_hold(locks, item.item_id, item.path, now=now)
         if lock is not None:
             decisions.append(
                 _make(Decision.HELD, lock.reason(item.item_id), lock.locked_until)

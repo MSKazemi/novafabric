@@ -52,7 +52,7 @@ describe('Storage tab', () => {
     vi.spyOn(api, 'collectorStatus').mockImplementation(refused);
     render(<StorageTab />);
     await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
-    expect(screen.queryByText(/Object store not configured/)).toBeNull();
+    expect(screen.queryByText(/Local folder store: not configured/)).toBeNull();
     expect(screen.queryByText(/No collector detected/)).toBeNull();
   });
 
@@ -61,7 +61,7 @@ describe('Storage tab', () => {
     vi.spyOn(api, 'storageStats').mockResolvedValue({ configured: false, backend_type: 'local-wal' } as never);
     vi.spyOn(api, 'collectorStatus').mockResolvedValue({ detected: false } as never);
     render(<StorageTab />);
-    expect(await screen.findByText(/Object store not configured/)).toBeTruthy();
+    expect(await screen.findByText(/Local folder store: not configured/)).toBeTruthy();
     expect(await screen.findByText(/No collector detected/)).toBeTruthy();
     expect(screen.queryByText('Chunks')).toBeNull(); // no empty tiles beside it
   });
@@ -71,7 +71,7 @@ describe('Storage tab', () => {
     vi.spyOn(api, 'storageStats').mockReturnValue(new Promise(() => {}));
     vi.spyOn(api, 'collectorStatus').mockReturnValue(new Promise(() => {}));
     render(<StorageTab />);
-    expect(screen.queryByText(/Object store not configured/)).toBeNull();
+    expect(screen.queryByText(/Local folder store: not configured/)).toBeNull();
     expect(screen.queryByText(/No collector detected/)).toBeNull();
   });
 });

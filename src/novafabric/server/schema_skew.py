@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, Optional, Union
 
+from novafabric._command_line import nova_command
 from novafabric.migrations import registry_track
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,12 @@ class SchemaSkewError(RuntimeError):
         self.report = report
 
 
+def _upgrade_command(backend: str) -> str:
+    return nova_command(
+        "nova db upgrade", options=[("--track", "registry"), ("--backend", backend)]
+    )
+
+
 @dataclass(frozen=True)
 class SkewReport:
     """Outcome of one revision comparison. Carries revisions, never targets."""
@@ -81,7 +88,7 @@ class SkewReport:
     def remediation(self) -> str:
         """The command (or action) that fixes this state, for messages/logs."""
         if self.status == STATUS_BEHIND:
-            return f"nova db upgrade --track registry --backend {self.backend}"
+            return _upgrade_command(self.backend)
         if self.status == STATUS_AHEAD:
             return "upgrade the novafabric package to match the database"
         return "nova doctor --check-storage"
@@ -203,7 +210,7 @@ def empty_backend_message(backend: str) -> str:
         "server refuses rather than report success it cannot deliver. "
         # L2: name the track the guard checks. A bare `nova db upgrade` defaults
         # to --track metadata, which migrates a different schema.
-        f"Run `nova db upgrade --track registry --backend {backend}` (see "
+        f"Run `{_upgrade_command(backend)}` (see "
         "`nova doctor --check-storage`). "
         f"Override: {ALLOW_SCHEMA_SKEW_ENV}=1."
     )
@@ -335,7 +342,7 @@ def behind_message(report: SkewReport) -> str:
         f"(backend={report.backend}, track={report.track}).\n"
         "Refusing to start: running new code on an old schema fails at query time.\n"
         "Fix: back up, then run "
-        f"`nova db upgrade --track registry --backend {report.backend}`.\n"
+        f"`{_upgrade_command(report.backend)}`.\n"
         "Emergency override (read-mostly, unsupported): "
         f"{ALLOW_SCHEMA_SKEW_ENV}=1."
     )

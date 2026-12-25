@@ -99,8 +99,8 @@ from novafabric.cost.usage_types import (
 )
 from novafabric.proxy._bounded import unix_newlines
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
+from novafabric.proxy._relay import QuietHangUp, browser_refusal, read_request_body
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
-from novafabric.proxy._relay import browser_refusal, read_request_body
 from novafabric.proxy._stop import STOP_DRAIN_SECONDS, StopSignals
 from novafabric.proxy._url import failure_text, split_userinfo, upstream_url_error
 
@@ -1206,7 +1206,8 @@ class ApiProxy:
         # Gemini replies name neither ``model`` nor ``usage``; read them as the wire
         # hooks do.
         if gen_ai_system in ("gcp.gemini", "gcp.vertex_ai") and response_status < 400:
-            apply_usage(record, [response_body.decode("utf-8", errors="replace")])
+            apply_usage(
+                record, [response_body.decode("utf-8", errors="replace")], url=request_url)
         if upstream_error:
             record["error"] = {
                 "type": error_type,
@@ -1234,7 +1235,7 @@ class ApiProxy:
 
         proxy_self = self
 
-        class _Handler(BaseHTTPRequestHandler):
+        class _Handler(QuietHangUp, BaseHTTPRequestHandler):
             def _serve(self, method: str) -> None:
                 refusal = browser_refusal(
                     self.headers, proxy_self._listen_host, proxy_self._allowed_hosts

@@ -23,12 +23,12 @@ import {
   REPLAY_MODES,
   mockedDryRunCommand,
   replayCommand,
-  shellQuote,
   startBlockedReason,
   startableAction,
 } from '@/components/replay/modes';
 import RunInspector from '@/components/dashboard/tabs/runs/RunInspector';
 import { parseView } from '@/components/dashboard/tabs/runs/viewState';
+import { quotePath } from '@/lib/shell';
 import { ServeApiError } from '@/lib/api';
 import type { FullCapsule, ReplayabilitySummary, ReplayabilityView, RunSummary } from '@/lib/api';
 
@@ -103,11 +103,11 @@ describe('mode contracts', () => {
     expect(replayCommand(byId.intervention, '/runs/R1'))
       .toBe('nova replay /runs/R1 --mode intervention --intervention-file spec.yaml');
     expect(mockedDryRunCommand("/my runs/it's")).toBe(`nova replay '/my runs/it'\\''s' --dry-run`);
-    expect(shellQuote('$(rm -rf ~)')).toBe(`'$(rm -rf ~)'`);
-    expect(shellQuote('')).toBe(`''`);
+    expect(quotePath('$(rm -rf ~)')).toBe(`'$(rm -rf ~)'`);
+    expect(quotePath('')).toBe(`''`);
     // "~/" stays outside the quotes, or the shell would not expand it.
-    expect(shellQuote('~/runs/R1')).toBe('~/runs/R1');
-    expect(shellQuote('~/my runs/R1')).toBe(`~/'my runs/R1'`);
+    expect(quotePath('~/runs/R1')).toBe('~/runs/R1');
+    expect(quotePath('~/my runs/R1')).toBe(`~/'my runs/R1'`);
   });
 
   it('says what the report means for each mode, and unknown when there is none', () => {

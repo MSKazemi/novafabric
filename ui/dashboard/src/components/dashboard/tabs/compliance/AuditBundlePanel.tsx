@@ -7,8 +7,10 @@ import { useCallback, useState } from 'react';
 import { api } from '../../../../lib/api';
 import { useMutation } from '../../../../lib/useMutation';
 import PanelScaffold from '../../PanelScaffold';
+import { Button } from '../../../ui/primitives';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand } from '../../../../lib/shell';
 
 
 export default function AuditBundlePanel() {
@@ -41,7 +43,7 @@ export default function AuditBundlePanel() {
           Package audit report + evidence into a ZIP — <code className="font-mono">nova audit bundle</code>
         </>
       }
-      cli={`nova audit bundle --profile ${profile} --output audit-bundle.zip`}
+      cli={novaCommand('nova audit bundle', { options: [['--profile', profile], ['--output', 'audit-bundle.zip']] })}
       form={
         <label className="block space-y-1">
           <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Profile</span>
@@ -68,10 +70,7 @@ export default function AuditBundlePanel() {
               {(result.size_bytes / 1024).toFixed(1)} KB · score {(result.overall_score * 100).toFixed(1)}% · {result.profile}
             </p>
           </div>
-          <button
-            onClick={download}
-            className="px-2.5 py-1 text-[10px] rounded border border-[var(--color-status-success)] text-[var(--color-status-success)] hover:bg-[color-mix(in_oklab,var(--color-status-success)_15%,transparent)] transition-colors font-mono"
-          >download</button>
+          <Button variant="primary" size="sm" onClick={download} className="font-mono">download</Button>
         </div>
       )}
     </PanelScaffold>

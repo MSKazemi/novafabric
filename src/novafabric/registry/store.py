@@ -63,6 +63,15 @@ def get_read_connection(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+def shown_text(raw: bytes) -> str:
+    """A ``text_factory`` for a list that is shown: a byte that is not UTF-8 reads as ``\\xNN``.
+
+    sqlite3 refuses the whole result otherwise, so one damaged name failed its list. Not for
+    a read that decides something: there such a row must go on failing.
+    """
+    return raw.decode("utf-8", "backslashreplace")
+
+
 def _main_db_file(conn: sqlite3.Connection) -> str | None:
     try:
         for _, name, file in conn.execute("PRAGMA database_list"):

@@ -175,7 +175,9 @@ without a partner, none of run B). To repeat it:
 matcher (about 13 minutes per stream at 100,000 calls) and `--trace-memory` for the allocation peak.
 
 The whole engine on the `churn-drop` shape of the script (`churn` with one tool call missing from run
-B) took 1.0 s at 10,000 calls and 13 s at 100,000, with a peak of 106 MB and 781 MB.
+B) took 1.0 s at 10,000 calls and 13 s at 100,000, with a peak of 106 MB and 781 MB. On an 8-vCPU
+cloud VM that did nothing else, 100,000 calls took 9.39 s with a peak of 785 MB (slowest of 3 runs,
+2026-12-25; `diff.engine.100k-calls` in the [SLO catalog](../slo.md)).
 
 Where the limit falls, and the slowest exact case just under it:
 
@@ -382,7 +384,8 @@ A variant marked **NOT_RUN** has no result. It is not a pass.
 | 1,000,000 synthetic runs, server or browser | **NOT_RUN** |
 | 100,000 rows held by the Runs list | Not reachable: the list stops at 500 rows. The 100,000 is the total the mocked server reports |
 | Latency, interaction or memory against a real `nova serve` | **NOT_RUN** in the browser: [a script measures it](#measure-interaction-delay-frame-rate-bytes-and-memory), no result is recorded yet. The in-process gate above times the server alone |
-| INP, long tasks, frame rate, network bytes | **NOT_RUN**: the same script measures them, no result is recorded yet, and none has a budget. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
+| Time of three interactions on the mocked data (open a run, select an event, change the filter) | Reported by the gate in the job summary, without a budget; no result is recorded here yet |
+| INP, long tasks, frame rate, network bytes against a real server | **NOT_RUN**: the same script measures them, no result is recorded yet, and none has a budget. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
 | A lineage or topology graph of 100,000 nodes | **NOT_RUN** |
 | Budgets measured at 768 px and 1024 px | **NOT_RUN**. Those widths are checked against the 1440 px and 390 px budgets |
 | Browsers other than Chromium | **NOT_RUN** |
@@ -408,7 +411,7 @@ It prints the machine's facts and a table with the median, the 95th percentile a
 
 | Measured | For |
 |---|---|
-| Interaction delay (the Event Timing API, as INP uses it), longest task, time until the result is shown | Runs search and filter, opening a run, Trace, Diff, Lineage, Topology |
+| Interaction delay (the Event Timing API, as INP uses it), longest task, time until the result is shown | Runs search and filter, opening a run, Trace, selecting an event, Diff, Lineage, Topology |
 | Frame rate, 95th percentile and longest frame | Scrolling 500 runs, panning the lineage and topology graphs |
 | Bytes and requests, on a first and a second visit | Home, Runs, a run, Trace, Diff, Lineage, Topology |
 | JS heap, DOM nodes and listeners after a forced garbage collection | 20 view changes |
@@ -419,6 +422,16 @@ that as NOT_RUN. In a browser that cannot draw the topology graph it reads "not 
 Headless Chromium draws WebGL in software, so the topology frame rate is not
 that of a machine with a GPU. `NOVA_PERF_RUNS`, `NOVA_PERF_GRAPH_NODES` and `NOVA_PERF_REPEATS`
 change the sizes (`NOVA_PERF_RUNS=1000000` for a million runs).
+
+To measure only the interactions, three times, each on a new store and a new server:
+
+```bash
+npm run test:perf -- -g "interactions|report" --repeat-each=3
+```
+
+The parts left out are listed as NOT_RUN. The reports are `dashboard-perf.json`,
+`dashboard-perf-run2.json` and `dashboard-perf-run3.json`, and `dashboard-perf-spread.json` shows how
+far the three runs are apart. Set no budget from a single run.
 
 ## What the gate does NOT cover (honest limits)
 
@@ -454,9 +467,10 @@ change the sizes (`NOVA_PERF_RUNS=1000000` for a million runs).
   budgets in `ui/dashboard/browser-budget.json` (`network`), about 25% above the counts measured
   on 2026-12-23. The run stream's retries are not counted, because the mock serves no stream.
   This checks the browser side only; it does not measure a real server.
-- **Interaction timing** *(NOT_RUN, not gated)* — INP, long tasks, frame rate, network
-  bytes (the sizes of responses; only request counts are budgeted) and graph rendering at
-  1,000 or more nodes are not measured.
+- **Interaction timing** *(not gated)* — the Chromium gate reports the time of three interactions
+  on mocked data, without a budget. INP on a real server, frame rate, network bytes (the sizes of
+  responses; only request counts are budgeted) and graph rendering at 1,000 or more nodes are
+  NOT_RUN: no result is recorded.
 - **Postgres tier** — the `/v0` API's keyset path is exercised by the existing
   `postgres-scale` nightly job; this gate is deliberately SQLite-only to prove
   the *local-first* tier holds at 100K rows.

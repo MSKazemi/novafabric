@@ -386,6 +386,28 @@ def _parse_user_payload(payload: Any, *, absent_active: bool | None = True) -> d
     }
 
 
+def _refuse_blank(name: str, attribute: str) -> None:
+    """400 for a new name of spaces only.
+
+    Never where the request takes access away, and not for a stored name from an earlier
+    version: a person removed in the identity provider would keep the role.
+    """
+    if not name.strip():
+        raise _ScimError(400, f"{attribute} must not be blank", "invalidValue")
+
+
+def _refuse_new_user_name(name: str) -> None:
+    """400 for a blank name, or one with spaces around it.
+
+    ``"bob "`` would be a second account next to ``bob``. It is not trimmed: the name is
+    compared with the subject of tokens as it is, so another one than was sent would be
+    blocked or let through.
+    """
+    _refuse_blank(name, "userName")
+    if name != name.strip():
+        raise _ScimError(400, "userName must not start or end with a space", "invalidValue")
+
+
 def _user_resource(user: ScimUser) -> dict[str, Any]:
     """Serialize a stored user as an RFC 7643 User resource."""
     resource: dict[str, Any] = {
@@ -640,6 +662,10 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
     taken, _ = scim_store.list_users(
         filter_attr="userName", filter_value=name, count=0, db_path=db_path
     )
+    if fields["active"] and not taken:
+        # A stored one is a 409, whatever it looks like. An inactive user is created under any
+        # name: that blocks a subject, who can have roles from another route.
+        _refuse_new_user_name(name)
     if not fields["active"] and not taken:
         # The new row refuses the credentials of this subject, who can have roles already:
         # a de-provisioning like any other, so the last-admin guard comes first.
@@ -1040,6 +1066,7 @@ def _refuse_stranding_the_last_admin(
 async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     payload = await _json_body(request)
     fields = _parse_group_payload(payload)
+    _refuse_blank(fields["display_name"], "displayName")
     _hold_group_size(len(set(fields["member_ids"])))
     group = scim_store.create_group(
         fields["display_name"],
@@ -1183,7 +1210,9 @@ async def put_group(
     role reconciliation then runs for every member added, removed, or kept —
     exactly as PATCH does: new members of a mapped group gain the role, removed
     members lose only SCIM-owned grants (ADR-0190), and a revoke that would
-    remove the last admin surfaces as a SCIM 409 (ADR-0060).
+    remove the last admin surfaces as a SCIM 409 (ADR-0060). A blank new
+    ``displayName`` is a 400, except when a member is removed: that is applied, and
+    the group keeps its name.
     """
     payload = await _json_body(request)
     # Read after the body: while it arrives, another request can change the group.
@@ -1194,6 +1223,11 @@ async def put_group(
 
     old_members = set(group.members)
     new_members = set(fields["member_ids"])
+    if old_members - new_members and not fields["display_name"].strip():
+        # The removal counts and the group keeps its name, as a user does who is deactivated.
+        fields["display_name"] = group.display_name
+    elif fields["display_name"] != group.display_name:
+        _refuse_blank(fields["display_name"], "displayName")
     if len(new_members) > len(old_members):
         _hold_group_size(len(new_members))
     _refuse_stranding_the_last_admin(

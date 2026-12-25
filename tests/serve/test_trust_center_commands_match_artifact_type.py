@@ -7,8 +7,8 @@ Evidence Bundle ZIP exported with ``nova export-evidence`` (``nova verify
 <bundle>.zip``). The CLI refuses ``--json`` and ``--strict`` on a ``.zip`` (exit 2), so a
 ``--json`` line labelled for a bundle would hand an auditor a command that cannot run.
 
-This guard reads every displayed command template out of the TypeScript source and
-classifies it through ``ARTIFACT_TABLE`` below, keyed by the command's key (the
+This guard reads every displayed command from the list the page is tested
+against (``_trust_commands.py``) and classifies it through ``ARTIFACT_TABLE`` below, keyed by the command's key (the
 ``verifyCommands`` entry, or the exported function that returns the command). It then
 builds a real sealed capsule and a real bundle exported from it, and runs each command
 through the in-process CLI (``CliRunner``, never a subprocess):
@@ -30,7 +30,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +47,7 @@ from novafabric.cli.main import app as cli_app
 from novafabric.evidence.bundle import REQUIRED_CAPSULE_FILES
 from novafabric.evidence.signing import generate_keypair
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
+from serve._trust_commands import TEMPLATES, displayed_argv
 
 RUN_ID = "01HTRUSTARTIFACTTYPE00000"
 _ENV_DIRS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME")
@@ -130,7 +130,7 @@ ARTIFACT_TABLE: dict[str, Expect] = {
 _PROSE_PREFIXES = ("nova verify exits 0, but",)
 
 
-# ── reading the displayed commands out of checks.ts ────────────────────────────
+# ── what checks.ts holds besides them ─────────────────────────────────────────
 
 
 def _code(path: Path) -> str:
@@ -141,32 +141,6 @@ def _code(path: Path) -> str:
 
 def _nova_literals(code: str) -> list[str]:
     return re.findall(r"`(nova [^`]*)`", code)
-
-
-def _displayed_commands() -> dict[str, str]:
-    """Every displayed command as ``{key: template}`` (one ``${…}`` = the artifact)."""
-    code = _code(_CHECKS_TS)
-    block = code.split("export function verifyCommands", 1)[1].split("\n}\n", 1)[0]
-    found = dict(re.findall(r"^\s+(\w+): `(nova [^`]*)`,?$", block, flags=re.M))
-    functions = re.findall(r"export function (\w+)\([^)]*\)[^{]*\{\s*return `(nova [^`]*)`;", code)
-    for name, template in functions:
-        assert name not in found, name
-        found[name] = template
-    # Guards the parsers: an empty parse must not pass vacuously.
-    assert {"json", "strict", "validateCommand", "bundleVerifyCommand"} <= set(found), found
-    return found
-
-
-def _argv(template: str, artifact: Path, fill: dict[str, Path]) -> list[str]:
-    """The displayed command as argv for the in-process CLI (``nova`` dropped)."""
-    assert len(re.findall(r"\$\{", template)) == 1, template
-    text = re.sub(r"\$\{[^}]*\}", lambda _m: shlex.quote(str(artifact)), template)
-    for placeholder, path in fill.items():
-        text = text.replace(placeholder, shlex.quote(str(path)))
-    assert "<" not in text, f"unfilled placeholder in {text!r}"
-    argv = shlex.split(text)
-    assert argv[0] == "nova", argv
-    return argv[1:]
 
 
 # ── a clean environment ────────────────────────────────────────────────────────
@@ -312,18 +286,20 @@ def _own_and_other(expect: Expect, art: Artifacts) -> tuple[Path, Path]:
 
 
 def test_the_table_covers_every_command_the_trust_center_shows() -> None:
-    commands = _displayed_commands()
-    assert set(commands) == set(ARTIFACT_TABLE), (sorted(commands), sorted(ARTIFACT_TABLE))
-    # Every `nova …` literal in the code is a classified command or known prose, so a
-    # command added anywhere in checks.ts (not only in verifyCommands) is caught.
-    literals = _nova_literals(_code(_CHECKS_TS))
-    prose = [lit for lit in literals if lit.startswith(_PROSE_PREFIXES)]
-    assert sorted(set(literals) - set(prose)) == sorted(set(commands.values())), literals
-    assert len(literals) - len(prose) == len(commands), literals
+    assert set(TEMPLATES) == set(ARTIFACT_TABLE), (sorted(TEMPLATES), sorted(ARTIFACT_TABLE))
+    # Only verifyCommands, validateCommand and bundleVerifyCommand build a command, and
+    # every other `nova …` literal is known prose: one added elsewhere is caught.
+    code = _code(_CHECKS_TS)
+    assert re.findall(r"novaCommand\('(nova [^']*)'", code) == [
+        "nova verify", "nova validate", "nova verify",
+    ]
+    literals = _nova_literals(code)
+    assert [lit for lit in literals if not lit.startswith(_PROSE_PREFIXES)] == [], literals
     # The other Trust Center files render commands from checks.ts and build none.
     for path in sorted(_TRUST_DIR.glob("*.ts*")):
         if path != _CHECKS_TS:
-            assert _nova_literals(_code(path)) == [], path
+            code = _code(path)
+            assert _nova_literals(code) == [] and "novaCommand(" not in code, path
 
 
 def test_each_command_is_built_on_its_own_artifact_placeholder() -> None:
@@ -335,17 +311,12 @@ def test_each_command_is_built_on_its_own_artifact_placeholder() -> None:
     placeholder = re.search(r"export const BUNDLE_PLACEHOLDER = '([^']+)';", _code(_CHECKS_TS))
     assert placeholder is not None
     assert placeholder.group(1).endswith(".zip"), placeholder.group(1)
-    bundle_keys = []
-    for key, template in _displayed_commands().items():
-        artifact = re.search(r"\$\{([^}]*)\}", template)
-        assert artifact is not None, (key, template)
-        if ARTIFACT_TABLE[key].artifact == BUNDLE_ZIP:
-            bundle_keys.append(key)
-            assert "--json" not in template and "--strict" not in template, (key, template)
-            assert "BUNDLE_PLACEHOLDER" in artifact.group(1), (key, template)
-            assert "capsulePath" not in artifact.group(1), (key, template)
-        else:
-            assert "BUNDLE_PLACEHOLDER" not in artifact.group(1), (key, template)
+    body = _code(_CHECKS_TS).split("export function bundleVerifyCommand", 1)[1]
+    assert "BUNDLE_PLACEHOLDER" in body.split("\n}\n", 1)[0]
+    assert _code(_CHECKS_TS).count("BUNDLE_PLACEHOLDER") == 2, "used by one command only"
+    bundle_keys = [key for key in TEMPLATES if ARTIFACT_TABLE[key].artifact == BUNDLE_ZIP]
+    for key in bundle_keys:
+        assert "--json" not in TEMPLATES[key] and "--strict" not in TEMPLATES[key], key
     # Not vacuous: the bundle line exists.
     assert bundle_keys == ["bundleVerifyCommand"], bundle_keys
 
@@ -354,12 +325,12 @@ def test_each_command_is_built_on_its_own_artifact_placeholder() -> None:
 def test_each_command_runs_on_its_own_artifact_and_not_on_the_other(
     key: str, tmp_path: Path
 ) -> None:
-    template = _displayed_commands()[key]
+    template = TEMPLATES[key]
     expect = ARTIFACT_TABLE[key]
     art = _artifacts(tmp_path)
     own, other = _own_and_other(expect, art)
 
-    on_own = _invoke(_argv(template, own, art.fill))
+    on_own = _invoke(displayed_argv(template, own, art.fill))
     assert isinstance(on_own.exception, (SystemExit, type(None))), (key, repr(on_own.exception))
     assert on_own.exit_code in expect.on_own, (key, expect.why, on_own.exit_code, on_own.output)
     assert _REFUSED_ON_ZIP not in " ".join(on_own.output.split()), (key, on_own.output)
@@ -367,7 +338,7 @@ def test_each_command_runs_on_its_own_artifact_and_not_on_the_other(
         # The verifier's own verdict on the capsule, not a refusal.
         assert "valid" in json.loads(on_own.stdout), (key, on_own.stdout)
 
-    on_other = _invoke(_argv(template, other, art.fill))
+    on_other = _invoke(displayed_argv(template, other, art.fill))
     assert isinstance(on_other.exception, SystemExit) or (
         on_other.exception is None and on_other.exit_code == 0
     ), (key, repr(on_other.exception))
@@ -384,7 +355,7 @@ def test_each_command_runs_on_its_own_artifact_and_not_on_the_other(
 
 def test_the_bundle_command_verifies_the_exported_bundle(tmp_path: Path) -> None:
     art = _artifacts(tmp_path)
-    result = _invoke(_argv(_displayed_commands()["bundleVerifyCommand"], art.bundle, {}))
+    result = _invoke(displayed_argv(TEMPLATES["bundleVerifyCommand"], art.bundle))
     assert isinstance(result.exception, (SystemExit, type(None))), repr(result.exception)
     assert result.exit_code == 0, result.output
     assert "Evidence Bundle verification PASSED" in result.output

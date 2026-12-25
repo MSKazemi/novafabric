@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
 import { Panel, SectionHeading } from './helpers';
+import { shellQuote } from '../../../../lib/shell';
 
 export default function NewRunIdPanel() {
   const [runId, setRunId] = useState<string | null>(null);
@@ -52,7 +53,7 @@ export default function NewRunIdPanel() {
                 {runId}
               </code>
               <CopyButton text={runId} label="ID" />
-              <CopyButton text={`NOVAFABRIC_GLOBAL_RUN_ID=${runId} nova capture --emit-spool`} label="ENV" />
+              <CopyButton text={`NOVAFABRIC_GLOBAL_RUN_ID=${shellQuote(runId)} nova capture --emit-spool`} label="ENV" />
             </div>
           )}
         </div>

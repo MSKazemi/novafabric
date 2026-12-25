@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import shutil
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -11,7 +13,7 @@ import pytest
 SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src"
 sys.path.insert(0, str(SRC))
 
-from novafabric_airflow import archive  # noqa: E402
+from novafabric_airflow import archive, evidence  # noqa: E402
 
 RUN_ID = "01MAHV03GR9WB4G9YZR1YXFRFF"
 
@@ -138,3 +140,76 @@ def test_without_a_mount_table_the_file_system_is_not_judged(
 ) -> None:
     monkeypatch.setattr(archive, "_MOUNTS", tmp_path / "none")
     assert archive.persist(str(_capsule(tmp_path)), str(tmp_path))[0] == archive.ARCHIVED
+
+
+def _meeting_nova(tmp_path: Path) -> str:
+    """A ``nova capture`` that writes its capsule only while another one is writing too."""
+    script = tmp_path / "nova"
+    script.write_text(
+        f"#!{sys.executable}\nimport pathlib, sys, time\n"
+        "meet, name = pathlib.Path(sys.argv[-2]), sys.argv[-1]\n"
+        f"capsule = pathlib.Path(sys.argv[3], {RUN_ID!r})\n"
+        "(capsule / 'outputs').mkdir(parents=True)\n"
+        f"(capsule / 'capsule.yaml').write_text('run_id: {RUN_ID}\\n')\n"
+        "(meet / name).touch()\n"
+        "end = time.monotonic() + 30\n"
+        "while len(list(meet.iterdir())) < 2:\n"
+        "    if time.monotonic() > end:\n"
+        "        sys.exit(1)\n"
+        "    time.sleep(0.01)\n"
+        "(capsule / 'outputs' / 'out.txt').write_text(name)\n",
+        encoding="utf-8")
+    script.chmod(0o755)
+    return str(script)
+
+
+@pytest.mark.parametrize("failing", [None, "1"])
+def test_two_tries_of_one_task_write_the_archive_at_the_same_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str | None
+) -> None:
+    root, meet = tmp_path / "root", tmp_path / "meet"
+    root.mkdir()
+    meet.mkdir()
+    nova = _meeting_nova(tmp_path)
+    flushing = threading.Barrier(2, timeout=30)
+    worker = threading.local()
+    fsync = archive._fsync
+
+    def together(path: Path) -> None:
+        if not getattr(worker, "met", False):
+            worker.met = True
+            flushing.wait()  # neither try flushes before both have started to
+        if worker.name == failing:
+            raise OSError("no space left on device")
+        fsync(path)
+
+    monkeypatch.setattr(archive, "_fsync", together)
+
+    def one_try(number: int) -> tuple[evidence.Outcome, str, str | None]:
+        worker.name = str(number)
+        attempt = evidence.Attempt("d", "r", "run", -1, number)
+        outcome = evidence.capture([str(meet), str(number)], str(root), attempt, nova=nova)
+        assert (outcome.exit_code, outcome.evidence) == (0, evidence.CAPTURED)
+        assert outcome.capsule_dir is not None
+        return (outcome, *archive.persist(outcome.capsule_dir, str(root)))
+
+    with ThreadPoolExecutor(2) as pool:
+        tries = list(pool.map(one_try, [1, 2]))
+
+    assert len({outcome.capsule_dir for outcome, _, _ in tries}) == 2
+    references = [
+        {"capsule_dir": outcome.capsule_dir, "archive": state, "capsule_digest": digest}
+        for outcome, state, digest in tries
+    ]
+    for number, reference in zip(("1", "2"), references, strict=True):
+        kept = Path(str(reference["capsule_dir"]), "outputs", "out.txt")
+        assert kept.read_text(encoding="utf-8") == number  # the other try overwrote nothing
+        expected = archive.UNKNOWN if number == failing else archive.ARCHIVED
+        assert reference["archive"] == expected
+        assert archive.confirm(reference, str(root)) == expected
+    if failing is None:
+        first, second = references
+        assert first["capsule_digest"] != second["capsule_digest"]
+        # One try's digest never confirms the other's capsule.
+        borrowed = {**first, "capsule_digest": second["capsule_digest"]}
+        assert archive.confirm(borrowed, str(root)) == archive.UNKNOWN

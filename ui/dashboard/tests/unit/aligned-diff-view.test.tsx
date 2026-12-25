@@ -14,7 +14,6 @@ import {
   buildAlignedComparison,
   describeRow,
   diffCliCommand,
-  shellQuote,
 } from '@/components/diff/alignedComparison';
 
 const ZERO_SKIPPED = { a: { model_calls: 0, tool_calls: 0 }, b: { model_calls: 0, tool_calls: 0 } };
@@ -190,13 +189,13 @@ describe('diffCliCommand', () => {
     expect(diffCliCommand('01KZA', '01KZB', { json: true })).toBe('nova diff 01KZA 01KZB --output-format json');
   });
 
-  it('leaves a missing ref as an unquoted placeholder', () => {
-    expect(diffCliCommand('', '')).toBe('nova diff <run-a> <run-b>');
+  it('shows a missing ref as a placeholder', () => {
+    expect(diffCliCommand('', '')).toBe("nova diff '<run-a>' <run-b>");
     expect(diffCliCommand('01KZA', '')).toBe('nova diff 01KZA <run-b>');
   });
 
   it('shell-quotes a ref that is not shell-safe', () => {
-    expect(shellQuote("run a'1")).toBe(`'run a'\\''1'`);
+    expect(diffCliCommand("run a'1", 'c')).toBe(`nova diff 'run a'\\''1' c`);
     expect(diffCliCommand('a b', 'c')).toBe("nova diff 'a b' c");
   });
 });

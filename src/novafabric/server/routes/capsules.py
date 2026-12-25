@@ -42,6 +42,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._capsule_manifest import _MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
+from novafabric._command_line import gap, nova_command
 from novafabric._decode_error import without_document
 from novafabric._paths import dashboard_audit_path
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_reserved_store_name
@@ -823,7 +824,9 @@ def _delete_one(
             _audit_append(
                 action="capsule_delete_refused",
                 args={"run_id": run_id, "code": exc.code, **exc.details},
-                cli_equivalent=f"nova capsule delete {run_id}",
+                cli_equivalent=nova_command(
+                    "nova capsule delete", run_id, options=[("--registry", "default")]
+                ),
                 actor_token_fp=auth.subject,
                 result="refused",
                 error=str(exc),
@@ -860,7 +863,9 @@ def _delete_one(
             _audit_append(
                 action="capsule_delete_failed",
                 args={"run_id": run_id, "code": exc.code, **exc.details},
-                cli_equivalent=f"nova capsule delete {run_id}",
+                cli_equivalent=nova_command(
+                    "nova capsule delete", run_id, options=[("--registry", "default")]
+                ),
                 actor_token_fp=auth.subject,
                 result="error",
                 error=str(exc),
@@ -884,7 +889,7 @@ def _delete_one(
     external.purge([run_id])  # only now: nothing restores the capsule any more
     left = not_erased(
         metadata_rows_removed=outcome.metadata_rows_removed,
-        kept=kept,
+        kept=[*kept, *external.found(run_id)],
         cleared=external.cleared(run_id),
     )
     partly: dict[str, Any] = {"not_erased": left} if left else {}
@@ -894,7 +899,9 @@ def _delete_one(
         _audit_append(
             action="capsule_delete",
             args={"run_id": run_id, "via": "api", **partly},
-            cli_equivalent=f"nova capsule delete {run_id}",
+            cli_equivalent=nova_command(
+                "nova capsule delete", run_id, options=[("--registry", "default")]
+            ),
             actor_token_fp=auth.subject,
         )
     except OSError as lost:  # as in a bulk delete: the capsule is gone, so say that
@@ -1056,7 +1063,7 @@ def _bulk_delete(
             for run_id, outcome, rows_left in done:
                 kept = not_erased(
                     metadata_rows_removed=outcome.metadata_rows_removed,
-                    kept=rows_left,
+                    kept=[*rows_left, *external.found(run_id)],
                     cleared=external.cleared(run_id),
                 )
                 left.update(dict.fromkeys(kept))
@@ -1067,7 +1074,9 @@ def _bulk_delete(
                         **({"not_erased": kept} if kept else {}),
                         **_residue(outcome),
                     },
-                    cli_equivalent=f"nova capsule delete {run_id}",
+                    cli_equivalent=nova_command(
+                        "nova capsule delete", run_id, options=[("--registry", "default")]
+                    ),
                     actor_token_fp=auth.subject,
                 )
                 if failure is not None:
@@ -1249,7 +1258,9 @@ def _bulk_delete(
     _audit(
         action="capsule_bulk_delete",
         args={"bulk_id": bulk_id, **summary, **({"not_erased": list(left)} if left else {})},
-        cli_equivalent="nova capsule delete … (bulk)",
+        cli_equivalent=nova_command(
+            "nova capsule delete", gap("each capsule_id"), options=[("--registry", "default")]
+        ),
         actor_token_fp=auth.subject,
     )
     return {
@@ -1340,7 +1351,15 @@ async def submit_score(
         audit.append(
             action="score_submit",
             args={"run_id": run_id},
-            cli_equivalent=f"nova score submit {run_id} …",
+            cli_equivalent=nova_command(
+                "nova score submit",
+                options=[
+                    ("--capsule", gap("capsule_dir")), ("--run-id", run_id),
+                    ("--name", gap("name")), ("--value", gap("value")),
+                    ("--evaluator", gap("evaluator")), ("--subject", gap("subject")),
+                    ("--eval-card", gap("eval_card")),
+                ],
+            ),
             actor_token_fp=auth.subject,
             result=result_str,
             error=error,

@@ -52,7 +52,8 @@ deny list.
 A relative path is taken relative to the first root of its list
 (``$NOVAFABRIC_HOME`` for reads, ``$NOVAFABRIC_HOME/exports`` for writes). Any
 ``..`` segment is refused outright, even one that would resolve back inside a
-root. Both rules keep the check simple to reason about.
+root. Both rules keep the check simple to reason about. A path over
+:data:`MAX_PATH_CHARS` or :data:`MAX_PATH_SEGMENTS` is refused before it is resolved.
 
 **Limit:** the check resolves the path when the request arrives. Someone who can
 already create symlinks *inside* a root can swap one between that check and the
@@ -76,6 +77,8 @@ from novafabric._safe_path import PathEscapeError, resolve_inside
 __all__ = [
     "KEY_SUFFIXES",
     "LEGACY_ALLOW_ANY_ENV",
+    "MAX_PATH_CHARS",
+    "MAX_PATH_SEGMENTS",
     "PATH_ROOTS_ENV",
     "InvalidRequestPathError",
     "PathConfinementError",
@@ -107,7 +110,7 @@ class PathConfinementError(ValueError):
 
 
 class InvalidRequestPathError(PathConfinementError):
-    """The path is empty or not a usable path (for example, it holds a NUL byte)."""
+    """The path is empty, too long or not a usable path (for example, it holds a NUL byte)."""
 
     status_code = 400
 
@@ -126,6 +129,11 @@ class PathDeniedError(PathConfinementError):
 
 #: File-name suffixes treated as key material wherever they appear.
 KEY_SUFFIXES: Final[tuple[str, ...]] = (".pem", ".key")
+
+#: The longest path a request may name, and the most segments it may have. The root and
+#: deny checks take time that grows faster than the number of segments.
+MAX_PATH_CHARS: Final[int] = 4096
+MAX_PATH_SEGMENTS: Final[int] = 128
 
 _SQLITE_SIDECARS: Final[tuple[str, ...]] = ("", "-wal", "-shm", "-journal")
 
@@ -231,7 +239,8 @@ def confine(
     any *deny* entry, nor end in any *deny_suffixes*.
 
     Raises:
-        InvalidRequestPathError: empty, or not representable as a path.
+        InvalidRequestPathError: empty, longer than :data:`MAX_PATH_CHARS`, more than
+            :data:`MAX_PATH_SEGMENTS` segments, or not representable as a path.
         PathOutsideRootsError: a ``..`` segment, or the resolved path (symlinks
             followed) is outside every root.
         PathDeniedError: the resolved path hits the deny list.
@@ -242,12 +251,17 @@ def confine(
         raw = os.fspath(candidate)
     except TypeError as exc:
         raise InvalidRequestPathError("path must be a string") from exc
+    if isinstance(raw, str) and len(raw) > MAX_PATH_CHARS:
+        raise InvalidRequestPathError(f"path is longer than {MAX_PATH_CHARS} characters")
     if not isinstance(raw, str) or not raw.strip():
         raise InvalidRequestPathError("path must be a non-empty string")
     if "\x00" in raw:
         raise InvalidRequestPathError("path contains a NUL byte")
 
-    path = Path(raw).expanduser()
+    path = Path(raw)
+    if len(path.parts) > MAX_PATH_SEGMENTS:
+        raise InvalidRequestPathError(f"path has more than {MAX_PATH_SEGMENTS} segments")
+    path = path.expanduser()
     if ".." in path.parts:
         raise PathOutsideRootsError("path may not contain '..' segments")
     if not path.is_absolute():

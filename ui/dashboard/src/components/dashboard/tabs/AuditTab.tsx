@@ -3,8 +3,12 @@ import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
 import DataTable, { type Column } from '../../ui/DataTable';
 import EmptyState from '../../ui/EmptyState';
+import LoadError from '../../ui/LoadError';
 import { AUDIT_ENTRIES_MAX, appendBounded, isAtCap } from '../../../lib/boundedList';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import { isRefusal } from '../../../lib/freshness';
+import { readFailureText } from '../../../lib/capabilityState';
+import { useAnswerOrder } from '../../../lib/useOutage';
 
 const PAGE_SIZE = 200;
 
@@ -19,6 +23,12 @@ function renderValue(v: unknown): string {
   if (Array.isArray(v)) return v.map(String).join(', ');
   if (typeof v === 'object' && v !== null) return JSON.stringify(v);
   return String(v ?? '');
+}
+
+/** The command a user could re-run; some actions, such as revoking a token, have none. */
+function CliLine({ command }: { command: string }) {
+  if (command) return <>$ {command}</>;
+  return <span className="italic text-[var(--color-text-faint)]">no CLI command</span>;
 }
 
 function KVList({ data, label }: { data: KVData; label: string }) {
@@ -44,7 +54,8 @@ export default function AuditTab({
   onCountChange,
 }: {
   refreshTick: number;
-  onCountChange?: (n: number) => void;
+  /** undefined: the count is not known (a refused read). */
+  onCountChange?: (n: number | undefined) => void;
 }) {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
@@ -72,19 +83,35 @@ export default function AuditTab({
     });
   }, []);
 
+  // One order for reloads and further pages: an answer to a request sent before a refusal is dropped.
+  const inOrder = useAnswerOrder();
+  const failed = useCallback((e: unknown) => {
+    setError(readFailureText(e));
+    // What was shown before may no longer be read, so it goes, with what was made of it.
+    if (!isRefusal(e)) return;
+    setEntries(null);
+    setNextCursor(null);
+    setKnownActions([]);
+    setSelectedId(null);
+    onCountChangeRef.current?.(undefined);
+  }, []);
+
   const refresh = useCallback(() => {
+    const take = inOrder();
     setError(null);
     setNextCursor(null);
     setSelectedId(null);
     api.audit(PAGE_SIZE, { action: actionFilter !== 'all' ? actionFilter : undefined })
       .then((r) => {
+        if (!take()) return;
+        setError(null);
         setEntries(r.entries);
         setNextCursor(r.next_cursor);
         mergeKnownActions(r.entries);
         onCountChangeRef.current?.(r.count);
       })
-      .catch((e) => setError((e as Error).message));
-  }, [actionFilter, mergeKnownActions]); // onCountChange intentionally excluded — accessed via ref
+      .catch((e: unknown) => { if (take()) failed(e); });
+  }, [actionFilter, mergeKnownActions, inOrder, failed]); // onCountChange intentionally excluded — accessed via ref
 
   useEffect(() => { refresh(); }, [refresh, refreshTick]);
 
@@ -93,20 +120,24 @@ export default function AuditTab({
 
   const loadMore = useCallback(() => {
     if (nextCursor == null || loadingMore || capped) return;
+    const take = inOrder();
     setLoadingMore(true);
     api.audit(PAGE_SIZE, { cursor: nextCursor, action: actionFilter !== 'all' ? actionFilter : undefined })
       .then((r) => {
+        if (!take()) return;
+        setError(null);
         setEntries(prev => appendBounded(prev, r.entries, AUDIT_ENTRIES_MAX).items);
         setNextCursor(r.next_cursor);
         mergeKnownActions(r.entries);
       })
-      .catch((e) => setError((e as Error).message))
+      .catch((e: unknown) => { if (take()) failed(e); })
       .finally(() => setLoadingMore(false));
-  }, [nextCursor, loadingMore, capped, actionFilter, mergeKnownActions]);
+  }, [nextCursor, loadingMore, capped, actionFilter, mergeKnownActions, inOrder, failed]);
 
   const availableActions = useMemo(
-    () => ['all', ...knownActions],
-    [knownActions],
+    // The chosen action stays an option after a refusal took the names read from the log.
+    () => ['all', ...new Set([...knownActions, ...(actionFilter === 'all' ? [] : [actionFilter])])],
+    [knownActions, actionFilter],
   );
 
   // Collect run_ids that have a matching done or interrupted event (over all loaded entries)
@@ -175,7 +206,7 @@ export default function AuditTab({
       } },
     { key: 'cli_equivalent', header: 'CLI equivalent', className: 'flex-1', sortValue: (e) => String(e.cli_equivalent ?? ''),
       render: (e) => (
-        <span className="font-mono text-[var(--color-text-muted)] truncate" title={String(e.cli_equivalent ?? '')}>$ {String(e.cli_equivalent ?? '')}</span>
+        <span className="font-mono text-[var(--color-text-muted)] truncate" title={String(e.cli_equivalent ?? '')}><CliLine command={String(e.cli_equivalent ?? '')} /></span>
       ) },
     { key: 'ts', header: 'Timestamp', className: 'w-48', sortValue: (e) => String(e.ts ?? ''),
       render: (e) => <span className="text-[10px] font-mono text-[var(--color-text-faint)] truncate">{String(e.ts ?? '')}</span> },
@@ -187,7 +218,8 @@ export default function AuditTab({
     <div className="space-y-3">
       <div className="flex items-center justify-between text-xs">
         <p className="text-[var(--color-text-muted)]">
-          {visibleEntries.length}{entries && visibleEntries.length !== entries.length ? ` / ${entries.length}` : ''} audit entr{visibleEntries.length === 1 ? 'y' : 'ies'} · newest first ·
+          {entries && `${visibleEntries.length}${visibleEntries.length !== entries.length ? ` / ${entries.length}` : ''} `}
+          {entries && visibleEntries.length === 1 ? 'audit entry' : 'audit entries'} · newest first ·
           <span className="font-mono ml-2 text-[10px] text-[var(--color-text-faint)]">
             file: $NOVAFABRIC_HOME/dashboard-audit.jsonl
           </span>
@@ -228,13 +260,21 @@ export default function AuditTab({
         </select>
       </div>
 
-      <DataTable<AuditEntry>
+      {error && (
+        <LoadError
+          what="the audit log"
+          error={error}
+          stale={entries !== null}
+          note={entries && 'The entries below are from the last successful load.'}
+          onRetry={refresh}
+          variant={entries ? 'inline' : 'bordered'}
+        />
+      )}
+      {(entries || !error) && <DataTable<AuditEntry>
         columns={columns}
         rows={visibleEntries}
         rowKey={(e, i) => String(e.audit_id ?? i)}
-        loading={!entries && !error}
-        error={entries ? null : error}
-        onRetry={refresh}
+        loading={!entries}
         minWidth={760}
         onRowClick={(e) => {
           const id = String(e.audit_id ?? '');
@@ -251,7 +291,7 @@ export default function AuditTab({
             <EmptyState message="No entries match the current filter." variant="inline" />
           )
         }
-      />
+      />}
 
       {selected && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-4 py-3">
@@ -263,7 +303,7 @@ export default function AuditTab({
             </code>
           </div>
           <p className="text-xs text-[var(--color-text-muted)] mt-0.5 font-mono break-all">
-            $ {String(selected.cli_equivalent ?? '')}
+            <CliLine command={String(selected.cli_equivalent ?? '')} />
           </p>
           {!!selected.error && (
             <p className="text-xs text-[var(--color-status-failure)] mt-1 font-mono break-all">
@@ -273,10 +313,6 @@ export default function AuditTab({
           {isKVObject(selected.args) && <KVList data={selected.args} label="args" />}
           {isKVObject(selected.extra) && <KVList data={selected.extra} label="extra" />}
         </div>
-      )}
-
-      {error && entries && (
-        <p className="text-xs text-[var(--color-status-failure)] font-mono">{error}</p>
       )}
 
       {/* Load more (byte-offset cursor pagination — ADR-0199) */}

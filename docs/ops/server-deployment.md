@@ -911,7 +911,7 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
 | `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` paging, at most 200 per page. |
 | `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
-| `PUT` | `/scim/v2/Users/{id}` | Full-replace update (**experimental**), as an Okta custom app sends every change: `active: false` **de-provisions** as in a `PATCH`. Without `active` the user stays active or inactive; without `externalId`, `displayName` or `emails` that value is cleared. Names of attributes are read as in a create. The `userName` cannot change: another one is a 400 (letter case does not count), so the updates of a user who was renamed at the IdP are refused, but with `active: false` the user is de-provisioned and keeps the stored name. |
+| `PUT` | `/scim/v2/Users/{id}` | Full-replace update (**experimental**), as an Okta custom app sends every change, and OneLogin [according to its developer guide](https://developers.onelogin.com/docs/scim/implement-scim-api): `active: false` **de-provisions** as in a `PATCH`. Without `active` the user stays active or inactive; without `externalId`, `displayName` or `emails` that value is cleared. Names of attributes are read as in a create. The `userName` cannot change: another one is a 400 (letter case does not count), so the updates of a user who was renamed at the IdP are refused, but with `active: false` the user is de-provisioned and keeps the stored name. |
 | `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). Leaves a tombstone that keeps the `userName` blocked. |
 | `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). A group has at most 100,000 members: a create or change over that is a 413. |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
@@ -926,6 +926,23 @@ the NovaFabric `/v0/` error model.
 
 Okta renames a group, or sends all its members, with a `replace` in a group `PATCH`. That is
 refused with a `400`.
+
+**What a name may hold** (experimental):
+
+- A new `userName` or group `displayName` that is empty or only spaces is a `400` (`invalidValue`).
+- A new `userName` that starts or ends with a space is a `400` too. It is refused, not trimmed: the
+  `userName` is compared with the subject of tokens as it is, and `"bob "` next to `bob` would be
+  two accounts for one person. A group `displayName` is stored as it was sent, because the
+  group → role mapping compares it exactly.
+- Text with a character that UTF-8 cannot hold is a `400` anywhere in a body.
+- A user or group that an earlier version stored under such a name keeps working: you can read,
+  update and delete it, and it stays in the lists. After a delete, such a `userName` stays blocked,
+  and creating an active user with it is a `400`.
+- A name never stops access from being taken away. A create or a `PUT` with `active: false` is not
+  refused because of its `userName`. A group `PUT` with a blank new `displayName` that removes a
+  member is applied, and the group keeps its stored name.
+- A stored name that is not UTF-8 text is shown with escapes such as `\xed` in the lists only:
+  reading, changing or deleting that one user or group by its id answers `500`.
 
 ### De-provisioning semantics
 
@@ -1271,7 +1288,7 @@ ingest:
   max_upload_bytes: 268435456          # 256 MiB body cap → 413 payload_too_large
   max_inflight_upload_bytes: 1073741824  # 1 GiB of uploads in hand → 503 server_busy
   spool_chunk_bytes: 1048576           # 1 MiB read/decompress chunk (min 65536)
-  zip_max_entries: 10000               # archive member cap → 422 zip_guard_violation
+  zip_max_entries: 10000               # cap on members, and on directories → 422 zip_guard_violation
   zip_max_uncompressed_bytes: 2147483648  # 2 GiB decompressed-total cap
   zip_max_ratio: 100.0                 # compression-ratio cap (per member + total)
   max_concurrent_unpack: 16            # concurrent unpacks per worker (1-256)
@@ -1316,6 +1333,9 @@ Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
   silently overwritten. A member that is encrypted, corrupt (CRC mismatch, bad
   compressed data) or compressed with anything but deflate (stored members are
   accepted) is `400`, naming the member. In every case nothing is stored.
+- A member name of more than 4,096 characters or 32 path segments is
+  `422 unsafe_member_name`. An archive whose names make more directories than
+  `zip_max_entries`, listed or not, is `422 entry_count`. Nothing is stored.
 - Uploads larger than 256 MiB now require explicit operator config — raise
   `max_upload_bytes`, or set any key to `0` to disable that limit
   (escape hatch, discouraged).

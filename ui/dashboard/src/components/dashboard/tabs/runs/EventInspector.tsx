@@ -66,7 +66,7 @@ function SourceTag({ source }: { source: 'recorded' | 'derived' }) {
         'ml-1.5 text-[9px] uppercase tracking-wider px-1 py-px rounded border',
         source === 'recorded'
           ? 'border-[var(--color-border)] text-[var(--color-text-faint)]'
-          : 'border-[color-mix(in_oklab,var(--color-accent)_40%,transparent)] text-[var(--color-accent)]',
+          : 'border-[var(--color-border-strong)] text-[var(--color-state-derived)]',
       )}
     >
       {source}
@@ -384,12 +384,24 @@ export default function EventInspector({
     select(next.key, 'browse');
   }
 
+  // One row down or up. When the filter hides the selection, the step is taken
+  // from its place in the whole list, so it never jumps back to the start.
+  function step(by: 1 | -1) {
+    if (selIdx >= 0) return move(selIdx + by);
+    if (!selected) return move(0);
+    const from = events.indexOf(selected);
+    const rest = by > 0 ? events.slice(from + 1) : events.slice(0, from).reverse();
+    const listed = new Set(visible);
+    const next = rest.find(ev => listed.has(ev));
+    if (next) move(visible.indexOf(next));
+  }
+
   function onListKey(e: ReactKeyboardEvent<HTMLUListElement>) {
     const modifier = e.metaKey || e.ctrlKey || e.altKey;
     const letter = !modifier && singleKeyShortcutsEnabled() && (e.key === 'j' || e.key === 'k');
     let handled = true;
-    if (e.key === 'ArrowDown' || (letter && e.key === 'j')) move(selIdx + 1);
-    else if (e.key === 'ArrowUp' || (letter && e.key === 'k')) move(selIdx < 0 ? 0 : selIdx - 1);
+    if (e.key === 'ArrowDown' || (letter && e.key === 'j')) step(1);
+    else if (e.key === 'ArrowUp' || (letter && e.key === 'k')) step(-1);
     else if (e.key === 'Home') move(0);
     else if (e.key === 'End') move(visible.length - 1);
     else handled = false;

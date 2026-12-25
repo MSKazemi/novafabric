@@ -7,8 +7,9 @@ import {
 // #283: the launcher checks /api/version before opening a view the server does not mount.
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
 import { TabCapabilityGate } from '../ui/CapabilityGate';
-import { TAB_CAPABILITY, forgetCapabilities, mayRead, primeCapabilities } from '../../lib/featureGate';
-import Sidebar, { type Tab, ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_SHORTCUT } from './Sidebar';
+import { forgetCapabilities, mayRead, primeCapabilities } from '../../lib/featureGate';
+import { ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_CAPABILITY, TAB_LABEL, TAB_REGISTRY, TAB_SHORTCUT, type Tab } from '../../lib/tabRegistry';
+import Sidebar from './Sidebar';
 import ConnectPanel from './ConnectPanel';
 import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
 import KeyboardHelp from '../ui/KeyboardHelp';
@@ -19,7 +20,7 @@ import { createPaletteSearch } from './commands/paletteSearch';
 import { navPaletteCommands } from './paletteCommands';
 import { COMPLIANCE_GROUPS } from './tabs/compliance/groups';
 import { stripRunsViewParams } from './tabs/runs/viewState';
-import { notifyUrlStateChanged, URL_STATE_CHANGED } from '../../lib/useUrlState';
+import { notifyUrlStateChanged, URL_STATE_CHANGED, writeUrlParams } from '../../lib/useUrlState';
 import {
   INVESTIGATION_TARGET_TAB, applyInvestigation, type InvestigationLinkContext, type InvestigationTarget,
 } from '../../lib/investigationContext';
@@ -66,12 +67,6 @@ const SpineTab = lazy(() => import('./tabs/SpineTab'));
 // First-run guide (#265): its own chunk, loaded only while the store has no runs.
 const OnboardingPanel = lazy(() => import('./onboarding/OnboardingPanel'));
 
-const TABS: Tab[] = ALL_TABS;
-
-const TAB_LABEL: Record<Tab, string> = Object.fromEntries(
-  NAV_GROUPS.flatMap(g => g.items.map(i => [i.id, i.label]))
-) as Record<Tab, string>;
-
 /** Deep-link the active tab so it is shareable / survives reload. */
 function writeTabParam(t: Tab): void {
   try {
@@ -97,7 +92,7 @@ function tabFromUrl(): Tab {
   const p = new URLSearchParams(window.location.search);
   if (p.get('run_ids') || (p.get('run_a') && p.get('run_b'))) return 'diff';
   const t = p.get('tab');
-  if (t && (ALL_TABS as string[]).includes(t)) return t as Tab;
+  if (t && (ALL_TABS as readonly string[]).includes(t)) return t as Tab;
   return 'home';
 }
 
@@ -164,6 +159,9 @@ function DashboardInner() {
   }, []);
   const [showHelp, setShowHelp] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  // The form the palette opened last, for the announcement of the view.
+  const [openedForm, setOpenedForm] = useState<string | null>(null);
+  useEffect(() => { if (tab !== 'commands') setOpenedForm(null); }, [tab]);
 
   // Refresh
   const [autoRefresh, setAutoRefresh] = useState(false);
@@ -297,7 +295,7 @@ function DashboardInner() {
   }, [connected]);
 
   // Keyboard shortcuts. Navigation uses stable mnemonic `g`-sequences
-  // (g h → Home, g r → Runs, …) declared per-item in NAV_GROUPS — reordering
+  // (g h → Home, g r → Runs, …) declared per view in lib/tabRegistry.ts — reordering
   // the sidebar no longer silently remaps anything (the old scheme was
   // positional 1–9).
   useEffect(() => {
@@ -404,6 +402,14 @@ function DashboardInner() {
     notifyUrlStateChanged();
   }, [handleTabChange]);
 
+  // A palette entry for a `nova` command that has no screen: its form in the Commands tab.
+  const handleOpenCommandForm = useCallback((command: string) => {
+    handleTabChange('commands');
+    writeUrlParams({ cmd: command, cmdview: null, cov: null, covfam: null, covq: null }, 'replace');
+    notifyUrlStateChanged();
+    setOpenedForm(command);
+  }, [handleTabChange]);
+
   // #255 — open a view of the shared investigation context (selected run + event).
   // Run search must select the exact entity, not only navigate to the Runs tab.
   // It replaces the current entry, as a tab switch does (ADR-0232 D2), unless the
@@ -436,6 +442,12 @@ function DashboardInner() {
     },
     [handleOpenInvestigation],
   );
+  // Home's "Open": the palette's route to the run. The button leaves with Home, so
+  // focus moves to the main region.
+  const handleOpenFromHome = useCallback((runId: string) => {
+    handleOpenRun(runId);
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+  }, [handleOpenRun]);
   // #276: an evidence link in an alert's triage panel, or in a comparison, is a journey
   // the operator returns from. The view holding the link closes, so focus moves to the main region (#280).
   const handleOpenFromAlert = useCallback((target: InvestigationTarget, ctx: InvestigationLinkContext) => {
@@ -455,11 +467,12 @@ function DashboardInner() {
 
   // Stable per-section callbacks — created once, never recreated, so tabs don't
   // loop when onCountChange is in their useCallback deps.
-  const stableCountHandlers = useMemo<Record<Tab, (n: number) => void>>(() => {
+  const stableCountHandlers = useMemo<Record<Tab, (n: number | undefined) => void>>(() => {
     return Object.fromEntries(
-      TABS.map(t => [t, (n: number) => setCounts(prev => ({ ...prev, [t]: n }))])
-    ) as Record<Tab, (n: number) => void>;
-  // setCounts is stable (from useState), TABS is a module-level constant
+      // `undefined` removes the badge: a count that is not known is not shown.
+      ALL_TABS.map(t => [t, (n: number | undefined) => setCounts(prev => ({ ...prev, [t]: n }))])
+    ) as Record<Tab, (n: number | undefined) => void>;
+  // setCounts is stable (from useState), ALL_TABS is a module-level constant
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const handleCountChange = useCallback((section: Tab) => stableCountHandlers[section], [stableCountHandlers]);
@@ -500,6 +513,11 @@ function DashboardInner() {
     [showPalette, handleOpenRun, handleOpenEntity],
   );
 
+  const paletteIndex = useCallback(
+    () => import('./commands/paletteIndex').then((m) => m.createCommandIndex(handleTabChange, handleOpenCommandForm)),
+    [handleTabChange, handleOpenCommandForm],
+  );
+
   if (!connected) {
     return (
       <ConnectPanel
@@ -522,7 +540,7 @@ function DashboardInner() {
       {/* Announces the current view after any navigation (sidebar, g-shortcut,
           palette, deep link). Mounted with the initial text, so it is silent on load. */}
       <p className="sr-only" aria-live="polite" aria-atomic="true">
-        {`${TAB_LABEL[tab] ?? tab} view`}
+        {`${TAB_LABEL[tab] ?? tab} view${tab === 'commands' && openedForm ? `, form for ${openedForm}` : ''}`}
       </p>
       <Sidebar
         tab={tab}
@@ -580,7 +598,7 @@ function DashboardInner() {
             </Suspense>
           )}
           {tab === 'home' && (
-            <HomeTab onNavigate={handleTabChange} />
+            <HomeTab onNavigate={handleTabChange} onOpenRun={handleOpenFromHome} />
           )}
           {tab === 'analytics' && <AnalyticsTab />}
           {tab === 'dashboards' && <DashboardsTab refreshTick={refreshTick} />}
@@ -632,7 +650,7 @@ function DashboardInner() {
           {tab === 'cost' && <CostTab />}
           {tab === 'schema' && <SchemaTab />}
           {tab === 'compliance' && <ComplianceTab />}
-          {tab === 'infra' && <InfraTab />}
+          {tab === 'infra' && <InfraTab serverReachable={serverReachable} />}
           {tab === 'commands' && <CommandsTab />}
           {tab === 'admin' && <AdminTab />}
           {tab === 'reports' && <ReportsTab />}
@@ -642,7 +660,7 @@ function DashboardInner() {
           {tab === 'storage' && <StorageTab />}
           {tab === 'incidents' && <IncidentsTab onCountChange={handleCountChange('incidents')} />}
           {tab === 'spine' && <SpineTab onNavigate={handleTabChange} />}
-          {tab === 'ops' && <OpsTab />}
+          {tab === 'ops' && <OpsTab serverReachable={serverReachable} />}
           {tab === 'alerts' && <AlertsTab onInvestigate={handleOpenFromAlert} />}
             </TabCapabilityGate>
             </Suspense>
@@ -652,7 +670,7 @@ function DashboardInner() {
 
       {/* Command palette (Cmd/Ctrl+K) */}
       {showPalette && (
-        <CommandPalette commands={paletteCommands} onClose={() => setShowPalette(false)} search={paletteSearch} />
+        <CommandPalette commands={paletteCommands} onClose={() => setShowPalette(false)} search={paletteSearch} index={paletteIndex} />
       )}
 
       {/* Keyboard help overlay */}
@@ -660,9 +678,7 @@ function DashboardInner() {
         <KeyboardHelp
           onClose={() => setShowHelp(false)}
           about={<AboutVersions />}
-          tabShortcuts={NAV_GROUPS.flatMap(g =>
-            g.items.map(i => ({ key: TAB_SHORTCUT[i.id] ?? '', label: i.label }))
-          )}
+          tabShortcuts={TAB_REGISTRY.map(t => ({ key: TAB_SHORTCUT[t.id], label: t.label }))}
         />
       )}
     </div>

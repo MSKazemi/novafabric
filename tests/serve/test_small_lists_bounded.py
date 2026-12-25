@@ -181,7 +181,8 @@ def test_a_long_text_of_a_request_is_cut_in_the_audit_record(home: Path) -> None
     (entry,) = _client(home).get("/api/audit", headers=AUTH).json()["entries"]
     assert entry["args"]["q"] == whole
     for text in (entry["args"]["deep"][0]["q"], entry["cli_equivalent"], entry["error"]):
-        assert len(text) < 10_100 and text.endswith("[cut: the first 10,000 of 10,001 characters]")
+        note = f"[cut: the first {len(whole):,} of {len(long):,} characters]"
+        assert len(text) < len(whole) + 100 and text.endswith(note)
 
 
 def test_saved_views_are_listed_up_to_the_limit(

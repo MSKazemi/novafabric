@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../../lib/api';
 import type { EvidenceSummary } from '../../../lib/api';
+import { isRefusal } from '../../../lib/freshness';
 import EvidenceList from '../../evidence/EvidenceList';
 import EvidenceDetailPanel from '../../evidence/EvidenceDetail';
+import RunRecordsPanel from '../../evidence/RunRecordsPanel';
 import type { Tab } from '../Sidebar';
 import ActionButton from '../../ui/ActionButton';
 import { useMutation } from '../../../lib/useMutation';
@@ -14,10 +16,18 @@ import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 /** Audit-grade evidence assertions (nova evidence, ADR-0087). */
 function AssertionsPanel() {
   const [runId, setRunId] = useState('');
-  const completeness = useMutation((rid: string) => api.evidenceCompleteness(rid), { silentSuccess: true });
-  const bind = useMutation((rid: string) => api.evidenceBind(rid), { silentSuccess: true });
+  // Each answer keeps the run it was asked for: it shows only while that run id is in the field,
+  // so neither an earlier nor a late answer can stand under another run.
+  const completeness = useMutation(
+    async (asked: string) => ({ ...await api.evidenceCompleteness(asked), asked }), { silentSuccess: true },
+  );
+  const bind = useMutation(
+    async (asked: string) => ({ ...await api.evidenceBind(asked), asked }), { silentSuccess: true },
+  );
   const bindGate = useActionAvailability(FEATURE_CAPABILITY.evidenceBind);
   const rid = runId.trim();
+  const assertion = completeness.result?.asked === rid ? completeness.result.assertion : undefined;
+  const bound = bind.result?.asked === rid && bind.result.ok ? bind.result : null;
   return (
     <div className="rounded border border-[var(--color-border)] p-4 space-y-2">
       <h2 className="text-sm font-medium text-[var(--color-text)]">Evidence assertions <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">ADR-0087 · experimental</span></h2>
@@ -31,12 +41,15 @@ function AssertionsPanel() {
         <ActionButton onClick={() => bind.run(rid)} pending={bind.pending} disabled={!rid || !bindGate.enabled}>Bind (NIST AI RMF)</ActionButton>
       </div>
       <ActionGateNote availability={bindGate} />
-      {completeness.result?.assertion && (
-        <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded p-2 max-h-48 overflow-auto">{JSON.stringify(completeness.result.assertion, null, 2)}</pre>
+      {assertion && (
+        <div className="space-y-1 text-xs text-[var(--color-text-muted)]">
+        <p>Completeness of run <code className="font-mono break-all">{rid}</code></p>
+        <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded p-2 max-h-48 overflow-auto">{JSON.stringify(assertion, null, 2)}</pre>
+        </div>
       )}
-      {bind.result?.ok && (
+      {bound && (
         <div className="text-xs text-[var(--color-text-muted)]">
-          {bind.result.count} bindings against <code className="font-mono">{bind.result.profile}</code>
+          {bound.count} bindings against <code className="font-mono">{bound.profile}</code> for run <code className="font-mono break-all">{rid}</code>
         </div>
       )}
     </div>
@@ -45,7 +58,8 @@ function AssertionsPanel() {
 
 interface Props {
   onNavigate?: (tab: Tab) => void;
-  onCountChange?: (n: number) => void;
+  /** undefined: the count is not known (a refused read). */
+  onCountChange?: (n: number | undefined) => void;
 }
 
 export default function EvidenceTab({ onNavigate, onCountChange }: Props) {
@@ -68,7 +82,14 @@ export default function EvidenceTab({ onNavigate, onCountChange }: Props) {
         setTotal(data.truncated && data.total != null ? data.total : null);
         onCountChangeRef.current?.(data.total ?? data.count);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e) => {
+        if (isRefusal(e)) {
+          setBundles([]);
+          setTotal(null);
+          onCountChangeRef.current?.(undefined);
+        }
+        setError(e instanceof Error ? e.message : String(e));
+      })
       .finally(() => setLoading(false));
   }, []); // onCountChange intentionally excluded — accessed via ref
 
@@ -129,6 +150,7 @@ export default function EvidenceTab({ onNavigate, onCountChange }: Props) {
         onNavigate={onNavigate}
       />
       <AssertionsPanel />
+      <RunRecordsPanel />
     </div>
   );
 }

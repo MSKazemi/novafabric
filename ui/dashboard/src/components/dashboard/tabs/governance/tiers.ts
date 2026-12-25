@@ -5,14 +5,14 @@
 export const EU_TIER_CONFIG: Record<string, { label: string; colorClass: string }> = {
   prohibited:   { label: 'Prohibited',    colorClass: 'text-[var(--color-status-failure)] border-[color-mix(in_oklab,var(--color-status-failure)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)]' },
   high_risk:    { label: 'High Risk',     colorClass: 'text-[var(--color-status-pending)] border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_10%,transparent)]' },
-  limited_risk: { label: 'Limited Risk',  colorClass: 'text-[var(--color-accent)] border-[color-mix(in_oklab,var(--color-accent)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)]' },
+  limited_risk: { label: 'Limited Risk',  colorClass: 'text-[var(--color-text-muted)] border-[var(--color-border-strong)] bg-[var(--color-bg-sunken)]' },
   minimal_risk: { label: 'Minimal Risk',  colorClass: 'text-[var(--color-status-success)] border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)]' },
 };
 
 export const NIST_IMPACT_CONFIG: Record<string, { label: string; colorClass: string }> = {
   critical: { label: 'Critical', colorClass: 'text-[var(--color-status-failure)]' },
   high:     { label: 'High',     colorClass: 'text-[var(--color-status-pending)]' },
-  medium:   { label: 'Medium',   colorClass: 'text-[var(--color-accent)]' },
+  medium:   { label: 'Medium',   colorClass: 'text-[var(--color-text-muted)]' },
   low:      { label: 'Low',      colorClass: 'text-[var(--color-status-success)]' },
 };
 

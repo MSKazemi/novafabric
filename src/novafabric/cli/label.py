@@ -94,15 +94,12 @@ def _exit_for_signer_error(exc: Exception) -> typer.Exit:
 
 def _parse_asset(asset: str) -> tuple[Optional[str], str]:
     """Split ``[<asset_type>:]<asset_name>`` into ``(asset_type, asset_name)``."""
-    if ":" in asset:
-        asset_type, _, asset_name = asset.partition(":")
-        if not asset_type or not asset_name:
-            raise typer.BadParameter(
-                f"Invalid asset {asset!r}: expected [<asset_type>:]<asset_name>",
-                param_hint="asset",
-            )
-        return asset_type, asset_name
-    return None, asset
+    from novafabric.registry.labels import split_asset
+
+    try:
+        return split_asset(asset)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="asset") from None
 
 
 def _short_hash(content_hash: Optional[str]) -> str:

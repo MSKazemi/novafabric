@@ -167,10 +167,11 @@ capsule paths or run IDs and compares:
 
 | Facet | How it matches | "Changed" means |
 |---|---|---|
-| Environment | Fixed keys from `env.lock`: Python version and interpreter, OS, architecture. An `env.lock` or `capsule.yaml` that exists but cannot be read or parsed raises `CapsuleFileError` (exit 2) | Value differs |
+| Environment | Fixed keys from `env.lock`: Python version and interpreter, OS, architecture. An `env.lock` or `capsule.yaml` that exists but cannot be read or parsed raises `CapsuleFileError` (exit 2). The run's `status` and `exit_code` are listed here too | Value differs |
 | Model calls | `diff/_align.py`: a `parent_span_id` unique on both sides pairs exactly; the rest pair by sequence position, anchored on identical requests so an inserted or deleted call does not shift later pairs. Unpaired calls count as added or removed | Provider (`gen_ai.system`), request model, messages or any other recorded `gen_ai.request.*` parameter (temperature, seed, …; recorded on one side only counts) differ, or the response choices differ |
 | Tool calls | Exact `(tool_name, arg_hash)` match, each call used once, then position among calls with the same tool name | `result` or `arguments` differ |
 | Outputs | Every regular file under `outputs/`, recursively, by capsule-relative path; symlinks skipped and never followed (the evidence-digest rule) | SHA-256 differs, or the path exists on one side only |
+| Assets | The assets each run recorded in `assets.jsonl` (`diff/_assets.py`) | Added, removed, or another version or content hash |
 
 The output format is `text`, `json` or `github-annotation`. Whether the report
 has any difference is one property, `DiffReport.has_changes` (a changed, added
@@ -199,7 +200,7 @@ unresolvable capsule ref exits 1, malformed lines are dropped silently, a malfor
 |---|---|
 | `0` | no difference, or a difference reported without a gate flag |
 | `1` | `--assert-no-regressions` found a difference (`has_changes`), or `--assert-same-shape` found a shape change; nothing else |
-| `2` | the comparison could not be made: an unresolvable capsule ref, an unknown asset ref, a usage error, `--environment` excluded a capsule, an unreadable or malformed `capsule.yaml`/`env.lock` (any format, gate or not), `--assert-same-shape` could not build a graph or skipped malformed graph-source lines, `--assert-no-regressions` read skipped malformed lines (checked before `has_changes`), or `--assert-no-regressions` listed no difference and either capture did not finish |
+| `2` | the comparison could not be made: an unresolvable capsule ref, an unknown asset ref, a usage error, `--environment` excluded a capsule, an unreadable or malformed `capsule.yaml`/`env.lock` (any format, gate or not), `--assert-same-shape` could not build a graph or skipped malformed graph-source lines, `--assert-no-regressions` read skipped malformed lines (checked before `has_changes`), or `--assert-no-regressions` listed no difference and could not establish that the runs agree (a capture did not finish, the alignment is approximate, an asset version is unresolved, or content could not be compared) |
 | `3` | `--significance` found a statistically significant regression |
 
 ```mermaid
@@ -207,7 +208,7 @@ flowchart LR
     A[(capsule A)] & B[(capsule B)] --> R["_read_jsonl<br/>skip + count malformed lines"]
     R --> L["logical_model_calls<br/>(ADR-0305)"] --> AL["diff/_align.py"] --> DR["DiffReport<br/>has_changes · skipped_malformed_lines"]
     DR --> G{--assert-no-regressions}
-    G -->|lines skipped| E2["exit 2"]
+    G -->|comparison incomplete| E2["exit 2"]
     G -->|has_changes| E1["exit 1"]
     G -->|otherwise| E0["exit 0"]
 ```

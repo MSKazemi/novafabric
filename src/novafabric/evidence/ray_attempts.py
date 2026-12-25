@@ -20,6 +20,13 @@ transfer stopped half way, is rejected as ``damaged_copy`` and never counts as a
   say that every attempt was observed (a worker can die before it writes, or with its disk), or
   that any attempt succeeded.
 
+A ``complete`` report also says in ``completeness_assurance`` how far to rely on that word:
+``verified`` when the caller declares that the expected set comes from a trusted source, nothing
+outside that set was named, and every capsule used has a seal that covers its files and checks
+against a trust anchor the caller pinned; else ``candidate-complete``. It is None for ``partial``
+and ``unknown``. Without a pin, whoever can write to the store can seal a capsule again with a
+key of their own, so nothing is ``verified``.
+
 A parent may be a capsule of another kind, such as the driver's; it is used only for that link.
 
 ``logical_id``, the parent and the Ray identifiers are claims recorded by the worker, not proof of
@@ -33,13 +40,17 @@ host shows it.
 """
 from __future__ import annotations
 
+import base64
+import json
 import logging
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar
 
 import yaml
+from cryptography.hazmat.primitives import serialization
 from pydantic import BaseModel
 
 from novafabric import _bounded_yaml
@@ -54,7 +65,15 @@ from novafabric._capsule_incomplete import incomplete_capsule_kind, unfinished_c
 from novafabric.capsule._unseal import UnsealError, unseal_state
 from novafabric.compliance.export._seal_guard import files_outside_seal, seal_verdict
 from novafabric.evidence.merkle import capsule_root
-from novafabric.trust.novaseal.capsule_verify import SealVerdict
+from novafabric.trust.novaseal.capsule_verify import SealVerdict, verify_capsule
+from novafabric.trust.novaseal.config import load_signing_profile
+from novafabric.trust.novaseal.envelope import (
+    SEAL_METADATA_KEY,
+    EnvelopeError,
+    extract_payload,
+    verify_envelope,
+)
+from novafabric.trust.novaseal.x509_identity import load_ca_bundle
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +86,7 @@ _OPERATION = "Ray attempt aggregation"
 FINALIZATION_ERROR_KEY = "finalization_error"
 
 Completeness = Literal["complete", "partial", "unknown"]
+CompletenessAssurance = Literal["candidate-complete", "verified"]
 RejectionReason = Literal[
     "incomplete_capture",
     "invalid_seal",
@@ -123,6 +143,8 @@ class RayRejected(BaseModel):
 
 class RayAttemptReport(BaseModel):
     completeness: Completeness
+    #: Only for ``complete``. None too in a report of a version that did not say.
+    completeness_assurance: CompletenessAssurance | None = None
     operations: list[RayOperation]
     missing_logical_ids: list[str]
     #: Parents named by a usable or an unfinished attempt that have no usable capsule here.
@@ -138,15 +160,29 @@ def aggregate_ray_attempts(
     capsule_dirs: Iterable[Path],
     *,
     expected_logical_ids: Collection[str] | None = None,
+    expected_set_trusted: bool = False,
+    signer_ca_bundle: Path | None = None,
+    signer_public_key: Path | None = None,
 ) -> RayAttemptReport:
     """Group the Ray capsules in *capsule_dirs* into logical operations.
 
     *expected_logical_ids* must come from a source the caller trusts, such as the driver that
     created the invocations; it is never inferred from the capsules.
 
+    *expected_set_trusted* is the caller's declaration that it does: the set was recorded where
+    no worker could write it. That cannot be checked here, and only ``True`` counts. Without it
+    a complete report is never ``verified``.
+
+    *signer_ca_bundle* (PEM CA certificates) and *signer_public_key* (one PEM public key) are
+    the trust anchors the caller pins; pass the ones you hold yourself, not files from the
+    capsules. Every seal must check against each one given. Without either, a complete report
+    is never ``verified``. They change no other field: a capsule that fails a pin is still used.
+
     Raises:
         TypeError: *expected_logical_ids* is a single string.
-        ValueError: *expected_logical_ids* is empty, which would make anything complete.
+        ValueError: *expected_logical_ids* is empty, which would make anything complete, or a
+            pin file holds no certificate or public key.
+        OSError: a pin file cannot be read.
     """
     if isinstance(expected_logical_ids, str):
         raise TypeError("expected_logical_ids must be a collection of ids, not one string")
@@ -154,16 +190,24 @@ def aggregate_ray_attempts(
     if expected is not None and not expected:
         raise ValueError("expected_logical_ids is empty; pass None when the set is not known")
 
-    delivered, conflicts, rejected, duplicates = collect_deliveries(capsule_dirs, _read_attempt)
+    pin = _load_pin(signer_ca_bundle, signer_public_key)
+    delivered, conflicts, rejected, duplicates = collect_deliveries(
+        capsule_dirs, partial(_read_attempt, pin=pin)
+    )
 
     operations: dict[str, list[RayAttempt]] = {}
     parents = {r.parent_run_id for r in rejected if r.parent_run_id is not None}
     others: dict[str, str] = {}  # run_id -> directory name of a capsule without a Ray facet
+    linked = {one.ray[1].parent_run_id for one in delivered if one.ray is not None}
+    anchored: set[bool] = set()  # of each capsule that the report rests on
     for one in delivered:
         if one.ray is None:
             others[one.run_id] = one.name
+            if one.run_id in linked:
+                anchored.add(one.anchored)
             continue
         logical_id, attempt = one.ray
+        anchored.add(one.anchored)
         operations.setdefault(logical_id, []).append(attempt)
         if attempt.parent_run_id is not None:
             parents.add(attempt.parent_run_id)
@@ -184,8 +228,13 @@ def aggregate_ray_attempts(
     completeness: Completeness = "unknown" if expected is None else "complete"
     if missing or missing_parents or conflicts or rejected:
         completeness = "partial"
+    assurance: CompletenessAssurance | None = None
+    if completeness == "complete":
+        verified = expected_set_trusted is True and not unexpected and anchored == {True}
+        assurance = "verified" if verified else "candidate-complete"
     return RayAttemptReport(
         completeness=completeness,
+        completeness_assurance=assurance,
         operations=[
             RayOperation(logical_id=key, attempts=value)
             for key, value in sorted(operations.items())
@@ -265,7 +314,70 @@ class _Delivery:
     name: str
     run_id: str
     digest: str
+    #: The seal checks against the caller's pin, over this manifest and the files it names.
+    anchored: bool = False
     ray: tuple[str, RayAttempt] | None = None
+
+
+@dataclass(frozen=True)
+class _Pin:
+    """The trust anchors the caller pinned; at least one is set."""
+
+    ca_bundle: Path | None
+    public_key: bytes | None  # PEM
+
+
+def _load_pin(ca_bundle: Path | None, public_key: Path | None) -> _Pin | None:
+    """The caller's anchors, read up front so that an unusable file is an error."""
+    if ca_bundle is None and public_key is None:
+        return None
+    if ca_bundle is not None:
+        load_ca_bundle(Path(ca_bundle).read_bytes())
+        ca_bundle = Path(ca_bundle)
+    pem = None
+    if public_key is not None:
+        pem = Path(public_key).read_bytes()
+        serialization.load_pem_public_key(pem)
+    return _Pin(ca_bundle, pem)
+
+
+def _signed_by(envelope: bytes, public_key: bytes) -> bool:
+    """Whether a signature of *envelope* verifies under *public_key*, whatever key it names."""
+    document = json.loads(envelope)
+    pubkey = base64.b64encode(public_key).decode("ascii")
+    document["signatures"] = [
+        {"sig": entry.get("sig"), "pubkey": pubkey} for entry in document["signatures"]
+    ]
+    try:
+        return verify_envelope(json.dumps(document).encode())
+    except EnvelopeError:
+        return False
+
+
+def _is_anchored(capsule_dir: Path, manifest: dict[str, Any], pin: _Pin | None) -> bool:
+    """Whether the seal holds against *pin* and was made over *manifest* and its files.
+
+    One verification, and everything is asked of the envelope it checked, so that a seal
+    swapped while this runs cannot lend its signature to other content.
+    """
+    if pin is None:
+        return False
+    try:
+        result = verify_capsule(capsule_dir, load_signing_profile(), ca_bundle=pin.ca_bundle)
+        envelope = result.result.envelope
+        signed = json.loads(extract_payload(envelope))
+        signed.pop(SEAL_METADATA_KEY, None)
+        chain = result.chain_check
+        return (
+            result.seal_valid
+            and result.binding.digests_present
+            and signed == manifest
+            and (pin.ca_bundle is None or (chain is not None and chain.ok))
+            and (pin.public_key is None or _signed_by(envelope, pin.public_key))
+        )
+    except Exception as exc:  # noqa: BLE001 — what cannot be checked is not anchored
+        logger.warning("ray_attempt_anchor_check_failed", extra={"error": type(exc).__name__})
+        return False
 
 
 def _claimed_call(facet: object) -> dict[str, str] | None:
@@ -386,7 +498,7 @@ def _read_sealed(
 
 
 def _read_attempt(
-    capsule_dir: Path,
+    capsule_dir: Path, *, pin: _Pin | None
 ) -> _Delivery | DamagedCopy | RayRejected | RejectionReason:
     """One capsule, or why it cannot be used."""
     kind = incomplete_capsule_kind(capsule_dir)
@@ -405,7 +517,8 @@ def _read_attempt(
         return _unfinished(capsule_dir.name, _claimed_call(facet))
     run_id = manifest.get("run_id")
     if facet is None and isinstance(run_id, str):
-        return _Delivery(name=capsule_dir.name, run_id=run_id, digest=digest)
+        anchored = _is_anchored(capsule_dir, manifest, pin)
+        return _Delivery(name=capsule_dir.name, run_id=run_id, digest=digest, anchored=anchored)
     if not isinstance(facet, dict):
         return "not_a_ray_attempt"
     status = manifest.get("status")
@@ -430,5 +543,9 @@ def _read_attempt(
         signer=seal.signer,
     )
     return _Delivery(
-        name=capsule_dir.name, run_id=run_id, digest=digest, ray=(call["logical_id"], attempt)
+        name=capsule_dir.name,
+        run_id=run_id,
+        digest=digest,
+        anchored=_is_anchored(capsule_dir, manifest, pin),
+        ray=(call["logical_id"], attempt),
     )

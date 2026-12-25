@@ -20,7 +20,11 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
+import time
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -52,6 +56,64 @@ def _api_error_code(exc: BaseException) -> str:
         if isinstance(error, dict):
             return str(error.get("Code") or "")
     return ""
+
+
+#: Until when an object body may still be read, for a caller that cannot wait as long
+#: as a writer does. Not set: a body is read for as long as it keeps arriving.
+_READ_UNTIL: ContextVar[float | None] = ContextVar("nova_s3_read_until", default=None)
+
+
+@contextmanager
+def reading_until(deadline: float) -> Iterator[None]:
+    """Cut off, at *deadline* (``time.monotonic()``), an object body still being read.
+
+    A read timeout limits the wait for the next bytes, not for the whole body, and one
+    ``read(n)`` returns only when it has all *n*: a body that drips has no other end.
+    A read that was cut off raises ``TimeoutError``. Only the bodies of objects read by
+    this thread (or task) are affected: not a response's headers, and not a listing.
+    """
+    token = _READ_UNTIL.set(deadline)
+    try:
+        yield
+    finally:
+        _READ_UNTIL.reset(token)
+
+
+def _shut(body: Any, cut: threading.Event) -> None:
+    """End the read that is blocked on *body*'s socket, and say so in *cut*."""
+    cut.set()  # before the socket: the reader can wake at once
+    try:
+        body._raw_stream.shutdown()  # urllib3 >= 2.3
+    except AttributeError:
+        cut.clear()
+        log.warning("a slow object read cannot be cut off: it needs urllib3 2.3 or newer")
+    except (OSError, RuntimeError, ValueError):
+        cut.clear()  # read to the end meanwhile, and the connection given back
+
+
+@contextmanager
+def _cut_off(body: Any) -> Iterator[None]:
+    deadline = _READ_UNTIL.get()
+    if deadline is None:
+        yield
+        return
+    cut = threading.Event()
+    timer = threading.Timer(max(0.0, deadline - time.monotonic()), _shut, (body, cut))
+    timer.daemon = True
+    timer.start()
+    stopped = "the object read was cut off at its deadline"
+    try:
+        yield
+    except Exception as exc:
+        if cut.is_set():
+            raise TimeoutError(stopped) from exc
+        raise
+    else:
+        # A body with no length and no chunking ends at the cut as if it were whole.
+        if cut.is_set():
+            raise TimeoutError(stopped)
+    finally:
+        timer.cancel()
 
 
 class S3WormAdapter(WormAdapter):
@@ -209,16 +271,19 @@ class S3WormAdapter(WormAdapter):
 
     def get_object(self, key: str) -> bytes:
         resp = self._client.get_object(Bucket=self._bucket, Key=key)
-        return resp["Body"].read()  # type: ignore[no-any-return]
+        body = resp["Body"]
+        with _cut_off(body):
+            return body.read()  # type: ignore[no-any-return]
 
     def iter_object_chunks(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]:
         """Stream *key* from S3 so peak memory stays near *chunk_size*."""
         resp = self._client.get_object(Bucket=self._bucket, Key=key)
         body = resp["Body"]
         try:
-            for chunk in body.iter_chunks(chunk_size):
-                if chunk:
-                    yield chunk
+            with _cut_off(body):
+                for chunk in body.iter_chunks(chunk_size):
+                    if chunk:
+                        yield chunk
         finally:
             body.close()
 
@@ -271,6 +336,13 @@ class S3WormAdapter(WormAdapter):
 
     def list_objects(self, prefix: str) -> list[str]:
         return sorted(self.iter_objects(prefix))
+
+    def iter_objects_with_time(self, prefix: str) -> Iterator[tuple[str, datetime | None]]:
+        """Keys with their ``LastModified``, page by page, as :meth:`iter_objects`."""
+        paginator = self._client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                yield obj["Key"], obj.get("LastModified")
 
     def delete_object(self, key: str) -> None:
         self._client.delete_object(Bucket=self._bucket, Key=key)

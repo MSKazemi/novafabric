@@ -48,6 +48,7 @@ from typing import Any
 
 from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric.capture._ulid import new_ulid
+from novafabric.registry.read_only import RowLimit, reading, stored_rows
 from novafabric.registry.store import get_connection, get_read_connection, init_schema
 from novafabric.spec.asset_labels import (
     RESERVED_LABEL_LATEST,
@@ -138,8 +139,9 @@ def _asset_version_row(
     asset_name: str,
     version: str,
     asset_type: str | None = None,
+    columns: str = "*",
 ) -> sqlite3.Row | None:
-    query = "SELECT * FROM assets WHERE name = ? AND version = ?"
+    query = f"SELECT {columns} FROM assets WHERE name = ? AND version = ?"
     params: list[str] = [asset_name, version]
     if asset_type:
         query += " AND asset_type = ?"
@@ -194,7 +196,8 @@ def _latest_version_row(
     variants) go to the newest ``created_at``. An asset with neither kind of
     version falls back to the newest ``created_at`` row.
     """
-    query = "SELECT * FROM assets WHERE name = ?"
+    # Not spec_json, which would hold every version at once.
+    query = "SELECT rowid, version, created_at FROM assets WHERE name = ?"
     params: list[str] = [asset_name]
     if asset_type:
         query += " AND asset_type = ?"
@@ -202,6 +205,14 @@ def _latest_version_row(
     rows: list[sqlite3.Row] = conn.execute(query, params).fetchall()
     if not rows:
         return None
+    row: sqlite3.Row | None = conn.execute(
+        "SELECT * FROM assets WHERE rowid = ?", (_newest_version(rows)["rowid"],)
+    ).fetchone()
+    return row
+
+
+def _newest_version(rows: list[sqlite3.Row]) -> sqlite3.Row:
+    """The one of *rows*, of which there is at least one, that ``latest`` means."""
     integer_rows: list[tuple[int, sqlite3.Row]] = []
     for row in rows:
         try:
@@ -222,10 +233,10 @@ def _latest_version_row(
 
 def _content_hash(row: sqlite3.Row) -> str | None:
     try:
-        spec: dict[str, Any] = json.loads(row["spec_json"])
+        spec: Any = json.loads(row["spec_json"])
     except (TypeError, ValueError):
         return None
-    value = spec.get("content_hash")
+    value = spec.get("content_hash") if isinstance(spec, dict) else None
     return value if isinstance(value, str) else None
 
 
@@ -392,10 +403,8 @@ def _pointer_matches_type(
     recorded = row["asset_type"]
     if recorded:
         return bool(recorded == asset_type)
-    return (
-        _asset_version_row(conn, row["asset_name"], row["target_version"], asset_type)
-        is not None
-    )
+    name, version = row["asset_name"], row["target_version"]
+    return _asset_version_row(conn, name, version, asset_type, "status") is not None
 
 
 def get_label(
@@ -404,6 +413,7 @@ def get_label(
     *,
     asset_type: str | None = None,
     db_path: Path | None = None,
+    conn: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Resolve ``label`` to its current target version + content hash.
 
@@ -416,11 +426,8 @@ def get_label(
     included, may point at an ``archived`` version.
     """
     validate_label_name(label)
-    conn = _open(db_path, read=True)
-    try:
+    with reading(conn, lambda: _open(db_path, read=True)) as conn:
         return _label_target(conn, asset_name, label, asset_type)
-    finally:
-        conn.close()
 
 
 def _label_target(
@@ -450,7 +457,9 @@ def _label_target(
             f"{current['asset_type'] or 'different'} asset, not a "
             f"{asset_type} asset."
         )
-    target = _asset_version_row(conn, asset_name, current["target_version"], asset_type)
+    target = _asset_version_row(
+        conn, asset_name, current["target_version"], asset_type, "status"
+    )
     if target is None:
         # History is append-only, so a pointer outlives `nova unregister`.
         raise LabelNotFoundError(
@@ -474,11 +483,16 @@ def version_status(
 
 def list_labels(
     asset_name: str,
+    label: str | None = None,
     *,
     asset_type: str | None = None,
     db_path: Path | None = None,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
 ) -> list[dict[str, Any]]:
     """All labels on an asset: auto ``latest`` first, then explicit labels.
+
+    *label* gives that one only, and *limit* the first ones.
 
     With *asset_type*, explicit labels whose current target is a version of
     another type are left out, as ``latest`` already only counts that type.
@@ -486,26 +500,42 @@ def list_labels(
     append-only, so a pointer outlives ``nova unregister``. ``target_status`` is
     the target's lifecycle status, ``None`` when it is not registered.
     """
-    conn = _open(db_path, read=True)
-    try:
+    with reading(conn, lambda: _open(db_path, read=True)) as conn:
         records: list[dict[str, Any]] = []
-        latest_row = _latest_version_row(conn, asset_name, asset_type)
+        latest_row = (
+            _latest_version_row(conn, asset_name, asset_type)
+            if label in (None, RESERVED_LABEL_LATEST)
+            else None
+        )
         if latest_row is not None:
             records.append({**_latest_record(latest_row, asset_name), "registered": True})
         names = [
             r["label"]
             for r in conn.execute(
                 "SELECT DISTINCT label FROM asset_label_history "
-                "WHERE asset_name = ? ORDER BY label",
-                (asset_name,),
+                "WHERE asset_name = ? AND label = COALESCE(?, label) ORDER BY label",
+                (asset_name, label),
             ).fetchall()
         ]
         for name in names:
-            row = _current_pointer_row(conn, asset_name, name)
-            assert row is not None  # DISTINCT guarantees at least one row
+            newest = stored_rows(
+                conn,
+                "asset_label_history",
+                "WHERE rowid = (SELECT rowid FROM asset_label_history WHERE asset_name = ? "
+                "AND label = ? ORDER BY moved_at DESC, rowid DESC LIMIT 1)",
+                (asset_name, name),
+                limit,
+                every_row=True,
+            )
+            row = next(newest, None)
+            if row is None:
+                break  # over the limit: DISTINCT guarantees at least one row
             if _pointer_matches_type(conn, row, asset_type):
+                if limit is not None and len(records) >= limit.rows:
+                    limit.cut = True
+                    break
                 target = _asset_version_row(
-                    conn, asset_name, row["target_version"], asset_type
+                    conn, asset_name, row["target_version"], asset_type, "status"
                 )
                 records.append(
                     {
@@ -515,8 +545,6 @@ def list_labels(
                     }
                 )
         return records
-    finally:
-        conn.close()
 
 
 def label_history(
@@ -524,20 +552,37 @@ def label_history(
     label: str | None = None,
     *,
     db_path: Path | None = None,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
 ) -> list[dict[str, Any]]:
-    """The append-only move log (newest first), optionally for one label."""
-    conn = _open(db_path, read=True)
-    try:
-        query = "SELECT * FROM asset_label_history WHERE asset_name = ?"
-        params: list[str] = [asset_name]
+    """The append-only move log (newest first), optionally for one label.
+
+    *limit* gives the newest ones.
+    """
+    with reading(conn, lambda: _open(db_path, read=True)) as conn:
+        which = "WHERE asset_name = ?"
+        params = [asset_name]
         if label is not None:
             validate_label_name(label)
-            query += " AND label = ?"
+            which += " AND label = ?"
             params.append(label)
-        query += " ORDER BY moved_at DESC, rowid DESC"
-        return [_row_to_record(row) for row in conn.execute(query, params)]
-    finally:
-        conn.close()
+        which += " ORDER BY moved_at DESC, rowid DESC"
+        rows = stored_rows(conn, "asset_label_history", which, tuple(params), limit)
+        return [_row_to_record(row) for row in rows]
+
+
+def split_asset(asset: str) -> tuple[str | None, str]:
+    """Split ``[<asset_type>:]<asset_name>`` into ``(asset_type, asset_name)``.
+
+    Raises:
+        ValueError: a ``:`` with nothing on one side of it.
+    """
+    if ":" not in asset:
+        return None, asset
+    asset_type, _, asset_name = asset.partition(":")
+    if not asset_type or not asset_name:
+        raise ValueError(f"Invalid asset {asset!r}: expected [<asset_type>:]<asset_name>")
+    return asset_type, asset_name
 
 
 def parse_asset_ref(ref: str) -> tuple[str, str, str]:

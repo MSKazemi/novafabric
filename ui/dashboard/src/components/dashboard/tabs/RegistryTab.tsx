@@ -12,7 +12,7 @@ import { api } from '../../../lib/api';
 import type { AssetSummary, RegistrationSuggestion } from '../../../lib/api';
 import type { AssetRecord, EvalResult } from '../../../lib/fixtures';
 import RegistryBrowser from '../../registry/RegistryBrowser';
-import { ErrorBox, Loading } from '../helpers';
+import { Loading } from '../helpers';
 import type { Tab } from '../Sidebar';
 import { useUrlState } from '../../../lib/useUrlState';
 import { useAssetsPage } from './registry/useAssetsPage';
@@ -31,6 +31,7 @@ import ApprovalsDialog from './registry/ApprovalsDialog';
 import SuggestionDraftDialog from './registry/SuggestionDraftDialog';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 
 /** A stored `score_json` value: a number, or an object with a numeric `score`. */
@@ -53,7 +54,7 @@ export default function RegistryTab({
 }: {
   onFlash: (tone: 'success' | 'error', text: string) => void;
   refreshTick: number;
-  onCountChange?: (n: number) => void;
+  onCountChange?: (n: number | undefined) => void;
   onNavigate?: (tab: Tab) => void;
 }) {
   const [search, setSearch] = useState('');
@@ -165,7 +166,7 @@ export default function RegistryTab({
     });
   }, [assets, statusFilter, search]);
 
-  if (error && !assets) return <ErrorBox message={error} onRetry={refresh} />;
+  if (error && !assets) return <LoadError variant="bordered" what="the registry" error={error} onRetry={refresh} />;
   if (!assets) return <Loading />;
 
   // After early returns, assets is non-null — use the memo-computed list
@@ -186,6 +187,7 @@ export default function RegistryTab({
       version: a.version,
       asset_type: a.asset_type as AssetRecord['asset_type'],
       status: (a.status === 'production' || a.status === 'promoted' ? 'promoted' : 'development'),
+      recorded_status: a.status,
       description: (spec.description as string) ?? '',
       spec,
     };

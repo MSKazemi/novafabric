@@ -107,6 +107,6 @@ test('a denied run result never reuses the previous run inspector', async ({ pag
   await palette.getByRole('option', { name: /^Run run-003\b/ }).click();
 
   await expect.poll(() => urlParam(page, 'run')).toBe('run-003');
-  await expect(page.getByRole('alert')).toContainText('Could not load run detail');
+  await expect(page.getByRole('alert')).toContainText('Refused: run detail');
   await expect(inspectorRun(page)).toHaveCount(0);
 });

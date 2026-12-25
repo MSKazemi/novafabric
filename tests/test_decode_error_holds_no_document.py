@@ -21,11 +21,13 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
 from novafabric._decode_error import decode_utf8, without_document
+from novafabric._token_env import UnusableTokenError
 from novafabric.compliance.audit.loader import ProfileValidationError, _parse_profile_yaml
 from novafabric.cost.pricing_catalog import PricingCatalogError, load_catalog_file
 from novafabric.masking._models import MaskingConfigError, load_masking_config
 from novafabric.mcp_scanner.scanner import ManifestError, RiskScanner
 from novafabric.replay._intervention import InterventionSpecError, load_intervention_spec
+from novafabric.serve.auth import read_stored_token
 from novafabric.serve.capsule_loader import ManifestFormatError, load_capsule_manifest
 from novafabric.trust._rfc3161 import TimestampError, add_rfc3161_timestamp
 from novafabric.trust.novaseal.envelope import EnvelopeError, extract_payload
@@ -99,6 +101,7 @@ READERS: dict[str, tuple[Callable[[Path], object], type[Exception]]] = {
         _in_file("i.yaml", lambda d: load_intervention_spec(d / "i.yaml")),
         InterventionSpecError,
     ),
+    "serve token": (_in_file("t", lambda d: read_stored_token(d / "t")), UnusableTokenError),
     "tool manifest": (
         _in_file("t.json", lambda d: RiskScanner().scan_file(d / "t.json")),
         ManifestError,

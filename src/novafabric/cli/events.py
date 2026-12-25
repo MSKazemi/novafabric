@@ -123,7 +123,7 @@ def events_tail_cmd(
         typer.echo(f"Error: events log not found: {path}", err=True)
         raise typer.Exit(1)
 
-    since_ts = _parse_since(since) if since else None
+    since_ts = None if since is None else _parse_since(since)
     records: list[tuple[dict[str, Any], str]] = []
     try:
         content = path.read_bytes()

@@ -10,6 +10,7 @@ import EmptyState from '../../../ui/EmptyState';
 import CopyButton from '../../../ui/CopyButton';
 import { fmt, truncate } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand, placeholder } from '../../../../lib/shell';
 
 interface ProposalCardProps {
   proposal: SealProposalSummary;
@@ -209,6 +210,7 @@ export default function ProposalsPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setProposalsError(null);
     setProposals([]);
+    setLoadedFor(null);
     setVerifyResult({});
     try {
       const list = await api.sealListProposals(capsuleId.trim());
@@ -294,7 +296,10 @@ export default function ProposalsPanel({ runIds }: { runIds: string[] }) {
         <EmptyState
           variant="inline"
           message={`No proposals found for capsule "${loadedFor}"`}
-          cliCommand={`nova seal propose ${loadedFor} --key proposer.pem --cert proposer.crt --justification "..."`}
+          cliCommand={novaCommand('nova seal propose', {
+            args: [loadedFor],
+            options: [['--key', 'proposer.pem'], ['--cert', 'proposer.crt'], ['--justification', placeholder('reason')]],
+          })}
         />
       )}
 

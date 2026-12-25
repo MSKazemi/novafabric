@@ -129,7 +129,9 @@ in the token instead (OIDC `nova_roles`/`roles` claim, or `issue-token --roles`)
 
 **Experimental:** org/workspace-scoped role bindings and named service accounts
 (`/v0/orgs`, `/v0/workspaces`, `/v0/service-accounts`) —
-[ADR-0178](../decisions.md). Creating the first membership or service account is
+[ADR-0178](../decisions.md). The `name` of a new organization or workspace that is
+empty or only spaces is a `422`; one that is stored already can be read and deleted.
+Creating the first membership or service account is
 what switches `role_assignments` rows on.
 
 What a binding grants, when a credential's own roles fall short:
@@ -554,7 +556,10 @@ registry schema change with no ROADMAP target).
   No `worm.db` anywhere means no local WORM is configured. The `LocalWormAdapter` is
   **dev/test-only** and is not compliance-grade immutability.
   Refusals append `run.index_delete_refused` to the chained audit log;
-  removed MetadataStore rows append `run.index_delete`.
+  removed MetadataStore rows append `run.index_delete`. With
+  `NOVAFABRIC_PURGE_SHARED_LINEAGE=1` (experimental), each run that a purge asks a PostgreSQL or
+  JanusGraph lineage store to remove also appends `run.index_delete`, with `scope: shared_lineage`
+  and the stores under `cleared` and `may_remain`.
   **Since v0.98.0 a corrupt line in `holds.jsonl` fails closed:** an
   unparseable line is treated as an *active, blocking* hold (and logged as a
   warning) rather than skipped, because a truncated or damaged line may encode
@@ -614,7 +619,7 @@ run, by default 100,000 records, 60 MB of record files, 2,400,000 values, 100 le
 | Alert digest | 1,000 rows; last 8 MiB of each log | same |
 | Dashboard audit report | 5,000 entries; last 8 MiB of the log | same |
 | `GET /api/audit`, one page | 2,000 entries; 8 MiB of the log | `next_cursor` goes on; a larger entry is a placeholder (`too_large`, `offset`, `size`) |
-| One request text in an audit record | first 10,000 characters | the text says it is cut |
+| One request text in an audit record | first 4,096 characters | the text says it is cut |
 | `GET /api/views`, `GET /api/dashboards` | 500 files of each kind | `truncated`, and a reason |
 | `GET /api/holds` | 16 MiB of hold ledgers, long reasons cut | 413; every hold stays in force |
 | Reason of a hold placed with `POST /api/holds` | 4,000 characters | 400; an older, longer one is listed cut |

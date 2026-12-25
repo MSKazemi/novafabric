@@ -21,20 +21,27 @@
  *   new browser context, "warm" a second visit in the same one. Requests answered from the
  *   browser's cache are not counted. The run stream and other open streams are not either.
  *
+ * A part of it: `-g "interactions|report"` runs that test and the report, which lists the other
+ * parts as NOT_RUN. `--repeat-each=3` measures three times, each time on a new store and a new
+ * server; the second and the third report then also print how far the runs so far are apart.
+ *
  * Sizes: NOVA_PERF_RUNS (100000), NOVA_PERF_GRAPH_NODES ("1000,10000"), NOVA_PERF_REPEATS (20).
  * The store comes from scripts/seed_dashboard_perf_store.py.
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { cpus, loadavg, platform, release, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Browser, type BrowserContext, type Locator, type Page, type Request, type TestInfo } from '@playwright/test';
 import { revealTab, tabButton } from '../e2e/fixtures/dashboard';
+import {
+  EVENT_FLOOR_MS, firstFrameWith, instrument, machineFacts, STEP_TIMEOUT, timeAction,
+  type PerfWindow, type Shown,
+} from '../e2e/fixtures/interaction';
 import { heapAfterGc, openMetrics, settle } from '../e2e/fixtures/scale';
 import {
-  frameStats, missingMetrics, RequestLedger, slowestInteraction, summarize, toTable,
-  type EventTiming, type NotRun, type Sample, type Worse,
+  frameStats, missingMetrics, RequestLedger, spread, spreadTable, summarize, toTable,
+  type NotRun, type Sample, type Summary, type Worse,
 } from './perf-report';
 import { seedConnection, skipReason, startServer, type LiveServer } from './serve-fixture';
 
@@ -58,9 +65,6 @@ const VIEW_CHANGES = 20;
 const EVENTS = 5_000;
 const LINEAGE_NODES = 10_000;
 const VIEWPORT = { width: 1440, height: 900 };
-/** The lowest `durationThreshold` the Event Timing API accepts. */
-const EVENT_FLOOR_MS = 16;
-const STEP_TIMEOUT = 120_000;
 /** The server lays the graph out in Python; a size it cannot finish in this time is NOT_RUN. */
 const GRAPH_READY_TIMEOUT = 15 * 60_000;
 
@@ -79,9 +83,13 @@ type Line =
   | { sample: Sample }
   | { failure: { where: string; error: string } }
   | { notRun: NotRun }
+  | { part: string }
   | { fact: Record<string, unknown> };
 
-const rawFile = (info: TestInfo) => join(info.project.outputDir, 'dashboard-perf.jsonl');
+/** With `--repeat-each`, every repeat after the first has files of its own: `-run2`, `-run3`. */
+const suffix = (index: number) => (index === 0 ? '' : `-run${index + 1}`);
+const rawFile = (info: TestInfo) => join(info.project.outputDir, `dashboard-perf${suffix(info.repeatEachIndex)}.jsonl`);
+const reportFile = (info: TestInfo, index = info.repeatEachIndex) => join(info.project.outputDir, `dashboard-perf${suffix(index)}.json`);
 function write(info: TestInfo, line: Line): void {
   mkdirSync(info.project.outputDir, { recursive: true });
   appendFileSync(rawFile(info), `${JSON.stringify(line)}\n`);
@@ -101,87 +109,22 @@ async function repeat(info: TestInfo, where: string, times: number, body: (n: nu
       inARow = 0;
     } catch (e) {
       inARow += 1;
-      write(info, { failure: { where: `${where}, repeat ${n + 1}`, error: String(e).split('\n').slice(0, 4).join(' ').slice(0, 500) } });
+      write(info, { failure: { where: `${where}, repeat ${n + 1}`, error: String(e).split('\n').slice(0, 4).join(' ').slice(0, 1_000) } });
     }
   }
 }
 
 // ── In the page ───────────────────────────────────────────────────────────
 
-interface PerfWindow {
-  __perf: {
-    events: EventTiming[];
-    longTasks: Array<{ start: number; duration: number }>;
-    lastInput: number;
-    frames: number[];
-    recording: boolean;
-  };
-}
-
-/** Before the page's own scripts: collect event timings, long tasks and the last input's time. */
-async function instrument(page: Page): Promise<void> {
-  await page.addInitScript((floor) => {
-    const perf: PerfWindow['__perf'] = { events: [], longTasks: [], lastInput: 0, frames: [], recording: false };
-    (window as unknown as PerfWindow).__perf = perf;
-    new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) {
-        perf.events.push({ id: (e as unknown as { interactionId?: number }).interactionId ?? 0, duration: e.duration });
-      }
-    }).observe({ type: 'event', durationThreshold: floor, buffered: true } as PerformanceObserverInit);
-    new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) perf.longTasks.push({ start: e.startTime, duration: e.duration });
-    }).observe({ type: 'longtask', buffered: true });
-    for (const type of ['pointerdown', 'keydown']) {
-      window.addEventListener(type, (e) => { perf.lastInput = e.timeStamp; }, { capture: true, passive: true });
-    }
-  }, EVENT_FLOOR_MS);
-}
-
-/** What must be on the page: an element matching `css`, with `text` in it when given. */
-interface Shown {
-  css: string;
-  text?: string;
-}
-
-/** The time (`performance.now()`) of the first animation frame on which `shown` holds. */
-async function firstFrameWith(page: Page, shown: Shown): Promise<number> {
-  const handle = await page.waitForFunction(
-    ({ css, text }) => Array.from(document.querySelectorAll(css)).some((el) => !text || (el.textContent ?? '').includes(text))
-      && performance.now(),
-    shown,
-    { polling: 'raf', timeout: STEP_TIMEOUT },
-  );
-  return (await handle.jsonValue()) as number;
-}
-
 /**
  * One user action: `act` sends real input, `shown` is its result. Records the interaction's
  * delay, the longest main-thread task until the result, and the time until the result.
  */
 async function action(info: TestInfo, page: Page, name: string, act: () => Promise<void>, shown?: Shown): Promise<void> {
-  await settle(page);
-  const before = await page.evaluate(() => {
-    const { __perf: perf } = window as unknown as PerfWindow;
-    perf.events.length = 0;
-    perf.lastInput = 0;
-    return performance.now();
-  });
-  await act();
-  const shownAt = shown ? await firstFrameWith(page, shown) : null;
-  await settle(page);
-  await page.waitForTimeout(150); // event entries are delivered after the paint they measure
-  const seen = await page.evaluate((since) => {
-    const { __perf: perf } = window as unknown as PerfWindow;
-    return {
-      events: perf.events,
-      lastInput: perf.lastInput,
-      longest: Math.max(0, ...perf.longTasks.filter((t) => t.start + t.duration >= since).map((t) => t.duration)),
-    };
-  }, before);
-  if (seen.lastInput === 0) throw new Error(`${name}: the page received no input`);
-  record(info, `${name}: delay`, 'ms', slowestInteraction(seen.events, EVENT_FLOOR_MS).ms);
-  record(info, `${name}: longest task`, 'ms', seen.longest);
-  if (shownAt !== null) record(info, `${name}: until shown`, 'ms', shownAt - seen.lastInput);
+  const { delay, longestTask, untilShown } = await timeAction(page, name, act, shown);
+  record(info, `${name}: delay`, 'ms', delay);
+  record(info, `${name}: longest task`, 'ms', longestTask);
+  if (untilShown !== null) record(info, `${name}: until shown`, 'ms', untilShown);
 }
 
 /** Frame rate while `move` moves the view; `position` must differ afterwards. */
@@ -320,6 +263,7 @@ const LARGE = 'perf-large-a';
 const LARGE_B = 'perf-large-b';
 const SMALL = 'perf-small-00';
 const ROW: Shown = { css: '[data-run-row]' };
+const EVENT_OPTION = '[role="listbox"][aria-label="Run events in recorded order"] [role="option"]';
 const DIFF: Shown = { css: '[data-testid="aligned-diff"]' };
 const row = (id: string): Shown => ({ css: `[data-run-row="${id}"]` });
 const opened = (id: string): Shown => ({ css: 'header h2', text: id });
@@ -379,6 +323,8 @@ const ACTIONS = {
   openLarge: `Open a run (${EVENTS} calls)`,
   trace: `Trace: open the tab (${EVENTS} calls)`,
   traceRow: `Trace: select a call (${EVENTS} calls)`,
+  events: `Events: open the tab (${EVENTS} calls)`,
+  eventRow: `Events: select an event (${EVENTS} calls)`,
   diff: `Diff: compare two runs (${EVENTS} calls each)`,
   diffNext: 'Diff: press "Next difference"',
   lineageMore: `Lineage: press "Show more" (${LINEAGE_NODES} nodes loaded)`,
@@ -390,18 +336,29 @@ const graphName = (nodes: number) => `Topology (${nodes} nodes)`;
 const SCROLL_RUNS = 'Scroll the Runs list (500 rows)';
 const PAN_LINEAGE = 'Pan the lineage graph (240 nodes)';
 const MEMORY = `Memory after ${VIEW_CHANGES} view changes`;
+/** The titles of the tests on the shared server; each topology graph is a test of its own. */
+const PARTS = {
+  interactions: 'interactions',
+  traffic: 'bytes and requests per view',
+  frames: 'frame rate',
+  memory: 'memory after view changes',
+};
+const started = (info: TestInfo, part: string) => write(info, { part });
 
-function expectedMetrics(): string[] {
-  const graphs = GRAPHS.map(graphName);
+/** What each test must have measured. A test names itself with `started` before it does anything. */
+function expectedMetrics(): Map<string, string[]> {
   const withResult = Object.entries(ACTIONS).filter(([k]) => k !== 'diffNext' && k !== 'lineageNode').map(([, name]) => name);
-  return [
-    ...Object.values(ACTIONS).map((n) => `${n}: delay`),
-    ...withResult.map((n) => `${n}: until shown`),
-    ...[...VIEWS.map((v) => v.name), ...graphs].flatMap((n) => ['cold', 'warm'].flatMap((t) => [`${n}, ${t}: received`, `${n}, ${t}: requests`])),
-    ...[SCROLL_RUNS, PAN_LINEAGE, ...graphs.map((g) => `${g}: pan`)].map((n) => `${n}: frame rate`),
-    ...['JS heap', 'heap growth', 'DOM node growth', 'listener growth'].map((n) => `${MEMORY}: ${n}`),
-    ...graphs.flatMap((g) => ['Table', 'Treemap', 'Call-graph', 'expand a cluster'].map((a) => `${g}: ${a}: delay`)),
-  ];
+  const received = (n: string) => ['cold', 'warm'].flatMap((t) => [`${n}, ${t}: received`, `${n}, ${t}: requests`]);
+  return new Map([
+    [PARTS.interactions, [...Object.values(ACTIONS).map((n) => `${n}: delay`), ...withResult.map((n) => `${n}: until shown`)]],
+    [PARTS.traffic, VIEWS.flatMap((v) => received(v.name))],
+    [PARTS.frames, [SCROLL_RUNS, PAN_LINEAGE].map((n) => `${n}: frame rate`)],
+    [PARTS.memory, ['JS heap', 'heap growth', 'DOM node growth', 'listener growth'].map((n) => `${MEMORY}: ${n}`)],
+    ...GRAPHS.map(graphName).map((g): [string, string[]] => [g, [
+      ...received(g), `${g}: pan: frame rate`,
+      ...['Table', 'Treemap', 'Call-graph', 'expand a cluster'].map((a) => `${g}: ${a}: delay`),
+    ]]),
+  ]);
 }
 
 /** Bytes and requests of one view: a first visit in a new context, then a second one in it. */
@@ -431,7 +388,7 @@ test.describe('dashboard', () => {
     test.setTimeout(15 * 60_000);
     requireBrowser();
     server = await startServer(0, {
-      logFile: join(info.project.outputDir, 'nova-serve-dashboard.log'),
+      logFile: join(info.project.outputDir, `nova-serve-dashboard${suffix(info.repeatEachIndex)}.log`),
       prepare: seeded({ runs: RUNS, events: EVENTS, 'lineage-nodes': LINEAGE_NODES }),
     });
     const headers = { Authorization: `Bearer ${server.token}` };
@@ -443,7 +400,8 @@ test.describe('dashboard', () => {
   });
   test.afterAll(async () => { await server?.stop(); });
 
-  test('interactions', async ({ browser }, info) => {
+  test(PARTS.interactions, async ({ browser }, info) => {
+    started(info, PARTS.interactions);
     await repeat(info, 'Runs and run detail', REPEATS, (n) => onNewPage(browser, server!, async (page) => {
       await open(page, server!, 'tab=runs', ROW);
       // An older run each time, so that no answer comes from a cache.
@@ -465,6 +423,11 @@ test.describe('dashboard', () => {
       const views = page.getByRole('tablist', { name: 'Run detail view' });
       await action(info, page, ACTIONS.trace, () => views.getByRole('tab', { name: 'Trace', exact: true }).click(), { css: '[id^="trace-row-"]' });
       await action(info, page, ACTIONS.traceRow, () => page.locator('[id^="trace-row-"] button').nth(3).click(), { css: '[id^="trace-row-"][data-selected="true"]' });
+      await action(info, page, ACTIONS.events, () => views.getByRole('tab', { name: 'Events', exact: true }).click(), { css: EVENT_OPTION });
+      const event = `${EVENT_OPTION}[aria-posinset="9"]`;
+      // Not the event chosen in the trace, which this list shows as selected: else nothing would be timed.
+      await expect(page.locator(event)).toHaveAttribute('aria-selected', 'false');
+      await action(info, page, ACTIONS.eventRow, () => page.locator(event).click(), { css: `${event}[aria-selected="true"]` });
     }));
 
     await repeat(info, 'Diff', REPEATS, () => onNewPage(browser, server!, async (page) => {
@@ -488,14 +451,16 @@ test.describe('dashboard', () => {
     }));
   });
 
-  test('bytes and requests per view', async ({ browser }, info) => {
+  test(PARTS.traffic, async ({ browser }, info) => {
+    started(info, PARTS.traffic);
     for (const view of VIEWS) {
       await repeat(info, `Traffic of ${view.name}`, NETWORK_REPEATS, () =>
         measureTraffic(info, browser, server!, view.name, (page) => open(page, server!, view.query, view.shown)));
     }
   });
 
-  test('frame rate', async ({ browser }, info) => {
+  test(PARTS.frames, async ({ browser }, info) => {
+    started(info, PARTS.frames);
     await repeat(info, SCROLL_RUNS, SCROLL_REPEATS, () => onNewPage(browser, server!, async (page) => {
       await open(page, server!, 'tab=runs', ROW);
       // Nothing moves here: what this machine's browser reaches when it has nothing to do.
@@ -532,7 +497,8 @@ test.describe('dashboard', () => {
     }));
   });
 
-  test('memory after view changes', async ({ browser }, info) => {
+  test(PARTS.memory, async ({ browser }, info) => {
+    started(info, PARTS.memory);
     const stops: Array<[string, Shown]> = [
       ['Runs', ROW],
       ['Lineage', { css: '[data-testid="lineage-shown-summary"]' }],
@@ -576,9 +542,10 @@ for (const nodes of GRAPHS) {
   const name = graphName(nodes);
 
   test(name, async ({ browser }, info) => {
+    started(info, name);
     requireBrowser();
     const server = await startServer(0, {
-      logFile: join(info.project.outputDir, `nova-serve-graph-${nodes}.log`),
+      logFile: join(info.project.outputDir, `nova-serve-graph-${nodes}${suffix(info.repeatEachIndex)}.log`),
       serveArgs: ['--topology'],
       prepare: seeded({ 'graph-nodes': nodes }),
     });
@@ -650,15 +617,8 @@ async function graphReady(server: LiveServer, nodes: number): Promise<number | n
 // ── The report ────────────────────────────────────────────────────────────
 
 function machine(): Record<string, unknown> {
-  const git = (...args: string[]) => spawnSync('git', ['-C', REPO, ...args], { encoding: 'utf8' }).stdout.trim();
   return {
-    commit: git('rev-parse', 'HEAD'),
-    cpu: cpus()[0]?.model.trim(),
-    threads: cpus().length,
-    memoryGB: Math.round(totalmem() / 1e9),
-    os: `${platform()} ${release()}`,
-    node: process.version,
-    loadAverage: loadavg().map((n) => Math.round(n * 10) / 10),
+    ...machineFacts(),
     viewport: `${VIEWPORT.width}x${VIEWPORT.height}`,
     rendering: 'headless, software WebGL (SwiftShader), no GPU',
   };
@@ -671,7 +631,9 @@ test('report', async ({}, info) => {
   const samples = lines.flatMap((l) => ('sample' in l ? [l.sample] : []));
   const failures = lines.flatMap((l) => ('failure' in l ? [l.failure] : []));
   const stopped = lines.flatMap((l) => ('notRun' in l ? [l.notRun] : []));
-  const missing = missingMetrics(expectedMetrics(), samples).filter((m) => !stopped.some((s) => m.what.startsWith(s.what)));
+  const ran = new Set(lines.flatMap((l) => ('part' in l ? [l.part] : [])));
+  const expected = [...expectedMetrics()];
+  const missing = missingMetrics(expected.flatMap(([part, metrics]) => (ran.has(part) ? metrics : [])), samples).filter((m) => !stopped.some((s) => m.what.startsWith(s.what)));
   const report = {
     format: 'dashboard-perf/1',
     measuredAt: new Date().toISOString(),
@@ -686,16 +648,25 @@ test('report', async ({}, info) => {
     notRun: [
       ...stopped,
       ...missing,
+      ...expected.filter(([part]) => !ran.has(part)).map(([part]) => ({ what: part, reason: 'this run did not start it (left out with -g, or the run failed before it)' })),
       ...(RUNS < 1_000_000 ? [{ what: '1,000,000 runs', reason: 'opt in with NOVA_PERF_RUNS=1000000' }] : []),
       ...(Math.max(...GRAPHS) < 100_000 ? [{ what: 'a topology graph of 100,000 nodes', reason: 'opt in with NOVA_PERF_GRAPH_NODES=100000' }] : []),
       { what: 'other widths, other browsers, a GPU, a real network', reason: 'not part of this measurement' },
     ],
     failures,
   };
-  const file = join(info.project.outputDir, 'dashboard-perf.json');
+  const file = reportFile(info);
   writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
   console.log(`dashboard-perf ${JSON.stringify(report)}`);
   console.log(`\nMachine: ${JSON.stringify(report.machine)}\n\n${toTable(report.metrics, report.notRun)}\n\nReport: ${file}`);
+  // A test is not told how many repeats `--repeat-each` asked for (info.project.repeatEach stays 1),
+  // so every repeat after the first compares itself with all before it; the last one has them all.
+  if (info.repeatEachIndex > 0) {
+    const runs = Array.from({ length: info.repeatEachIndex + 1 }, (_, i) => (JSON.parse(readFileSync(reportFile(info, i), 'utf8')) as { metrics: Summary[] }).metrics);
+    const apart = spread(runs);
+    writeFileSync(join(info.project.outputDir, 'dashboard-perf-spread.json'), `${JSON.stringify({ format: 'dashboard-perf-spread/1', machine: report.machine, fixture: report.fixture, metrics: apart }, null, 2)}\n`);
+    console.log(`\nHow far ${runs.length} runs are apart:\n\n${spreadTable(apart)}`);
+  }
   expect(samples.length, 'samples recorded').toBeGreaterThan(0);
   expect(failures, 'every scenario could be measured').toEqual([]);
   expect(missing, 'every metric has samples').toEqual([]);

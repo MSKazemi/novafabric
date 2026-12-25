@@ -21,7 +21,7 @@ from novafabric.eval import score_store  # noqa: E402
 from novafabric.lineage._store import LineageStore  # noqa: E402
 from novafabric.lineage._types import LineageEdge  # noqa: E402
 from novafabric.registry.store import get_connection, init_schema  # noqa: E402
-from novafabric.serve import object_store_view, reports  # noqa: E402
+from novafabric.serve import reports  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.server import rbac_store  # noqa: E402
 
@@ -243,30 +243,6 @@ def test_verify_reads_no_log_entry_over_the_verifiers_own_limit(
     assert answers[1]["valid"] is False
 
 
-def test_the_manifest_chain_reads_the_end_of_a_file_and_counts_what_it_cannot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from novafabric import _paths
-
-    store = tmp_path / "store"
-    store.mkdir()
-    monkeypatch.setattr(_paths, "object_store_dir", lambda: store)
-    monkeypatch.setattr(object_store_view, "_TAIL_BYTES", 100)
-    last = json.dumps({"hash": "abc", "run_id": "r1"})
-    (store / "manifest_a.jsonl").write_text("{}\n" * 5_000 + last + "\n\n", encoding="utf-8")
-    good = object_store_view.read_manifest_chain(10)
-    assert [e["run_id"] for e in good["entries"]] == ["r1"]
-    assert "unreadable_entries" not in good
-
-    fits = json.dumps({"run_id": "r2"}).ljust(99) + "\n"
-    (store / "manifest_b.jsonl").write_text(fits, encoding="utf-8")
-    (store / "manifest_c.jsonl").write_text(json.dumps({"run_id": "x" * 200}), encoding="utf-8")
-    (store / "manifest_d.jsonl").write_text("", encoding="utf-8")
-    answer = object_store_view.read_manifest_chain(10)
-    assert {e["run_id"] for e in answer["entries"]} == {"r1", "r2"}
-    assert answer["unreadable_entries"] == 1
-
-
 @pytest.mark.parametrize(("count", "cut"), [(3, False), (500, False), (501, True)])
 def test_approvals_say_when_they_are_cut(tmp_path: Path, count: int, cut: bool) -> None:
     (tmp_path / "runs").mkdir()
@@ -418,7 +394,9 @@ def test_the_role_list_says_when_rows_are_left_out(
     monkeypatch.setattr(
         rbac_store,
         "list_assignments",
-        lambda *, limit: [{"subject": f"s{i}", "role": "reader"} for i in range(3)][:limit],
+        lambda *, limit, for_display: [{"subject": f"s{i}", "role": "reader"} for i in range(3)][
+            :limit
+        ],
     )
     route = ("GET", "/api/admin/roles", None)
     monkeypatch.setattr(reports, "MAX_REPORT_ROWS", 3)

@@ -3,7 +3,7 @@ import { clsx } from 'clsx';
 import { setSingleKeyShortcutsEnabled, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 
 type Theme = 'light' | 'dark' | 'system';
-type Accent = 'green' | 'violet' | 'cyan' | 'amber' | 'rose';
+type Accent = 'indigo' | 'green' | 'violet' | 'cyan' | 'amber' | 'rose';
 type Density = 'comfortable' | 'compact';
 
 const THEME_KEY = 'novafabric.theme';
@@ -28,6 +28,7 @@ export function applyAppearance(theme: Theme, accent: Accent, density: Density):
 }
 
 const ACCENTS: ReadonlyArray<{ id: Accent; darkColor: string; lightColor: string; label: string }> = [
+  { id: 'indigo', darkColor: '#818cf8', lightColor: '#4f46e5', label: 'Indigo' },
   { id: 'green',  darkColor: '#c4f0a8', lightColor: '#2e6714', label: 'Green'  },
   { id: 'violet', darkColor: '#c4a8f0', lightColor: '#6b2fb3', label: 'Violet' },
   { id: 'cyan',   darkColor: '#a8e4f0', lightColor: '#0b637b', label: 'Cyan'   },
@@ -57,7 +58,7 @@ export default function AppearancePanel({ sidebarCollapsed, triggerRef, onClose 
     readLocal(THEME_KEY, ['light', 'dark', 'system'] as const, 'system')
   );
   const [accent, setAccent] = useState<Accent>(() =>
-    readLocal(ACCENT_KEY, ['green', 'violet', 'cyan', 'amber', 'rose'] as const, 'green')
+    readLocal(ACCENT_KEY, ['indigo', 'green', 'violet', 'cyan', 'amber', 'rose'] as const, 'indigo')
   );
   const [density, setDensity] = useState<Density>(() =>
     readLocal(DENSITY_KEY, ['comfortable', 'compact'] as const, 'comfortable')
@@ -146,7 +147,7 @@ export default function AppearancePanel({ sidebarCollapsed, triggerRef, onClose 
         <p className="text-[9px] font-semibold uppercase tracking-widest text-[var(--color-text-faint)] mb-1.5 select-none">
           Accent
         </p>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {ACCENTS.map(({ id, darkColor, lightColor, label }) => (
             <button
               key={id}
@@ -156,7 +157,7 @@ export default function AppearancePanel({ sidebarCollapsed, triggerRef, onClose 
               aria-pressed={accent === id}
               onClick={() => apply(theme, id, density)}
               className={clsx(
-                'w-6 h-6 rounded-full border-2 transition-transform hover:scale-110',
+                'w-6 h-6 rounded-full border-2 text-[var(--color-bg)] transition-transform hover:scale-110',
                 accent === id ? 'border-[var(--color-text)] scale-110' : 'border-transparent',
               )}
               style={{ backgroundColor: isDark ? darkColor : lightColor }}

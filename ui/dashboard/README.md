@@ -101,6 +101,7 @@ npm run test:live       # Playwright against a real `nova serve` (skips if no br
                         # PW_CHANNEL=chrome uses installed Chrome; NOVA_E2E_PYTHON picks the interpreter)
 npm run test:perf       # after `npm run build:dashboard`: measures INP, frame rate, bytes and
                         # memory on a real `nova serve` and prints them; no pass mark, not in CI
+                        # (-- -g "interactions|report" --repeat-each=3: the interactions, three times)
 npm run test:audit      # after `npm run build:dashboard`: pictures of every view at four widths in
                         # both themes, axe findings, parity with the API and CLI, then test:perf;
                         # writes test-results/audit/index.md (NOVA_AUDIT_PERF=0 skips the speed part)

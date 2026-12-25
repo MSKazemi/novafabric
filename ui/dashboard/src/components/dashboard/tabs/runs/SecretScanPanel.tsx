@@ -9,6 +9,10 @@ import { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
 import { SEALED_REDACT_REASON, UNSEALED_REDACT_NOTE } from './SealedRedact';
+import { novaCommand, pathWord } from '../../../../lib/shell';
+import { loadFailureKind } from '../../../../lib/loadFailure';
+import EmptyState from '../../../ui/EmptyState';
+import LoadError from '../../../ui/LoadError';
 
 export default function SecretScanPanel({
   runId: _runId,
@@ -33,49 +37,37 @@ export default function SecretScanPanel({
   // #283: re-scanning is disabled, with the reason, only when the server says
   // it does not serve the run routes; the CLI equivalent is shown either way.
   const redactGate = useActionAvailability(FEATURE_CAPABILITY.runRedact);
+  const redactCommand = novaCommand('nova redact', { args: [pathWord(capsulePath)] });
   const redactOff = redactGate.enabled
     ? undefined
-    : `Not available on this server: ${redactGate.reason} CLI equivalent: nova redact ${capsulePath}`;
+    : `Not available on this server: ${redactGate.reason} CLI equivalent: ${redactCommand}`;
   if (loading) return <Loading />;
 
   if (error) {
-    // A refusal is said as one, never as "failed to load".
-    if (error.startsWith('Refused by the server')) {
-      return (
-        <div role="note" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-8 text-center space-y-3">
-          <p className="text-sm text-[var(--color-text-muted)]">{error}</p>
-          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            CLI equivalent (on the server host): <code>nova redact {capsulePath}</code>
-          </p>
-        </div>
-      );
-    }
-    const notFound = error.includes('404') || error.toLowerCase().includes('not found');
+    // Not a refusal whose reason says "not found": that proof may exist.
+    const notFound = loadFailureKind(error) !== 'denied' && (error.includes('404') || error.toLowerCase().includes('not found'));
+    if (!notFound) return <LoadError variant="bordered" what="the redaction proof" error={error} cli={redactCommand} />;
     return (
-      <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-8 text-center space-y-3">
-        <p className="text-sm text-[var(--color-text-muted)]">
-          {notFound
-            ? 'No redaction proof found for this run.'
-            : `Failed to load: ${error}`}
-        </p>
-        {notFound && (
+      <EmptyState
+        message="No redaction proof found for this run."
+        hint={
           <>
-            <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-              CLI equivalent: <code>nova redact {capsulePath}</code>
-            </p>
-            <button
-              onClick={onRunRedact}
-              disabled={sealed || !redactGate.enabled}
-              title={redactOff}
-              className="disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-medium"
-            >
-              Run redact now
-            </button>
-            {sealed && <p className="text-[10px] text-[var(--color-text-muted)]">{SEALED_REDACT_REASON}</p>}
-            {unsealed && <p className="text-[10px] text-[var(--color-status-pending)]">{UNSEALED_REDACT_NOTE}</p>}
+            CLI equivalent: <code className="font-mono">{redactCommand}</code>
+            {sealed && <span className="mt-2 block">{SEALED_REDACT_REASON}</span>}
+            {unsealed && <span className="mt-2 block text-[var(--color-status-pending)]">{UNSEALED_REDACT_NOTE}</span>}
           </>
-        )}
-      </div>
+        }
+        action={
+          <button
+            onClick={onRunRedact}
+            disabled={sealed || !redactGate.enabled}
+            title={redactOff}
+            className="disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-medium"
+          >
+            Run redact now
+          </button>
+        }
+      />
     );
   }
 

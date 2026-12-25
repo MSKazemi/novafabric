@@ -1,13 +1,15 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useId, Fragment } from 'react';
 import { clsx } from 'clsx';
-import { buildCommandString, commandLineError, JOURNEY_LABELS, type CommandDef, type CommandField, type Journey } from './commandRegistry';
+import { commandParts, commandLineError, JOURNEY_LABELS, type CommandDef, type CommandField, type Journey } from './commandRegistry';
 import { publicSiteUrl } from '../../../lib/links';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import { READ_OPERATIONS, type ReadOperationEntry } from './consoleRead';
+import RunOnServer from './RunOnServer';
 
 const JOURNEY_BADGE: Record<Journey, string> = {
   debug:  'text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]',
   govern: 'text-[var(--color-status-pending)] bg-[color-mix(in_oklab,var(--color-status-pending)_12%,transparent)]',
-  audit:  'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)]',
+  audit:  'text-[var(--color-edge-attested-by)] bg-[color-mix(in_oklab,var(--color-edge-attested-by)_12%,transparent)]',
   infra:  'text-[var(--color-text-faint)] bg-[var(--color-bg-sunken)]',
 };
 
@@ -17,14 +19,24 @@ function initialValues(cmd: CommandDef): Record<string, string> {
   );
 }
 
+/** `a`, `a and b`, `a, b and c`. */
+function inWords(names: string[]): string {
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('');
+}
+
 // CommandsTab renders this with key={selected.id} so React remounts on command
 // change — no manual reset logic needed.
 export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
   const [values, setValues] = useState<Record<string, string>>(() => initialValues(cmd));
   const [copied, setCopied] = useState(false);
 
-  const preview = buildCommandString(cmd, values);
+  const parts = commandParts(cmd, values);
+  const preview = parts.map((p) => p.text).join(' ');
   const error = commandLineError(cmd, values);
+  const missing = parts.flatMap((p) => (p.missing ? [p.missing.label] : []));
+  const blockedId = useId();
+  // Undefined for a command no server can run: most of them.
+  const operation: ReadOperationEntry | undefined = READ_OPERATIONS[cmd.name];
 
   const handleCopy = useCallback(async () => {
     try {
@@ -39,6 +51,12 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
   const setField = useCallback((key: string, val: string) => {
     setValues((prev) => ({ ...prev, [key]: val }));
   }, []);
+
+  const copyOnly = (
+      <div className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)] px-4 py-3 text-xs text-[var(--color-text-muted)] leading-relaxed">
+        <strong className="text-[var(--color-text)]">Copy only</strong> — the dashboard does not execute commands directly (Layer C, per ADR-0027). Run the copied command in your terminal. The Runs tab auto-refreshes when the result appears.
+      </div>
+  );
 
   return (
     <div className="sm:flex-1 min-w-0 overflow-y-auto p-6 space-y-5">
@@ -59,13 +77,21 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
       {/* Live command preview */}
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 flex items-start gap-3">
         <span aria-hidden="true" className="text-[var(--color-accent)] font-mono text-sm shrink-0 mt-px">$</span>
-        <code className="flex-1 text-sm font-mono text-[var(--color-text)] break-all leading-relaxed">
-          {preview || cmd.name}
+        <code data-testid="command-preview" className="flex-1 text-sm font-mono text-[var(--color-text)] break-all leading-relaxed">
+          {parts.map((part, i) => (
+            <Fragment key={i}>
+              {i > 0 && ' '}
+              {part.missing
+                ? <span className="text-[var(--color-state-partial)] underline decoration-dashed underline-offset-4">{part.text}</span>
+                : part.text}
+            </Fragment>
+          ))}
         </code>
         <button
           onClick={handleCopy}
-          disabled={error !== null}
+          disabled={error !== null || missing.length > 0}
           aria-label="Copy command to clipboard"
+          aria-describedby={missing.length > 0 ? blockedId : undefined}
           className={clsx(
             'shrink-0 text-xs px-3 py-1.5 rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
             copied
@@ -76,6 +102,12 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
           {copied ? '✓ Copied' : '⎘ Copy'}
         </button>
       </div>
+
+      {missing.length > 0 && (
+        <p id={blockedId} data-testid="copy-blocked" className="text-xs text-[var(--color-state-partial)] leading-relaxed">
+          Copy is off until you fill in: {inWords(missing)}.
+        </p>
+      )}
 
       {error && (
         <p role="alert" className="text-xs text-[var(--color-status-failure)] leading-relaxed">{error}</p>
@@ -115,6 +147,8 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
                   onChange={(e) => setField(field.key, e.target.value)}
                   className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-raised)] px-3 py-1.5 text-sm text-[var(--color-text)] focus:outline-none`}
                 >
+                  {/* Without it a select with no default shows its first choice while the command has none. */}
+                  {!field.options.includes(field.defaultValue ?? '') && <option value="">Choose a value</option>}
                   {field.options.map((o) => (
                     <option key={o} value={o}>{o}</option>
                   ))}
@@ -130,7 +164,9 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
                     onChange={(e) => setField(field.key, e.target.checked ? 'true' : '')}
                     className="accent-[var(--color-accent)] w-3.5 h-3.5"
                   />
-                  <span className="text-xs text-[var(--color-text-muted)]">Enable</span>
+                  <span className="text-xs text-[var(--color-text-muted)]">
+                    {field.offFlag ? `On by default. Clear it to write ${field.offFlag}.` : 'Enable'}
+                  </span>
                 </label>
               )}
 
@@ -171,10 +207,17 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
         <p className="text-[11px] text-[var(--color-text-faint)] italic">{cmd.nativeTabNote}</p>
       )}
 
-      {/* Layer C warning */}
-      <div className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)] px-4 py-3 text-xs text-[var(--color-text-muted)] leading-relaxed">
-        <strong className="text-[var(--color-text)]">Copy only</strong> — the dashboard does not execute commands directly (Layer C, per ADR-0027). Run the copied command in your terminal. The Runs tab auto-refreshes when the result appears.
-      </div>
+      {/* Layer C: copy only, unless this server can run the command as a read (experimental). */}
+      {operation ? (
+        <RunOnServer
+          cmd={cmd}
+          values={values}
+          operation={operation}
+          blocked={error !== null || missing.length > 0}
+          blockedId={missing.length > 0 ? blockedId : undefined}
+          copyOnly={copyOnly}
+        />
+      ) : copyOnly}
 
       {/* Docs link — external: the wheel ships no docs pages (ADR-0299) */}
       <a

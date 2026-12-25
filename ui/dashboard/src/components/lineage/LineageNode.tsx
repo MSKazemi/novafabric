@@ -1,6 +1,7 @@
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
 import type { LineageNodeData } from '../../lib/lineage';
 import { clsx } from 'clsx';
+import StatusMark, { type StatusTone } from '../ui/primitives/StatusMark';
 
 const KIND_STYLE: Record<LineageNodeData['kind'], string> = {
   run: 'rounded-md',
@@ -14,11 +15,11 @@ const KIND_ICON: Record<LineageNodeData['kind'], string> = {
   artifact: 'F',
 };
 
-const STATUS_DOT: Record<NonNullable<LineageNodeData['status']>, string> = {
-  promoted: 'bg-[var(--color-status-success)]',
-  development: 'bg-[var(--color-status-pending)]',
-  success: 'bg-[var(--color-status-success)]',
-  failure: 'bg-[var(--color-status-failure)]',
+const STATUS_TONE: Record<NonNullable<LineageNodeData['status']>, StatusTone> = {
+  promoted: 'success',
+  development: 'pending',
+  success: 'success',
+  failure: 'failure',
 };
 
 export default function LineageNodeRenderer(props: NodeProps<Node<LineageNodeData & { dimmed?: boolean; selected?: boolean }>>) {
@@ -59,7 +60,7 @@ export default function LineageNodeRenderer(props: NodeProps<Node<LineageNodeDat
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             {data.status && (
-              <span className={clsx('w-1.5 h-1.5 rounded-full', STATUS_DOT[data.status])} aria-label={data.status} />
+              <StatusMark tone={STATUS_TONE[data.status]} label={`Status: ${data.status}`} />
             )}
             <div
               className={clsx(

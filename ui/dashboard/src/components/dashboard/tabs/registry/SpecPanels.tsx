@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand } from '../../../../lib/shell';
 
 // ValidateSpecPanel — mirrors `nova validate <spec.yaml>`
 export function ValidateSpecPanel({ onFlash }: { onFlash: (tone: 'success' | 'error', text: string) => void }) {
@@ -104,7 +105,7 @@ export function ReportPanel({ onFlash }: { onFlash: (tone: 'success' | 'error', 
         <div>
           <h3 className="text-xs font-semibold text-[var(--color-text)]">Asset inventory report</h3>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-            CLI equivalent: <code className="font-mono">nova report --format {format}</code>
+            CLI equivalent: <code className="font-mono">{novaCommand('nova report', { options: [['--format', format]] })}</code>
           </p>
         </div>
       </div>

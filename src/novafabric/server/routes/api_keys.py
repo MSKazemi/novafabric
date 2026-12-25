@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, FailFast, Field
+from pydantic import BaseModel, FailFast, Field, field_validator
 
 from novafabric.server import api_keys
 from novafabric.server.auth import AuthContext
@@ -46,6 +46,13 @@ class CreateApiKeyRequest(BaseModel):
     )
     workspace: str | None = Field(default=None, max_length=256)
     expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+
+    @field_validator("owner")
+    @classmethod
+    def _owner_names_someone(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 def _db_path(request: Request) -> Path | None:

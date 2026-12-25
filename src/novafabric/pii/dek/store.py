@@ -39,15 +39,21 @@ import logging
 import os
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from novafabric import _paths as _nf_paths
-from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
-from novafabric._stored_record import reading_stored_record
+from novafabric._sqlite_util import (
+    ensure_wal,
+    read_database,
+    refuse_database_in_sealed_capsule,
+)
+from novafabric._stored_record import StoredRecordError, reading_stored_record, text_or_bytes
 from novafabric.compliance._retention import retention_ends
 from novafabric.pii._private_sqlite import prepare_private_database
 
@@ -123,8 +129,23 @@ class ErasureReceipt(BaseModel):
             "the subject; None on receipts written before it existed."
         ),
     )
+    unreadable_keys: int | None = Field(
+        default=None,
+        description=(
+            "How many keys the store still holds whose subject cannot be read: each may be "
+            "a further key of this subject. Left out of the JSON when there is none."
+        ),
+    )
 
     model_config = {"frozen": True}
+
+    @model_serializer(mode="wrap")
+    def _without_an_empty_count(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # The audit log holds the hash of this JSON: a receipt without the field stays as it was.
+        data: dict[str, Any] = handler(self)
+        if self.unreadable_keys is None:
+            data.pop("unreadable_keys", None)
+        return data
 
 
 class ErasureDeferredReceipt(BaseModel):
@@ -232,6 +253,11 @@ CREATE TABLE IF NOT EXISTS data_subject_deks (
     dek_hex     TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS unrecorded_erasures (
+    record_id     TEXT PRIMARY KEY,
+    receipt_json  TEXT NOT NULL,
+    record_json   TEXT NOT NULL
+);
 """
 
 
@@ -249,6 +275,59 @@ def dek_fingerprint(dek_hex: str) -> str:
     """
     digest = hashlib.sha256(_DEK_FINGERPRINT_DOMAIN + dek_hex.encode("ascii"))
     return f"sha256:{digest.hexdigest()}"
+
+
+#: "No key" would be a claim that nobody can make.
+_MAYBE_THIS_SUBJECT = "a stored subject key cannot be read, and it may be the key of this subject"
+
+#: What an operator does about such a key.
+DAMAGED_KEY_DOC = "docs/ops/backup-restore.md#a-key-that-cannot-be-read"
+
+
+def unreadable_keys_notice(count: int) -> str:
+    """What an erasure did not do, when the store holds keys whose subject cannot be read."""
+    return (
+        f"{count} other key(s) in dek.db have a subject that cannot be read, and may be further "
+        "keys of this subject. They were not destroyed, so text encrypted with them may still "
+        f"be readable (see {DAMAGED_KEY_DOC})"
+    )
+
+
+def _readable_dek(row: tuple[object, ...]) -> DataSubjectDEK:
+    """The key of a whole row.
+
+    Raises:
+        StoredRecordError: a column cannot be read. Nothing of the row is in the error, nor in
+            its cause: a server logs both.
+    """
+    subject_id, tenant_id, dek_hex, created_at = row
+    if (
+        isinstance(subject_id, str) and isinstance(tenant_id, str)
+        and isinstance(dek_hex, str) and isinstance(created_at, str)
+    ):
+        with suppress(ValueError):
+            created = datetime.fromisoformat(created_at)
+            return DataSubjectDEK(
+                subject_id=subject_id, tenant_id=tenant_id, dek_hex=dek_hex, created_at=created
+            )
+    raise StoredRecordError("a stored subject key cannot be read")
+
+
+def _read_subjects(conn: sqlite3.Connection) -> tuple[list[DEKSubjectRecord], int]:
+    conn.text_factory = text_or_bytes
+    rows = conn.execute(
+        "SELECT subject_id, tenant_id, created_at FROM data_subject_deks ORDER BY subject_id"
+    )
+    records: list[DEKSubjectRecord] = []
+    damaged = 0
+    for subject_id, tenant_id, created_at in rows.fetchall():
+        try:
+            row = _readable_dek((subject_id, tenant_id, "", created_at))
+        except StoredRecordError:
+            damaged += 1
+            continue
+        records.append(DEKSubjectRecord(**row.model_dump(exclude={"dek_hex"})))
+    return records, damaged
 
 
 class DEKStore:
@@ -275,6 +354,7 @@ class DEKStore:
             check_same_thread=False,
             timeout=30,
         )
+        self._conn.text_factory = text_or_bytes  # see _readable_dek
         ensure_wal(self._conn, what="DEK database", required=False)
         self._conn.execute("PRAGMA synchronous=FULL")
         # ADR-0314: a destroyed DEK must not survive in freed pages.
@@ -309,6 +389,7 @@ class DEKStore:
 
         Raises:
             RuntimeError: If the database is in an inconsistent state.
+            StoredRecordError: the subject has a key, and it cannot be read.
         """
         with self._lock:
             # Generate a candidate key inside the lock.
@@ -350,12 +431,7 @@ class DEKStore:
                 },
             )
 
-        return DataSubjectDEK(
-            subject_id=row[0],
-            tenant_id=row[1],
-            dek_hex=row[2],
-            created_at=datetime.fromisoformat(row[3]),
-        )
+        return _readable_dek(row)
 
     def get_dek(self, subject_id: str) -> DataSubjectDEK | None:
         """Return the DEK for *subject_id*, or ``None`` if erased or not found.
@@ -365,6 +441,9 @@ class DEKStore:
 
         Returns:
             :class:`DataSubjectDEK` if found; ``None`` otherwise.
+
+        Raises:
+            StoredRecordError: the subject has a key, and it cannot be read.
         """
         cur = self._conn.execute(
             "SELECT subject_id, tenant_id, dek_hex, created_at "
@@ -372,14 +451,7 @@ class DEKStore:
             (subject_id,),
         )
         row = cur.fetchone()
-        if row is None:
-            return None
-        return DataSubjectDEK(
-            subject_id=row[0],
-            tenant_id=row[1],
-            dek_hex=row[2],
-            created_at=datetime.fromisoformat(row[3]),
-        )
+        return None if row is None else _readable_dek(row)
 
     def list_subjects(self) -> list[DEKSubjectRecord]:
         """Return all subjects with an active (non-erased) DEK, without key material.
@@ -389,19 +461,29 @@ class DEKStore:
 
         Returns:
             List of :class:`DEKSubjectRecord` ordered by ``subject_id``.
+
+        Raises:
+            StoredRecordError: a row cannot be read. The list would lack a subject that has a
+                key; :meth:`read_subjects` gives the others, and says that it does.
         """
-        cur = self._conn.execute(
-            "SELECT subject_id, tenant_id, created_at "
-            "FROM data_subject_deks ORDER BY subject_id",
-        )
-        return [
-            DEKSubjectRecord(
-                subject_id=row[0],
-                tenant_id=row[1],
-                created_at=datetime.fromisoformat(row[2]),
+        records, damaged = self.read_subjects()
+        if damaged:
+            raise StoredRecordError(_MAYBE_THIS_SUBJECT)
+        return records
+
+    def read_subjects(self) -> tuple[list[DEKSubjectRecord], int]:
+        """The subjects whose rows can be read, and how many rows cannot.
+
+        Such a row can be the key of any subject: while there is one, a subject that is not
+        listed is not known to have no key. The key itself is not looked at.
+        """
+        records, damaged = _read_subjects(self._conn)
+        if damaged:
+            logger.warning(
+                "%d subject key(s) in the DEK store cannot be read", damaged,
+                extra={"event": "dek_rows_unreadable", "count": damaged},
             )
-            for row in cur.fetchall()
-        ]
+        return records, damaged
 
     def erase_subject(
         self,
@@ -410,6 +492,7 @@ class DEKStore:
         retention_months: int | None = None,
         *,
         hold_roots: Iterable[Path] = (),
+        before_destroy: Callable[[ErasureReceipt], tuple[str, str] | None] | None = None,
     ) -> ErasureReceipt | ErasureDeferredReceipt | ErasureHeldReceipt:
         """Destroy the DEK for *subject_id* (experimental, ADR-0314; --pii-subject PII only).
 
@@ -423,7 +506,8 @@ class DEKStore:
         without modifying the DEK.
 
         Otherwise: overwrites the DEK bytes with ``os.urandom(32)``, then
-        deletes the row, and returns an :class:`ErasureReceipt`.
+        deletes the row, and returns an :class:`ErasureReceipt`. Its ``unreadable_keys``
+        counts the keys that stay and may be this subject's too.
 
         Args:
             subject_id: Data subject identifier.
@@ -432,6 +516,12 @@ class DEKStore:
             retention_months: Minimum retention window in months. ``None`` means
                               ``NOVA_AI_ACT_RETENTION_MONTHS``, else 6, as in
                               ``nova pii erase``.
+            before_destroy: Called right before the DEK is destroyed, with the receipt
+                            that is returned after it, and only then: not for a DEK that
+                            is held or deferred. What it raises keeps the DEK. The
+                            ``(record_id, record_json)`` it returns is kept with the
+                            receipt, in the transaction that deletes the DEK, until
+                            :meth:`forget_erasure`; see :meth:`unrecorded_erasures`.
 
         Returns:
             :class:`ErasureReceipt` on success, :class:`ErasureHeldReceipt` under a
@@ -439,11 +529,13 @@ class DEKStore:
             window.
 
         Raises:
-            KeyError: If no DEK exists for *subject_id*.
+            KeyError: If no DEK exists for *subject_id*, or another process destroyed it
+                while the holds were read.
             ValueError: the window, given or from the variable, is not a whole number
                 of months from 0 to 1200. The DEK is kept.
-            StoredRecordError: the time the DEK was created cannot be read, so the window
-                cannot be checked. The DEK is kept.
+            StoredRecordError: the subject has no readable row, and the store holds one whose
+                subject cannot be read. Or the DEK, or the time it was created, cannot be read,
+                so the receipt cannot name it or the window cannot be checked. The DEK is kept.
         """
         from novafabric.pii.erasure_queue import (  # noqa: PLC0415 - it imports this module
             parse_retention_months,
@@ -463,7 +555,11 @@ class DEKStore:
                 (subject_id,),
             )
             row = cur.fetchone()
+            names = self._conn.execute("SELECT subject_id FROM data_subject_deks")
+            nameless = sum(not isinstance(name, str) for (name,) in names)
             if row is None:
+                if nameless:
+                    raise StoredRecordError(_MAYBE_THIS_SUBJECT)
                 raise KeyError(
                     f"No DEK found for subject_id={subject_id!r}. "
                     "Either the subject was never registered or the DEK has already been erased."
@@ -501,6 +597,9 @@ class DEKStore:
 
             # No key in the error: it would put the subject's id in the server log.
             with reading_stored_record("a stored subject key"):
+                if not isinstance(row[2], str):
+                    raise TypeError("the key is not text")
+                fingerprint = dek_fingerprint(row[2])
                 created_at = datetime.fromisoformat(row[3])
                 retention_cutoff = retention_ends(created_at, retention_months)
                 deferred = now < retention_cutoff
@@ -530,18 +629,38 @@ class DEKStore:
                     retention_months=retention_months,
                 )
 
-            # Fingerprint the key before it is destroyed (ADR-0181 D4 replay).
-            fingerprint = dek_fingerprint(row[2])
-            # Overwrite the DEK bytes before deleting (belt-and-suspenders).
-            overwrite_hex = os.urandom(32).hex()
-            self._conn.execute(
-                "UPDATE data_subject_deks SET dek_hex = ? WHERE subject_id = ?",
-                (overwrite_hex, subject_id),
+            receipt = ErasureReceipt(
+                subject_id=subject_id,
+                erased_at=now,
+                capsule_ids_affected=list(capsule_ids),
+                method="aes-256-gcm-dek-destruction",
+                legal_basis="GDPR Art.17",
+                # Taken before the key is destroyed (ADR-0181 D4 replay).
+                dek_fingerprint=fingerprint,
+                unreadable_keys=nameless or None,
             )
+            note = before_destroy(receipt) if before_destroy is not None else None
+
+            # Overwrite the DEK bytes before deleting (belt-and-suspenders). Only the DEK
+            # that was read and checked: the receipt is about that one, and the checks take
+            # a while, in which another process may erase it and a capture make a new one.
+            overwrite_hex = os.urandom(32).hex()
+            overwritten = self._conn.execute(
+                "UPDATE data_subject_deks SET dek_hex = ? WHERE subject_id = ? AND dek_hex = ?",
+                (overwrite_hex, subject_id, row[2]),
+            )
+            if overwritten.rowcount != 1:
+                raise KeyError(f"The DEK of subject_id={subject_id!r} has just been erased.")
             self._conn.execute(
                 "DELETE FROM data_subject_deks WHERE subject_id = ?",
                 (subject_id,),
             )
+            if note is not None:
+                self._conn.execute(
+                    "INSERT INTO unrecorded_erasures (record_id, receipt_json, record_json) "
+                    "VALUES (?, ?, ?)",
+                    (note[0], receipt.model_dump_json(), note[1]),
+                )
 
         # ADR-0314: the overwrite and delete above are WAL frames; the frames that
         # still hold the old key bytes stay in dek.db-wal until a checkpoint, and an
@@ -572,14 +691,31 @@ class DEKStore:
                 "method": "aes-256-gcm-dek-destruction",
             },
         )
-        return ErasureReceipt(
-            subject_id=subject_id,
-            erased_at=now,
-            capsule_ids_affected=list(capsule_ids),
-            method="aes-256-gcm-dek-destruction",
-            legal_basis="GDPR Art.17",
-            dek_fingerprint=fingerprint,
+        return receipt
+
+    def unrecorded_erasures(self) -> list[tuple[str, bytes, bytes]]:
+        """``(record_id, receipt_json, record_json)`` of each erasure not yet on record.
+
+        A row is committed with the deletion of its DEK, so it proves that this DEK was
+        destroyed. It names the subject, as the receipt does. Oldest first.
+
+        The JSON is returned as stored: SQLite refuses a whole query for one text that is
+        not UTF-8, and quotes that text in the error.
+        """
+        cur = self._conn.execute(
+            "SELECT CAST(record_id AS BLOB), CAST(receipt_json AS BLOB), "
+            "CAST(record_json AS BLOB) FROM unrecorded_erasures ORDER BY rowid"
         )
+        # A damaged row can hold NULL, in the primary key too.
+        rows = [[column or b"" for column in row] for row in cur.fetchall()]
+        return [(row[0].decode("utf-8", "replace"), row[1], row[2]) for row in rows]
+
+    def forget_erasure(self, record_id: str) -> None:
+        """Drop the row of an erasure whose receipt and audit entry are written."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM unrecorded_erasures WHERE record_id = ?", (record_id,)
+            )
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
@@ -589,6 +725,49 @@ class DEKStore:
 # ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
+
+
+def count_unreadable_rows(db_path: Path) -> tuple[int, int]:
+    """How many rows may be of any subject, and how many others have a damaged key.
+
+    The first are those that :meth:`DEKStore.read_subjects` cannot read. Makes no database.
+
+    Raises:
+        sqlite3.Error, OSError: the store is there and cannot be read.
+    """
+
+    def look(conn: sqlite3.Connection) -> tuple[int, int]:
+        anybodys = _read_subjects(conn)[1]
+        keys = conn.execute("SELECT subject_id, tenant_id, dek_hex, created_at "
+                            "FROM data_subject_deks").fetchall()
+        return anybodys, sum(not _is_readable(row) for row in keys) - anybodys
+
+    return read_database(db_path, look) if db_path.is_file() else (0, 0)
+
+
+def _is_readable(row: tuple[object, ...]) -> bool:
+    try:
+        _readable_dek(row)
+    except StoredRecordError:
+        return False
+    return True
+
+
+def has_unrecorded_erasures(db_path: Path) -> bool:
+    """Whether *db_path* holds an erasure that is not on record; makes no database.
+
+    A store of an older release has no such table, and none.
+
+    Raises:
+        sqlite3.Error, OSError: the store is there and cannot be read.
+    """
+
+    def look(conn: sqlite3.Connection) -> bool:
+        table = "SELECT 1 FROM sqlite_master WHERE name = 'unrecorded_erasures'"
+        row = "SELECT 1 FROM unrecorded_erasures LIMIT 1"
+        return all(conn.execute(query).fetchone() is not None for query in (table, row))
+
+    return db_path.is_file() and read_database(db_path, look)
 
 
 def open_dek_store(home: Path | None = None) -> DEKStore:

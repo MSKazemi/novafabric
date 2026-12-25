@@ -1,7 +1,7 @@
 """Merkle log backends for NovaSeal v0.1 — SQLite (default) and Postgres (Scale-S4).
 
 Per ADR-003 (regulated-industries study): each capsule signing event appends
-a leaf to the tenant's Merkle tree. The root is recomputed on each append.
+a leaf to the log's Merkle tree. The root is recomputed on each append.
 
 Tables:
     leaves(leaf_index INTEGER PK, leaf_hash TEXT, entry_json TEXT)

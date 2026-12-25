@@ -10,6 +10,7 @@ its runs-cache rows are removed in a recoverable order. Success is printed and
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import NoReturn, Optional
@@ -168,6 +169,14 @@ def capsule_delete(
                 raise typer.Exit(code=1) from None
 
             if not core.capsule_exists(store, capsule_id):
+                if os.path.lexists(store / capsule_id):
+                    # The retention sweep counts it as a capsule that cannot be read.
+                    console.print(
+                        f"[red]Capsule not readable:[/red] {escape(store / capsule_id)} is there, "
+                        "but has no capsule.yaml that can be read — nothing deleted.",
+                        soft_wrap=True,
+                    )
+                    raise typer.Exit(code=1)
                 console.print(
                     f"[red]Capsule not found:[/red] {escape(capsule_id)} in {escape(store)} "
                     "— nothing deleted.",
@@ -270,7 +279,9 @@ def capsule_delete(
             err=True,
         )
 
-    left = not_erased(kept=kept, cleared=external.cleared(capsule_id))
+    left = not_erased(
+        kept=[*kept, *external.found(capsule_id)], cleared=external.cleared(capsule_id)
+    )
     details = {
         "registry": registry,
         "age_days": asserted_age,

@@ -136,7 +136,7 @@ function ModelBubble({
                 data.finishReason === 'stop'
                   ? 'bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)] text-[var(--color-status-success)]'
                   : data.finishReason === 'tool_calls'
-                  ? 'bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] text-[var(--color-accent)]'
+                  ? 'bg-[var(--color-bg-sunken)] text-[var(--color-text-muted)]'
                   : 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] text-[var(--color-status-failure)]',
               )}>
                 {data.finishReason}

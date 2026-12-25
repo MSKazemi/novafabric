@@ -132,12 +132,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
-    from novafabric.registry.store import get_connection, get_db_path, get_read_connection
+def _get_conn(
+    db_path: Path | None, *, read: bool = False, for_display: bool = False
+) -> sqlite3.Connection:
+    """*for_display* reads a name that is not UTF-8 with escapes instead of raising."""
+    from novafabric.registry.store import (
+        get_connection,
+        get_db_path,
+        get_read_connection,
+        shown_text,
+    )
 
     resolved = db_path or get_db_path()
     conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
+    if for_display:
+        conn.text_factory = shown_text
     conn.executescript(_DDL)
     conn.commit()
     return conn
@@ -289,7 +299,7 @@ def list_users(
         where = f" WHERE {column} = ?"
         params.append(int(filter_value) if isinstance(filter_value, bool) else filter_value)
 
-    conn = _get_conn(db_path, read=True)
+    conn = _get_conn(db_path, read=True, for_display=True)
     try:
         total = conn.execute(
             f"SELECT COUNT(*) AS c FROM scim_users{where}", params
@@ -575,7 +585,7 @@ def list_groups(
         column = {"displayName": "display_name", "externalId": "external_id"}[where[0]]
         clause = f" WHERE {column} = ?"
         params.append(where[1])
-    conn = _get_conn(db_path, read=True)
+    conn = _get_conn(db_path, read=True, for_display=True)
     try:
         total = conn.execute(
             f"SELECT COUNT(*) AS c FROM scim_groups{clause}", params  # noqa: S608

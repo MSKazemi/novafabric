@@ -9,6 +9,7 @@ import CopyButton from '../../../ui/CopyButton';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 import { FEATURE_EXTRAS, installCommand, useExtraState } from '../../../../lib/capabilities';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 
 export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -54,9 +55,11 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
   }, [capsuleId]);
 
   // `nova verify` takes the capsule directory as its positional argument.
-  const cliCmd = capsuleId.trim()
-    ? `nova verify --backend sigstore --capsule-id ${capsuleId.trim()} <capsule_dir>`
-    : 'nova verify --backend sigstore --capsule-id <capsule_id> <capsule_dir>';
+  const cliCmd = novaCommand('nova verify', {
+    args: [placeholder('capsule_dir')],
+    options: [['--backend', 'sigstore'], ['--capsule-id', orPlaceholder(capsuleId.trim(), 'capsule_id')]],
+    optionsFirst: true,
+  });
 
   const unavailable = (
     <FeatureUnavailable

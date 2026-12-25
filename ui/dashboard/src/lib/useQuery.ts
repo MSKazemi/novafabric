@@ -15,7 +15,7 @@
  *   if (runs.error) return <ErrorBox message={runs.error} onRetry={runs.reload} />;
  *
  * A failed load keeps the last good `data` (a transient error must not blank a
- * panel). The exception is a refusal (HTTP 403, `isRefusal`): the token may no
+ * panel). The exception is a refusal (HTTP 401 or 403, `isRefusal`): the token may no
  * longer read this panel, so `data` is cleared, `refusal` holds the server's
  * reason and `error` the shared refusal wording (`refusalText`), so a caller
  * that renders `error` shows the refusal without knowing about it. The next
@@ -32,7 +32,7 @@ export interface QueryState<T> {
   loading: boolean;
   error: string | null;
   /**
-   * The server's reason when the last load was refused (HTTP 403); `data` was
+   * The server's reason when the last load was refused (HTTP 401 or 403); `data` was
    * cleared and `error` carries the refusal wording. Null after any other outcome.
    */
   refusal: string | null;

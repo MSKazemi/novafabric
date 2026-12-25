@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
+import { refusedAsInvalid } from '../../lib/evidenceVerdict';
 import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceDetail } from '../../lib/api';
 
@@ -7,7 +8,8 @@ interface VerifyState {
   // The verdict of the server's verifier (POST /api/evidence/{id}/verify) -- the same
   // recipe as `nova verify <bundle>.zip`. The browser never verifies on its own: a
   // single DSSE signature check here would ignore every member digest.
-  status: 'idle' | 'running' | 'pass' | 'warn' | 'fail';
+  // `none`: no verdict came back (a refusal, a timeout, a lost connection). It is not a `fail`.
+  status: 'idle' | 'running' | 'pass' | 'warn' | 'fail' | 'none';
   message: string;
   details: string[];
 }
@@ -51,7 +53,8 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
   // done. If one had the focus, it goes to what came in its place, not to the page.
   const backRef = useRef<HTMLButtonElement>(null);
   const verdictRef = useRef<HTMLDivElement>(null);
-  const answered = verify.status === 'pass' || verify.status === 'warn' || verify.status === 'fail';
+  const answered = verify.status === 'pass' || verify.status === 'warn'
+    || verify.status === 'fail' || verify.status === 'none';
   useEffect(() => {
     if (!detail || document.activeElement !== document.body) return;
     (answered ? verdictRef : backRef).current?.focus({ preventScroll: true });
@@ -76,7 +79,9 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
       const r = await api.verifyEvidence(bundleId);
       const unsigned = r.unsigned_members ?? [];
       const notes = r.seal_notes ?? [];
-      if (!r.valid) {
+      if (typeof r.valid !== 'boolean') {
+        setVerify({ status: 'none', message: 'the server returned no verdict', details: r.errors ?? [] });
+      } else if (!r.valid) {
         setVerify({
           status: 'fail',
           message: 'Verification FAILED — this bundle may have been tampered with.',
@@ -119,7 +124,12 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
         });
       }
     } catch (e) {
-      setVerify({ status: 'fail', message: `Verification error: ${e instanceof Error ? e.message : String(e)}`, details: [] });
+      const invalid = refusedAsInvalid(e);
+      setVerify(
+        invalid !== null
+          ? { status: 'fail', message: `Verification FAILED: ${invalid}`, details: [] }
+          : { status: 'none', message: e instanceof Error ? e.message : String(e), details: [] },
+      );
     }
   }
 
@@ -235,6 +245,11 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
               ✗ {verify.message}
             </div>
           )}
+          {verify.status === 'none' && (
+            <div className="rounded p-2 bg-[var(--color-bg-raised)] text-[var(--color-text)] text-xs [overflow-wrap:anywhere]">
+              Not verified: {verify.message}. The check gave no result, so this says nothing about the bundle.
+            </div>
+          )}
           {verify.details.length > 0 && (
             <ul className="text-[11px] font-mono text-[var(--color-text-muted)] list-disc pl-5 max-h-32 overflow-auto [overflow-wrap:anywhere]">
               {verify.details.map((d) => <li key={d}>{d}</li>)}
@@ -242,7 +257,7 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
           )}
           </div>
 
-          {(verify.status === 'idle' || verify.status === 'running') && (
+          {(verify.status === 'idle' || verify.status === 'running' || verify.status === 'none') && (
             <button
               onClick={handleVerify}
               disabled={verify.status === 'running'}

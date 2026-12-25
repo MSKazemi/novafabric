@@ -1687,6 +1687,11 @@ non-interactive start prints a **fingerprint and the path** instead — read the
 token from the file. That is deliberate (ADR-0263): the token used to land in
 plaintext on line 1 of every server log.
 
+If the file cannot be read, is not UTF-8 or holds a character no HTTP header can
+carry, `nova server start` refuses to start and leaves the file as it is. Delete
+the file to have a new token written, or set `NOVAFABRIC_SERVER_TOKEN`. An absent
+or empty file gets a new token, as before.
+
 ### Offline JWTs — multi-node
 
 Issue one on the machine holding the signing key:
@@ -1949,7 +1954,7 @@ without any error.
 | `NOVAFABRIC_METADATA_DSN` | `postgresql://nova:${NOVA_POSTGRES_PASSWORD}@postgres:5432/nova` | *(SQLite file)* | DB connection string. The password is a required compose variable with no default (see 7.4) |
 | `NOVAFABRIC_METADATA_TENANT_ID` | *(unset)* | *(unset)* | Experimental. UUID of the tenant whose rows a delete without a signed-in tenant (`nova capsule delete`, `nova retention apply`, the dashboard) may remove from a PostgreSQL MetadataStore. Unset: no row is removed and the store is named under `not_erased` ([details](cli-reference.md#nova-capsule-delete-capsule-id)) |
 | `NOVAFABRIC_SERVER_BACKEND` | `postgres` | `sqlite` | Server-mode (`nova server start`) backend selector: `sqlite` or `postgres` (overrides `backend:` in `server.yaml`) |
-| `NOVAFABRIC_POSTGRES_DSN` | `postgresql://nova:${NOVA_POSTGRES_PASSWORD}@postgres:5432/nova` | — | The Postgres DSN for server mode (when the backend is `postgres`), `nova db` and `nova migrate-to-postgres`, and the fallback DSN for `nova backup create --profile pg` and `nova restore` of a pg set when `NOVA_DSN` is unset |
+| `NOVAFABRIC_POSTGRES_DSN` | `postgresql://nova:${NOVA_POSTGRES_PASSWORD}@postgres:5432/nova` | — | The Postgres DSN for server mode (when the backend is `postgres`), `nova db` and `nova migrate-to-postgres`, and the fallback DSN for `nova backup create --profile pg` and `nova restore` of a pg set when `NOVA_DSN` is unset. A capsule delete or purge names this database and the one in `NOVA_DSN` under `not_erased`; with `NOVAFABRIC_PURGE_SHARED_LINEAGE=1` it removes the run's lineage from them (experimental, [details](cli-reference.md#nova-capsule-delete-capsule-id)) |
 | `NOVA_WATCHER_BACKEND` | `auto` | `auto` | `CapsuleWatcher` backend: `auto` (watchdog if installed, else polling), `polling`, `watchdog`. Any other value stops `nova serve` at startup (exit 2). An explicit `nova ingest-capsule --backend` wins. |
 | `NOVA_WATCHER_INTERVAL` | `2.0` | `2.0` | Poll interval in seconds for `PollingBackend` and `nova ingest-capsule --watch`; must be a finite number > 0. An explicit `--interval` wins. |
 

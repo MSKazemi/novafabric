@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import logging
 import os
-import shlex
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 
+from novafabric._command_line import Word, gap, nova_command
 from novafabric.serve.auth import PROXY_HEADERS, oidc_configured
 
 logger = logging.getLogger(__name__)
@@ -136,22 +137,22 @@ def _diff_command(
     *replays* gives the path of each side that is a replay, or ``None`` for a caller
     who is not shown server paths.
     """
-    refs, hidden = [], []
+    refs: list[Word] = []
+    hidden = []
     for run in (run_a, run_b):
         path = (replays or {}).get(run, run)
         if path is None:
             hidden.append(run)
-            path = f"<path of {run}>"
-        elif path != run:
-            path = shlex.quote(path)
-        refs.append(path)
+            refs.append(gap(f"path of {run}"))
+        else:
+            refs.append(path if path == run else Path(path))
     note = ""
     if hidden:
         note = (
             " A replay is given by its path: on the server, the directory named by its id "
             "in `replays` under NOVAFABRIC_HOME (default `~/.novafabric`)."
         )
-    return f"nova diff {' '.join(refs)}", note
+    return nova_command("nova diff", *refs), note
 
 
 def busy_detail(

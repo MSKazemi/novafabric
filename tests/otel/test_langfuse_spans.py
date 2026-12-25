@@ -172,3 +172,51 @@ def test_a_number_a_tool_returned_is_kept_with_its_digest_where_content_is_kept(
     ).tool_calls
     assert call["otlp.unmapped"] == {RESULT: 918273}
     assert call["otlp.content_digests"].keys() == {RESULT}
+
+
+@pytest.mark.parametrize(
+    ("span", "stream"),
+    [
+        ({"gen_ai.tool.name": "t"}, "tool-calls.jsonl"),
+        ({"gen_ai.request.model": "m"}, "model-calls.jsonl"),
+    ],
+)
+@pytest.mark.parametrize("key", [f"{ARGUMENTS}.amount", f"{RESULT}.0"])
+@pytest.mark.parametrize(
+    ("value", "shape"),
+    [
+        (918273, {"type": "number", "chars": 0}),
+        (91.8273, {"type": "number", "chars": 0}),
+        (True, {"type": "boolean", "chars": 0}),
+        ({"role": "CANARY"}, {"type": "object", "chars": 6}),
+        ("CANARY", {"type": "string", "chars": 6}),
+    ],
+)
+def test_a_dotted_key_under_a_tool_payload_is_tool_content(
+    span: dict[str, Any], stream: str, key: str, value: Any, shape: dict[str, Any], tmp_path: Path
+) -> None:
+    """A sender that flattens a payload sends ``<key>.<member>``: still the tool's data."""
+    result = ingest_otlp_json(_export(span | {key: value}))
+
+    [call] = result.tool_calls + result.model_calls
+    assert "otlp.unmapped" not in call
+    block = dict(call["otlp.content_withheld"][key])
+    assert block.pop("digest")["digest"]
+    assert block == shape
+    records = (write_ingest_capsule(result, tmp_path) / stream).read_text()
+    assert not any(text in records for text in ("CANARY", "918273", "91.8273"))
+
+
+def test_a_dotted_number_of_a_tool_is_kept_with_its_digest_where_content_is_kept() -> None:
+    key = f"{RESULT}.amount"
+    [call] = ingest_otlp_json(
+        _export({"gen_ai.tool.name": "t", key: 918273}), content="full"
+    ).tool_calls
+    assert call["otlp.unmapped"] == {key: 918273}
+    assert call["otlp.content_digests"].keys() == {key}
+
+
+def test_a_key_that_only_starts_like_a_tool_payload_follows_the_general_rule() -> None:
+    key = f"{ARGUMENTS}_count"
+    [call] = ingest_otlp_json(_export({"gen_ai.tool.name": "t", key: 7})).tool_calls
+    assert call["otlp.unmapped"] == {key: 7}

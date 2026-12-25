@@ -12,6 +12,8 @@ import RegistryTab from '@/components/dashboard/tabs/RegistryTab';
 import RunFilters, { type RunFiltersProps } from '@/components/dashboard/tabs/runs/RunFilters';
 import { LIVE_QUERY_SYNC_MS, useRunSearch } from '@/components/dashboard/tabs/runs/useRunSearch';
 import { api, SERVE_DEADLINE_MS, setConnection } from '@/lib/api';
+import { useUrlState } from '@/lib/useUrlState';
+import { settle } from './settle';
 
 let pushRun: () => void = () => {};
 
@@ -100,8 +102,9 @@ describe('a palette entry', () => {
     window.history.replaceState({}, '', '/?tab=registry&asset=id-3');
     serve(registry);
     render(<RegistryTab onFlash={() => {}} refreshTick={0} />);
-    expect(await screen.findByText('third asset')).toBeTruthy();
-    await waitFor(() => expect(window.location.search).toBe('?tab=registry'));
+    await settle();
+    expect(screen.getByText('third asset')).toBeTruthy();
+    expect(window.location.search).toBe('?tab=registry');
   });
 
   it('says so when the chosen asset is not listed', async () => {
@@ -109,7 +112,8 @@ describe('a palette entry', () => {
     serve(registry);
     const flash = vi.fn();
     render(<RegistryTab onFlash={flash} refreshTick={0} />);
-    await waitFor(() => expect(flash).toHaveBeenCalledWith('error', expect.stringContaining('gone')));
+    await settle();
+    expect(flash).toHaveBeenCalledWith('error', expect.stringContaining('gone'));
   });
 
   const incident = (id: string, title: string) => ({
@@ -213,5 +217,64 @@ describe('the Runs search box', () => {
     expect(setSearch).toHaveBeenCalledWith('now');
     view.rerender(<RunFilters {...props(setSearch, 'saved')} />);
     expect(box().value).toBe('saved');
+  });
+
+  /** RunFilters over the `?q=` state, as the Runs tab holds it. */
+  function OnUrl() {
+    const [search, setSearch] = useUrlState('q', '');
+    return <><RunFilters {...props(setSearch, search)} /><output>{search}</output></>;
+  }
+  const appliedText = () => screen.getByRole('status').textContent;
+  /** Back or Forward to an entry whose search is `q`. */
+  const moveTo = (q: string) => act(() => {
+    window.history.replaceState({}, '', q ? `/?q=${q}` : '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+
+  it('keeps a character typed between applying the text and drawing it', () => {
+    vi.useFakeTimers();
+    moveTo('');
+    render(<OnUrl />);
+    type('case=00');
+    // A stalled page: the delay ends, and the next key is handled before React draws.
+    act(() => {
+      vi.advanceTimersByTime(250);
+      type('case=007');
+    });
+    expect(box().value).toBe('case=007');
+    act(() => { vi.advanceTimersByTime(250); });
+    expect(appliedText()).toBe('case=007');
+    expect(box().value).toBe('case=007');
+  });
+
+  it('keeps newer typing when the applied text comes back late', () => {
+    vi.useFakeTimers();
+    const setSearch = vi.fn();
+    const view = render(<RunFilters {...props(setSearch)} />);
+    type('ab');
+    act(() => { vi.advanceTimersByTime(250); });
+    type('abc');
+    view.rerender(<RunFilters {...props(setSearch, 'ab')} />);
+    expect(box().value).toBe('abc');
+    act(() => { vi.advanceTimersByTime(250); });
+    expect(setSearch.mock.calls).toEqual([['ab'], ['abc']]);
+  });
+
+  it('follows Back and Forward, also to a text the box applied itself', () => {
+    vi.useFakeTimers();
+    moveTo('');
+    render(<OnUrl />);
+    type('ab');
+    act(() => { vi.advanceTimersByTime(250); });
+    expect(appliedText()).toBe('ab');
+    moveTo('old');
+    expect(box().value).toBe('old');
+    type('older');
+    moveTo('ab');
+    expect(box().value).toBe('ab');
+    act(() => { vi.advanceTimersByTime(250); });
+    expect(appliedText()).toBe('ab');
+    moveTo('');
+    expect(box().value).toBe('');
   });
 });

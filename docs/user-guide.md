@@ -238,18 +238,47 @@ signing profile the capsule is written **unsealed**.
 import json
 from pathlib import Path
 
-from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule_finalized
+from novafabric.otel.genai_ingest import (
+    dropped_keys_listed,
+    ingest_otlp_json,
+    read_otlp_export,
+    write_ingest_capsule_finalized,
+)
 
-result = ingest_otlp_json(json.loads(Path("export.json").read_text()))
+result = ingest_otlp_json(json.loads(read_otlp_export(Path("export.json"))))
 assert result.genai_spans, "no mappable spans: nothing worth sealing"
 capsule, finalized = write_ingest_capsule_finalized(result, Path("capsules"))
 print(capsule, "sealed:", finalized.sealed)
-print("values not stored for:", result.dropped_keys)
+print("values not stored for:", dropped_keys_listed([result]))
 ```
 
 ```bash
 nova verify capsules/<run_id>
 ```
+
+**Size limit (experimental).** `read_otlp_export` reads a file, or a pipe, no further than
+16 MiB, the body limit of the HTTP route, and raises `OTLPIngestError` beyond it before
+anything is parsed. `ingest_otlp_protobuf` and `ingest_otlp_protobuf_by_trace` refuse larger
+bytes before they decode them; read a protobuf file with `read_otlp_export` too. For a larger
+export that you trust, pass `max_bytes=` to the function. It is a function argument only:
+there is no setting for it, and the route's limit does not change. `ingest_otlp_json` takes a
+value that is already parsed, so it cannot bound what reading it cost. Neither the route nor
+Python limits the number of spans.
+
+**Attributes that are left out (experimental).** A span attribute outside `gen_ai.*` and
+`novafabric.*` that the mapping does not read is not stored. `metadata.otlp.attributes_dropped`
+and `attributes_dropped` in the response count them, once for each span that had one.
+`metadata.otlp.dropped_attribute_keys` and `dropped_attribute_keys` name the keys: the
+sender's text, searched for secrets and cut like names, at most 32 entries, the last of which
+then says how many more there are. The response's `unmapped_attribute_keys` and
+`content_fields_withheld` are lists of the sender's keys too and follow the same rules.
+The search for secrets is by pattern: an e-mail address, or a token of no known form, used as
+a key name is listed as sent. In Python, `result.dropped_keys`, `result.unmapped_keys` and
+`result.withheld_keys` hold every key as sent; `attribute_keys_listed` gives any of them as
+the response does. A key that was read under a `gen_ai.*` name, as OpenInference
+keys are, is listed too. The count does not cover the attributes of spans counted as skipped,
+of resources and scopes, or the known `gen_ai.*` keys on a tool or agent span that its record
+has no field for.
 
 **What is kept of message content (works today).** By default, OTLP ingest keeps span
 structure and keyed digests and withholds message content. Message and choice arrays, system
@@ -266,7 +295,9 @@ because the secret scan treats a bare lowercase 64-character hex string as a cre
 would mask it. Of tool arguments and results (`gen_ai.tool.call.arguments`, `.result`) only the
 type, item count, character count and digest are kept, with `encoding: json` for JSON sent as
 text: a `role` or a tool-call name in them is data, not a label, and a number or a boolean is
-withheld too. **Digests are per installation:** two digests can be compared only when their
+withheld too. The same holds for each member of a payload a sender flattens into dotted keys
+under one of those two names; the key names themselves are recorded. **Digests are per
+installation:** two digests can be compared only when their
 `key_id` is the same, and a digest is not a plain SHA-256 of the text. If the key cannot be
 read or created, ingest still succeeds and still withholds the content; each `digest` is then
 `null` with a `reason`, and the manifest records `otlp.content_digest_unavailable`.
@@ -280,8 +311,8 @@ digests under `otlp.content_digests`. A request cannot change this. In Python, t
 when `ingest_otlp_json` is called, or pass `content="full"` or `content="digest"` (and
 optionally `digest_key=` with 32 bytes). Span, tool and agent names are kept in both modes, cut
 to 256 characters; one over 4,096 characters is replaced by `[withheld: N characters]`. So is
-each further name once a request's names of over 256 characters, with the names of the producers it
-lists, reach 131,072 characters; a repeated name counts once. `metadata.otlp.names_withheld` and
+each further name once a request's names of over 256 characters, with the names of the producers,
+schema URLs and left-out attribute keys it lists, reach 131,072 characters; a repeated name counts once. `metadata.otlp.names_withheld` and
 `names_withheld` in the response say how many. Capsules
 ingested before this default are not changed.
 
@@ -446,13 +477,15 @@ the checked target's name are recorded.
   attributes on a tool or agent span are not stored in either mode; their keys are listed
   in `result.dropped_keys`.
 - Which span is missing or repeated: span ids are not stored. A span sent twice in one
-  request, unchanged, is one call, and only the number of copies left out is kept. In two
+  request, unchanged and under the same resource and scope, is one call, and only the number of copies left out is kept. In two
   different requests it is a call in the capsule of each. A span the exporter left out is
   noticed only if something else in the export points at it (see the table below).
   Compare against the exporter's own count if that matters.
 - Any check of record schemas: `nova validate` does not check call records (see "The
   record schemas" below). Calls stay in the order sent.
-- Span events, except for their severity.
+- Span events, except for their severity. `metadata.otlp.span_events_not_kept` says how many
+  the spans had, marks and exception events among them. A mark is not read as a verdict, so an
+  action that only a mark reports as refused does not change the run's status.
 - Workflow spans (`invoke_workflow`, and any other `invoke_…` operation than `invoke_agent`). Such a
   span wraps calls that have spans of their own, so it is never a model call, and token counts on
   it are not added to theirs. It is counted in `metadata.otlp.spans_skipped`. The capsule does not
@@ -551,21 +584,23 @@ lists the codes, comma separated; the codes hold no value from the export.
 | In the export | In the capsule |
 |---|---|
 | Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. Run: `span_error`. The run is `partial`, not `failed`, because the export does not say whether the agent recovered |
+| A span whose `attributes` is not a list, or that has an entry without a `key` (absent and `null` mean none) | What cannot be read is left out, so the span may count as skipped. Run: `span_attributes_invalid` |
 | A span with no usable end time, an end before its start, or a status code OTLP does not define (including `true`, `2.0` and `null`) | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. Run: `span_end_missing`, `span_end_before_start`, `span_status_unrecognised` |
 | A `startTimeUnixNano` or `endTimeUnixNano` that is not a whole number of nanoseconds a date can hold (text, a fraction, `true`, negative, out of range). Absent, `null` and `0` mean unset, not malformed | That time is not recorded. Run: `span_start_invalid`, `span_end_invalid`. A malformed end also makes the call `partial` or `error`, as above |
 | A span with `novafabric.outcome: partial` (written by `--emit-otel-genai`) | A model call is `partial`, a tool call `error`. Run: `span_partial`. The attribute never makes a span successful |
 | A span nobody is named for: its resource has no `service.name`, its instrumentation scope has no name, and it does not carry NovaFabric's own `novafabric.mapping_version`. The OpenTelemetry SDKs set at least a scope name, so this is an export written or rewritten by hand | Run: `source_missing`, and `metadata.otlp.producers` does not list it |
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
-| A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
+| A model asked for a tool call and no tool span has that call id (without an id: that tool name). A tool span with that id and another `gen_ai.tool.name` does not count: nothing shows that it is the call asked for | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too. So does a producer that names a tool one way to the model and another way on its span |
+| Two model turns that ask for a call under one id and one tool name, and one tool span | **Not noticed:** one span answers both, so the run can read `success` |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
 | A tool call under the Vercel AI SDK `LegacyOpenTelemetry` names (`ai.toolCall.*`, `ai.response.toolCalls`) | No tool call record: ingest does not map these names. Run: `tool_call_not_recorded` |
-| The same span again in one request: same trace id, same span id, same content (a retry inside a collector gives this) | One call. The copies left out are counted in `metadata.otlp.spans_repeated`; the run's status does not change |
+| The same span again in one request: same trace id, same span id, same content, under the same resource and instrumentation scope (a retry inside a collector gives this) | One call. The copies left out are counted in `metadata.otlp.spans_repeated`; the run's status does not change |
 | Different spans with one trace id and span id, or a repeated span without a trace id | All are recorded, because nothing shows which one is right, so token and call totals may be too high. Run: `duplicate_span_id`, and the server logs a warning. The calls concerned have one `parent_span_id`, a `novafabric.otlp_ingest.shared_span_id` span in `trace.jsonl` |
 | More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. With several trace ids, `metadata.otlp.trace_count` says how many, and `trace.jsonl` has one `novafabric.otlp_ingest.trace` span per trace that has a call, with that trace's own times; each call's `parent_span_id` names its trace's span. The manifest's `duration_ms`, the token totals and `otlp.agent_name` do not separate them, and a guardrail record does not say which trace it is from. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
 | One trace sent in several requests | One capsule per request, never joined; for MLflow, [its trace id](integrations/mlflow.md#which-trace-a-capsule-came-from) shows which belong together. A part whose parent span is in another request says `parent_span_missing`; a part that names no absent parent, such as the first one, can read `success`, and nothing in it says that more of the trace exists |
-| A span link (`links`) | Not followed, not kept and not reported, whether it names a span of this export, of another capsule or of nothing |
+| A span link (`links`) | Not followed and not kept, whether it names a span of this export, of another capsule or of nothing. `metadata.otlp.span_links_not_kept` says how many there were; the run's status does not change |
 | An attribute that names a run or a capsule (`novafabric.run_id`, …) | Not used: the capsule gets its own new `run_id` and no parent run. The attribute is kept like any other unknown one, as something the sender said |
 | A NeMo Guardrails rail span with `rail.stop` true: the rail blocked the request | A `GuardrailEvaluated` record in `guardrail_events.jsonl`, outcome `blocked`. Run: `guardrail_blocked` |
 | A NeMo Guardrails rail span that failed, has no usable end time, or whose `rail.stop` is not `true` or `false` | The same record, outcome `error`. Run: `guardrail_outcome_unknown` |
@@ -594,6 +629,26 @@ say so; neither changes the run's `status` (a span that names no source at all d
 
 All spans count, also the skipped ones, because a renamed attribute makes a span look like one
 that is not a GenAI span. `tested` covers the named scope, not what else was installed with it.
+
+**Which schema version the export states (experimental).** An OTLP scope block can state the
+semantic-convention version of its spans as a `schemaUrl`. The mapping reads the GenAI names of
+version 1.30.0 (`https://opentelemetry.io/schemas/1.30.0`). Spans under another URL, or under
+none, are read with the same names, so a renamed attribute can be missed. The capsule says so;
+nothing is refused and the run's `status` does not change.
+
+- `metadata.otlp.schema_url_missing_spans`: how many spans are in a block that states no URL
+  (none, empty, or not text). Many exporters state none.
+- `metadata.otlp.schema_urls_unknown`: a JSON list, in ASCII, of the other URLs stated (at most
+  16 entries; the last then says how many more). Each is the sender's text: searched for
+  secrets and cut to 256 characters like a name.
+
+Only the `schemaUrl` of a `scopeSpans` block counts: the one on `resourceSpans` describes the
+resource.
+
+The HTTP response of `nova serve` repeats both for the whole request, as `schema_urls_unknown`
+(a list) and `schema_url_missing_spans` (a number); each is absent when there is nothing to say.
+With one capsule per trace (below), the response names a shared URL once and keeps the same 16
+entries; a URL that several capsules left unlisted is counted once for each in "and N more".
 
 **One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
 collector may put unrelated traces into one. Start the server with
@@ -1271,7 +1326,9 @@ not drop any of them today (it is planned, not implemented — see
 [`nova policy capture-level`](cli-reference.md#nova-policy-capture-level-set)). All query terms
 must match (AND); a trailing `*` does prefix search; FTS5 operators like
 `OR`/`NEAR`/`-` are matched literally. The same search is available in the
-dashboard API via `GET /api/runs/search?scope=content`. Set
+dashboard API via `GET /api/runs/search?scope=content`, and in the dashboard's Runs tab
+under [**Search inside runs**](dashboard.md#search-inside-runs-experimental--adr-0204)
+(experimental; no `--stream`, no `--reindex`). Set
 `NOVA_CONTENT_INDEX=off` to disable indexing. Postgres server-mode parity
 is **planned**; indexing the extended event streams is **planned** (ADR-0204
 P2 — the ADR-0209 scanner-coverage prerequisite has shipped; the corpus
@@ -2612,8 +2669,9 @@ prints the resolved path, which is `~/.novafabric/.serve-token` only when
 `NOVAFABRIC_HOME` is unset.
 
 `nova serve --end-sessions` signs every browser out without restarting the
-server. The server token and the tokens you issued stay valid, and a live stream
-already open on the server token stays open until its page is closed.
+server, and closes the live streams their pages have open within 15 seconds. The
+server token and the tokens you issued stay valid, and a stream that a script opened
+with one of them stays open.
 
 The token is **not** rotated on every restart. `nova serve` reuses an existing
 `.serve-token` file, so a token you pasted earlier keeps working after a

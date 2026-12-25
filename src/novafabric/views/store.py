@@ -110,16 +110,20 @@ def _parse_view_file(path: Path) -> SavedView:
 _KNOWN_SHOWN = 20
 
 
-def _view_files(views_dir: Path) -> list[Path]:
+def _view_files(views_dir: Path, *, follow_links: bool = True) -> list[Path]:
     """All candidate view files, sorted for deterministic listings."""
     if not views_dir.is_dir():
         return []
-    return sorted(p for p in views_dir.iterdir() if p.is_file() and p.suffix in VIEW_SUFFIXES)
+    return sorted(
+        p
+        for p in views_dir.iterdir()
+        if p.is_file() and p.suffix in VIEW_SUFFIXES and (follow_links or not p.is_symlink())
+    )
 
 
-def count_view_files(views_dir: Path) -> int:
+def count_view_files(views_dir: Path, *, follow_links: bool = True) -> int:
     """How many files :func:`list_views` would read."""
-    return len(_view_files(views_dir))
+    return len(_view_files(views_dir, follow_links=follow_links))
 
 
 def _files_for_id(views_dir: Path, view_id: str) -> list[Path]:
@@ -179,18 +183,19 @@ def load_view(ref: str, views_dir: Path | None = None) -> SavedView:
 
 
 def list_views(
-    views_dir: Path | None = None, *, most: int | None = None
+    views_dir: Path | None = None, *, most: int | None = None, follow_links: bool = True
 ) -> tuple[list[SavedView], list[str]]:
     """All parseable views plus warnings for files that failed to parse.
 
     A missing views directory is an empty listing, not an error; a corrupt
     file is reported as a warning and skipped (non-blocking, ADR-0130). At most *most*
-    files are read, by name; the last warning then says that there are more.
+    files are read, by name; the last warning then says that there are more. Without
+    *follow_links* a file that is a link is left out.
     """
     base = views_dir if views_dir is not None else default_views_dir()
     views: list[SavedView] = []
     warnings: list[str] = []
-    files = _view_files(base)
+    files = _view_files(base, follow_links=follow_links)
     for path in files[:most]:
         try:
             views.append(_parse_view_file(path))

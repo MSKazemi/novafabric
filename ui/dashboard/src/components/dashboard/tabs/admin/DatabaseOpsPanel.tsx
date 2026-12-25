@@ -4,68 +4,27 @@
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
-import { CliRefRow, Panel, SectionHeading } from './helpers';
+import { CliRefRow, Panel, SectionHeading, WriteConfirmDialog } from './helpers';
+import { DB_UPGRADE_REASON } from '../../../../lib/commandOnly';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { novaCommand } from '../../../../lib/shell';
 
+// `POST /api/db/upgrade` always answers 501, so this offers the command, not a button.
 function DbUpgradeSection() {
-  const inputClass =
-    `${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]`;
-
-  const [revision, setRevision] = useState('head');
-  const [result, setResult] = useState<{ ok: boolean; revision: string; output?: string; note: string } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  const handleUpgrade = useCallback(async () => {
-    setLoading(true);
-    setErr(null);
-    setResult(null);
-    try {
-      const r = await api.dbUpgrade(revision.trim() || 'head');
-      setResult(r);
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [revision]);
-
   return (
     <div className="space-y-2">
       <p className="text-xs font-medium text-[var(--color-text)]">Alembic schema upgrade</p>
-      <p className="text-[10px] text-[var(--color-text-faint)]">
-        Apply any pending Alembic migrations (SQLite dev path or Postgres server path).
-      </p>
-      <div className="flex items-center gap-2">
-        <input
-          aria-label="Alembic target revision"
-          value={revision}
-          onChange={(e) => setRevision(e.target.value)}
-          placeholder="head"
-          className={clsx(inputClass, 'w-32')}
-        />
-        <button
-          onClick={handleUpgrade}
-          disabled={loading}
-          className="text-xs font-mono px-3 py-1.5 rounded border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] disabled:opacity-50 transition-colors"
-        >
-          {loading ? 'Running…' : 'Run upgrade'}
-        </button>
-      </div>
-      {result && (
-        <div className={clsx(
-          'rounded border px-3 py-2 text-[10px] font-mono',
-          result.ok
-            ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] text-[var(--color-status-success)]'
-            : 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] text-[var(--color-status-failure)]',
-        )}>
-          <p>{result.note}</p>
-          {result.output && <p className="mt-1 text-[var(--color-text-muted)]">{result.output}</p>}
-        </div>
-      )}
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      <p className="text-[10px] text-[var(--color-text-faint)]">{DB_UPGRADE_REASON}</p>
+      <CliRefRow cmd="nova db upgrade" label="Run on the server host" />
     </div>
   );
+}
+
+const isFullPath = (path: string) => path.startsWith('/');
+
+/** Where the server puts the copy: it resolves a relative output under its exports folder. */
+function serverOutput(output: string): string {
+  return isFullPath(output) || output.startsWith('~') ? output : `$NOVAFABRIC_HOME/exports/${output}`;
 }
 
 function CapsuleMigrateSection() {
@@ -86,22 +45,31 @@ function CapsuleMigrateSection() {
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const from = source.trim();
+  const to = output.trim();
 
-  const handleMigrate = useCallback(async (e: React.FormEvent) => {
+  const askFirst = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!source.trim() || !output.trim()) return;
+    if (from && to) setConfirming(true);
+  };
+
+  // The dialog closes when the request ends: until then the button it gives focus back to
+  // is disabled, and focus would be lost.
+  const handleMigrate = useCallback(async () => {
     setLoading(true);
     setErr(null);
     setResult(null);
     try {
-      const r = await api.capsuleMigrate(source.trim(), output.trim());
+      const r = await api.capsuleMigrate(from, to);
       setResult(r);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
       setLoading(false);
+      setConfirming(false);
     }
-  }, [source, output]);
+  }, [from, to]);
 
   return (
     <div className="space-y-3">
@@ -110,7 +78,7 @@ function CapsuleMigrateSection() {
         Convert a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6).
         The source directory is never modified — output is written to a new path.
       </p>
-      <form onSubmit={handleMigrate} className="space-y-3">
+      <form onSubmit={askFirst} className="space-y-3">
         <div>
           <label className={labelClass}>Source path (v0.1.x capsule directory)</label>
           <input
@@ -133,12 +101,46 @@ function CapsuleMigrateSection() {
         </div>
         <button
           type="submit"
-          disabled={loading || !source.trim() || !output.trim()}
+          disabled={loading || !from || !to}
           className="text-xs font-mono px-3 py-1.5 rounded border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] disabled:opacity-50 transition-colors"
         >
           {loading ? 'Migrating…' : 'Migrate capsule'}
         </button>
       </form>
+      {confirming && (
+        <WriteConfirmDialog
+          title="Migrate capsule?"
+          command={novaCommand('nova migrate', { args: [from], options: [['--output', to]] })}
+          changes={
+            <>
+              <p>
+                <code className="font-mono">{from}</code> is copied and the copy is converted to the v1.0.0
+                format. The source is not modified.
+              </p>
+              <p>If the source is sealed, its seal does not cover the copy.</p>
+            </>
+          }
+          writtenTo={
+            <>
+              <p><code className="font-mono">{serverOutput(to)}</code></p>
+              <p>
+                The server writes only under its exports and evidence folders, or a folder allowed in{' '}
+                <code className="font-mono">NOVAFABRIC_SERVE_PATH_ROOTS</code>, and refuses a path that already exists.
+              </p>
+              {!(isFullPath(from) && isFullPath(to)) && (
+                <p>
+                  A path that does not start with / belongs to the server&apos;s own folders, not to the folder you
+                  are in: use full paths in a terminal.
+                </p>
+              )}
+            </>
+          }
+          confirmLabel="Migrate capsule"
+          pending={loading}
+          onConfirm={handleMigrate}
+          onCancel={() => setConfirming(false)}
+        />
+      )}
       {result && (
         <div className={clsx(
           'rounded border px-3 py-2 text-[10px] font-mono space-y-1',
@@ -156,7 +158,7 @@ function CapsuleMigrateSection() {
         </div>
       )}
       {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
-      <CliRefRow cmd="nova migrate <source> --output <output>" label="CLI reference" />
+      <CliRefRow cmd="nova migrate '<source>' --output <output>" label="CLI reference" />
     </div>
   );
 }

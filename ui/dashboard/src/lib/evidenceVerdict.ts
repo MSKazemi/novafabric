@@ -1,3 +1,4 @@
+import { ServeApiError } from './api';
 import type { VerifyResult } from './api';
 
 /** One inline badge in the Evidence tab's Integrity column. `ok: null` renders neutral. */
@@ -19,7 +20,7 @@ export function contentBadge(r: VerifyResult): VerdictBadge {
     label: 'content',
     ok,
     title:
-      'Artifact digests, manifest_hash and signed subjects recomputed from the bundle — the same checks as `nova verify <bundle>.zip`.',
+      "Artifact digests, manifest_hash and signed subjects recomputed from the bundle — the same checks as `nova verify '<bundle>.zip'`.",
   };
 }
 
@@ -48,4 +49,15 @@ export function signerBadge(r: VerifyResult): VerdictBadge | null {
     default:
       return null;
   }
+}
+
+/**
+ * The server's reason when a rejected verify request is itself the verdict "not valid":
+ * an archive the verifier cannot accept is answered 422 with `valid: false`. Null when
+ * the request gave no verdict.
+ */
+export function refusedAsInvalid(e: unknown): string | null {
+  if (!(e instanceof ServeApiError)) return null;
+  const body = e.body as { valid?: unknown } | null | undefined;
+  return body?.valid === false ? e.message : null;
 }

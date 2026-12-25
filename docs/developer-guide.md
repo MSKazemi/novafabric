@@ -530,7 +530,10 @@ evaluation, deployment). To add an eighth:
    with no entry (`uv run python ui/dashboard/scripts/gen-parity-skeleton.py` lists the
    missing ones). `{"status": "builder-only"}` is the honest default; use
    `"status": "real-panel"` + `tab`/`api` only when a dashboard panel really exists, or
-   `"cli-only"` with a `reason`.
+   `"cli-only"` with a `reason`. Then run `python scripts/gen_capability_page.py`, which
+   rewrites [`docs/capabilities.md`](capabilities.md). A new operation in `api/*.yaml` also
+   needs a line in `scripts/capability_operations.json` naming the commands that do the same
+   job, or `[]`. `tests/docs/test_capability_page.py` fails until both are done.
 6. Document it. `tests/docs/test_cli_reference_coverage.py` fails unless every top-level
    command appears as `nova <name>` in `docs/cli-reference.md` and every subcommand path as
    `nova <group> <sub>` in at least one user-facing doc (`docs/cli-reference.md`,
@@ -665,6 +668,53 @@ a superseded request is dropped, and an aborted request never sets `error`
 (works today; #282). A fetcher that ignores the signal is still protected by the
 stale-response guard.
 
+### Component gallery
+
+*Status: works today.*
+
+One page shows every component of `ui/dashboard/src/components/ui/` in every state, with made-up values.
+Use it to see a change in both themes, or to find a component before you write a new one. It needs no
+`nova serve`:
+
+```bash
+cd ui/dashboard && npx astro dev --config dev/gallery/astro.config.mjs
+```
+
+Open `/dev/components` on the URL it prints. *Dark*, *Light* and *Side by side* choose the theme
+(`?theme=dark`, `light`, `both`). Dialogs and open lists stand in dashed boxes that take no input; the
+other components work, so hover and focus are seen by pointing at them or by using Tab. The server answers
+and the clipboard are replaced on this page.
+
+**When you add a component**, or a state to one:
+
+1. Add an entry under its file name: in `dev/gallery/primitives.tsx` for `components/ui/primitives/`, in
+   `dev/gallery/shared.tsx` for the rest, in `dev/gallery/astroStates.ts` for an `.astro` file (import that
+   one in `gallery.astro` too).
+2. Give each state a name that says what a user sees, and what to show:
+
+   ```tsx
+   'Notice.tsx': {
+     plain: { show: <Notice text="Three runs were skipped." /> },
+     'nothing to say': { nothing: true, show: <Notice text={null} /> },
+   },
+   ```
+
+3. For a variant that is a type, write `each(VALUES, …)` with `VALUES: Record<TheType, …>`. A new variant
+   then fails `npm run lint` until it has its state.
+4. A dialog or an open list needs `stage`, the height of its box. A state that only a click or typing
+   reaches needs `act`, for example `act: press()`. The fields are explained in `dev/gallery/state.ts`.
+5. Run `npx vitest run tests/unit/component-gallery.test.tsx`.
+
+That test fails for a component without an entry, for an entry without a component and for a state that does
+not render. It cannot know that a state is missing when no type names it: the reviewer checks that.
+
+The page is in no build. Its route is added by `dev/gallery/astro.config.mjs`, which stops with an error
+under `astro build`, and `ui/dashboard/astro.config.mjs` does not know it. The same test checks the sources,
+`tests/e2e/component-gallery-not-built.spec.ts` the built pages, and
+`tests/packaging_metadata/test_serve_static_is_dashboard_only.py` the files in the wheel. Style the page in
+`dev/gallery/gallery.css`: Tailwind reads the whole of `ui/dashboard/`, so a utility class used only there
+would ship.
+
 ### Tab structure (v0.97.0)
 
 Tabs are decomposed: each large tab is a thin shell over a per-tab directory
@@ -675,12 +725,16 @@ repeated load → pending → error → result chrome; use it instead of re-writ
 that state machine. Compliance additionally has a manifest (`tabs/compliance/index.ts`)
 and a `?sub=` hub — a new panel is one file plus one manifest entry.
 
-**Navigation invariants** (`Sidebar.tsx`): the `export type Tab = …` union is
-parsed *textually* by the Python parity guard — keep it a single-quoted
-string-literal union, and never move it to another file. Regrouping `NAV_GROUPS`
-is free; renaming a tab id requires updating `commandParity.json` in lockstep.
-Each tab declares a stable `g`-sequence shortcut key (`g h`, `g r`, …) —
-shortcuts are per-tab, not positional, so reordering the sidebar is safe.
+**Navigation invariants** (`src/lib/tabRegistry.ts`): one line per view holds its id, name,
+badge, `g`-sequence shortcut key (`g h`, `g r`, …), sidebar group, planned destination and, where its
+main read needs one, the server capability. The sidebar, the command palette, the shortcuts, the
+keyboard help and `?tab=` all read that list; do not write a second one. The Python parity guard and
+the dashboard audit parse the file *textually*: keep `{ id: '…', label: '…'` at the start of each
+line, in single quotes, and do not move the file without them. Regrouping and reordering are free,
+because shortcuts are per view, not positional; renaming a tab id requires updating
+`commandParity.json` in lockstep, and breaks saved links. A new view also needs its lazy import and
+its line in `DashboardApp.tsx`. `tests/unit/views-pinned.test.tsx` writes out what users see of
+each view (order, names, badges, keys, links) and fails on any change to it.
 
 **Adding a new text input that references database data:**
 
@@ -689,6 +743,60 @@ shortcuts are per-tab, not positional, so reordering the sidebar is safe.
 3. Map to `string[]`: e.g. `assets.map(a => \`${a.name}@${a.version}\`)`.
 4. Replace the bare `<input type="text">` with `<SuggestInput value={...} onChange={...} suggestions={pool} className={...} />`.
 5. Rebuild and copy the bundle (see above).
+
+### Console design tokens and state names
+
+The console has one list of design tokens, in `ui/dashboard/src/styles/tokens.css`. Use a token, not a hex
+value or a new name. Contrast values and the meaning of each state are in the
+[dashboard reference](dashboard.md#colour-tokens-and-measured-contrast-works-today).
+
+| Kind | Tokens in use |
+|---|---|
+| Surfaces | `--color-bg`, `--color-bg-raised`, `--color-bg-sunken`, `--color-bg-overlay`, `--color-surface-hover` |
+| Borders | `--color-border`, `--color-border-strong`, `--color-border-control` (form fields) |
+| Text | `--color-text`, `--color-text-muted`, `--color-text-faint` |
+| Accent: where you are, what you can press | `--color-accent`, `--color-accent-hover`, `--color-accent-fg`, `--color-accent-on-tint`, `--color-accent-tint`, `--color-accent-tint-strong` |
+| Results | `--color-status-success`, `--color-status-failure`, `--color-status-pending`, `--color-status-warning`, `--color-on-status`, `--color-danger-tint`, `--color-success-tint`, `--color-pending-tint`, `--color-faint-tint` |
+| Lineage edges | `--color-edge-consumed`, `--color-edge-produced-by`, `--color-edge-replayed-from`, `--color-edge-derived-from`, `--color-edge-evaluated-by`, `--color-edge-attested-by`, `--color-edge-contains`, `--color-edge-delegated-to`, `--color-edge-spawned` |
+| States | `--color-state-loading`, `--color-state-empty`, `--color-state-error`, `--color-state-denied`, `--color-state-partial`, `--color-state-stale`, `--color-state-not-verified`, `--color-state-captured`, `--color-state-derived`, `--color-state-unknown`, `--color-state-proven` |
+| Spacing | `--spacing-px`, `--spacing-0_5`, `--spacing-1`, `--spacing-2`, `--spacing-3`, `--spacing-4`, `--spacing-6`, `--spacing-8`, `--spacing-12`, `--spacing-16`, `--spacing-24`, `--spacing-32` |
+| Layout | `--max-width-prose`, `--max-width-content`, `--sidebar-w`, `--sidebar-w-collapsed` |
+| Type | `--font-sans`, `--font-mono`, `--text-2xs`, `--text-xs`, `--text-sm`, `--text-base`, `--text-lg`, `--text-xl`, `--text-2xl`, `--text-3xl`, `--text-4xl`, `--text-5xl`, `--text-6xl` |
+| Radius | `--radius-sm`, `--radius`, `--radius-md`, `--radius-lg` |
+| Elevation and motion | `--shadow-1`, `--shadow-2`, `--duration-fast`, `--duration` |
+| Focus | `--color-focus-canvas` (lineage canvas only). Everywhere else the `:focus-visible` rule in `global.css` draws a 2px ring with `--color-accent` |
+
+Nine of the state tokens have no user yet: a view that shows such a state should take its colour from them.
+`text-2xs` is the smallest type size. Views still write `text-[10px]` (the same size), `text-[11px]`,
+`text-[9px]` and `text-[8px]`; do not add more.
+
+#### State names
+
+Use these names for a state, in code and on screen (`not-verified` is written "not verified"). Components are
+under `ui/dashboard/src/components/`. The last column lists the other words in use today; new code does not
+add to it.
+
+| Name | Shown today by | Other words in use, and where |
+|---|---|---|
+| `loading` | `ui/Skeleton.tsx` | plain "Loading…" text in many views instead of the skeleton |
+| `empty` | `ui/EmptyState.tsx` | own "No …" lines, for example in `dashboard/tabs/ReportsTab.tsx` and `capsule/ConversationThread.tsx` |
+| `error` | `ui/LoadError.tsx`; `LoadFailedNotice` in `ui/SuggestionsNotice.tsx` when the view works without the read | own lines with the same words, counted per file by the guard below. Kept: "Error: …" of `ErrorBox` in `dashboard/helpers.tsx`, for an action that failed and for a table that could not load (`ui/DataTable.tsx`) |
+| `denied` | `ui/LoadError.tsx` (a read), `ui/ActionGateNote.tsx` (an action) | "Refused", "Refused by the server", "Not permitted" |
+| `partial` | `ui/PartNotice.tsx`, `ui/TruncationNotice.tsx` | "incomplete" in `dashboard/triage/recordState.ts`, `diff/AlignedDiffView.tsx` and `diff/MultiAlignedTable.tsx`; "truncated" in `dashboard/tabs/compliance/NIS2Panel.tsx` |
+| `stale` | `ui/LoadError.tsx` with `stale` ("Stale: could not refresh …"), `dashboard/triage/StateBadge.tsx`, `ui/FreshnessIndicator.tsx`, `ui/PollFreshnessIndicator.tsx` | kept: "update failed" and "offline" in the two freshness indicators, because they say why the data is stale |
+| `not-verified` | `dashboard/trust/checks.ts` ("Not established") | "unverified" in `dashboard/triage/TriagePanel.tsx`, `dashboard/triage/EvidenceLinks.tsx`, `dashboard/incidents/IncidentOpenForm.tsx` and `dashboard/tabs/HomeTab.tsx`; "not checked" in `dashboard/tabs/seal/CapsuleVerifyPanel.tsx`, `dashboard/tabs/runs/ExplorerPanels.tsx` and `ui/SealCountNotice.tsx` |
+| `captured` | `dashboard/tabs/runs/EventInspector.tsx` | that source tag says "recorded" |
+| `derived` | `dashboard/tabs/runs/EventInspector.tsx` | "inferred" in `dashboard/tabs/GovernanceTab.tsx` |
+| `unknown` | `ui/primitives/StatusMark.tsx` (neutral tone) | "n/a" in `dashboard/tabs/CostTab.tsx` and `dashboard/tabs/compliance/NISTRMFExportPanel.tsx`; "not recorded"; a bare dash |
+| `proven` | `dashboard/trust/checks.ts` ("Passed"), `ui/primitives/StatusMark.tsx` (success tone) | "verified" |
+
+A view does not draw its own failed, stale or empty state: `tests/unit/shared-states-guard.test.ts` fails when
+one does. Its `REMAINING` list holds the places from before the rule, and a count there can only go down.
+`LoadError` takes the error or the sentence a hook made of it; pass `readFailureText(e)`, not `e.message`, so
+that a refusal reads as refused.
+
+"Capture incomplete" is not `partial`: it says that the capture stopped early, whatever the screen shows of it.
+A signature, the trust in its signer and the completeness of a capture stay three separate statements.
 
 ## Adding a new `nova serve` API endpoint
 
@@ -821,10 +929,12 @@ this as a format invariant. But a **count of nothing is legitimately `0`**, and 
 coercions over SQL counts are correct. Do not turn this rule into "zero is suspicious" — a rule
 that refuses to report good news gets switched off.
 
-## Adding a store to the `nova serve` read path
+## Adding a store behind the `serve` or `server` routes
 
 Any new backing store must declare its tenancy in `STORE_TENANCY`
-(`src/novafabric/serve/tenancy.py`) as one of three classes:
+(`src/novafabric/serve/tenancy.py`). `tests/serve/test_tenancy_store_guard.py` fails when a module
+that `serve` or `server` imports defines a SQL table and is not declared. It cannot see a store made
+of plain files, so declare that one yourself. The three classes are:
 
 | Class | Means |
 |---|---|
@@ -1571,8 +1681,8 @@ Serve/dashboard surface (`serve/app.py`), read-only server-side parity for the C
 - `POST /api/kg/attack-path` — mirrors `nova kg attack-path` (body `{capsule_path, from_entity, to_entity, max_depth}` → `{ok, path_found, hops}`); needs `[spkg]`.
 - `POST /api/kg/blast-radius` — mirrors `nova kg blast-radius` (body `{capsule_path, entity, upstream, max_depth}` → `{ok, direction, count, entities}`); needs `[spkg]`.
 
-All resolve a bare `run_id` to its capsule dir. The dashboard React panels that consume these are a
-follow-up built with the `packages/nova-dashboard` toolchain (not part of this Python slice).
+All resolve a bare `run_id` to its capsule dir. The KG tab's **Analyse a run's lineage** panel
+(`ui/dashboard/src/components/dashboard/tabs/kg/LineageAnalysisPanel.tsx`) calls the three routes (works today).
 
 **Two hard invariants** — do not break these:
 

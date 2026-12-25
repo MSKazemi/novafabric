@@ -4,8 +4,10 @@ Four response shapes are read, by their own markers and never by host: Anthropic
 (``type: "message"`` / ``message_start``), OpenAI Chat Completions
 (``object: "chat.completion"`` / ``"chat.completion.chunk"``), Cohere v2 chat (an assistant
 ``message`` beside ``finish_reason`` and ``usage`` / ``message-end``) and Gemini
-``generateContent`` (``modelVersion`` / ``usageMetadata``; finish reasons are not mapped),
-each buffered or as SSE; a Gemini stream may also be one JSON array.
+(``generateContent``: ``modelVersion`` / ``usageMetadata``; the Interactions API:
+``status`` beside ``usage.total_input_tokens`` / ``interaction.completed`` and
+``interaction.status_update``; finish reasons are not mapped), each buffered or as SSE; a
+``generateContent`` stream may also be one JSON array.
 
 Only the text capture already recorded is parsed: no stream is read here, and the
 recorded bytes -- what mocked replay serves -- are not touched. Every value is the
@@ -17,6 +19,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from novafabric._lines import split_lines
 from novafabric.capture.hooks._finish_reason import (
@@ -32,6 +35,12 @@ from novafabric.cost.usage_types import (
     usage_from_openai,
 )
 
+#: Reverse-DNS extension key (additive, optional): why the usage in a reply was not counted.
+USAGE_NOT_RECORDED_EXT = "io.novafabric.usage_not_recorded"
+USAGE_OF_CANCEL = (
+    "the reply to a cancel request: the API does not say whether its usage was already "
+    "counted by the call that ran the interaction"
+)
 #: ``(provider, model, usage payload, raw finish reasons)``.
 _Decoded = tuple[str, Any, dict[str, Any], list[str]]
 
@@ -87,6 +96,36 @@ def _decode_gemini(replies: list[dict[str, Any]]) -> _Decoded | None:
     return "gemini", model, usage, []
 
 
+#: Usage names of the Gemini Interactions API -> the ``generateContent`` ones.
+_INTERACTION_USAGE = {
+    "total_input_tokens": "promptTokenCount",
+    "total_output_tokens": "candidatesTokenCount",
+    "total_cached_tokens": "cachedContentTokenCount",
+    "total_thought_tokens": "thoughtsTokenCount",
+    "total_tool_use_tokens": "toolUsePromptTokenCount",
+    "total_tokens": "totalTokenCount",
+}
+
+
+def _is_interaction(body: dict[str, Any]) -> bool:
+    """``total_tokens`` alone is not a marker: an OpenAI Responses reply has it too."""
+    usage = _dict(body.get("usage"))
+    return "status" in body and ("total_input_tokens" in usage or "total_output_tokens" in usage)
+
+
+def _interaction_reply(interaction: dict[str, Any]) -> dict[str, Any]:
+    """An Interactions API resource under the ``generateContent`` names. One that is
+    still running has no final counts, so none are taken."""
+    running = interaction.get("status") in ("queued", "in_progress")
+    usage = {} if running else _dict(interaction.get("usage"))
+    return {
+        "modelVersion": interaction.get("model"),
+        "usageMetadata": {
+            name: usage[sent] for sent, name in _INTERACTION_USAGE.items() if sent in usage
+        },
+    }
+
+
 def _decode_message(body: dict[str, Any]) -> _Decoded | None:
     """A buffered reply."""
     if body.get("type") == "message":
@@ -101,6 +140,8 @@ def _decode_message(body: dict[str, Any]) -> _Decoded | None:
         return "cohere", None, _dict(body["usage"]), [reason]
     if _is_gemini(body):
         return _decode_gemini([body])
+    if _is_interaction(body):
+        return _decode_gemini([_interaction_reply(body)])
     return None
 
 
@@ -139,6 +180,10 @@ def _decode_stream(text: str) -> _Decoded | None:
             stop_reason = delta.get("finish_reason")
         elif _is_gemini(event):
             gemini.append(event)
+        elif event.get("event_type") in ("interaction.created", "interaction.completed"):
+            gemini.append(_interaction_reply(_dict(event.get("interaction"))))
+        elif event.get("event_type") == "interaction.status_update":
+            gemini.append(_interaction_reply(event))  # status and usage, no model
     if provider in ("anthropic", "cohere"):
         return provider, model, usage, [stop_reason] if stop_reason else []
     if provider == "openai":
@@ -158,14 +203,65 @@ def _decode(text: str) -> _Decoded | None:
     return _decode_message(body) if isinstance(body, dict) else None
 
 
-def apply_usage(record: dict[str, Any], chunks: list[str]) -> None:
+def _gemini_output(block: dict[str, Any]) -> int | None:
+    """All output tokens of a Gemini reply: thinking tokens are output, and
+    ``candidatesTokenCount`` leaves them out. A reply that only thought has no
+    ``candidatesTokenCount``; its thoughts are the whole output when the total says so."""
+    output: int | None = block.get("output_tokens")
+    thoughts: int = block.get("reasoning_tokens", 0)
+    if output is None and thoughts and "input_tokens" in block:
+        tool = block.get("extra", {}).get("tool_use_prompt_tokens", 0)
+        if block.get("total_tokens") == block["input_tokens"] + tool + thoughts:
+            return thoughts
+    return None if output is None else output + thoughts
+
+
+def _sent_request(record: dict[str, Any]) -> dict[str, Any]:
+    """The method and path a wire hook recorded; empty for a ``nova api-proxy`` record."""
+    return _dict(_dict(record.get("extensions")).get("io.novafabric.wire.request"))
+
+
+def _reads_back(record: dict[str, Any]) -> bool:
+    """Whether the request was a ``GET``: it runs no model, so the usage in its reply is
+    that of an earlier call (a polled interaction) or of a stored resource."""
+    return _sent_request(record).get("method") == "GET"
+
+
+def _cancels_interaction(record: dict[str, Any], url: str) -> bool:
+    """Whether the request was the Interactions API cancel: ``.../interactions/{id}/cancel``
+    (Gemini API) or ``.../interactions/{id}:cancel`` (Vertex AI).
+
+    The captured program chooses the URL, so the work is linear in its length. The path is
+    percent-decoded twice at most (``%2F``, ``%3A`` and ``%252F``) and empty segments are
+    dropped (doubled and trailing slashes).
+    """
+    path = urlsplit(url).path if url else str(_sent_request(record).get("path") or "")
+    segments = [segment for segment in unquote(unquote(path)).split("/") if segment]
+    if not segments:
+        return False
+    *before, last = segments
+    if last == "cancel":
+        return "interactions" in before[:-1]  # an id must stand between the two
+    return last != ":cancel" and last.endswith(":cancel") and "interactions" in before
+
+
+def apply_usage(record: dict[str, Any], chunks: list[str], *, url: str = "") -> None:
     """Fill ``gen_ai.response.model``, ``gen_ai.usage.*``, ``nova.usage`` and the finish
-    reasons of *record* from the recorded response text. Never raises."""
+    reasons of *record* from the recorded response text. Never raises.
+
+    *url* is the request URL, for a record that holds no ``io.novafabric.wire.request``.
+    """
     try:
         decoded = _decode("".join(chunks))
         if decoded is None:
             return
         provider, model, usage, raw = decoded
+        if provider == "gemini" and _reads_back(record):
+            usage = {}
+        elif provider == "gemini" and usage and _cancels_interaction(record, url):
+            usage = {}
+            record["nova.usage"] = {}  # the api-proxy's generic reading may have filled it
+            record.setdefault("extensions", {})[USAGE_NOT_RECORDED_EXT] = USAGE_OF_CANCEL
         if isinstance(model, str) and model:
             record["gen_ai.response.model"] = model
             note_reported_model(record, model)  # a Hugging Face record's identity block only
@@ -181,11 +277,9 @@ def apply_usage(record: dict[str, Any], chunks: list[str]) -> None:
             for field in ("input_tokens", "output_tokens"):
                 if field in block:
                     record[f"gen_ai.usage.{field}"] = block[field]
-            # ``candidatesTokenCount`` leaves thinking tokens out, and they are output
-            # tokens. ``nova.usage`` keeps both as sent.
-            if provider == "gemini" and {"output_tokens", "reasoning_tokens"} <= set(block):
-                record["gen_ai.usage.output_tokens"] = (
-                    block["output_tokens"] + block["reasoning_tokens"])
+            # ``nova.usage`` keeps the thinking tokens and the rest as sent.
+            if provider == "gemini" and (output := _gemini_output(block)) is not None:
+                record["gen_ai.usage.output_tokens"] = output
         if finish and len(finish) == len(raw):
             record["gen_ai.response.finish_reasons"] = finish
             attach_provider_finish_reasons(record, raw, finish)

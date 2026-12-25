@@ -487,17 +487,23 @@ def test_an_asset_type_that_cannot_be_read_is_not_put_to_the_policy(registry: Pa
     assert _rows(registry) == before
 
 
-def test_a_damaged_older_version_does_not_hide_the_newest_one(registry: Path) -> None:
+@pytest.mark.parametrize("column", ["spec_json", "version"])
+def test_a_damaged_older_version_does_not_hide_the_newest_one(
+    registry: Path, column: str
+) -> None:
     from novafabric.registry.service import latest_selector_note
 
-    _set(registry, "spec_json", _STORED.encode() + b"\xff", "1.0.0")
+    _set(registry, column, _STORED.encode() + b"\xff", "1.0.0")
 
     result = runner.invoke(app, ["inspect", "damaged-asset@latest"])
 
     assert result.exit_code == 0, result.output
     note = latest_selector_note("damaged-asset", "latest", "2.0.0", db_path=registry)
-    assert note is not None and "the 'latest' label is not known" in note
-    assert _STORED not in note + result.output
+    if column == "spec_json":  # the highest version is found without the older specs
+        assert note is None
+    else:  # the damaged one may be the highest
+        assert note is not None and "the 'latest' label is not known" in note
+    assert _STORED not in f"{note}{result.output}"
 
 
 def test_a_hold_reason_that_is_not_text_is_refused(

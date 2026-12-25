@@ -130,12 +130,18 @@ scale = [
     # (Iceberg-compatible PII event log) and the LineageConsumer Parquet sink.
     # Moved here from [project.dependencies] by ADR-0222.
     "pyarrow>=24.0.0",
+    # urllib3 (MIT): comes with boto3. 2.3 added the call that cuts off an object read that
+    # outlasts its deadline (object_capsule_store/worm/s3.py).
+    "urllib3>=2.3",
 ]
 worm-s3 = [
     # boto3 (Apache-2.0) — Tier A under ADR-0024.
     # One boto3 floor in every extra/group: Dependabot cannot update differing
     # declarations (tests/packaging_metadata/test_dependency_floors_agree.py).
     "boto3>=1.43.10",
+    # urllib3 (MIT): comes with boto3. 2.3 added the call that cuts off an object read that
+    # outlasts its deadline (object_capsule_store/worm/s3.py).
+    "urllib3>=2.3",
 ]
 worm-azure = [
     # azure-storage-blob (MIT) — Tier A under ADR-0024.

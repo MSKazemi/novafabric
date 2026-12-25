@@ -174,6 +174,38 @@ export class RequestLedger {
   }
 }
 
+export interface Spread {
+  metric: string;
+  unit: string;
+  worse: Worse;
+  /** One entry for each run that measured it, in the order of the runs. */
+  medians: number[];
+  p95s: number[];
+  /** The bad end over every sample of every run. */
+  worst: number;
+}
+
+/**
+ * The same measurement taken several times: how far the runs are apart. One run says
+ * nothing about that, so no budget can be set from one. A metric that a run did not
+ * measure has fewer entries than there are runs.
+ */
+export function spread(runs: ReadonlyArray<readonly Summary[]>): Spread[] {
+  const all = new Map<string, Spread>();
+  for (const s of runs.flat()) {
+    const of = all.get(s.metric);
+    if (!of) {
+      all.set(s.metric, { metric: s.metric, unit: s.unit, worse: s.worse, medians: [s.median], p95s: [s.p95], worst: s.worst });
+      continue;
+    }
+    if (of.unit !== s.unit || of.worse !== s.worse) throw new Error(`${s.metric}: runs disagree on unit or direction`);
+    of.medians.push(s.median);
+    of.p95s.push(s.p95);
+    of.worst = s.worse === 'higher' ? Math.max(of.worst, s.worst) : Math.min(of.worst, s.worst);
+  }
+  return [...all.values()];
+}
+
 const number = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 1 });
 
 export function toTable(summaries: readonly Summary[], notRun: readonly NotRun[]): string {
@@ -186,4 +218,13 @@ export function toTable(summaries: readonly Summary[], notRun: readonly NotRun[]
     lines.push('', 'NOT_RUN (no result; not a pass):', ...notRun.map((n) => `- ${n.what}: ${n.reason}`));
   }
   return lines.join('\n');
+}
+
+export function spreadTable(rows: readonly Spread[]): string {
+  const list = (values: readonly number[]) => values.map(number).join(' · ');
+  return [
+    '| Metric | Unit | Runs | Median of each run | p95 of each run (bad end) | Worst sample |',
+    '|---|---|---:|---:|---:|---:|',
+    ...rows.map((r) => `| ${r.metric} | ${r.unit} | ${r.medians.length} | ${list(r.medians)} | ${list(r.p95s)} | ${number(r.worst)} |`),
+  ].join('\n');
 }

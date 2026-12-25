@@ -125,7 +125,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="f-rep" x="452" y="424" width="300" height="4" rx="2"/>
 <text class="h" x="464" y="448" text-anchor="start">query_runs(limit + 1, after=key)</text>
 <text class="m mono" x="464" y="470" text-anchor="start">WHERE (created_at, run_id) &lt; (?, ?)</text>
-<text class="m mono" x="464" y="487" text-anchor="start" xml:space="preserve">   OR created_at IS NULL</text>
+<text class="m mono" x="464" y="487" text-anchor="start">then, if short, created_at IS NULL</text>
 <text class="m mono" x="464" y="504" text-anchor="start">ORDER BY created_at DESC, run_id DESC</text>
 <rect class="card" x="772" y="424" width="186" height="104" rx="10"/>
 <rect class="f-ver" x="772" y="424" width="186" height="4" rx="2"/>

@@ -135,6 +135,8 @@ function LineageGraphInner({
     setNodes((current) =>
       current.map((n) => ({
         ...n,
+        // On the focusable box of the graph library, which the console does not render itself.
+        domAttributes: { 'aria-current': n.id === selectedNodeId ? 'true' : undefined },
         data: {
           ...n.data,
           dimmed: mode !== 'all' && nodeIds.size > 0 && !nodeIds.has(n.id),
@@ -228,7 +230,6 @@ function LineageGraphInner({
             title={isFullscreen ? 'Exit fullscreen (Esc)' : 'Expand to fullscreen'}
             aria-label={isFullscreen ? 'Exit fullscreen' : 'Expand to fullscreen'}
             className="px-2 py-1.5 rounded-md transition-colors text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-raised)]"
-            aria-pressed={isFullscreen}
           >
             {isFullscreen ? (
               <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">

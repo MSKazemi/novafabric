@@ -35,6 +35,32 @@ describe('command registry', () => {
   });
 });
 
+describe('a command that takes a version', () => {
+  const line = (name: string, values: Record<string, string>) =>
+    buildCommandString(COMMANDS.find((c) => c.name === name)!, values);
+
+  it('puts the version argument of `label set` after the label', () => {
+    expect(line('nova label set', { asset: 'a', label: 'prod', version: '1.2.0' })).toBe(
+      'nova label set a prod 1.2.0',
+    );
+  });
+
+  it('writes the version option where the command takes one', () => {
+    for (const name of ['nova toolschema deprecations', 'nova dataset provenance-card', 'nova eval card new']) {
+      expect(line(name, { version: '1.2.0' })).toContain('--version 1.2.0');
+    }
+  });
+});
+
+describe('the rebuild form', () => {
+  it('names no backend until one is chosen', () => {
+    const rebuild = COMMANDS.find((c) => c.name === 'nova rebuild-metadata-db')!;
+    expect(rebuild.fields.map((f) => f.key)).toEqual(['backend', 'prefix', 'target-db']);
+    const initial = Object.fromEntries(rebuild.fields.map((f) => [f.key, f.defaultValue ?? '']));
+    expect(buildCommandString(rebuild, initial)).not.toContain('--backend');
+  });
+});
+
 describe('buildCommandString', () => {
   const cmd: CommandDef = {
     id: 'x', name: 'nova x', journey: 'debug', description: '', docsPath: '/',

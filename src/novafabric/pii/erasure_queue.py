@@ -39,19 +39,20 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
 from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
-from novafabric._stored_record import reading_stored_record, stored_json
+from novafabric._stored_record import StoredRecordError, stored_json, text_or_bytes
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.pii._private_sqlite import prepare_private_database
@@ -72,6 +73,12 @@ STATE_FAILED = "FAILED"
 STATE_HELD = "HELD"
 
 TERMINAL_STATES = frozenset({STATE_COMPLETED, STATE_DEFERRED, STATE_FAILED, STATE_HELD})
+
+#: Never stored: what a reader says of a row that cannot be read. It may be in any state.
+STATE_UNKNOWN = "UNKNOWN"
+
+#: What an operator does about such a row.
+DAMAGED_REQUEST_DOC = "docs/ops/backup-restore.md#an-erasure-request-that-cannot-be-read"
 
 DEFAULT_REASON = "gdpr_art_17"
 
@@ -268,6 +275,44 @@ class ErasureRequestRecord(BaseModel):
         }
 
 
+class UnreadableErasureRequest(BaseModel):
+    """A row that cannot be read: it may be a request in any state, a completed one too.
+
+    It holds only the stored values that have the form of an id or of a hash.
+    """
+
+    request_id: str | None = None
+    subject_sha256: str | None = None
+    #: Whose row it is, when the id and its hash agree; None when it may be anybody's.
+    subject_id: str | None = Field(default=None, repr=False)
+    state: str = STATE_UNKNOWN
+
+    model_config = {"frozen": True}
+
+    def may_be_of(self, subject_id: str) -> bool:
+        return self.subject_id is None or self.subject_id == subject_id
+
+    def api_view(self) -> dict[str, Any]:
+        """The keys of :meth:`ErasureRequestRecord.api_view`; None is "not known"."""
+        view: dict[str, Any] = dict.fromkeys(_API_KEYS)
+        return {
+            **view,
+            "request_id": self.request_id,
+            "subject_sha256": self.subject_sha256,
+            "state": self.state,
+        }
+
+
+class ErasureListing(NamedTuple):
+    """The rows that match, newest first, and what the list does not show."""
+
+    requests: list[ErasureRequestRecord | UnreadableErasureRequest]
+    #: More rows match than were asked for.
+    truncated: bool
+    #: How many rows of the queue may match and cannot be read, listed or not.
+    unreadable: int
+
+
 # ---------------------------------------------------------------------------
 # Queue
 # ---------------------------------------------------------------------------
@@ -298,6 +343,124 @@ _COLUMNS = (
     "error_class, error_detail"
 )
 
+_API_KEYS = (
+    "request_id", "subject_sha256", "state", "reason", "requested_at", "requested_by",
+    "executed_at", "capsule_ids", "receipt", "receipt_sha256", "error_class", "error_detail",
+)
+
+_ULID_RE = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def read_row(row: tuple[Any, ...]) -> ErasureRequestRecord | UnreadableErasureRequest:
+    """The request that a row of ``_COLUMNS`` holds, if all of it is what a queue writes.
+
+    The connection needs ``text_factory = text_or_bytes``. No error or log says what is stored.
+    """
+    try:
+        return _whole_row(row)
+    except (ValueError, TypeError, RecursionError):
+        request_id, subject_id, digest = row[:3]
+        return UnreadableErasureRequest(
+            request_id=_of_form(_ULID_RE, request_id),
+            subject_sha256=_of_form(_SHA256_RE, digest),
+            subject_id=(
+                subject_id
+                if isinstance(subject_id, str) and subject_sha256(subject_id) == digest
+                else None
+            ),
+        )
+
+
+def _of_form(form: re.Pattern[str], stored: object) -> str | None:
+    return stored if isinstance(stored, str) and form.fullmatch(stored) else None
+
+
+def _whole_row(row: tuple[Any, ...]) -> ErasureRequestRecord:
+    """Raises ValueError, TypeError or RecursionError when the row is not a whole one."""
+    receipt_raw = row[9]
+    if not all(isinstance(value, str) for value in (*row[:7], row[7] or "")) or not all(
+        value is None or isinstance(value, str) for value in (row[8], *row[10:])
+    ):
+        raise TypeError("a column has another type")
+    request_id, subject_id, digest, capsule_ids, reason, state, requested_at = row[:7]
+    executed_at, receipt_sha256 = row[8], row[10]
+    if subject_sha256(subject_id) != digest:
+        raise ValueError("the subject is not the one of the hash")
+    if state != STATE_PENDING and state not in TERMINAL_STATES:
+        raise ValueError("no such state")
+    datetime.fromisoformat(requested_at)
+    if executed_at is not None:
+        datetime.fromisoformat(executed_at)
+    if (executed_at is None) != (state == STATE_PENDING):
+        raise ValueError("the state and the time of its execution do not agree")
+    receipt: dict[str, Any] | None = None
+    if state == STATE_COMPLETED:
+        # The proof of the erasure: without it the row does not show that a key is gone.
+        receipt = stored_json(receipt_raw, dict)
+        if receipt_sha256_of(receipt) != receipt_sha256:
+            raise ValueError("the receipt is not the one of the hash")
+        if receipt.get("subject_id", subject_id) != subject_id:
+            raise ValueError("the receipt is of another subject")
+    elif receipt_raw:
+        try:
+            receipt = stored_json(receipt_raw, dict)
+        except (ValueError, TypeError, RecursionError):
+            receipt = {"kind": "unparseable_receipt"}
+        # Only a completed erasure has one of these: see ErasureReceipt and execute_request.
+        if "erased_at" in receipt or receipt.get("kind") == "already_erased":
+            raise ValueError("the receipt says completed and the state does not")
+    return ErasureRequestRecord(
+        request_id=request_id,
+        subject_id=subject_id,
+        subject_sha256=digest,
+        capsule_ids=stored_json(capsule_ids, list) if capsule_ids else [],
+        reason=reason,
+        state=state,
+        requested_at=requested_at,
+        requested_by=row[7] or "",
+        executed_at=executed_at,
+        receipt=receipt,
+        receipt_sha256=receipt_sha256,
+        error_class=row[11],
+        error_detail=row[12],
+    )
+
+
+def all_rows(
+    conn: sqlite3.Connection,
+) -> Iterator[ErasureRequestRecord | UnreadableErasureRequest]:
+    """Every row of the queue, newest first.
+
+    A ``WHERE`` on a damaged column would leave its row out without a word.
+    """
+    conn.text_factory = text_or_bytes
+    for row in conn.execute(
+        f"SELECT {_COLUMNS} FROM erasure_requests ORDER BY request_id DESC"  # noqa: S608
+    ):
+        yield read_row(row)
+
+
+def _listing(
+    conn: sqlite3.Connection, subject_id: str | None, state: str | None, limit: int
+) -> ErasureListing:
+    """A row that cannot be read matches every filter, except the subject that it is not."""
+    requests: list[ErasureRequestRecord | UnreadableErasureRequest] = []
+    matching = unreadable = 0
+    for request in all_rows(conn):
+        if isinstance(request, UnreadableErasureRequest):
+            if subject_id is not None and not request.may_be_of(subject_id):
+                continue
+            unreadable += 1
+        elif (subject_id is not None and request.subject_id != subject_id) or (
+            state is not None and request.state != state
+        ):
+            continue
+        matching += 1
+        if matching <= limit:
+            requests.append(request)
+    return ErasureListing(requests, matching > limit, unreadable)
+
 
 class ErasureQueue:
     """SQLite-backed persisted erasure-request queue (WAL, 0600 posture).
@@ -316,6 +479,7 @@ class ErasureQueue:
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
         ensure_wal(self._conn, what="erasure queue", required=False)
         self._conn.execute("PRAGMA synchronous=FULL")
+        self._conn.text_factory = text_or_bytes  # see read_row
         self._conn.executescript(_DDL)
         self._conn.commit()
 
@@ -374,6 +538,8 @@ class ErasureQueue:
         """Transition a PENDING request to a terminal state with its receipt."""
         if state not in TERMINAL_STATES:
             raise ErasureQueueError(f"not a terminal state: {state!r}")
+        if state == STATE_COMPLETED and receipt is None:
+            raise ErasureQueueError("a completed request needs its receipt")
         receipt_json = canonical_receipt_json(receipt) if receipt is not None else None
         receipt_hash = receipt_sha256_of(receipt) if receipt is not None else None
         executed_at = datetime.now(timezone.utc).isoformat()
@@ -401,85 +567,83 @@ class ErasureQueue:
     # -- reads ----------------------------------------------------------
 
     def get(self, request_id: str) -> ErasureRequestRecord | None:
+        """The request, or None when the queue has none with that id.
+
+        Raises:
+            StoredRecordError: its row cannot be read, or there is none and the id of a row
+                cannot be read.
+        """
         cur = self._conn.execute(
             f"SELECT {_COLUMNS} FROM erasure_requests WHERE request_id = ?",  # noqa: S608
             (request_id,),
         )
         row = cur.fetchone()
-        return self._to_record(row) if row is not None else None
+        if row is None:
+            if any(request.request_id is None for request in all_rows(self._conn)):
+                raise StoredRecordError("the id of a stored erasure request cannot be read")
+            return None
+        request = read_row(row)
+        if isinstance(request, UnreadableErasureRequest):
+            raise StoredRecordError("a stored erasure request cannot be read")
+        return request
 
     def find_pending(self, subject_id: str) -> ErasureRequestRecord | None:
-        """Oldest PENDING request for *subject_id* (re-attach target, ADR-0210 D4)."""
+        """Oldest PENDING request for *subject_id* (re-attach target, ADR-0210 D4).
+
+        One that cannot be read is not found: a new request then erases the subject, and the
+        damaged one stays as it is.
+        """
         cur = self._conn.execute(
             f"SELECT {_COLUMNS} FROM erasure_requests "  # noqa: S608
-            "WHERE subject_id = ? AND state = ? ORDER BY request_id ASC LIMIT 1",
+            "WHERE subject_id = ? AND state = ? ORDER BY request_id ASC",
             (subject_id, STATE_PENDING),
         )
-        row = cur.fetchone()
-        return self._to_record(row) if row is not None else None
+        return _first_whole(cur)
 
     def latest_completed(
         self, subject_id: str, *, exclude_request_id: str | None = None
     ) -> ErasureRequestRecord | None:
-        """Most recent COMPLETED request for *subject_id* (already-erased proof)."""
+        """Most recent COMPLETED request for *subject_id* (already-erased proof).
+
+        Raises:
+            StoredRecordError: there is none, and a row that cannot be read may be one.
+        """
         cur = self._conn.execute(
             f"SELECT {_COLUMNS} FROM erasure_requests "  # noqa: S608
             "WHERE subject_id = ? AND state = ? AND request_id != ? "
-            "ORDER BY request_id DESC LIMIT 1",
+            "ORDER BY request_id DESC",
             (subject_id, STATE_COMPLETED, exclude_request_id or ""),
         )
-        row = cur.fetchone()
-        return self._to_record(row) if row is not None else None
+        found = _first_whole(cur)
+        if found is None and any(
+            isinstance(request, UnreadableErasureRequest) and request.may_be_of(subject_id)
+            for request in all_rows(self._conn)
+        ):
+            raise StoredRecordError(
+                "there is no key for this subject, and a stored erasure request that may be "
+                "theirs cannot be read, so whether their key was erased is not known"
+            )
+        return found
 
     def list_requests(
         self, *, subject_id: str | None = None, limit: int = 200
-    ) -> list[ErasureRequestRecord]:
+    ) -> list[ErasureRequestRecord | UnreadableErasureRequest]:
         """All requests, newest first; optional exact-match subject filter."""
-        limit = max(1, int(limit))
-        if subject_id is None:
-            cur = self._conn.execute(
-                f"SELECT {_COLUMNS} FROM erasure_requests "  # noqa: S608
-                "ORDER BY request_id DESC LIMIT ?",
-                (limit,),
-            )
-        else:
-            cur = self._conn.execute(
-                f"SELECT {_COLUMNS} FROM erasure_requests WHERE subject_id = ? "  # noqa: S608
-                "ORDER BY request_id DESC LIMIT ?",
-                (subject_id, limit),
-            )
-        return [self._to_record(row) for row in cur.fetchall()]
+        return self.listing(subject_id=subject_id, limit=limit).requests
+
+    def listing(self, *, subject_id: str | None = None, limit: int = 200) -> ErasureListing:
+        """:meth:`list_requests`, with what the list does not show."""
+        return _listing(self._conn, subject_id, None, max(1, int(limit)))
 
     def close(self) -> None:
         self._conn.close()
 
-    # -- internal -------------------------------------------------------
 
-    @staticmethod
-    def _to_record(row: tuple[Any, ...]) -> ErasureRequestRecord:
-        receipt_raw = row[9]
-        receipt: dict[str, Any] | None = None
-        if receipt_raw:
-            try:
-                receipt = stored_json(receipt_raw, dict)
-            except (ValueError, TypeError, RecursionError):
-                receipt = {"kind": "unparseable_receipt"}
-        with reading_stored_record("a stored erasure request", row[0]):
-            return ErasureRequestRecord(
-                request_id=row[0],
-                subject_id=row[1],
-                subject_sha256=row[2],
-                capsule_ids=stored_json(row[3], list) if row[3] else [],
-                reason=row[4],
-                state=row[5],
-                requested_at=row[6],
-                requested_by=row[7] or "",
-                executed_at=row[8],
-                receipt=receipt,
-                receipt_sha256=row[10],
-                error_class=row[11],
-                error_detail=row[12],
-            )
+def _first_whole(rows: Iterable[tuple[Any, ...]]) -> ErasureRequestRecord | None:
+    for request in map(read_row, rows):
+        if isinstance(request, ErasureRequestRecord):
+            return request
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -513,7 +677,7 @@ def read_erasure_requests(
     subject_id: str | None = None,
     state: str | None = None,
     limit: int = 200,
-) -> tuple[list[ErasureRequestRecord], bool]:
+) -> ErasureListing:
     """Requests in an existing ``erasure.db``, newest first, opened **read-only**.
 
     Unlike :class:`ErasureQueue` this never creates, migrates or writes the
@@ -521,31 +685,18 @@ def read_erasure_requests(
     leave a file behind on a home that never had a queue. The caller decides what
     an absent file means; an existing one that cannot be read raises.
 
-    Returns ``(records, truncated)``: *truncated* is True when more matching rows
-    exist than *limit* — a partial list is said to be partial.
+    A partial list is said to be partial: *truncated* is True when more matching rows
+    exist than *limit*, and *unreadable* counts the rows that may match and cannot be
+    read. Such a row is listed too, in the state ``UNKNOWN``.
 
     Raises:
         ValueError: *limit* is outside ``1..MAX_LIST_LIMIT``.
         ErasureQueueUnreadable: the file cannot be listed as a request queue
-            (not a SQLite database, no ``erasure_requests`` table, a row that
-            does not parse). The message names the file, never a subject.
+            (not a SQLite database, no ``erasure_requests`` table). The message
+            names the file, never a subject.
     """
     if not 1 <= limit <= MAX_LIST_LIMIT:
         raise ValueError(f"limit must be between 1 and {MAX_LIST_LIMIT}, got {limit}")
-    where: list[str] = []
-    params: list[Any] = []
-    if subject_id is not None:
-        where.append("subject_id = ?")
-        params.append(subject_id)
-    if state is not None:
-        where.append("state = ?")
-        params.append(state)
-    sql = f"SELECT {_COLUMNS} FROM erasure_requests"  # noqa: S608 - static columns
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY request_id DESC LIMIT ?"
-    params.append(limit + 1)  # one extra row says whether the list is complete
-
     try:
         uri = db_path.resolve().as_uri() + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=5)
@@ -554,18 +705,13 @@ def read_erasure_requests(
             f"cannot open {db_path} read-only: {type(exc).__name__}: {exc}"
         ) from None
     try:
-        rows = conn.execute(sql, params).fetchall()
-        records = [ErasureQueue._to_record(row) for row in rows]
-    except (sqlite3.Error, ValueError) as exc:
-        # ValueError covers a capsule_ids column that is not JSON and a row the
-        # record model refuses (pydantic's ValidationError is a ValueError).
+        return _listing(conn, subject_id, state, limit)
+    except sqlite3.Error as exc:
         raise ErasureQueueUnreadable(
-            f"cannot read the erasure queue in {db_path}: {type(exc).__name__}"
-            + (f": {exc}" if isinstance(exc, sqlite3.Error) else "")
+            f"cannot read the erasure queue in {db_path}: {type(exc).__name__}: {exc}"
         ) from None
     finally:
         conn.close()
-    return records[:limit], len(records) > limit
 
 
 # ---------------------------------------------------------------------------
@@ -593,7 +739,7 @@ def _write_receipt_file(
     try:
         receipt_dir.mkdir(parents=True, exist_ok=True)
         text = json.dumps(record.receipt, indent=2, sort_keys=True) + "\n"
-        atomic_write_bytes(path, text.encode("utf-8"), mode=None)
+        atomic_write_bytes(path, text.encode("utf-8"), mode=0o600)  # names the subject
     except OSError as exc:
         logger.warning(
             "erasure_receipt_file_write_failed",
@@ -606,6 +752,29 @@ def _write_receipt_file(
         )
         return None
     return str(path)
+
+
+def _finalize_failed(
+    queue: ErasureQueue, record: ErasureRequestRecord, error_class: str, exc: Exception
+) -> ErasureRequestRecord:
+    detail = sanitize_error_detail(str(exc), record.subject_id)
+    final = queue.finalize(
+        record.request_id,
+        state=STATE_FAILED,
+        receipt={"kind": "error", "error_class": error_class, "error_detail": detail},
+        error_class=error_class,
+        error_detail=detail,
+    )
+    logger.warning(
+        "erasure_request_failed",
+        extra={
+            "event": "erasure_request_failed",
+            "request_id": final.request_id,
+            "subject_sha256_prefix": record.subject_sha256[:12],
+            "error_class": error_class,
+        },
+    )
+    return final
 
 
 def execute_request(
@@ -626,6 +795,7 @@ def execute_request(
     - ``ErasureHeldReceipt``       -> HELD (legal hold, DEK retained; receipt verbatim)
     - ``KeyError`` + prior COMPLETED row -> COMPLETED (``already_erased``)
     - ``KeyError``, no prior completion  -> FAILED (``subject_not_found``)
+    - ``KeyError``, a row that may be one cannot be read -> FAILED (``StoredRecordError``)
     - any other exception          -> FAILED (error receipt, sanitized detail)
     """
     if record.state != STATE_PENDING:
@@ -647,9 +817,12 @@ def execute_request(
         finally:
             dek_store.close()
     except KeyError as exc:
-        prior = queue.latest_completed(
-            record.subject_id, exclude_request_id=record.request_id
-        )
+        try:
+            prior = queue.latest_completed(
+                record.subject_id, exclude_request_id=record.request_id
+            )
+        except StoredRecordError as unreadable:
+            return _finalize_failed(queue, record, type(unreadable).__name__, unreadable)
         if prior is not None:
             receipt = {
                 "kind": "already_erased",
@@ -674,52 +847,9 @@ def execute_request(
                 },
             )
             return final
-        detail = sanitize_error_detail(str(exc), record.subject_id)
-        final = queue.finalize(
-            record.request_id,
-            state=STATE_FAILED,
-            receipt={
-                "kind": "error",
-                "error_class": "subject_not_found",
-                "error_detail": detail,
-            },
-            error_class="subject_not_found",
-            error_detail=detail,
-        )
-        logger.warning(
-            "erasure_request_failed",
-            extra={
-                "event": "erasure_request_failed",
-                "request_id": final.request_id,
-                "subject_sha256_prefix": hash_prefix,
-                "error_class": "subject_not_found",
-            },
-        )
-        return final
+        return _finalize_failed(queue, record, "subject_not_found", exc)
     except Exception as exc:  # noqa: BLE001 — fail-closed: FAILED, never PENDING
-        error_class = type(exc).__name__
-        detail = sanitize_error_detail(str(exc), record.subject_id)
-        final = queue.finalize(
-            record.request_id,
-            state=STATE_FAILED,
-            receipt={
-                "kind": "error",
-                "error_class": error_class,
-                "error_detail": detail,
-            },
-            error_class=error_class,
-            error_detail=detail,
-        )
-        logger.warning(
-            "erasure_request_failed",
-            extra={
-                "event": "erasure_request_failed",
-                "request_id": final.request_id,
-                "subject_sha256_prefix": hash_prefix,
-                "error_class": error_class,
-            },
-        )
-        return final
+        return _finalize_failed(queue, record, type(exc).__name__, exc)
 
     receipt = json.loads(result.model_dump_json())
     if isinstance(result, ErasureHeldReceipt):

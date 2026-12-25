@@ -39,9 +39,9 @@ import CodeBlock from '../../components/ui/CodeBlock.astro';
 
     <section class="mt-12 max-w-3xl">
       <h2 class="text-xl font-medium text-[var(--color-text)] tracking-tight mb-4">On your machine</h2>
-      <CodeBlock code="nova replay <run-id> --mode mocked
-nova diff <run-a> <run-b>
-nova diff <run-a> <run-b> --output-format github-annotation" lang="bash" />
+      <CodeBlock code="nova replay --mode mocked <run-id>
+nova diff '<run-a>' <run-b>
+nova diff --output-format github-annotation '<run-a>' <run-b>" lang="bash" />
     </section>
   </article>
 </Layout>

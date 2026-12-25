@@ -16,6 +16,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from fastapi import Request  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve import app as serve_app  # noqa: E402
@@ -128,7 +129,8 @@ def test_stream_ends_with_resync_event_after_overflow(
     )
 
     async def _read() -> list[str]:
-        response = await endpoint(authorization=f"Bearer {TOKEN}")
+        request = Request({"type": "http", "headers": []})  # no browser session behind it
+        response = await endpoint(request, authorization=f"Bearer {TOKEN}")
         for i in range(100):
             buses[0].publish({"run_id": str(i)})
 

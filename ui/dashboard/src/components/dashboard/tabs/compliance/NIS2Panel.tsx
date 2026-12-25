@@ -4,6 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
+import { novaCommand, orPlaceholder, pathWord } from '../../../../lib/shell';
 
 // ---------- NIS2 export panel ----------
 
@@ -90,6 +91,7 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
           <button
             key={p}
             onClick={() => setPhase(p)}
+            aria-pressed={phase === p}
             className={[
               'text-[10px] px-2.5 py-1 rounded border transition-colors',
               phase === p
@@ -107,14 +109,17 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
         <button
           onClick={run}
           disabled={loading || !runId.trim() || !incidentId.trim()}
-          className="px-3 py-1 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          className="px-3 py-1 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
           {loading ? '…' : 'Export'}
         </button>
       </div>
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
-        $ nova export-nis2 {runId || '<capsule_dir>'} --output ./out/nis2.json --incident-id {incidentId || '<id>'} --phase {phase}
+        $ {novaCommand('nova export-nis2', {
+          args: [pathWord(runId)],
+          options: [['--output', './out/nis2.json'], ['--incident-id', orPlaceholder(incidentId, 'id')], ['--phase', String(phase)]],
+        })}
       </div>
 
       {error && current && (

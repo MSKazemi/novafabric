@@ -131,6 +131,25 @@ print(report.completeness)
   directory name, which is the run id), `conflicts`, `missing_logical_ids`, or
   `missing_parent_run_ids`. `unknown`: nothing is known to be absent, but you gave no expected
   set. `complete`: nothing is known to be absent and every expected operation has a usable capsule.
+- `completeness` stays one of those three words. A `complete` report also has
+  `completeness_assurance`: `verified` or `candidate-complete`. It is `None` for
+  `partial` and `unknown`, and in a report of an earlier version.
+- `verified` needs all of these, else the report reads `candidate-complete`:
+  - you pass `expected_set_trusted=True`. This is your statement that the expected ids come from a
+    source no worker can write, such as a list the driver kept. NovaFabric cannot check it;
+  - no capsule names an operation outside the expected set (`unexpected_logical_ids` is empty).
+    An id made inside a worker, as `child_invocation()` does, is not in a list the driver kept, so
+    a report over such nested calls stays a candidate;
+  - you pin a trust anchor: `signer_ca_bundle` (PEM CA certificates) or `signer_public_key` (one
+    PEM public key). Keep that file yourself; do not take it from the capsules;
+  - every capsule used, a parent of another kind included, has a seal that covers its files and
+    checks against each anchor you gave. An unsealed capsule, a seal over the manifest only, or a
+    seal made with another key is not enough.
+- Without a pin nothing is `verified`: whoever can write to the store can seal a changed capsule
+  again with a key of their own, and it still reads `valid`. A pin that fails lowers only
+  `completeness_assurance`; the capsule is still used.
+- `verified` means no more than `complete` about attempts that were never observed or did not
+  succeed, and it does not make true what a worker claimed before it was sealed.
 - `missing_parent_run_ids` lists each parent that a capsule names and that has no usable capsule in
   the set. A parent can be another kind of capsule, such as the driver's: pass its directory too.
 - An attempt that did not finish is listed in `rejected` next to the attempt that succeeded, with

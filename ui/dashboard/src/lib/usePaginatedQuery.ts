@@ -14,7 +14,7 @@
  * does not fit is cut, and because no further page is then fetched the server
  * cursor is never reused past the cut. `reset()` (or a deps change) starts over.
  *
- * A failed page keeps the items already loaded, except a refusal (HTTP 403,
+ * A failed page keeps the items already loaded, except a refusal (HTTP 401 or 403,
  * `isRefusal`) on any page: the token may no longer read this list, so the
  * items are cleared, `refusal` holds the server's reason and `error` the shared
  * refusal wording (`refusalText`). The next successful first page (`reset()` or
@@ -53,7 +53,7 @@ export interface PaginatedState<T> {
   /** True only while fetching an ADDITIONAL page (initial load uses `loading`). */
   loadingMore: boolean;
   error: string | null;
-  /** The server's reason when the last page was refused (HTTP 403); the items were cleared. */
+  /** The server's reason when the last page was refused (HTTP 401 or 403); the items were cleared. */
   refusal: string | null;
   /** Total items server-side, when reported. */
   total: number | null;

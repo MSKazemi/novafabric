@@ -1,27 +1,30 @@
 /**
  * Storage & Recovery — WORM storage, collector health, and DB recovery:
  *   nova storage inspect/validate   → object-store + S3 Object Lock checks
- *   nova db upgrade                  → alembic migration
+ *   nova db upgrade                  → command only (no API)
  *   nova rebuild-metadata-db         → disaster-recovery rebuild (gated)
  *   nova export-system-card          → sealed system/audit card
  */
 import { useEffect, useState } from 'react';
-import { api } from '../../../lib/api';
+import { api, type RebuildSource } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
-import ActionGateNote, { ActionGateNotes, useActionAvailability } from '../../ui/ActionGateNote';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import Icon from '../../ui/primitives/Icon';
 import LoadError from '../../ui/LoadError';
 import CopyButton from '../../ui/CopyButton';
 import DataTable, { type Column } from '../../ui/DataTable';
 import { downloadBlob } from '../dashboards/model';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import { DB_UPGRADE_REASON } from '../../../lib/commandOnly';
+import { CliRefRow } from './admin/helpers';
 import { collectorFreshnessText } from '../../../lib/collectorFreshness';
 import { COLLECTOR_LIMIT, OBJECT_STORE_LIMIT } from '../../../lib/metricLimits';
-
-interface ChainEntry { hash: string; run_id: string; timestamp: string; size_bytes: number }
+import { CHAIN_WRITER, chainWarnings, emptyChainText, type ChainEntry, type ManifestChain } from '../../../lib/manifestChain';
+import { novaCommand, orPlaceholder } from '../../../lib/shell';
 
 function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -52,7 +55,7 @@ function SystemCardEffects({ runId }: { runId: string }) {
 function SignedCardFiles({ runId, sealed, publicKey }: { runId: string; sealed: unknown; publicKey: string }) {
   const card = `system-card-${runId}.intoto.json`;
   const key = `system-card-${runId}.pub.pem`;
-  const verify = `nova verify-envelope ${card} --key ${key}`;
+  const verify = novaCommand('nova verify-envelope', { args: [card], options: [['--key', key]] });
   const save = (name: string, text: string) => downloadBlob(new Blob([text]), name);
   return (
     <div className="space-y-1 text-xs text-[var(--color-text-muted)]">
@@ -66,10 +69,53 @@ function SignedCardFiles({ runId, sealed, publicKey }: { runId: string; sealed: 
   );
 }
 
+/** The kinds whose bucket the command can find in the environment; `gcs` and `azure_blob` have no setting for it. */
+const COMMAND_KINDS = ['s3', 'minio', 'ceph_rgw'];
+
+/** Why there is no rebuild button here, in one sentence. */
+function noRebuildReason(source: RebuildSource | undefined): string {
+  const needs = 'The metadata rebuild needs the store that holds the chain log';
+  if (!source) return `${needs}, and this server did not say whether it can open one.`;
+  if (source.backend === 'local') return `${needs}; this server uses the in-memory local backend.`;
+  if (!source.backend) return `${needs}; NOVA_OCS_BACKEND on this server names no backend that NovaFabric knows.`;
+  return `${needs}; this server names the ${source.backend} backend, but not the settings to open it.`;
+}
+
+/** The rebuild where this server cannot do it: the reason, and the command to run where it can. */
+function RebuildByCommand({ source }: { source: RebuildSource | undefined }) {
+  const kind = COMMAND_KINDS.find((k) => k === source?.backend);
+  return (
+    <div role="note" aria-label="Metadata rebuild: not available here" className="space-y-1">
+      <p className="flex items-start gap-1.5 text-xs text-[var(--color-text-muted)]">
+        <Icon name="storage" size={14} className="mt-0.5 shrink-0" />
+        <span>{noRebuildReason(source)}</span>
+      </p>
+      <CliRefRow cmd={novaCommand('nova rebuild-metadata-db', { options: [['--backend', orPlaceholder(kind, 'kind')]] })} label="Run where the store is configured" />
+      {!kind && (
+        <p className="text-[10px] text-[var(--color-text-faint)]">
+          Replace <code className="font-mono">&lt;kind&gt;</code> with <code className="font-mono">s3</code>,{' '}
+          <code className="font-mono">minio</code> or <code className="font-mono">ceph_rgw</code>.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The store that the server's settings name: the one the chain and the rebuild read. */
+function namedStoreText({ configured, backend }: RebuildSource): string {
+  if (configured) {
+    return `The server's settings name an ${backend} store. The manifest chain and the metadata rebuild read it; its chunks and size are not counted here.`;
+  }
+  const none = 'No object store for the manifest chain or the rebuild';
+  if (backend === 'local') return `${none}: NOVA_OCS_BACKEND is unset or local.`;
+  if (!backend) return `${none}: NOVA_OCS_BACKEND names no backend that NovaFabric knows.`;
+  return `${none}: NOVA_OCS_BACKEND names ${backend}, but not the settings to open it.`;
+}
+
 export default function StorageTab() {
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.storageStats>> | null>(null);
   const [collector, setCollector] = useState<Awaited<ReturnType<typeof api.collectorStatus>> | null>(null);
-  const [chain, setChain] = useState<ChainEntry[]>([]);
+  const [chain, setChain] = useState<ManifestChain | null>(null);
   const [chainLoading, setChainLoading] = useState(true);
   const [chainError, setChainError] = useState<string | null>(null);
   const [runId, setRunId] = useUrlState('run_id', '');
@@ -84,29 +130,34 @@ export default function StorageTab() {
     setChainLoading(true);
     setChainError(null);
     api.storageManifestChain(50)
-      .then((r) => setChain(r.entries ?? []))
-      .catch((e) => setChainError(e instanceof Error ? e.message : String(e)))
+      .then(setChain)
+      .catch((e) => { setChain(null); setChainError(e instanceof Error ? e.message : String(e)); })
       .finally(() => setChainLoading(false));
   };
   useEffect(load, []);
 
   const validate = useMutation(() => api.storageValidate(), { silentSuccess: true });
   const inspect = useMutation((rid: string) => api.storageInspect(rid), { silentSuccess: true });
-  const dbUpgrade = useMutation(() => api.dbUpgrade(), { successMessage: 'DB migrated to head' });
   const systemCard = useMutation((rid: string) => api.exportSystemCard(rid), { successMessage: 'System card sealed' });
   const rebuild = useMutation(() => api.rebuildMetadataDb(), {
     successMessage: (r) => `Rebuilt — ${r.capsules_found ?? 0} capsules`,
   });
-  const upgradeGate = useActionAvailability(FEATURE_CAPABILITY.dbUpgrade);
   const rebuildGate = useActionAvailability(FEATURE_CAPABILITY.dbRebuild);
   const cardGate = useActionAvailability(FEATURE_CAPABILITY.systemCard);
 
   const chainCols: Column<ChainEntry>[] = [
-    { key: 'hash', header: 'Hash', className: 'w-44', render: (r) => <span className="font-mono text-[10px] truncate">{r.hash}</span> },
+    { key: 'hash', header: 'Hash', className: 'w-28', render: (r) => <span className="font-mono text-[10px] truncate">{r.hash}</span> },
+    { key: 'tenant', header: 'Tenant', className: 'w-28', sortValue: (r) => r.tenant ?? '', render: (r) => <span className="font-mono text-[10px] truncate">{r.tenant}</span> },
     { key: 'run_id', header: 'Run', className: 'flex-1', render: (r) => <span className="font-mono text-[10px] truncate">{r.run_id}</span> },
+    { key: 'operation', header: 'Operation', className: 'w-24', render: (r) => <span className="text-[10px]">{r.operation}</span> },
     { key: 'timestamp', header: 'Timestamp', className: 'w-44', sortValue: (r) => r.timestamp, render: (r) => <span className="text-[10px]">{r.timestamp}</span> },
-    { key: 'size_bytes', header: 'Size', className: 'w-24', align: 'right', sortValue: (r) => r.size_bytes, render: (r) => `${(r.size_bytes / 1024).toFixed(1)} KB` },
+    { key: 'size_bytes', header: 'Entry size', className: 'w-24', align: 'right', sortValue: (r) => r.size_bytes, render: (r) => `${(r.size_bytes / 1024).toFixed(1)} KB` },
   ];
+
+  // Offered only on a clear yes. The route makes its own check either way.
+  const rebuildSource = stats?.rebuild_source;
+  const canRebuild = rebuildSource?.configured === true;
+  const statsPending = !stats && !statsError;
 
   const rid = runId.trim();
   const signed = systemCard.result;
@@ -119,7 +170,7 @@ export default function StorageTab() {
       title="Storage & Recovery"
       subtitle="WORM object store, collector health, and metadata-DB recovery."
       cli={['nova storage inspect', 'nova storage validate', 'nova db upgrade', 'nova rebuild-metadata-db', 'nova export-system-card']}
-      help="WORM stats and the manifest chain are read-only. Destructive recovery (rebuild-metadata-db, db upgrade) is confirmation-gated per the safe-mutations policy."
+      help="WORM stats and the manifest chain are read-only. The metadata DB rebuild is confirmation-gated per the safe-mutations policy; schema upgrades run from the command line only."
       actions={<ActionButton onClick={load} variant="ghost" size="sm">Refresh</ActionButton>}
     >
       {/* Storage stats */}
@@ -130,13 +181,19 @@ export default function StorageTab() {
         ) : !stats ? (
           <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
         ) : stats.configured !== false ? (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-            <Stat label="Backend" value={stats.backend_type || '—'} />
-            <Stat label="Chunks" value={stats.total_chunks ?? '—'} />
-            <p className="col-span-full text-[11px] text-[var(--color-text-faint)]">{OBJECT_STORE_LIMIT}</p>
-          </div>
+          <>
+            <h4 className="text-[11px] text-[var(--color-text-muted)]">Local folder store</h4>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+              <Stat label="Backend" value={stats.backend_type || '—'} />
+              <Stat label="Chunks" value={stats.total_chunks ?? '—'} />
+              <p className="col-span-full text-[11px] text-[var(--color-text-faint)]">{OBJECT_STORE_LIMIT}</p>
+            </div>
+          </>
         ) : (
-          <p className="text-xs text-[var(--color-text-faint)]">Object store not configured.</p>
+          <p className="text-xs text-[var(--color-text-faint)]">Local folder store: not configured.</p>
+        )}
+        {rebuildSource && (
+          <p data-testid="object-store-source" className="text-xs text-[var(--color-text-muted)]">{namedStoreText(rebuildSource)}</p>
         )}
         <div className="flex flex-wrap items-end gap-2 pt-1">
           <ActionButton onClick={() => validate.run()} pending={validate.pending}>Validate WORM setup</ActionButton>
@@ -177,16 +234,33 @@ export default function StorageTab() {
       {/* Manifest chain */}
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Manifest chain</h3>
-        <DataTable
-          columns={chainCols}
-          rows={chain}
-          rowKey={(r) => r.hash}
-          loading={chainLoading}
-          error={chainError}
-          onRetry={load}
-          maxHeight={260}
-          minWidth={720}
-        />
+        <p className="text-[11px] text-[var(--color-text-faint)]">{CHAIN_WRITER}</p>
+        {chain?.available === false ? (
+          <div className="space-y-1">
+            <p className="text-xs text-[var(--color-text-muted)]">{emptyChainText(chain)}</p>
+            {chain.command && <CliRefRow cmd={chain.command} label="Run where the store is configured" />}
+          </div>
+        ) : (
+          <>
+            <p className="text-[11px] text-[var(--color-text-faint)]">
+              The newest record of each chain (one per tenant and run). The links between records are not checked here.
+            </p>
+            {!!chain?.entries.length && chainWarnings(chain).map((warning) => (
+              <p key={warning} className="text-xs text-[var(--color-status-pending)]">{warning}</p>
+            ))}
+            <DataTable
+              columns={chainCols}
+              rows={chain?.entries ?? []}
+              rowKey={(r) => `${r.tenant}/${r.run_id}`}
+              loading={chainLoading}
+              error={chainError ?? (chain?.error ? `Manifest chain unknown: ${chain.error}.` : null)}
+              empty={chain ? <p className="text-xs text-[var(--color-text-faint)]">{emptyChainText(chain)}</p> : undefined}
+              onRetry={load}
+              maxHeight={260}
+              minWidth={820}
+            />
+          </>
+        )}
       </section>
 
       {/* Per-run inspect + system card */}
@@ -225,23 +299,20 @@ export default function StorageTab() {
       {/* Recovery — gated */}
       <section className="rounded border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] p-4 space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-status-failure)] uppercase tracking-wider">Recovery (destructive)</h3>
-        <p className="text-[10px] text-[var(--color-text-faint)]">Global-scope operations. Confirmation required.</p>
-        <div className="flex flex-wrap items-center gap-2">
-          <ActionButton
-            onClick={() => dbUpgrade.run()}
-            pending={dbUpgrade.pending}
-            disabled={!upgradeGate.enabled}
-            variant="danger"
-            confirm={{ title: 'Run DB migration?', body: 'Applies alembic migrations to the active metadata backend.', confirmLabel: 'Upgrade', tone: 'danger' }}
-          >
-            DB upgrade → head
-          </ActionButton>
+        <p className="text-[10px] text-[var(--color-text-faint)]">
+          Global-scope operations.{canRebuild && ' Confirmation required.'}
+        </p>
+        {statsPending && (
+          <p className="text-xs text-[var(--color-text-faint)]">Checking whether this server can rebuild the metadata DB…</p>
+        )}
+        {!statsPending && !canRebuild && <RebuildByCommand source={rebuildSource} />}
+        {canRebuild && <div className="flex flex-wrap items-center gap-2">
           <ActionButton
             onClick={() => rebuild.run()}
             pending={rebuild.pending}
             disabled={!rebuildGate.enabled}
             variant="danger"
-            confirm={{ title: 'Rebuild metadata DB?', body: 'Replays the manifest chain log to reconstruct the metadata DB. Global scope; can take minutes.', confirmLabel: 'Rebuild', tone: 'danger' }}
+            confirm={{ title: 'Rebuild metadata DB?', body: `Reads the manifest chain log from the server's ${rebuildSource.backend} store and replays it into the file exports/nova-metadata-rebuild.db under the server's NOVAFABRIC_HOME. The live database is not replaced. Global scope; can take minutes.`, confirmLabel: 'Rebuild', tone: 'danger' }}
           >
             Rebuild metadata DB
           </ActionButton>
@@ -250,8 +321,16 @@ export default function StorageTab() {
               {rebuild.result.capsules_found} capsules in {rebuild.result.time_to_replay_seconds?.toFixed(1)}s
             </span>
           )}
-        </div>
-        <ActionGateNotes gates={[upgradeGate, rebuildGate]} />
+        </div>}
+        {rebuild.result?.target_db && (
+          <p className="text-[10px] text-[var(--color-text-muted)] [overflow-wrap:anywhere]">
+            Rebuild written to <code className="font-mono">{rebuild.result.target_db}</code>. The live database is not replaced.
+          </p>
+        )}
+        {canRebuild && <ActionGateNote availability={rebuildGate} />}
+        {/* `POST /api/db/upgrade` always answers 501, so the command stands in for a button. */}
+        <p className="text-[10px] text-[var(--color-text-faint)]">{DB_UPGRADE_REASON}</p>
+        <CliRefRow cmd="nova db upgrade" label="Run on the server host" />
       </section>
     </TabShell>
   );

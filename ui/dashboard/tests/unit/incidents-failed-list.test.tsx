@@ -61,7 +61,8 @@ describe('IncidentsTab failed list', () => {
     render(<IncidentsTab onCountChange={onCountChange} />);
     expect(await screen.findByText('Error: database is locked')).toBeTruthy();
     expect(screen.queryByText('No incidents recorded.')).toBeNull();
-    expect(onCountChange).not.toHaveBeenCalled();
+    // No count, not a count of zero: the sidebar shows no badge.
+    expect(onCountChange.mock.calls).toEqual([[undefined]]);
   });
 
   it('an ok:false answer without an error text still says it failed', async () => {

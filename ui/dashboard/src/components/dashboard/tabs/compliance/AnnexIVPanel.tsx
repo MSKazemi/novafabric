@@ -4,6 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
+import { novaCommand, orPlaceholder, pathWord } from '../../../../lib/shell';
 
 // ---------- Annex IV export panel ----------
 
@@ -85,12 +86,15 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
 
       <div className="flex gap-2">
         <div className="flex-1 font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
-          $ nova export-annex-iv {runId || '<capsule_dir>'} --output-dir ./out --deployment-id {deploymentId || '<id>'}
+          $ {novaCommand('nova export-annex-iv', {
+            args: [pathWord(runId)],
+            options: [['--output-dir', './out'], ['--deployment-id', orPlaceholder(deploymentId, 'id')]],
+          })}
         </div>
         <button
           onClick={run}
           disabled={loading || !runId.trim() || !deploymentId.trim()}
-          className="px-3 py-1 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+          className="px-3 py-1 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
         >
           {loading ? '…' : 'Export'}
         </button>

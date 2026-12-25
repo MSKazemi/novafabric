@@ -19,32 +19,30 @@ import { incidentTriage } from '../triage/triageModel';
 import IncidentOpenForm from '../incidents/IncidentOpenForm';
 import { transitionPreview, type IncidentTarget } from '../incidents/transitionPreview';
 import { INCIDENTS_QUERY, incidentWindow } from '../incidents/incidentWindow';
+import { countdown } from '../incidents/countdown';
+import StateBadge, { DataStateBadge } from '../triage/StateBadge';
+import { filingState, incidentState } from '../triage/recordState';
+import { isRefusal, refusalText } from '../../../lib/freshness';
 import { ActionGateNotes, useActionAvailability } from '../../ui/ActionGateNote';
+import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 const NEXT_STATUS: Record<string, IncidentTarget | null> = { open: 'reported', reported: 'closed', closed: null };
 
-/** Human countdown from now to an ISO deadline. */
-function countdown(deadlineIso: string, nowMs: number): { text: string; overdue: boolean } {
-  const secs = (new Date(deadlineIso).getTime() - nowMs) / 1000;
-  const overdue = secs < 0;
-  const a = Math.abs(secs);
-  const d = Math.floor(a / 86400);
-  const h = Math.floor((a % 86400) / 3600);
-  const m = Math.floor((a % 3600) / 60);
-  const text = d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
-  return { text: overdue ? `${text} overdue` : text, overdue };
-}
-
 function sevColor(sev: string): string {
   return sev === 'critical' || sev === 'high' ? 'var(--color-status-failure)'
-    : sev === 'medium' ? 'var(--color-accent)' : 'var(--color-text-muted)';
+    : sev === 'medium' ? 'var(--color-status-warning)' : 'var(--color-text-muted)';
 }
 
-export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: number) => void }) {
+/** `onCountChange(undefined)` withdraws the open count: the last read did not establish one. */
+export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: number | undefined) => void }) {
   const [incidents, setIncidents] = useState<IncidentView[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Why the last read failed; cleared only by a read that succeeds, so kept rows stay marked stale.
+  const [failure, setFailure] = useState<string | null>(null);
+  // True unless the server said the list it returned is all of it.
+  const [incomplete, setIncomplete] = useState(false);
   // Set only when the server returned the newest incidents and not all of them.
   const [total, setTotal] = useState<number | null>(null);
   // What the last successful read covered; null until one answered.
@@ -61,36 +59,105 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
 
   // `?incident=<id>` (the command palette) opens that incident's triage panel once it is listed.
   const [incidentParam, setIncidentParam] = useUrlState('incident', '');
+  // The record of one incident by its id (`nova incident status <id>`): from the loaded rows,
+  // or read from the server when the list does not hold it (the list is the newest only).
+  const [idField, setIdField] = useState('');
+  const [openFailure, setOpenFailure] = useState<string | null>(null);
+  // The number of the newest id asked for: the answer for an older one is dropped.
+  const asked = useRef(0);
+  const openById = useCallback((raw: string, listed: readonly IncidentView[]) => {
+    const id = raw.trim();
+    if (!id) return;
+    const mine = ++asked.current;
+    setOpenFailure(null);
+    const row = listed.find((i) => i.id === id);
+    if (row) {
+      setTriage(row);
+      return;
+    }
+    api.incidentGet(id)
+      .then((r) => {
+        if (mine !== asked.current) return;
+        if (r.ok && r.incident) setTriage(r.incident);
+        // The server answers an unknown id with HTTP 200 and ok:false: that is not an empty record.
+        else setOpenFailure(`No incident was opened for the id ${id}: ${r.error || 'the server did not return it'}.`);
+      })
+      .catch((e: unknown) => {
+        if (mine !== asked.current) return;
+        const message = e instanceof Error ? e.message : String(e);
+        setOpenFailure(
+          isRefusal(e)
+            ? `This token may not read incident ${id} (${message}).`
+            : `Incident ${id} could not be read: ${message}.`,
+        );
+      });
+  }, []);
+  // `?incident=<id>` waits for the first read of the list, so a listed incident needs no second request.
+  const [listRead, setListRead] = useState(false);
   useEffect(() => {
-    const asked = incidents.find((i) => i.id === incidentParam);
-    if (!asked) return;
-    setTriage(asked);
+    if (!incidentParam || !listRead) return;
+    openById(incidentParam, incidents);
     setIncidentParam('');
-  }, [incidents, incidentParam, setIncidentParam]);
+  }, [incidents, incidentParam, listRead, openById, setIncidentParam]);
 
+  // Only the newest read may update state: an older answer must not clear the stale mark of a
+  // newer failure, or bring back rows a newer refusal removed.
+  const attempt = useRef(0);
   const load = useCallback(() => {
+    const mine = ++attempt.current;
     setLoading(true);
-    setError(null);
     api.incidentList()
       .then((r) => {
+        if (mine !== attempt.current) return;
         // The server answers a failed store read with HTTP 200, ok:false and an empty
         // list: that is not "No incidents recorded", and not 0 open in the sidebar.
         if (r.ok === false) {
-          setError(r.error || 'the server reported a failure listing incidents');
+          setFailure(r.error || 'the server reported a failure listing incidents');
+          onCountChange?.(undefined);
           return;
         }
         const list = r.incidents ?? [];
+        setFailure(null);
         setIncidents(list);
         // Older incidents past the server's cap are not returned: say so.
         const page = r as { total?: unknown; truncated?: unknown };
         setTotal(page.truncated === true && typeof page.total === 'number' ? page.total : null);
         setCovers(incidentWindow(list, page, Date.now()));
+        setIncomplete(page.truncated !== false);
         onCountChange?.(list.filter((i) => i.status !== 'closed').length);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setLoading(false));
+      .catch((e) => {
+        if (mine !== attempt.current) return;
+        onCountChange?.(undefined);
+        const message = e instanceof Error ? e.message : String(e);
+        // A refusal (403): what was shown before may no longer be read, so it goes.
+        if (isRefusal(e)) {
+          setIncidents([]);
+          setTriage(null);
+          setCovers(null);
+          setTotal(null);
+          setConfirming(null);
+          setFailure(refusalText(message, 'incidents'));
+        } else {
+          setFailure(message);
+        }
+      })
+      .finally(() => {
+        if (mine !== attempt.current) return;
+        setLoading(false);
+        setListRead(true);
+      });
   }, [onCountChange]);
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+    // An answer that arrives after the tab is gone is dropped too.
+    return () => { attempt.current++; };
+  }, [load]);
+
+  // A failed refresh keeps the rows it has, marked stale. With no row to keep it is an error,
+  // never an empty list.
+  const stale = failure !== null && incidents.length > 0;
+  const error = incidents.length === 0 && !loading ? failure : null;
 
   // Live clock: re-render the countdowns every 30s.
   useEffect(() => {
@@ -140,8 +207,13 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
       ) },
     { key: 'severity', header: 'Severity', className: 'w-20',
       render: (r) => <span className="text-[10px] uppercase font-mono" style={{ color: sevColor(r.severity) }}>{r.severity}</span> },
-    { key: 'status', header: 'Status', className: 'w-20', sortValue: (r) => r.status,
-      render: (r) => <span className="text-[10px] uppercase font-mono text-[var(--color-text-muted)]">{r.status}</span> },
+    { key: 'status', header: 'Status', className: 'w-40', sortValue: (r) => r.status,
+      render: (r) => (
+        <span className="inline-flex items-center gap-1.5">
+          <StateBadge state={stale ? 'stale' : incidentState(r.status)} />
+          <span className="text-[10px] uppercase font-mono text-[var(--color-text-muted)]">{r.status}</span>
+        </span>
+      ) },
     { key: 'deadline', header: 'Art.73 deadline', className: 'w-48', sortValue: (r) => r.nearest_deadline ?? '',
       render: (r) => {
         if (!r.nearest_deadline) return <span className="text-[10px] text-[var(--color-text-faint)]">—</span>;
@@ -150,9 +222,11 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
         // pending (status=open). Once reported/closed the obligation is no
         // longer an action item — show a static "filed" marker, not a ticker.
         if (r.status !== 'open') {
+          const filing = filingState(r);
           return (
-            <span className="text-[10px] font-mono text-[var(--color-text-faint)]">
-              ✓ filed<span className="ml-1">{obligation}</span>
+            <span data-testid="incident-filing" className="text-[10px] font-mono text-[var(--color-text-faint)]">
+              {filing === 'filed' ? '✓ filed' : filing === 'not-marked' ? 'not marked reported' : 'filing unknown'}
+              <span className="ml-1">{obligation}</span>
             </span>
           );
         }
@@ -164,14 +238,14 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           </span>
         );
       } },
-  ], [now]);
+  ], [now, stale]);
 
   return (
     <TabShell
       title="Incidents"
       subtitle="EU AI Act Art. 73 serious-incident records with a live reporting-deadline clock."
       cli={['nova incident open', 'nova incident list', 'nova incident status', 'nova incident export']}
-      help="The clock anchors to awareness (or occurrence). Deadlines: 15 days standard (Art.73(2)), 10 days for death (73(4)), 2 days for widespread/critical-infra (73(3)). Operational aid, not legal advice. A status change (→ reported, → closed) is previewed and confirmed first, and cannot be undone. Triage (per row, experimental) opens a read-only panel: linked runs, a timeline, and copyable next commands; it runs nothing."
+      help="The clock anchors to awareness (or occurrence). Deadlines: 15 days standard (Art.73(2)), 10 days for death (73(4)), 2 days for widespread/critical-infra (73(3)). Operational aid, not legal advice. Each row reads active (open or reported), closed, or unknown; closed does not say the problem was resolved. Rows kept after a failed refresh read stale, and a list the server did not return in full is marked incomplete. A status change (→ reported, → closed) is previewed and confirmed first, and cannot be undone. Triage (per row, experimental) opens a read-only panel: linked runs, a timeline, and copyable next commands; it runs nothing."
       actions={
         <>
           <ActionButton onClick={load} variant="ghost" size="sm">Refresh</ActionButton>
@@ -201,15 +275,62 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
         </p>
       )}
 
+      {covers !== null && !error && (
+        <div
+          data-testid="incident-data-state"
+          className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--color-text-muted)]"
+        >
+          {stale && <DataStateBadge state="stale" />}
+          {incomplete && <DataStateBadge state="incomplete" />}
+          <span>Active means open or reported. Closed does not say the problem was resolved.</span>
+        </div>
+      )}
+
+      {stale && (
+        <LoadError
+          stale
+          what="incidents"
+          error={failure}
+          note="The rows below are from an earlier read and are not current."
+          onRetry={load}
+        />
+      )}
+
       {!error && !loading && total !== null && (
         <p className="text-xs text-[var(--color-text-faint)]">
           Showing the newest {incidents.length} of {total} incidents; the open count covers only these.
         </p>
       )}
 
-      {!error && !loading && incidentParam && !incidents.some((i) => i.id === incidentParam) && (
-        <p role="status" className="text-xs text-[var(--color-status-failure)]">
-          Incident <code className="font-mono break-all">{incidentParam}</code> is not in this list. Refresh to read it again.
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          openById(idField, incidents);
+        }}
+      >
+        <div>
+          <label htmlFor="incident-id-field" className="block text-[11px] font-medium text-[var(--color-text-muted)] mb-1">
+            Incident id
+          </label>
+          <input
+            id="incident-id-field"
+            value={idField}
+            onChange={(e) => setIdField(e.target.value)}
+            placeholder="inc-0123abcd4567"
+            aria-describedby="incident-id-hint"
+            className={`${FIELD_EDGE} w-64 max-w-full rounded bg-[var(--color-bg-raised)] px-2 py-1.5 text-xs font-mono text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] focus:outline-none`}
+          />
+        </div>
+        <Button type="submit" size="sm" disabled={idField.trim() === ''}>Open record</Button>
+        <p id="incident-id-hint" className="basis-full text-[11px] text-[var(--color-text-faint)]">
+          Opens the full record and every reporting deadline of one incident, also one that is not in the list below.
+        </p>
+      </form>
+
+      {openFailure && (
+        <p role="alert" data-testid="incident-open-failure" className="text-xs text-[var(--color-status-failure)] break-words">
+          {openFailure}
         </p>
       )}
 
@@ -228,7 +349,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
         error={error}
         onRetry={load}
         empty={<EmptyState message="No incidents recorded." cliCommand="nova incident open --title …" />}
-        minWidth={880}
+        minWidth={960}
         rowActionsClassName="w-60"
         rowActions={(r) => {
           const next = NEXT_STATUS[r.status];

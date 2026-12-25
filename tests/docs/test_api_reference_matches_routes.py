@@ -84,7 +84,8 @@ def mounted(tmp_path_factory: pytest.TempPathFactory) -> set[tuple[str, str]]:
     """Every route ``nova serve`` can mount, across the flags that change the set.
 
     ``static_mounted_by_caller=False`` with no static dir registers the ``GET /``
-    placeholder; ``topology_enabled`` adds the ``--topology`` routes; the TV-5
+    placeholder; ``topology_enabled`` adds the ``--topology`` routes and
+    ``console_read_enabled`` the ``--console-read`` ones; the TV-5
     router is built and passed in exactly as ``cli/serve.py`` does for
     ``--tv5``/``--topology``.
     """
@@ -107,6 +108,7 @@ def mounted(tmp_path_factory: pytest.TempPathFactory) -> set[tuple[str, str]]:
                 static_dir=None,
                 static_mounted_by_caller=False,
                 topology_enabled=topology,
+                console_read_enabled=topology,
                 extra_routers=extra,
             )
             pairs |= _route_pairs(app)

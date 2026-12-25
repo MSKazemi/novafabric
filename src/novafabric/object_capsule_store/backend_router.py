@@ -187,7 +187,28 @@ class BackendNotConfiguredError(ValueError):
     """A setting that this object-store backend needs is missing."""
 
 
-def _settings_from_environment(backend: str) -> dict[str, Any]:
+def _missing_s3_settings(backend: str) -> list[str]:
+    """The ``NOVA_S3_*`` settings that an S3-family *backend* needs and that are not set."""
+    needed = ["NOVA_S3_BUCKET"] if backend == "s3" else ["NOVA_S3_BUCKET", "NOVA_S3_ENDPOINT_URL"]
+    return [name for name in needed if not os.environ.get(name)]
+
+
+def rebuild_source_from_environment() -> tuple[str | None, bool]:
+    """The backend kind a rebuild uses by default here, and whether its settings are there.
+
+    Opens no store and builds no client. The kind is ``None`` for a ``NOVA_OCS_BACKEND``
+    that names no known backend: its text can be anything, so callers must not repeat it.
+    Only the S3 family can be configured from the environment today.
+    """
+    backend = os.environ.get("NOVA_OCS_BACKEND") or "local"
+    if backend not in _BACKENDS:
+        return None, False
+    return backend, backend in _S3_FAMILY and not _missing_s3_settings(backend)
+
+
+def _settings_from_environment(
+    backend: str, client_options: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Constructor arguments for *backend* from the ``NOVA_S3_*`` settings.
 
     Raises:
@@ -202,22 +223,23 @@ def _settings_from_environment(backend: str) -> dict[str, Any]:
         )
     if backend not in _S3_FAMILY:
         return {}
-    needed = ["NOVA_S3_BUCKET"] if backend == "s3" else ["NOVA_S3_BUCKET", "NOVA_S3_ENDPOINT_URL"]
-    missing = [name for name in needed if not os.environ.get(name)]
+    missing = _missing_s3_settings(backend)
     if missing:
         raise BackendNotConfiguredError(f"the {backend} backend needs {' and '.join(missing)}")
     from novafabric.storage.nova_object_store import NovaObjectStore
 
     # Same endpoint and credentials as the `nova storage` commands. botocore waits 60 s for
     # each attempt to connect; the number of attempts is unchanged.
-    store = NovaObjectStore(client_options={"connect_timeout": 10})
+    store = NovaObjectStore(client_options={"connect_timeout": 10, **(client_options or {})})
     settings: dict[str, Any] = {"bucket": store.bucket, "client": store._get_client()}
     if backend != "s3":
         settings["endpoint_url"] = store.endpoint_url
     return settings
 
 
-def make_adapter(backend: str, **kwargs: Any) -> WormAdapter:
+def make_adapter(
+    backend: str, *, client_options: dict[str, Any] | None = None, **kwargs: Any
+) -> WormAdapter:
     """Factory that returns the correct ``WormAdapter`` for *backend*.
 
     When envelope encryption is opted in via ``NOVA_OBJECT_STORE_ENCRYPTION=1``
@@ -229,6 +251,9 @@ def make_adapter(backend: str, **kwargs: Any) -> WormAdapter:
         backend: One of ``"s3"``, ``"minio"``, ``"ceph_rgw"``, ``"azure_blob"``,
                  ``"gcs"`` (per-object retention, ``worm-gcs`` extra),
                  ``"local"`` (in-memory, test-only).
+        client_options: ``botocore.config.Config`` arguments (timeouts, retries) for
+                  a caller that must not wait as long as a writer does. Used only when
+                  the S3 family is configured from the environment.
         **kwargs: Forwarded to the adapter constructor. Without any, the S3 family
                   (``s3``, ``minio``, ``ceph_rgw``) is configured from ``NOVA_S3_BUCKET``,
                   ``NOVA_S3_ENDPOINT_URL``, ``NOVA_S3_ACCESS_KEY`` and
@@ -244,7 +269,7 @@ def make_adapter(backend: str, **kwargs: Any) -> WormAdapter:
         BackendNotConfiguredError: no arguments, and a setting it needs is missing.
     """
     if not kwargs:
-        kwargs = _settings_from_environment(backend)
+        kwargs = _settings_from_environment(backend, client_options)
     adapter: WormAdapter
     if backend == "s3":
         from novafabric.object_capsule_store.worm.s3 import S3WormAdapter

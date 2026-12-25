@@ -1,0 +1,9 @@
+{
+  "json": "nova verify --json {artifact}",
+  "caBundle": "nova verify --json --ca-bundle '<ca-bundle.pem>' {artifact}",
+  "tsaBundle": "nova verify --json --tsa-ca-bundle '<tsa-ca.pem>' {artifact}",
+  "sealConfig": "nova verify --json --seal-config '<sealer-novaseal.yaml>' {artifact}",
+  "strict": "nova verify --strict --ca-bundle '<ca-bundle.pem>' --tsa-ca-bundle '<tsa-ca.pem>' {artifact}",
+  "validateCommand": "nova validate {artifact}",
+  "bundleVerifyCommand": "nova verify {artifact}"
+}

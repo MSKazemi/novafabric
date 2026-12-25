@@ -6,6 +6,7 @@
  */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../../../lib/api';
+import { isRefusal } from '../../../../lib/freshness';
 import type { EvalHistoryEntry } from '../../EvalSparkline';
 
 export interface SparklineHistoryState {
@@ -36,7 +37,8 @@ export function useSparklineHistory(): SparklineHistoryState {
         setSparklineErrors(({ [assetId]: _cleared, ...rest }) => rest);
       })
       .catch((e: unknown) => {
-        // An earlier history stays on screen, marked by the error beside it.
+        // An earlier history stays on screen, marked by the error beside it; a refused read removes it.
+        if (isRefusal(e)) setSparklineHistory(({ [assetId]: _refused, ...rest }) => rest);
         setSparklineErrors((prev) => ({ ...prev, [assetId]: e instanceof Error ? e.message : String(e) }));
       });
   }, []);

@@ -59,6 +59,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterator
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
@@ -381,6 +382,9 @@ class EncryptingAdapter(WormAdapter):
 
     def iter_objects(self, prefix: str) -> Iterator[str]:
         yield from self._inner.iter_objects(prefix)
+
+    def iter_objects_with_time(self, prefix: str) -> Iterator[tuple[str, datetime | None]]:
+        yield from self._inner.iter_objects_with_time(prefix)
 
     def delete_object(self, key: str) -> None:
         """Delegate deletion — WORM-locked objects still raise (FR-07, FR-09)."""

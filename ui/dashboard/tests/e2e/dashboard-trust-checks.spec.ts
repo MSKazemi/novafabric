@@ -47,7 +47,7 @@ test('Integrity lists every nova verify check, and a self-asserted signer is not
   await expect(page.getByRole('article', { name: 'Signature (DSSE ECDSA P-256)' })).toContainText('Passed');
   const signer = page.getByRole('article', { name: 'Signer identity (CA trust anchor)' });
   await expect(signer).toContainText('Not established');
-  await expect(signer).toContainText(`nova verify --json --ca-bundle <ca-bundle.pem> /capsules/${RUN}`);
+  await expect(signer).toContainText(`nova verify --json --ca-bundle '<ca-bundle.pem>' /capsules/${RUN}`);
   await expect(page.getByRole('article', { name: 'Trusted time (TSA trust anchor)' })).toContainText('Not applicable');
   await expect(page.getByTestId('trust-verdict')).toContainText('Partially established');
   await expect(page.getByTestId('trust-verdict')).not.toContainText('Every check passed');

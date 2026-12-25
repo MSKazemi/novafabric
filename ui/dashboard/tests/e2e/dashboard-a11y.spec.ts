@@ -64,6 +64,34 @@ for (const width of WIDTHS) {
   }
 }
 
+// The cascade of tokens.css as a browser resolves it: a saved accent wins over the default in every
+// theme, and brings its own text colour for a tint of the accent.
+test('appearance: indigo without a choice, and a saved green accent stays green', async ({ page }) => {
+  await mockApi(page);
+  await gotoDashboard(page);
+  const accents = () => page.evaluate(() => {
+    const css = getComputedStyle(document.documentElement);
+    return ['', '-on-tint'].map((t) => css.getPropertyValue(`--color-accent${t}`).trim());
+  });
+  const read = async (theme: string | null, scheme: 'light' | 'dark', accent: string | null) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.evaluate(([t, a]) => {
+      for (const [k, v] of [['theme', t], ['accent', a]]) {
+        if (v) localStorage.setItem(`novafabric.${k}`, v); else localStorage.removeItem(`novafabric.${k}`);
+      }
+    }, [theme, accent]);
+    await page.reload();
+    return accents();
+  };
+  // [saved theme, system theme]: the explicit light theme, the automatic one, the explicit dark one.
+  for (const [theme, scheme] of [['light', 'dark'], [null, 'light']] as const) {
+    expect(await read(theme, scheme, null)).toEqual(['#4f46e5', '#4338ca']);
+    expect(await read(theme, scheme, 'green')).toEqual(['#2e6714', '#2e6714']);
+  }
+  expect(await read('dark', 'light', null)).toEqual(['#818cf8', '#818cf8']);
+  expect(await read('dark', 'light', 'green')).toEqual(['#c4f0a8', '#c4f0a8']);
+});
+
 // The views whose panels only show with data in them: axe found skipped headings, scroll
 // areas without keyboard access and an unnamed table column there, not on the views above.
 // The tabs and the open run are separate tests, so that neither comes near the time limit.
@@ -357,6 +385,63 @@ test('forced colors: the support handoff keeps visible control borders (#312)', 
   expect(border.width).toBeGreaterThan(0);
   await page.waitForLoadState('networkidle');
   expect(await seriousViolations(page)).toEqual([]);
+});
+
+/**
+ * The one sign of "selected" (global.css), as a browser draws it: a bar on every control whose ARIA
+ * state says it is selected, inside that control. That each such control has the state is checked
+ * in tests/unit/selected-state.test.ts.
+ */
+const SELECTED = ["[aria-pressed='true']", "[aria-current='true']", "[aria-current='page']",
+  "[role='radio'][aria-checked='true']", "[role='tab'][aria-selected='true']", "[role='option'][aria-selected='true']"].join(', ');
+
+const selectedBars = (page: Page) => page.locator(SELECTED).evaluateAll((els) => els.filter((el) => el.getClientRects().length > 0).map((el) => {
+  const s = getComputedStyle(el, '::after');
+  const probe = document.body.appendChild(document.createElement('i'));
+  probe.style.color = 'Highlight';
+  const system = getComputedStyle(probe).color;
+  probe.remove();
+  return {
+    name: el.getAttribute('aria-label') ?? el.textContent?.trim().slice(0, 40), content: s.content, position: s.position,
+    line: s.borderBottomStyle, thick: parseFloat(s.borderBottomWidth), wide: parseFloat(s.width),
+    fits: parseFloat(s.width) <= el.getBoundingClientRect().width, system: s.borderBottomColor === system,
+  };
+}));
+
+for (const forced of [false, true]) {
+  test(`selected controls show the same bar${forced ? ', in forced colors too' : ''}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    if (forced) await page.emulateMedia({ forcedColors: 'active' });
+    await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES, ...capsuleRoutes('run-001') });
+    // At least so many on each view: the sidebar's own, and the ones of the view.
+    for (const [query, least] of [['tab=registry', 2], ['tab=reports', 2], ['tab=runs&run=run-001', 5], ['tab=runs&run=run-001&view=trace', 5], ['tab=analytics', 2]] as const) {
+      await gotoDashboard(page, query);
+      await expect.poll(async () => (await selectedBars(page)).length, query).toBeGreaterThanOrEqual(least);
+      for (const bar of await selectedBars(page)) {
+        expect(bar, `${query}: ${bar.name}`).toMatchObject({ content: '""', position: 'absolute', line: 'solid', fits: true });
+        expect(bar.thick, `${query}: ${bar.name}`).toBeGreaterThanOrEqual(forced ? 3 : 2);
+        expect(bar.wide, `${query}: ${bar.name}`).toBeGreaterThan(4);
+        if (forced) expect(bar.system, `${query}: ${bar.name} takes the system's highlight colour`).toBe(true);
+      }
+    }
+  });
+}
+
+test('selecting a control moves nothing', async ({ page }) => {
+  await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES });
+  await gotoDashboard(page, 'tab=analytics');
+  const ranges = page.getByRole('button', { name: /^\d+d$/ });
+  const boxes = () => ranges.evaluateAll((els) => els.map((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x, y, width, height];
+  }));
+  await expect(ranges.first()).toBeVisible();
+  const before = await boxes();
+  const next = ranges.and(page.locator('[aria-pressed="false"]')).first();
+  const name = (await next.textContent())!.trim();
+  await next.click();
+  await expect(page.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
+  expect(await boxes()).toEqual(before);
 });
 
 test('support handoff: opened from the keyboard, takes focus, Escape returns it to the trigger (#312)', async ({ page }, testInfo) => {

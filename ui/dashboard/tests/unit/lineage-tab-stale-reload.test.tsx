@@ -48,7 +48,7 @@ describe('LineageTab reload failure', () => {
     edges.mockResolvedValue(page(2));
     render(<LineageTab refreshTick={0} />);
     expect(await screen.findByTestId('explorer')).toHaveTextContent('2');
-    expect(screen.queryByText(/Reload failed/)).toBeNull();
+    expect(screen.queryByText(/^Stale:/)).toBeNull();
   });
 
   it('says the edges are stale when a reload for a new limit fails', async () => {
@@ -57,9 +57,9 @@ describe('LineageTab reload failure', () => {
     await screen.findByTestId('explorer');
     fireEvent.change(screen.getByDisplayValue('100'), { target: { value: '500' } });
     await waitFor(() => expect(edges).toHaveBeenLastCalledWith(500));
-    const warning = await screen.findByText(/Reload failed \(502 Bad Gateway\)/);
-    expect(warning).toHaveAttribute('role', 'alert');
-    expect(warning.textContent).toContain('2 edges');
+    const warning = await screen.findByRole('alert');
+    expect(warning).toHaveTextContent(/Stale: could not refresh the lineage edges.*502 Bad Gateway/);
+    expect(warning).toHaveTextContent('2 edges');
     // The last edges stay visible under the warning.
     expect(screen.getByTestId('explorer')).toHaveTextContent('2');
   });
@@ -72,9 +72,9 @@ describe('LineageTab reload failure', () => {
     render(<LineageTab refreshTick={0} />);
     await screen.findByTestId('explorer');
     fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
-    await screen.findByText(/Reload failed \(boom\)/);
+    await screen.findByText(/^Stale:/);
     fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
-    await waitFor(() => expect(screen.queryByText(/Reload failed/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/^Stale:/)).toBeNull());
   });
 
   it('a first load that fails shows the error box, not an empty explorer', async () => {

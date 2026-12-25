@@ -71,6 +71,10 @@ PERSONAL = re.compile(
     r"/home/mohsen\b|(?:~|\$HOME|\$\{HOME\})/scratch/|(?<=[=:] )mohsen$|(?<=[=:] )mohsen(?=\s)"
 )
 
+#: One of these is in every match of PERSONAL. A file with none of them is not searched:
+#: the pattern's alternatives stop ``re`` from skipping ahead by itself.
+PERSONAL_NEEDLES = ("mohsen", "/scratch/")
+
 #: This file matches its own pattern; see the docstring.
 SELF = "tests/docs/test_no_personal_machine_data_in_public_tree.py"
 
@@ -80,6 +84,16 @@ SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".pdf", ".woff
 
 def _public_files() -> list[str]:
     return [p for p in tracked_paths(REPO) if not p.endswith(SKIP_SUFFIXES)]
+
+
+def _leaks(text: str) -> list[str]:
+    """``line  match`` for every leak in *text*."""
+    if not any(needle in text for needle in PERSONAL_NEEDLES):
+        return []
+    return [
+        f"{text.count(chr(10), 0, match.start()) + 1}  {match.group(0)}"
+        for match in PERSONAL.finditer(text)
+    ]
 
 
 def test_the_sweep_is_not_vacuous() -> None:
@@ -101,6 +115,7 @@ def test_the_sweep_is_not_vacuous() -> None:
 )
 def test_the_pattern_matches_each_leak_form(text: str) -> None:
     assert PERSONAL.search(text)
+    assert _leaks(f"first line\n{text}")[0].startswith("2  ")
 
 
 @pytest.mark.parametrize(
@@ -124,9 +139,7 @@ def test_no_publicly_tracked_file_carries_the_maintainers_machine_identity() -> 
         if rel == SELF or not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        for match in PERSONAL.finditer(text):
-            line = text.count("\n", 0, match.start()) + 1
-            offenders.append(f"{rel}:{line}  {match.group(0)}")
+        offenders.extend(f"{rel}:{leak}" for leak in _leaks(text))
 
     assert not offenders, (
         "publicly tracked files carry the maintainer's home directory or username. "

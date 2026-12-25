@@ -20,11 +20,18 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
+from novafabric._command_line import nova_command
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_local_path, require_sqlite_database
+from novafabric.cli._path_arg import (
+    bind_host_problem,
+    non_empty_path,
+    require_directory,
+    require_local_path,
+    require_sqlite_database,
+)
 from novafabric.cli._port import EXIT_PORT_IN_USE, address_in_use
 
 console = Console()
@@ -113,6 +120,7 @@ def serve_cmd(
         typer.Option(
             "--capsule-dir",
             file_okay=False,
+            parser=non_empty_path,
             help=(
                 "Directory of capsules to browse. Defaults to where `nova capture` "
                 "writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules."
@@ -153,6 +161,13 @@ def serve_cmd(
         typer.Option(
             "--tv5",
             help="Enable experimental 3D topology view (TV-5). Implied by --topology.",
+        ),
+    ] = False,
+    console_read: Annotated[
+        bool,
+        typer.Option(
+            "--console-read",
+            help="Mount the console's read operations, POST /api/console/read/* (experimental).",
         ),
     ] = False,
     topology_louvain_resolution: Annotated[
@@ -282,7 +297,9 @@ def serve_cmd(
             "--end-sessions",
             help="End every dashboard session and unused link of the server that uses "
             "this NOVAFABRIC_HOME, without restarting it, revoke the tokens of scoped "
-            "links, then exit. Other tokens stay valid.",
+            "links and of topology viewers, then exit. The server closes the event "
+            "streams and WebSockets those sessions opened at its next re-check (within "
+            "15 seconds by default). Other tokens stay valid.",
         ),
     ] = False,
 ) -> None:
@@ -311,9 +328,10 @@ def serve_cmd(
     `nova promote direct` (ADR-0312): it needs an explicit policy allow.
 
     Tenancy (ADR-0229): single-tenant by default. Multi-tenant mode
-    (NOVAFABRIC_SERVE_TENANCY=multi) is refused while the runs index, the
-    knowledge graph or the lineage store cannot answer a tenant-scoped
-    question -- serving them would return one tenant's evidence to another.
+    (NOVAFABRIC_SERVE_TENANCY=multi) is refused while any store this server
+    reads cannot answer a tenant-scoped question (the runs index, lineage, the
+    knowledge graph, the audit and events logs and others, all named in the
+    refusal) -- serving them would return one tenant's evidence to another.
     `nova server` is single-tenant today too: run a separate deployment for
     each tenant. `GET /api/doctor` reports the posture of every store.
 
@@ -342,8 +360,11 @@ def serve_cmd(
       # Sign every browser out, without restarting
       nova serve --end-sessions
     """
-    require_local_path(capsule_dir, "--capsule-dir")
+    require_directory(capsule_dir, "--capsule-dir")
     require_local_path(db_path, "--db-path")
+    if (host_problem := bind_host_problem(host)) is not None:
+        console.print(f"[red]error:[/red] {safe(host_problem)}", soft_wrap=True)
+        raise typer.Exit(code=2)
     if scope is not None and not new_link:
         console.print("[red]error:[/red] --scope applies to --new-link only.", soft_wrap=True)
         raise typer.Exit(code=2)
@@ -530,6 +551,7 @@ def serve_cmd(
             max_diff_manifest_bytes=max_diff_manifest_bytes,
             allowed_hosts=allowed_hosts,
             browser_sessions=sessions,
+            console_read_enabled=console_read,
         )
     except (WatcherConfigError, KGWorkerMemoryConfigError) as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`
@@ -575,7 +597,7 @@ def serve_cmd(
         token_note = (
             f"\n[dim]Each link works once, within {int(LINK_TICKET_TTL_S // 60)} minutes. "
             "For another, run:[/dim]\n"
-            f"    nova serve --new-link{_port_option(port)}\n"
+            f"    {_new_link_command(port)}\n"
             f"[dim]or open {escape(base_url)}/dashboard and paste the token from "
             f"{safe(token_path)} (mode 0600).[/dim]\n"
         )
@@ -585,7 +607,7 @@ def serve_cmd(
         token_note = (
             f"\n[bold]Token:[/bold]     fingerprint {token_fingerprint(token)}, not shown "
             "because stdout is not a terminal.\n"
-            f"[dim]Run `nova serve --new-link{_port_option(port)}` for a link, or read "
+            f"[dim]Run `{_new_link_command(port)}` for a link, or read "
             "the token from "
             f"{safe(token_path)} (mode 0600), open "
             f"{escape(base_url)}/dashboard and paste it there.[/dim]\n"
@@ -668,15 +690,18 @@ def serve_cmd(
         console.print("\n[dim]nova serve stopped.[/dim]")
 
 
-def _port_option(port: int) -> str:
-    """`` --port N`` when the server is not on the port ``--new-link`` looks at."""
-    return "" if port == DEFAULT_PORT else f" --port {port}"
+def _new_link_command(port: int) -> str:
+    """With ``--port N`` when the server is not on the port ``--new-link`` looks at."""
+    return nova_command(
+        "nova serve",
+        options=["--new-link", None if port == DEFAULT_PORT else ("--port", str(port))],
+    )
 
 
 def _print_port_in_use(host: str, port: int) -> None:
     console.print(
         f"[red]error:[/red] port {safe(port)} on {safe(host)} is already in use. If that "
-        f"is your dashboard, run `nova serve --new-link{safe(_port_option(port))}` for "
+        f"is your dashboard, run `{safe(_new_link_command(port))}` for "
         "a link to it; otherwise choose another port with --port.",
         soft_wrap=True,
     )
@@ -718,16 +743,16 @@ def _end_sessions() -> None:
 def _issued_link(directory: Path, scope: str) -> tuple[str, str]:
     """A scoped ticket, and the fingerprint of the token issued for it (audited)."""
     from novafabric.serve import audit, token_store
-    from novafabric.serve.auth import token_fingerprint
+    from novafabric.serve.auth import read_stored_token, token_fingerprint
     from novafabric.serve.link_files import SCOPED_LINK_LABEL, create_scoped_link, scoped_token
 
-    server_token = (directory.parent / ".serve-token").read_text(encoding="utf-8").strip()
+    server_token = read_stored_token(directory.parent / ".serve-token")
     ticket = create_scoped_link(directory, server_token, scope)
     fingerprint = token_store.fingerprint(scoped_token(server_token, ticket))
     audit.append(
         action="issue_token",
         args={"label": SCOPED_LINK_LABEL, "scope": scope},
-        cli_equivalent=f"nova serve --new-link --scope {scope}",
+        cli_equivalent=nova_command("nova serve", options=["--new-link", ("--scope", scope)]),
         actor_token_fp=token_fingerprint(server_token),
         extra={"fingerprint": fingerprint},
     )

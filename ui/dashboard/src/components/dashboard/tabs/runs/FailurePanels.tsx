@@ -17,11 +17,13 @@ import { clsx } from 'clsx';
 import { api, type FullCapsule, type RunSummary } from '../../../../lib/api';
 import Button from '../../../ui/primitives/Button';
 import StatusPill from '../../../ui/primitives/StatusPill';
+import LoadError from '../../../ui/LoadError';
 import { endOfDay } from './useRunSearch';
 import { STREAM_LABEL, firstObservedFailure, runEventsFor, runFailure, unreadCallsCaveat } from './eventModel';
 import { isWithheldText } from './eventContent';
 import { unloadedCalls } from './runPages';
 import { QUIET_TEXT_ON_TINT } from '../../../../lib/quietText';
+import { readFailureText } from '../../../../lib/capabilityState';
 
 const WITHHELD_MESSAGE = "message withheld by the run's content policy";
 
@@ -148,7 +150,7 @@ export function FailedRunsStrip({
           .slice(0, FAILED_STRIP_LIMIT);
         setState({ loading: false, error: null, items, totals, partial });
       })
-      .catch(e => { if (!cancelled) setState({ loading: false, error: (e as Error).message, items: [], totals: {} }); });
+      .catch(e => { if (!cancelled) setState({ loading: false, error: readFailureText(e), items: [], totals: {} }); });
     return () => { cancelled = true; };
   }, [search, since, until, refreshTick, searchRuns]);
 
@@ -174,9 +176,7 @@ export function FailedRunsStrip({
         )}
       </h3>
       {state.loading && <p role="status" className="text-[10px] text-[var(--color-text-muted)]">Looking for failed runs…</p>}
-      {state.error && (
-        <p role="alert" className="text-[10px] text-[var(--color-status-failure)]">Could not load failed runs: {state.error}</p>
-      )}
+      {state.error && <LoadError what="failed runs" error={state.error} />}
       {!state.loading && !state.error && total === 0 && state.items.length === 0 && (
         <p className="text-[10px] text-[var(--color-text-muted)]">No run with status failure, error or aborted in this search and date window{state.partial ? ' among the capsules read' : ''}.</p>
       )}

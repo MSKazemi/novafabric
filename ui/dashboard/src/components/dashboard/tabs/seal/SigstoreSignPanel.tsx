@@ -11,6 +11,7 @@ import { FEATURE_EXTRAS, installCommand, useExtraState } from '../../../../lib/c
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -56,9 +57,10 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   // signs the first of manifest.json / capsule.json / capsule.yaml it finds
   // (sigstore_signing_payload), and `nova capture` writes capsule.yaml, so that
   // is the file whose signature `nova verify --backend sigstore` will check.
-  const cliCmd = capsuleId.trim()
-    ? `nova seal sign <capsule_dir>/capsule.yaml --backend sigstore --capsule-id ${capsuleId.trim()}`
-    : 'nova seal sign <capsule_dir>/capsule.yaml --backend sigstore --capsule-id <capsule_id>';
+  const cliCmd = novaCommand('nova seal sign', {
+    args: [{ literal: '<capsule_dir>/capsule.yaml' }],
+    options: [['--backend', 'sigstore'], ['--capsule-id', orPlaceholder(capsuleId.trim(), 'capsule_id')]],
+  });
 
   const unavailable = (
     <FeatureUnavailable

@@ -142,12 +142,13 @@ export default function TraceView({ trace, modelCalls, toolCalls, part, sync }: 
           <button
             key={t.id}
             onClick={() => switchTab(t.id)}
+            aria-pressed={activeTab === t.id}
             title={t.desc}
             className={clsx(
-              'px-4 py-2 text-xs font-medium border-b-2 transition-colors',
+              'px-4 py-2 text-xs font-medium transition-colors',
               activeTab === t.id
-                ? 'border-[var(--color-accent)] text-[var(--color-text)]'
-                : 'border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)]',
+                ? 'text-[var(--color-text)]'
+                : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]',
             )}
           >
             {t.label}

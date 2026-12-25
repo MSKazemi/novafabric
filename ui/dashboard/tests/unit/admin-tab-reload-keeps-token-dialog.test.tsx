@@ -48,10 +48,11 @@ describe('AdminTab reload failure', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Issue' }));
     await waitFor(() => expect(issueToken).toHaveBeenCalledWith('dashboard-issued'));
     // The reload after issuing failed ...
-    expect(await screen.findByText(/Refresh failed \(503 Service Unavailable\)/)).toBeTruthy();
+    expect(await screen.findByText('Stale: could not refresh tokens and roles')).toBeTruthy();
+    expect(screen.getByText('503 Service Unavailable')).toBeTruthy();
     // ... but the token value is still shown, and nothing says the issue failed.
     expect(screen.getByText('nf_one_time_value')).toBeTruthy();
-    expect(screen.queryByText(/^Error:/)).toBeNull();
+    expect(screen.queryByText(/^Could not load/)).toBeNull();
     // The last good session data stays visible under the warning.
     expect(screen.getByText('fp-session')).toBeTruthy();
   });
@@ -66,9 +67,9 @@ describe('AdminTab reload failure', () => {
     fireEvent.click(await screen.findByRole('button', { name: '+ issue token' }));
     fireEvent.click(screen.getByRole('button', { name: 'Issue token' }));
     fireEvent.click(screen.getByRole('button', { name: 'Issue' }));
-    await screen.findByText(/Refresh failed \(boom\)/);
-    fireEvent.click(screen.getByRole('button', { name: 'retry' }));
-    await waitFor(() => expect(screen.queryByText(/Refresh failed/)).toBeNull());
+    await screen.findByText(/^Stale:/);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading tokens and roles' }));
+    await waitFor(() => expect(screen.queryByText(/^Stale:/)).toBeNull());
   });
 
   it('a failed first load still shows the error box', async () => {

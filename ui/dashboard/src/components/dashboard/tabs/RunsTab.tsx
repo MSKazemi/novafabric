@@ -12,11 +12,12 @@ import { api } from '../../../lib/api';
 import type { RunSummary } from '../../../lib/api';
 import ConfirmDialog from '../ConfirmDialog';
 import NotErasedNotice from '../../ui/NotErasedNotice';
+import LoadError from '../../ui/LoadError';
 import EvidenceCartPanel from '../EvidenceCartPanel';
 import { useEvidenceCart } from '../../../lib/evidenceCart';
 import { readFailureText } from '../../../lib/capabilityState';
 import { FEATURE_CAPABILITY, isUnavailable, useCapabilityState } from '../../../lib/featureGate';
-import { ErrorBox, Loading } from '../helpers';
+import { Loading } from '../helpers';
 import type { Tab } from '../Sidebar';
 import type { DetailView, RunAction, RunSort, StatusFilter, ValidationState, ReplayResult } from './runs/types';
 import { buildActionMeta, runActionFailureText } from './runs/actionMeta';
@@ -31,6 +32,7 @@ import AggregateStrip from './runs/AggregateStrip';
 import { FailedRunsStrip } from './runs/FailurePanels';
 import { useFilteredRuns } from './runs/useFilteredRuns';
 import { useRunDetail } from './runs/useRunDetail';
+import ContentSearchEntry from './runs/ContentSearchEntry';
 import { useRunFocus } from './runs/useRunFocus';
 import { useUrlState, URL_STATE_CHANGED, writeUrlParams, type HistoryMode } from '../../../lib/useUrlState';
 import type { DiffPair } from '../../../lib/diffUrlState';
@@ -60,7 +62,7 @@ export default function RunsTab({
 }: {
   onFlash: (tone: 'success' | 'error', text: string) => void;
   refreshTick: number;
-  onCountChange?: (n: number) => void;
+  onCountChange?: (n: number | undefined) => void;
   onNavigate?: (tab: Tab) => void;
   onCompareTo?: (ids: string[]) => void;
   /** Opens the comparison of a run and one of its replays. */
@@ -169,7 +171,7 @@ export default function RunsTab({
 
   // Cursor search + load-more (B-1), SSE live prepend (B-3), cost summary.
   const {
-    runs, setRuns, error, totalApprox, hasMore, loadingMore, liveConnected, liveNotice,
+    runs, setRuns, error, settled, totalApprox, hasMore, loadingMore, liveConnected, liveNotice,
     costMap, refresh, loadMore, truncation,
     liveTracker, capped, listMax,
   } = useRunSearch({
@@ -386,7 +388,20 @@ export default function RunsTab({
     });
   }, [listRuns, sort]);
 
-  if (error && runs === null) return <ErrorBox message={error} onRetry={refresh} />;
+  // The open run stays open when a filter leaves it out of the list; the detail then says
+  // so. Only a whole list proves the filter hides it: else the run may be further down.
+  const listState = filterActive
+    ? filtered.result && !filtered.loading && !filtered.error
+      ? { whole: filtered.result.complete && !filtered.result.truncated }
+      : null
+    : settled && !error && (search.trim() !== '' || statusFilter !== 'all' || since !== '' || until !== '')
+      ? { whole: !hasMore && !capped && !truncation }
+      : null;
+  const outsideFilter = !selected || !listState || visibleRuns.some(r => r.run_id === selected.run_id)
+    ? null
+    : listState.whole ? 'hidden' : 'not-loaded';
+
+  if (error && runs === null) return <LoadError variant="bordered" what="the runs list" error={error} onRetry={refresh} />;
   if (runs === null) return <Loading />;
 
   const actionMeta = buildActionMeta(actionTarget);
@@ -445,6 +460,7 @@ export default function RunsTab({
             />
           }
         />
+        <ContentSearchEntry onOpenRun={id => openRun(runs.find(r => r.run_id === id) ?? stubRun(id))} />
         <AggregateStrip
           since={since}
           until={until}
@@ -515,6 +531,7 @@ export default function RunsTab({
         selected={selected}
         capsule={capsule}
         detailError={detailError}
+        outsideFilter={outsideFilter}
         rest={rest}
         onClose={closeRun}
         runs={runs}

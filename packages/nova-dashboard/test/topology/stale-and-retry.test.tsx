@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const seen = vi.hoisted(() => ({
   model: [] as string[],
+  replaced: 0,
   delta: null as null | ((ev: { type: string; seq: number }) => void),
   status: null as null | ((stream: string, up: boolean) => void),
 }));
@@ -23,9 +24,11 @@ vi.mock("../../src/renderer/renderer.js", () => ({
   SigmaRenderer: class {
     setNodeClickHandler(): void {}
     fit(): void {}
-    applyLayeredLayout(): void {}
-    relayoutLayered(): void {
-      seen.model.push("relayout");
+    applyLayeredLayout(): void {
+      seen.model.push("layered");
+    }
+    graphReplaced(): void {
+      seen.replaced += 1;
     }
     restoreForceLayout(): void {}
     destroy(): void {}
@@ -265,15 +268,17 @@ describe("the cluster graph", () => {
     await click("Table");
     expect(container.textContent).toContain("1 clusters");
     clusters = 3;
+    seen.replaced = 0;
     await act(async () => { seen.delta?.({ type: "topology_reset", seq: 9 }); });
     await settle();
     expect(container.textContent).toContain("3 clusters");
+    expect(seen.replaced, "the hidden graph is told that its saved places are old").toBe(1);
 
     await click("Call-graph");
     seen.model.length = 0;
     await act(async () => { seen.delta?.({ type: "topology_reset", seq: 10 }); });
     await settle();
-    expect(seen.model.at(-1)).toBe("relayout");
+    expect(seen.model.at(-1)).toBe("layered");
   });
 });
 

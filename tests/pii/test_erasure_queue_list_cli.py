@@ -79,26 +79,26 @@ def _invoke(*args: str) -> Result:
 class TestReader:
     def test_rows_come_back_newest_first(self, home: Path) -> None:
         ids = _seed(home)
-        records, truncated = eq.read_erasure_requests(eq.erasure_db_path(home))
+        records, truncated, _ = eq.read_erasure_requests(eq.erasure_db_path(home))
         assert [r.request_id for r in records] == sorted(ids.values(), reverse=True)
         assert truncated is False
 
     def test_subject_and_state_filters(self, home: Path) -> None:
         ids = _seed(home)
         db = eq.erasure_db_path(home)
-        alice, _ = eq.read_erasure_requests(db, subject_id=ALICE)
+        alice, _, _ = eq.read_erasure_requests(db, subject_id=ALICE)
         assert {r.request_id for r in alice} == {ids["completed"], ids["failed"]}
-        failed, _ = eq.read_erasure_requests(db, state=eq.STATE_FAILED)
+        failed, _, _ = eq.read_erasure_requests(db, state=eq.STATE_FAILED)
         assert [r.request_id for r in failed] == [ids["failed"]]
-        both, _ = eq.read_erasure_requests(db, subject_id=BOB, state=eq.STATE_FAILED)
+        both, _, _ = eq.read_erasure_requests(db, subject_id=BOB, state=eq.STATE_FAILED)
         assert both == []
 
     def test_a_list_cut_short_says_so(self, home: Path) -> None:
         _seed(home)
         db = eq.erasure_db_path(home)
-        two, truncated = eq.read_erasure_requests(db, limit=2)
+        two, truncated, _ = eq.read_erasure_requests(db, limit=2)
         assert len(two) == 2 and truncated is True
-        three, truncated = eq.read_erasure_requests(db, limit=3)
+        three, truncated, _ = eq.read_erasure_requests(db, limit=3)
         assert len(three) == 3 and truncated is False
 
     @pytest.mark.parametrize("limit", [0, -1, eq.MAX_LIST_LIMIT + 1])
@@ -124,7 +124,7 @@ class TestReader:
         queue = eq.open_erasure_queue(home)
         try:
             created = queue.create_request(subject_id=BOB)
-            records, _ = eq.read_erasure_requests(eq.erasure_db_path(home))
+            records, _, _ = eq.read_erasure_requests(eq.erasure_db_path(home))
         finally:
             queue.close()
         assert [r.request_id for r in records] == [created.request_id]
@@ -141,7 +141,7 @@ class TestReader:
         with pytest.raises(eq.ErasureQueueUnreadable, match="no such table"):
             eq.read_erasure_requests(db)
 
-    def test_a_damaged_row_is_unreadable_and_names_no_subject(self, home: Path) -> None:
+    def test_a_damaged_row_is_listed_as_unknown_and_names_no_subject(self, home: Path) -> None:
         _seed(home)
         db = eq.erasure_db_path(home)
         conn = sqlite3.connect(db)
@@ -149,9 +149,10 @@ class TestReader:
             conn.execute("UPDATE erasure_requests SET capsule_ids = 'not json' "
                          "WHERE subject_id = ?", (BOB,))
         conn.close()
-        with pytest.raises(eq.ErasureQueueUnreadable) as caught:
-            eq.read_erasure_requests(db)
-        assert BOB not in str(caught.value)
+        listing = eq.read_erasure_requests(db)
+        assert listing.unreadable == 1 and len(listing.requests) == 3
+        [unknown] = [r for r in listing.requests if r.state == eq.STATE_UNKNOWN]
+        assert BOB not in str(unknown) + str(unknown.api_view())
 
 
 # --------------------------------------------------------------------------- CLI

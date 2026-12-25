@@ -15,6 +15,7 @@
 import { useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type AnalyticsSummary } from '../../../../lib/api';
+import { isRefusal } from '../../../../lib/freshness';
 import AggregateRefusal from '../../AggregateRefusal';
 import SealCountNotice from '../../../ui/SealCountNotice';
 import CapabilityGate from '../../../ui/CapabilityGate';
@@ -68,7 +69,11 @@ function Strip({
       q: search.trim() || undefined,
     })
       .then(d => { if (!cancelled) setData(d); })
-      .catch(e => { if (!cancelled) setError((e as Error).message); });
+      .catch(e => {
+        if (cancelled) return;
+        if (isRefusal(e)) setData(null);
+        setError((e as Error).message);
+      });
     return () => { cancelled = true; };
   }, [since, until, filterText, statusFilter, search, refreshTick]);
 

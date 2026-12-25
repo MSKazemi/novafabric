@@ -123,6 +123,34 @@ class TestJanusGraphParity:
         assert _refs(jg_store.provenance("01RUND", depth=5)) == {"01RUNC", "01RUNB", "01RUNA"}
 
 
+class TestPurge:
+    """What a retention purge removes (``novafabric.lineage._janusgraph_erase``)."""
+
+    def test_only_the_runs_own_edges_and_unused_vertices_go(
+        self, janusgraph_endpoint, jg_store
+    ) -> None:
+        from novafabric.lineage._janusgraph_erase import forget_runs
+
+        asset = {"kind": "asset", "asset_ref": "model:m@1", "registry": "local"}
+        jg_store.insert(LineageEdge(edge_type="consumed", source=_run("01RUND"), target=asset,
+                                    confidence="high", capsule_run_id="01RUND"))
+
+        assert forget_runs(janusgraph_endpoint, ["01RUND"], timeout_s=60) == set()
+        assert set(jg_store._g.E().values("capsule_run_id").toList()) == {"01RUNB", "01RUNC"}
+        assert set(jg_store._g.V().values("run_id").toList()) == {"01RUNA", "01RUNB", "01RUNC"}
+        assert jg_store._g.V().has("node_ref").toList() == []
+
+    def test_an_edge_without_its_run_keeps_that_run_in_doubt(
+        self, janusgraph_endpoint, jg_store
+    ) -> None:
+        from novafabric.lineage._janusgraph_erase import forget_runs
+
+        jg_store.insert(LineageEdge(edge_type="replayed_from", source=_run("01RUND"),
+                                    target=_run("01RUNA"), confidence="high", capsule_run_id=""))
+
+        assert forget_runs(janusgraph_endpoint, ["01RUND"], timeout_s=60) == {"01RUND"}
+
+
 # ---------------------------------------------------------------------------
 # The shared backend contract
 # ---------------------------------------------------------------------------

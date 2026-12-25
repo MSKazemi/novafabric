@@ -30,8 +30,10 @@ today's behavior).
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 from novafabric.eval.score_config import (
     ScoreCategory,
@@ -41,12 +43,14 @@ from novafabric.eval.score_config import (
     validate_score_against_config,
 )
 from novafabric.eval.scores import Score, ScoreValueType, append_score
+from novafabric.registry.read_only import RowLimit, reading, stored_rows
 from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
 __all__ = [
     "ScoreConfigImmutabilityError",
     "ScoreConfigNotFoundError",
     "append_score_validated",
+    "config_record",
     "find_config_for_score",
     "get_config",
     "get_config_by_digest",
@@ -314,31 +318,36 @@ def resolve_config_ref_readonly(ref: str, db_path: Path | None = None) -> ScoreC
         ) from exc
 
 
+def _open_to_read(db_path: Path | None) -> sqlite3.Connection:
+    conn = get_read_connection(db_path)
+    _ensure_table(conn)
+    return conn
+
+
+def config_record(config: ScoreConfig) -> dict[str, Any]:
+    """*config* as a JSON record, without the fields it does not set."""
+    record: dict[str, Any] = json.loads(config.model_dump_json(exclude_none=True))
+    return record
+
+
 def list_configs(
-    all_versions: bool = False, db_path: Path | None = None
+    all_versions: bool = False,
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
 ) -> list[ScoreConfig]:
     """List configs — latest version per ``name`` by default; every version with
-    ``all_versions=True``. Ordered by ``name`` then descending ``version``."""
-    conn = get_read_connection(db_path)
-    try:
-        _ensure_table(conn)
-        if all_versions:
-            rows = conn.execute(
-                "SELECT config_json FROM score_configs ORDER BY name, version DESC"
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                """
-                SELECT config_json FROM score_configs AS sc
-                WHERE version = (
-                    SELECT MAX(version) FROM score_configs WHERE name = sc.name
-                )
-                ORDER BY name
-                """
-            ).fetchall()
+    ``all_versions=True``. Ordered by ``name`` then descending ``version``. *limit*
+    gives the first ones."""
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        newest = (
+            "WHERE version = (SELECT MAX(version) FROM score_configs AS other "
+            "WHERE other.name = score_configs.name) "
+        )
+        which = f"{'' if all_versions else newest}ORDER BY name, version DESC"
+        rows = stored_rows(conn, "score_configs", which, (), limit)
         return [_row_to_config(r) for r in rows]
-    finally:
-        conn.close()
 
 
 def find_config_for_score(name: str, db_path: Path | None = None) -> ScoreConfig | None:

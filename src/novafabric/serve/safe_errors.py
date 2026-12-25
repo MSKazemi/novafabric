@@ -18,7 +18,8 @@ The log line is redacted with the support-bundle ruleset
 (:func:`novafabric.support_bundle._redact.redact_line`): a password in a URL's
 userinfo or a libpq ``password=``, ``token=``/``ticket=`` query values, bearer
 and basic credentials and other known credential shapes are masked in the
-message and in every line of the formatted traceback.
+message and in every line of the formatted traceback. Of a text over
+:data:`MAX_REDACTED_CHARS` only the first and last whole lines are logged.
 """
 
 from __future__ import annotations
@@ -26,10 +27,15 @@ from __future__ import annotations
 import logging
 import secrets
 import traceback
+from typing import Final
 
 __all__ = ["client_error_text", "redacted_exception_text", "withheld_text"]
 
 logger = logging.getLogger(__name__)
+
+#: The most characters of one error text that are redacted and logged. An error can
+#: quote what a request sent, and redaction takes time in proportion to the length.
+MAX_REDACTED_CHARS: Final[int] = 32_768
 
 
 def _reference() -> str:
@@ -39,13 +45,33 @@ def _reference() -> str:
 def _redact(text: str) -> str:
     from novafabric.support_bundle._redact import redact_line
 
-    return "\n".join(redact_line(line) for line in text.splitlines())
+    return "\n".join(redact_line(line) for line in _cut_at_lines(text).splitlines())
+
+
+def _cut_at_lines(text: str) -> str:
+    """*text*, or the whole lines of its start and end that fit :data:`MAX_REDACTED_CHARS`.
+
+    Redaction goes line by line, so a line is kept whole or left out whole: a part of one
+    could hold the start of a secret without what marks it as one.
+    """
+    if len(text) <= MAX_REDACTED_CHARS:
+        return text
+    half = MAX_REDACTED_CHARS // 2
+    start = text.rfind("\n", 0, half) + 1
+    end = text.find("\n", len(text) - half) + 1 or len(text)
+    return f"{text[:start]}[{end - start:,} characters left out]\n{text[end:]}"
 
 
 def redacted_exception_text(exc: BaseException) -> str:
-    """*exc* formatted as a traceback (with its chained causes), every line redacted."""
+    """*exc* formatted as a traceback (with its chained causes), every line redacted.
+
+    A long one is cut (:func:`_cut_at_lines`) and then ends with the type of *exc*.
+    """
     formatted = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-    return _redact(formatted.rstrip("\n"))
+    redacted = _redact(formatted.rstrip("\n"))
+    if len(formatted) > MAX_REDACTED_CHARS:  # the line that names the type may be left out
+        redacted += f"\nexception type: {type(exc).__qualname__}"
+    return redacted
 
 
 def _refuse_broken_seal(exc: BaseException, *, where: str) -> None:

@@ -14,8 +14,9 @@ def generate_kuzudb_vertical_profile(
 # Node size profile: {node_size}
 #
 # EXPERIMENTAL TEMPLATE (review replay-lineage-registry-15). The environment variables
-# below (NOVA_LINEAGE_BACKEND, NOVA_KUZU_DB_PATH) are NOT read by this NovaFabric release:
-# the nova-lineage service does not select KuzuDB from them. The lineage store in use is
+# below (NOVA_LINEAGE_BACKEND, NOVA_KUZU_DB_PATH) are NOT read by this NovaFabric release
+# to choose a lineage store: the nova-lineage service does not select KuzuDB from them (a
+# capsule delete or purge reads them, to report the store). The lineage store in use is
 # whatever `nova` is configured with; `nova lineage consume` reads NOVA_KUZU_PATH (and
 # needs NATS). Treat this file as the planned shape of a KuzuDB deployment, not a
 # working one.

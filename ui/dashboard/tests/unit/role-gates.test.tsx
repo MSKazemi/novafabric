@@ -17,15 +17,11 @@ vi.mock('@/lib/api', async (orig) => ({
     incidentList: () => incidentList(),
     incidentTransition: vi.fn(),
     incidentExport: vi.fn(),
-    doctor: async () => ({ ok: true, checks: [] }),
-    daemonStatus: async () => ({ alive: true }),
-    flushJwksCache: vi.fn(),
   },
   getConnection: () => ({ token: 'tok', base: 'http://nova.test' }),
 }));
 
 import IncidentsTab from '@/components/dashboard/tabs/IncidentsTab';
-import OpsTab from '@/components/dashboard/tabs/OpsTab';
 import type { ServerVersionInfo } from '@/lib/api';
 import { actionAvailability } from '@/lib/capabilityState';
 import {
@@ -146,23 +142,5 @@ describe('Incidents tab', () => {
     await waitFor(() => expect(serverVersion).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByRole('button', { name: '→ reported' })).toBeEnabled());
     expect(screen.queryByTestId('action-not-permitted')).toBeNull();
-  });
-});
-
-describe('Ops tab', () => {
-  it('disables the JWKS flush without admin, with the reason', async () => {
-    serverVersion.mockResolvedValue(info(READ_ONLY));
-    render(<OpsTab />);
-    expect(await screen.findByTestId('action-not-permitted')).toHaveTextContent('needs the "admin" scope');
-    expect(await button('Flush JWKS cache')).toBeDisabled();
-  });
-
-  it('keeps it enabled for an admin credential', async () => {
-    serverVersion.mockResolvedValue(info({ held_scope: 'admin', refused: {} }));
-    render(<OpsTab />);
-    const flush = await button('Flush JWKS cache');
-    await waitFor(() => expect(serverVersion).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 0));
-    expect(flush).toBeEnabled();
   });
 });

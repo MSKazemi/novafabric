@@ -1,17 +1,16 @@
 /**
  * Command-palette navigation entries (#283): one per sidebar view, each carrying
  * the exact CLI equivalent of the view where one exists (the same command the
- * view's "not available here" state names, TAB_CAPABILITY in lib/featureGate.ts).
+ * view's "not available here" state names, `gate` in lib/tabRegistry.ts).
  * A view with no CLI equivalent carries none; nothing is invented.
  */
-import { TAB_CAPABILITY } from '../../lib/featureGate';
+import type { NavGroup, Tab } from '../../lib/tabRegistry';
 import type { Command } from '../ui/CommandPalette';
-import type { NavGroup, Tab } from './Sidebar';
 
 export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab) => void): Command[] {
   return groups.flatMap((g) =>
     g.items.map((i) => {
-      const cli = TAB_CAPABILITY[i.id]?.cli;
+      const cli = i.gate?.cli;
       return {
         id: `tab:${i.id}`,
         label: i.label,

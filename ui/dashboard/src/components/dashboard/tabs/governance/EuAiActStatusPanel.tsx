@@ -2,6 +2,8 @@
 // verbatim from GovernanceTab.tsx (dashboard-modernization split).
 import { useEffect, useState } from 'react';
 import { api } from '../../../../lib/api';
+import LoadError from '../../../ui/LoadError';
+import { readFailureText } from '../../../../lib/capabilityState';
 
 export default function EuAiActStatusPanel() {
   const [loading, setLoading] = useState(false);
@@ -21,7 +23,7 @@ export default function EuAiActStatusPanel() {
     setLoading(true);
     api.euaiactStatus()
       .then(r => { setResult(r); setError(null); })
-      .catch(e => setError(e.message ?? String(e)))
+      .catch(e => setError(readFailureText(e)))
       .finally(() => setLoading(false));
   }, []);
 
@@ -43,11 +45,7 @@ export default function EuAiActStatusPanel() {
         <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
       )}
 
-      {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
-      )}
+      {error && <LoadError what="the EU AI Act status" error={error} />}
 
       {result && (
         <div className="space-y-2">

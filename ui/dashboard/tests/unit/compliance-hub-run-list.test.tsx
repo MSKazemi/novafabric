@@ -43,7 +43,7 @@ describe('ComplianceTab run list', () => {
   it('a failed read says it failed', async () => {
     listRuns.mockRejectedValue(new Error('503 Service Unavailable'));
     renderHub();
-    expect(await screen.findByText(/Could not load the run list \(503 Service Unavailable\)/)).toBeTruthy();
+    expect(await screen.findByTestId('load-failed')).toHaveTextContent('Could not load the run list (503 Service Unavailable)');
   });
 
   it('an ok:false body is a failure too', async () => {

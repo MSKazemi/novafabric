@@ -84,9 +84,7 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
             if token is None:
                 token = sessions.redeem_link_ticket(body.ticket or "")
             session_id, page_key = sessions.open(
-                token,
-                replaces=session_cookie(request.headers),
-                page_key=request.headers[SESSION_HEADER],
+                token, page_key=request.headers[SESSION_HEADER]
             )
         except SessionRefusedError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from None
@@ -109,12 +107,14 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
         response_model=None,
     )
     async def close_session(request: Request) -> JSONResponse:
-        """End the session named by the cookie and clear it."""
+        """End the page's session, also when its cookie is an older one or gone."""
         _require_own_page(request)
-        session_id = session_cookie(request.headers)
-        if session_id and not sessions.end(session_id, request.headers[SESSION_HEADER]):
+        session_id = session_cookie(request.headers) or ""
+        if not sessions.end(session_id, request.headers[SESSION_HEADER]):
             raise HTTPException(status_code=403, detail="not this session's page key")
         response = JSONResponse(content={"ok": True}, headers=_NO_STORE)
+        if sessions.has(session_id):  # another tab's sign-in, which stays
+            return response
         response.delete_cookie(
             cookie_name(request.headers),
             path="/",

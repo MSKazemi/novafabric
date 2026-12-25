@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  frameStats, median, missingMetrics, percentile, RequestLedger, slowestInteraction, summarize, toTable, type Sample,
+  frameStats, median, missingMetrics, percentile, RequestLedger, slowestInteraction, spread, spreadTable, summarize, toTable,
+  type Sample,
 } from '../live/perf-report';
 
 const ms = (metric: string, value: number): Sample => ({ metric, unit: 'ms', worse: 'higher', value });
@@ -48,6 +49,17 @@ describe('dashboard performance report', () => {
     expect(table).toContain('| click | ms | 1 | 30 | 30 | 30 |');
     expect(table).toMatch(/NOT_RUN[\s\S]*- pan:/);
     expect(table).not.toMatch(/budget|within|over/i);
+  });
+
+  it('shows how far several runs are apart, without a verdict', () => {
+    const run = (click: number, fps: number) => summarize([ms('click', click), { metric: 'pan', unit: 'fps', worse: 'lower', value: fps }]);
+    const [click, pan] = spread([run(30, 58), run(50, 41), run(40, 60)]);
+    expect(click).toEqual({ metric: 'click', unit: 'ms', worse: 'higher', medians: [30, 50, 40], p95s: [30, 50, 40], worst: 50 });
+    expect(pan.worst).toBe(41);
+    expect(spreadTable([click])).toContain('| click | ms | 3 | 30 · 50 · 40 | 30 · 50 · 40 | 50 |');
+    // A run without the metric is not hidden: fewer entries than runs.
+    expect(spread([run(30, 58), []])[0].medians).toEqual([30]);
+    expect(() => spread([summarize([ms('x', 1)]), summarize([{ ...ms('x', 1), unit: 'bytes' }])])).toThrow(/disagree/);
   });
 
   it('counts what ended, without what the cache or a stream gave', () => {

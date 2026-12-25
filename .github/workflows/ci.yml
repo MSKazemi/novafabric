@@ -808,7 +808,8 @@ jobs:
   # package), over a throwaway NOVAFABRIC_HOME seeded with two captures.
   # NOVA_E2E_REQUIRED=1 turns its "no interpreter" skip into a failure.
   #
-  # Counts and bytes only, no wall-clock thresholds. Part of ci.yml (no path
+  # Budgets are counts and bytes, never wall-clock times: the times of three
+  # interactions go to the job summary, and a slow one fails nothing. Part of ci.yml (no path
   # filter), so a red gate blocks a release through require-green-ci.yml.
   # --------------------------------------------------------------------------
   browser-gates:

@@ -96,7 +96,15 @@ def _damaged_worm(capsule: Path) -> None:
     (_registry(capsule) / "worm.db").write_bytes(b"not a database, whatever its name says")
 
 
-LIMITS = [_hold, _damaged_ledger, _worm_lock, _damaged_worm]
+Limit = Callable[[Path], None]
+
+#: What keeps a capsule as it is, and what a refusal calls it.
+LIMITS: dict[Limit, str] = {
+    _hold: "legal hold",
+    _damaged_ledger: "legal hold",
+    _worm_lock: "WORM",
+    _damaged_worm: "WORM database",
+}
 
 
 def _snapshot(capsule: Path) -> dict[str, bytes]:
@@ -124,25 +132,27 @@ def _tool_call(capsule: Path) -> None:
 # --- default outputs -----------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("limit", LIMITS)
 @pytest.mark.parametrize(("args", "name"), DEFAULT_OUTPUTS)
 def test_a_default_output_does_not_replace_a_file_of_a_held_capsule(
-    capsule: Path, args: list[str], name: str
+    capsule: Path, args: list[str], name: str, limit: Limit
 ) -> None:
     (capsule / name).write_bytes(OLD)
     before = _snapshot(capsule)
-    _hold(capsule)
+    limit(capsule)
     code, output = _run(capsule, *args)
     assert code == 2, output
-    assert "legal hold" in output and "Nothing was written" in output
+    assert LIMITS[limit] in output and "Nothing was written" in output
     assert _snapshot(capsule) == before
 
 
+@pytest.mark.parametrize("limit", LIMITS)
 @pytest.mark.parametrize(("args", "name"), DEFAULT_OUTPUTS)
 def test_a_default_output_is_added_to_a_held_capsule(
-    capsule: Path, args: list[str], name: str
+    capsule: Path, args: list[str], name: str, limit: Limit
 ) -> None:
     before = _snapshot(capsule)
-    _hold(capsule)
+    limit(capsule)
     code, output = _run(capsule, *args)
     assert code == 0, output
     after = _snapshot(capsule)
@@ -160,15 +170,6 @@ def test_without_a_hold_a_default_output_is_replaced(
     code, output = _run(capsule, *args)
     assert code == 0, output
     assert (capsule / name).read_bytes() != old
-
-
-@pytest.mark.parametrize("limit", LIMITS)
-def test_every_limit_keeps_the_file(capsule: Path, limit: Callable[[Path], None]) -> None:
-    (capsule / "aibom.json").write_bytes(OLD)
-    limit(capsule)
-    code, output = _run(capsule, "export-aibom", "@")
-    assert code == 2, output
-    assert (capsule / "aibom.json").read_bytes() == OLD
 
 
 def test_a_named_output_does_not_replace_a_file_of_a_held_capsule(
@@ -441,20 +442,26 @@ def test_a_file_beside_the_bundle_that_is_not_written_refuses_nothing(capsule: P
 # --- imported scores and comments ----------------------------------------------------------
 
 
-def test_an_import_does_not_replace_a_dataset_facet_of_a_held_capsule(capsule: Path) -> None:
+@pytest.mark.parametrize("limit", LIMITS)
+def test_an_import_does_not_replace_a_dataset_facet_of_a_held_capsule(
+    capsule: Path, limit: Limit
+) -> None:
     (capsule / FACET).parent.mkdir(parents=True)
     (capsule / FACET).write_bytes(OLD)
     before = _snapshot(capsule)
-    _hold(capsule)
+    limit(capsule)
     code, output = _run(capsule, "eval", "import-inspect", "log.json", "--capsule", "@")
     assert code == 2, output
-    assert "legal hold" in output and "Nothing was written" in output
+    assert LIMITS[limit] in output and "Nothing was written" in output
     assert _snapshot(capsule) == before
 
 
-def test_comments_and_imported_scores_are_added_under_a_hold(capsule: Path) -> None:
+@pytest.mark.parametrize("limit", LIMITS)
+def test_comments_and_imported_scores_are_added_under_a_hold(
+    capsule: Path, limit: Limit
+) -> None:
     before = _snapshot(capsule)
-    _hold(capsule)
+    limit(capsule)
     for args in (
         ["eval", "import-inspect", "log.json", "--capsule", "@"],
         ["comment", "add", "--subject", "@", "--body", "one"],
@@ -470,8 +477,9 @@ def test_comments_and_imported_scores_are_added_under_a_hold(capsule: Path) -> N
 # --- the ledger ----------------------------------------------------------------------------
 
 
-def test_the_first_anchor_is_added_and_the_next_one_refused(capsule: Path) -> None:
-    _hold(capsule)
+@pytest.mark.parametrize("limit", LIMITS)
+def test_the_first_anchor_is_added_and_the_next_one_refused(capsule: Path, limit: Limit) -> None:
+    limit(capsule)
     code, output = _run(capsule, "ledger", "anchor", "@", "--key", "k.pem")
     assert code == 0, output
     code, output = _run(capsule, "comment", "add", "--subject", "@", "--body", "one")
@@ -479,7 +487,7 @@ def test_the_first_anchor_is_added_and_the_next_one_refused(capsule: Path) -> No
     before = _snapshot(capsule)
     code, output = _run(capsule, "ledger", "anchor", "@", "--key", "k.pem")
     assert code == 1, output
-    assert "legal hold" in output and "Nothing was written" in output
+    assert LIMITS[limit] in output and "Nothing was written" in output
     assert _snapshot(capsule) == before
 
 
@@ -508,9 +516,7 @@ def test_an_attested_replay_is_refused_before_it_runs(capsule: Path, tmp_path: P
 
 
 @pytest.mark.parametrize("limit", LIMITS)
-def test_verdicts_are_not_written_into_a_held_capsule(
-    capsule: Path, limit: Callable[[Path], None]
-) -> None:
+def test_verdicts_are_not_written_into_a_held_capsule(capsule: Path, limit: Limit) -> None:
     _tool_call(capsule)
     before = _snapshot(capsule)
     limit(capsule)

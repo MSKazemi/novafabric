@@ -24,6 +24,37 @@ const LABEL_SIZE_THRESHOLD = 14;
 
 const DEFAULT_NODE_COLOR = "#6366f1";
 
+/** False while the container takes no room on the page, as with `display: none`. */
+function hasSize(container: HTMLElement): boolean {
+  return container.offsetWidth > 0 && container.offsetHeight > 0;
+}
+
+/**
+ * Sigma that is neither measured nor drawn while its container has no size.
+ *
+ * Every change of the graph, camera move and window resize ends in a render, which measures
+ * the container and throws when it is 0 px wide. Not rendering then loses nothing: sigma
+ * remembers what it has to reprocess, and the next render does it. (The setting
+ * `allowInvalidContainer` would keep drawing, into a canvas of 1 px.)
+ */
+class SizedSigma extends Sigma {
+  override scheduleRender(): this {
+    return hasSize(this.getContainer()) ? super.scheduleRender() : this;
+  }
+
+  /** Without a size: note what changed, and leave the drawing to scheduleRender(). */
+  override refresh(opts?: Parameters<Sigma["refresh"]>[0]): this {
+    return super.refresh(hasSize(this.getContainer()) ? opts : { ...opts, schedule: true });
+  }
+
+  /** A frame that was already scheduled when the graph was hidden still comes: it keeps the
+   *  last size. The constructor's own call must measure, or fail as before. */
+  override resize(force?: boolean): this {
+    const measured = this.getDimensions().width > 0;
+    return measured && !hasSize(this.getContainer()) ? this : super.resize(force);
+  }
+}
+
 export class SigmaRenderer {
   private _sigma: Sigma;
   private _model: GraphologyModel;
@@ -32,13 +63,18 @@ export class SigmaRenderer {
   private _selectedNode: string | null = null;
   // Saved force/centroid positions, captured before switching to layered layout.
   private _savedLayout: Map<string, { x: number; y: number }> | null = null;
+  private _container: HTMLElement;
+  private _sizeObserver: ResizeObserver;
+  // fit() was called while the graph was hidden: the size to fit it into is not known yet.
+  private _fitWhenShown = false;
 
   constructor(container: HTMLElement, model: GraphologyModel) {
     this._model = model;
+    this._container = container;
     // sigma 4: label settings live under `settings`; there are no per-type node programs
     // (every node is a circle by default, whatever its `type` attribute says); and the
     // default node colour is a style rule rather than the `defaultNodeColor` setting.
-    this._sigma = new Sigma(model.graph, container, {
+    this._sigma = new SizedSigma(model.graph, container, {
       settings: {
         renderEdgeLabels: false,
         labelRenderedSizeThreshold: LABEL_SIZE_THRESHOLD,
@@ -85,6 +121,10 @@ export class SigmaRenderer {
 
     // Register refresh callback so model updates trigger redraws.
     model.setRefreshCallback((newNodeIds) => this._refresh(newNodeIds));
+
+    // Draw what was skipped as soon as the graph is shown again, before the browser paints.
+    this._sizeObserver = new ResizeObserver(() => this._onContainerSize());
+    this._sizeObserver.observe(container);
   }
 
   setNodeClickHandler(handler: NodeClickHandler): void {
@@ -112,6 +152,8 @@ export class SigmaRenderer {
    * small margin so labels are not flush against the edge.
    */
   fit(): void {
+    this._fitWhenShown = !hasSize(this._container);
+    if (this._fitWhenShown) return;
     const camera = this._sigma.getCamera();
     const graph = this._model.graph;
     if (graph.order === 0) {
@@ -135,18 +177,15 @@ export class SigmaRenderer {
   // ---- Layered (call-graph) layout swap ----
 
   /** Apply a dagre layered layout over the current graph, saving the prior
-   *  positions so restoreForceLayout() can put them back. */
+   *  positions so restoreForceLayout() can put them back. Applied again, it saves
+   *  those of the nodes that arrived since. */
   applyLayeredLayout(): void {
     const g = this._model.graph;
-    if (!this._savedLayout) {
-      this._savedLayout = new Map();
-      g.forEachNode((id, attrs) => {
-        this._savedLayout!.set(id, {
-          x: (attrs.x as number) ?? 0,
-          y: (attrs.y as number) ?? 0,
-        });
-      });
-    }
+    const saved = (this._savedLayout ??= new Map());
+    g.forEachNode((id, attrs) => {
+      if (saved.has(id)) return;
+      saved.set(id, { x: (attrs.x as number) ?? 0, y: (attrs.y as number) ?? 0 });
+    });
     const nodes = g.mapNodes((id, attrs) => ({ id, size: attrs.size as number }));
     const edges = g.mapEdges((_e, _a, source, target) => ({ source, target }));
     const pos = computeLayeredLayout(nodes, edges, { rankdir: "TB" });
@@ -160,10 +199,10 @@ export class SigmaRenderer {
     this.fit();
   }
 
-  /** Lay out a graph that was replaced while the layered layout was on. */
-  relayoutLayered(): void {
-    this._savedLayout = null; // the positions of the graph that is gone
-    this.applyLayeredLayout();
+  /** The graph was read again: the saved positions are of the graph that is gone, and a
+   *  cluster of the new one can have the same id. */
+  graphReplaced(): void {
+    this._savedLayout = null;
   }
 
   /** Restore the force/centroid positions captured before applyLayeredLayout(). */
@@ -182,10 +221,18 @@ export class SigmaRenderer {
   }
 
   destroy(): void {
+    this._sizeObserver.disconnect();
     this._sigma.kill();
   }
 
   // ---- internals ----
+
+  private _onContainerSize(): void {
+    if (!hasSize(this._container)) return;
+    // Nothing named to index again: only the measuring, what is pending, and the drawing.
+    this._sigma.refresh({ partialGraph: {}, skipIndexation: true });
+    if (this._fitWhenShown) this.fit();
+  }
 
   private _reduceNode(node: string, data: NodeDisplayData): Partial<NodeDisplayData> {
     const isFocus = node === this._hoveredNode || node === this._selectedNode;

@@ -8,7 +8,8 @@ The object capsule store can encrypt every capsule payload before it reaches the
 WORM backend. The whole feature is **experimental** and **off by default**. It
 turns on only when both `NOVA_OBJECT_STORE_ENCRYPTION=1` and
 `NOVA_OBJECT_STORE_KEK_PATH` are set on the process that owns the store. Without
-them, stored bytes are unchanged. Operator steps are in the
+the flag, stored bytes are unchanged; with the flag and no loadable KEK file, the
+store refuses to start rather than write plaintext. Operator steps are in the
 [encryption-at-rest guide](../ops/encryption-at-rest.md). This page shows the
 data path.
 

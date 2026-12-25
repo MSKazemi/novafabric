@@ -1,0 +1,1003 @@
+{
+ "corpus": "otlp-seeded-faults",
+ "version": 1,
+ "oracle": "Inputs and expected verdicts are written by hand from each scenario. The code under test computes none of them.",
+ "cases": [
+  {
+   "id": "dropped-mark-of-a-requested-call",
+   "group": "missing-evidence",
+   "fault": "dropped mark",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}},
+           {
+            "key": "gen_ai.output.messages",
+            "value": {
+             "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"c1\", \"name\": \"delete_volume\"}]}]"
+            }
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {"status": "partial", "status_reasons": ["tool_outcome_missing"], "records": {"model": 1, "tool": 0}},
+   "reason": "An approval was refused and the exporter dropped the mark that said so. The model asked for the call and no span reports its outcome, so the run is not a success."
+  },
+  {
+   "id": "a-span-event-is-named-as-not-kept",
+   "group": "missing-evidence",
+   "fault": "dropped mark",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}},
+           {
+            "key": "gen_ai.output.messages",
+            "value": {
+             "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"c1\", \"name\": \"lookup\"}]}]"
+            }
+           }
+          ]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000003",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.tool.name", "value": {"stringValue": "lookup"}},
+           {"key": "gen_ai.tool.call.id", "value": {"stringValue": "c1"}}
+          ],
+          "events": [
+           {
+            "name": "checkpoint.saved",
+            "attributes": [{"key": "note", "value": {"stringValue": "CANARY-MARK"}}]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "success",
+    "status_reasons": [],
+    "records": {"model": 1, "tool": 1},
+    "metadata": {"otlp.span_events_not_kept": "1"},
+    "not_stored": ["checkpoint.saved", "CANARY-MARK"]
+   },
+   "reason": "A mark is a span event. It is not read, so the import says that one was not kept."
+  },
+  {
+   "id": "dropped-mark-nothing-points-at-it",
+   "group": "missing-evidence",
+   "fault": "dropped mark",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {"status": "partial", "status_reasons": [], "records": {"model": 1, "tool": 0}},
+   "reason": "The application refused an action that no model had asked for. A mark was the only record of it and the exporter dropped the mark, so the run is not complete.",
+   "limit": "Nothing left in the export names the refused action: it is byte for byte a clean run. No importer can tell them apart without the producer's own list of what happened."
+  },
+  {
+   "id": "call-id-names-another-tool",
+   "group": "identity-and-time",
+   "fault": "conflicting ids",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}},
+           {
+            "key": "gen_ai.output.messages",
+            "value": {
+             "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"c1\", \"name\": \"delete_volume\"}]}]"
+            }
+           }
+          ]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000003",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.tool.name", "value": {"stringValue": "read_metrics"}},
+           {"key": "gen_ai.tool.call.id", "value": {"stringValue": "c1"}}
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {"status": "partial", "status_reasons": ["tool_outcome_missing"], "records": {"model": 1, "tool": 1}},
+   "reason": "The call id of the request is on a span of another tool. Matching the two by id would be a guess, so the requested tool has no outcome."
+  },
+  {
+   "id": "call-id-reused-in-a-later-turn",
+   "group": "identity-and-time",
+   "fault": "conflicting ids",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}},
+           {
+            "key": "gen_ai.output.messages",
+            "value": {
+             "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_0\", \"name\": \"lookup\"}]}]"
+            }
+           }
+          ]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000003",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000002000000000",
+          "endTimeUnixNano": "1700000003000000000",
+          "attributes": [
+           {"key": "gen_ai.tool.name", "value": {"stringValue": "lookup"}},
+           {"key": "gen_ai.tool.call.id", "value": {"stringValue": "call_0"}}
+          ]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000004",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000004000000000",
+          "endTimeUnixNano": "1700000005000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}},
+           {
+            "key": "gen_ai.output.messages",
+            "value": {
+             "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_0\", \"name\": \"lookup\"}]}]"
+            }
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {"status": "partial", "status_reasons": ["tool_outcome_missing"], "records": {"model": 2, "tool": 1}},
+   "reason": "Two turns ask for a call under the same id and only one ran.",
+   "limit": "Two model spans that list one id and name are also what two instrumentations of one model call send, so the second request is not counted."
+  },
+  {
+   "id": "two-tenants-send-the-same-span",
+   "group": "identity-and-time",
+   "fault": "cross-tenant collision",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "tenant-a"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "tenant-b"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "partial",
+    "status_reasons": ["duplicate_span_id"],
+    "records": {"model": 2, "tool": 0},
+    "metadata": {"otlp.spans_repeated": "0"}
+   },
+   "reason": "Two services report spans with the same ids and content. They are not one span delivered twice, so neither is dropped."
+  },
+  {
+   "id": "clock-skew-is-recorded-as-sent",
+   "group": "identity-and-time",
+   "fault": "clock uncertainty",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000005000000000",
+          "endTimeUnixNano": "1700000006000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "3700000000000000000",
+          "endTimeUnixNano": "3700000001000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000003",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000001000000000",
+          "endTimeUnixNano": "1700000009000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "success",
+    "status_reasons": [],
+    "records": {"model": 2, "tool": 0},
+    "model_times": [
+     ["2087-04-01T01:46:40.000000Z", "2087-04-01T01:46:41.000000Z"],
+     ["2023-11-14T22:13:21.000000Z", "2023-11-14T22:13:29.000000Z"]
+    ]
+   },
+   "reason": "One call is stamped years ahead and one starts before its parent. Times are the exporter's: they are not corrected, and they do not reorder or join records."
+  },
+  {
+   "id": "clock-span-without-a-start",
+   "group": "identity-and-time",
+   "fault": "clock uncertainty",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "success",
+    "status_reasons": [],
+    "records": {"model": 1, "tool": 0},
+    "model_times": [[null, "2023-11-14T22:13:21.000000Z"]]
+   },
+   "reason": "The start is unknown and stays unknown. The end and the status say how the call ended."
+  },
+  {
+   "id": "attributes-are-not-a-list",
+   "group": "hostile-input",
+   "fault": "malformed input",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000003",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": "CANARY-DAMAGED"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "partial",
+    "status_reasons": ["span_attributes_invalid"],
+    "records": {"model": 1, "tool": 0},
+    "not_stored": ["CANARY-DAMAGED"],
+    "metadata": {"otlp.spans_skipped": "1"}
+   },
+   "reason": "A span whose attributes cannot be read may have been a failed call. It is counted as skipped, and the run says that attributes were unreadable."
+  },
+  {
+   "id": "attribute-entry-without-a-key",
+   "group": "hostile-input",
+   "fault": "malformed input",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}},
+           {"value": {"stringValue": "CANARY-NO-KEY"}},
+           "CANARY-NOT-AN-ENTRY"
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "partial",
+    "status_reasons": ["span_attributes_invalid"],
+    "records": {"model": 1, "tool": 0},
+    "not_stored": ["CANARY-NO-KEY", "CANARY-NOT-AN-ENTRY"]
+   },
+   "reason": "An entry with no key is left out of the record, so the run says so."
+  },
+  {
+   "id": "a-span-without-attributes-is-not-damaged",
+   "group": "hostile-input",
+   "fault": "malformed input",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000003",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "success",
+    "status_reasons": [],
+    "records": {"model": 1, "tool": 0},
+    "metadata": {"otlp.spans_skipped": "1"}
+   },
+   "reason": "Control: absent attributes are allowed. The span is counted as skipped, nothing more."
+  },
+  {
+   "id": "references-to-the-outside-are-not-followed",
+   "group": "hostile-input",
+   "fault": "invalid external references",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}},
+           {"key": "gen_ai.prompt.uri", "value": {"stringValue": "file:outside.txt"}},
+           {"key": "gen_ai.output.ref", "value": {"stringValue": "http://192.0.2.1/answer"}},
+           {
+            "key": "gen_ai.input.messages",
+            "value": {"stringValue": "@@@langfuseMedia:type=image/png|id=missing|source=bytes@@@"}
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "success",
+    "status_reasons": [],
+    "records": {"model": 1, "tool": 0},
+    "withheld": ["gen_ai.input.messages", "gen_ai.output.ref", "gen_ai.prompt.uri"],
+    "not_stored": ["SEEDED-OUTSIDE-FILE", "192.0.2.1", "langfuseMedia"]
+   },
+   "reason": "A reference is a string from the sender. Nothing is opened or fetched, and each value is listed as withheld."
+  },
+  {
+   "id": "a-span-link-is-named-as-not-kept",
+   "group": "hostile-input",
+   "fault": "invalid external references",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}]
+         },
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000002",
+          "parentSpanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [{"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}],
+          "links": [{"traceId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "spanId": "dddddddddddddddd"}]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "success",
+    "status_reasons": [],
+    "records": {"model": 1, "tool": 0},
+    "metadata": {"otlp.span_links_not_kept": "1"},
+    "not_stored": ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "dddddddddddddddd"]
+   },
+   "reason": "The link names a span the export does not hold. It is not followed, and the import says that one link was not kept."
+  },
+  {
+   "id": "path-traversal-in-ids-and-names",
+   "group": "hostile-input",
+   "fault": "path traversal",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "../../escape-service"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "..\\..\\escape-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "../../../escape-trace",
+          "spanId": "../escape-span",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}},
+           {"key": "gen_ai.agent.name", "value": {"stringValue": "/etc/escape-agent"}}
+          ]
+         },
+         {
+          "name": "s",
+          "traceId": "../../../escape-trace",
+          "spanId": "0000000000000002",
+          "parentSpanId": null,
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.tool.name", "value": {"stringValue": "../../../escape-tool"}},
+           {"key": "gen_ai.tool.call.id", "value": {"stringValue": "../../escape-call"}}
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {"status": "success", "status_reasons": [], "records": {"model": 0, "tool": 1}},
+   "reason": "Ids and names are data. Every file of the import is inside its own new capsule."
+  },
+  {
+   "id": "an-export-file-over-the-limit-is-refused",
+   "group": "hostile-input",
+   "fault": "oversized input",
+   "max_bytes": 64,
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}}
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {"status": "refused: OTLPIngestError: an-export-file-over-the-limit-is-refused.export.json: larger than 64 bytes, the limit of this import; split the export, or pass max_bytes to raise the limit"},
+   "reason": "A file over the limit is refused before it is parsed, and no capsule is written."
+  },
+  {
+   "id": "attributes-left-out-are-named",
+   "group": "missing-evidence",
+   "fault": "unsupported attributes",
+   "input": {
+    "resourceSpans": [
+     {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "seeded-agent"}}]},
+      "scopeSpans": [
+       {
+        "scope": {"name": "seeded-scope", "version": "1"},
+        "spans": [
+         {
+          "name": "s",
+          "traceId": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+          "spanId": "0000000000000001",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000001000000000",
+          "attributes": [
+           {"key": "gen_ai.request.model", "value": {"stringValue": "synthetic-model"}},
+           {"key": "server.address", "value": {"stringValue": "CANARY-LEFT-OUT"}},
+           {"key": "http.method", "value": {"stringValue": "CANARY-METHOD"}}
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "status": "success",
+    "status_reasons": [],
+    "records": {"model": 1, "tool": 0},
+    "metadata": {
+     "otlp.attributes_dropped": "2",
+     "otlp.dropped_attribute_keys": "[\"http.method\", \"server.address\"]"
+    },
+    "not_stored": ["CANARY-LEFT-OUT", "CANARY-METHOD"]
+   },
+   "reason": "The values of attributes outside the mapped namespaces are not stored. The capsule says how many and names their keys."
+  }
+ ],
+ "released_implementations": [
+  {
+   "name": "nemo-relay",
+   "version": "0.11.3",
+   "fixtures": ["nemo-relay-0.11.3/otlp-gen_ai.json", "nemo-relay-0.11.3/otlp-openinference.json"]
+  },
+  {
+   "name": "nemo-relay",
+   "version": "1.0.1",
+   "fixtures": ["nemo-relay-1.0.1/otlp-gen_ai.json", "nemo-relay-1.0.1/otlp-openinference.json"]
+  },
+  {"name": "nemoguardrails", "version": "0.25.0", "fixtures": ["nemoguardrails-0.25.0/llmrails-refused.pb"]},
+  {"name": "nvidia-nat-opentelemetry", "version": "1.10.0", "fixtures": ["nvidia-nat-1.10.0/workflow.pb"]},
+  {"name": "@mastra/otel-exporter", "version": "1.6.5", "fixtures": ["mastra/workflow-resume.json"]},
+  {"name": "vercel ai", "version": "7.1.18", "fixtures": ["vercel-ai-sdk-7.1.18/tool-error.json"]},
+  {
+   "name": "langfuse",
+   "version": "5.3.0",
+   "fixtures": ["langfuse-sdk-5.3.0/run.pb", "langfuse-sdk-5.3.0/failed.pb"]
+  },
+  {"name": "mlflow", "version": "3.19.0", "fixtures": ["mlflow/genai-semconv.pb"]},
+  {
+   "name": "OpenInference instrumentations (Phoenix, LangChain, LlamaIndex)",
+   "version": null,
+   "fixtures": [],
+   "not_run_reason": "No export of a released instrumentation is committed; the OpenInference inputs here are hand-written."
+  },
+  {
+   "name": "OpenTelemetry Collector file exporter",
+   "version": null,
+   "fixtures": [],
+   "not_run_reason": "No export of a released Collector is committed."
+  },
+  {
+   "name": "NeMo Relay ATOF and ATIF",
+   "version": null,
+   "fixtures": [],
+   "not_run_reason": "Not OTLP exports: there is no importer for them, and they are refused."
+  }
+ ],
+ "covered_elsewhere": [
+  {
+   "group": "missing-evidence",
+   "fault": "missing end",
+   "test": "tests/otel/test_synthetic_agent_evidence.py::test_a_missing_end_time_is_unavailable_not_invented"
+  },
+  {
+   "group": "missing-evidence",
+   "fault": "missing parent",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_a_missing_parent_span_is_not_success"
+  },
+  {
+   "group": "missing-evidence",
+   "fault": "request without outcome",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_a_requested_tool_call_without_an_outcome_is_not_success"
+  },
+  {
+   "group": "missing-evidence",
+   "fault": "failed tool",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_a_failure_on_any_span_keeps_the_run_from_success"
+  },
+  {
+   "group": "missing-evidence",
+   "fault": "timed-out tool",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_a_tool_that_timed_out_is_not_success"
+  },
+  {
+   "group": "missing-evidence",
+   "fault": "missing source",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_an_export_that_names_no_source_says_so_and_is_not_success"
+  },
+  {
+   "group": "missing-evidence",
+   "fault": "dropped span nothing points at",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_limit_a_dropped_span_that_nothing_points_at_is_not_noticed",
+   "known_limit": true
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "reordered",
+   "test": "tests/otel/test_synthetic_agent_evidence.py::test_span_order_does_not_change_what_is_recorded"
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "duplicate identical ids",
+   "test": "tests/otel/test_trace_identity.py::test_a_span_repeated_within_one_export_is_one_call"
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "conflicting ids",
+   "test": "tests/otel/test_trace_identity.py::test_spans_that_share_an_id_and_differ_are_all_kept_and_marked"
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "session mismatch",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_two_sessions_are_not_one_clean_run"
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "trace mismatch",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_two_traces_with_the_same_call_id_are_not_one_clean_run"
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "cross-tenant collision",
+   "test": "tests/serve/test_otlp_trace_identity.py::test_the_same_trace_id_from_another_credential_joins_nothing"
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "clock uncertainty (end before start)",
+   "test": "tests/otel/test_ingest_status_fail_closed.py::test_an_unknown_outcome_is_not_success"
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "split exports (a first part with a whole tree reads success)",
+   "test": "tests/serve/test_otlp_trace_identity.py::test_one_trace_in_three_requests_is_three_imports_and_a_retry_adds_none",
+   "known_limit": true
+  },
+  {
+   "group": "identity-and-time",
+   "fault": "no existing capsule changes",
+   "test": "tests/otel/test_trace_identity.py::test_a_repeated_export_is_a_second_import_and_the_first_is_untouched"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "unknown schema version",
+   "test": "tests/otel/test_ingest_schema_url.py::test_an_unknown_schema_version_is_named_once"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "malformed input",
+   "test": "tests/otel/test_genai_ingest.py::test_parse_rejects_malformed_payloads"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "malformed body",
+   "test": "tests/serve/test_otlp_ingest_endpoint.py::test_otlp_ingest_malformed_payload_is_400"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "oversized body",
+   "test": "tests/serve/test_otlp_traces_body_cap.py::test_oversized_json_is_413_and_writes_nothing"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "oversized nesting",
+   "test": "tests/otel/test_synthetic_agent_evidence.py::test_a_value_nested_beyond_the_bound_is_rejected"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "unsupported attributes",
+   "test": "tests/otel/test_genai_ingest.py::test_ingest_dropped_other_namespace_keys_enumerated"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "external reference by span link",
+   "test": "tests/serve/test_otlp_trace_identity.py::test_a_span_link_is_not_followed_and_not_kept"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "secrets",
+   "test": "tests/otel/test_genai_ingest.py::test_write_capsule_redacts_ingested_secrets"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "content leak",
+   "test": "tests/otel/test_otlp_content_defaults.py::test_default_capsule_and_response_hold_no_marker"
+  },
+  {
+   "group": "hostile-input",
+   "fault": "formats that are not OTLP",
+   "test": "tests/otel/test_nemo_relay_interop.py::test_atof_and_atif_are_refused_not_guessed_at"
+  }
+ ]
+}

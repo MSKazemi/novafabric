@@ -31,7 +31,7 @@ import { currentSignIn } from '../../../lib/signOutMemory';
 import { notifyUrlStateChanged } from '../../../lib/useUrlState';
 import MultiAlignedTable from '../../diff/MultiAlignedTable';
 import TimelineView from '../../diff/TimelineView';
-import { refusalText } from '../../../lib/freshness';
+import { isRefusal, refusalText } from '../../../lib/freshness';
 import { classifyRunLookupError } from '../../../lib/investigationContext';
 import { shortId } from '../../../lib/shortId';
 
@@ -325,7 +325,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
   const runDiff = useCallback(async (runA: string, runB: string, held: Record<string, FullCapsule | null> = {}) => {
     setError(null); setBusy(true); setReport(null);
     setCapsuleA(null); setCapsuleB(null); setTraceExpanded(false);
-    setRawDiff(null); setRecordsNotice(null);
+    setRawDiff(null); setFirstAnswer(null); setRecordsNotice(null);
     partRun.current += 1; setLoadingPart(null); setPartError(null);
     const askedIn = currentSignIn();
     try {
@@ -387,6 +387,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
             if (what === 'calls') break;
           }
         } catch (e) {
+          if (isRefusal(e)) throw e;
           failure = `Run ${id}: ${classifyRunLookupError(e).detail}`;
         }
         return capsule;
@@ -406,7 +407,13 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
         setReport(adaptDiffReport(raw));
       }
     } catch (e) {
-      if (wanted()) setPartError({ of: what, text: diffFailureMessage(e, 'both runs') });
+      if (!wanted()) return;
+      if (isRefusal(e)) {
+        // The pages shown so far may no longer be read either: the refusal stands alone.
+        setReport(null); setRawDiff(null); setFirstAnswer(null); setRecordsNotice(null);
+        setCapsuleA(null); setCapsuleB(null);
+        setError(diffFailureMessage(e, 'both runs'));
+      } else setPartError({ of: what, text: diffFailureMessage(e, 'both runs') });
     } finally {
       if (partRun.current === mine) setLoadingPart(null);
     }
@@ -461,7 +468,10 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
         if (!wanted()) break;
         setMultiResults(prev => prev?.map((item, i) => (i === index ? { ...item, raw, report: adaptDiffReport(raw) } : item)) ?? null);
       } catch (e) {
-        failed.push(`Run ${index + 2}: ${diffFailureMessage(e, 'both runs')}`);
+        if (isRefusal(e) && wanted()) {
+          const refusal = { raw: null, report: null, error: diffFailureMessage(e, 'both runs') };
+          setMultiResults(prev => prev?.map((item, i) => (i === index ? { ...item, ...refusal } : item)) ?? null);
+        } else failed.push(`Run ${index + 2}: ${diffFailureMessage(e, 'both runs')}`);
       }
     }
     if (wanted()) setMultiPart({ loading: false, error: failed.length > 0 ? failed.join(' ') : null });
@@ -833,7 +843,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
       )}
 
       <p className="text-[10px] text-[var(--color-text-faint)] font-mono">
-        CLI equivalent: <code>nova diff &lt;run-a&gt; &lt;run-b&gt;</code>
+        CLI equivalent: <code>nova diff &apos;&lt;run-a&gt;&apos; &lt;run-b&gt;</code>
       </p>
     </div>
   );

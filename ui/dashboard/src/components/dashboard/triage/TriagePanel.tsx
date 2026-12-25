@@ -12,12 +12,13 @@
  * "Open incident from this alert" (OpenIncidentFromAlert), which opens the
  * incident form in a dialog and changes nothing until the operator submits it.
  */
-import { useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import { api, ServeApiError, type FullCapsule } from '../../../lib/api';
 import Drawer from '../../ui/primitives/Drawer';
 import Badge from '../../ui/primitives/Badge';
+import StatusMark from '../../ui/primitives/StatusMark';
 import CopyButton from '../../ui/CopyButton';
-import { renderCommand, type TriageModel } from './triageModel';
+import { DEADLINE_NOTE, renderCommand, type TriageModel } from './triageModel';
 import EvidenceLinks from './EvidenceLinks';
 import OpenIncidentFromAlert from './OpenIncidentFromAlert';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
@@ -77,6 +78,17 @@ export function formatAt(iso: string): string {
   return new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
 }
 
+/** A time that may break between its date and the rest, never inside the date. */
+function DueAt({ iso }: { iso: string }) {
+  const [date, ...rest] = formatAt(iso).split(' ');
+  return (
+    <time dateTime={iso}>
+      <span className="whitespace-nowrap">{date}</span>
+      {rest.length > 0 ? ` ${rest.join(' ')}` : null}
+    </time>
+  );
+}
+
 function summarize(run: FullCapsule): RunState {
   const m = (run.manifest ?? {}) as Record<string, unknown>;
   return {
@@ -106,6 +118,7 @@ const linkClass = 'text-[var(--color-accent)] underline underline-offset-2 hover
 
 export default function TriagePanel({ model, onClose, loadRun = api.getRun, onInvestigate }: TriagePanelProps) {
   const ids = {
+    record: useId(),
     runs: useId(),
     verify: useId(),
     timeline: useId(),
@@ -152,6 +165,63 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
             ? 'Nothing on this panel runs a command; the only record it can change is a new incident you open from it.'
             : 'Read-only: nothing on this panel runs a command or changes a record.'}
         </p>
+
+        {model.record && (
+          <section aria-labelledby={ids.record}>
+            <h4 id={ids.record} className={sectionTitle}>Record and reporting deadlines</h4>
+            <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[var(--color-text-muted)]">
+              {model.record.fields.map((f) => (
+                <Fragment key={f.label}>
+                  <dt>{f.label}</dt>
+                  <dd className="font-mono break-words text-[var(--color-text)]">
+                    {f.time ? formatAt(f.value) : f.value}
+                    {f.note && <span className="block font-sans text-[var(--color-text-muted)]">{f.note}</span>}
+                  </dd>
+                </Fragment>
+              ))}
+            </dl>
+            {model.record.deadlines.length === 0 ? (
+              <p className="text-[var(--color-text-muted)]">The server computed no reporting deadline for this record.</p>
+            ) : (
+              <div
+                role="region"
+                aria-label={`Reporting deadlines of ${model.recordId}`}
+                tabIndex={0}
+                className="overflow-x-auto rounded border border-[var(--color-border)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+              >
+                <table aria-label={`Reporting deadlines of ${model.recordId}`} className="w-full border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-[var(--color-border-strong)] text-[var(--color-text-muted)]">
+                      {['Obligation and basis', 'Due', 'State'].map((column) => (
+                        <th key={column} scope="col" className="px-2 py-1.5 font-medium">{column}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {model.record.deadlines.map((d) => (
+                      <tr key={`${d.obligation}-${d.due}`} className="border-b border-[var(--color-border)] last:border-b-0 align-top">
+                        {/* The basis sits under the obligation, so the table fits a phone and the
+                            state of a deadline is never off screen. */}
+                        <th scope="row" className="px-2 py-1.5 font-medium text-[var(--color-text)]">
+                          {d.obligation}
+                          <span className="mt-0.5 block font-normal text-[var(--color-text-muted)]">{d.basis}</span>
+                        </th>
+                        <td className="px-2 py-1.5 font-mono text-[var(--color-text)]"><DueAt iso={d.due} /></td>
+                        <td className="px-2 py-1.5 text-[var(--color-text)]">
+                          <span className="inline-flex items-start gap-1.5">
+                            {d.overdue && <StatusMark tone="failure" size={12} />}
+                            {d.state}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="mt-2 text-[var(--color-text-muted)]">{DEADLINE_NOTE}</p>
+          </section>
+        )}
 
         <section aria-labelledby={ids.runs}>
           <h4 id={ids.runs} className={sectionTitle}>Linked runs</h4>
@@ -319,7 +389,7 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
             {model.commands.map((c) => {
               const line = renderCommand(c, capsuleDirFor(c.needsCapsuleDir));
               return (
-                <li key={c.template} className="rounded border border-[var(--color-border)] px-3 py-2 space-y-1">
+                <li key={line} className="rounded border border-[var(--color-border)] px-3 py-2 space-y-1">
                   <div className="flex items-start justify-between gap-2">
                     <code className="font-mono text-[var(--color-text)] break-all">{line}</code>
                     <CopyButton text={line} label="Copy" />

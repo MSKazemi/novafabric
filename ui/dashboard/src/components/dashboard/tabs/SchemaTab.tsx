@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback } from 'react';
 import { api } from '../../../lib/api';
 import CopyButton from '../../ui/CopyButton';
-import { ErrorBox } from '../helpers';
 import { SkeletonRows } from '../../ui/Skeleton';
+import LoadError from '../../ui/LoadError';
+import { readFailureText } from '../../../lib/capabilityState';
 
 // DB-SCH-1 — Schema inspector tab (v0.19.0, cap-001 / ADR-0066)
 
@@ -75,7 +76,7 @@ export default function SchemaTab() {
     setErr(null);
     api.schemaList()
       .then(setSchema)
-      .catch((e) => setErr((e as Error).message))
+      .catch((e) => setErr(readFailureText(e)))
       .finally(() => setLoading(false));
   }, []);
 
@@ -102,7 +103,7 @@ export default function SchemaTab() {
         </div>
       </div>
 
-      {err && <ErrorBox message={err} onRetry={load} />}
+      {err && <LoadError variant="bordered" what="the capsule event schema" error={err} onRetry={load} />}
 
       {loading && !schema && !err && <SkeletonRows rows={6} />}
 

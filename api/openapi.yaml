@@ -3370,7 +3370,12 @@ paths:
 
         members lose only SCIM-owned grants (ADR-0190), and a revoke that would
 
-        remove the last admin surfaces as a SCIM 409 (ADR-0060).'
+        remove the last admin surfaces as a SCIM 409 (ADR-0060). A blank new
+
+        ``displayName`` is a 400, except when a member is removed: that is applied,
+        and
+
+        the group keeps its name.'
       operationId: put_group_scim_v2_Groups__group_id__put
       parameters:
       - in: path

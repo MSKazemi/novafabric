@@ -17,6 +17,7 @@
 import { useId } from 'react';
 import type { FullCapsule, RunSummary } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
+import { novaCommand, pathWord } from '../../../../lib/shell';
 
 export const CAPTURE_INCOMPLETE_LABEL = 'Capture incomplete';
 
@@ -39,17 +40,9 @@ export function isCaptureIncomplete(
   return Boolean((metadata as Record<string, unknown>)[MARKER_KEY]);
 }
 
-/** Characters a POSIX shell word can hold unquoted. */
-const SHELL_SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/;
-
 /** `nova validate <dir>`, the directory quoted for a POSIX shell when it needs it. */
 export function validateCommand(capsulePath: string): string {
-  const dir = capsulePath || '<capsule_dir>';
-  // A leading "~/" stays outside the quotes so that the shell expands it.
-  const home = dir.startsWith('~/') ? '~/' : '';
-  const rest = dir.slice(home.length);
-  const word = dir === '<capsule_dir>' || SHELL_SAFE.test(rest) ? rest : `'${rest.replace(/'/g, `'\\''`)}'`;
-  return `nova validate ${home}${word}`;
+  return novaCommand('nova validate', { args: [pathWord(capsulePath)] });
 }
 
 const BADGE_CLASS =

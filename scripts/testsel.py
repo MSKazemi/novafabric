@@ -35,10 +35,9 @@ from __future__ import annotations
 import ast
 import json
 import os
-import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -74,6 +73,22 @@ def _module_name(path: Path) -> str | None:
     return ".".join([PKG, *parts]) if parts else PKG
 
 
+def _import_statements(tree: ast.Module) -> Iterator[ast.Import | ast.ImportFrom]:
+    """Every import in *tree*, however deeply nested.
+
+    An import is a statement, and statements sit only in these lists, so no expression
+    is visited. `ast.walk` visits every node, which was most of the index build's parsing.
+    """
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            yield node
+            continue
+        for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+            stack.extend(getattr(node, field, ()))
+
+
 def _imported_modules(path: Path) -> set[str]:
     """Every `novafabric.*` module named by an import in *path* (AST only)."""
     try:
@@ -82,7 +97,7 @@ def _imported_modules(path: Path) -> set[str]:
         # Unparseable file: cannot reason about it, so let the caller escalate.
         raise
     found: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _import_statements(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == PKG or alias.name.startswith(PKG + "."):
@@ -141,6 +156,9 @@ def build_index() -> dict[str, list[str]]:
     """test file (repo-relative) -> the src modules it can reach."""
     graph = build_src_graph()
     index: dict[str, list[str]] = {}
+    # What one module reaches. A closure from several names is the union of theirs, so
+    # each module is walked once instead of once for every test file that imports it.
+    reach: dict[str, set[str]] = {}
     for path in sorted(TESTS.rglob("*.py")):
         if not (path.name.startswith("test_") or path.name == "conftest.py"):
             continue
@@ -150,7 +168,16 @@ def build_index() -> dict[str, list[str]]:
         except SyntaxError:
             index[rel] = [SENTINEL_ALL]
             continue
-        index[rel] = sorted(_closure(direct, graph))
+        modules: set[str] = set()
+        for name in direct:
+            # A symbol has no imports of its own: it adds itself and what its module has.
+            while name not in graph and "." in name:
+                modules.add(name)
+                name = name.rpartition(".")[0]
+            if name not in reach:
+                reach[name] = _closure([name], graph)
+            modules |= reach[name]
+        index[rel] = sorted(modules)
     return index
 
 
@@ -213,7 +240,7 @@ def _tests_imports(path: Path) -> set[str] | None:
     own = _tests_module(path)
     package = own if path.name == "__init__.py" else own[:-1]
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _import_statements(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -421,23 +448,27 @@ def _test_texts(index: dict[str, list[str]]) -> dict[str, str]:
     return texts
 
 
-def _mentioning(path: str, texts: dict[str, str]) -> set[str]:
-    """Test files whose source names *path*, its basename or any directory above it.
+def _mentioning(paths: Iterable[str], texts: dict[str, str]) -> set[str]:
+    """Test files whose source names one of *paths*, its basename or a directory above it.
 
     Over-matches on purpose: a test that names `docs/`, `"docs"`, `docs/tutorials` or
     `feature-tour.md` is selected for a change to `docs/tutorials/feature-tour.md`.
     A one-component token is matched only as `"x"`, `'x'` or `x/`, so `docs` does not
     match every word that merely contains it.
+
+    One pass over each test file for all the paths: a directory such as `docs/tutorials`
+    holds `docs/`, so the basenames and the top directories are all there is to look for.
     """
-    parts = path.split("/")
-    needles = {"/".join(parts[:i]) for i in range(2, len(parts) + 1)}
-    needles.add(parts[-1])
-    first = re.compile(rf"""["']{re.escape(parts[0])}["'/]|{re.escape(parts[0])}/""")
-    return {
-        rel
-        for rel, text in texts.items()
-        if any(n in text for n in needles) or (len(parts) > 1 and first.search(text))
-    }
+    tops: set[str] = set()
+    names: set[str] = set()
+    for path in paths:
+        parts = path.split("/")
+        names.add(parts[-1])
+        if len(parts) > 1:
+            top = parts[0]
+            tops.update([f"{top}/", *(f"{a}{top}{b}" for a in "\"'" for b in "\"'")])
+    needles = [*sorted(tops), *sorted(names)]  # the likeliest to hit first
+    return {rel for rel, text in texts.items() if any(n in text for n in needles)}
 
 
 def _mentioning_path(path: str, texts: dict[str, str]) -> set[str]:
@@ -494,11 +525,10 @@ def select_gate(
     if texts is None:
         texts = _test_texts(index)
     selected = {t for t in index if t.startswith("tests/docs/")}
+    selected |= _mentioning((p for p in text_paths if not p.startswith(_PRIVATE_TEXT)), texts)
     for p in text_paths:
         if p.startswith(_PRIVATE_TEXT):
             selected |= _mentioning_path(p, texts)
-        else:
-            selected |= _mentioning(p, texts)
 
     tier = "docs"
     if python_paths:

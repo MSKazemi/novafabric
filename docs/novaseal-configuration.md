@@ -563,7 +563,9 @@ from its own on; no signer or cached interior node is trusted. That takes about 
 hashes per leaf at 1M entries (19 for a v1 log), where the newest root alone takes
 one. The ~1.9 s at 1M entries published earlier covered only the newest root. The
 whole check took 6.2 s (9.6 s for a v1 log) on 2026-12-24, the slowest of 10 runs on
-one 32-CPU VM (Intel Xeon 8488C) with Postgres 16; it uses one CPU. Run verification at that
+one 32-CPU VM (Intel Xeon 8488C) with Postgres 16; it uses one CPU. The whole command, process start included, took at most 8.37 s on
+SQLite (`seal.log-verify.1m-entries.sqlite`) and 6.85 s on Postgres (`seal.log-verify.1m-entries.postgres`)
+for a v2 log of that size with tiny entries on one 8-vCPU VM on 2026-12-25 ([SLO catalog](slo.md)). Run verification at that
 scale as a scheduled audit, not an interactive check.
 
 ⚠ Earlier releases documented a p99 < 200 ms verification at 1M entries. **That

@@ -9,7 +9,7 @@
  * checked in a real browser, not here.
  */
 import Graph from "graphology";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { created, FakeSigma } = vi.hoisted(() => {
   type Handler = (payload: Record<string, unknown>) => void;
@@ -39,6 +39,7 @@ const { created, FakeSigma } = vi.hoisted(() => {
     on(name: string, h: Handler) { this.handlers.set(name, h); return this; }
     getCamera() { return this.camera; }
     getDimensions() { return { width: 800, height: 600 }; }
+    getContainer() { return this.container; }
     refresh(o?: unknown) { this.refreshes.push(o); return this; }
     kill() { this.killed = true; }
   }
@@ -68,13 +69,17 @@ function build() {
     graph,
     setRefreshCallback: (cb: (ids?: string[]) => void) => { refreshCb = cb; },
   };
-  const renderer = new SigmaRenderer({} as HTMLElement, model as never);
+  const renderer = new SigmaRenderer({ offsetWidth: 800, offsetHeight: 600 } as HTMLElement, model as never);
   const sigma = created[created.length - 1]!;
   return { renderer, sigma, graph, refreshCb: () => refreshCb! };
 }
 
 describe("SigmaRenderer on the sigma 4 API", () => {
-  beforeEach(() => { created.length = 0; });
+  beforeEach(() => {
+    created.length = 0;
+    vi.stubGlobal("ResizeObserver", class { observe(): void {} disconnect(): void {} });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
 
   it("passes label settings through `settings`, not as top-level sigma 3 options", () => {
     const { sigma } = build();

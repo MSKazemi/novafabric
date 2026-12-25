@@ -127,6 +127,34 @@ calls, except 3 for the last. Times are in milliseconds:
   1 KiB, many untracked files, and larger repositories. Except for the idle machine, expect these to
   be slower, up to the limit.
 
+### Redacting a run of tiny values
+
+`nova redact` and the scan at the end of a capture read every record. This script times
+`nova redact` on made-up runs that are nearly all tiny JSON values, without the start of the process:
+
+```bash
+uv run python scripts/bench_redact.py --mb 2 8
+```
+
+Measured on 2026-12-25 with a development build of NovaFabric (commit `9887b0161b6` with the change
+that puts all signatures back in one pass) on one laptop: AMD Ryzen 5 PRO 4650U (12 threads),
+Linux 7.0.0, Python 3.12.3. **The laptop was in use**, with a load average of 23 before and 20
+after, and three of these processes ran at once. One run of each; seconds of CPU, wall time in brackets:
+
+| Nearly all of the run is | 2 MB | 8 MB | Findings in 8 MB |
+|---|---|---|---|
+| empty objects (`{}`) | 2.7 (4.1) | 7.3 (9.7) | 0 |
+| small named numbers | 2.8 (4.1) | 7.8 (9.6) | 0 |
+| model calls of one short signed `thinking` block | 4.6 (6.2) | 14.5 (18.0) | 0 |
+| records that each hold one made-up key | 11.5 (17.9) | 43.8 (49.6) | 275,862 |
+
+- **Time follows the size.** Four times the size took 2.7 to 3.8 times the CPU.
+- **There is no time limit.** `nova redact` and a local `nova serve` redact a run of any size.
+  `nova serve` refuses a run over its
+  [`--max-diff-*` limits](api-reference.md#long-runs-paging-and-the-comparison-limits), which a shared
+  server has by default and a local one only when you set them.
+- **Not measured:** an idle machine, runs over 8 MB, and large files in `outputs/`.
+
 ## 2. NovaSeal signing latency
 
 **The question:** does sealing a capsule make the pipeline wait?

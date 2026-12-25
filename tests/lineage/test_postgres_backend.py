@@ -166,6 +166,106 @@ class TestPostgresBehaviour:
             store.close()
 
 
+class TestPurge:
+    """What a retention purge removes (``novafabric.lineage._postgres_erase``)."""
+
+    @staticmethod
+    def _forget(dsn: str, *run_ids: str) -> set[str]:
+        from novafabric.lineage._postgres_erase import forget_runs
+
+        erased = forget_runs(
+            dsn, list(run_ids), statement_timeout_ms=5000, lock_timeout_ms=500
+        )
+        assert not erased.has_metadata
+        return erased.in_doubt
+
+    @staticmethod
+    def _state(store) -> tuple[set[str], set[str]]:
+        edges = store._conn.execute("SELECT capsule_run_id FROM lineage_edges").fetchall()
+        nodes = store._conn.execute("SELECT ref FROM lineage_nodes").fetchall()
+        return {r[0] for r in edges}, {r[0] for r in nodes}
+
+    def test_only_the_runs_own_edges_and_unused_nodes_go(self, postgres_dsn, pg_store) -> None:
+        # The end of the chain: no other run names it.
+        assert self._forget(postgres_dsn, "01RUND") == set()
+        edges, nodes = self._state(pg_store)
+        assert edges == {"01RUNA", "01RUNB", "01RUNC"}
+        assert "01RUND" not in nodes and "01RUNC" in nodes
+
+        # A child's edge still names its purged parent.
+        assert self._forget(postgres_dsn, "01RUNA") == set()
+        edges, nodes = self._state(pg_store)
+        assert edges == {"01RUNB", "01RUNC"}
+        assert nodes == {"01RUNA", "01RUNB", "01RUNC"}
+
+    def test_the_result_matches_the_local_graph(self, postgres_dsn, pg_store, tmp_path) -> None:
+        import sqlite3
+
+        from novafabric.lineage._store import remove_run_lineage
+
+        path = tmp_path / "local.db"
+        local = SqliteLineageStore(db_path=path)
+        _load(local)
+        conn = sqlite3.connect(path)
+        for run_id in ("01RUNB", "01RUND"):
+            remove_run_lineage(conn, run_id)
+        conn.commit()
+        self._forget(postgres_dsn, "01RUNB", "01RUND")
+
+        edges, nodes = self._state(pg_store)
+        assert edges == {r[0] for r in conn.execute("SELECT capsule_run_id FROM lineage_edges")}
+        assert nodes == {r[0] for r in conn.execute("SELECT ref FROM lineage_nodes")}
+        conn.close()
+
+    def test_tables_out_of_reach_keep_the_run_in_doubt(self, postgres_dsn, pg_store) -> None:
+        pg_store._conn.execute("CREATE SCHEMA other CREATE TABLE lineage_edges (x int)")
+        try:
+            assert self._forget(postgres_dsn, "01RUND") == {"01RUND"}
+        finally:
+            pg_store._conn.execute("DROP SCHEMA other CASCADE")
+
+    def test_an_edge_of_an_old_folder_name_keeps_the_run_in_doubt(
+        self, postgres_dsn, pg_store
+    ) -> None:
+        pg_store._conn.execute(
+            "UPDATE lineage_edges SET capsule_run_id = 'folder' WHERE capsule_run_id = '01RUND'"
+        )
+        assert self._forget(postgres_dsn, "01RUND") == {"01RUND"}
+
+    def test_metadata_tables_are_seen(self, postgres_dsn, pg_store) -> None:
+        from novafabric.lineage._postgres_erase import forget_runs
+
+        pg_store._conn.execute("CREATE TABLE capsules (run_id uuid)")
+        try:
+            erased = forget_runs(
+                postgres_dsn, ["01RUND"], statement_timeout_ms=5000, lock_timeout_ms=500
+            )
+            assert erased.has_metadata
+        finally:
+            pg_store._conn.execute("DROP TABLE capsules")
+
+    def test_an_import_that_has_not_committed_is_waited_for(self, postgres_dsn, pg_store) -> None:
+        import psycopg
+
+        with psycopg.connect(postgres_dsn) as writer:
+            writer.execute(
+                "INSERT INTO lineage_nodes VALUES ('n', 'asset', 'n', NULL, '{}')"
+            )
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                self._forget(postgres_dsn, "01RUND")
+            writer.rollback()
+
+    def test_a_locked_row_changes_nothing(self, postgres_dsn, pg_store) -> None:
+        import psycopg
+
+        before = self._state(pg_store)
+        with psycopg.connect(postgres_dsn) as holder:
+            holder.execute("SELECT 1 FROM lineage_edges FOR UPDATE")
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                self._forget(postgres_dsn, "01RUND")
+        assert self._state(pg_store) == before
+
+
 # ---------------------------------------------------------------------------
 # The shared backend contract
 # ---------------------------------------------------------------------------

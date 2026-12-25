@@ -27,6 +27,7 @@ from novafabric.cost.pricing_catalog import (
     UsagePricing,
     load_catalog_file,
     load_merged_catalog,
+    price_record,
     project_catalog_dir,
     resolve_entry,
     user_catalog_dir,
@@ -179,12 +180,7 @@ def pricing_show_cmd(
         )
     entry = resolved.entry
     if as_json:
-        payload = {
-            "layer": resolved.layer,
-            "pricing_catalog_digest": catalog.digest,
-            **entry.model_dump(mode="json", exclude_none=True),
-        }
-        typer.echo(json.dumps(payload, indent=2))
+        typer.echo(json.dumps(price_record(catalog, resolved), indent=2))
         return
     typer.echo(f"model_id:       {entry.model_id}")
     typer.echo(f"layer:          {resolved.layer}")

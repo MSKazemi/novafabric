@@ -10,10 +10,11 @@ A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
 anything also scrubs those files (:func:`scrub`).
 
-A PostgreSQL metadata store and a KuzuDB lineage file are purged too when the
-settings allow it (:mod:`novafabric.retention.external`).
+A PostgreSQL metadata store and the KuzuDB, PostgreSQL and JanusGraph lineage
+stores are purged too when the settings allow it
+(:mod:`novafabric.retention.external`).
 
-Not covered: other non-SQLite lineage backends, free pages and the write-ahead
+Not covered: an Apache AGE lineage graph, free pages and the write-ahead
 log of the knowledge graph and the lineage file (KuzuDB), graph counts
 added without a capsule key (NATS, earlier versions), a knowledge graph
 kept at a path this process is not configured with, the NATS JetStream streams,
@@ -61,10 +62,15 @@ from novafabric.metadata_store.sqlite import remove_run_rows
 from novafabric.query.cache import cache_db_path, forget_capsule
 from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.retention.external import (
+    JANUSGRAPH_LINEAGE,
     KUZU_LINEAGE,
+    POSTGRES_LINEAGE,
     POSTGRES_METADATA,
     ExternalStores,
+    janusgraph_url,
     kuzu_lineage_paths,
+    postgres_lineage_dsns,
+    postgres_registry_selected,
 )
 from novafabric.server import capsule_index
 
@@ -227,7 +233,8 @@ def not_erased(
     *metadata_rows_removed* is what the delete itself removed from the metadata
     store (a server delete with a tenant): a PostgreSQL store it did delete from
     is then not named. *kept* names the local stores in which the delete kept rows
-    (the ``left`` of :func:`drop_derived_rows`); they come first. *cleared* names
+    (the ``left`` of :func:`drop_derived_rows`) and what :meth:`ExternalStores.found`
+    tells; they come first. *cleared* names
     the stores the delete did clear (:meth:`ExternalStores.cleared`): left out.
 
     Read from the settings and the files on this host; no connection is made, so
@@ -236,7 +243,7 @@ def not_erased(
     another host's settings cannot be seen from here.
     """
     env = os.environ
-    left: list[str] = list(kept)
+    left: list[str] = list(dict.fromkeys(kept))
     done = set(cleared)
     if (
         _postgres_metadata()
@@ -247,19 +254,17 @@ def not_erased(
         left.append(POSTGRES_METADATA)
     # The Postgres registry (a server's, or a `nova migrate-to-postgres` copy)
     # holds the lineage tables. A DSN alone counts: the copy outlives the setting.
-    backends = ("NOVAFABRIC_BACKEND", "NOVAFABRIC_SERVER_BACKEND")
-    if any(env.get(name, "").lower() == "postgres" for name in backends) or any(
-        env.get(name, "").strip() for name in ("NOVAFABRIC_POSTGRES_DSN", "NOVA_DSN")
-    ):
-        left.append("postgresql-lineage")
+    postgres = postgres_registry_selected() or postgres_lineage_dsns()
+    if postgres and POSTGRES_LINEAGE not in done:
+        left.append(POSTGRES_LINEAGE)
     # The NOVA_LINEAGE_* settings are not read by NovaFabric, but the deployment
     # profiles set them: a deployment that has them may have filled that backend.
     lineage = env.get("NOVA_LINEAGE_BACKEND", "").strip().lower()
     kuzu = kuzu_lineage_paths()[0].exists() or env.get("NOVA_KUZU_DB_PATH")
     if (kuzu or lineage == "kuzudb") and KUZU_LINEAGE not in done:
         left.append(KUZU_LINEAGE)
-    if lineage == "janusgraph" or env.get("NOVA_JANUSGRAPH_URL"):
-        left.append("janusgraph-lineage")
+    if (lineage == "janusgraph" or janusgraph_url()) and JANUSGRAPH_LINEAGE not in done:
+        left.append(JANUSGRAPH_LINEAGE)
     if lineage not in ("", "sqlite", "kuzudb", "janusgraph"):
         left.append("non-sqlite-lineage")
     return left + _copy_stores()

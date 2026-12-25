@@ -3,7 +3,7 @@
  * experimental). Built only from the listed record; the server decides whether it happens.
  */
 import type { IncidentView } from '../../../lib/api';
-import { shellQuote } from '../../../lib/shell';
+import { novaCommand } from '../../../lib/shell';
 
 export type IncidentTarget = 'reported' | 'closed';
 
@@ -34,7 +34,7 @@ export function transitionPreview(incident: IncidentView, to: IncidentTarget): T
       effect:
         'Records that the report was filed, and the reporting countdown stops showing. ' +
         'Nothing is sent to any authority.',
-      command: `nova incident export ${shellQuote(incident.id)} --format aim`,
+      command: novaCommand('nova incident export', { args: [incident.id], options: [['--format', 'aim']] }),
       commandNote:
         'Not the same action: the command also writes the report file, and marks the incident reported if it is still open.',
     };

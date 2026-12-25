@@ -8,6 +8,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import UnsealedBadge from '../runs/UnsealedBadge';
 import { CAPSULE_PLACEHOLDER, buildTrustChecks, logInclusionOk } from '../../trust/checks';
+import { novaCommand, pathWord } from '../../../../lib/shell';
 
 function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boolean | null | undefined; why?: string }) {
   if (ok === undefined) return null;
@@ -68,7 +69,7 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
   // `nova verify` takes a capsule directory; a run id is not one.
-  const cliCmd = `nova verify ${CAPSULE_PLACEHOLDER}`;
+  const cliCmd = novaCommand('nova verify', { args: [pathWord(null)] });
   const reasons = new Map(result ? buildTrustChecks(result).map(c => [c.id, c.reason]) : []);
 
   return (

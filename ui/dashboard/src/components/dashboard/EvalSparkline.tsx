@@ -29,11 +29,14 @@ export default function EvalSparkline({ history, maxBars = 10 }: EvalSparklinePr
   const svgW = maxBars * (barW + gap) - gap;
   const svgH = 32;
 
+  const passed = recent.filter((e) => e.passed).length;
+
   return (
     <svg
       width={svgW}
       height={svgH}
-      aria-label="Eval trend sparkline"
+      role="img"
+      aria-label={`Eval trend sparkline: ${passed} passed, ${recent.length - passed} failed`}
       style={{ display: 'block', flexShrink: 0 }}
     >
       {padded.map((entry, i) => {
@@ -48,9 +51,20 @@ export default function EvalSparkline({ history, maxBars = 10 }: EvalSparklinePr
           titleText = `Suite: ${entry.suite_name} · ${entry.passed ? 'Pass' : 'Fail'} · ${relativeTime(entry.run_at)}`;
         }
         return (
-          <rect key={i} x={x} y={0} width={barW} height={svgH} fill={fill} rx={1}>
+          <g key={i}>
             <title>{titleText}</title>
-          </rect>
+            <rect x={x} y={0} width={barW} height={svgH} fill={fill} rx={1} />
+            {/* The bars are equally tall, so a cross tells a failed run without the colour. */}
+            {entry && !entry.passed && (
+              <path
+                data-mark="failed"
+                d={`M${x + 1.5} ${svgH / 2 - 2.5}l5 5m0 -5l-5 5`}
+                stroke="var(--color-bg)"
+                strokeWidth={1.5}
+                strokeLinecap="round"
+              />
+            )}
+          </g>
         );
       })}
     </svg>

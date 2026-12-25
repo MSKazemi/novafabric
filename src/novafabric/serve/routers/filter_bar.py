@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from pydantic.json_schema import SkipJsonSchema
 
+from novafabric._command_line import nova_command
 from novafabric.query import (
     MAX_SUGGESTIONS,
     QueryExecutionError,
@@ -133,16 +134,16 @@ def cli_equivalent(
     capsule) rather than listing runs — the DSL has no run projection — so it
     is the check that the bar's predicates mean what the CLI's mean.
     """
-    parts = ["nova", "query", "--select", "'count()'"]
-    if predicates:
-        parts += ["--where", f"'{_where(predicates)}'"]
-    if scope is not Scope.NODE:
-        parts += ["--scope", scope.value]
-    if since:
-        parts += ["--since", since]
-    if until:
-        parts += ["--until", until]
-    return " ".join(parts)
+    return nova_command(
+        "nova query",
+        options=[
+            ("--select", "count()"),
+            ("--where", _where(predicates)) if predicates else None,
+            ("--scope", scope.value) if scope is not Scope.NODE else None,
+            ("--since", since) if since else None,
+            ("--until", until) if until else None,
+        ],
+    )
 
 
 def _parse_or_422(text: str) -> tuple[Predicate, ...]:

@@ -12,8 +12,11 @@ import {
 } from '../../lib/traceUtils';
 import { runLabel } from '../../lib/runUtils';
 import RunName from '../ui/RunName';
+import StatusMark from '../ui/primitives/StatusMark';
+import LoadError from '../ui/LoadError';
 import { isFailedRunStatus } from '../dashboard/tabs/runs/eventModel';
 import { FIELD_EDGE } from '../../lib/fieldClass';
+import { readFailureText } from '../../lib/capabilityState';
 
 // ─── Error boundary ───────────────────────────────────────────────────────────
 
@@ -107,14 +110,10 @@ function makeYamlFromManifest(manifest: Record<string, unknown>): string {
   return entries.join('\n');
 }
 
-const OUTCOME_DOT = {
-  success: 'bg-[var(--color-status-success)]',
-  failed: 'bg-[var(--color-status-failure)]',
-  unknown: 'bg-[var(--color-text-faint)]',
-} as const;
+const OUTCOME_TONE = { success: 'success', failed: 'failure', unknown: 'neutral' } as const;
 
 /** Success only when the run recorded it: a missing or running status is unknown. */
-function pickerOutcome(r: RunSummary): keyof typeof OUTCOME_DOT {
+function pickerOutcome(r: RunSummary): keyof typeof OUTCOME_TONE {
   if (isFailedRunStatus(r.status) || (r.exit_code ?? 0) !== 0) return 'failed';
   return r.status === 'success' ? 'success' : 'unknown';
 }
@@ -192,7 +191,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
       } catch (e) {
         // Not an empty store. Ask again the next time the picker opens.
         runsLoadedRef.current = false;
-        setPickerError(e instanceof Error ? e.message : String(e));
+        setPickerError(readFailureText(e));
       }
     }
   }, []);
@@ -242,6 +241,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
               <button
                 type="button"
                 onClick={() => { setActive(f.key); setIoFile(null); }}
+                aria-current={active === f.key && ioFile === null ? 'true' : undefined}
                 className={clsx(
                   'w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-sm transition-colors text-left',
                   active === f.key && ioFile === null
@@ -271,6 +271,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                         <button
                           type="button"
                           onClick={() => handleIOFileClick(filepath)}
+                          aria-current={ioFile === filepath ? 'true' : undefined}
                           className={clsx(
                             'w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-sm transition-colors text-left',
                             ioFile === filepath
@@ -298,6 +299,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                         <button
                           type="button"
                           onClick={() => handleIOFileClick(filepath)}
+                          aria-current={ioFile === filepath ? 'true' : undefined}
                           className={clsx(
                             'w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-sm transition-colors text-left',
                             ioFile === filepath
@@ -337,6 +339,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                 <button
                   type="button"
                   onClick={handleOpenPicker}
+                  aria-expanded={pickerOpen}
                   className={clsx(
                     'inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-medium border transition-colors',
                     pickerOpen
@@ -362,7 +365,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                     </div>
                     <ul className="max-h-52 overflow-y-auto divide-y divide-[var(--color-border)]">
                       {pickerError !== null ? (
-                        <li role="alert" className="px-3 py-2 text-xs text-[var(--color-status-failure)]">Could not load runs: {pickerError}</li>
+                        <li className="px-3 py-2"><LoadError what="runs" error={pickerError} /></li>
                       ) : pickerRuns === null ? (
                         <li className="px-3 py-2 text-xs text-[var(--color-text-faint)]">Loading…</li>
                       ) : pickerRuns.filter(r =>
@@ -375,7 +378,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                             onClick={() => { setPickerOpen(false); onCompareTo(runId, r.run_id); }}
                             className="relative w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-[var(--color-bg-sunken)] transition-colors text-left"
                           >
-                            <span role="img" aria-label={`Run outcome: ${pickerOutcome(r)}`} className={clsx('inline-block w-2 h-2 rounded-full shrink-0', OUTCOME_DOT[pickerOutcome(r)])} />
+                            <StatusMark tone={OUTCOME_TONE[pickerOutcome(r)]} label={`Run outcome: ${pickerOutcome(r)}`} />
                             <RunName run={r} />
                           </button>
                         </li>

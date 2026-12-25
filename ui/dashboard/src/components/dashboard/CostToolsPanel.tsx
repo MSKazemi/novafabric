@@ -187,6 +187,7 @@ export default function CostToolsPanel() {
           <button
             key={t.id}
             onClick={() => selectTool(t.id)}
+            aria-pressed={tool === t.id}
             className={clsx(
               'px-3 py-1 font-medium transition-colors border-l first:border-l-0 border-[var(--color-border)]',
               tool === t.id

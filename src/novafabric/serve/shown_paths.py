@@ -83,7 +83,8 @@ def shown_path(path: str | os.PathLike[str], *, full: bool) -> str:
     if home != Path(home.anchor) and target.is_relative_to(home):
         relative = target.relative_to(home)
         return "~" if relative == Path(".") else f"~/{relative.as_posix()}"
-    return target.name
+    # The root ("/..") has no last component; it names nothing of the server.
+    return target.name or os.sep
 
 
 def shown_text(text: str, root: str | os.PathLike[str], *, full: bool) -> str:
@@ -116,19 +117,45 @@ def shown_record(value: Any, *, full: bool) -> Any:
     if full:
         return value
     if isinstance(value, dict):
-        return {key: shown_record(item, full=False) for key, item in value.items()}
+        return {
+            key: _shown_command(item)
+            if key == "cli_equivalent" and isinstance(item, str)
+            else shown_record(item, full=False)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [shown_record(item, full=False) for item in value]
     if not isinstance(value, str):
         return value
     # The home goes first and whole, so a space in it does not split the path.
+    if prefix := _home_prefix():
+        value = value.replace(prefix, "~/")
+    return _PATH_IN_TEXT.sub(_shown_match, value)
+
+
+def _home_prefix() -> str:
+    """The home directory with its last ``/``; empty when there is none to shorten."""
     try:
         home = Path.home()
     except RuntimeError:
-        home = None
-    if home is not None and home != Path(home.anchor):
-        value = value.replace(f"{home}{os.sep}", "~/")
-    return _PATH_IN_TEXT.sub(_shown_match, value)
+        return ""
+    return "" if home == Path(home.anchor) else f"{home}{os.sep}"
+
+
+def _shown_command(line: str) -> str:
+    """A command line as :func:`shown_record` shows a text, and still safe to copy.
+
+    A shell expands ``~/`` only outside quotes. A name that is left alone and starts with
+    ``-`` would be read as an option, and zsh reads ``=ls`` as the path of ``ls``.
+    """
+    if prefix := _home_prefix():
+        line = re.sub(rf"(?<!\S)(\$?'){re.escape(prefix)}", r"~/\1", line).replace(prefix, "~/")
+
+    def shown(match: re.Match[str]) -> str:
+        name = _shown_match(match)
+        return f"./{name}" if name.startswith(("-", "=")) else name
+
+    return _PATH_IN_TEXT.sub(shown, line)
 
 
 def shown_manifest(manifest: dict[str, Any], *, full: bool) -> dict[str, Any]:

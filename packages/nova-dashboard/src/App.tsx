@@ -8,7 +8,7 @@
  *   callgraph — 2D layered (dagre) layout showing run → model → tool flow
  *   treemap   — cluster sizes at a glance (area ∝ agent count)
  *   table     — sortable / searchable exact list
- *   tv5       — experimental 3D view (Three.js); kept, not default
+ *   tv5       — experimental 3D view (Three.js); kept, not default, loaded when opened
  *
  * Without WebGL the cluster, call-graph and 3D views cannot be drawn: the page then
  * opens on the table with a plain notice, and those three views say why they are off.
@@ -25,7 +25,7 @@ import { SigmaRenderer } from "./renderer/renderer.js";
 import { NO_WEBGL_NOTICE, NO_WEBGL_TITLE, webglAvailable } from "./renderer/webgl.js";
 import { LoadProblem } from "./components/topology/LoadProblem.js";
 import { createLoadSequencer } from "./components/topology/snapshotLoad.js";
-import { TV5Panel } from "./components/topology/TV5Panel.js";
+import { LazyTV5Panel } from "./components/topology/LazyTV5Panel.js";
 import { TreemapView } from "./components/topology/TreemapView.js";
 import { TableView } from "./components/topology/TableView.js";
 import type { TdpDeltaEvent, MetricSummaryEvent } from "./tdp/types.js";
@@ -54,6 +54,9 @@ const VIEW_MODES: Array<{ id: ViewMode; label: string }> = [
   { id: "table", label: "Table" },
   { id: "tv5", label: "3D (experimental)" },
 ];
+
+/** The view buttons' border, and text on the 3D view's dark ground. */
+const LIGHT_GREY = "#e5e7eb";
 
 /** Shown while a live stream is down, so old counts and nodes are not read as current. */
 export const STREAM_DOWN_NOTICE =
@@ -212,6 +215,7 @@ export default function App(): React.ReactElement {
         if (!loads.isLatest(ticket)) return;
         if (again) model.applyDeltaBatch([{ type: "topology_reset", seq: 0 }]);
         model.applyClusterLayer(buf);
+        rendererRef.current?.graphReplaced();
         clustersRead = true;
         setServerProblem(layer.headers.get(TOPOLOGY_PROBLEM_HEADER));
         graphShown = true;
@@ -244,7 +248,7 @@ export default function App(): React.ReactElement {
       setGraphProblem(problem);
       setGraphLoading(false);
       if (!clustersRead) return;
-      if (again && modeRef.current === "callgraph") rendererRef.current?.relayoutLayered();
+      if (again && modeRef.current === "callgraph") rendererRef.current?.applyLayeredLayout();
       else rendererRef.current?.fit();
     };
     loadGraphRef.current = () => void loadGraph();
@@ -352,7 +356,7 @@ export default function App(): React.ReactElement {
     background: mode === id ? "#2563eb" : "transparent",
     color: mode === id ? "#fff" : "#6b7280",
     border: "1px solid",
-    borderColor: mode === id ? "#2563eb" : "#e5e7eb",
+    borderColor: mode === id ? "#2563eb" : LIGHT_GREY,
     cursor: "pointer",
     borderRadius: 4,
   });
@@ -513,8 +517,8 @@ export default function App(): React.ReactElement {
           <TableView token={token} onSelectCluster={handleSelectCluster} version={listVersion} />
         )}
         {mode === "tv5" && !graphOff && (
-          <div style={{ position: "absolute", inset: 0, background: "#111827" }}>
-            <TV5Panel token={token} />
+          <div style={{ position: "absolute", inset: 0, background: "#111827", color: LIGHT_GREY }}>
+            <LazyTV5Panel token={token} />
           </div>
         )}
       </div>
