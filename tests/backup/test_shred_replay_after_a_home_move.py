@@ -1111,12 +1111,14 @@ def test_a_present_home_that_cannot_be_searched_fails_the_step_and_says_what_wor
     _close(parent, 0, closed)
 
     code, output = _cli_restore(archive, target)
+    # The command's console folds at the terminal width, wherever a long path happens to fall.
+    unfolded = output.replace("\n", "")
 
     assert code == 1, output
     assert "✗ crypto-shred-replay" in output
-    assert f"{present / 'dek.db'} cannot be read" in output
-    assert "another NOVAFABRIC_HOME" in output
-    assert "Set NOVAFABRIC_HOME to a directory you can write to" not in output
+    assert f"{present / 'dek.db'} cannot be read" in unfolded
+    assert "another NOVAFABRIC_HOME" in unfolded
+    assert "Set NOVAFABRIC_HOME to a directory you can write to" not in unfolded
 
     parent.chmod(0o700)  # what the refusal says to do
     code, output = _cli_restore(archive, target)

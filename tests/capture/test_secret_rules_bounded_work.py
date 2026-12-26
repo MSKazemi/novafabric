@@ -761,6 +761,8 @@ def test_many_matches_in_one_structure_value_take_linear_time(unit: str) -> None
     one = mask(1)[1]
     assert "[REDACTED:" in one
     small = min(mask(5_000)[0] for _ in range(3))
-    large, masked = mask(20_000)
-    assert masked == one * 20_000
+    # The best of three for both sizes: one slow run on a shared runner is not a slowdown.
+    runs = [mask(20_000) for _ in range(3)]
+    large = min(seconds for seconds, _ in runs)
+    assert all(masked == one * 20_000 for _, masked in runs)
     assert large < 10 * small  # 4 times the text; it was about 30 times the work
