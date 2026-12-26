@@ -95,37 +95,55 @@ control:
 ### Recording the git commit (experimental)
 
 With [`NOVAFABRIC_CAPTURE_GIT=on`](cli-reference.md#recording-the-git-commit-experimental),
-`nova capture` waits for git before it starts your command. This script times that step alone,
-in throwaway repositories:
+`nova capture` waits for git before it starts your command. This script times that step, and the
+whole start of a command with the switch off and on, in throwaway repositories:
 
 ```bash
-uv run python scripts/bench_git_context.py
+uv run python scripts/bench_git_context.py --calls 100 --starts 50 --hanging-calls 5
 ```
 
-Measured on 2026-12-24 with a development build of NovaFabric (commit `f69b56b5937`) on one
-laptop: AMD Ryzen 5 PRO 4650U (12 threads), Linux 7.0.0, Python 3.12.3, git 2.43.0, ext4 on a local
-NVMe disk. **The laptop was in use**, with a load average of 10 before and 9 after. Each row is 30
-calls, except 3 for the last. Times are in milliseconds:
+Measured on 2026-12-25 with a development build of NovaFabric (commit `11a5e60d60c`) on one AWS
+`c7i.8xlarge` VM in `us-east-2`: Intel Xeon Platinum 8488C (32 virtual CPUs), Linux 7.0.0,
+Python 3.12.16, git 2.43.0, ext4 on the root disk. No other test job ran on it; the one-minute load
+average was 0.6 before and 1.5 after.
+
+**Added to the start of a command.** The time from launching `nova capture` to the first line of
+the command, in repositories with nothing changed. Each row is 50 pairs, one start with the switch
+off and one with it on, the order swapped from pair to pair, after one pair that does not count.
+"Added" is the difference within a pair. Times are in milliseconds:
+
+| Tracked files | Off: median / p95 | On: median / p95 | Added: median | Added: p95 |
+|---|---|---|---|---|
+| 100 | 2048 / 2074 | 2050 / 2073 | 4.5 | 26.6 |
+| 1,000 | 2045 / 2063 | 2051 / 2069 | 3.9 | 47.2 |
+| 10,000 | 2045 / 2077 | 2056 / 2087 | 8.0 | 60.5 |
+
+The switch adds little to a start of about 2 seconds, and single starts differ from each other by
+more than it adds. For what git itself takes, read the next table.
+
+**The git step alone.** 100 calls per row, except 5 for the last:
 
 | Repository | Median | p95 | Max |
 |---|---|---|---|
-| Switch off, any of the sizes below | 0.004 or less | 0.005 or less | 0.012 |
-| 100 files, nothing changed | 8.9 | 10.8 | 10.9 |
-| 1,000 files, nothing changed | 11.2 | 15.0 | 18.1 |
-| 10,000 files, nothing changed | 50.1 | 79.2 | 87.7 |
-| 100 files, all with a new time | 10.2 | 12.2 | 12.7 |
-| 1,000 files, all with a new time | 22.9 | 40.4 | 44.1 |
-| 10,000 files, all with a new time | 158.7 | 203.7 | 206.8 |
-| A git that never answers | 3005.2 | 3005.6 | 3005.6 |
+| Switch off, any of the sizes below | 0.001 | 0.001 | 0.014 |
+| 100 files, nothing changed | 5.8 | 6.5 | 7.3 |
+| 1,000 files, nothing changed | 7.5 | 8.4 | 8.7 |
+| 10,000 files, nothing changed | 14.0 | 15.4 | 16.8 |
+| 100 files, all with a new time | 6.2 | 6.9 | 7.2 |
+| 1,000 files, all with a new time | 12.1 | 12.7 | 13.1 |
+| 10,000 files, all with a new time | 73.0 | 74.8 | 77.2 |
+| A git that never answers | 3005.2 | 3005.3 | 3005.3 |
 
 - **The wait has a limit.** All git calls of one capture share 3 seconds. After that git is
   stopped, the capsule has no `git` object and your command starts. Stopping git can take up to
   another half second.
 - **A new time with the same content** (for example after files are copied) makes git read every
   such file again, on every capture, because NovaFabric does not let git update its index.
-- **Not measured:** a cold disk cache, a network file system, an idle machine, files larger than
-  1 KiB, many untracked files, and larger repositories. Except for the idle machine, expect these to
-  be slower, up to the limit.
+- **A slower or busy machine waits longer.** On 2026-12-24, on a 12-thread laptop with a load
+  average near 10, the step took a median of 50 ms with 10,000 unchanged files and 159 ms when all
+  had a new time.
+- **Not measured:** a cold disk cache, a network file system, files larger than 1 KiB, many
+  untracked files, and larger repositories. Expect these to be slower, up to the limit.
 
 ### Redacting a run of tiny values
 
@@ -153,6 +171,9 @@ after, and three of these processes ran at once. One run of each; seconds of CPU
   `nova serve` refuses a run over its
   [`--max-diff-*` limits](api-reference.md#long-runs-paging-and-the-comparison-limits), which a shared
   server has by default and a local one only when you set them.
+- **The limits do not bound the time.** They hold one file at a time, and only the record files,
+  `capsule.yaml` and `redaction-proof.json`. Files under `inputs/` and `outputs/`, and the run's
+  other files, are scanned whatever their size.
 - **Not measured:** an idle machine, runs over 8 MB, and large files in `outputs/`.
 
 ## 2. NovaSeal signing latency

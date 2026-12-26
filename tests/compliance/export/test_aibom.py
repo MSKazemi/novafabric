@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -859,3 +860,50 @@ class TestAIBOM056ValidateBranches:
         # no dataset hash → falls back to the capsule digest, no hashes[]
         assert ds.hashes == []
         assert len(ds.external_references[0]["hashes"][0]["content"]) == 64
+
+
+class TestValidateStaysBounded:
+    """A small document must not make a large answer: nothing in it is repeated in full."""
+
+    BASE: dict[str, Any] = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "serialNumber": "urn:uuid:x",
+    }
+
+    def test_a_long_value_is_cut_in_every_error(self) -> None:
+        from novafabric.compliance.export.aibom import AIBOMExporter
+
+        huge = "x" * 1_000_000
+        component = {
+            "type": "machine-learning-model",
+            "bom-ref": huge,
+            "hashes": [{"alg": huge}, 1],
+            "externalReferences": [{"type": "evidence", "url": "capsule://x"}],
+        }
+        errors = AIBOMExporter.validate(
+            {
+                **self.BASE,
+                "specVersion": huge,
+                "metadata": {"properties": [{"name": "novafabric:tlp", "value": huge}]},
+                "components": [component],
+            }
+        )
+        assert len(errors) == 6
+        assert max(len(e) for e in errors) < 600
+
+    def test_the_number_of_errors_is_capped_and_the_rest_are_counted(self) -> None:
+        from novafabric.compliance.export.aibom import AIBOMExporter
+
+        component = {"type": "machine-learning-model", "name": "m", "bom-ref": "r"}
+        errors = AIBOMExporter.validate(
+            {**self.BASE, "components": [{**component, "hashes": [{}] * 1000 + [1] * 1000}]}
+        )
+        assert len(errors) == 101
+        assert errors[-1] == "1900 more error(s) are not shown"
+
+    def test_a_hundred_errors_are_all_shown(self) -> None:
+        from novafabric.compliance.export.aibom import AIBOMExporter
+
+        errors = AIBOMExporter.validate({**self.BASE, "components": [1] * 100})
+        assert len(errors) == 100 and "not shown" not in errors[-1]

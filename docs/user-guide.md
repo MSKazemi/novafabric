@@ -275,6 +275,12 @@ an array. An empty one is two bytes on the wire and far larger once parsed. 16 M
 that carry names and values holds fewer. The answer and the error are those of the span limit;
 in Python pass `max_elements=` for an export that you trust.
 
+**Object and array limit (experimental).** Both OTLP routes refuse a JSON body of more than
+1,250,000 objects and arrays (`MAX_JSON_CONTAINERS`), counted in the text before it is parsed:
+`{}` is two bytes there and many times that in memory. A protobuf logs export is held to the
+1,000,000 list items above, counted before it is decoded. 16 MiB of items with a value holds
+fewer. No setting changes these limits.
+
 **Attributes that are left out (experimental).** A span attribute outside `gen_ai.*` and
 `novafabric.*` that the mapping does not read is not stored. `metadata.otlp.attributes_dropped`
 and `attributes_dropped` in the response count them, once for each span that had one.
@@ -561,11 +567,26 @@ ingest span, or one that groups calls as in the table below; never the exported 
 `mutation_class` as `unknown`, with `agent_call_id`, `arguments_schema_ref` and
 `result_schema_ref` null.
 
+**Messages in the record's own fields** (experimental). At `forensic`/`air_gapped`, a model
+call that reports `gen_ai.input.messages` or `.output.messages` also gets
+`gen_ai.request.messages` (with `gen_ai.system_instructions` as its first, `system`
+message) or `gen_ai.response.choices`. The attributes stay as sent. A field is made only if
+every message in it converts in full: text parts, assistant `tool_call` parts whose
+arguments are a JSON object, and one `tool_call_response` per `tool` message (a result that
+is not text is written as its JSON text). Anything else, such as a media or reasoning part,
+an unknown key, plain text instead of a message list, or an unknown finish reason, leaves
+the field absent. A choice with no reported finish reason says `null`. The JSON strings of
+one export may parse into at most as many values as its element limit (1,000,000, counted
+by brackets and commas); messages past that stay only in the attributes. The default level
+makes neither field. Neither field is added when the record line
+would then pass 15 MiB, because some readers skip lines over 16 MiB; the attributes stay.
+
 **The record schemas.** An imported record often does not pass
 `model-call.schema.json` or `tool-call.schema.json` in full: a required field that the span
 does not report is left out, never filled with a guess. Tool records always lack
 `arguments`, `result`, `transport` and `mutates`; model records lack
-`gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode. An
+`gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode, and in
+`full` mode when the messages do not convert as described above. An
 operation name the schema does not list (`general`, say) is kept as sent. The schema lists
 OpenTelemetry's `generate_content`; releases before this change reject that name.
 `nova validate` does not check these records.
@@ -763,7 +784,8 @@ were not measured.
 Reproduce with `uv run python benchmarks/otlp_split_latency.py`.
 
 **Size and time.** Both OTLP routes refuse a body over 16 MiB, and the trace route one of more
-than 100,000 spans or 1,000,000 list items. Measured on one 12-thread
+than 100,000 spans or 1,000,000 list items. Both refuse a JSON body of more than 1,250,000
+objects and arrays, before it is parsed. Measured on one 12-thread
 laptop (three runs per size, signing off): 1,000 spans (0.36 MiB) took 0.7 s; 10,000
 (3.6 MiB) 4.4 s; 40,000 (14.5 MiB) about 18 s and 99 MiB of extra memory, giving an 11 MiB
 capsule. An OTLP exporter's default timeout is 10 s, so keep batches well below the cap: a
@@ -804,7 +826,8 @@ are always redacted; one over 4,096 characters, and each further one once a requ
 131,072 characters, is kept as `[withheld: N characters]` and counted in the answer's
 `names_withheld` (experimental). An e-mail address, a UUID and a run of hex digits in an
 attribute key are masked as trace ingest masks them (experimental). Bounds: 16 MiB per request, 10 000 records per
-request, 64 MiB per stream file; records over the file cap come back as OTLP
+request, 1,250,000 objects and arrays in a JSON body or 1,000,000 list items in a protobuf one,
+both counted before it is read, 64 MiB per stream file; records over the file cap come back as OTLP
 `partialSuccess.rejectedLogRecords`.
 
 Example (the ingest function the route calls, run against a temporary directory; a record

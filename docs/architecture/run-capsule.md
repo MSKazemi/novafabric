@@ -452,7 +452,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.2, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.4, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written. Where a
   value a person chose was found (such as a URL password), the value recorded for
@@ -483,7 +483,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.2 (35 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.4 (36 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -542,8 +542,9 @@ end of a longer one (`DB_PASSWORD`) and in any letter case. The value needs 8 ch
 and a letter among the first 64. It is read up to a space, a quote, a backslash or one of `, ; & $ ( ) [ ] { } < > |`,
 so the rest of a password that holds one of these is kept, and all of it when only letters, digits, `_` and `.` come
 before a `(`, `[` or `{`, which reads as code. When another rule knows the value, that rule names
-it; if the value goes on after the known key (`password=<key>!rest`, `?token=<key>/rest`), a text line keeps the rest, and
-the manifest and the digests of arguments hide it. Kept, because they are usually no secret: `token=None`, `max_tokens: 100`, a call or an attribute
+it; if the value goes on after the known key (`password=<key>!rest`, `?token=<key>/rest`), the manifest and the digests
+of arguments hide all of it, and so does a text line from pack 0.15.3 (works today) when the rest has four letters or
+digits in a row; a shorter rest, and one that starts with `@` as a host does, stays in a text line. Kept, because they are usually no secret: `token=None`, `max_tokens: 100`, a call or an attribute
 (`token=make_token2(x)`), a URL or a path, a digest (`sha256:…`), a reference (`vault:…`, `env:…`), a
 placeholder (`your-…`, `xxxx…`, `${VAR}`, `<token>`), and a Helm `existingSecret`. Something else in this form is masked
 although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`; a replay then
@@ -555,6 +556,20 @@ there are a member (`token->value1`), a version (`tiktoken==0.12.0rc1`) and lowe
 without quotes. A recorded command
 argument such as `API_KEY=…` is masked too, and a replay that would re-run that command is refused.
 
+From pack 0.15.3 (works today) a `Bearer` token is masked with its parts of 4 characters or more after a `:`
+(`Bearer <key id>:<secret>`).
+
+From pack 0.15.4 (works today) two more forms are masked. A value joined to its name by `_`, as a flattened key
+name writes it, when it starts with 16 or more hex digits and goes on after `-` or `:` with four letters or digits
+in a row (`password_<hex>-<secret>`); without that rest the hex run is treated as before. And the AWS secret access
+key of a pair that names it: `{"name": "AWS_SECRET_ACCESS_KEY", "value": "…"}`, also as YAML `name:` / `value:`, with
+the name first and nothing but punctuation and spaces between the two fields.
+
+**A password field** (from pack 0.15.4, works today, rule `password-field`). The value under a quoted key that ends in
+`password`, `passwd` or `passphrase` is masked, in JSON text, in JSON inside a string and in a Python dictionary:
+`{"password": "…"}`, `"db_password": "…"`. The value needs 8 characters or more, with a letter and a digit, and no
+space, quote or backslash; a URL, a path, a digest, a reference and a placeholder are kept, as after a name.
+
 **Masked although it is no password:** when a URL can be read both ways, the `url-password`
 rule masks. This happens when the text after `host:` holds an `@` further on and is not only a
 port number or a placeholder of one, as in `http://api:v1/users/a@b.example/x`, and for a real
@@ -562,7 +577,7 @@ port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`
 stays readable. The text directly before an `@`, up to the colon, is always masked, also when
 it is a placeholder (`https://user:$PASSWORD@host`).
 
-**Not detected** by the default pack (checked against pack 0.15.2):
+**Not detected** by the default pack (checked against pack 0.15.4):
 
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
@@ -579,6 +594,10 @@ it is a placeholder (`https://user:$PASSWORD@host`).
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
   Cohere shape rule; one containing `/` or `+` is not);
+- under a password key in JSON, a value that has only letters or only digits, is shorter than 8 characters, or
+  holds a space, a quote or a backslash, and a number;
+- a value in a `name` / `value` pair (`{"name": "DB_PASSWORD", "value": "…"}`), unless the name is that of an
+  AWS secret access key and comes first;
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
 - a 32-character Mistral-shaped token that reads as an exception class name: letters
   only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;
@@ -591,10 +610,12 @@ it is a placeholder (`https://user:$PASSWORD@host`).
 - a PEM private key whose lines carry any other prefix, such as a log level, a host or
   process name, a month name, a context line of `grep -C` (`key.pem-3-…`) or a file name
   with spaces;
+- a value written right after its name with no `=`, `:` or space (`passwordX`, `password_<id>-X`);
 - a value after a name (`password=…`) that is shorter than 8 characters, has only letters or only digits, or
   starts with any other character than a letter, a digit or one of `_ + / ~ ! @ # % ^ * -`; one after
   ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
-  as in JSON (`"password": "…"`), except before an arrow, `:=` or `==`; one after another arrow (`password → …`, `~>`,
+  as in JSON (`"api_key": "…"`), except before an arrow, `:=` or `==` and under a password key (rule
+  `password-field`, above); one after another arrow (`password → …`, `~>`,
   `-->`), after `->` without quotes and without a space beside it, or after the name of a PHP property with its
   visibility (`["password":protected]=>`, `[password:protected] => …`); one after a name of a place
   in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);

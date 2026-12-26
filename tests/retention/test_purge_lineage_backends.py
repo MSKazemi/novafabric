@@ -45,6 +45,8 @@ def _own_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(SHARED_LINEAGE_ENV, "1")
     monkeypatch.delenv("NOVAFABRIC_METADATA_DSN", raising=False)
     monkeypatch.chdir(tmp_path)
+    # A fake metadata database here has no lineage tables.
+    monkeypatch.setattr(_postgres_erase, "may_hold_runs", lambda *a, **k: set())
 
 
 class _Eraser:

@@ -227,6 +227,11 @@ class HoldLocations:
             if store not in self._stores:
                 self._stores.append(store)
 
+    def stores(self) -> list[Path]:
+        """The capsule stores that are searched beside."""
+        with self._lock:
+            return list(self._stores)
+
     def __iter__(self) -> Iterator[Path]:
         with self._lock:
             roots = list(self._roots)

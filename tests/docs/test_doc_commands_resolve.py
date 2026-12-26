@@ -87,9 +87,6 @@ ALLOWLIST: dict[tuple[str, str], str] = {
     ("docs/cli-reference.md", "nova export-settlement"): _PLANNED,
     ("docs/cli-reference.md", "nova policy budget set|list|show"): _PLANNED,
     ("docs/dashboard.md", "nova policy check"): _ABSENT,
-    ("docs/dashboard.md", "nova store status"): _ABSENT,
-    ("docs/dashboard.md", "nova db status"): _ABSENT,
-    ("docs/dashboard.md", "nova eval <name@version>"): _ABSENT,
     ("docs/frontier-safety.md", "nova safety verify"): _PLANNED,
     ("docs/integrations/writing-a-hook-plugin.md", "nova plugins list / disable / enable"): (
         _ABSENT

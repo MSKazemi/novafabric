@@ -38,9 +38,10 @@ import hashlib
 import logging
 import os
 import sqlite3
+import stat
 import threading
 from collections.abc import Callable, Iterable
-from contextlib import suppress
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,8 @@ from typing import Any
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import file_is_there
+from novafabric._sqlite_snapshot import CopyLimit, read_without_writing
 from novafabric._sqlite_util import (
     ensure_wal,
     read_database,
@@ -56,6 +59,7 @@ from novafabric._sqlite_util import (
 from novafabric._stored_record import StoredRecordError, reading_stored_record, text_or_bytes
 from novafabric.compliance._retention import retention_ends
 from novafabric.pii._private_sqlite import prepare_private_database
+from novafabric.registry.read_only import open_in_use
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +211,8 @@ class ErasureHeldReceipt(BaseModel):
 
     A subject's DEK protects every capsule of that subject at once, so it cannot be
     destroyed for some capsules and kept for others; and legal holds are
-    registry-global today. While any hold is active the DEK is therefore retained
+    registry-global today. While any hold is active, or a retention binding with
+    ``legal_hold: true`` matches a capsule that carries the subject or may, the DEK is retained
     and **no** capsule of the subject is erased. The request can be repeated once
     the holds are released.
     """
@@ -235,7 +240,12 @@ class ErasureHeldReceipt(BaseModel):
     model_config = {"frozen": True}
 
 
-def active_erasure_holds(extra_roots: Iterable[Path] = ()) -> list[ErasureHold]:
+def active_erasure_holds(
+    extra_roots: Iterable[Path] = (),
+    *,
+    subject_id: str | None = None,
+    known_subjects: Iterable[str] = (),
+) -> list[ErasureHold]:
     """Active legal holds across every registry (fail closed on a damaged ledger).
 
     Reads the unified hold store (:mod:`novafabric.retention.holds`): the
@@ -243,17 +253,43 @@ def active_erasure_holds(extra_roots: Iterable[Path] = ()) -> list[ErasureHold]:
     location and any caller-known root (a serve capsule base). Imported lazily:
     ``novafabric.retention`` imports this package.
     """
-    from novafabric.retention.holds import active_holds  # noqa: PLC0415
+    from novafabric.retention.binding_holds import (  # noqa: PLC0415
+        BINDING_HOLD_PREFIX,
+        holds_on_subject,
+    )
+    from novafabric.retention.holds import (  # noqa: PLC0415
+        CORRUPT_HOLD_PREFIX,
+        active_holds,
+    )
 
-    return [
+    found = [
         ErasureHold(hold_id=h.hold_id, registry=h.registry, reason=h.reason)
         for h in active_holds(extra_roots=extra_roots)
     ]
+    if subject_id is None:
+        return found
+    bound = holds_on_subject(
+        subject_id, extra_roots=extra_roots, known_subjects=known_subjects
+    )
+    for hold_id, reason in bound.items():
+        named = hold_id.removeprefix(BINDING_HOLD_PREFIX).removeprefix(CORRUPT_HOLD_PREFIX)
+        found.append(
+            ErasureHold(hold_id=hold_id, registry=named.split("/", 1)[0], reason=reason)
+        )
+    return found
 
 
 # ---------------------------------------------------------------------------
 # DEKStore
 # ---------------------------------------------------------------------------
+
+_NOTES_DDL = """
+CREATE TABLE IF NOT EXISTS unrecorded_erasures (
+    record_id     TEXT PRIMARY KEY,
+    receipt_json  TEXT NOT NULL,
+    record_json   TEXT NOT NULL
+)
+"""
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS data_subject_deks (
@@ -262,12 +298,7 @@ CREATE TABLE IF NOT EXISTS data_subject_deks (
     dek_hex     TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS unrecorded_erasures (
-    record_id     TEXT PRIMARY KEY,
-    receipt_json  TEXT NOT NULL,
-    record_json   TEXT NOT NULL
-);
-"""
+""" + _NOTES_DDL + ";"
 
 
 #: Domain tag of :func:`dek_fingerprint`; a new derivation gets a new tag.
@@ -415,12 +446,22 @@ def _held_receipt(
         holds=holds,
         reason=(
             f"{len(holds)} active legal hold(s) ({', '.join(hold_ids)}) cover "
-            "this subject's data. Legal holds are registry-global and one DEK "
+            "this subject's data. One DEK "
             "protects all of the subject's capsules, so the DEK is retained "
             "and nothing is erased (GDPR Art.17(3)(e)). Repeat the request "
             "after the holds are released."
         ),
     )
+
+
+def _unrecorded_rows(conn: sqlite3.Connection) -> list[tuple[str, bytes, bytes]]:
+    cur = conn.execute(
+        "SELECT CAST(record_id AS BLOB), CAST(receipt_json AS BLOB), "
+        "CAST(record_json AS BLOB) FROM unrecorded_erasures ORDER BY rowid"
+    )
+    # A damaged row can hold NULL, in the primary key too.
+    rows = [[column or b"" for column in row] for row in cur.fetchall()]
+    return [(row[0].decode("utf-8", "replace"), row[1], row[2]) for row in rows]
 
 
 class DEKStore:
@@ -652,8 +693,12 @@ class DEKStore:
                 (subject_id,),
             )
             row = cur.fetchone()
-            names = self._conn.execute("SELECT subject_id FROM data_subject_deks")
-            nameless = sum(not isinstance(name, str) for (name,) in names)
+            names = [
+                name
+                for (name,) in self._conn.execute("SELECT subject_id FROM data_subject_deks")
+            ]
+            known = [name for name in names if isinstance(name, str)]
+            nameless = len(names) - len(known)
             if row is None:
                 if nameless:
                     raise StoredRecordError(_MAYBE_THIS_SUBJECT)
@@ -664,7 +709,9 @@ class DEKStore:
 
             # Read immediately before the destructive step, under the store lock:
             # a hold placed after the caller planned the erasure still wins.
-            holds = active_erasure_holds(hold_roots)
+            holds = active_erasure_holds(
+                hold_roots, subject_id=subject_id, known_subjects=known
+            )
             if holds:
                 return _held_receipt(subject_id, capsule_ids, holds, now)
 
@@ -705,7 +752,9 @@ class DEKStore:
             # No transaction is open: Python begins one at the first change of a row.
             drop_old_key_copies(self._conn)
             # That can wait for another program, and a hold placed meanwhile still wins.
-            holds = active_erasure_holds(hold_roots)
+            holds = active_erasure_holds(
+                hold_roots, subject_id=subject_id, known_subjects=known
+            )
             if holds:
                 return _held_receipt(subject_id, capsule_ids, holds, now)
 
@@ -783,13 +832,7 @@ class DEKStore:
         The JSON is returned as stored: SQLite refuses a whole query for one text that is
         not UTF-8, and quotes that text in the error.
         """
-        cur = self._conn.execute(
-            "SELECT CAST(record_id AS BLOB), CAST(receipt_json AS BLOB), "
-            "CAST(record_json AS BLOB) FROM unrecorded_erasures ORDER BY rowid"
-        )
-        # A damaged row can hold NULL, in the primary key too.
-        rows = [[column or b"" for column in row] for row in cur.fetchall()]
-        return [(row[0].decode("utf-8", "replace"), row[1], row[2]) for row in rows]
+        return _unrecorded_rows(self._conn)
 
     def forget_erasure(self, record_id: str) -> None:
         """Drop the row of an erasure whose receipt and audit entry are written."""
@@ -806,6 +849,34 @@ class DEKStore:
 # ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
+
+
+def read_subjects_without_writing(
+    db_path: Path, *, deadline: float | None = None
+) -> tuple[list[DEKSubjectRecord], int]:
+    """:meth:`DEKStore.read_subjects` of *db_path*, which is neither changed nor copied.
+
+    For a server's read. :class:`DEKStore` creates and narrows the file it opens. A copy of
+    the store would be a copy of the keys, which a later erasure does not reach: a store
+    that only a copy can read (a WAL left without its index) is refused.
+
+    Raises:
+        StoredRecordError: *db_path* is a link or not a regular file.
+        SnapshotTooLargeError: only a copy could read it now.
+        TimeoutError, OSError, sqlite3.Error: it cannot be read.
+    """
+    if not stat.S_ISREG(db_path.lstat().st_mode):
+        raise StoredRecordError("the key store is not a regular file")
+
+    def look(conn: sqlite3.Connection) -> tuple[list[DEKSubjectRecord], int]:
+        table = "SELECT 1 FROM sqlite_master WHERE name = 'data_subject_deks'"
+        return _read_subjects(conn) if conn.execute(table).fetchone() else ([], 0)
+
+    live = open_in_use(db_path)
+    if live is not None:
+        with closing(live):
+            return look(live)
+    return read_without_writing(db_path, look, limit=CopyLimit(0, deadline))
 
 
 def count_unreadable_rows(db_path: Path) -> tuple[int, int]:
@@ -849,6 +920,45 @@ def has_unrecorded_erasures(db_path: Path) -> bool:
         return all(conn.execute(query).fetchone() is not None for query in (table, row))
 
     return db_path.is_file() and read_database(db_path, look)
+
+
+def read_unrecorded_erasures(db_path: Path) -> list[tuple[str, bytes, bytes]]:
+    """:meth:`DEKStore.unrecorded_erasures` of *db_path*; makes no database and no table.
+
+    Raises:
+        sqlite3.Error, OSError: the store is there, or may be, and cannot be read
+            (:func:`~novafabric._safe_path.file_is_there`), or it is an empty file.
+    """
+
+    def look(conn: sqlite3.Connection) -> list[tuple[str, bytes, bytes]]:
+        table = "SELECT 1 FROM sqlite_master WHERE name = 'unrecorded_erasures'"
+        return _unrecorded_rows(conn) if conn.execute(table).fetchone() else []
+
+    if not file_is_there(db_path):
+        return []
+    # A store has its tables from the start, so an empty one lost its content. Not opened:
+    # SQLite takes it for a new database, and deletes the -wal beside it.
+    if db_path.stat().st_size == 0:
+        raise OSError("the key store is an empty file")
+    return read_database(db_path, look)
+
+
+def keep_unrecorded_erasures(db_path: Path, rows: list[tuple[str, bytes, bytes]]) -> None:
+    """Put notes of another copy of the key store into *db_path*, for its next sweep to record.
+
+    For a restore: the store it puts back is older than the shred, and does not have them.
+
+    Raises:
+        sqlite3.Error, OSError: *db_path* cannot be written.
+    """
+    refuse_database_in_sealed_capsule(db_path)
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute(_NOTES_DDL)
+        conn.executemany(
+            "INSERT OR IGNORE INTO unrecorded_erasures (record_id, receipt_json, record_json) "
+            "VALUES (?, CAST(? AS TEXT), CAST(? AS TEXT))",
+            rows,
+        )
 
 
 def open_dek_store(home: Path | None = None) -> DEKStore:

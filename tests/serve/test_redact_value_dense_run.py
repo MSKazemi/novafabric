@@ -128,10 +128,27 @@ def test_a_limit_set_on_a_local_server_is_kept_and_named(
     assert answer.json()["findings_count"] == 1
 
 
+def test_the_limits_do_not_count_files_under_outputs_which_are_still_redacted(
+    tmp_path: Path, scans: list[str]
+) -> None:
+    """The limits bound one record file at a time, not the run, so not the time."""
+    cap = _dense_run(tmp_path, 10)
+    (cap / "outputs").mkdir()
+    large = cap / "outputs" / "data.json"
+    large.write_text('{"v":[' + ",".join(["{}"] * 5000) + '],"k":"' + SECRET + '"}\n')
+
+    with _client(cap, max_diff_bytes=1000, max_diff_values=1000) as client:
+        answer = client.post(ROUTE, headers=PROXIED, json={"confirmed": True})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["findings_count"] == 2
+    assert SECRET not in large.read_text()
+
+
 def test_a_local_redaction_takes_time_by_size_not_by_values(
     tmp_path: Path, scans: list[str]
 ) -> None:
-    """Measured: 0.7 s of CPU per MB for every shape of JSON, so 16 MB is some 12 s."""
+    """docs/benchmarks.md records the measured seconds; this holds only the growth."""
     seconds: dict[int, float] = {}
     for values in (100_000, 800_000):  # 0.3 and 2.4 MB
         cap = _dense_run(tmp_path / str(values), values)

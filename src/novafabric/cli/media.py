@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
@@ -17,6 +17,11 @@ from novafabric.cli._output import emit_json
 console = Console(emoji=False)
 
 media_app = typer.Typer(no_args_is_help=True)
+
+
+def media_list_record(rows: list[tuple[str | None, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """What ``nova media list --json`` prints for the media parts of a capsule."""
+    return [{"model_call_id": call_id, **media} for call_id, media in rows]
 
 
 @media_app.command("list")
@@ -61,11 +66,7 @@ def list_cmd(
     warn_skipped_lines(capsule_dir, ("model-calls.jsonl",), "the media list")
 
     if as_json:
-        emit_json(
-            json.dumps(
-                [{"model_call_id": call_id, **media} for call_id, media in rows]
-            )
-        )
+        emit_json(json.dumps(media_list_record(rows)))
         return
 
     if not rows:

@@ -50,7 +50,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -211,8 +211,80 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+#: The scores of the run a record names. It raises ``ValueError`` or ``OSError`` for a log
+#: that cannot be read.
+ScoresOf = Callable[[str], list[Score]]
+
+
+def _recorded_scores(capsule_ref: str) -> list[Score]:
+    """The scores of the capsule at *capsule_ref*, wherever the record says it is."""
+    return capsule_scores(Path(capsule_ref))
+
+
+def _no_check() -> None:
+    return None
+
+
+class _ScoreLog:
+    """The scores of one run, indexed once however many items name the run.
+
+    A log is append-only text somebody else can have written, so nothing about the
+    order of its records is assumed.
+    """
+
+    def __init__(self, scores: list[Score]) -> None:
+        self.present = {score.score_id for score in scores}
+        self._corrections: dict[str, list[str]] = {}
+        self._withdrawn: set[tuple[str, str]] = set()
+        for score in scores:
+            if score.supersedes is not None:
+                self._corrections.setdefault(score.supersedes, []).append(score.score_id)
+            if score.withdrawn:
+                self._withdrawn.add((score.score_id, score.name))
+        #: By id, with the place in the log.
+        self._effective: dict[str, list[tuple[int, Score]]] = {}
+        for place, score in enumerate(effective_scores(scores)):
+            self._effective.setdefault(score.score_id, []).append((place, score))
+
+    def with_corrections(
+        self, score_ids: set[str], check: Callable[[], None] = _no_check
+    ) -> set[str]:
+        """*score_ids* plus every later correction of one of them, transitively.
+
+        The run recorded the ids it produced; a reviewer's correction, appended
+        afterwards, supersedes one of them and must take its place. *check* is called
+        for each id that is followed, and may raise to stop.
+        """
+        wanted = set(score_ids)
+        follow = list(wanted)
+        while follow:
+            check()
+            for later in self._corrections.get(follow.pop(), ()):
+                if later not in wanted:
+                    wanted.add(later)
+                    follow.append(later)
+        return wanted
+
+    def judged(self, wanted: set[str], metric: str) -> list[Score]:
+        """The effective records of *wanted* for *metric*, in the order of the log."""
+        found = [
+            (place, score)
+            for score_id in wanted
+            for place, score in self._effective.get(score_id, ())
+            if score.name == metric
+        ]
+        return [score for _place, score in sorted(found, key=lambda pair: pair[0])]
+
+    def withdrawn(self, wanted: set[str], metric: str) -> bool:
+        return any((score_id, metric) in self._withdrawn for score_id in wanted)
+
+
 def _item_values(
-    experiment: Experiment, metric: str
+    experiment: Experiment,
+    metric: str,
+    scores_of: ScoresOf,
+    logs: dict[str, _ScoreLog],
+    check: Callable[[], None],
 ) -> tuple[dict[str, float], ScoreValueType | None]:
     """Per-item value for *metric* from one experiment's capsule score logs.
 
@@ -231,7 +303,8 @@ def _item_values(
                 "than once, so which run is its result is not known"
             )
         seen.add(run.item_id)
-        value, vt = _run_value(run, metric)
+        check()
+        value, vt = _run_value(run, metric, scores_of, logs=logs, check=check)
         if value is None or vt is None:
             continue
         if value_type is None:
@@ -245,45 +318,38 @@ def _item_values(
     return values, value_type
 
 
-def _with_corrections(score_ids: set[str], scores: list[Score]) -> set[str]:
-    """*score_ids* plus every later correction of one of them, transitively.
-
-    The run recorded the ids it produced; a reviewer's correction, appended
-    afterwards, supersedes one of them and must take its place.
-    """
-    wanted = set(score_ids)
-    grew = True
-    while grew:
-        grew = False
-        for score in scores:
-            if score.supersedes in wanted and score.score_id not in wanted:
-                wanted.add(score.score_id)
-                grew = True
-    return wanted
-
-
 def judged_scores(score_ids: set[str], scores: list[Score], metric: str) -> list[Score]:
     """The effective records of *scores* that give the *metric* result of *score_ids*."""
-    wanted = _with_corrections(score_ids, scores)
-    return [s for s in effective_scores(scores) if s.score_id in wanted and s.name == metric]
+    log = _ScoreLog(scores)
+    return log.judged(log.with_corrections(score_ids), metric)
 
 
-def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType | None]:
+def _run_value(
+    run: ItemRun,
+    metric: str,
+    scores_of: ScoresOf = _recorded_scores,
+    *,
+    logs: dict[str, _ScoreLog] | None = None,
+    check: Callable[[], None] = _no_check,
+) -> tuple[float | None, ScoreValueType | None]:
     if run.status is not ItemRunStatus.OK or not run.score_ids:
         return None, None
     scores_path = Path(run.capsule_ref) / SCORES_FILENAME
     # A capsule's own score log: never through a link, never a FIFO.
-    try:
-        scores = capsule_scores(Path(run.capsule_ref))
-    except (ValueError, OSError) as exc:
-        raise ScoreEvidenceMissingError(
-            f"item {run.item_id!r}: its score log {scores_path} cannot be read: {exc}"
-        ) from exc
+    log = None if logs is None else logs.get(run.capsule_ref)
+    if log is None:
+        try:
+            log = _ScoreLog(scores_of(run.capsule_ref))
+        except (ValueError, OSError) as exc:
+            raise ScoreEvidenceMissingError(
+                f"item {run.item_id!r}: its score log {scores_path} cannot be read: {exc}"
+            ) from exc
+        if logs is not None:
+            logs[run.capsule_ref] = log
     # read_scores answers [] for a capsule that is gone. The record says this
     # item was scored, so a missing record is lost evidence, not an unscored
     # item: dropping it from the pairs would let the gate pass on the rest.
-    present = {score.score_id for score in scores}
-    missing = [score_id for score_id in run.score_ids if score_id not in present]
+    missing = [score_id for score_id in run.score_ids if score_id not in log.present]
     if missing:
         raise ScoreEvidenceMissingError(
             f"item {run.item_id!r}: the experiment records score(s) {', '.join(missing)}, "
@@ -292,8 +358,8 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
             "seal did not verify, or NOVAFABRIC_HOME is not the one the run used); the "
             "comparison cannot be judged without them"
         )
-    wanted = _with_corrections(set(run.score_ids), scores)
-    judged = judged_scores(set(run.score_ids), scores, metric)
+    wanted = log.with_corrections(set(run.score_ids), check)
+    judged = log.judged(wanted, metric)
     if len(judged) > 1:
         raise AmbiguousScoreError(
             f"item {run.item_id!r} has {len(judged)} {metric!r} scores in {scores_path}, "
@@ -309,7 +375,7 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
             "only boolean/numeric metrics are comparable"
         )
     # Dropping a withdrawn item from the pairs would let the gate pass on the rest.
-    if any(s.withdrawn and s.score_id in wanted and s.name == metric for s in scores):
+    if log.withdrawn(wanted, metric):
         raise ScoreEvidenceMissingError(
             f"item {run.item_id!r}: its {metric!r} score in {scores_path} was withdrawn"
         )
@@ -326,6 +392,8 @@ def compare_experiments(
     alpha: float = DEFAULT_ALPHA,
     beta: float = DEFAULT_BETA,
     confidence: float = 0.95,
+    scores_of: ScoresOf = _recorded_scores,
+    check: Callable[[], None] = _no_check,
 ) -> ExperimentComparison:
     """Diff two experiments per item and in aggregate (ADR-0120 D3).
 
@@ -335,8 +403,10 @@ def compare_experiments(
     id, :class:`ScoreEvidenceMissingError` when a recorded score cannot be found,
     :class:`AmbiguousScoreError` when an item has several scores for the metric,
     and :class:`NoPairedObservationsError` when no item carries the metric on both
-    sides. The verdict is produced verbatim by ADR-0080's ``significance_diff``;
-    ``exit_code`` follows its contract.
+    sides. *scores_of* reads the scores of a run a record names, once for each; a server
+    gives one that opens nothing outside its own directories. *check* is called while the
+    items are judged, and may raise to stop. The verdict is produced verbatim by
+    ADR-0080's ``significance_diff``; ``exit_code`` follows its contract.
     """
     if baseline.dataset_ref != candidate.dataset_ref:
         raise DatasetMismatchError(
@@ -345,8 +415,9 @@ def compare_experiments(
             f"candidate {candidate.dataset_ref.model_dump()}"
         )
 
-    base_values, base_type = _item_values(baseline, metric)
-    cand_values, cand_type = _item_values(candidate, metric)
+    logs: dict[str, _ScoreLog] = {}
+    base_values, base_type = _item_values(baseline, metric, scores_of, logs, check)
+    cand_values, cand_type = _item_values(candidate, metric, scores_of, logs, check)
     if base_type is not None and cand_type is not None and base_type is not cand_type:
         raise MetricTypeMismatchError(
             f"metric {metric!r} is {base_type.value} in the baseline but "

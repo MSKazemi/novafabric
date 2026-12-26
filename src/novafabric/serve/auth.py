@@ -118,14 +118,16 @@ def generate_token() -> str:
     if env_token:
         return env_token
     existing = serve_token_path()
-    if existing.exists():
-        try:
-            stored = read_stored_token(existing)
-            if stored:
-                return stored
-        except OSError:
-            pass
-    return secrets.token_urlsafe(32)
+    try:
+        stored = read_stored_token(existing)
+    except (FileNotFoundError, NotADirectoryError):
+        stored = ""
+    except OSError as exc:
+        # A token made up in its place would overwrite the one the operator pinned.
+        raise UnusableTokenError(
+            f"{existing} cannot be read ({type(exc).__name__}); delete it, or set {TOKEN_ENV}"
+        ) from None
+    return stored or secrets.token_urlsafe(32)
 
 
 def write_token_file(token: str) -> Path:

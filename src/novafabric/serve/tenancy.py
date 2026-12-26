@@ -55,6 +55,11 @@ create. A route that reads files or lists objects creates none, and no test find
 such a read: it is declared here by hand (``object_store_files`` is one), and an
 ``aware`` store does not make every route over its data scoped.
 
+Not declared, because they are not stores that answer with a caller's data: state that
+a caller reaches only with its own secret (browser sessions, single-use tickets, SAML
+request ids), throttle and quota counters, and the settings files and keys that an
+operator writes and the routes only read.
+
 ## Why this slice refuses at startup instead of per endpoint
 
 ADR-0229 D2 specifies a **503 per endpoint** whose only backing store is
@@ -283,6 +288,11 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
         "the score_configs table has no tenant column",
         "/api/console/read/eval-score-config-list",
     ),
+    "eval_cards": _no_tenant_field(
+        "novafabric.eval.registry",
+        "the eval_cards table has no tenant column",
+        "the eval card operations of /api/console/read",
+    ),
     "price_catalog": _no_tenant_field(
         "novafabric.cost.pricing_catalog",
         "one user file and one project file, for every caller",
@@ -299,6 +309,11 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
         "novafabric.session.manifest",
         "one directory of session manifests, listed whole",
         "/api/console/read/session-list and session-show",
+    ),
+    "experiment_store": _no_tenant_field(
+        "novafabric.eval.experiment",
+        "one directory of experiment records, listed whole",
+        "/api/console/read/experiment-list",
     ),
     "incident_store": _no_tenant_field(
         "novafabric.compliance.incident.store",
@@ -533,7 +548,7 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
         evidence="jobs has a tenant_id column; the replay routes never set or read it",
         reason=(
             "jobs carry a tenant_id that the replay routes never set or filter on, "
-            "so /v0/replays would answer with any tenant's job"
+            "so /v0/replays and /api/console/read/jobs-list would answer with any tenant's job"
         ),
     ),
     "webhook_store": StoreTenancy(
@@ -554,6 +569,121 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
         reason=(
             "rows are keyed by org and workspace, neither of which is a tenant, "
             "so /v0/usage cannot answer for one tenant alone"
+        ),
+    ),
+    "server_capsule_store": _no_tenant_field(
+        "novafabric.server.capsule_store",
+        "one directory per run under the capsule root of nova server",
+        "the /v0/capsules routes on the filesystem store",
+    ),
+    "capsule_tombstones": StoreTenancy(
+        module="novafabric.server.capsule_delete",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence=(
+            "the .deleting folders are chosen from the capsule directory alone and hold "
+            "whole capsules while a delete runs"
+        ),
+        reason=(
+            "one tombstone folder takes the capsules of every delete, whatever tenant the "
+            "caller belongs to, so it would hold every tenant's capsules together"
+        ),
+    ),
+    "erasure_receipts": _no_tenant_field(
+        "novafabric.pii.erasure_queue",
+        "one evidence/erasure folder of receipt files, named by request id",
+        "the receipts that /api/compliance/erasure/request writes",
+    ),
+    "metadata_run_delete": StoreTenancy(
+        module="novafabric.metadata_store.sqlite",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="remove_run_rows deletes the rows of a run id for every tenant",
+        reason=(
+            "the store has a tenant column that a local run delete does not select by, so "
+            "one tenant's delete would remove every tenant's rows of that run id"
+        ),
+    ),
+    "cost_summary_read": StoreTenancy(
+        module="novafabric.serve.app",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="the cost_events query of the summary route selects by run id alone",
+        reason=(
+            "cost_events has a tenant_id column that /api/runs/cost-summary does not "
+            "filter on, so it would answer the tokens and cost of any tenant's run"
+        ),
+    ),
+    "kuzu_lineage": _no_tenant_field(
+        "novafabric.lineage._kuzu_erase",
+        "the lineage files that nova lineage consume writes, apart from the graph store",
+        "the lineage removal of a run delete",
+    ),
+    "postgres_lineage": _no_tenant_field(
+        "novafabric.lineage._postgres_erase",
+        "the lineage tables of a PostgreSQL registry, matched by run id",
+        "the lineage removal of a run delete",
+    ),
+    "janusgraph_lineage": _no_tenant_field(
+        "novafabric.lineage._janusgraph_erase",
+        "the lineage graph at NOVA_JANUSGRAPH_URL, matched by run id",
+        "the lineage removal of a run delete",
+    ),
+    "event_spool": StoreTenancy(
+        module="novafabric.capture.spool_sink",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="events carry a tenant_id; the folder they are in is one for every run",
+        reason=(
+            "events carry a tenant_id that a delete or erasure does not read by, so it "
+            "would report one tenant's spooled events to another"
+        ),
+    ),
+    "bypass_notify_file": _no_tenant_field(
+        "novafabric.promote.bypass_notify",
+        "NOVA_BYPASS_NOTIFY_FILE takes one line per bypass, whoever made it",
+        "the file that /api/seal/{capsule_id}/bypass appends to",
+    ),
+    # Held in the memory of one server process, and read by every caller of it.
+    "evidence_export_records": _no_tenant_field(
+        "novafabric.server.routes.evidence",
+        "one table of bundle records, looked up by bundle id without an owner",
+        "/v0/evidence/{bundle_id} and its download",
+    ),
+    "replay_events": _no_tenant_field(
+        "novafabric.server.routes.replays",
+        "one table of progress events, keyed by job id",
+        "/v0/replays/{replay_id}/events",
+    ),
+    "device_codes": _no_tenant_field(
+        "novafabric.server.routes.auth",
+        "one table of pending sign-ins, each with a subject and roles once approved",
+        "the /v0/auth/device routes",
+    ),
+    "webhook_delivery_queue": _no_tenant_field(
+        "novafabric.server.webhook_dispatch",
+        "one queue and retry list of event payloads for all subscriptions",
+        "the deliveries of /v0/webhooks",
+    ),
+    # Keys that the routes create on first use. One of each serves every caller.
+    "signing_keys": StoreTenancy(
+        module="novafabric.evidence.signing",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="one signing key in $NOVAFABRIC_HOME/keys for the whole deployment",
+        reason=(
+            "one key signs the evidence of every caller, so a signature could not say "
+            "which tenant a bundle belongs to"
+        ),
+    ),
+    "content_digest_key": StoreTenancy(
+        module="novafabric.capture.content_digest",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="one content-digest.key keys the content digests of every sender",
+        reason=(
+            "one key digests the content of every sender to the OTLP routes, so equal "
+            "content of two tenants would give equal digests"
         ),
     ),
 }

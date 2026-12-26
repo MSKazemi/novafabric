@@ -59,6 +59,7 @@ No import-time IO, no module state.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import tempfile
@@ -413,3 +414,25 @@ def ensure_private_file(path: Path) -> Path:
     finally:
         os.close(fd)
     return path
+
+
+def file_is_there(path: Path) -> bool:
+    """Whether a regular file is at *path*, for a reader that must not miss one.
+
+    Not ``Path.exists`` or ``is_file``: for a directory that cannot be searched they raise
+    on Python 3.12 and answer ``False`` on 3.14, and behind a link that does not resolve
+    (storage not mounted) they answer ``False``. Read as "nothing there", that lets a
+    restore bring a destroyed key back.
+
+    Raises:
+        OSError: it cannot be told, or what is there is not a regular file. It names *path*.
+    """
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        if any(os.path.islink(p) and not os.path.exists(p) for p in (path, *path.parents)):
+            raise
+        return False
+    if not stat.S_ISREG(mode):
+        raise OSError(errno.EINVAL, "not a regular file", str(path))
+    return True

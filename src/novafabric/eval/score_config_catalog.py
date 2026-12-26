@@ -43,7 +43,7 @@ from novafabric.eval.score_config import (
     validate_score_against_config,
 )
 from novafabric.eval.scores import Score, ScoreValueType, append_score
-from novafabric.registry.read_only import RowLimit, reading, stored_rows
+from novafabric.registry.read_only import RowLimit, reading, stored_bytes, stored_rows
 from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
 __all__ = [
@@ -68,6 +68,10 @@ class ScoreConfigNotFoundError(ScoreConfigError):
 
 class ScoreConfigImmutabilityError(ScoreConfigError):
     """Raised when a write would redefine an existing ``(name, version)`` (I1/C4)."""
+
+
+class ScoreConfigTooLargeError(ScoreConfigError):
+    """Raised when a stored config is over the size the caller can take."""
 
 
 def _ensure_table(conn: sqlite3.Connection) -> None:
@@ -197,61 +201,79 @@ def register_config_record(config: ScoreConfig, db_path: Path | None = None) -> 
         conn.close()
 
 
+def _one_config(
+    conn: sqlite3.Connection,
+    which: str,
+    values: tuple[object, ...],
+    missing: str,
+    most_bytes: int | None,
+) -> ScoreConfig:
+    """The config of the first row that *which* selects; *missing* names none of them."""
+    found = conn.execute(f"SELECT rowid FROM score_configs {which} LIMIT 1", values).fetchone()
+    if found is None:
+        raise ScoreConfigNotFoundError(missing)
+    if most_bytes is not None and stored_bytes(conn, "score_configs", found[0]) > most_bytes:
+        raise ScoreConfigTooLargeError(f"the stored score config is over {most_bytes} bytes")
+    row = conn.execute(
+        "SELECT config_json FROM score_configs WHERE rowid = ?", (found[0],)
+    ).fetchone()
+    return _row_to_config(row)
+
+
 def get_config(
-    name: str, version: int | None = None, db_path: Path | None = None
+    name: str,
+    version: int | None = None,
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    most_bytes: int | None = None,
 ) -> ScoreConfig:
     """Load a config by *name*; latest version when *version* is ``None``."""
-    conn = get_read_connection(db_path)
-    try:
-        _ensure_table(conn)
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
         if version is None:
-            latest = _latest(conn, name)
-            if latest is None:
-                raise ScoreConfigNotFoundError(f"no score config registered for {name!r}")
-            return latest
-        row = conn.execute(
-            "SELECT config_json FROM score_configs WHERE name = ? AND version = ?",
-            (name, version),
-        ).fetchone()
-        if row is None:
-            raise ScoreConfigNotFoundError(
-                f"no score config registered for {name}@{version}"
-            )
-        return _row_to_config(row)
-    finally:
-        conn.close()
+            which = "WHERE name = ? ORDER BY version DESC"
+            missing = f"no score config registered for {name!r}"
+            return _one_config(conn, which, (name,), missing, most_bytes)
+        missing = f"no score config registered for {name}@{version}"
+        which = "WHERE name = ? AND version = ?"
+        return _one_config(conn, which, (name, version), missing, most_bytes)
 
 
-def get_config_by_digest(digest: str, db_path: Path | None = None) -> ScoreConfig:
+def get_config_by_digest(
+    digest: str,
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    most_bytes: int | None = None,
+) -> ScoreConfig:
     """Load a config by its ``sha256:`` content digest (reproducibility-stable ref)."""
-    conn = get_read_connection(db_path)
-    try:
-        _ensure_table(conn)
-        row = conn.execute(
-            "SELECT config_json FROM score_configs WHERE content_digest = ?", (digest,)
-        ).fetchone()
-        if row is None:
-            raise ScoreConfigNotFoundError(f"no score config registered for digest {digest}")
-        return _row_to_config(row)
-    finally:
-        conn.close()
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        missing = f"no score config registered with digest {digest}"
+        return _one_config(conn, "WHERE content_digest = ?", (digest,), missing, most_bytes)
 
 
-def resolve_config_ref(ref: str, db_path: Path | None = None) -> ScoreConfig:
+def resolve_config_ref(
+    ref: str,
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    most_bytes: int | None = None,
+) -> ScoreConfig:
     """Resolve ``name``, ``name@version``, or ``sha256:<hex>`` to one config.
 
     A bare ``name`` resolves to the latest version (spec §Reference / resolution).
     """
     if ref.startswith("sha256:"):
-        return get_config_by_digest(ref, db_path=db_path)
+        return get_config_by_digest(ref, db_path=db_path, conn=conn, most_bytes=most_bytes)
+    name, version = ref, None
     if "@" in ref:
         name, _, suffix = ref.rpartition("@")
         if not suffix.isdigit():
             raise ValueError(
                 f"invalid config ref {ref!r}: version must be an integer (name@version)"
             )
-        return get_config(name, version=int(suffix), db_path=db_path)
-    return get_config(ref, db_path=db_path)
+        version = int(suffix)
+    return get_config(name, version, db_path, conn=conn, most_bytes=most_bytes)
 
 
 def _split_ref(ref: str) -> tuple[str, int | None]:
@@ -348,6 +370,27 @@ def list_configs(
         which = f"{'' if all_versions else newest}ORDER BY name, version DESC"
         rows = stored_rows(conn, "score_configs", which, (), limit)
         return [_row_to_config(r) for r in rows]
+
+
+def config_history(
+    name: str,
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
+) -> list[dict[str, Any]]:
+    """The record of every version of *name*, newest first. *limit* gives the first ones.
+
+    Raises:
+        ScoreConfigNotFoundError: there is none.
+    """
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        which = "WHERE name = ? ORDER BY version DESC"
+        rows = stored_rows(conn, "score_configs", which, (name,), limit)
+        records = [config_record(_row_to_config(r)) for r in rows]
+    if not records and not (limit is not None and limit.cut):
+        raise ScoreConfigNotFoundError(f"no score config registered for {name!r}")
+    return records
 
 
 def find_config_for_score(name: str, db_path: Path | None = None) -> ScoreConfig | None:

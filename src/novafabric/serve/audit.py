@@ -333,6 +333,21 @@ def room() -> Iterator[None]:
         yield
 
 
+def check_openable() -> None:
+    """Check what stands at the log's path, without claiming room for an entry.
+
+    For a delete, which claims its room later: a log that can never be written then
+    refuses the call before anything is checked or moved.
+
+    Raises:
+        OSError: the log cannot be created or opened, or it is inside a sealed capsule.
+        PathEscapeError: the log is a link or not a regular file.
+    """
+    p = _path()
+    refuse_sealed_log(p)
+    ensure_private_file(p)
+
+
 #: The actions appended by the call in progress, when something asks (:func:`noting_writes`).
 _written: ContextVar[list[str] | None] = ContextVar("dashboard_audit_written", default=None)
 

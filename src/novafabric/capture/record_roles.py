@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -261,6 +262,20 @@ def _legacy_transport_links(records: Sequence[Any]) -> dict[int, str]:
                 links[i] = cid
             break
     return links
+
+
+def legacy_link_pairs(records: Sequence[Any]) -> int:
+    """The most record pairs :func:`classify_model_calls` can compare on *records*:
+    wire copies times later candidates of the same request, in a capsule with no
+    role marker."""
+    if any(marked_role(r) is not None for r in records):
+        return 0
+    wire: Counter[str] = Counter()
+    other: Counter[str] = Counter()
+    for record in records:
+        if isinstance(record, Mapping):
+            (wire if _is_wire_shaped(record) else other)[_fixed_size(_request_key(record))] += 1
+    return sum(count * other[key] for key, count in wire.items())
 
 
 def classify_model_calls(records: Sequence[Any]) -> list[RecordRole]:

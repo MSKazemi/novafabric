@@ -174,8 +174,23 @@ def _refuse_key(problem: str) -> NoReturn:
 
 def _print_sealing_status(root: Path) -> None:
     """Offer `nova seal init` — never run it (ADR-0301: sealing is an explicit choice)."""
-    if (root / "novaseal.yaml").exists():
-        console.print(f"[dim]Capsule sealing: configured ({safe(root / 'novaseal.yaml')}).[/dim]")
+    from novafabric.trust.novaseal.config import (  # noqa: PLC0415
+        SealConfigError,
+        read_seal_config,
+    )
+
+    config = root / "novaseal.yaml"
+    if config.exists():
+        try:
+            read_seal_config(config)
+        except SealConfigError as exc:
+            console.print(
+                f"[yellow]Capsule sealing: {safe(exc)}. New capsules will not be sealed "
+                "until it is fixed.[/yellow]",
+                soft_wrap=True,
+            )
+            return
+        console.print(f"[dim]Capsule sealing: configured ({safe(config)}).[/dim]")
         return
     console.print(
         "  nova seal init                  # optional: seal new capsules with a local, "
@@ -205,11 +220,18 @@ def _refuse_if_sealing_uses(root: Path, key_path: Path) -> None:
         raise typer.Exit(code=1) from None
     if not raw or not raw.get("key_path"):
         return
-    configured = Path(str(raw["key_path"])).expanduser()
     try:
-        same = configured.resolve() == key_path.resolve()
-    except OSError:
-        same = False
+        if not isinstance(raw["key_path"], str):
+            raise ValueError("key_path is not text")
+        same = Path(raw["key_path"]).expanduser().resolve() == key_path.resolve()
+    # RuntimeError: a "~user" with no home; ValueError: a NUL byte or not text.
+    except (OSError, RuntimeError, ValueError):
+        err_console.print(
+            f"[red]nova init --force:[/red] the key_path in {safe(config)} is not a usable "
+            f"path, so it cannot be told whether it signs with {safe(key_path)}. Nothing was "
+            "changed. Fix the file or move it away first."
+        )
+        raise typer.Exit(code=1) from None
     if same:
         err_console.print(
             f"[red]nova init --force:[/red] {safe(config)} signs capsules with {safe(key_path)}. "

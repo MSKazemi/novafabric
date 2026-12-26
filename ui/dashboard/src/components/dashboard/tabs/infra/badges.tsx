@@ -1,17 +1,17 @@
 // Shared status-badge vocabulary + tiny display helpers for the Infra tab
 // panels. Extracted verbatim from InfraTab.tsx (dashboard-modernization split).
 
-export type StatusBadge = 'shipped' | 'partial' | 'placeholder' | 'planned';
+export type StatusBadge = 'ui' | 'partial' | 'placeholder' | 'planned';
 
 export const BADGE_LABEL: Record<StatusBadge, string> = {
-  shipped: 'shipped',
+  ui: 'dashboard UI',
   partial: 'partial UI',
   placeholder: 'CLI only',
   planned: 'planned',
 };
 
 export const BADGE_COLOR: Record<StatusBadge, string> = {
-  shipped: 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)]',
+  ui: 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)]',
   partial: 'text-[var(--color-state-partial)] bg-[color-mix(in_oklab,var(--color-state-partial)_12%,transparent)] border-[color-mix(in_oklab,var(--color-state-partial)_30%,transparent)]',
   placeholder: 'text-[var(--color-text-muted)] border-[var(--color-border-strong)]',
   planned: 'text-[var(--color-text-faint)] bg-[var(--color-bg-sunken)] border-[var(--color-border)]',

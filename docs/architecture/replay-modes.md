@@ -1005,7 +1005,7 @@ count such places. To see them, search the capsule for `[REDACTED:`.
 An older capsule is compared with the rules it was recorded with: `redaction-proof.json` states the version
 of the rule pack, and the rules added since are left out of the comparison on both sides. An argument or a
 result that such a capsule holds in clear is therefore still compared in full, with one exception. Some packs
-also changed what an existing rule reads, the last one 0.15.2, and the older reading cannot be repeated: a
+also changed what an existing rule reads, the last one 0.15.4, and the older reading cannot be repeated: a
 value that only the newer reading masks is masked on both sides, and a change of it is not reported.
 
 - In a capsule of a release up to v0.122.0 (pack 0.9.0 or older) this concerns, for example, a URL password
@@ -1013,7 +1013,7 @@ value that only the newer reading masks is masked on both sides, and a change of
   (`access_token[]=`), with percent-encoded letters or after a `;`.
 - For packs 0.12.0 to 0.13.2 it also concerns `?auth=…` and the other credential parameters in such a
   spelling. No release has one of these packs: v0.122.0 has pack 0.9.0, and
-  a capsule that states a later one below 0.15.2 is from a development build.
+  a capsule that states a later one below 0.15.4 is from a development build.
 - For pack 0.14.0 and older it also concerns a provider key directly after an escape that ends in a letter
   or a digit, such as `%2FAKIA…`. Masked output (stdout) that differs from such a capsule is reported as not
   comparable, not as different.
@@ -1021,13 +1021,19 @@ value that only the newer reading masks is masked on both sides, and a change of
   of a string, such as `\0AKIA…` or `\v`, or after a colour code written as `\033[0m`.
 - For packs 0.14.0 to 0.15.1 the same holds for a value after a name and an arrow, `:=` or `==`
   (`:password => "…"`), and for one in a PHP dump.
+- For packs 0.14.0 to 0.15.2 the same holds for the rest of a value whose start another rule masks
+  (`password=<64 hex digits>-<rest>`), and for every pack up to 0.15.2 for the part of a `Bearer` token after a `:`.
+- For packs 0.14.0 to 0.15.3 the same holds for a value joined to its name by `_` (`password_<hex>-<rest>`), and
+  for every pack up to 0.15.3 for the AWS secret access key of a `{"name": …, "value": …}` pair.
+  The `password-field` rule of pack 0.15.4 is left out for an older capsule, like every newer rule.
 
 A key of a known kind in a URL (`?token=ghp_…`, `https://user:ghp_…@host`) is named by its own rule on both sides
 from pack 0.15.0 (works today). In an older capsule that holds the arguments, the two sides name it differently: a
 mocked replay refuses the unchanged call as one *not with these arguments*. Capture the run again. A new capsule
-still has this when the value goes on after the key (`?token=ghp_…/rest`): the record keeps the rest, the replay hides it.
+still has this when the value goes on after the key with fewer than four letters or digits in a row (`?token=ghp_…/v2`), or with `@`:
+the record keeps the rest, the replay hides it.
 
-When a capsule from before pack 0.15.2 holds only a
+When a capsule from before pack 0.15.4 holds only a
 digest, a rule masks something in the live arguments and no digest matches, the refused call says that the
 arguments *could not be compared*, not that they are others. When an older capsule was redacted again later,
 the newer version is the one its proof states, and an argument digest taken at capture may then not match.

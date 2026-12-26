@@ -93,8 +93,8 @@ describe('form commands that can also run on a server', () => {
     expect(marked.map((row) => row.command).sort()).toEqual(forms.sort());
     expect(new Set(marked.map((row) => row.cls))).toEqual(new Set(['form']));
     // The commands that can run; those that are on a screen already are not marked.
-    expect(Object.keys(readOperations).length).toBe(33);
-    expect(marked.length).toBe(21);
+    expect(Object.keys(readOperations).length).toBe(59);
+    expect(marked.length).toBe(44);
     expect(marked.map((row) => row.command)).not.toContain('nova view list');
   });
 
@@ -116,7 +116,7 @@ describe('form commands that can also run on a server', () => {
     cleanup();
     renderRowsOf('--console-read');
     // The header row and the forms that can run.
-    expect(screen.getAllByRole('row').length).toBe(22);
+    expect(screen.getAllByRole('row').length).toBe(45);
   });
 });
 

@@ -313,21 +313,21 @@ def queue_show(
     ] = False,
 ) -> None:
     """Show one queue: definition, progress, and its items."""
-    from novafabric.eval.annotation_store import get_queue, list_items, queue_progress
+    from novafabric.eval.annotation_store import (
+        get_queue,
+        list_items,
+        queue_progress,
+        queue_record,
+    )
 
     try:
+        if json_output:
+            typer.echo(json.dumps(queue_record(queue_ref), indent=2))
+            return
         queue: AnnotationQueue = get_queue(queue_ref)
     except AnnotationError as exc:
         _fail(exc)
     items = list_items(queue.queue_id)
-    if json_output:
-        payload = {
-            **json.loads(queue.model_dump_json(exclude_none=True)),
-            "progress": queue_progress(queue.queue_id),
-            "items": [json.loads(i.model_dump_json(exclude_none=True)) for i in items],
-        }
-        typer.echo(json.dumps(payload, indent=2))
-        return
     console.print(f"[bold]{safe(queue.name)}[/bold]  ({safe(queue.assignment_policy.value)})")
     console.print(f"  queue_id: {safe(queue.queue_id)}")
     console.print(f"  criteria: {safe(', '.join(queue.criteria))}")

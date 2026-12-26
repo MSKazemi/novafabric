@@ -39,6 +39,8 @@ from novafabric.cli._path_arg import (
 from novafabric.cli._port import EXIT_PORT_IN_USE, address_in_use
 
 if TYPE_CHECKING:
+    import pydantic
+
     from novafabric.server.config import ServerConfig
 
 server_app = typer.Typer(
@@ -55,6 +57,16 @@ def _admin_token(option: str | None) -> str | None:
     return read_token_env("NOVA_ADMIN_TOKEN", header=True) or None
 
 
+def _exit_on_invalid_config(exc: "pydantic.ValidationError") -> "typer.Exit":
+    """Name each setting of the wrong type, never its value (it may be a secret); exit 2."""
+    problems = "; ".join(
+        f"{'.'.join(str(part) for part in error['loc']) or 'config'}: {error['msg']}"
+        for error in exc.errors(include_url=False, include_context=False, include_input=False)
+    )
+    typer.echo(f"Invalid server config: {problems}", err=True)
+    return typer.Exit(code=2)
+
+
 def _exit_on_config_file_error(exc: Exception) -> "typer.Exit":
     """Print a ``ServerConfigFileError`` the same way for every command; exit 2.
 
@@ -62,8 +74,8 @@ def _exit_on_config_file_error(exc: Exception) -> "typer.Exit":
     from exc`` and keep the exception chain.
     """
     typer.echo(
-        f"Error: {exc}. Fix the --config path, or omit --config to use "
-        "~/.config/novafabric/server.yaml (optional) plus NOVAFABRIC_SERVER_* env.",
+        f"Error: {exc}. Fix that file or the --config path; without --config, "
+        "~/.config/novafabric/server.yaml (optional) plus NOVAFABRIC_SERVER_* env are used.",
         err=True,
     )
     return typer.Exit(code=2)
@@ -236,8 +248,7 @@ def start_cmd(
     except ServerConfigFileError as exc:
         raise _exit_on_config_file_error(exc) from exc
     except pydantic.ValidationError as exc:
-        typer.echo(f"Invalid server config: {exc}", err=True)
-        raise typer.Exit(code=2)
+        raise _exit_on_invalid_config(exc) from exc
 
     # CLI flags override config / env vars
     if backend is not None:
@@ -1010,6 +1021,7 @@ def scim_map_group_cmd(
       nova server scim-map-group Engineering --remove
       nova server scim-map-group --list
     """
+    import pydantic  # noqa: PLC0415
     import yaml
 
     from novafabric import _bounded_yaml  # noqa: PLC0415
@@ -1027,6 +1039,8 @@ def scim_map_group_cmd(
             current = load_config(config, strict=True).scim.group_role_map
         except ServerConfigFileError as exc:
             raise _exit_on_config_file_error(exc) from exc
+        except pydantic.ValidationError as exc:
+            raise _exit_on_invalid_config(exc) from exc
         if not current:
             typer.echo("No group→role mappings configured.")
             return
@@ -1052,10 +1066,12 @@ def scim_map_group_cmd(
     path = config or default_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _config_edit_lock(path):
-        raw = (_bounded_yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
-        scim = raw.get("scim") or {}
+        loaded = _bounded_yaml.safe_load(path.read_text()) if path.exists() else None
+        # The file is written back whole, so a block of another type is never replaced.
+        raw = _config_mapping(loaded, path, "the file")
+        scim = _config_mapping(raw.get("scim"), path, "scim")
         raw["scim"] = scim
-        mapping = scim.get("group_role_map") or {}
+        mapping = _config_mapping(scim.get("group_role_map"), path, "scim.group_role_map")
         scim["group_role_map"] = mapping
 
         if remove:
@@ -1077,6 +1093,20 @@ def scim_map_group_cmd(
             mode=stat.S_IMODE(target.stat().st_mode) if target.exists() else None,
         )
     typer.echo(msg)
+
+
+def _config_mapping(value: object, path: Path, what: str) -> dict[str, object]:
+    """*value* as a block of the server config, empty when absent; else exit 2."""
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        return value
+    typer.echo(
+        f"Error: server config {path}: {what} must be a YAML mapping, not "
+        f"{type(value).__name__}. Nothing was changed.",
+        err=True,
+    )
+    raise typer.Exit(code=2)
 
 
 @contextmanager
@@ -1268,6 +1298,8 @@ def saml_metadata_cmd(
       nova server saml-metadata --config /etc/novafabric/server.yaml > sp-metadata.xml
     """
     try:
+        import pydantic  # noqa: PLC0415
+
         from novafabric.server.config import ServerConfigFileError, load_config
         from novafabric.server.saml import render_sp_metadata
     except ImportError as exc:
@@ -1281,6 +1313,8 @@ def saml_metadata_cmd(
         cfg = load_config(config, strict=True)
     except ServerConfigFileError as exc:
         raise _exit_on_config_file_error(exc) from exc
+    except pydantic.ValidationError as exc:
+        raise _exit_on_invalid_config(exc) from exc
     if cfg.saml is None or not cfg.saml.enabled:
         typer.echo(
             "SAML is not configured: add a `saml:` block with `enabled: true` "

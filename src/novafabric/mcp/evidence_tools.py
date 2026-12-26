@@ -31,7 +31,9 @@ The rules every tool follows:
   is opened, and the network is used only if that log is configured as Postgres.
 * **No content.** No tool returns prompt, response, tool-argument or tool-result
   content. The summary returns an allowlist of manifest fields
-  (:data:`SUMMARY_FIELDS`) and names the fields it withheld. Every returned
+  (:data:`SUMMARY_FIELDS`), each only when its value has the field's form
+  (:func:`_in_form`), and names the fields it withheld. File names, and the names
+  a verification error quotes, are returned as recorded. Every returned
   string passes the ADR-0009 secret-redaction rule pack and has the scope
   directories' absolute paths replaced by ``<scope N>`` *before* it is
   length-capped, so a cap never cuts a secret or a path in two.
@@ -151,7 +153,8 @@ MAX_LINEAGE_SCAN_LINES: Final[int] = 10_000
 #: A directory is a capsule when it holds one of these as a regular file.
 CAPSULE_MARKERS: Final[tuple[str, ...]] = ("capsule.yaml", "capsule.json", ".seal/manifest.dsse")
 
-#: Manifest fields ``get_capsule_summary`` returns. Every other field is withheld
+#: Manifest fields ``get_capsule_summary`` returns, when the value has the field's
+#: form (:func:`_in_form`). Every other field is withheld
 #: and named in ``withheld_fields``: ``command``, ``working_directory``, ``host``,
 #: ``metadata``, ``error``, ``git``, ``inputs``/``outputs`` and extension blocks
 #: can carry command-line secrets, local paths, host names or free text.
@@ -216,6 +219,10 @@ REPLAY_SUPPORT_BASIS: Final[str] = (
 #: Past either the answer is ``unknown``, never a guess from part of the file.
 MAX_REPLAY_FILE_BYTES: Final[int] = 16 * 1024 * 1024
 MAX_REPLAY_RECORDS: Final[int] = 50_000
+#: Most record pairs replay's two matching steps may compare (proxy twins of tool
+#: calls, wire copies of model calls); past it the answer is ``unknown``. A crafted
+#: capsule inside the two caps above could otherwise hold the server for minutes.
+MAX_REPLAY_RECORD_PAIRS: Final[int] = 1_000_000
 #: ``nova replay``'s modes, in the order ``replay_support`` reports them.
 _REPLAY_MODES: Final[tuple[str, ...]] = (
     "forensic", "semantic", "exact", "mocked", "intervention",
@@ -506,9 +513,10 @@ def _name_list(names: list[str]) -> dict[str, Any]:
     return {"names": names[:MAX_ITEMS], "count": len(names), "truncated": len(names) > MAX_ITEMS}
 
 
-#: An id, version or asset reference (ULIDs, ``name@1.0.0``, ``0.110.0.dev3+g1``): no
-#: separator a path, URL, host or sentence needs (``/``, ``\\``, ``:``, space).
-_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}")
+#: An id, label or version (ULIDs, ``flaky-agent-1``, ``0.110.0.dev3+g1``): no
+#: character a path, URL, e-mail address or sentence needs (``/``, ``\\``, ``:``,
+#: ``@``, space).
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
 #: An asset reference: ``name@version``, or typed and pinned as
 #: ``model:foo@1.0.0+sha256:<hex>``. Like a token, but ``:`` is allowed.
 _ASSET_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+:-]{0,255}")
@@ -562,6 +570,57 @@ _ENDPOINT_CHECKS: Final[dict[str, Callable[[object], str | None]]] = {
     "run_id": _token,
     "asset_ref": _asset_ref,
 }
+
+
+#: Returned by ``diff_capsules`` in place of a value the summary would withhold.
+NOT_IN_FORM: Final[str] = "[value withheld: not in the field's form]"
+#: Strings :func:`_bounded` itself writes in place of a value.
+_MARKERS: Final[frozenset[str]] = frozenset(
+    {TOO_LARGE, HUGE_NUMBER, "[nested value omitted]", "nan", "inf", "-inf"}
+)
+
+
+def _counts_only(value: Any) -> bool:
+    """True for ``usage_totals``' form: plain names over numbers, nested or not."""
+    if isinstance(value, dict):
+        return all(
+            _FIELD_NAME.fullmatch(key) and _counts_only(item) for key, item in value.items()
+        )
+    if isinstance(value, str):
+        return value in _MARKERS
+    return value is None or isinstance(value, int | float)
+
+
+def _in_form(key: str, shown: Any) -> bool:
+    """True when *shown*, a summary field after :func:`_bounded`, may be returned.
+
+    A number, a boolean, null or a YAML timestamp (already ISO 8601 text) cannot
+    carry text. Text is returned only in the field's form, never rewritten:
+    otherwise a path, an address or an instruction comes back as written.
+    """
+    if shown is None or isinstance(shown, int | float):
+        return True
+    if key == "usage_totals":
+        return _counts_only(shown)
+    if not isinstance(shown, str):
+        return False
+    if shown in _MARKERS:
+        return True
+    if key in ("created_at", "finished_at"):
+        return _TIMESTAMP.fullmatch(shown) is not None
+    if key == "deployment_environment":
+        from novafabric.capture.deployment_env import (  # noqa: PLC0415
+            ENVIRONMENT_VALUE_PATTERN,
+        )
+
+        return ENVIRONMENT_VALUE_PATTERN.match(shown) is not None
+    return _TOKEN.fullmatch(shown) is not None
+
+
+def _summary_value(key: str, value: Any) -> Any:
+    """*value* bounded, or :data:`NOT_IN_FORM`."""
+    shown = _bounded(value)
+    return shown if _in_form(key, shown) else NOT_IN_FORM
 
 
 def _field_name(name: object) -> str:
@@ -863,10 +922,14 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     One check is left out: tool-call schema drift, which evaluates schemas the capsule
     supplies.
     """
-    from novafabric.capture.record_roles import logical_model_calls  # noqa: PLC0415
+    from novafabric.capture.record_roles import (  # noqa: PLC0415
+        legacy_link_pairs,
+        logical_model_calls,
+    )
     from novafabric.replay._contract import (  # noqa: PLC0415
         interceptable_tool_calls,
         not_served_tool_calls,
+        proxy_pairs,
     )
     from novafabric.replay._echo_recovery import (  # noqa: PLC0415
         recover_tool_results_from_echo,
@@ -892,8 +955,12 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     lock_text = _replay_file(directory, "env.lock")
     env_lock = None if lock_text is None else _replay_yaml("env.lock", lock_text)
     recorded, lost_models = _replay_records(directory, "model-calls.jsonl")
+    if legacy_link_pairs(recorded) > MAX_REPLAY_RECORD_PAIRS:
+        raise _ReplayInput("input_too_large", "model-calls.jsonl")
     model_calls = logical_model_calls(recorded)
     tool_calls, lost_tools = _replay_records(directory, "tool-calls.jsonl")
+    if proxy_pairs(tool_calls) > MAX_REPLAY_RECORD_PAIRS:
+        raise _ReplayInput("input_too_large", "tool-calls.jsonl")
     skipped = {
         name: count
         for name, count in (("model-calls.jsonl", lost_models), ("tool-calls.jsonl", lost_tools))
@@ -1278,9 +1345,18 @@ class EvidenceScope:
         data = manifest.data
         marks = _tampered_flag(directory)
         signed = manifest.payload_sha256 if isinstance(manifest, _SignedManifest) else None
-        fields = {key: _bounded(data[key]) for key in SUMMARY_FIELDS if key in data}
+        fields = {
+            key: _summary_value(key, data[key]) for key in SUMMARY_FIELDS if key in data
+        }
+        refused = [key for key, value in fields.items() if value == NOT_IN_FORM]
+        for key in refused:
+            del fields[key]
         withheld = sorted(
-            _text(key) for key in data if key not in SUMMARY_FIELDS and key != "evidence_digests"
+            {
+                _field_name(_text(key))
+                for key in data
+                if key not in SUMMARY_FIELDS and key != "evidence_digests"
+            }.union(refused)
         )
         digests = data.get("evidence_digests")
         evidence_files: dict[str, Any] | None = None
@@ -1397,11 +1473,14 @@ class EvidenceScope:
                 elif print_a == print_b:
                     same.append(key)
                 else:
-                    different[key] = {"a": _bounded(data_a[key]), "b": _bounded(data_b[key])}
+                    different[key] = {
+                        "a": _summary_value(key, data_a[key]),
+                        "b": _summary_value(key, data_b[key]),
+                    }
             elif key in data_a:
-                only_a[key] = _bounded(data_a[key])
+                only_a[key] = _summary_value(key, data_a[key])
             elif key in data_b:
-                only_b[key] = _bounded(data_b[key])
+                only_b[key] = _summary_value(key, data_b[key])
 
         recorded_a, digests_a = _digests(data_a)
         recorded_b, digests_b = _digests(data_b)
@@ -1663,7 +1742,7 @@ class EvidenceScope:
 
         report = verify_capsule(directory, None)
         result = report.result
-        errors = list(report.all_errors())
+        errors = report.all_errors(quote_free_text=False)
         errors.extend(line for line in incomplete if line not in errors)
         flags["capture_tampered"] = report.capture_tampered is not None
         uncovered = (

@@ -318,7 +318,7 @@ test('keyboard only: the conversation records and the deciding turn, with one re
     .toHaveText('nova hitl context show --capsule ~/runs/run-safety-1 --turn t2');
   await page.keyboard.type('9');
   await expect(record).toContainText('No decision-context receipt for turn t29.');
-  await expect(record).toContainText('This page checks nothing');
+  await expect(record).toContainText('This page does not check a signed attestation');
   await expect(record.getByTestId('conversation-command-consent-verify'))
     .toHaveText('nova consent verify --capsule ~/runs/run-safety-1');
   await expect(record.getByTestId('conversation-command-context-verify'))

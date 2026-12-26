@@ -28,7 +28,7 @@ import json
 import os
 import sqlite3
 import sys
-from typing import Any, NoReturn, Optional
+from typing import NoReturn, Optional
 
 import typer
 from rich.console import Console
@@ -37,7 +37,14 @@ from rich.table import Table
 from novafabric._oneline import question_text
 from novafabric.cli._markup import safe as escape
 from novafabric.jobs.models import Job, JobState
-from novafabric.jobs.readonly import MAX_LIST_LIMIT, JobsDbUnreadable, read_job, read_jobs
+from novafabric.jobs.readonly import (
+    MAX_LIST_LIMIT,
+    JobsDbUnreadable,
+    job_record,
+    jobs_record,
+    read_job,
+    read_jobs,
+)
 from novafabric.jobs.store import JobStore, JobStoreError, default_jobs_db_path
 
 console = Console(emoji=False)
@@ -50,10 +57,6 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
 )
-
-
-def _view(job: Job) -> dict[str, Any]:
-    return job.model_dump(mode="json")
 
 
 def _fail(message: str) -> NoReturn:
@@ -92,10 +95,8 @@ def list_cmd(
     db_path = default_jobs_db_path()
     if not os.path.lexists(db_path):
         if json_output:
-            sys.stdout.write(json.dumps({
-                "store": "absent", "path": str(db_path),
-                "count": 0, "truncated": False, "jobs": [],
-            }, indent=2) + "\n")
+            absent = jobs_record(db_path, [], present=False)
+            sys.stdout.write(json.dumps(absent, indent=2) + "\n")
         else:
             console.print(
                 f"No jobs database at {db_path}: no background job has run on this home.",
@@ -110,11 +111,8 @@ def list_cmd(
         _fail(str(exc))
 
     if json_output:
-        sys.stdout.write(json.dumps({
-            "store": "present", "path": str(db_path),
-            "count": len(jobs), "truncated": truncated,
-            "jobs": [_view(j) for j in jobs],
-        }, indent=2) + "\n")
+        listing = jobs_record(db_path, jobs, truncated=truncated)
+        sys.stdout.write(json.dumps(listing, indent=2) + "\n")
         return
     if not jobs:
         console.print(
@@ -168,9 +166,9 @@ def status_cmd(
         _fail(f"no job {job_id} in {db_path}")
 
     if json_output:
-        sys.stdout.write(json.dumps(_view(job), indent=2) + "\n")
+        sys.stdout.write(json.dumps(job_record(job), indent=2) + "\n")
         return
-    for key, value in _view(job).items():
+    for key, value in job_record(job).items():
         shown = json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else value
         console.print(
             f"{key}: {'—' if shown is None else shown}",
@@ -183,7 +181,8 @@ _CANCELLABLE = frozenset({JobState.QUEUED, JobState.RUNNING})
 
 def _cancel_outcome(json_output: bool, outcome: str, job: Job, message: str, code: int) -> None:
     if json_output:
-        sys.stdout.write(json.dumps({"outcome": outcome, "job": _view(job)}, indent=2) + "\n")
+        record = {"outcome": outcome, "job": job_record(job)}
+        sys.stdout.write(json.dumps(record, indent=2) + "\n")
     elif code == 0:
         console.print(message, markup=False, highlight=False, soft_wrap=True)
     else:

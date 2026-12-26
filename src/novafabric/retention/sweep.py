@@ -37,7 +37,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal, Mapping
+from typing import Any, Literal, Mapping
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
@@ -255,7 +255,7 @@ def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
             max_bytes=MAX_SWEEP_FILE_BYTES,
         )
         data = json.loads(text)
-    except (OSError, ValueError, CapsuleEntryError) as exc:
+    except (OSError, ValueError, RecursionError, CapsuleEntryError) as exc:
         # OSError includes a file removed between lstat and open: fail closed.
         raise RedactionManifestUnreadableError(path, str(exc)) from exc
     if not isinstance(data, dict):
@@ -315,7 +315,8 @@ def _signed_created_at(item_dir: Path) -> datetime | None:
         if manifest is not None and manifest.sealed:  # never the copy beside an empty .seal
             return _parse_created_at(manifest.data["created_at"])
     except (
-        CapsuleManifestError, CapsuleEntryError, OSError, KeyError, TypeError, ValueError
+        CapsuleManifestError, CapsuleEntryError, OSError, KeyError, TypeError, ValueError,
+        RecursionError,
     ) as exc:
         log.warning("retention: no signed date for %s: %s", item_dir, exc)
     return datetime.now(tz=timezone.utc)
@@ -447,6 +448,61 @@ def _manifest_paths(
     return [found[d] for d in sorted(found)], sorted(linked)
 
 
+#: What a manifest that cannot be read raises: its capsule is never acted on.
+_UNREADABLE_MANIFEST = (
+    OSError, ValueError, KeyError, TypeError, RecursionError, yaml.YAMLError, CapsuleEntryError
+)
+
+
+def _matched_facts(data: Mapping[str, object], manifest: ManifestName) -> dict[str, Any]:
+    """The fields of a :class:`SweepItem` that bindings and subjects are matched on."""
+    metadata = data.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    env = metadata.get("deployment_environment")
+    if manifest == MANIFEST_YAML and env is None:
+        env = data.get("deployment_environment")
+    tags_raw = str(metadata.get("tags", ""))
+    alias = data.get("alias")
+    subject = metadata.get("pii_subject_id")
+    return {
+        "created_at": _parse_created_at(data["created_at"]),
+        "manifest": manifest,
+        "deployment_environment": str(env) if env is not None else None,
+        "tags": {t.strip() for t in tags_raw.split(",") if t.strip()},
+        "asset_ids": [str(alias)] if alias else [],
+        "pii_subject_id": str(subject) if subject is not None else None,
+    }
+
+
+def _with_other_manifest(item: SweepItem, item_dir: Path) -> SweepItem:
+    """*item*, read from ``capsule.json``, with what a ``capsule.yaml`` beside it says."""
+    path = item_dir / MANIFEST_YAML
+    if item.manifest != MANIFEST_JSON or not os.path.lexists(path):
+        return item
+    try:
+        other = item.model_copy(update=_matched_facts(_read_manifest(path), MANIFEST_YAML))
+    except _UNREADABLE_MANIFEST as exc:
+        log.warning("retention: unreadable %s beside %s: %s", path, MANIFEST_JSON, exc)
+        return item.model_copy(update={"other_manifest_error": str(exc)[:200]})
+    return item.model_copy(update={"other_manifest": other})
+
+
+def covers(binding: RetentionBinding, item: SweepItem, now: datetime) -> bool:
+    """True when the ``legal_hold`` of *binding* holds *item*: :func:`matches`, in doubt too.
+
+    Either manifest of the capsule may match, by its date on disk or by the signed one,
+    and a second manifest that cannot be read holds.
+    """
+    if item.other_manifest_error is not None:
+        return True
+    views = [item] if item.other_manifest is None else [item, item.other_manifest]
+    signed = item.signed_created_at
+    if signed is not None:
+        views += [view.model_copy(update={"created_at": signed}) for view in views]
+    return any(matches(binding, view, now) for view in views)
+
+
 def enumerate_capsules(capsule_dir: Path) -> list[SweepItem]:
     """The readable capsules under *capsule_dir* (:func:`scan_capsules` ``.items``).
 
@@ -562,58 +618,40 @@ def scan_capsules(
     listed = {*linked, *(path.parent for path in manifest_paths)}
     inventory.unreadable.extend(_hidden_capsules(capsule_dir, listed, only))
     for manifest_path in manifest_paths:
+        manifest: ManifestName = (
+            MANIFEST_JSON if manifest_path.name == MANIFEST_JSON else MANIFEST_YAML
+        )
         try:
             data = _read_manifest(manifest_path)
-            created_at = _parse_created_at(data["created_at"])
-        except (
-            OSError, ValueError, KeyError, TypeError, yaml.YAMLError, CapsuleEntryError
-        ) as exc:
+            facts = _matched_facts(data, manifest)
+        except _UNREADABLE_MANIFEST as exc:
             log.warning("retention: skipping unreadable capsule %s: %s", manifest_path, exc)
             inventory.unreadable.append(
                 UnreadableCapsule(path=manifest_path.parent, reason=str(exc)[:200])
             )
             continue
-        manifest: ManifestName = (
-            MANIFEST_JSON if manifest_path.name == MANIFEST_JSON else MANIFEST_YAML
-        )
-        metadata = data.get("metadata") or {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-        env = metadata.get("deployment_environment")
-        if manifest == MANIFEST_YAML and env is None:
-            env = data.get("deployment_environment")
-        tags_raw = str(metadata.get("tags", ""))
-        tags = {t.strip() for t in tags_raw.split(",") if t.strip()}
-        alias = data.get("alias")
         item_dir = manifest_path.parent
-        subject = metadata.get("pii_subject_id")
         refs_error: str | None = None
         try:
             refs = _envelope_subject_refs(item_dir)
         except RedactionManifestUnreadableError as exc:
             log.warning("retention: unreadable %s: %s", exc.path, exc.reason)
             refs, refs_error = [], exc.reason[:200]
-        items.append(
-            SweepItem(
-                # The directory name, never the manifest's run_id: the purge removes
-                # the directory, so the WORM lock lookup, the receipt name and the
-                # audit record must all key on it (see identity_error).
-                item_id=item_dir.name,
-                identity_error=_identity_error(data, item_dir),
-                sealed=is_sealed(item_dir),
-                created_at=created_at,
-                signed_created_at=_signed_created_at(item_dir),
-                path=item_dir,
-                manifest=manifest,
-                deployment_environment=str(env) if env is not None else None,
-                tags=tags,
-                asset_ids=[str(alias)] if alias else [],
-                pii_subject_id=str(subject) if subject is not None else None,
-                pii_subject_refs=refs,
-                redaction_manifest_error=refs_error,
-                expired=(item_dir / EXPIRED_MARKER).exists(),
-            )
+        item = SweepItem(
+            # The directory name, never the manifest's run_id: the purge removes
+            # the directory, so the WORM lock lookup, the receipt name and the
+            # audit record must all key on it (see identity_error).
+            item_id=item_dir.name,
+            identity_error=_identity_error(data, item_dir),
+            sealed=is_sealed(item_dir),
+            signed_created_at=_signed_created_at(item_dir),
+            path=item_dir,
+            pii_subject_refs=refs,
+            redaction_manifest_error=refs_error,
+            expired=(item_dir / EXPIRED_MARKER).exists(),
+            **facts,
         )
+        items.append(_with_other_manifest(item, item_dir))
     return inventory
 
 
@@ -876,7 +914,7 @@ def plan_sweep(
         if (
             holds.active_hold_ids
             or (action is not RetentionAction.EXPIRE_METADATA and holds.purge_hold_ids)
-            or any(b.legal_hold for b in matched)
+            or any(b.legal_hold and covers(b, item, now) for b in enabled)
         ):
             decisions.append(_make(Decision.HELD, "legal_hold_active"))
             continue

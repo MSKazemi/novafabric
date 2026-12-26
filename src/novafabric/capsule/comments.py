@@ -41,12 +41,13 @@ Design invariants (ADR-0121 D1–D4):
 from __future__ import annotations
 
 import io
+import json
 import logging
 import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -309,6 +310,21 @@ def apply_tombstones(comments: list[Comment]) -> list[Comment]:
     return [c for c in comments if not c.tombstone and c.comment_id not in retracted]
 
 
+def select_comments(
+    comments: list[Comment], subject: str, *, show_all: bool = False
+) -> list[Comment]:
+    """What a listing of *subject* shows: its comments that stand, or every raw record."""
+    if show_all:
+        return comments
+    return [c for c in apply_tombstones(comments) if c.subject == subject]
+
+
+def comment_record(comment: Comment) -> dict[str, Any]:
+    """One comment as ``--json`` writes it."""
+    record: dict[str, Any] = json.loads(comment.model_dump_json(exclude_none=True))
+    return record
+
+
 # ── ADR-0009 secret-scan gate (D4) ────────────────────────────────────────────
 
 
@@ -358,7 +374,9 @@ def gate_comment_body(body: str, *, redact: bool = False) -> tuple[str, bool]:
 # ── Subject resolution ─────────────────────────────────────────────────────────
 
 
-def capsule_subject_digest(capsule_dir: str | Path) -> str:
+def capsule_subject_digest(
+    capsule_dir: str | Path, *, check: Callable[[], None] | None = None
+) -> str:
     """Content-addressed ``sha256:`` digest of a capsule for use as a comment subject.
 
     RFC 6962-style Merkle root over the capsule files (same construction as
@@ -371,9 +389,14 @@ def capsule_subject_digest(capsule_dir: str | Path) -> str:
     It deliberately stays on the v1 (content-only) leaf (ADR-0310): it is the stored
     identity existing comments are filed under, not an integrity proof, and moving it
     would orphan every comment recorded before the change.
+
+    ``check`` is called while the files are hashed, and may raise to stop.
     """
     from novafabric.evidence.merkle import capsule_root
 
     return capsule_root(
-        Path(capsule_dir), version=1, exclude=lambda path: path.name == COMMENTS_FILENAME
+        Path(capsule_dir),
+        version=1,
+        exclude=lambda path: path.name == COMMENTS_FILENAME,
+        check=check,
     )

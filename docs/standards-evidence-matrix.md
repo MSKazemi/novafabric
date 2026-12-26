@@ -74,7 +74,10 @@ tools verify a whole bundle?" is **no, only parts of it**.
 | Capsule root (Merkle tree) | **custom code; no stock tool computes it** |
 
 [Check an Evidence Bundle without NovaFabric](verify-a-bundle-with-stock-tools.md) gives a
-recipient the same checks as copyable commands; the test file runs them as printed.
+recipient copyable commands that also check the capsule seal's signature and file digests, the
+custody signature and, given the authority's certificate, RFC 3161 tokens. The test file runs them
+as printed, on two bundles written by released wheels (v0.122.0, and v0.106.0, which they report
+as not checkable) and on altered copies. The table above is about the file's own checks.
 
 What the result does and does not show:
 
@@ -92,8 +95,8 @@ What the result does and does not show:
   recompute them or compare them with the signed entries of the same key, and fail on any other
   field or value. One gap is left: `signed_at` replaced by another UTC time still verifies, and no
   command shows it. The key comparison is not affected.
-- **Not checked:** capsule `.seal/` signatures and transparency-log proofs, RFC 3161
-  timestamps, capsule-set bundles, energy receipts, bundles from earlier releases, unknown
+- **Not checked by the table's checks:** capsule `.seal/` signatures and transparency-log proofs,
+  RFC 3161 timestamps, capsule-set bundles, energy receipts, bundles from earlier releases, unknown
   schema versions, archive-layout tricks that `nova verify` refuses (only duplicate names and
   truncation are tried), and whether the capture is complete or true. No `cosign` or `in-toto`
   tool was run.

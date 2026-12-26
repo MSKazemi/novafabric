@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
@@ -414,6 +415,16 @@ def aibom_status_cmd(
         )
 
 
+def aibom_validate_record(
+    payload: dict[str, Any], *, check: Callable[[], None] = lambda: None
+) -> dict[str, Any]:
+    """What ``nova aibom validate --json`` prints for the AI-BOM *payload*."""
+    from novafabric.compliance.export.aibom import AIBOMExporter
+
+    errors = AIBOMExporter.validate(payload, check=check)
+    return {"valid": not errors, "errors": errors}
+
+
 @aibom_app.command("validate")
 def aibom_validate_cmd(
     bom_file: Annotated[
@@ -439,8 +450,6 @@ def aibom_validate_cmd(
     """
     import json as _json
 
-    from novafabric.compliance.export.aibom import AIBOMExporter
-
     if not bom_file.is_file():
         console.print(f"[red]✗[/red] Not a file: {safe(bom_file)}")
         raise typer.Exit(code=2)
@@ -453,9 +462,10 @@ def aibom_validate_cmd(
         console.print("[red]✗[/red] BOM must be a JSON object.")
         raise typer.Exit(code=2)
 
-    errors = AIBOMExporter.validate(payload)
+    record = aibom_validate_record(payload)
+    errors = record["errors"]
     if as_json:
-        emit_json(_json.dumps({"valid": not errors, "errors": errors}))
+        emit_json(_json.dumps(record))
     elif errors:
         console.print(f"[red]✗[/red] {len(errors)} validation error(s):")
         for err in errors:

@@ -344,7 +344,9 @@ class HIPAASafeHarborExporter:
 
     def _build_proof(self, capsule_dir: Path, seal: ReportSeal) -> HIPAASafeHarborProof:
         manifest = self._load_manifest(capsule_dir)
-        run_id: str = manifest.get("run_id", "unknown") or "unknown"
+        from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+        run_id = run_id_of(manifest, capsule_dir.name, absent="unknown")
         capsule_id: str = capsule_dir.name
 
         redaction_data, source_files, unreadable = self._load_redaction_evidence(capsule_dir)

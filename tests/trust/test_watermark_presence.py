@@ -21,6 +21,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from novafabric.compliance.export.art50_marking import attach_synthid_presence
 from novafabric.trust.provenance.watermark import (
     CLAIM_ONLY_NOTE,
@@ -261,7 +263,11 @@ def test_unknown_does_not_serialise_as_a_verdict(tmp_path: Path) -> None:
     assert body["entries"][0]["present"] is None
 
 
-def test_facet_from_capsule_is_none_for_capsules_without_one() -> None:
+def test_facet_from_capsule_is_none_only_for_capsules_without_one() -> None:
     assert facet_from_capsule({}) is None
-    assert facet_from_capsule({"facets": "nope"}) is None
-    assert facet_from_capsule({"facets": {"watermark_presence": {"entries": 3}}}) is None
+    assert facet_from_capsule({"facets": None}) is None
+    for facets in ("nope", []):
+        with pytest.raises(ValueError, match="not a mapping"):
+            facet_from_capsule({"facets": facets})
+    with pytest.raises(ValueError, match="facets.watermark_presence is malformed"):
+        facet_from_capsule({"facets": {"watermark_presence": {"entries": 3}}})

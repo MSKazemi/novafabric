@@ -122,6 +122,8 @@ export default defineConfig({
     // Evidence → Records of a run → Frontier safety: the kind and the three filters with the
     // keyboard only, one bounded read and no write, a refused read, 1440 and 390 px.
     'dashboard-run-records.spec.ts',
+    // The consent check by keyboard, and a server without it (axe, 390 and 1440 px, both themes).
+    'dashboard-consent-check.spec.ts',
     // The Admin tab's writes, keyboard only: the dialog comes first, leaving it sends nothing and
     // gives the focus back, and it can be read whole on a phone.
     'dashboard-admin-writes.spec.ts',
@@ -130,6 +132,8 @@ export default defineConfig({
     'dashboard-palette-commands.spec.ts',
     // The component gallery of the dev server is in no built page and in no file that ships.
     'component-gallery-not-built.spec.ts',
+    // No view of the console loads WebGL or Three.js code; only the topology page does.
+    'dashboard-no-webgl.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

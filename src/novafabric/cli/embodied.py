@@ -684,9 +684,10 @@ def sim2real_verify_cmd(
     Checks that ``deployment_run_id`` names this capsule, whether
     ``sim_policy_ref`` appears in this capsule's NF-202 checkpoint chain, and —
     for each local file given — that it hashes to the recorded digest. Exits 0
-    when nothing contradicts the record (an ``unbound`` policy is a warning:
-    recorded, not fatal), 1 on a digest or deployment mismatch or a malformed
-    block, 2 when nothing is recorded or a capsule/file cannot be read.
+    when something was compared and nothing contradicts the record (an
+    ``unbound`` policy is a warning: recorded, not fatal), 1 on a digest or
+    deployment mismatch or a malformed block, 2 when nothing is recorded,
+    nothing could be compared, or a capsule/file cannot be read.
 
     \b
     Examples:
@@ -720,7 +721,8 @@ def sim2real_verify_cmd(
     if json_out:
         _emit_json(sim2real_verify_record(report))
     else:
-        console.print(f"sim2real: {'OK' if report.ok else 'CONTRADICTED'}")
+        status = "OK" if report.ok else "CONTRADICTED" if report.compared else "NOT CHECKED"
+        console.print(f"sim2real: {escape(status)}")
         console.print(
             f"  unbound: {str(report.unbound).lower()}  "
             f"deployment_matches: {report.deployment_matches}  "
@@ -732,6 +734,8 @@ def sim2real_verify_cmd(
             "Walked recorded digests only; no simulation was re-run and no policy was loaded."
         )
         console.print(_boundary())
+    if not report.compared:
+        raise typer.Exit(2)
     if not report.ok:
         raise typer.Exit(1)
 

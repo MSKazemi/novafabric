@@ -20,6 +20,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from novafabric.trust.provenance.c2pa_bind import (
     NO_CERT_VERIFIER,
     SIDECAR_SUFFIX,
@@ -348,11 +350,15 @@ def test_attach_and_read_back_round_trips(tmp_path: Path) -> None:
     assert read_back.entries[0].verified.cert_chain_ok is None
 
 
-def test_facet_from_capsule_is_none_for_capsules_without_one() -> None:
+def test_facet_from_capsule_is_none_only_for_capsules_without_one() -> None:
     assert facet_from_capsule({}) is None
-    assert facet_from_capsule({"facets": "not-a-mapping"}) is None
+    assert facet_from_capsule({"facets": None}) is None
+    for facets in ("not-a-mapping", []):
+        with pytest.raises(ValueError, match="not a mapping"):
+            facet_from_capsule({"facets": facets})
     assert facet_from_capsule({"facets": {}}) is None
-    assert facet_from_capsule({"facets": {"media_provenance": {"entries": "bad"}}}) is None
+    with pytest.raises(ValueError, match="facets.media_provenance is malformed"):
+        facet_from_capsule({"facets": {"media_provenance": {"entries": "bad"}}})
 
 
 def test_unverified_bindings_reports_failed_and_unclaimed_separably() -> None:

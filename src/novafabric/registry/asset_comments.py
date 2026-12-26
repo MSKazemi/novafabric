@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.capsule.comments import Comment
+from novafabric.registry.read_only import RowLimit, stored_rows
 
 #: Table owned by this module (created in ``registry.store.init_schema``).
 TABLE = "asset_comments"
@@ -83,16 +84,22 @@ def append_comment(conn: sqlite3.Connection, comment: Comment) -> None:
     conn.commit()
 
 
-def read_comments(conn: sqlite3.Connection, subject: str) -> list[Comment]:
+def read_comments(
+    conn: sqlite3.Connection, subject: str, *, limit: RowLimit | None = None
+) -> list[Comment]:
     """Every comment on *subject*, in write order.
 
     Ordered by ``created_at`` then ``comment_id``: the timestamp alone is not
     a total order (two comments can share a second), and an unstable order
-    would make ``resolve_thread`` output vary between reads.
+    would make ``resolve_thread`` output vary between reads. Only the first ones
+    with *limit*, which needs a connection whose rows have names.
     """
+    which = "WHERE subject = ? ORDER BY created_at, comment_id"
+    if limit is not None:
+        rows = stored_rows(conn, TABLE, which, (subject,), limit)
+        return [_row_to_comment(tuple(row[name] for name in _COLUMNS)) for row in rows]
     cur = conn.execute(
-        f"SELECT {', '.join(_COLUMNS)} FROM {TABLE} "  # noqa: S608
-        "WHERE subject = ? ORDER BY created_at, comment_id",
+        f"SELECT {', '.join(_COLUMNS)} FROM {TABLE} {which}",  # noqa: S608
         (subject,),
     )
     return [_row_to_comment(row) for row in cur.fetchall()]

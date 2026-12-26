@@ -130,7 +130,7 @@ def test_a_sealed_side_is_compared_by_its_signed_payload(
 def test_nothing_withheld_by_the_summary_appears_and_secrets_are_masked(
     tmp_path: Path, runs: Path
 ) -> None:
-    write_capsule(runs, "a", alias=f"key {SECRET}", metadata={"note": PROMPT})
+    write_capsule(runs, "a", alias=SECRET, metadata={"note": PROMPT})
     write_capsule(runs, "b", host="other-host", error=PROMPT)
     diff = EvidenceScope.from_paths([runs]).diff_capsules("a", "b")
     text = json.dumps(diff)
@@ -237,6 +237,7 @@ def test_values_are_compared_by_type_not_by_their_text(runs: Path) -> None:
 
 def test_a_difference_past_the_display_cut_is_still_reported(runs: Path) -> None:
     head = "x" * (evidence_tools.MAX_STRING_CHARS + 10)
+    # Neither is id-shaped at this length, so both show the same "withheld" marker.
     write_capsule(runs, "a", session_id=head + "A")
     write_capsule(runs, "b", session_id=head + "B")
     shown = EvidenceScope.from_paths([runs]).diff_capsules("a", "b")["fields"]["different"]

@@ -149,6 +149,22 @@ def test_without_a_usable_git_program_the_run_goes_on(
     assert not mark.exists()
 
 
+def test_a_missing_git_program_costs_no_wait(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Nothing is started and nothing sleeps before the workload; no wall clock is read."""
+    waited: list[object] = []
+    monkeypatch.setenv("PATH", str(tmp_path))  # holds no git
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: waited.append(args))
+    monkeypatch.setattr(time, "sleep", waited.append)
+    assert git_context(repo) is None
+    assert waited == []
+    assert "no usable git program on PATH" in caplog.text
+
+
 def test_a_clean_tree_with_a_submodule_is_not_called_clean(
     tmp_path: Path, repo: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -1,8 +1,9 @@
 """A ``422`` answer for request validation, with a fixed upper size.
 
 The handler lists at most :data:`MAX_ERRORS` errors, leaves out a repeated value over
-:data:`MAX_ECHO_CHARS` of JSON and cuts a location key at 200 characters; an
-answer none of these touches is the framework's. A value nested deeper than
+:data:`MAX_ECHO_CHARS` of JSON or one that holds a PEM private key, and cuts a location
+key at 200 characters; an answer none of these touches is the framework's. A value nested
+deeper than
 :data:`MAX_ECHO_DEPTH` is left out too, and what a JSON answer cannot carry
 (``NaN``, ``Infinity``, a lone surrogate) is repeated as text. Request models with lists
 declare ``FailFast``, so each reports its first invalid item only.
@@ -31,6 +32,7 @@ MAX_ECHO_CHARS: Final[int] = 2000
 # Both encoders below recurse once or more per level.
 MAX_ECHO_DEPTH: Final[int] = 64
 _OMITTED: Final[str] = "[omitted: too large to repeat]"
+_SECRET: Final[str] = "[omitted: a private key is not repeated]"
 
 
 def _fits(value: Any) -> bool:
@@ -83,8 +85,12 @@ def _json_safe(node: Any) -> Any:
 def _bounded(error: dict[str, Any]) -> dict[str, Any]:
     out = dict(error)
     for key in ("input", "ctx"):
-        if key in out and not _fits(out[key]):
+        if key not in out:
+            continue
+        if not _fits(out[key]):
             out[key] = _OMITTED
+        elif "PRIVATE KEY-----" in repr(out[key]):  # pasted where a public one was asked
+            out[key] = _SECRET
     msg = out.get("msg")
     if isinstance(msg, str) and len(msg) > MAX_ECHO_CHARS:
         out["msg"] = msg[:MAX_ECHO_CHARS]

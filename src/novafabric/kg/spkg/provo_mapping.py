@@ -300,7 +300,9 @@ def capsule_manifest_to_provo(capsule_dir: str | Path) -> Graph:
     run_id = manifest.get("run_id")
     if not run_id:
         return g
-    run_id = str(run_id)
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+    run_id = run_id_of(manifest, Path(capsule_dir).name)
 
     run_uri = _node_uri(NFNS, {"kind": "run", "ref": run_id})
     g.add((run_uri, RDF.type, PROV.Activity))

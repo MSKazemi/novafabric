@@ -94,18 +94,18 @@ export default function CollectorCard({ serverReachable = true }: { serverReacha
       </div>
 
       <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-        Go-based high-throughput event collector for HPC/Kubernetes environments — NATS leaf node lifecycle, cap-001 rename-commit JSONL spool, NovaSeal batch signing (ADR-0043). Its Prometheus metrics are defined in code, but no binary serves them yet.
+        Go event collector for HPC/Kubernetes environments — cap-001 rename-commit JSONL spool, NovaSeal batch signing (ADR-0043). Its Prometheus metrics are defined in code, but no binary serves them yet.
       </p>
 
       <div>
-        <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)] mb-1.5">Shipped</div>
+        <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)] mb-1.5">Experimental</div>
         <ul className="space-y-0.5">
           {[
             'novafabric-collector binary (Go, collector/ in the NovaFabric repository)',
             'novafabric-verifier — offline signature verifier',
             'deploy/hpc/ — prolog.sh, epilog.sh, NATS templates, Ansible playbook',
             'deploy/k8s/ — DaemonSet (Fluent Bit), ConfigMap, Secret',
-            '1000-event deterministic reference corpus validated',
+            '1000-event reference corpus for the event envelope',
           ].map((s, i) => (
             <li key={i} className="flex items-start gap-1.5 text-[11px] text-[var(--color-text-muted)]">
               <span className="shrink-0 mt-px text-[var(--color-status-success)]">✓</span>

@@ -22,9 +22,9 @@ import {
 
 export default function InfraTab({ serverReachable = true }: { serverReachable?: boolean } = {}) {
   const runs = useRunIdSuggestions();
-  const shipped = COMPONENTS.filter(c => c.badge === 'shipped').length;
+  const withUi = COMPONENTS.filter(c => c.badge === 'ui').length;
   const partial = COMPONENTS.filter(c => c.badge === 'partial').length + 3; // +3 for live cards (Collector, DockerRunner, ObjectStore)
-  const cliOnly = 0;
+  const cliOnly = COMPONENTS.filter(c => c.badge === 'placeholder').length;
 
   return (
     <div className="space-y-4 max-w-4xl">
@@ -32,12 +32,12 @@ export default function InfraTab({ serverReachable = true }: { serverReachable?:
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-5 py-4">
         <h2 className="text-sm font-semibold text-[var(--color-text)] mb-1">Infrastructure & Cluster-Scale Components</h2>
         <p className="text-xs text-[var(--color-text-muted)] leading-relaxed mb-3">
-          All cluster-scale phases (Phases 0–6) shipped in v0.12. This tab shows the status of each component, what is available in the dashboard, and what requires the CLI.
+          The cluster-scale components (Phases 0–6) are experimental. This tab shows what each one does, what the dashboard offers and what needs the CLI.
         </p>
         <div className="flex flex-wrap gap-3">
           <span className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
             <span className="w-2 h-2 rounded-full bg-[var(--color-status-success)]" />
-            {shipped} full dashboard UI
+            {withUi} with dashboard UI
           </span>
           <span className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
             <span className="w-2 h-2 rounded-full bg-[var(--color-state-partial)]" />
@@ -71,7 +71,6 @@ export default function InfraTab({ serverReachable = true }: { serverReachable?:
       <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-4 py-3 text-[11px] text-[var(--color-text-faint)] leading-relaxed">
         <strong className="text-[var(--color-text)]">CLI-only operations</strong> are covered in the{' '}
         <span className="font-mono">Commands</span> tab — use the command builder to construct and copy any CLI command to your terminal.
-        The dashboard auto-refreshes every 5 seconds when auto-refresh is enabled.
       </div>
     </div>
   );

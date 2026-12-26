@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -259,9 +260,15 @@ def build_insights_report(
     top_n: int = 10,
     seed: int = 0,
     cost_db: Path | None = None,
+    check: Callable[[], None] | None = None,
 ) -> InsightsReport:
-    """Build the synthesized report over the whole lineage graph (ADR-0215)."""
+    """Build the synthesized report over the whole lineage graph (ADR-0215).
+
+    *check* is called between the steps and may raise to stop.
+    """
+    stop = check or (lambda: None)
     graph = build_nx_graph(store)
+    stop()
     metrics = compute_metrics_for_graph(graph, top_n=top_n, seed=seed)
 
     node_counts: dict[str, int] = {}
@@ -277,6 +284,7 @@ def build_insights_report(
         data = graph.nodes[node_id]
         return f"{data.get('kind', '')}:{data.get('ref', '')}"
 
+    stop()
     communities: list[list[str]] = []
     if graph.number_of_nodes():
         undirected = nx.Graph(graph.to_undirected())

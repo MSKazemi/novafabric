@@ -37,6 +37,7 @@ from novafabric.cli._capsule_ref import (
 )
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
+from novafabric.registry.runs_cache import run_id_of
 from novafabric.spec.validator import (
     SpecValidationError,
     print_spec_error,
@@ -86,7 +87,7 @@ def _emit_capsule_validated(capsule_dir: Path, errors: list[str]) -> None:
                 or ""
             )
             if isinstance(manifest, dict) and manifest.get("run_id"):
-                ref = str(manifest["run_id"])
+                ref = run_id_of(manifest, capsule_dir.name)
         except Exception:  # noqa: BLE001 — best-effort ref resolution
             pass
         emit_lifecycle_event(

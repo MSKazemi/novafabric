@@ -75,6 +75,7 @@ Sim2RealCode = Literal[
     "artifact_resolved",
     "artifact_unreferenced",
     "checkpoint_chain_bound",
+    "nothing_compared",
 ]
 
 
@@ -248,7 +249,7 @@ class Sim2RealFinding(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     code: Sim2RealCode
-    #: ``error`` fails verification; ``warning``/``info`` never do.
+    #: ``error`` fails verification; ``warning``/``info`` alone do not.
     severity: Literal["error", "warning", "info"]
     message: str
 
@@ -270,9 +271,18 @@ class Sim2RealReport(BaseModel):
     findings: list[Sim2RealFinding] = Field(default_factory=list)
 
     @property
+    def compared(self) -> bool:
+        """True when the deployment, a checkpoint or a local file was matched against."""
+        return (
+            self.deployment_matches is not None
+            or self.checkpoint_chain_bound
+            or bool(self.resolved)
+        )
+
+    @property
     def ok(self) -> bool:
-        """True when no finding has ``error`` severity."""
-        return not any(f.severity == "error" for f in self.findings)
+        """True when something was compared and no finding has ``error`` severity."""
+        return self.compared and not any(f.severity == "error" for f in self.findings)
 
 
 def _bare_run_id(value: str) -> str:
@@ -298,7 +308,8 @@ def verify_sim2real(
 
     Fail-closed on contradiction (``artifact_mismatch``,
     ``deployment_mismatch``); an ``unbound`` policy is a warning, recorded
-    not fatal (ADR-0162 D3).
+    not fatal (ADR-0162 D3). A walk that had nothing to compare against
+    (``nothing_compared``) contradicts nothing and is still not ``ok``.
     """
     findings: list[Sim2RealFinding] = []
     if lineage.unbound:
@@ -355,13 +366,21 @@ def verify_sim2real(
         if recorded is not None:
             resolved[field] = recorded == (artifact_digests or {})[field]
 
-    return Sim2RealReport(
+    report = Sim2RealReport(
         unbound=lineage.unbound,
         deployment_matches=deployment_matches,
         checkpoint_chain_bound=chain_bound,
         resolved=resolved,
         findings=findings,
     )
+    if report.compared:
+        return report
+    nothing = Sim2RealFinding(
+        code="nothing_compared",
+        severity="warning",
+        message="no deployment, checkpoint or file was matched; nothing was verified",
+    )
+    return report.model_copy(update={"findings": [*findings, nothing]})
 
 
 def _artifact_finding(lineage: Sim2RealLineage, field: str, digest: str) -> Sim2RealFinding:

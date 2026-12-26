@@ -45,7 +45,7 @@ import stat
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Iterator, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -68,6 +68,22 @@ class ExperimentError(Exception):
 
 class ExperimentNotFoundError(ExperimentError):
     """No stored experiment matches the given reference."""
+
+
+class ExperimentTooLargeError(ExperimentError):
+    """A stored record is over the size its caller reads."""
+
+
+class ExperimentRecordError(ExperimentError):
+    """A stored record cannot be used.
+
+    The message quotes what is wrong in it; ``record`` is its file name only, for a
+    caller that must not repeat what the record holds.
+    """
+
+    def __init__(self, message: str, *, record: str) -> None:
+        super().__init__(message)
+        self.record = record
 
 
 class ExperimentExistsError(ExperimentError):
@@ -364,22 +380,30 @@ def save_experiment(experiment: Experiment, experiments_dir: Path | None = None)
     return path
 
 
-def _read_record_bytes(path: Path) -> bytes:
+def _read_record_bytes(
+    path: Path, *, follow_links: bool = True, most_bytes: int | None = None
+) -> bytes:
     """The record's bytes; a FIFO, device or directory is refused, never read.
 
     ``list_experiments`` parses every ``*.json`` entry in the store, a special file
     included. ``Path.read_text`` waited forever on a FIFO named ``<id>.json`` and
     read a link to ``/dev/zero`` until memory ran out, so ``nova experiment list``
-    hung. The entry is opened non-blocking and must be a regular file (a link to
-    one still works).
+    hung. The entry is opened non-blocking and must be a regular file. A link to
+    one still works unless *follow_links* is off.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    if not follow_links:
+        flags |= os.O_NOFOLLOW
     fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"{path.name} is not a regular file")
         chunks: list[bytes] = []
+        read = 0
         while chunk := os.read(fd, 1 << 20):
+            read += len(chunk)
+            if most_bytes is not None and read > most_bytes:
+                raise ExperimentTooLargeError(f"{path.name} is over {most_bytes} bytes")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -388,19 +412,28 @@ def _read_record_bytes(path: Path) -> bytes:
 
 def _parse_experiment_file(path: Path) -> Experiment:
     try:
-        text = _read_record_bytes(path).decode("utf-8")
+        data = _read_record_bytes(path)
     except OSError as exc:
         raise ExperimentError(f"cannot read experiment file {path}: {exc}") from exc
+    return _parse_experiment(data, path)
+
+
+def _parse_experiment(data: bytes, path: Path) -> Experiment:
+    try:
+        text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         # A ValueError, not an OSError: it escaped as a traceback from
         # `nova experiment show/list/compare` instead of a named error.
-        raise ExperimentError(
-            f"invalid experiment record {path}: not UTF-8 text ({exc.reason} at byte {exc.start})"
+        raise ExperimentRecordError(
+            f"invalid experiment record {path}: not UTF-8 text ({exc.reason} at byte {exc.start})",
+            record=path.name,
         ) from without_document(exc)
     try:
         return Experiment.model_validate_json(text)
     except ValueError as exc:
-        raise ExperimentError(f"invalid experiment record {path}: {exc}") from exc
+        raise ExperimentRecordError(
+            f"invalid experiment record {path}: {exc}", record=path.name
+        ) from exc
 
 
 def load_experiment(ref: str, experiments_dir: Path | None = None) -> Experiment:
@@ -413,6 +446,56 @@ def load_experiment(ref: str, experiments_dir: Path | None = None) -> Experiment
     if candidate.is_file():
         return _parse_experiment_file(candidate)
     raise ExperimentNotFoundError(f"no experiment {ref!r} in {directory}")
+
+
+def experiment_record(experiment: Experiment) -> dict[str, Any]:
+    """One experiment as ``nova experiment list`` and ``show`` write it with ``--json``."""
+    return experiment.model_dump(mode="json", exclude_none=True)
+
+
+def load_stored_experiment(
+    experiment_id: str, experiments_dir: Path, *, most_bytes: int
+) -> Experiment:
+    """The record of *experiment_id* in *experiments_dir*, for a caller who is not trusted.
+
+    Unlike :func:`load_experiment` it takes no path, follows no link and reads at most
+    *most_bytes*.
+
+    Raises:
+        ExperimentNotFoundError: *experiment_id* is not an id, or has no regular file.
+        ExperimentTooLargeError: the record is over *most_bytes*.
+        ExperimentError: the record cannot be used.
+    """
+    if not _ULID_RE.match(experiment_id):
+        raise ExperimentNotFoundError("not an experiment id")
+    path = experiments_dir / f"{experiment_id}.json"
+    try:
+        data = _read_record_bytes(path, follow_links=False, most_bytes=most_bytes)
+    except OSError as exc:
+        raise ExperimentNotFoundError(f"no experiment {experiment_id!r}") from exc
+    return _parse_experiment(data, path)
+
+
+def iter_stored_experiments(
+    experiments_dir: Path, *, most_bytes: int
+) -> Iterator[Experiment | None]:
+    """Each record of :func:`list_experiments`, by file name, read when asked for.
+
+    ``None`` for an entry that is a link or no regular file; neither is opened.
+
+    Raises:
+        ExperimentTooLargeError: a record is over *most_bytes*.
+        ExperimentError: a record cannot be used, as ``list_experiments`` refuses it.
+    """
+    if not experiments_dir.is_dir():
+        return
+    for path in sorted(experiments_dir.glob("*.json")):
+        try:
+            data = _read_record_bytes(path, follow_links=False, most_bytes=most_bytes)
+        except OSError:
+            yield None
+        else:
+            yield _parse_experiment(data, path)
 
 
 def list_experiments(experiments_dir: Path | None = None) -> list[Experiment]:

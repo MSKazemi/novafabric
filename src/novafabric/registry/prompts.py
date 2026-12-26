@@ -38,7 +38,8 @@ import itertools
 import json
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -486,13 +487,29 @@ def _version_rowids(conn: sqlite3.Connection, prompt_id: str) -> list[tuple[int,
         "SELECT rowid, version FROM assets WHERE name = ? AND asset_type = 'prompt'",
         (prompt_id,),
     ):
-        try:
-            found.append((int(version), rowid))
-        except (TypeError, ValueError):
-            continue  # not a managed version, as in _prompt_version_rows
+        if (number := _managed_version(version)) is not None:
+            found.append((number, rowid))
     if not found:
         raise PromptNotFoundError(f"Prompt '{prompt_id}' not found.")
     return sorted(found)
+
+
+def _managed_version(version: Any) -> int | None:
+    try:
+        return int(version)
+    except (TypeError, ValueError):
+        return None  # not a managed version, as in _prompt_version_rows
+
+
+#: What a summary takes from a stored record. Registration writes all of them.
+_SUMMARY_FIELDS = ("version", "created_at", "content_hash")
+
+
+def _complete(record: dict[str, Any], prompt_id: str, incomplete: Warn) -> bool:
+    if all(field in record for field in _SUMMARY_FIELDS):
+        return True
+    incomplete(f"a record of prompt '{prompt_id}' is incomplete and is not listed")
+    return False
 
 
 def _read_version(conn: sqlite3.Connection, rowid: int) -> dict[str, Any] | None:
@@ -588,42 +605,113 @@ def prompt_diff_record(
     }
 
 
+def iter_prompt_summaries(
+    conn: sqlite3.Connection,
+    status: str | None = None,
+    *,
+    most_bytes: int | None = None,
+    check: Callable[[], None] | None = None,
+    incomplete: Warn = log_warning,
+) -> Iterator[dict[str, Any] | None]:
+    """One summary per managed prompt, by name: latest version, status, version count.
+
+    Only the latest record of a prompt is read. ``None`` stands for a prompt whose
+    latest record is over *most_bytes*, which is not read. *incomplete* is told of a
+    prompt whose latest record lacks a field of the summary; it is left out. *check*
+    is called for each prompt, listed or not, and may raise to stop.
+    """
+    # One query for all of them: one per name makes the planner read every prompt row
+    # for every name.
+    rows = conn.execute(
+        "SELECT name, version, rowid, status FROM assets WHERE asset_type = 'prompt' "
+        "ORDER BY name"
+    )
+    for name, group in itertools.groupby(rows, key=lambda row: row[0]):
+        if check is not None:
+            check()
+        versions = [
+            (number, rowid, state)
+            for _, version, rowid, state in group
+            if (number := _managed_version(version)) is not None
+        ]
+        if not versions:  # only legacy non-integer-version prompt rows
+            continue
+        _, rowid, state = max(versions, key=lambda item: item[:2])
+        if status and state != status:
+            continue
+        if most_bytes is not None and stored_bytes(conn, "assets", rowid) > most_bytes:
+            yield None
+            continue
+        latest = _read_version(conn, rowid)
+        if latest is None or not _complete(latest, name, incomplete):
+            continue
+        yield {
+            "prompt_id": name,
+            "latest_version": latest["version"],
+            "status": latest["status"],
+            "content_hash": latest["content_hash"],
+            "versions": len(versions),
+            "created_at": latest["created_at"],
+        }
+
+
+def iter_prompt_version_summaries(
+    conn: sqlite3.Connection,
+    prompt_id: str,
+    status: str | None = None,
+    *,
+    most_bytes: int | None = None,
+    check: Callable[[], None] | None = None,
+    incomplete: Warn = log_warning,
+) -> Iterator[dict[str, Any] | None]:
+    """The versions of one prompt, ascending, without their text.
+
+    ``None`` stands for a version whose record is over *most_bytes*, which is not read.
+    *incomplete* and *check* are as in :func:`iter_prompt_summaries`, per version.
+
+    Raises:
+        PromptNotFoundError: the prompt has no version.
+    """
+    for _, rowid in _version_rowids(conn, prompt_id):
+        if check is not None:
+            check()
+        if most_bytes is not None and stored_bytes(conn, "assets", rowid) > most_bytes:
+            yield None
+            continue
+        record = _read_version(conn, rowid)
+        if record is None or (status and record["status"] != status):
+            continue
+        if not _complete(record, prompt_id, incomplete):
+            continue
+        yield {
+            "prompt_id": prompt_id,
+            "version": record["version"],
+            "status": record["status"],
+            "created_at": record["created_at"],
+            "content_hash": record["content_hash"],
+        }
+
+
+def prompt_version_summaries(
+    prompt_id: str, status: str | None = None, db_path: Path | None = None
+) -> list[dict[str, Any]]:
+    """What ``nova prompt list <prompt_id> --json`` prints.
+
+    Raises:
+        PromptNotFoundError: the prompt has no version.
+    """
+    with closing(_open_to_read(db_path)) as conn:
+        found = iter_prompt_version_summaries(conn, prompt_id, status)
+        return [v for v in found if v is not None]
+
+
 def list_prompts(
     status: str | None = None,
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """One summary per managed prompt: latest version, status, version count."""
-    conn = get_read_connection(db_path)
-    init_schema(conn)
-    try:
-        names = [
-            row["name"]
-            for row in conn.execute(
-                "SELECT DISTINCT name FROM assets "
-                "WHERE asset_type = 'prompt' ORDER BY name"
-            ).fetchall()
-        ]
-        summaries: list[dict[str, Any]] = []
-        for name in names:
-            rows = _prompt_version_rows(conn, name)
-            if not rows:  # only legacy non-integer-version prompt rows
-                continue
-            latest = _record_from_row(rows[-1][1])
-            if status and latest["status"] != status:
-                continue
-            summaries.append(
-                {
-                    "prompt_id": name,
-                    "latest_version": latest["version"],
-                    "status": latest["status"],
-                    "content_hash": latest["content_hash"],
-                    "versions": len(rows),
-                    "created_at": latest["created_at"],
-                }
-            )
-        return summaries
-    finally:
-        conn.close()
+    with closing(_open_to_read(db_path)) as conn:
+        return [s for s in iter_prompt_summaries(conn, status) if s is not None]
 
 
 def frozen_ref(record: dict[str, Any]) -> str:

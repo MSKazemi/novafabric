@@ -232,7 +232,7 @@ def test_a_hold_placed_while_the_store_is_cleared_wins(
         holds.append(ErasureHold(hold_id="late-hold", registry="r"))
 
     monkeypatch.setattr(store_module, "drop_old_key_copies", clear_slowly)
-    monkeypatch.setattr(store_module, "active_erasure_holds", lambda _roots: list(holds))
+    monkeypatch.setattr(store_module, "active_erasure_holds", lambda _roots, **_: list(holds))
     store = DEKStore(home / "dek.db")
     result = store.erase_subject(ERASED, ["run"], 0)
     kept = store.get_dek(ERASED) is not None

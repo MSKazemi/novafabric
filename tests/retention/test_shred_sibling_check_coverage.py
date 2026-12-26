@@ -275,6 +275,44 @@ def test_a_due_sibling_held_at_the_prompt_keeps_the_key(
     assert outcome == "skipped" and (reason or "").startswith(why), reason
 
 
+#: Changes of the policy that reach ``run-two`` and not ``run-dev``, with the reason each
+#: of the two capsules is then kept for. A hold on a sibling refuses the shred by name.
+_SIBLING_ONLY_POLICY_CHANGES: dict[str, tuple[str, str, str, str]] = {
+    "a legal hold": (
+        "bindings:\n",
+        "bindings:\n  - id: keep\n    match: {deployment_environment: prod}\n"
+        "    window: P1D\n    action: crypto-shred\n    legal_hold: true\n",
+        "legal_hold_active: binding:reg/keep",
+        "legal_hold_active",
+    ),
+    "a longer window": (
+        "P91D", "P10Y", "subject_in_retained_capsule: run-two", "no_longer_due"
+    ),
+}
+
+
+@pytest.mark.parametrize("change", sorted(_SIBLING_ONLY_POLICY_CHANGES))
+def test_a_policy_change_at_the_prompt_that_reaches_only_a_sibling_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """``run-dev`` stays due by the policy; the key is kept for ``run-two`` alone."""
+    _capsule(capsules, "run-two", env="prod")
+    with _policy_file(capsules).open("a") as policy:  # due when the question is asked
+        policy.write(
+            "  - id: shred-prod\n    match: {deployment_environment: prod}\n"
+            "    window: P91D\n    action: crypto-shred\n"
+        )
+    old, new, of_dev, of_two = _SIBLING_ONLY_POLICY_CHANGES[change]
+    _at_the_prompt(monkeypatch, lambda: _edit(_policy_file(capsules), old, new))
+    _apply()
+
+    assert _key_is_live(capsules)
+    reasons = _reasons()
+    assert reasons["run-dev"] == ("skipped", of_dev)
+    outcome, reason = reasons["run-two"]
+    assert outcome == "skipped" and (reason or "").startswith(of_two), reason
+
+
 _POLICY_CHANGES = {
     "a legal hold": (
         "bindings:\n",
@@ -487,7 +525,11 @@ def test_a_policy_that_changes_while_the_sweep_runs_keeps_the_key(
     reasons = _reasons()
     assert {outcome for outcome, _ in reasons.values()} == {"skipped"}
     why = reasons["run-dev"][1] or ""
-    assert why.startswith(("retention_policy_changed", "retention_policy_unavailable")), why
+    # A binding that now holds is a hold on the capsule itself, and is named as one.
+    assert why.startswith(
+        ("retention_policy_changed", "retention_policy_unavailable")
+        + (("legal_hold_active: binding:reg/",) if change == "a legal hold" else ())
+    ), why
 
 
 @pytest.mark.parametrize("env", ["prod", "dev"])

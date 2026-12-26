@@ -22,7 +22,9 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
+from novafabric.cli.main import app
 from novafabric.embodied import (
     FACET_NAME,
     ArtifactReadError,
@@ -222,10 +224,42 @@ def test_verify_deployment_mismatch_fails_closed() -> None:
     assert not report.ok and report.deployment_matches is False
 
 
-def test_verify_without_run_id_warns_unchecked() -> None:
+def test_verify_with_nothing_to_compare_is_not_ok() -> None:
     report = verify_sim2real(_lineage())
-    assert report.ok and report.deployment_matches is None
-    assert [f.code for f in report.findings] == ["deployment_unchecked"]
+    assert not report.ok and not report.compared and report.deployment_matches is None
+    assert [f.code for f in report.findings] == ["deployment_unchecked", "nothing_compared"]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [{"checkpoint_digests": [POLICY_REF]}, {"artifact_digests": {"sim_env_ref": ENV_REF}}],
+    ids=["checkpoint", "file"],
+)
+def test_verify_without_run_id_is_ok_when_something_else_matched(evidence: dict[str, Any]) -> None:
+    report = verify_sim2real(_lineage(), **evidence)
+    assert report.ok and report.compared and report.deployment_matches is None
+    assert "nothing_compared" not in [f.code for f in report.findings]
+
+
+def test_verify_a_file_for_an_unrecorded_field_compares_nothing() -> None:
+    report = verify_sim2real(_lineage(), artifact_digests={"randomization_ref": RAND_REF})
+    assert not report.ok and not report.compared
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
+def test_command_exits_2_when_nothing_could_be_compared(tmp_path: Path, flags: list[str]) -> None:
+    manifest = {"facets": {FACET_NAME: {"sim2real": _lineage().model_dump(exclude_none=True)}}}
+    (tmp_path / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+
+    result = CliRunner().invoke(
+        app, ["embodied", "sim2real", "verify", "--capsule", str(tmp_path), *flags]
+    )
+
+    assert result.exit_code == 2, result.output
+    if flags:
+        assert json.loads(result.stdout)["ok"] is False
+    else:
+        assert "NOT CHECKED" in result.stdout
 
 
 def test_verify_artifact_for_unrecorded_field_warns() -> None:

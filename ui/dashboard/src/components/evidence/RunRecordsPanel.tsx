@@ -89,7 +89,7 @@ export default function RunRecordsPanel() {
         </h2>
         <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
           What a run stored about itself, one kind at a time. These are stored results: this page
-          computes and compares nothing again.
+          computes and compares nothing again. A check runs only when you ask for one.
         </p>
       </div>
       <form

@@ -135,7 +135,9 @@ class GDPRRoPAExporter:
         sealed = seal_is_valid_or_refuse(capsule_dir)
         manifest = self._load_manifest(capsule_dir)
 
-        run_id = manifest.get("run_id", "unknown")
+        from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+        run_id = run_id_of(manifest, capsule_dir.name, absent="unknown")
         asset_id = manifest.get("asset_id")
 
         # Derive personal data categories from redaction manifest if present.

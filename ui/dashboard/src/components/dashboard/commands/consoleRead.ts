@@ -19,6 +19,8 @@ export interface ReadOperationEntry {
   slug: string;
   params: Readonly<Record<string, string>>;
   sameAsCli: Readonly<Record<string, string>>;
+  /** Where a value means something else here than in a terminal. */
+  note?: string;
 }
 
 export const READ_OPERATIONS: Readonly<Record<string, ReadOperationEntry>> = operations;

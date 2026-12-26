@@ -37,6 +37,7 @@ from novafabric.compliance.export._seal_guard import (
     files_outside_seal,
     sealed_view,
 )
+from novafabric.registry.runs_cache import run_id_of
 
 _OPERATION = "an RO-Crate export"
 
@@ -221,7 +222,7 @@ def _write_crate(
 
             manifest = _bounded_yaml.safe_load(capsule_text) or {}
             if isinstance(manifest, dict) and manifest.get("run_id"):
-                run_id = str(manifest["run_id"])
+                run_id = run_id_of(manifest, capsule_dir.name)
         except _bounded_yaml.YamlLimitError:
             raise
         except Exception:  # noqa: BLE001 - a damaged manifest must not fail the export

@@ -174,7 +174,7 @@ describe('READ_OPERATIONS, the table of commands the server can run', () => {
   const entries = Object.entries(READ_OPERATIONS);
 
   it('holds every operation of the server', () => {
-    expect(entries).toHaveLength(33);
+    expect(entries).toHaveLength(59);
   });
 
   it.each(entries)('%s: a form exists and the slug is the one the server derives', (name, entry) => {
@@ -194,9 +194,19 @@ describe('READ_OPERATIONS, the table of commands the server can run', () => {
     expect(required.filter((key) => !Object.values(entry.params).includes(key))).toEqual([]);
   });
 
+  // Their one argument is a path in a terminal. Here it takes a run id, which the server
+  // resolves; a path in it is refused.
+  const RUN_ID_FOR_A_PATH: Record<string, string> = {
+    'nova aibom validate': 'bom-file',
+    'nova media list': 'capsule-dir',
+  };
+
   it.each(entries)('%s: no parameter is taken from a field that holds a file or folder path', (name, entry) => {
     const pathLike = /(dir|path|file|catalog|out|output)$/;
-    expect(Object.values(entry.params).filter((key) => pathLike.test(key))).toEqual([]);
+    const taken = Object.entries(entry.params).filter(
+      ([param, key]) => !(param === 'run_id' && RUN_ID_FOR_A_PATH[name] === key),
+    );
+    expect(taken.map(([, key]) => key).filter((key) => pathLike.test(key))).toEqual([]);
   });
 });
 

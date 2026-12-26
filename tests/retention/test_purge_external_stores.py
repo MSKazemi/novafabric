@@ -19,10 +19,16 @@ from uuid import UUID
 import pytest
 
 from novafabric.kg.isolated import IsolatedGraphQuery
+from novafabric.lineage import _postgres_erase
 from novafabric.metadata_store import postgres
 from novafabric.retention import external
 from novafabric.retention.derived import drop_derived_rows, graph_entry, not_erased
-from novafabric.retention.external import KUZU_LINEAGE, POSTGRES_METADATA, ExternalStores
+from novafabric.retention.external import (
+    KUZU_LINEAGE,
+    POSTGRES_LINEAGE,
+    POSTGRES_METADATA,
+    ExternalStores,
+)
 from novafabric.retention.holds import place_hold
 from retention.test_purge_uncovered_stores import _SETTINGS
 
@@ -75,6 +81,8 @@ def pg(monkeypatch: pytest.MonkeyPatch) -> type[_FakeStore]:
     monkeypatch.setattr(_FakeStore, "fails", None)
     monkeypatch.setattr(_FakeStore, "opened", [])
     monkeypatch.setattr(postgres, "PostgresMetadataStore", _FakeStore)
+    # The fake database has no lineage tables.
+    monkeypatch.setattr(_postgres_erase, "may_hold_runs", lambda *a, **k: set())
     return _FakeStore
 
 
@@ -99,7 +107,8 @@ def _purge(path: Path, stores: ExternalStores | None = None) -> list[str]:
         stores.purge([path.name])
     finally:
         aside.rename(path)
-    return not_erased(kept=left, cleared=stores.cleared(path.name))
+    kept = [*left, *stores.found(path.name)]
+    return not_erased(kept=kept, cleared=stores.cleared(path.name))
 
 
 def test_the_tenants_rows_of_the_run_go_and_the_store_is_not_named(
@@ -205,7 +214,10 @@ def test_a_caller_that_deletes_its_own_rows_is_not_waited_for(
 def test_an_unreachable_server_is_named_within_the_bound(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listening: bool
 ) -> None:
-    """The real store and driver: a closed port, and one that never answers."""
+    """The real store and driver: a closed port, and one that never answers.
+
+    Lineage that the unreachable database may hold is named too.
+    """
     monkeypatch.setattr(external, "_CONNECT_TIMEOUT_S", 2)
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -217,7 +229,7 @@ def test_an_unreachable_server_is_named_within_the_bound(
         monkeypatch.setenv("NOVAFABRIC_METADATA_DSN", f"postgresql://127.0.0.1:{port}/nova")
         started = time.monotonic()
 
-        assert _purge(_capsule(tmp_path, RUN)) == [POSTGRES_METADATA]
+        assert _purge(_capsule(tmp_path, RUN)) == [POSTGRES_LINEAGE, POSTGRES_METADATA]
         assert time.monotonic() - started < 15
 
 
@@ -382,6 +394,23 @@ def test_a_named_file_that_is_not_here_stays_named(
     assert _purge(_capsule(tmp_path, RUN)) == [KUZU_LINEAGE]
     assert _rows(path, _EDGES) == []
     assert not (tmp_path / "container-only.kuzu").exists()
+
+
+@pytest.mark.parametrize("other_file", [False, True], ids=["alone", "with-a-profile-file"])
+def test_a_missing_file_of_nova_kuzu_path_stays_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_file: bool
+) -> None:
+    missing = tmp_path / "unmounted" / "lineage.kuzu"
+    monkeypatch.setenv("NOVA_KUZU_PATH", str(missing))
+    if other_file:
+        path = tmp_path / "profile.kuzu"
+        monkeypatch.setenv("NOVA_KUZU_DB_PATH", str(path))
+        _consume(path, [_event("PRODUCED", RUN, "out")])
+
+    assert _purge(_capsule(tmp_path, RUN)) == [KUZU_LINEAGE]
+    if other_file:
+        assert _rows(path, _EDGES) == []
+    assert not missing.exists()
 
 
 def test_other_backends_are_still_named(
@@ -814,3 +843,95 @@ def test_ctrl_c_in_a_sweeps_wait_leaves_every_purge_on_record(
 
     assert not any((tmp_path / "capsules" / n).exists() for n in names)
     assert _audited(tmp_path) == [(n, [KUZU_LINEAGE]) for n in names]
+
+
+def test_a_metadata_database_that_cannot_be_looked_into_for_lineage_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg: type[_FakeStore]
+) -> None:
+    def _fail(*args: Any, **kwargs: Any) -> set[str]:
+        raise OSError("connection lost")
+
+    monkeypatch.setattr(_postgres_erase, "may_hold_runs", _fail)
+
+    assert _purge(_capsule(tmp_path, RUN)) == [POSTGRES_LINEAGE]
+
+
+def test_a_dsn_that_does_not_parse_does_not_stop_the_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg: type[_FakeStore]
+) -> None:
+    monkeypatch.setenv("NOVA_DSN", "no such = 'dsn")
+
+    assert _purge(_capsule(tmp_path, RUN)) == [POSTGRES_LINEAGE]
+
+
+def test_a_server_delete_of_a_folder_that_names_another_run_names_the_metadata_store(
+    tmp_path: Path, pg: type[_FakeStore]
+) -> None:
+    """The route removes the folder name's rows; rows under the manifest's run id stay."""
+    path = _capsule(tmp_path, RUN, f"run_id: {KEPT}\n")
+    left: list[str] = []
+
+    drop_derived_rows(
+        RUN, path, graph=graph_entry(path), left=left,
+        external=ExternalStores(caller_deletes_metadata=True),
+    )
+
+    assert POSTGRES_METADATA in not_erased(metadata_rows_removed=1, kept=left)
+
+
+def test_an_interrupted_lineage_lookup_still_names_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg: type[_FakeStore]
+) -> None:
+    def _interrupt(*args: Any, **kwargs: Any) -> set[str]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_postgres_erase, "may_hold_runs", _interrupt)
+    path = _capsule(tmp_path, RUN)
+    stores = ExternalStores()
+    drop_derived_rows(RUN, path, graph=graph_entry(path), external=stores)
+    path.rename(path.parent.with_name("aside"))
+
+    with pytest.raises(KeyboardInterrupt):
+        stores.purge([RUN])
+
+    assert stores.found(RUN) == [POSTGRES_LINEAGE]
+
+
+def test_every_id_of_a_capsule_is_looked_up_beside_the_metadata_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg: type[_FakeStore]
+) -> None:
+    """A folder named for another run than its manifest: nothing is removed, both are read."""
+    asked: list[list[str]] = []
+
+    def _holds(dsn: str, run_ids: list[str], **kwargs: Any) -> set[str]:
+        asked.append(run_ids)
+        return {KEPT}
+
+    monkeypatch.setattr(_postgres_erase, "may_hold_runs", _holds)
+
+    left = _purge(_capsule(tmp_path, RUN, f"run_id: {KEPT}\n"))
+
+    assert asked == [[RUN, KEPT]]
+    assert POSTGRES_LINEAGE in left
+    assert (UUID(RUN), TENANT) in pg.rows
+
+
+@pytest.mark.parametrize(
+    ("metadata", "lineage", "same"),
+    [
+        ("host=db user=app", "host=db user=owner", False),
+        ("host=db user=app", "host=db user=app", True),
+        ("host=db user=app", "host=db user=owner dbname=app", True),
+        ("host=db user=app dbname=nova", "host=db user=owner dbname=nova", True),
+    ],
+)
+def test_a_dsn_without_a_database_name_means_the_database_of_its_user(
+    monkeypatch: pytest.MonkeyPatch, metadata: str, lineage: str, same: bool
+) -> None:
+    for name in ("PGDATABASE", "PGUSER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NOVAFABRIC_METADATA_BACKEND", "postgres")
+    monkeypatch.setenv("NOVAFABRIC_METADATA_DSN", metadata)
+    monkeypatch.setenv("NOVA_DSN", lineage)
+
+    assert external.metadata_database_beside_lineage() == ("" if same else metadata)

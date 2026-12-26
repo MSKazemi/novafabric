@@ -427,11 +427,17 @@ def test_the_evidence_tab_shows_the_stored_conversation_records_of_a_run() -> No
         assert "does not check the seal" in limited, name
         assert "no JSON output" in limited, name
         assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
-    # The verifiers compute and the other commands write: no route does either.
+    # The receipts are checked on request, by the server, through the read table.
+    verify = dict(parity["nova consent verify"])
+    limited = verify.pop("limited")
+    assert "when a person asks" in limited
+    assert "--console-read" in limited
+    assert "nothing about whether the consent was valid" in limited
+    assert verify == {"status": "real-panel", "tab": "evidence", "api": "/api/console/read/"}
+    # The commands that write, and the verifiers that need a file, have no screen.
     for name in (
         "consent record",
         "consent withdraw",
-        "consent verify",
         "consent attest",
         "consent verify-attestation",
         "hitl context verify",

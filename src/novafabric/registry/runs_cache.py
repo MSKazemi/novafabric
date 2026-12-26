@@ -152,6 +152,23 @@ def manifest_run_id(manifest: dict[str, Any], directory_name: str) -> str | None
     return text if _stored_text(text) == text else None
 
 
+def run_id_of(
+    manifest: dict[str, Any], directory_name: str, *, absent: str | None = None
+) -> str:
+    """The run_id a command about one capsule goes by, as text.
+
+    A string is returned as written. *absent* (default: *directory_name*) when the
+    manifest names none, and *directory_name* when what it names cannot be text
+    (:func:`manifest_run_id`).
+    """
+    named = manifest.get("run_id")
+    if named is None or named == "":
+        return directory_name if absent is None else absent
+    if isinstance(named, str):  # no surrogate is replaced here: each output does its own
+        return named
+    return manifest_run_id(manifest, directory_name) or directory_name
+
+
 def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> bool:
     """Insert or replace a run summary row. ``summary`` is a dict from
     :func:`~novafabric.serve.capsule_loader.list_run_summaries`.

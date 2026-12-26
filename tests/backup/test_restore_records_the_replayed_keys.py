@@ -7,6 +7,7 @@ was destroyed again from one that was kept because it is newer, held or cannot b
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,9 @@ from novafabric.audit import AuditEventType, AuditLog
 from novafabric.backup import create_backup, restore_backup
 from novafabric.backup.models import RestoreResult
 from novafabric.backup.restore import _force_shred_dek
+from novafabric.object_capsule_store.backend_router import InMemoryWormAdapter
+from novafabric.object_capsule_store.cas import compute_sha256
+from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
 from novafabric.pii import erasure_queue as eq
 from novafabric.pii.dek import DEKStore
 from novafabric.pii.dek.store import dek_fingerprint
@@ -145,6 +149,32 @@ def test_a_destroyed_key_and_a_newer_one_are_both_on_record(home: Path) -> None:
     assert destroyed["details"]["record_id"]
     assert "subj-" not in json.dumps(_entries(home))
     assert "1 key(s) destroyed again and 1 kept" in _step(result).detail
+
+
+def test_a_manifest_only_restore_records_its_replay_too(home: Path) -> None:
+    """Its set holds no ``dek.db``; the replay runs on the one already in the home."""
+    bucket = InMemoryWormAdapter()
+    sha = compute_sha256(b"capsule")
+    uri = f"capsules/tenant/{sha[:4]}/{sha}/data.zst"
+    bucket.put_object(uri, b"capsule", sha256_hex=sha, retention_days=1)
+    ManifestChainWriter(bucket).append("tenant", "run-1", capsule_uri=uri, capsule_sha256=sha)
+    old = _capture(home, "subj-a")
+    _capture(home, "subj-b")
+    _shred(home, "subj-b", "run-b")
+    new = _capture(home, "subj-b")
+    archive = create_backup(
+        home.parent / "set.tar.gz", home=home, profile="manifest", adapter=bucket
+    ).archive_path
+    shutil.copy(home / "dek.db", home.parent / "dek.before")
+    _shred(home, "subj-a", "run-a")
+    shutil.copy(home.parent / "dek.before", home / "dek.db")  # the key is back
+
+    result = restore_backup(archive, home=home, force=True, adapter=bucket)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert _said(home) == {old: ("destroyed", None), new: ("kept", "newer_key")}
+    assert "1 key(s) destroyed again and 1 kept" in _step(result).detail
+    assert "subj-" not in json.dumps(_entries(home))
 
 
 def test_nothing_is_recorded_when_no_named_key_is_there(home: Path) -> None:
@@ -323,3 +353,41 @@ def test_a_key_that_is_gone_from_the_file_has_no_such_note(home: Path) -> None:
     assert entry["details"]["outcome"] == "destroyed"
     assert "key_text_may_remain" not in entry["details"]
     assert "may still be in" not in _step(result).detail
+
+
+@pytest.mark.parametrize("first", ["subj-held", "subj-free"])
+@pytest.mark.parametrize("by", ["sweep", "queue"])
+def test_the_refusal_names_the_hold_in_either_order(home: Path, by: str, first: str) -> None:
+    """A binding's hold covers one subject's capsule; the record judged after it is not held."""
+    for subject, run, tag in (("subj-held", "run-held", "trade"), ("subj-free", "run-free", "x")):
+        _capture(home, subject)
+        capsule = home / "capsules" / run
+        capsule.mkdir()
+        (capsule / "capsule.yaml").write_text(
+            f"run_id: {run}\ncreated_at: '2020-01-01T00:00:00+00:00'\n"
+            f"metadata:\n  tags: {tag}\n  pii_subject_id: {subject}\n"
+        )
+    archive = _backup(home)
+    erasures = [("subj-held", "run-held"), ("subj-free", "run-free")]
+    for subject, run in sorted(erasures, key=lambda e: e[0] != first):
+        if by == "sweep":
+            _shred(home, subject, run)
+        else:
+            _erase_through_the_queue(home, subject, logged=True)
+    policy = home / "registries" / "keeper" / "retention-policy.yaml"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text(
+        "version: 1\nregistry: keeper\nretention_days: 0\nbindings:\n"
+        "  - id: keep-trade\n    match:\n      tag: trade\n    window: P3650D\n"
+        "    action: purge\n    legal_hold: true\n"
+    )
+
+    result = restore_backup(
+        archive, home=home.parent / "restored", force=True,
+        decision_log_path=home.parent / "audit.jsonl",
+    )
+
+    name = "crypto-shred-replay" if by == "sweep" else "erasure-record-check"
+    step = next(s for s in result.steps if s.name == name)
+    assert step.ok is False
+    assert "legal hold(s) binding:keeper/keep-trade active" in step.detail, step.detail

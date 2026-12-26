@@ -2,7 +2,8 @@
 
 Per ADR-0034 §6: the migrator copies the source capsule to the output path,
 bumps all schema_version fields, and appends a migration_source lineage edge.
-The source directory is never modified.
+The source directory is never modified. A redaction proof is re-chained only if
+its chain_hash checked out; any other is copied byte for byte.
 """
 
 from __future__ import annotations
@@ -42,7 +43,8 @@ _OPERATION = "a migration"
 _YAML_FILES = frozenset({"capsule.yaml", "replay.yaml", "env.lock"})
 
 # JSON files inside a capsule directory that may carry schema_version
-_JSON_FILES = frozenset({"redaction-proof.json", "manifest.json"})
+_PROOF_FILE = "redaction-proof.json"
+_JSON_FILES = frozenset({_PROOF_FILE, "manifest.json"})
 
 
 @dataclass
@@ -51,7 +53,8 @@ class MigrationResult:
     output: Path
     files_updated: list[str]
     lineage_edge_id: str
-    #: Set when the migrated copy carries a seal that cannot verify it.
+    #: Set when the copy carries a seal that cannot verify it, or a redaction
+    #: proof that was left at the source version.
     warning: str | None = None
 
 
@@ -59,6 +62,11 @@ _SEALED_WARNING = (
     "the source capsule is sealed, and its seal does not cover the migrated copy: "
     "`nova verify` on the copy will report modified evidence. Keep the source as the "
     "sealed record."
+)
+_PROOF_KEPT_WARNING = (
+    "redaction-proof.json was copied unchanged, still at schema_version "
+    f"{SOURCE_VERSION}: its chain_hash does not check out, or writing a new one would "
+    "hide a repeated key or break a signature."
 )
 
 
@@ -109,6 +117,29 @@ class CapsuleMigrationLinkError(CapsuleMigrationError, CapsuleLinkError):
             spec_section="ADR-0034 §6",
         )
         self.links = links
+
+
+def _can_rechain(path: Path) -> bool:
+    """Whether a new chain_hash on this proof would hide nothing a check reports.
+
+    Only a proof that matches its own chain_hash gets a new one: re-hashing any
+    other would make an altered scan record look genuine. A repeated key (a
+    rewrite drops all but the last) or a signature over the old hash also keep
+    the file as it is.
+    """
+    from novafabric.capture.secrets import recompute_chain_hash  # noqa: PLC0415
+
+    repeated: list[bool] = []
+
+    def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        record = dict(pairs)
+        repeated.append(len(record) != len(pairs))
+        return record
+
+    proof = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_pairs)
+    if any(repeated) or proof.get("signature"):
+        return False
+    return bool(proof.get("chain_hash") == recompute_chain_hash(proof)["chain_hash"])
 
 
 def _read_mapping(path: Path, loader: Callable[[str], Any]) -> dict[str, Any]:
@@ -172,7 +203,7 @@ class CapsuleMigrator:
         # so nothing here removes anything until the copy has returned.
         copy_capsule_tree(source, output, operation=_OPERATION, error=CapsuleMigrationLinkError)
         try:
-            files_updated = self._bump_versions(output)
+            files_updated, proof_kept = self._bump_versions(output)
             edge_id = self._write_migration_edge(source, output)
         except BaseException:
             # Never leave a half-built output: a re-run would find it and refuse.
@@ -184,11 +215,21 @@ class CapsuleMigrator:
             output=output,
             files_updated=files_updated,
             lineage_edge_id=edge_id,
-            warning=_SEALED_WARNING if is_sealed(source) else None,
+            warning=" ".join(
+                text
+                for text, applies in (
+                    (_SEALED_WARNING, is_sealed(source)),
+                    (_PROOF_KEPT_WARNING, proof_kept),
+                )
+                if applies
+            )
+            or None,
         )
 
-    def _bump_versions(self, output: Path) -> list[str]:
+    def _bump_versions(self, output: Path) -> tuple[list[str], bool]:
+        """Bump every file; also say whether the redaction proof was left as it was."""
         files_updated: list[str] = []
+        proof_kept = False
 
         for name in _YAML_FILES:
             path = output / name
@@ -197,13 +238,20 @@ class CapsuleMigrator:
 
         for name in _JSON_FILES:
             path = output / name
-            if path.exists() and self._bump_json_version(path):
+            if not path.exists():
+                continue
+            if name == _PROOF_FILE:
+                data = _read_mapping(path, json.loads)
+                if data.get("schema_version") == SOURCE_VERSION and not _can_rechain(path):
+                    proof_kept = True
+                    continue
+            if self._bump_json_version(path):
                 files_updated.append(name)
 
         for jsonl_path in sorted(output.glob("*.jsonl")):
             if self._bump_jsonl_versions(jsonl_path):
                 files_updated.append(jsonl_path.name)
-        return files_updated
+        return files_updated, proof_kept
 
     # ── Validation ────────────────────────────────────────────────────────────
 
@@ -280,6 +328,10 @@ class CapsuleMigrator:
         if data.get("schema_version") != SOURCE_VERSION:
             return False
         data["schema_version"] = TARGET_VERSION
+        if path.name == _PROOF_FILE:
+            from novafabric.capture.secrets import recompute_chain_hash  # noqa: PLC0415
+
+            data = recompute_chain_hash(data)
         with open(path, "w") as f:
             json.dump(data, f, indent=2)
             f.write("\n")

@@ -38,6 +38,7 @@ import hashlib
 import hmac
 import json
 import os
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -232,21 +233,15 @@ def _resolve_capsule(
     )
 
 
-def _active_subject_hmacs(
-    dek_db_path: Path,
-    pepper: bytes,
-) -> tuple[dict[str, DEKSubjectRecord], int]:
-    """Map subject HMAC → key-free DEK record for every live DEK in *dek_db_path*.
+def _stored_subjects(dek_db_path: Path) -> tuple[list[DEKSubjectRecord], int]:
+    """Every subject with a live DEK, key-free, and the rows that cannot be read.
 
-    With the number of rows that cannot be read: each can be the key of any subject.
-
-    Opens the existing store read-only in spirit (SQLite connection only;
-    no rows are written). The caller must ensure the file already exists.
+    The store is opened as ``nova pii erase`` opens it (:class:`DEKStore`); no row is
+    written. The caller must ensure the file already exists.
     """
     store = DEKStore(dek_db_path)
     try:
-        records, damaged = store.read_subjects()
-        return {_hmac_subject(pepper, record.subject_id): record for record in records}, damaged
+        return store.read_subjects()
     finally:
         store.close()
 
@@ -291,12 +286,41 @@ def build_pii_status(
         pepper = raw.encode("utf-8") if raw else None
 
     capsule_id, capsule_path, manifest_path = _resolve_capsule(capsule, capsule_dir)
+    manifest = _load_manifest(manifest_path) if manifest_path is not None else None
+    return report_of(
+        capsule_id,
+        capsule_path,
+        manifest,
+        dek_db_path=nova_home / "dek.db",
+        pepper=pepper,
+    )
 
-    manifest: RedactionManifest | None = None
-    if manifest_path is not None:
-        manifest = _load_manifest(manifest_path)
-        if manifest.capsule_id:
-            capsule_id = manifest.capsule_id
+
+def with_not_erased(report: PIIStatusReport) -> PIIStatusReport:
+    """*report* with the stores an erasure leaves, when a subject of it is erased."""
+    if not any(s.dek_state == "erased" for s in report.subjects):
+        return report
+    from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+    return report.model_copy(update={"not_erased": not_erased() or None})
+
+
+def report_of(
+    capsule_id: str,
+    capsule_path: Path | None,
+    manifest: RedactionManifest | None,
+    *,
+    dek_db_path: Path,
+    pepper: bytes | None,
+    read_subjects: Callable[[Path], tuple[list[DEKSubjectRecord], int]] | None = None,
+) -> PIIStatusReport:
+    """The report of a capsule that was already found, and its manifest already read.
+
+    *read_subjects* reads *dek_db_path* when it exists; the default opens it as a
+    command does.
+    """
+    if manifest is not None and manifest.capsule_id:
+        capsule_id = manifest.capsule_id
 
     fields = [
         PIIFieldStatus(
@@ -309,14 +333,14 @@ def build_pii_status(
     ]
 
     # DEK correlation. Never create dek.db: check existence before opening.
-    dek_db_path = nova_home / "dek.db"
     dek_store_present = dek_db_path.is_file()
     pepper_available = pepper is not None
 
     active_by_hmac: dict[str, DEKSubjectRecord] = {}
     damaged = 0
     if dek_store_present and pepper is not None:
-        active_by_hmac, damaged = _active_subject_hmacs(dek_db_path, pepper)
+        records, damaged = (read_subjects or _stored_subjects)(dek_db_path)
+        active_by_hmac = {_hmac_subject(pepper, r.subject_id): r for r in records}
     manifest_hmacs = {f.subject_id_hmac for f in fields}
     # Review compliance-privacy-09: live DEKs exist, yet none matches any subject
     # of this manifest — the pepper is wrong (rotated, mistyped, another

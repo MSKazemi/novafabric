@@ -987,11 +987,14 @@ def _load_explicit_file(path: Path) -> tuple[dict[str, Any], str]:
     if raw is None:
         return {}, text
     if not isinstance(raw, dict):
-        raise ServerConfigFileError(
-            f"server config {path} must be a YAML mapping of server keys, "
-            f"not {type(raw).__name__}"
-        )
+        raise _not_a_mapping(path, raw)
     return raw, text
+
+
+def _not_a_mapping(path: Path, raw: object) -> ServerConfigFileError:
+    return ServerConfigFileError(
+        f"server config {path} must be a YAML mapping of server keys, not {type(raw).__name__}"
+    )
 
 
 def _model_in(annotation: Any) -> tuple[str, type[BaseModel]] | None:
@@ -1167,16 +1170,18 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
         if not path.exists():
             return ServerConfig()
         text = path.read_text()
-        raw = _bounded_yaml.safe_load(text) or {}
-    if isinstance(raw, Mapping):
-        _check_repeated(path, text)
-        # Warn, do not refuse: an unknown key is ignored today and refusing it now
-        # would stop servers whose files carry a stray key (review server item 1).
-        if refused := refused_config_keys(raw):
-            raise ServerConfigFileError(
-                f"server config {path}: unknown key(s): {', '.join(refused)}"
-            )
-        _warn_ignored(path, raw)
+        loaded = _bounded_yaml.safe_load(text)
+        raw = {} if loaded is None else loaded
+        if not isinstance(raw, dict):
+            raise _not_a_mapping(path, raw)
+    _check_repeated(path, text)
+    # Warn, do not refuse: an unknown key is ignored today and refusing it now
+    # would stop servers whose files carry a stray key (review server item 1).
+    if refused := refused_config_keys(raw):
+        raise ServerConfigFileError(
+            f"server config {path}: unknown key(s): {', '.join(refused)}"
+        )
+    _warn_ignored(path, raw)
     # Strip secret keys that must not come from YAML
     for secret_key in _YAML_SECRET_KEYS:
         raw.pop(secret_key, None)

@@ -53,6 +53,7 @@ from novafabric.capsule._manifest_write import (
     sealed_capsule_protecting,
 )
 from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.registry.runs_cache import run_id_of
 
 _CLAIM_GENERATOR = "NovaFabric"
 
@@ -182,7 +183,7 @@ class C2PAManifestExporter:
 
         meta = _load_capsule_manifest(capsule_dir)
 
-        run_id = _json_value(meta.get("run_id", capsule_dir.name))
+        run_id = run_id_of(meta, capsule_dir.name)
         # ``command`` is an argv array (run-capsule schema); anything else is not
         # indexed (a string gave its first character, a mapping a KeyError).
         command = meta.get("command")

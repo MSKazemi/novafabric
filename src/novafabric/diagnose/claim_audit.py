@@ -106,7 +106,9 @@ def audit_claims(capsule_dir: Path | str) -> ClaimAudit:
     # Absent: CapsuleNotFoundError. Present but unusable or not a YAML mapping:
     # CapsuleRequiredFileError. Never a verdict on an unreadable manifest.
     manifest = _load_manifest(capsule_dir)
-    run_id = str(manifest.get("run_id", capsule_dir.name))
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+    run_id = run_id_of(manifest, capsule_dir.name)
 
     steps = _load_steps(capsule_dir, manifest)  # already ordered earliest-first
 

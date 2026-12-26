@@ -275,8 +275,8 @@ def test_a_receipt_that_failed_is_written_by_the_next_sweep(home: Path, by_id: b
     assert _key(home) is None
     assert record.outcome is SweepOutcome.APPLIED  # the key is gone: that is the truth
     assert (record.reason or "").startswith("receipt_not_written: ")
-    step, _ = _restore(archive, home)
-    assert step.ok is False, "the key came back, and the restore did not say so"
+    step, key = _restore(archive, home)  # the key store's note stands in for the receipt
+    assert key is None and step.ok is True, step.detail
 
     _sweep(home, "run-1", by_id=by_id, locked=("run-1",))
     assert _applied(home) == ["run-1"]
@@ -406,7 +406,7 @@ def test_a_record_never_names_the_receipt_of_another_subject(home: Path, trouble
 
     if "disk" in trouble:
         assert (record.reason or "").startswith("receipt_not_written: ")
-        assert restored() == (False, True)  # it says that the key may be back
+        assert restored() == (True, False)  # from the note in the key store
         _sweep(home)
     assert restored() == (True, False)
 

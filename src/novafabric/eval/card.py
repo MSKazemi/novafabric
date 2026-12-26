@@ -38,6 +38,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from typing import Any, Final
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -46,7 +47,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from novafabric.eval.scores import ScoreSource
-from novafabric.trust.keyring import sign_payload, verify_sig
+from novafabric.trust.keyring import fingerprint_of, sign_payload, verify_sig
 
 CARD_SCHEMA_VERSION = "1.0.0"
 
@@ -195,3 +196,42 @@ def verify_card(card: EvalCard, public_key: Ed25519PublicKey) -> CardVerificatio
         calibration_present=calibration_present,
         digest=digest,
     )
+
+
+#: What a result of :func:`verification_record` does and does not show, by the key used.
+_NOTICES: Final = {
+    "pinned": (
+        "signature_ok says only whether the private half of the given public key signed "
+        "this card, not who holds that key"
+    ),
+    "local": (
+        "checked against a key on this machine, not pinned: it says nothing about "
+        "who signed the card"
+    ),
+    "none": "the signature is not checked: no public key was given",
+}
+
+
+def verification_record(
+    ref: str, card: EvalCard, public_key: Ed25519PublicKey | None, *, pinned: bool = True
+) -> dict[str, Any]:
+    """What ``nova eval card verify --json`` prints for *card*, named by *ref*.
+
+    Without *public_key* nothing is checked: ``signature_ok`` and ``ok`` are None.
+    *pinned* says that the caller named the key; else it is one of this machine's.
+    """
+    found = None if public_key is None else verify_card(card, public_key)
+    key = "none" if public_key is None else ("pinned" if pinned else "local")
+    return {
+        "ref": ref,
+        "digest": card_digest(card),
+        "signed_by": None if card.signature is None else card.signature.key_id,
+        "key": key,
+        "key_fingerprint": None if public_key is None else fingerprint_of(public_key),
+        "signature_ok": None if found is None else found.signature_ok,
+        "calibration_present": (
+            card.source is not ScoreSource.JUDGE or card.calibration is not None
+        ),
+        "ok": None if found is None else found.ok,
+        "notice": _NOTICES[key],
+    }

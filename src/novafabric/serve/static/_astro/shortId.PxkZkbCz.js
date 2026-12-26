@@ -1,1 +1,0 @@
-function e(e,t){return e.length>t?`${e.slice(0,t)}…`:e}function t(e){return e.length>13?`${e.slice(0,8)}…${e.slice(-4)}`:e}export{t as n,e as t};

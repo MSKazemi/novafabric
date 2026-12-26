@@ -191,7 +191,9 @@ It records the tenant in `revoked-tenants.txt` in the KEK directory, then delete
 wrapped under its KEK. Destroy any other copies of the key file too.
 
 While a legal hold is active in any registry, or one cannot be read, a tenant that has a
-key file is not revoked: the call raises `TenantKeyHeldError` and changes nothing. Each
+key file is not revoked: the call raises `TenantKeyHeldError` and changes nothing. An enabled
+[retention binding with `legal_hold: true`](../cli-reference.md#binding-legal-hold) is such a
+hold, whatever it matches, and so is a binding whose hold cannot be read. Each
 revocation appends one `tenant_key.revoke` entry to the hash-chained audit log before the
 key is deleted; when the log cannot take it, the key stays. Pass `actor="<name>"` to say who
 revoked it.

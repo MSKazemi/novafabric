@@ -41,6 +41,7 @@ from pathlib import Path
 
 from novafabric._sqlite_snapshot import read_without_writing
 from novafabric.eval.card import EVAL_CARD_ASSET_TYPE, EvalCard, card_digest
+from novafabric.registry.read_only import reading, stored_bytes
 from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
 
@@ -54,6 +55,10 @@ class DuplicateEvalCardError(EvalCardError):
 
 class EvalCardNotFoundError(EvalCardError):
     """Raised when a card cannot be resolved by ref or digest."""
+
+
+class EvalCardTooLargeError(EvalCardError):
+    """Raised when a stored card is over the size the caller can take."""
 
 
 class UnsignedCardError(EvalCardError):
@@ -205,20 +210,40 @@ def read_card(digest: str, db_path: Path | None = None) -> EvalCard | None:
     return card
 
 
-def get_card(card_id: str, version: str, db_path: Path | None = None) -> EvalCard:
-    """Load a registered card by ``card_id`` and ``version``."""
+def _open_to_read(db_path: Path | None) -> sqlite3.Connection:
     conn = get_read_connection(db_path)
-    try:
-        _ensure_table(conn)
-        row = conn.execute(
-            "SELECT card_json FROM eval_cards WHERE card_id = ? AND version = ?",
+    _ensure_table(conn)
+    return conn
+
+
+def get_card(
+    card_id: str,
+    version: str,
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    most_bytes: int | None = None,
+) -> EvalCard:
+    """Load a registered card by ``card_id`` and ``version``.
+
+    Raises:
+        EvalCardTooLargeError: the stored card is over *most_bytes*. It is not read.
+    """
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        found = conn.execute(
+            "SELECT rowid FROM eval_cards WHERE card_id = ? AND version = ?",
             (card_id, version),
         ).fetchone()
-        if row is None:
+        if found is None:
             raise EvalCardNotFoundError(f"no eval card registered for {card_id}@{version}")
+        if most_bytes is not None and stored_bytes(conn, "eval_cards", found[0]) > most_bytes:
+            raise EvalCardTooLargeError(
+                f"eval card {card_id}@{version} is over {most_bytes} bytes"
+            )
+        row = conn.execute(
+            "SELECT card_json FROM eval_cards WHERE rowid = ?", (found[0],)
+        ).fetchone()
         return EvalCard.model_validate_json(row["card_json"])
-    finally:
-        conn.close()
 
 
 def list_cards(source: str | None = None, db_path: Path | None = None) -> list[EvalCard]:

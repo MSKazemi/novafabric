@@ -6,7 +6,7 @@
  * the CLI (tests/serve/test_command_parity_classification.py). Nothing here is a
  * second list: a command the file does not class is shown as "Not classified".
  */
-import parity from './commandParity.json';
+import parity from 'virtual:command-parity';
 import readOperations from './consoleReadOperations.json';
 import { NAV_GROUPS, type Tab } from '../../../lib/tabRegistry';
 

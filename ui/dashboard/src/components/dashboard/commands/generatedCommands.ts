@@ -645,6 +645,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--identity", "Keyring identity to verify with (unpinned; not with --trusted-key)."],
     ["--trusted-key", "PEM file holding the one Ed25519 public key the card must be signed by. Verifies against exactly that key; the local keyring is not read."],
     ["--require-signature", "Refuse (exit 2) unless --trusted-key pins the signer's key.", {"type": "toggle"}],
+    ["--json", "Emit JSON instead of text.", {"type": "toggle"}],
   ]],
   ["eval compare", "govern", "Compare two EvalResult JSON files and report regressions.", [
     ["baseline-path", "", {"required": true}],
@@ -745,6 +746,7 @@ const COMPACT: readonly CompactCommand[] = [
   ]],
   ["eval score config show", "govern", "Human-readable view of a config: shape, digest, and version history.", [
     ["name", "", {"required": true}],
+    ["--json", "Emit every version as JSON, newest first.", {"type": "toggle"}],
   ]],
   ["eval score list", "govern", "List Scores in a scores.jsonl file (or a capsule's score log).", [
     ["--scores-file", "Path to scores.jsonl."],
@@ -1804,6 +1806,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["prompt list", "debug", "List managed prompts, or all versions of one prompt.", [
     ["prompt-id", ""],
     ["--status", "Filter by lifecycle status."],
+    ["--json", "Emit JSON instead of a table.", {"type": "toggle"}],
   ]],
   ["prompt promote", "debug", "Promote a prompt version — a thin alias for `nova promote direct` (ADR-0112 P4).", [
     ["prompt-ref", "", {"required": true}],

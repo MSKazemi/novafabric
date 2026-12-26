@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from novafabric.capsule_migration._converter import (
     CapsuleMigrationError,
     CapsuleMigrator,
 )
+from novafabric.capture.secrets import recompute_chain_hash
 from novafabric.cli.main import app
 
 _EXAMPLE = Path(__file__).parent.parent / "examples" / "capsules" / "minimal-run"
@@ -56,6 +58,77 @@ def test_migrate_bumps_redaction_proof(src: Path, tmp_path: Path) -> None:
     CapsuleMigrator().migrate(source=src, output=out)
     data = json.loads((out / "redaction-proof.json").read_text())
     assert data["schema_version"] == TARGET_VERSION
+
+
+def _chained(proof: dict) -> bool:
+    return recompute_chain_hash(proof)["chain_hash"] == proof.get("chain_hash")
+
+
+def test_migrate_rechains_a_redaction_proof_that_checked_out(src: Path, tmp_path: Path) -> None:
+    before = json.loads((src / "redaction-proof.json").read_text())
+    assert _chained(before)
+    out = tmp_path / "out"
+    result = CapsuleMigrator().migrate(source=src, output=out)
+
+    after = json.loads((out / "redaction-proof.json").read_text())
+    assert _chained(after)
+    # Only the version and the hash over it change: the scan record is the source's.
+    assert {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)} == {
+        "schema_version",
+        "chain_hash",
+    }
+    assert "redaction-proof.json" in result.files_updated
+    assert result.warning is None
+
+
+def _edit_proof(proof: Path) -> None:
+    record = json.loads(proof.read_text())
+    record["bytes_redacted"] += 1
+    proof.write_text(json.dumps(record))
+
+
+def _drop_chain_hash(proof: Path) -> None:
+    record = json.loads(proof.read_text())
+    del record["chain_hash"]
+    proof.write_text(json.dumps(record))
+
+
+def _repeat_a_key(proof: Path) -> None:
+    # The hash still checks out on the last value; a rewrite would drop the first.
+    proof.write_text('{"findings_count": null, ' + proof.read_text().lstrip()[1:])
+
+
+def _sign_proof(proof: Path) -> None:
+    # A signature is over chain_hash, so a new hash would break it.
+    record = json.loads(proof.read_text())
+    record["signature"] = {"signer_identity": "someone", "signed_at": "2026-01-01T00:00:00Z"}
+    proof.write_text(json.dumps(recompute_chain_hash(record)))
+
+
+@pytest.mark.parametrize("alter", [_edit_proof, _drop_chain_hash, _repeat_a_key, _sign_proof])
+def test_migrate_leaves_a_proof_it_cannot_rechain_as_it_is(
+    src: Path, tmp_path: Path, alter: Callable[[Path], None]
+) -> None:
+    alter(src / "redaction-proof.json")
+    out = tmp_path / "out"
+    result = CapsuleMigrator().migrate(source=src, output=out)
+
+    kept = (out / "redaction-proof.json").read_bytes()
+    assert kept == (src / "redaction-proof.json").read_bytes()
+    assert "redaction-proof.json" not in result.files_updated
+    assert result.warning is not None and "redaction-proof.json" in result.warning
+    # The rest of the capsule is still migrated.
+    assert yaml.safe_load((out / "capsule.yaml").read_text())["schema_version"] == TARGET_VERSION
+
+
+def test_migrate_warns_of_both_a_seal_and_a_kept_proof(src: Path, tmp_path: Path) -> None:
+    _edit_proof(src / "redaction-proof.json")
+    (src / ".seal").mkdir()
+    (src / ".seal" / "manifest.dsse").write_text("{}")
+    warning = CapsuleMigrator().migrate(source=src, output=tmp_path / "out").warning
+
+    assert warning is not None
+    assert "sealed" in warning and "redaction-proof.json" in warning
 
 
 def test_migrate_bumps_replay_yaml(src: Path, tmp_path: Path) -> None:

@@ -162,7 +162,8 @@ def normalized_arg_hash(arguments: Any) -> str:
     canonical = json.dumps(
         arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
     )
-    return hashlib.sha256(canonical.encode()).hexdigest()[:32]
+    # surrogatepass: a lone surrogate (legal in JSON) must hash, not raise.
+    return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
 def json_native(value: Any, where: str) -> Any:

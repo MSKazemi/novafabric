@@ -56,6 +56,7 @@ from novafabric.eval.card import (
     JudgeModel,
     card_digest,
     sign_card,
+    verification_record,
     verify_card,
 )
 from novafabric.eval.registry import (
@@ -82,6 +83,7 @@ from novafabric.eval.scores import (
     ScoreSource,
     ScoreValueType,
     append_score,
+    score_records,
 )
 from novafabric.trust.keyring import KeyNotFoundError, ensure_keypair, fingerprint_of
 
@@ -317,6 +319,7 @@ def card_verify(
             help="Refuse (exit 2) unless --trusted-key pins the signer's key.",
         ),
     ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Emit JSON instead of text.")] = False,
 ) -> None:
     """Verify a registered card's signature and calibration (non-zero on failure)."""
     # Flag checks come first, before the registry is opened: a refused call reads
@@ -343,6 +346,12 @@ def card_verify(
     except EvalCardNotFoundError as exc:
         console.print(f"[red]{escape(exc)}[/red]")
         raise typer.Exit(code=1) from exc
+    if pinned is not None and as_json:
+        record = verification_record(ref, card, pinned)
+        emit_json(json.dumps(record))
+        if not record["ok"]:
+            raise typer.Exit(code=1)
+        return
     if pinned is not None:
         pinned_fp = fingerprint_of(pinned)
         pinned_result = verify_card(card, pinned)
@@ -382,6 +391,12 @@ def card_verify(
             f"local key is {fingerprint} — cannot verify locally"
         )
         raise typer.Exit(code=2)
+    if as_json:
+        record = verification_record(ref, card, private_key.public_key(), pinned=False)
+        emit_json(json.dumps(record))
+        if not record["ok"]:
+            raise typer.Exit(code=1)
+        return
     result: CardVerification = verify_card(card, private_key.public_key())
     console.print(
         f"signature_ok={result.signature_ok}  calibration_present={result.calibration_present}  "
@@ -534,12 +549,11 @@ def score_list(
     broken = None if capsule is None else broken_seal_message(capsule)
     if broken is not None:  # stderr: --json output stays the list of scores
         typer.echo(f"seal_invalid: {broken}", err=True)
+    if as_json:
+        emit_json(json.dumps(score_records(scores, source)))
+        return
     if source is not None:
         scores = [s for s in scores if s.source is source]
-    if as_json:
-        payload = [json.loads(s.model_dump_json(exclude_none=True)) for s in scores]
-        emit_json(json.dumps(payload))
-        return
     table = Table(title=f"scores ({len(scores)})")
     for col in ("score_id", "name", "value", "type", "source", "eval_card_digest"):
         table.add_column(col, overflow="fold")

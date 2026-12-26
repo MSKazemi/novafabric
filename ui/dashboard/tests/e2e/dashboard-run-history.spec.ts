@@ -104,6 +104,25 @@ test.describe('a filter change while a failed event is read', () => {
     await reading('error');
   });
 
+  test('a reload keeps the view, the filter, the run and the event, and Back still undoes the filter', async ({ page }) => {
+    await chip(page, 'error').click();
+    await expect(row(page, 2)).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Runs');
+    await expect(chip(page, 'error')).toHaveAttribute('aria-pressed', 'true');
+    await expect(row(page, 1)).toBeVisible();
+    await expect(row(page, 2)).toHaveCount(0);
+    await expect(opened(page, 'run-001')).toBeVisible();
+    await expect(selected(page)).toContainText('send_email');
+    expect(['tab', 'run', 'view', 'event', 'status'].map((k) => urlParam(page, k)))
+      .toEqual(['runs', 'run-001', 'events', 'tool:T3', 'error']);
+
+    await page.goBack();
+    await expect(chip(page, 'all')).toHaveAttribute('aria-pressed', 'true');
+    await expect(row(page, 2)).toBeVisible();
+    await expect(selected(page)).toContainText('send_email');
+  });
+
   test('says that the filter hides the run, and keeps showing that run and event', async ({ page }) => {
     await chip(page, 'success').click();
     await expect(row(page, 1)).toHaveCount(0);

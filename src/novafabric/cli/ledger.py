@@ -459,6 +459,28 @@ _MERKLE_INCLUSION_LINES = {
 }
 
 
+def ledger_status_streams(capsule_dir: Path) -> list[str]:
+    """The evidence streams of the capsule that have a sidecar chain."""
+    return [
+        stream
+        for stream in _discover_jsonl_streams(capsule_dir)
+        if (capsule_dir / ".ledger" / f"{stream}.chain.json").exists()
+    ]
+
+
+def ledger_status_row(capsule_dir: Path, stream: str) -> dict[str, object]:
+    """The head of one stream's chain, as ``status --format json`` prints it."""
+    verdict = verify_chain(capsule_dir, stream)
+    return {
+        "stream": stream,
+        "seq_high": verdict.seq_high,
+        "record_count": verdict.record_count,
+        "head_link_hash": "sha256:" + verdict.head_link_hash if verdict.head_link_hash else "",
+        "status": verdict.tamper_class.value,
+        "jsonl_present": jsonl_path_for(capsule_dir, stream).exists(),
+    }
+
+
 @ledger_app.command("status")
 def ledger_status_cmd(
     capsule: Annotated[str, typer.Argument(help="Capsule directory")],
@@ -474,25 +496,7 @@ def ledger_status_cmd(
       nova ledger status ./run --format json
     """
     capsule_dir = _resolve_capsule(capsule)
-    streams = _discover_jsonl_streams(capsule_dir)
-    rows: list[dict[str, object]] = []
-    for stream in streams:
-        chain = capsule_dir / ".ledger" / f"{stream}.chain.json"
-        if not chain.exists():
-            continue
-        verdict = verify_chain(capsule_dir, stream)
-        rows.append(
-            {
-                "stream": stream,
-                "seq_high": verdict.seq_high,
-                "record_count": verdict.record_count,
-                "head_link_hash": "sha256:" + verdict.head_link_hash
-                if verdict.head_link_hash
-                else "",
-                "status": verdict.tamper_class.value,
-                "jsonl_present": jsonl_path_for(capsule_dir, stream).exists(),
-            }
-        )
+    rows = [ledger_status_row(capsule_dir, s) for s in ledger_status_streams(capsule_dir)]
 
     if not rows:
         console.print("[red]No sidecar chains found (run `nova ledger anchor`).[/red]")

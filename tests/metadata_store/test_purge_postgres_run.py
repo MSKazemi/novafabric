@@ -10,7 +10,9 @@ import shutil
 import time
 import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -18,10 +20,12 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from novafabric.lineage._types import LineageEdge
+from novafabric.lineage.backends.postgres import PostgresLineageStore
 from novafabric.metadata_store.postgres import PostgresMetadataStore
 from novafabric.retention import external
 from novafabric.retention.derived import drop_derived_rows, graph_entry, not_erased
-from novafabric.retention.external import POSTGRES_METADATA, ExternalStores
+from novafabric.retention.external import POSTGRES_LINEAGE, POSTGRES_METADATA, ExternalStores
 
 _TABLES = ("runs", "capsules", "signatures")
 
@@ -83,7 +87,7 @@ def _purge(tmp_path: Path, run_id: UUID) -> list[str]:
     drop_derived_rows(path.name, path, graph=graph_entry(path), external=stores)
     shutil.rmtree(path)
     stores.purge([path.name])
-    return not_erased(cleared=stores.cleared(path.name))
+    return not_erased(kept=stores.found(path.name), cleared=stores.cleared(path.name))
 
 
 def test_pg_purge_removes_only_the_tenants_rows_of_the_run(
@@ -152,3 +156,264 @@ def test_pg_a_locked_row_is_not_waited_for_past_the_bound(
         holder.rollback()
 
     assert _counts(postgres_url, run_id, tenant) == [1, 1, 1]
+
+
+# ── lineage tables in the metadata database ─────────────────────────────────
+
+
+def _edge(run_id: UUID) -> LineageEdge:
+    return LineageEdge(
+        edge_id=f"e-{run_id}",
+        source={"kind": "run", "run_id": str(run_id)},
+        target={"kind": "asset", "asset_ref": f"model:{run_id}@1", "registry": "local"},
+        edge_type="consumed",
+        confidence="observed",
+        capsule_run_id=str(run_id),
+    )
+
+
+@pytest.fixture()
+def lineage(postgres_url: str) -> Iterator[PostgresLineageStore]:
+    """The lineage tables, in the database that holds the metadata; dropped afterwards."""
+    store = PostgresLineageStore(postgres_url)
+    yield store
+    store.close()
+    with psycopg.connect(postgres_url, autocommit=True) as admin:
+        admin.execute("DROP TABLE lineage_edges, lineage_nodes")
+
+
+def _grant_read(postgres_url: str) -> None:
+    with psycopg.connect(postgres_url, autocommit=True) as admin:
+        admin.execute("GRANT SELECT ON lineage_edges, lineage_nodes TO novafabric_app")
+
+
+def _lineage_runs(postgres_url: str) -> set[str]:
+    with psycopg.connect(postgres_url) as conn:
+        rows = conn.execute("SELECT capsule_run_id FROM lineage_edges").fetchall()
+    return {str(row[0]) for row in rows}
+
+
+def test_pg_lineage_in_the_metadata_database_is_named(
+    postgres_url: str,
+    app_dsn: str,
+    lineage: PostgresLineageStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No lineage setting names the database, so only the delete can see the tables."""
+    run_id, tenant = uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, run_id, tenant)
+    lineage.insert(_edge(run_id))
+    _grant_read(postgres_url)
+    monkeypatch.setenv(external.TENANT_ENV, str(tenant))
+
+    assert _purge(tmp_path, run_id) == [POSTGRES_LINEAGE]
+
+    assert _counts(postgres_url, run_id, tenant) == [0, 0, 0]
+    assert _lineage_runs(postgres_url) == {str(run_id)}
+
+
+def test_pg_lineage_of_other_runs_there_is_not_named(
+    postgres_url: str,
+    app_dsn: str,
+    lineage: PostgresLineageStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id, tenant = uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, run_id, tenant)
+    lineage.insert(_edge(uuid.uuid4()))
+    _grant_read(postgres_url)
+    monkeypatch.setenv(external.TENANT_ENV, str(tenant))
+
+    assert _purge(tmp_path, run_id) == []
+
+
+def test_pg_lineage_there_that_the_role_cannot_read_is_named(
+    postgres_url: str,
+    app_dsn: str,
+    lineage: PostgresLineageStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id, tenant = uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, run_id, tenant)
+    monkeypatch.setenv(external.TENANT_ENV, str(tenant))
+
+    assert _purge(tmp_path, run_id) == [POSTGRES_LINEAGE]
+
+
+def test_pg_the_opt_in_clears_lineage_in_the_same_database(
+    postgres_url: str,
+    app_dsn: str,
+    lineage: PostgresLineageStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id, other, tenant = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, run_id, tenant)
+    lineage.insert(_edge(run_id))
+    lineage.insert(_edge(other))
+    monkeypatch.setenv(external.TENANT_ENV, str(tenant))
+    monkeypatch.setenv("NOVA_DSN", postgres_url)
+    monkeypatch.setenv(external.SHARED_LINEAGE_ENV, "1")
+
+    assert _purge(tmp_path, run_id) == []
+
+    assert _counts(postgres_url, run_id, tenant) == [0, 0, 0]
+    assert _lineage_runs(postgres_url) == {str(other)}
+
+
+def _sql(postgres_url: str, statement: str, *params: str) -> None:
+    with psycopg.connect(postgres_url, autocommit=True) as admin:
+        admin.execute(statement, params)
+
+
+@pytest.mark.parametrize(
+    ("column", "payload"),
+    [
+        ("", None),
+        ("old-folder", None),
+        ("old-folder", "{ damaged"),
+    ],
+    ids=["no-recording-run", "payload-names-the-run", "unreadable-payload"],
+)
+def test_pg_an_edge_an_old_import_stored_there_is_named(
+    postgres_url: str,
+    app_dsn: str,
+    lineage: PostgresLineageStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    column: str,
+    payload: str | None,
+) -> None:
+    """The column has the capsule's folder name, or nothing; the record names the run."""
+    run_id, tenant = uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, run_id, tenant)
+    lineage.insert(_edge(run_id))
+    _sql(postgres_url, "UPDATE lineage_edges SET capsule_run_id = %s", column)
+    _sql(postgres_url, "UPDATE lineage_nodes SET first_seen_capsule_run_id = %s", column)
+    if payload is not None:
+        _sql(postgres_url, "UPDATE lineage_edges SET payload = %s", payload)
+    _grant_read(postgres_url)
+    monkeypatch.setenv(external.TENANT_ENV, str(tenant))
+
+    assert _purge(tmp_path, run_id) == [POSTGRES_LINEAGE]
+
+
+def test_pg_a_childs_edge_there_does_not_name_its_parent(
+    postgres_url: str,
+    app_dsn: str,
+    lineage: PostgresLineageStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent, child, tenant = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, parent, tenant)
+    lineage.insert(
+        LineageEdge(
+            edge_id=f"e-{child}",
+            source={"kind": "run", "run_id": str(child)},
+            target={"kind": "run", "run_id": str(parent)},
+            edge_type="replayed_from",
+            confidence="observed",
+            capsule_run_id=str(child),
+        )
+    )
+    _grant_read(postgres_url)
+    monkeypatch.setenv(external.TENANT_ENV, str(tenant))
+
+    assert _purge(tmp_path, parent) == []
+
+
+# ── server mode ─────────────────────────────────────────────────────────────
+
+
+def _server_delete(
+    app_dsn: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_id: UUID,
+    tenant: UUID,
+    *,
+    manifest_run: UUID | None = None,
+) -> dict[str, Any]:
+    """``DELETE /v0/capsules/{run_id}`` by a caller of *tenant*, on this metadata store."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.server import deps
+    from novafabric.server.app import create_app
+    from novafabric.server.auth import AuthContext, verify_token
+    from novafabric.server.config import ServerConfig
+    from novafabric.server.routes import capsules as capsule_routes
+
+    @dataclass
+    class _TenantAuth(AuthContext):
+        tenant_id: str | None = None
+
+    store = PostgresMetadataStore(dsn=app_dsn)
+    monkeypatch.setattr(capsule_routes, "get_metadata_store_dep", lambda: store)
+    capsules = tmp_path / "capsules"
+    (capsules / str(run_id)).mkdir(parents=True)
+    (capsules / str(run_id) / "capsule.yaml").write_text(f"run_id: {manifest_run or run_id}\n")
+    app = create_app(ServerConfig(db_path=str(tmp_path / "registry.db"), insecure_no_auth=True))
+    app.dependency_overrides[deps.get_capsule_dir] = lambda: capsules
+    app.dependency_overrides[verify_token] = lambda: _TenantAuth(
+        subject="admin@example.com", roles=["admin"], tenant_id=str(tenant)
+    )
+    with TestClient(app) as client:
+        response = client.delete(f"/v0/capsules/{run_id}")
+    assert response.status_code == 200, response.text
+    assert not (capsules / str(run_id)).exists()
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def test_pg_a_server_delete_removes_the_callers_metadata_rows(
+    postgres_url: str, app_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id, tenant, other = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, run_id, tenant)
+    _seed(postgres_url, run_id, other)
+
+    body = _server_delete(app_dsn, tmp_path, monkeypatch, run_id, tenant)
+
+    assert "not_erased" not in body
+    assert _counts(postgres_url, run_id, tenant) == [0, 0, 0]
+    assert _counts(postgres_url, run_id, other) == [1, 1, 1]
+
+
+def test_pg_a_server_delete_names_the_lineage_it_leaves(
+    postgres_url: str,
+    app_dsn: str,
+    lineage: PostgresLineageStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id, tenant = uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, run_id, tenant)
+    lineage.insert(_edge(run_id))
+    _grant_read(postgres_url)
+
+    body = _server_delete(app_dsn, tmp_path, monkeypatch, run_id, tenant)
+
+    assert body["not_erased"] == [POSTGRES_LINEAGE]
+    assert _counts(postgres_url, run_id, tenant) == [0, 0, 0]
+
+
+def test_pg_a_server_delete_looks_up_the_manifests_run_too(
+    postgres_url: str,
+    app_dsn: str,
+    lineage: PostgresLineageStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder, run_id, tenant = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    _seed(postgres_url, folder, tenant)
+    lineage.insert(_edge(run_id))
+    _grant_read(postgres_url)
+
+    body = _server_delete(app_dsn, tmp_path, monkeypatch, folder, tenant, manifest_run=run_id)
+
+    assert body["not_erased"] == [POSTGRES_METADATA, POSTGRES_LINEAGE]

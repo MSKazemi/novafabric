@@ -38,6 +38,7 @@ from novafabric._oneline import hidden_characters, question_text, spell_hidden
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import literal, safe
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._output import emit_json
 from novafabric.spec.models import AssetStatus
 from novafabric.spec.prompt_asset import PromptTemplate, variable_mismatch_warnings
 
@@ -377,6 +378,7 @@ def prompt_list_cmd(
         Optional[str],
         typer.Option("--status", "-s", help="Filter by lifecycle status."),
     ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Emit JSON instead of a table.")] = False,
 ) -> None:
     """List managed prompts, or all versions of one prompt.
 
@@ -391,10 +393,22 @@ def prompt_list_cmd(
         PromptNotFoundError,
         list_prompt_versions,
         list_prompts,
+        prompt_version_summaries,
     )
+
+    if as_json and prompt_id is not None:
+        try:
+            emit_json(json.dumps(prompt_version_summaries(prompt_id, status=status)))
+        except PromptNotFoundError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from None
+        return
 
     if prompt_id is None:
         summaries = list_prompts(status=status)
+        if as_json:
+            emit_json(json.dumps(summaries))
+            return
         if not summaries:
             console.print("No managed prompts registered.")
             return

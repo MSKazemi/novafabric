@@ -47,6 +47,35 @@ _KeyArg = Annotated[str, typer.Option("--key", "-k", help="Memory key to trace."
 # Namespacing belongs to whoever records the events, not to the reader.
 
 
+def events_of_text(text: str) -> tuple[list[MemoryOperationEvent], int]:
+    """The memory operations of *text*, and how many of its lines are not one."""
+    events: list[MemoryOperationEvent] = []
+    skipped = 0
+    for line in split_lines(text):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            raw = json.loads(line)
+            raw.pop("event_type", None)
+            events.append(MemoryOperationEvent.model_validate(raw))
+        except Exception:
+            skipped += 1
+    return events, skipped
+
+
+def memory_trace_record(key: str, searched: list[list[MemoryOperationEvent]]) -> dict[str, Any]:
+    """What ``nova memory trace -o json`` prints: *searched* holds each capsule's events."""
+    edges = [edge for events in searched for edge in edges_for_events(events)]
+    return {
+        "memory_key": key,
+        "writers": _dedupe(writers_of(edges, key)),
+        "readers": _dedupe(readers_of(edges, key)),
+        "capsules_searched": len(searched),
+        "capsules_with_memory_operations": sum(1 for events in searched if events),
+    }
+
+
 def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
     """Read memory operations from a capsule.
 
@@ -58,18 +87,7 @@ def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
     path = capsule / MEMORY_EVENTS_FILE
     if not path.is_file():
         return []
-    events: list[MemoryOperationEvent] = []
-    skipped = 0
-    for line in split_lines(path.read_text()):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            raw = json.loads(line)
-            raw.pop("event_type", None)
-            events.append(MemoryOperationEvent.model_validate(raw))
-        except Exception:
-            skipped += 1
+    events, skipped = events_of_text(path.read_text())
     if skipped:
         # stderr, not stdout: a warning interleaved into `-o json` output
         # makes the payload unparseable for the caller piping it.
@@ -86,28 +104,6 @@ def _require_capsule(capsule: Path, command: str) -> None:
         console.print(f"[red]error:[/red] not a capsule directory: {safe(capsule)}")
         raise typer.Exit(code=2)
     require_readable_capsule(capsule, command, code=2, records=(MEMORY_EVENTS_FILE,))
-
-
-def _gather(capsules: list[Path]) -> tuple[list[Any], dict[str, int]]:
-    """Load memory edges from every capsule, with the coverage that produced them.
-
-    Coverage travels with the answer because a blast radius is only as wide as
-    the capsules searched. A reader who cannot see that 3 of 50 capsules were
-    scanned will read a partial answer as a complete one — which is the failure
-    this command already had at a scope of one.
-    """
-    edges: list[Any] = []
-    with_operations = 0
-    for capsule in capsules:
-        _require_capsule(capsule, "nova memory trace")
-        events = _load_events(capsule)
-        if events:
-            with_operations += 1
-        edges.extend(edges_for_events(events))
-    return edges, {
-        "capsules_searched": len(capsules),
-        "capsules_with_memory_operations": with_operations,
-    }
 
 
 def _dedupe(run_ids: list[str]) -> list[str]:
@@ -191,25 +187,20 @@ def memory_trace(
     capsules were searched — a blast radius over 3 of 50 capsules is not the
     blast radius, and an answer whose coverage is unstated reads as complete.
     """
-    capsules = [capsule, *(also or [])]
-    edges, coverage = _gather(capsules)
-    writers = _dedupe(writers_of(edges, key))
-    readers = _dedupe(readers_of(edges, key))
+    # Coverage travels with the answer because a blast radius is only as wide as the
+    # capsules searched: 3 of 50 read as all would be a wrong answer.
+    found: list[list[MemoryOperationEvent]] = []
+    for searched_capsule in [capsule, *(also or [])]:
+        _require_capsule(searched_capsule, "nova memory trace")
+        found.append(_load_events(searched_capsule))
+    record = memory_trace_record(key, found)
 
     if output is MemoryOutputFormat.json:
-        emit_json(
-            json.dumps(
-                {
-                    "memory_key": key,
-                    "writers": writers,
-                    "readers": readers,
-                    **coverage,
-                }
-            )
-        )
+        emit_json(json.dumps(record))
         return
 
-    searched = coverage["capsules_searched"]
+    writers, readers = record["writers"], record["readers"]
+    searched = record["capsules_searched"]
     console.print(f"[bold]memory:{safe(key)}[/bold]")
     if not writers and not readers:
         console.print(
@@ -226,6 +217,6 @@ def memory_trace(
         console.print(f"    {safe(run_id)}")
     console.print(
         f"  searched {searched} capsule(s); "
-        f"{coverage['capsules_with_memory_operations']} carried memory operations",
+        f"{record['capsules_with_memory_operations']} carried memory operations",
         style="dim",
     )

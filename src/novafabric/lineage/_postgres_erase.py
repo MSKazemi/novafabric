@@ -53,6 +53,18 @@ WHERE (n.kind = 'run' AND n.ref = ANY(%s))
 OR (n.kind = 'artifact' AND EXISTS (
     SELECT 1 FROM unnest(%s::text[]) AS p(prefix) WHERE starts_with(n.ref, p.prefix)))
 """
+#: Like _TABLES_SQL, for reading: whether this role sees every row of each table.
+_READABLE_SQL = """
+SELECT c.relname, pg_table_is_visible(c.oid) AND has_table_privilege(c.oid, 'SELECT')
+AND NOT row_security_active(c.oid)
+FROM pg_class c WHERE c.relkind IN ('r', 'p', 'f') AND c.relname = ANY(%s)
+"""
+#: The runs that recorded an edge or introduced a node.
+_RECORDED_SQL = """
+SELECT capsule_run_id FROM lineage_edges WHERE capsule_run_id = ANY(%s)
+UNION SELECT first_seen_capsule_run_id FROM lineage_nodes
+WHERE first_seen_capsule_run_id = ANY(%s)
+"""
 
 
 @dataclass(frozen=True)
@@ -90,6 +102,29 @@ def forget_runs(
     return Erased(in_doubt, bool(found))
 
 
+def may_hold_runs(dsn: str, run_ids: list[str], *, statement_timeout_ms: int) -> set[str]:
+    """The runs whose lineage the database may hold. Reads only.
+
+    A run that recorded an edge or introduced a node, and one :func:`forget_runs` would
+    leave in doubt because of an edge at its node or its artifacts. All of them when the
+    database has an Apache AGE lineage graph, or lineage tables that this cannot read in
+    full.
+    """
+    import psycopg  # noqa: PLC0415 — an optional extra
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}")
+        tables = conn.execute(_READABLE_SQL, ([_EDGES, _NODES, _AGE_VERTICES],)).fetchall()
+        if not tables:
+            return set()
+        names = {name for name, _ in tables}
+        if names != {_EDGES, _NODES} or not all(readable for _, readable in tables):
+            return set(run_ids)
+        rows = conn.execute(_RECORDED_SQL, (run_ids, run_ids)).fetchall()
+        unclear = _unclear_edges(conn, run_ids)
+    return {str(row[0]) for row in rows} | unclear
+
+
 def _forget(conn: Any, run_ids: list[str]) -> set[str]:
     tables = conn.execute(_TABLES_SQL, ([_EDGES, _NODES, _AGE_VERTICES],)).fetchall()
     if not any(name in (_EDGES, _NODES) for name, _ in tables):
@@ -101,6 +136,11 @@ def _forget(conn: Any, run_ids: list[str]) -> set[str]:
     conn.execute(_UNSET_FIRST_SEEN_SQL, (run_ids,))
     if any(name == _AGE_VERTICES or not clearable for name, clearable in tables):
         return set(run_ids)
+    return _unclear_edges(conn, run_ids)
+
+
+def _unclear_edges(conn: Any, run_ids: list[str]) -> set[str]:
+    """The runs that an edge at their node or artifacts may be of, whoever it is stored for."""
     prefixes = {f"artifact:{run_id}:": run_id for run_id in run_ids}
     unclear: set[str] = set()
     for kind, ref, recorded_by, payload in conn.execute(

@@ -55,6 +55,7 @@ from novafabric.trust.novaseal import (
     unanchored_claims,
     verify_seal_dir,
 )
+from novafabric.trust.novaseal._quoted import FILE_NAME, SHA256_HEX, quoted
 from novafabric.trust.novaseal.envelope import SEAL_METADATA_KEY, extract_payload
 
 if TYPE_CHECKING:
@@ -283,13 +284,20 @@ class CapsuleVerification:
             claims.append(FILES_NOT_COVERED)
         return claims
 
-    def all_errors(self) -> list[str]:
-        """Every failure reason, NovaSeal's first, then binding, id and chains."""
+    def all_errors(self, *, quote_free_text: bool = True) -> list[str]:
+        """Every failure reason, NovaSeal's first, then binding, id and chains.
+
+        *quote_free_text* False leaves out the two values that are free text of
+        the capsule: the recorded tamper note and a ``log-entry.json`` id that is
+        not a SHA-256, for a caller that returns no capsule content."""
         errors = list(self.result.errors)
         errors.extend(self.binding.failure_reasons())
         if not self.capsule_id_ok:
+            claimed = self.log_entry_capsule_id
+            if not quote_free_text and not SHA256_HEX.fullmatch(str(claimed)):
+                claimed = "(not a SHA-256 digest)"
             errors.append(
-                f"log-entry.json capsule_id {self.log_entry_capsule_id} does not match "
+                f"log-entry.json capsule_id {claimed} does not match "
                 f"the signed payload ({self.derived_capsule_id})"
             )
         if self.chain_check is not None and not self.chain_check.ok:
@@ -298,18 +306,23 @@ class CapsuleVerification:
             errors.append(f"TSA certificate chain: {self.tsa_check.reason}")
         errors.extend(self.errors)
         if self.capture_tampered is not None:
-            errors.append(capture_tampered_error(self.capture_tampered))
+            errors.append(
+                capture_tampered_error(self.capture_tampered if quote_free_text else None)
+            )
         errors.extend(special_entry_errors(self.special_entries))
         if self.capture_incomplete:
             errors.append(incomplete_capsule_message("marker"))
         return errors
 
 
-def capture_tampered_error(summary: str) -> str:
-    """The verification error for a capsule whose capture recorded tampering."""
+def capture_tampered_error(summary: str | None) -> str:
+    """The verification error for a capsule whose capture recorded tampering.
+
+    *summary* is the recorded note; ``None`` leaves it out."""
+    note = "" if summary is None else f": {visible(summary)}"
     return (
-        "capture recorded tampering by the workload (metadata.capture_tampered: "
-        f"{visible(summary)}); the paths were never followed, but the evidence is incomplete"
+        f"capture recorded tampering by the workload (metadata.capture_tampered{note}); "
+        "the paths were never followed, but the evidence is incomplete"
     )
 
 
@@ -484,7 +497,9 @@ def _manifest_binding(
         return _ManifestBinding(
             present=True,
             name=carrier,
-            errors=(f"the seal names an unknown manifest file {carrier!r}",),
+            errors=(
+                f"the seal names an unknown manifest file {quoted(carrier, FILE_NAME)}",
+            ),
             handled=handled,
         )
     primary = carrier or next((n for n in MANIFEST_NAMES if checks[n].exists), None)

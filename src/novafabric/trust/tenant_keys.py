@@ -71,11 +71,12 @@ class TenantKeyHeldError(EnvelopeEncryptionError):
     what a hold forbids.
     """
 
-    def __init__(self, tenant: str, hold_ids: list[str]) -> None:
+    def __init__(self, tenant: str, hold_ids: list[str], problem: str = "") -> None:
         super().__init__(
             f"tenant {tenant!r} was not revoked: {len(hold_ids)} active legal hold(s) "
             f"({', '.join(hold_ids[:3])}). Its key would be deleted, and what it encrypts "
             "could not be read any more. Release the hold(s), then revoke the tenant."
+            + (f" Cannot be read: {problem}." if problem else "")
         )
         self.hold_ids = hold_ids
 
@@ -150,15 +151,28 @@ def is_tenant_revoked(kek_dir: Path, tenant: str) -> bool:
     return False
 
 
-def _active_hold_ids() -> list[str]:
-    """Holds of every registry; a tenant's objects name no registry, so each one counts."""
+def _active_holds() -> tuple[list[str], str]:
+    """Holds of every registry and binding; a tenant's objects name neither, so each counts.
+
+    With them, what is wrong with a binding that cannot be read.
+    """
     from novafabric._paths import default_capsule_dir  # noqa: PLC0415
-    from novafabric.retention.holds import (  # noqa: PLC0415 - trust stays importable alone
+    from novafabric.retention.binding_holds import (  # noqa: PLC0415 - trust stays importable alone
+        all_binding_holds,
+    )
+    from novafabric.retention.holds import (  # noqa: PLC0415
+        CORRUPT_HOLD_PREFIX,
         HoldLocations,
         active_hold_ids,
     )
 
-    return active_hold_ids(extra_roots=HoldLocations(default_capsule_dir()))
+    locations = HoldLocations(default_capsule_dir())
+    ids = active_hold_ids(extra_roots=locations)
+    bound = all_binding_holds(extra_roots=locations)
+    problem = "; ".join(
+        reason for hold, reason in bound.items() if hold.startswith(CORRUPT_HOLD_PREFIX)
+    )
+    return [*ids, *bound], problem
 
 
 def _record_revocation(kek_dir: Path, tenant: str, actor: str, *, has_key: bool) -> None:
@@ -204,8 +218,10 @@ def revoke_tenant_kek(kek_dir: Path, tenant: str, *, actor: str = "python-api") 
         raise ValueError(f"invalid tenant name {tenant!r}")
     key = kek_dir / f"{tenant}.kek"
     has_key = os.path.lexists(key)
-    if has_key and (holds := _active_hold_ids()):
-        raise TenantKeyHeldError(tenant, holds)
+    if has_key:
+        holds, problem = _active_holds()
+        if holds:
+            raise TenantKeyHeldError(tenant, holds, problem)
     tombstoned = tenant in revoked_tenants(kek_dir)
     if not tombstoned:
         path = kek_dir / REVOKED_TENANTS_FILE

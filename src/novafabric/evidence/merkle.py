@@ -85,20 +85,28 @@ def _capsule_files(capsule_dir: Path) -> list[str]:
     return sorted(listing.files, key=lambda rel: rel.split("/"))
 
 
-def _content_digest(capsule_dir: Path, rel: str, prefix: bytes) -> bytes:
+def _content_digest(
+    capsule_dir: Path, rel: str, prefix: bytes, check: Callable[[], None] | None = None
+) -> bytes:
     """``sha256(prefix || content)`` of capsule file *rel*, streamed, following no link."""
     digest = hashlib.sha256(prefix)
     with open_capsule_file(capsule_dir, rel, operation=_OPERATION) as handle:
         for chunk in iter(lambda: handle.read(_CHUNK), b""):
+            if check is not None:
+                check()
             digest.update(chunk)
     return digest.digest()
 
 
-def _file_leaf(capsule_dir: Path, rel: str, version: int) -> bytes:
+def _file_leaf(
+    capsule_dir: Path, rel: str, version: int, check: Callable[[], None] | None = None
+) -> bytes:
     """The *version* leaf of capsule file *rel* (same bytes as :func:`_leaf` / :func:`_leaf_v2`)."""
+    if check is not None:
+        check()  # also before an empty file, which has no chunk
     if version == 2:
-        return _leaf_v2_from_digest(rel, _content_digest(capsule_dir, rel, b""))
-    return _content_digest(capsule_dir, rel, b"\x00")
+        return _leaf_v2_from_digest(rel, _content_digest(capsule_dir, rel, b"", check))
+    return _content_digest(capsule_dir, rel, b"\x00", check)
 
 
 #: Root constructions, newest first. Verifiers accept any of them (ADR-0310).
@@ -130,6 +138,7 @@ def capsule_root(
     *,
     version: int = 2,
     exclude: Callable[[Path], bool] | None = None,
+    check: Callable[[], None] | None = None,
 ) -> str:
     """SHA-256 Merkle root over the files of *capsule_dir* (RFC 6962 tree shape).
 
@@ -143,7 +152,8 @@ def capsule_root(
       still verify.
 
     ``exclude`` drops files (e.g. annotation streams) before hashing; it is called
-    with ``capsule_dir / <relative path>``.
+    with ``capsule_dir / <relative path>``. ``check`` is called before each file and
+    each chunk, and may raise to stop.
 
     The capsule is walked without following any link and each file is opened with
     ``O_NOFOLLOW`` and read in bounded chunks. FIFOs, sockets and devices are left
@@ -164,7 +174,7 @@ def capsule_root(
         for rel in _capsule_files(capsule_dir)
         if exclude is None or not exclude(capsule_dir / rel)
     ]
-    leaves = [_file_leaf(capsule_dir, rel, version) for rel in files]
+    leaves = [_file_leaf(capsule_dir, rel, version, check) for rel in files]
     return "sha256:" + _merkle_root(leaves).hex()
 
 

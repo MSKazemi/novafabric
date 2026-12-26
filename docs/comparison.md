@@ -178,7 +178,7 @@ server is optional and exists for teams sharing capsules.
 **Does it capture my prompts and responses?** Yes, inside the capsule. When a Python
 workload's model calls are captured, the request messages and response text are written
 to `model-calls.jsonl` in your capsule, on your machine, after the built-in secret scan
-(35 API-key and token rules; PII masking is a separate opt-in). What is opt-in is sending
+(36 API-key and token rules; PII masking is a separate opt-in). What is opt-in is sending
 content anywhere else: `--emit-otel-genai` exports spans without content unless you
 also pass `--capture-content`.
 

@@ -58,6 +58,7 @@ every surfaced error.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -77,7 +78,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 from novafabric._dsn import connect_bounds, libpq_args
 from novafabric._oneline import printable
-from novafabric._safe_path import fsync_dir
+from novafabric._safe_path import file_is_there, fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
 from novafabric._stored_record import text_or_bytes
 from novafabric.backup._archive import open_set
@@ -118,8 +119,13 @@ from novafabric.backup.models import (
 )
 from novafabric.backup.verify import BackupVerifyError, read_manifest, verify_backup
 from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_directory
-from novafabric.pii.dek.store import DAMAGED_KEY_DOC
-from novafabric.retention.actions import bounded_names
+from novafabric.pii.dek.store import (
+    DAMAGED_KEY_DOC,
+    ErasureReceipt,
+    keep_unrecorded_erasures,
+    read_unrecorded_erasures,
+)
+from novafabric.retention.actions import RECEIPT_NOT_WRITTEN, bounded_names
 from novafabric.retention.derived import drop_index_rows
 from novafabric.retention.holds import (
     RETENTION_POLICY_FILENAME,
@@ -134,7 +140,11 @@ from novafabric.retention.holds import (
     read_holds_to_carry,
     unread_holds_line,
 )
-from novafabric.retention.models import PURGE_RESIDUE_REASON, shred_receipt_name
+from novafabric.retention.models import (
+    PURGE_RESIDUE_REASON,
+    RetentionActionRecord,
+    shred_receipt_name,
+)
 from novafabric.retention.worm_state import WormStateUnavailableError, read_worm_locks
 
 logger = logging.getLogger(__name__)
@@ -391,9 +401,14 @@ def restore_backup(
     skipped_keys = len(manifest.members) - len(restorable)
     # Read before anything is moved aside, which takes the live decision log with it.
     decision_log = decision_log_path or audit_log_path or default_audit_log_path()
-    erased = _erased_since(
-        set_path, manifest, [decision_log, *_aside_audit_logs(home)]
-    )
+    try:
+        aside_logs = _aside_audit_logs(home)
+    except OSError as exc:
+        raise RestoreError(
+            f"cannot list the target home ({exc}), where earlier restores moved audit logs. "
+            "Nothing was changed."
+        ) from exc
+    erased = _erased_since(set_path, manifest, [decision_log, *aside_logs])
     # The pg dump member is restored into the DATABASE, never into the home.
     pg_dump_member = next(
         (m for m in restorable if is_pg and m.path == _PG_DUMP_MEMBER), None
@@ -566,33 +581,18 @@ def restore_backup(
     # moved aside: the log restored over it never held those shreds. All are
     # replayed; replay is idempotent, so the union is safe and the only correct
     # choice (D4: shredded stays shredded).
-    decision_logs = [decision_log, *_aside_audit_logs(home)]
-    replayed = _ReplayedKeys()
-    steps.append(
-        _replay_crypto_shreds(
+    steps.extend(
+        _replay_destructions(
             home,
-            decision_logs,
-            capsule_dir=roots.get("capsule_dir"),
+            decision_log,
+            set_taken_at=(
+                manifest.created_at if any(m.path == DEK_DB for m in restorable) else None
+            ),
+            record_log=audit_log_path or default_audit_log_path(),
+            capsule_dir=capsule_dir,
             held_before=held_before,
-            replayed=replayed,
         )
     )
-    erasure_check = _check_recorded_erasures(
-        home,
-        decision_logs,
-        set_taken_at=(
-            manifest.created_at if any(m.path == DEK_DB for m in restorable) else None
-        ),
-        capsule_dir=capsule_dir,
-        held_before=held_before,
-        replayed=replayed,
-    )
-    if erasure_check is not None:
-        steps.append(erasure_check)
-    if replayed.keys:
-        steps.append(
-            _record_replayed_keys(replayed, home, audit_log_path or default_audit_log_path())
-        )
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
     steps.append(_ratchet_advance(home, audit_log_path or default_audit_log_path()))
@@ -1041,7 +1041,7 @@ def _erased_since(
     erased: set[str] = set()
     try:
         for log_path in decision_logs:
-            if log_path.is_file():
+            if file_is_there(log_path):
                 erased |= _purged_ids(log_path, manifest.created_at)
         with tempfile.TemporaryDirectory(prefix="nova-restore-log-") as tmp:
             for member in manifest.members:
@@ -1482,6 +1482,70 @@ def _record_replayed_keys(
     )
 
 
+#: What not to do about a replay that could not read something: it passes and helps nothing.
+_KEEP_THE_HOME = (
+    "Keep NOVAFABRIC_HOME and NOVAFABRIC_AUDIT_LOG_PATH as they are: a restore that names "
+    "another NOVAFABRIC_HOME can pass without reading this one, and leave the destroyed key "
+    "in place."
+)
+
+
+def _replay_destructions(
+    home: Path,
+    decision_log: Path,
+    *,
+    set_taken_at: Optional[str],
+    record_log: Path,
+    capsule_dir: Optional[Path] = None,
+    held_before: Sequence[str] = (),
+) -> list[RestoreStepResult]:
+    """Destroy again what was destroyed, check the recorded erasures, record what was done.
+
+    The files are restored by now. An error has to be a failed step in the report: left to
+    propagate, it ends the command like a bucket that cannot be reached, with advice to name
+    another home, and that restore passes with the key back.
+    """
+    steps: list[RestoreStepResult] = []
+    replayed = _ReplayedKeys()
+    try:
+        decision_logs = [decision_log, *_aside_audit_logs(home)]
+        steps.append(
+            _replay_crypto_shreds(
+                home,
+                decision_logs,
+                capsule_dir=capsule_dir,
+                held_before=held_before,
+                replayed=replayed,
+            )
+        )
+        check = _check_recorded_erasures(
+            home,
+            decision_logs,
+            set_taken_at=set_taken_at,
+            capsule_dir=capsule_dir,
+            held_before=held_before,
+            replayed=replayed,
+        )
+        if check is not None:
+            steps.append(check)
+    except (OSError, RuntimeError, sqlite3.Error, SealedCapsuleError) as exc:
+        steps.append(
+            RestoreStepResult(
+                name="erasure-record-check" if steps else "crypto-shred-replay",
+                ok=False,
+                detail=(
+                    f"the replay stopped at an error ({type(exc).__name__}: {exc}). Not every "
+                    "destroyed key was checked, so one may be back — restore failed. Do not use "
+                    "the restored home. Fix what the error names (permissions, storage that is "
+                    f"not mounted) and restore again. {_KEEP_THE_HOME}"
+                ),
+            )
+        )
+    if replayed.keys:
+        steps.append(_record_replayed_keys(replayed, home, record_log))
+    return steps
+
+
 def _replay_crypto_shreds(
     home: Path,
     decision_log_paths: Path | list[Path],
@@ -1489,6 +1553,56 @@ def _replay_crypto_shreds(
     capsule_dir: Optional[Path] = None,
     held_before: Sequence[str] = (),
     replayed: Optional[_ReplayedKeys] = None,
+) -> RestoreStepResult:
+    """:func:`_replay_shred_evidence`, failed when a key store could not be read.
+
+    Such a store may hold the only proof that a key of the restored store was destroyed
+    (:func:`_read_shred_notes`). The step fails while the restored store may hold a key;
+    what the logs and the other stores prove is replayed all the same.
+    """
+    notes, damaged_notes, unread = _read_shred_notes(home)
+    step = _replay_shred_evidence(
+        home,
+        decision_log_paths,
+        notes,
+        damaged_notes,
+        capsule_dir=capsule_dir,
+        held_before=held_before,
+        replayed=replayed,
+    )
+    if not unread:
+        return step
+    named = "; ".join(f"{db} cannot be read" for db in unread)
+    detail = (
+        f"{step.detail}; {named}, so a shred that only such a file holds as not yet on record "
+        "was not replayed"
+    )
+    if not _has_keys(home / DEK_DB):
+        return RestoreStepResult(name=step.name, ok=step.ok, detail=detail)
+    return RestoreStepResult(
+        name=step.name,
+        ok=False,
+        detail=(
+            f"{detail}, and a destroyed key may be back — restore failed. Fix the access "
+            "(permissions, storage that is not mounted) or stop the process that holds the "
+            "file, then restore again. If a file cannot be recovered, check in the restored "
+            "home every subject that was shredded (`nova pii erase <subject> "
+            "--retention-months 0` with NOVAFABRIC_HOME set to it), then move it aside "
+            "yourself, under another name, and restore again. "
+            f"{_KEEP_THE_HOME}"
+        ),
+    )
+
+
+def _replay_shred_evidence(
+    home: Path,
+    decision_log_paths: Path | list[Path],
+    notes: dict[str, _ShredNote],
+    damaged_notes: dict[str, list[Path]],
+    *,
+    capsule_dir: Optional[Path],
+    held_before: Sequence[str],
+    replayed: Optional[_ReplayedKeys],
 ) -> RestoreStepResult:
     """Re-apply every applied CRYPTO_SHRED from the retention decision log(s) (D4).
 
@@ -1517,6 +1631,9 @@ def _replay_crypto_shreds(
       an ``already_shredded`` record: when one sweep shreds a subject with several
       capsules, the later ones name the receipt of the first. It counts as a repeat when
       a shred record in these logs owns that receipt; that record is replayed itself.
+      Without one, the receipt is taken when it lists the record's capsule
+      (:func:`_sibling_receipt`) and names a key of the restored store by its fingerprint.
+      So a set taken after the shred, which holds no such key, fails the step.
     * **The key must be one the shred destroyed**: the receipt carries its fingerprint, or
       it was made before the time in the receipt. A subject captured again has a new key,
       which is kept. A key made between that time and the later one in the record may be
@@ -1529,6 +1646,11 @@ def _replay_crypto_shreds(
       fingerprint (logged before fingerprints were recorded, or a repeat of an
       earlier erasure) cannot be matched to a key here: it is counted in the detail
       and judged by :func:`_check_recorded_erasures`, the next step.
+    * **A shred that is not on record yet** is in the key store, committed with the
+      deletion of the key (:func:`_read_shred_notes`): a sweep was cut off, or could not
+      write its receipt. The key with the fingerprint in a note is destroyed, and no other,
+      whatever a receipt file says; a logged record with no receipt takes the note's. The
+      notes are kept in the restored store, so that its next sweep records them.
     * **Legal holds win** (ADR-0031, ADR-0134 D4, as in ``DEKStore.erase_subject``).
       With any active hold — in the deployment's hold store or in the restored
       home's ``registries/`` — no resurrected DEK is destroyed, and the step
@@ -1579,14 +1701,16 @@ def _replay_crypto_shreds(
             ),
         )
     if records is None:
-        return RestoreStepResult(
-            name=name,
-            ok=True,
-            detail=(
-                "no retention decision log at "
-                f"{', '.join(str(p) for p in paths)} — nothing to replay"
-            ),
-        )
+        if not notes and not damaged_notes:
+            return RestoreStepResult(
+                name=name,
+                ok=True,
+                detail=(
+                    "no retention decision log at "
+                    f"{', '.join(str(p) for p in paths)} — nothing to replay"
+                ),
+            )
+        records = []
     erasure_note = ""
     if fingerprints or unfingerprinted:
         erasure_note = f"; {len(fingerprints)} erasure fingerprint(s)"
@@ -1596,7 +1720,7 @@ def _replay_crypto_shreds(
                 "(logged before fingerprints were recorded, or a repeat of an earlier "
                 "erasure) and cannot be matched to a key"
             )
-    if not records and not fingerprints:
+    if not records and not fingerprints and not notes and not damaged_notes:
         return RestoreStepResult(
             name=name,
             ok=True,
@@ -1604,7 +1728,21 @@ def _replay_crypto_shreds(
         )
 
     dek_db = home / "dek.db"
-    if not dek_db.exists():
+    try:
+        store_there = file_is_there(dek_db)
+    except OSError as exc:
+        # Stop here: SQLite would make an empty store behind a link that does not resolve.
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"{len(records)} applied crypto-shred record(s){erasure_note}; DEK store "
+                f"{dek_db} cannot be read ({exc.strerror}), so nothing was re-shredded and a "
+                "destroyed key may be back — restore failed. Fix the access, then restore "
+                f"again. {_KEEP_THE_HOME}"
+            ),
+        )
+    if not store_there:
         return RestoreStepResult(
             name=name,
             ok=True,
@@ -1637,13 +1775,22 @@ def _replay_crypto_shreds(
     found_gone: list[tuple[str, object, str]] = []
     unclear: dict[str, str] = {}
     unresolved: list[str] = []
+    #: Records that name a readable receipt which does not prove the shred of their capsule.
+    uncovered: list[str] = []
     #: Items whose receipt, from the present home, names no key of the restored store.
     unnamed: list[str] = []
+    #: Items whose receipt is of another capsule's shred and names no key of the store.
+    unproven: list[str] = []
     #: ``(subject_id, fingerprint)`` of the keys that this replay destroyed.
     gone: set[tuple[str, str]] = set()
     held: list[str] = []
     destroy_errors: list[str] = []
-    hold_ids: Optional[list[str]] = None
+    held_by: dict[str, None] = {}  # every hold that stopped a record, not only the last one's
+    held_subjects: set[object] = set()
+    record_ids = {str(record.get("record_id")) for record in records}
+    problem = _keep_shred_notes(dek_db, notes, record_ids)  # before any key is judged
+    if problem is not None:
+        destroy_errors.append(problem)
     for record in records:
         if record.get("reason") == "no_dek":
             noop += 1  # nothing was ever shredded for this record
@@ -1658,11 +1805,26 @@ def _replay_crypto_shreds(
                 )
                 continue
         receipt = _shred_receipt(record, home)
+        note = notes.get(str(record.get("record_id")))
+        if receipt is None and note is not None:
+            receipt = note.receipt
+        # Nothing ties another file to this record, so it is taken only if it names the key.
         moved = receipt is None
+        sibling = False
         if moved:
-            receipt = _receipt_of_a_moved_home(record, home, owners)
+            receipt = _sibling_receipt(record, home)
+            sibling = receipt is not None
+            receipt = receipt or _receipt_of_a_moved_home(record, home, owners)
         if receipt is None:
-            unresolved.append(str(record.get("record_id") or record.get("item_id")))
+            ref = record.get("erasure_receipt_ref")
+            readable = (
+                _own_receipt_ref(record) is None
+                and isinstance(ref, str)
+                and _read_receipt(Path(ref), home) is not None
+            )
+            (uncovered if readable else unresolved).append(
+                str(record.get("record_id") or record.get("item_id"))
+            )
             continue
         subject_id = str(receipt["subject_id"])
         subject_of[str(record.get("record_id"))] = subject_id
@@ -1681,7 +1843,7 @@ def _replay_crypto_shreds(
             if key is None
             else _carries_fingerprint(receipt, key[0])
         ):
-            unnamed.append(str(record.get("item_id")))
+            (unproven if sibling else unnamed).append(str(record.get("item_id")))
             if key is not None:
                 replayed.kept(
                     subject_id, key[0], "cannot_be_told", str(record.get("item_id")),
@@ -1701,10 +1863,11 @@ def _replay_crypto_shreds(
                 newer[subject_id] = (key[0], key[1], item_id, record_id)
                 replayed.kept(subject_id, key[0], "newer_key", item_id, record_id=record_id)
                 continue
-            if hold_ids is None:
-                hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
+            hold_ids = _holds_binding_replay(home, capsule_dir, held_before, dek_db, subject_id)
             if hold_ids:
                 held.append(item_id)
+                held_by.update(dict.fromkeys(hold_ids))
+                held_subjects.add(subject_id)
                 replayed.kept(
                     subject_id, key[0], "legal_hold_active", item_id,
                     record_id=record_id, hold_ids=hold_ids,
@@ -1726,8 +1889,14 @@ def _replay_crypto_shreds(
         else:
             absent += 1
 
-    erased_again = 0
-    if fingerprints:
+    erased_again = noted_again = 0
+    #: Fingerprint to record id of every note. Its key is destroyed also when the record is
+    #: logged: the receipt file read for that record may be of something else.
+    noted = {
+        str(note.receipt["dek_fingerprint"]): record_id for record_id, note in notes.items()
+    }
+    wanted = fingerprints | noted.keys()
+    if wanted:
         try:
             stored = _dek_rows(dek_db)
         except sqlite3.Error:
@@ -1736,18 +1905,19 @@ def _replay_crypto_shreds(
                 ok=False,
                 detail=(
                     f"DEK store {dek_db} cannot be read to match "
-                    f"{len(fingerprints)} erasure fingerprint(s) — erasure preservation "
+                    f"{len(wanted)} erasure fingerprint(s) — erasure preservation "
                     "cannot be proven, restore failed"
                 ),
             )
-        for name_in_store, dek_hex, fingerprint in _subjects_with_fingerprints(
-            stored, fingerprints
-        ):
-            erasure = f"erasure {fingerprint[:19]}"
-            if hold_ids is None:
-                hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
+        for name_in_store, dek_hex, fingerprint in _subjects_with_fingerprints(stored, wanted):
+            logged = fingerprint in fingerprints
+            erasure = f"erasure {fingerprint[:19]}" if logged else f"shred {noted[fingerprint]}"
+            if not logged and name_in_store in held_subjects:
+                continue  # its record was stopped by the hold, and is named
+            hold_ids = _holds_binding_replay(home, capsule_dir, held_before, dek_db, name_in_store)
             if hold_ids:
                 held.append(erasure)
+                held_by.update(dict.fromkeys(hold_ids))
                 replayed.kept(
                     name_in_store, dek_hex, "legal_hold_active", erasure, hold_ids=hold_ids
                 )
@@ -1757,14 +1927,17 @@ def _replay_crypto_shreds(
             if error is not None:
                 destroy_errors.append(f"{erasure}: {error}")
                 continue
-            erased_again += 1
+            if logged:
+                erased_again += 1
+            else:
+                noted_again += 1
             if isinstance(name_in_store, str):
                 newer.pop(name_in_store, None)
                 unclear.pop(name_in_store, None)
         damaged = sum(not isinstance(dek_hex, str) for _, dek_hex, _ in stored)
         if damaged:
             destroy_errors.append(_unreadable_keys(damaged))
-    if len(records) > noop:  # by their names: one that cannot be read may be any of them
+    if len(records) > noop or noted:  # by their names: an unreadable one may be any of them
         try:
             nameless = sum(not isinstance(name, str) for name, _, _ in _dek_rows(dek_db))
         except sqlite3.Error:
@@ -1794,6 +1967,11 @@ def _replay_crypto_shreds(
     )
     if repeats:
         detail += f"; {repeats} further record(s) of the same shred"
+    if noted_again:
+        detail += (
+            f"; {noted_again} DEK(s) of shred(s) not yet on record destroyed again (the next "
+            "`nova retention apply` on the restored home records them)"
+        )
     kept_newer = newer.keys() - unclear.keys() - denied.keys()
     if kept_newer:
         detail += f"; {len(kept_newer)} newer key(s) kept, made after the shred"
@@ -1820,11 +1998,27 @@ def _replay_crypto_shreds(
             ok=False,
             detail=(
                 f"{detail}; {len(held)} resurrected DEK(s) left in place for item(s) "
-                f"{', '.join(held)}: legal hold(s) {', '.join(hold_ids or [])} active, "
+                f"{', '.join(held)}: legal hold(s) {', '.join(held_by)} active, "
                 "and a hold forbids destroying keys — a key the log records as destroyed "
                 "exists again, "
                 "restore failed. Release the hold (or establish that it does not cover "
                 "these subjects) and restore again."
+            ),
+        )
+    torn = {key: dbs for key, dbs in damaged_notes.items() if key not in notes}
+    if torn and _has_keys(dek_db):
+        stores = dict.fromkeys(str(db) for dbs in torn.values() for db in dbs)
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"{detail}; {len(torn)} note(s) of a shred that is not on record cannot be read "
+                f"({bounded_names([printable(key) for key in torn])}), in table "
+                f"unrecorded_erasures of {', '.join(stores)}. Each was written when a key was "
+                "destroyed and nothing shows which, so it may exist again, restore failed. "
+                "Find the subject in your own records, run `nova pii erase <subject> "
+                "--retention-months 0` with NOVAFABRIC_HOME set to the restored home, then "
+                "delete the row from that table"
             ),
         )
     if unclear:
@@ -1855,8 +2049,8 @@ def _replay_crypto_shreds(
                 f"you have decided about the key. See {UNCLEAR_KEY_DOC}"
             ),
         )
-    if unresolved or unnamed:
-        why = []
+    if unresolved or unnamed or unproven or uncovered:
+        why, remedy = [], ""
         if unresolved:
             why.append(
                 f"{len(unresolved)} record(s) unresolvable "
@@ -1867,15 +2061,62 @@ def _replay_crypto_shreds(
                 f"the receipt read from the present home does not name a key of the restored "
                 f"store for item(s) {', '.join(unnamed)}"
             )
+        if unresolved or unnamed:
+            remedy += (
+                "If the deployment home was moved, set NOVAFABRIC_HOME to the home that the "
+                "deployment uses now (one that no one else can write to) and restore again. Or "
+                "copy the receipts from the evidence/erasure/ of the home that ran the sweep, "
+                "and from no other, into "
+                f"{home / 'evidence' / 'erasure'} and restore again. "
+            )
+        not_written = sum(
+            str(record.get("reason")).startswith(RECEIPT_NOT_WRITTEN)
+            and str(record.get("record_id") or record.get("item_id")) in unresolved
+            for record in records
+        )
+        if not_written:
+            remedy += (
+                f"{not_written} of the records are of a sweep that could not write its receipt: "
+                "there may be no file to copy, but the key store (dek.db) of the home that ran "
+                "the sweep holds it until a later sweep has written it, so NOVAFABRIC_HOME "
+                "must name that home. "
+            )
+        if unproven:
+            why.append(
+                f"the receipt that item(s) {', '.join(dict.fromkeys(unproven))} name is of the "
+                "shred of another "
+                "capsule, the logs hold no record of that shred, and it names no key of the "
+                "restored store by its fingerprint: it may be of another deployment or subject, "
+                "or this is a set taken after that shred, which holds no such key"
+            )
+            remedy += (
+                "Every restore that reads this log fails the same way. With NOVAFABRIC_HOME set "
+                "to the restored home (and NOVA_PII_PEPPER, if the capture used one), `nova pii "
+                "status <capsule>` says whether it holds a key for the subject of the capsule. "
+                "If it holds none, there is nothing to destroy. If it holds one, find out before "
+                "you use the home when that shred ran: a key from a set taken after it "
+                "(created_at in manifest.json) is in use, so keep it; otherwise destroy it with "
+                "`nova pii erase <subject> --retention-months 0`, taking the subject from the "
+                "capsule or your own records, not from the receipt. "
+            )
+        if uncovered:
+            why.append(
+                f"{len(uncovered)} record(s) unresolvable (the erasure receipt that they name "
+                f"can be read but does not prove the shred of their capsule: "
+                f"{', '.join(uncovered)})"
+            )
+            remedy += (
+                "Check which subject that receipt names: one written by v0.122.0 or earlier "
+                "lists the first capsule only. If it is the subject of those capsules, erase it "
+                "in the restored home. "
+            )
         return RestoreStepResult(
             name=name,
             ok=False,
             detail=(
                 f"{detail}; {'; '.join(why)} — shred preservation cannot be proven, restore "
                 f"failed. The restored home {home} may still hold the key(s): do not use it. "
-                "If the deployment home was moved, copy the receipts from the evidence/erasure/ "
-                "of the home that ran the sweep, and from no other, into "
-                f"{home / 'evidence' / 'erasure'} and restore again. See {MISSING_RECEIPT_DOC}"
+                f"{remedy}See {MISSING_RECEIPT_DOC}"
             ),
         )
     return RestoreStepResult(name=name, ok=True, detail=detail)
@@ -1924,12 +2165,12 @@ def _check_recorded_erasures(
 
     name = "erasure-record-check"
     dek_db = home / DEK_DB
-    if not dek_db.exists():
+    if not file_is_there(dek_db):
         return None
     entries: dict[str, dict[str, object]] = {}
     for log_path in decision_logs:
         # A log that does not verify proves nothing; the replay step fails on it.
-        if log_path.is_file() and not _audit_chain_errors(log_path):
+        if file_is_there(log_path) and not _audit_chain_errors(log_path):
             entries.update(_completed_erasure_entries(log_path))
     try:
         rows, damaged_rows = _queue_erasures(home)
@@ -1937,12 +2178,15 @@ def _check_recorded_erasures(
             return None
         stored = _dek_rows(dek_db)
     except (sqlite3.Error, OSError) as exc:
+        at = getattr(exc, "filename", None)
         return RestoreStepResult(
             name=name,
             ok=False,
             detail=(
-                f"the erasure queue or the DEK store cannot be read ({type(exc).__name__}), "
-                "so keys erased since the set was taken cannot be told apart — restore failed"
+                f"the erasure queue or the DEK store cannot be read ({type(exc).__name__}"
+                f"{f' at {at}' if at else ''}), so keys erased since the set was taken cannot "
+                f"be told apart — restore failed. Fix the access and restore again. "
+                f"{_KEEP_THE_HOME}"
             ),
         )
 
@@ -1970,7 +2214,7 @@ def _check_recorded_erasures(
     held_subjects: set[str] = set()
     errors: list[str] = []
     returned: list[str] = []
-    hold_ids: list[str] = []
+    held_by: dict[str, None] = {}  # every hold that stopped a request, not only the last one's
     for row in sorted(rows, key=lambda r: r.request_id not in proven):
         created = keys.get(row.subject_id)
         if created is None:
@@ -1985,10 +2229,11 @@ def _check_recorded_erasures(
             returned.append(row.request_id)
             replayed.kept(subject, dek_hex, "not_proven", request, request_id=request)
             continue
-        hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
+        hold_ids = _holds_binding_replay(home, capsule_dir, held_before, dek_db, row.subject_id)
         if hold_ids:
             held.append(row.request_id)
             held_subjects.add(row.subject_id)
+            held_by.update(dict.fromkeys(hold_ids))
             replayed.kept(
                 subject, dek_hex, "legal_hold_active", request,
                 request_id=request, hold_ids=hold_ids,
@@ -2027,7 +2272,7 @@ def _check_recorded_erasures(
     if held:
         problems.append(
             f"the DEK(s) of erasure request(s) {', '.join(held)} exist again and were left "
-            f"in place: legal hold(s) {', '.join(hold_ids)} active, and a hold forbids "
+            f"in place: legal hold(s) {', '.join(held_by)} active, and a hold forbids "
             "destroying keys. Release the hold and restore again"
         )
     if errors:
@@ -2082,10 +2327,15 @@ def _queue_erasures(home: Path) -> tuple[list[_QueueErasure], list[UnreadableEra
     found: dict[str, _QueueErasure] = {}
     finished: set[Optional[str]] = set()
     damaged: list[UnreadableErasureRequest] = []
-    queues = [(root / ERASURE_QUEUE_DB).resolve() for root in (home, nova_home())]
-    for db in dict.fromkeys(queues):
-        if not db.exists():
+    queues: dict[str, Path] = {}
+    for root in (home, nova_home()):
+        db = root / ERASURE_QUEUE_DB
+        if not file_is_there(db):  # asked before a link is followed
             continue
+        if db.stat().st_size == 0:  # as for the key store: it has its table from the start
+            raise OSError(errno.EINVAL, "the erasure queue is an empty file", str(db))
+        queues.setdefault(os.path.realpath(db), db)
+    for db in queues.values():
         for row in read_database(db, lambda conn: list(all_rows(conn))):
             if not isinstance(row, ErasureRequestRecord):
                 damaged.append(row)
@@ -3280,7 +3530,7 @@ def _read_shred_records(decision_log_path: Path) -> Optional[list[dict[str, obje
 
     Returns None when no log exists; otherwise the (possibly empty) list.
     """
-    if not decision_log_path.is_file():
+    if not file_is_there(decision_log_path):
         return None
     records: list[dict[str, object]] = []
     for entry in _iter_log_entries(decision_log_path):
@@ -3296,9 +3546,119 @@ def _read_shred_records(decision_log_path: Path) -> Optional[list[dict[str, obje
     return records
 
 
+@dataclass(frozen=True)
+class _ShredNote:
+    """A shred that a key store holds as not yet on record."""
+
+    row: tuple[str, bytes, bytes]
+    receipt: dict[str, object]
+    #: Of the home being restored: its store, or one that a restore moved aside.
+    own: bool
+
+
+def _read_shred_notes(
+    home: Path,
+) -> tuple[dict[str, _ShredNote], dict[str, list[Path]], list[Path]]:
+    """The notes of shreds that are not on record, by record id.
+
+    A sweep commits one with the deletion of the key, and drops it when the receipt and
+    the audit entry are written (:meth:`DEKStore.unrecorded_erasures`), so it proves which
+    key is gone. Read from the restored store, from those that restores moved aside, and
+    from the deployment's present home. Also returned: the stores of each note that
+    cannot be read, by record id, and the stores that cannot be read at all.
+    """
+    from novafabric._paths import nova_home  # noqa: PLC0415
+
+    stores: dict[str, tuple[Path, bool]] = {}
+    unread: list[Path] = []
+    for root, own in ((home, True), (nova_home(), False)):
+        # The directories, not the files in them: a file that cannot be seen is to be named.
+        try:
+            asides = _aside_dirs(root)
+        except OSError:
+            asides = []
+            unread.append(root)  # a moved-aside store in it would be passed over
+        for db in (root / DEK_DB, *(aside / DEK_DB for aside in asides)):
+            stores.setdefault(os.path.realpath(db), (db, own))  # no error on a link loop
+    notes: dict[str, _ShredNote] = {}
+    damaged: dict[str, list[Path]] = {}
+    for db, own in stores.values():
+        try:
+            rows = read_unrecorded_erasures(db)
+        except (sqlite3.Error, OSError):
+            unread.append(db)
+            continue
+        for row in rows:
+            record_id, receipt_json, record_json = row
+            try:
+                record = RetentionActionRecord.model_validate_json(record_json)
+                receipt = ErasureReceipt.model_validate_json(receipt_json)
+            except ValueError:  # its text is not shown: it can name the subject
+                damaged.setdefault(record_id, []).append(db)
+                continue
+            if record.record_id != record_id or receipt.dek_fingerprint is None:
+                damaged.setdefault(record_id, []).append(db)
+                continue
+            notes.setdefault(record_id, _ShredNote(row, receipt.model_dump(mode="json"), own))
+    return notes, damaged, list(dict.fromkeys(unread))
+
+
+def _keep_shred_notes(
+    dek_db: Path, notes: dict[str, _ShredNote], record_ids: set[str]
+) -> Optional[str]:
+    """Put into the restored store the notes that are of it, or say why that failed.
+
+    The set's store is older than the shreds. Without the note no sweep would record them,
+    and a later restore would not know of them. A note of the present home is taken only
+    for a record or a key of the restored data: that home may be another deployment's.
+    """
+    if not notes:
+        return None
+    try:
+        held = {_fingerprint_of(dek_hex) for _, dek_hex, _ in _dek_rows(dek_db)}
+        keep_unrecorded_erasures(
+            dek_db,
+            [
+                note.row
+                for record_id, note in notes.items()
+                if note.own or record_id in record_ids or note.receipt["dek_fingerprint"] in held
+            ],
+        )
+    except (sqlite3.Error, OSError, SealedCapsuleError) as exc:
+        return f"the note of a shred is not kept in {dek_db} ({type(exc).__name__})"
+    return None
+
+
+def _has_keys(dek_db: Path) -> bool:
+    """Whether the store holds a key; one that cannot be read may. Makes no database."""
+    try:
+        return file_is_there(dek_db) and bool(_dek_rows(dek_db))
+    except (sqlite3.Error, OSError):
+        return True
+
+
+def _aside_dirs(root: Path) -> list[Path]:
+    """The ``.pre-restore-…/`` directories in *root*; none when it is not there.
+
+    Not ``Path.glob``, which answers with nothing for a directory that it cannot list.
+
+    Raises:
+        OSError: *root* cannot be listed.
+    """
+    try:
+        names = os.listdir(root)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [root / name for name in sorted(names) if name.startswith(_PRE_RESTORE_PREFIX)]
+
+
 def _aside_audit_logs(home: Path) -> list[Path]:
-    """The audit log each ``--force`` restore into *home* moved aside (replay is a union)."""
-    return sorted(home.glob(f"{_PRE_RESTORE_PREFIX}*/external/audit/audit.jsonl"))
+    """Where each ``--force`` restore into *home* left an audit log (replay is a union).
+
+    Not only those that are there: whether one is, is for its reader to find out, and an
+    error if that cannot be told.
+    """
+    return [aside / "external" / "audit" / "audit.jsonl" for aside in _aside_dirs(home)]
 
 
 def _iter_log_entries(log_path: Path) -> Iterator[Optional[dict[str, object]]]:
@@ -3407,10 +3767,59 @@ def _audit_chain_errors(log_path: Path) -> list[str]:
 
 
 def _holds_binding_replay(
-    home: Path, capsule_dir: Optional[Path], held_before: Sequence[str]
+    home: Path,
+    capsule_dir: Optional[Path],
+    held_before: Sequence[str],
+    dek_db: Path,
+    subject_id: object,
 ) -> list[str]:
-    """Holds in force before the restore moved anything, plus those in force now."""
-    return list(dict.fromkeys([*held_before, *_active_hold_ids(home, capsule_dir)]))
+    """Holds in force before the restore moved anything, plus those in force now.
+
+    With them the holds that retention bindings place on the capsules of *subject_id*.
+    """
+    return list(
+        dict.fromkeys(
+            [
+                *held_before,
+                *_active_hold_ids(home, capsule_dir),
+                *_binding_hold_ids(home, capsule_dir, dek_db, subject_id),
+            ]
+        )
+    )
+
+
+def _binding_hold_ids(
+    home: Path, capsule_dir: Optional[Path], dek_db: Path, subject_id: object
+) -> list[str]:
+    from novafabric._paths import capsule_dir_for_home  # noqa: PLC0415
+    from novafabric.retention.binding_holds import (  # noqa: PLC0415
+        all_binding_holds,
+        holds_on_subject,
+    )
+
+    roots = [home / REGISTRIES_DIR]
+    stores = capsule_stores(home, capsule_dir)
+    for store in stores:
+        roots.extend(capsule_base_holds_roots(store))
+    # The restored store must be there; the other trees of a home need not.
+    required = [capsule_dir_for_home(home)]
+    if capsule_dir is not None:
+        required.append(capsule_dir)
+    try:
+        if not isinstance(subject_id, str):  # a damaged name: it may be any subject
+            return list(all_binding_holds(extra_roots=roots))
+        known = [name for name, _, _ in _dek_rows(dek_db) if isinstance(name, str)]
+        return list(
+            holds_on_subject(
+                subject_id,
+                extra_roots=roots,
+                known_subjects=known,
+                stores=required,
+                other_stores=stores,
+            )
+        )
+    except (OSError, sqlite3.Error) as exc:
+        return [f"__unreadable__:{exc.__class__.__name__}"]
 
 
 def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str]:
@@ -3459,10 +3868,12 @@ def _shreds_repeated_by(
     """Record ids of the shreds in *owners* whose receipt *record* names; each is replayed itself.
 
     By the same path: a sweep that shreds a subject over several capsules logs one path for
-    all of them. Another path counts only for a receipt named after the owner's record
-    (:func:`shred_receipt_name`), as a late receipt is, and only when both receipts say the
-    same. A capsule's name can be in two deployments, so the receipt of that name at another
-    path can be of another shred.
+    all of them. Another path, as a sweep logs it after the home was moved, counts only when
+    both receipts say the same, and for a receipt that is named after the owner's record
+    (:func:`shred_receipt_name`), as a late receipt is, or that lists the capsule of
+    *record* too and was written with the owner's shred (:func:`_written_with`). A capsule's
+    name can be in two deployments, so the receipt of that name at another path can be of
+    another shred.
     """
     ref = record.get("erasure_receipt_ref")
     if not isinstance(ref, str):
@@ -3471,14 +3882,16 @@ def _shreds_repeated_by(
     for owner in owners.get(Path(ref).name, []):
         record_id = str(owner.get("record_id"))
         if owner.get("erasure_receipt_ref") != ref:
-            if Path(ref).name != shred_receipt_name(record_id):
-                continue
             found = _read_receipt(Path(ref), home) or _read_present_receipt(Path(ref), home)
             theirs = _shred_receipt(owner, home) or _receipt_of_a_moved_home(owner, home, owners)
             if found is None or theirs is None or found["subject_id"] != theirs["subject_id"]:
                 continue
             capsules = found.get("capsule_ids_affected")
             if not (isinstance(capsules, list) and owner.get("item_id") in capsules):
+                continue
+            if Path(ref).name != shred_receipt_name(record_id) and not (
+                record.get("item_id") in capsules and _written_with(found, owner)
+            ):
                 continue
         repeated.append(record_id)
     return repeated
@@ -3495,7 +3908,10 @@ def _named_receipt_may_be_old(record: dict[str, object], home: Path) -> bool:
     any receipt of that name, also while the subject had a key).
     """
     logged = Path(str(record.get("erasure_receipt_ref")))
-    return not os.path.lexists(logged) or logged.resolve().is_relative_to(home.resolve())
+    # realpath: a link loop is no error, as ``Path.resolve`` makes it on Python 3.12.
+    return not os.path.lexists(logged) or Path(os.path.realpath(logged)).is_relative_to(
+        os.path.realpath(home)
+    )
 
 
 def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, object]]:
@@ -3513,14 +3929,37 @@ def _shred_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, 
     return None if receipt_ref is None else _read_receipt(Path(receipt_ref), home)
 
 
+def _sibling_receipt(record: dict[str, object], home: Path) -> Optional[dict[str, object]]:
+    """The receipt that an ``already_shredded`` record names under another capsule's name.
+
+    One key covers every capsule of its subject, so the receipt of its shred lists each, and
+    a later sweep of any of them names it. When the log lacks the record of the shred, this
+    is what shows it. Taken only when it lists the record's capsule, and has the name of a
+    capsule that it lists: a receipt that is named after a record needs that record. A
+    receipt of v0.122.0 or earlier lists the first capsule only, and shows nothing for the
+    others. Being listed does not show whose shred it was: a capsule name can be in two
+    deployments. The caller also asks that the receipt name the key.
+    """
+    ref = record.get("erasure_receipt_ref")
+    if record.get("reason") != _ALREADY_SHREDDED or not isinstance(ref, str):
+        return None
+    receipt = _read_receipt(Path(ref), home)
+    capsules = None if receipt is None else receipt.get("capsule_ids_affected")
+    if not isinstance(capsules, list) or record.get("item_id") not in capsules:
+        return None
+    named = Path(ref).name in {f"{capsule}.receipt.json" for capsule in capsules}
+    return receipt if named else None
+
+
 def _read_receipt(logged: Path, home: Path) -> Optional[dict[str, object]]:
     """The receipt at the path in the log, else the one of that name in *home*."""
     receipt_path = logged
     if not os.path.lexists(logged):
         receipt_path = home / "evidence" / "erasure" / logged.name
-    if receipt_path.is_symlink() or not receipt_path.is_file():
-        return None
+    # One that cannot be looked at or read proves nothing: its record stays unresolved.
     try:
+        if receipt_path.is_symlink() or not receipt_path.is_file():
+            return None
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None

@@ -99,13 +99,15 @@ def clean_record(
     *,
     at: Mapping[Position, Callable[[str], str]] | None = None,
     check: Callable[[], None] | None = None,
+    maps: frozenset[str] = frozenset(),
 ) -> Any:
     """*record* with every string and key as :func:`clean_text` gives it.
 
     Free text can be anywhere in it, so everything is looked at, not a list of fields.
     *at* names the places of the record that are treated otherwise, by their whole
     position: a key of a user's map that is called like a field of the record is not
-    that field. *check* is called before each text and may raise to stop.
+    that field. *check* is called before each text and may raise to stop. *maps* names
+    further keys that hold what somebody wrote, as ``metadata`` and ``query`` do.
     """
     places = at or {}
 
@@ -133,7 +135,9 @@ def clean_record(
             if in_map and DENY_KEY_PATTERN.search(text):
                 shown[name] = REDACTED
             else:
-                user_map = in_map or (text in _USER_MAPS and isinstance(item, dict))
+                user_map = (
+                    in_map or text in maps or (text in _USER_MAPS and isinstance(item, dict))
+                )
                 shown[name] = walk(item, (*position, text), user_map)
         return shown
 

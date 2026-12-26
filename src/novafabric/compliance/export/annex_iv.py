@@ -32,6 +32,7 @@ from novafabric._capsule_fs import (
     sha256_required_capsule_file,
 )
 from novafabric._capsule_incomplete import record_incomplete_reason
+from novafabric.registry.runs_cache import run_id_of
 
 from ._seal_guard import ReportSeal, report_view
 from .models import (
@@ -234,6 +235,8 @@ class AnnexIVExporter:
         seal: ReportSeal,
     ) -> AnnexIVDocument:
         manifest = self._load_manifest(capsule_dir)
+        if manifest.get("run_id") is not None:  # the templates and references quote it
+            manifest = {**manifest, "run_id": run_id_of(manifest, capsule_dir.name)}
         overrides = operator_overrides or {}
         elements: list[AnnexIVElement] = []
         generated_at = datetime.now(timezone.utc).isoformat()

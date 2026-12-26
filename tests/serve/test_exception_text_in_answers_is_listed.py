@@ -126,6 +126,9 @@ REVIEWED: dict[str, str] = {
     "serve/console_read.py::_answerable::TrendUsageError": (
         "what check_trend_request says of the caller's own parameters; it opens no store"
     ),
+    "serve/routers/console_read.py::_answer::ReadTooLargeError": (
+        "the operations' own fixed sentences; they quote nothing stored"
+    ),
     "serve/paths.py::confine::OSError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::RuntimeError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::ValueError": "replaced by the caller (_path_refusal_text)",

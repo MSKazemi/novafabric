@@ -470,6 +470,9 @@ registry schema change with no ROADMAP target).
   claimed before the capsule is touched, so a full volume of the audit log alone refuses the delete too
   ([details](incident-runbook.md#deleting-on-a-full-volume)). If the capsule was
   deleted and only the audit entry could not be written, the answer is 500 `audit_append_failed`, and `nova serve` says the same.
+  That answer still names what the delete left (`error.details.not_erased` and `residue`; `nova serve` in its text).
+  When the dashboard audit log cannot be opened at all (a directory or a link in its place, or a path inside a
+  sealed capsule), both routes answer 503 before doing anything (`audit_unavailable` from `nova server`).
   When the capsule directory is its own mount, or its parent cannot be written,
   the tombstone is `<capsule-dir>/.novafabric/deleting/` instead (works today;
   removed once empty), and the `<data>/.deleting/` paths below mean that

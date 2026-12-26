@@ -31,7 +31,14 @@ from typing import Any, TypeVar
 from novafabric._sqlite_snapshot import CopyLimit, read_without_writing
 from novafabric._sqlite_util import database_is_absent
 
-__all__ = ["RowLimit", "read_registry", "reading", "stored_bytes", "stored_rows"]
+__all__ = [
+    "RowLimit",
+    "open_in_use",
+    "read_registry",
+    "reading",
+    "stored_bytes",
+    "stored_rows",
+]
 
 _T = TypeVar("_T")
 #: Creates the tables one module keeps in the registry.
@@ -152,7 +159,7 @@ def read_registry(
             conn.execute("BEGIN")
             return query(conn)
 
-        live = _open_in_use(db_path)
+        live = open_in_use(db_path)
         if live is not None:
             with closing(live):
                 return prepared(live)
@@ -160,7 +167,7 @@ def read_registry(
         return read_without_writing(db_path, prepared, limit=limit)
 
 
-def _open_in_use(db_path: Path) -> sqlite3.Connection | None:
+def open_in_use(db_path: Path) -> sqlite3.Connection | None:
     """A read-only connection to a WAL database that is in use; ``None`` if it is not."""
     db = db_path.resolve()
     if not all(Path(f"{db}{suffix}").exists() for suffix in ("-wal", "-shm")):

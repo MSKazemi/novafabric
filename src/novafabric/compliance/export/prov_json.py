@@ -162,8 +162,10 @@ def _seed_from_manifest(
     run_id = manifest.get("run_id")
     if not run_id:
         return
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
 
-    aid = _distinct_id(runs, str(run_id))
+    run_id = run_id_of(manifest, capsule_dir.name)
+    aid = _distinct_id(runs, run_id)
     activity: dict[str, Any] = {"prov:type": _prov_id(_NF_PREFIX, "Run")}
     if manifest.get("created_at"):
         activity["prov:startTime"] = str(manifest["created_at"])

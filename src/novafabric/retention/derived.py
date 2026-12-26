@@ -255,18 +255,25 @@ def not_erased(
     # The Postgres registry (a server's, or a `nova migrate-to-postgres` copy)
     # holds the lineage tables. A DSN alone counts: the copy outlives the setting.
     postgres = postgres_registry_selected() or postgres_lineage_dsns()
-    if postgres and POSTGRES_LINEAGE not in done:
+    if postgres and POSTGRES_LINEAGE not in done and POSTGRES_LINEAGE not in left:
         left.append(POSTGRES_LINEAGE)
     # The NOVA_LINEAGE_* settings are not read by NovaFabric, but the deployment
     # profiles set them: a deployment that has them may have filled that backend.
     lineage = env.get("NOVA_LINEAGE_BACKEND", "").strip().lower()
-    kuzu = kuzu_lineage_paths()[0].exists() or env.get("NOVA_KUZU_DB_PATH")
+    # A named file that is not on this host still counts: it may be on another one.
+    named = env.get("NOVA_KUZU_PATH") or env.get("NOVA_KUZU_DB_PATH")
+    kuzu = named or kuzu_lineage_paths()[0].exists()
     if (kuzu or lineage == "kuzudb") and KUZU_LINEAGE not in done:
         left.append(KUZU_LINEAGE)
     if (lineage == "janusgraph" or janusgraph_url()) and JANUSGRAPH_LINEAGE not in done:
         left.append(JANUSGRAPH_LINEAGE)
     if lineage not in ("", "sqlite", "kuzudb", "janusgraph"):
         left.append("non-sqlite-lineage")
+    # As for the lineage file: a graph that a setting names and that is not here was
+    # not purged, and may be on another host.
+    graph = env.get("NOVA_KG_PATH")
+    if graph and not os.path.exists(graph) and "knowledge-graph" not in left:
+        left.append("knowledge-graph")
     return left + _copy_stores()
 
 
@@ -800,6 +807,13 @@ def drop_derived_rows(
             )
         if left is not None:
             left.extend(remains + records)
+            # A server delete removes the folder name's metadata rows only.
+            named = {run_id, graph.run_id, graph.capsule_path.name}
+            if len(named) > 1 and not unsure and _postgres_metadata():
+                left.append(POSTGRES_METADATA)
+        # Beside the metadata store every id is looked up, also when nothing is queued.
+        if external is not None and has_external:
+            external.look_up(run_id, ids)
         # One id only: the directory name, which the manifest does not contradict.
         if external is not None and has_external and not kept and len(ids) == 1:
             external.add(run_id, graph.capsule_path, run_id_known=not unsure)

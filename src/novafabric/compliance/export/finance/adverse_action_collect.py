@@ -418,10 +418,13 @@ def _collect_facts(capsule_dir: Path, capsule_ref: str) -> CapsuleFacts:
     attribution = _read_attribution(manifest, capsule_ref)
     streams = ["model-calls.jsonl"] if (capsule_dir / "model-calls.jsonl").is_file() else []
     coverage = seal_coverage(capsule_dir, [*streams, *(f.path for f in inputs)])
-    run_id = manifest.get("run_id") or manifest.get("capsule_id") or capsule_dir.name
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+    named = manifest.get("run_id") or manifest.get("capsule_id")
+    run_id = run_id_of({"run_id": named}, capsule_dir.name)
     status = manifest.get("status")
     return CapsuleFacts(
-        run_id=str(run_id),
+        run_id=run_id,
         capsule_ref=capsule_ref,
         run_status=None if status is None else str(status),
         model_calls=calls,

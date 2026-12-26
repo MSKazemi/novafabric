@@ -151,10 +151,49 @@ def test_a_quoted_value_that_starts_with_a_delimiter_is_masked(line: str) -> Non
 @pytest.mark.parametrize(
     "line",
     [
+        f'password="; {_X}"',
+        f"password=';  {_X}'",
+        f'api_key: "; {_X}", "n": 1',
+        f'password="; the {_X}"',
+        f'password=";{_X}',
+        f'password="; {_X}',
+        f"token=';{_X}",
+    ],
+)
+def test_a_value_that_starts_with_a_semicolon_is_masked_also_spaced_or_cut_off(
+    line: str,
+) -> None:
+    _assert_masked(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"?token='ab'{_X}'",
+        f"GET /x?token='ab'{_X}' 200",
+        f"?token='ab'cd'{_X}&n=1",
+        f"password: 'ab'{_X}'",
+        f"password => 'ab'{_X}'",
+    ],
+)
+def test_a_single_quoted_value_that_holds_an_apostrophe_is_masked_whole(line: str) -> None:
+    _assert_masked(line)
+
+
+def test_a_name_after_a_quoted_value_with_no_space_keeps_its_own_value() -> None:
+    _assert_masked(f"password='x'or token='{_X}'")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
         'login("password=", user, "x")',
         'query = "token=";',
         'x = "token=";print("done")',
         'parts = ["token=",",x"]',
+        'x = "token="; print("done")',
+        'x = "token=";i += 1',
+        'join("password=", pw_value, "")',
     ],
 )
 def test_a_string_that_ends_after_the_name_is_unchanged(line: str) -> None:
@@ -185,6 +224,7 @@ def test_a_client_assertion_key_is_masked_and_its_type_is_kept() -> None:
     [
         {"url": f"https://h/x?token=\"ab'{_X}\""},
         {"url": f"https://h/x?token=ab/{_X}&n=1"},
+        {"url": f"https://h/x?token='ab'{_X}'"},
         {"token": f"ab/{_X}"},
         {"apiKey": _X, "accessToken": _X, "clientSecret": _X, "clientAssertion": _X},
         {"argv": ["--accessToken", _X, "--apiKey", _X]},
@@ -196,7 +236,38 @@ def test_an_older_record_is_masked_when_exported(args: dict[str, object]) -> Non
 
 
 @pytest.mark.parametrize(
-    "line", [f"password=ab {_X}", f"password{_X}", f"-p{_X}", f"--password ab {_X}"]
+    "line",
+    [
+        f"password=ab {_X}",
+        f"password=ab <{_X}>",
+        f"PASSWORD: a {_X}",
+        f"db_passwd = abc {_X}",
+        f"client_secret=ab {_X} next",
+        f"login passphrase=ab\t{_X}",
+    ],
+)
+def test_the_word_after_a_very_short_password_is_masked(line: str) -> None:
+    _assert_masked(line)
+
+
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ("password=ab wrong again", " wrong again"),
+        ("password=ab user=nova_1", " user=nova_1"),
+        ("password=ab retry: attempt_2", " retry: attempt_2"),
+        ("password=ab --port 5432", " --port 5432"),
+        ("secrets=2 mounted read-only", " mounted read-only"),
+        ("tokens=12 prompt_1", " prompt_1"),
+        ("max_tokens: 5 gpt-4o-mini", " gpt-4o-mini"),
+    ],
+)
+def test_the_next_word_of_a_sentence_is_kept(line: str, kept: str) -> None:
+    assert redact_line(line).endswith(kept)
+
+
+@pytest.mark.parametrize(
+    "line", [f"password=abcd {_X}", f"password{_X}", f"-p{_X}", f"--password ab {_X}"]
 )
 def test_the_forms_the_rules_do_not_cover(line: str) -> None:
     """Pinned so the documented limits stay true; masking more means editing the docs."""
@@ -216,7 +287,7 @@ def test_the_manifest_and_the_reference_state_the_limits() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v22"
+    assert REDACTION_RULESET_VERSION == "v24"
 
 
 @pytest.mark.parametrize(
@@ -233,6 +304,13 @@ def test_the_ruleset_version_says_so() -> None:
         'token=";a',
         "token=\";a\" x",
         "--",
+        "password=ab ",
+        "password=a 1",
+        "secret= ab\t\t",
+        'token="; 1 ',
+        'token=";1abcdefgh',
+        "token='a'b",
+        "token='a'b ",
     ],
 )
 def test_long_hostile_lines_take_linear_time(unit: str) -> None:

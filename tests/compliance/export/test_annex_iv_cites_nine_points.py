@@ -30,10 +30,6 @@ _AS_LAW = re.compile(
     r"\b(?:15|fifteen)\s+(?:mandatory|required|EU AI Act|Annex[ -]IV)\b", re.IGNORECASE
 )
 
-#: Its description still has the old words. A published schema changes only by decision.
-_SCHEMA = "src/novafabric/schemas/annex-iv-document.schema.json"
-
-
 def _bad_citations(text: str) -> list[str]:
     flat = re.sub(r"\s*\n[\s#*]*", " ", text)
     found = [
@@ -79,9 +75,7 @@ def _current_texts() -> list[Path]:
     ):
         files += [p for p in (_ROOT / folder).rglob("*") if p.suffix in suffixes and p.is_file()]
     skip = (_ROOT / "docs" / "releases", _ROOT / "src" / "novafabric" / "serve" / "static")
-    return [
-        p for p in files if p != _ROOT / _SCHEMA and not any(s in p.parents for s in skip)
-    ]
+    return [p for p in files if not any(s in p.parents for s in skip)]
 
 
 def test_no_current_text_cites_a_point_above_nine() -> None:

@@ -149,12 +149,25 @@ def test_sim2real_verify_deployment_mismatch_exits_one(tmp_path: Path) -> None:
 
 
 def test_sim2real_verify_unbound_is_not_fatal(tmp_path: Path) -> None:
-    capsule = _capsule(tmp_path, _fixture("sim2real-unbound-facet.json"), run_id=None)
+    capsule = _capsule(tmp_path, _fixture("sim2real-unbound-facet.json"))
     result = _run("sim2real", "verify", "--capsule", str(capsule), "--json")
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert payload["unbound"] is True and payload["deployment_matches"] is None
-    assert {f["code"] for f in payload["findings"]} == {"unbound", "deployment_unchecked"}
+    assert payload["ok"] is True and payload["unbound"] is True
+    assert [f["code"] for f in payload["findings"]] == ["unbound"]
+
+
+def test_sim2real_verify_with_nothing_to_compare_exits_two(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, _fixture("sim2real-unbound-facet.json"), run_id=None)
+    result = _run("sim2real", "verify", "--capsule", str(capsule), "--json")
+    assert result.exit_code == 2, result.output
+    payload = json.loads(result.output)
+    assert payload["ok"] is False and payload["deployment_matches"] is None
+    assert [f["code"] for f in payload["findings"]] == [
+        "unbound",
+        "deployment_unchecked",
+        "nothing_compared",
+    ]
 
 
 def test_sim2real_verify_absent_exits_two(tmp_path: Path) -> None:

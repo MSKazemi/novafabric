@@ -2,7 +2,7 @@
 
 [Architecture, as built](README.md) › Deployment topologies
 
-> Verified against code on 2026-11-27; server, object storage and collector statements were updated on 2026-12-24.
+> Verified against code on 2026-11-27; server, object storage and collector statements were updated on 2026-12-24, and the local dashboard row and diagram on 2026-12-25.
 
 > **Local-first now. Distributed-ready always. Cluster-scale later.**
 
@@ -48,7 +48,7 @@ This is the default and needs no setup beyond installing the package.
 | Registry and lineage index | `$NOVAFABRIC_HOME/registry.db`, SQLite in WAL mode (or `NOVAFABRIC_DB_PATH`) | `_paths.py:registry_db_path`, `registry/store.py` |
 | Runners | `local` (default) works today; `docker`, `kubernetes`, `slurm`, `lsf` and `pbs` are experimental | `runners/_registry.py` |
 | Warm capture daemon | Opt-in on Linux, to cut per-run startup time | experimental; see [warm-capture-daemon.md](../warm-capture-daemon.md) |
-| Dashboard | `nova serve --experimental` binds to `127.0.0.1:4321`, requires a session token on every route, and is single-tenant | experimental; `serve/app.py`, see [dashboard.md](../dashboard.md) |
+| Dashboard | `nova serve --experimental` binds to `127.0.0.1:4321`, requires a token or a signed-in browser session on every API route except the health probes, the sign-in routes and the API documentation, and is single-tenant | experimental; `serve/app.py`, see [dashboard.md](../dashboard.md) |
 
 Local mode makes no network calls for core features. The one network
 dependency is the RFC 3161 timestamp, and only when you opt in: a TSA is

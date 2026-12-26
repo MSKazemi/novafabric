@@ -1,6 +1,7 @@
 // The conversation section of "Records of a run" (nova consent show / hitl context show / hitl
-// handoff list). Experimental. These records are about people. Stored values only: no digest,
-// signature, turn or run binding is checked and no time is compared.
+// handoff list). Experimental. These records are about people. The tables show stored values: no
+// digest, signature, turn or run binding is checked and no time is compared. The one check is
+// ConsentCheck, which the server runs when a person asks for it.
 import { useState } from 'react';
 import {
   SHOWN_LIMIT, type Consent, type ConversationView, type Decision, type Handoff,
@@ -11,6 +12,7 @@ import type { Records } from '../../lib/frontierSafety';
 import { holdsAddress } from '../../lib/shownText';
 import { novaCommand, orPlaceholder, pathWord, placeholder, type CommandOption } from '../../lib/shell';
 import EmptyState from '../ui/EmptyState';
+import ConsentCheck from './ConsentCheck';
 import { CommandLine, Faint, Heading, Mono, RecordTable, Short, Summary, Unfit, count, digest, malformed, note, plural } from './recordParts';
 
 // What the `nova consent` and `nova hitl` commands print, word for word.
@@ -20,9 +22,10 @@ export const NO_CONSENTS = 'Consent receipts: 0';
 export const NO_HANDOFFS = 'Handoffs: 0';
 const noReceipt = (turn: string) => `No decision-context receipt for turn ${turn}.`;
 
-type Command = 'consent show' | 'context show' | 'handoff list' | 'consent verify' | 'context verify' | 'consent verify-attestation';
+type Command = 'consent show' | 'context show' | 'handoff list' | 'consent verify' | 'context verify' | 'consent verify-attestation'
+  | 'consent record' | 'consent withdraw' | 'consent attest';
 
-/** The command that prints or checks the same records. None of these writes. */
+/** The command for the same records. record, withdraw and attest write; the others only read. */
 export function conversationCommand(command: Command, capsulePath: string | null | undefined, turn = ''): string {
   const capsule: CommandOption = ['--capsule', pathWord(capsulePath)];
   switch (command) {
@@ -40,6 +43,14 @@ export function conversationCommand(command: Command, capsulePath: string | null
       return novaCommand('nova consent verify-attestation', {
         options: [capsule, ['--attestation', placeholder('attestation')], ['--public-key', placeholder('public_key')]],
       });
+    case 'consent record':
+      return novaCommand('nova consent record', {
+        options: [capsule, ['--subject', placeholder('subject')], ['--purpose', placeholder('purpose')], ['--scope', placeholder('scope')]],
+      });
+    case 'consent withdraw':
+      return novaCommand('nova consent withdraw', { options: [capsule, ['--consent-id', placeholder('consent_id')]] });
+    case 'consent attest':
+      return novaCommand('nova consent attest', { options: [capsule, ['--key', placeholder('key')]] });
   }
 }
 
@@ -51,9 +62,19 @@ const mono = (value: string) => <span className="font-mono">{value}</span>;
 /** A reason is a code, shown whole, or the digest of a longer text, cut as a digest is. */
 const reasonText = (value: string) => (value.startsWith('sha256:') ? <Short value={value} /> : value);
 
-function Consents({ list, path }: { list: Held<Records<Consent>>; path: string | null }) {
+function Consents({ list, runId, path }: { list: Held<Records<Consent>>; runId: string; path: string | null }) {
   const title = 'Consent receipts';
-  if (list === 'unfit') return <Unfit title={title} what="list of consent receipts">{command('consent show', path)}</Unfit>;
+  // A list the page cannot draw gets the check too: the server reads the record itself.
+  const check = (list === 'unfit' || !!list?.total) && <ConsentCheck runId={runId} />;
+  if (list === 'unfit') {
+    return (
+      <Unfit title={title} what="list of consent receipts">
+        {command('consent show', path)}
+        {check}
+        {command('consent verify', path)}
+      </Unfit>
+    );
+  }
   return (
     <div className="space-y-1.5">
       <RecordTable
@@ -81,6 +102,8 @@ function Consents({ list, path }: { list: Held<Records<Consent>>; path: string |
       {note(CONSENT_NOTICE)}
       {note('Neither this page nor the command says whether a consent is in force today.')}
       {command('consent show', path)}
+      {check}
+      {command('consent verify', path)}
     </div>
   );
 }
@@ -204,7 +227,7 @@ export default function ConversationSection({ view, runId, path }: {
       ) : (
         <Summary testId="conversation-summary" text={summary(record)} boundary={HITL_NOTICE} />
       )}
-      <Consents list={record.consents} path={path} />
+      <Consents list={record.consents} runId={runId} path={path} />
       {record.threadFits ? (
         <>
           <Decisions list={record.decisions} path={path} />
@@ -223,10 +246,16 @@ export default function ConversationSection({ view, runId, path }: {
       )}
       <div className="space-y-1.5">
         <Heading>Checks that stay in the CLI</Heading>
-        {note('This page checks nothing. These commands check the consent receipts, a signed attestation of them and the decision-context receipts:')}
-        {command('consent verify', path)}
+        {note('This page does not check a signed attestation of the consent receipts: that needs two files, which the page does not take. It does not check the decision-context receipts either; the Commands tab can, on a server started with --console-read. These commands check both:')}
         {command('consent verify-attestation', path)}
         {command('context verify', path)}
+      </div>
+      <div className="space-y-1.5">
+        <Heading>Commands that change records</Heading>
+        {note('The console does not change records yet, so these are copy only. attest needs your private key.')}
+        {command('consent record', path)}
+        {command('consent withdraw', path)}
+        {command('consent attest', path)}
       </div>
     </div>
   );

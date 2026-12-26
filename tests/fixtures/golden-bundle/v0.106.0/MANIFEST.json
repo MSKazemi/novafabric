@@ -1,0 +1,12 @@
+{
+  "about": "test fixture, not a NovaFabric portable format",
+  "generator": "scripts/gen_golden_bundle.sh",
+  "novafabric_version": "0.106.0",
+  "wheel": "novafabric-0.106.0-py3-none-any.whl",
+  "wheel_sha256": "0a0ef12676d76a533c6ac1ee615c7b6b066a6ae18425490e39e7d766e054a72d",
+  "source_capsule": "tests/fixtures/golden-capsule/v0.109.0-evidence-lab/corrected",
+  "export_options": "",
+  "bundle_sha256": "b555dd06d79906861aea7d4437ebc9d0b55677ff7b5ab5fb03f4104d9cfc1fd6",
+  "openssl": "OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)",
+  "python": "Python 3.12.15"
+}

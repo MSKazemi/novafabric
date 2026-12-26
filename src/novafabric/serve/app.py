@@ -89,6 +89,7 @@ from novafabric.query.cache import RunDateStore
 from novafabric.registry.runs_cache import (
     count_cached_runs,
     has_cached_runs,
+    run_id_of,
     widen_page_cache,
 )
 from novafabric.registry.runs_cache import (
@@ -204,6 +205,7 @@ from novafabric.serve.lineage_scan import (
 )
 from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.mutation_audit import (
+    UNWRITABLE,
     Describe,
     counted,
     hold_room,
@@ -235,7 +237,7 @@ from novafabric.serve.query_reads import (
     QueryReads,
     query_indexing_response,
 )
-from novafabric.serve.refusal_text import delete_refusal, score_refusal
+from novafabric.serve.refusal_text import change_refusal, delete_refusal, score_refusal
 from novafabric.serve.response_headers import (
     SECURITY_HEADERS as SECURITY_HEADERS,  # re-exported: the tests read it here
 )
@@ -2047,16 +2049,7 @@ def create_app(
         blocked = replace_blocked(path, capsule=capsule, locations=hold_locations)
         if blocked is None:
             return
-        # A WORM database is a server path, so its message stays in the log.
-        text = (
-            client_error_text(
-                blocked,
-                where="replacing a file of a capsule",
-                message="Change blocked: a WORM database cannot be read.",
-            )
-            if blocked.code == "worm_state_unavailable"
-            else str(blocked)
-        )
+        text = change_refusal(blocked, where="replacing a file of a capsule")
         raise HTTPException(
             status_code=409,
             detail=f"{text} {path.name} is already in the capsule. "
@@ -4953,7 +4946,7 @@ def create_app(
                     if split
                     else [ingest_otlp_protobuf(body)]
                 )
-            payload = json.loads(body)
+            payload = genai_ingest.load_otlp_json(body)
             return ingest_otlp_json_by_trace(payload) if split else [ingest_otlp_json(payload)]
 
         try:
@@ -6685,16 +6678,7 @@ def create_app(
                 result="error",
                 error=f"refused: {e.code}",
             )
-            # A WORM database is a server path, so its message stays in the log.
-            text = (
-                client_error_text(
-                    e,
-                    where="POST /api/runs/{run_id}/redact",
-                    message="Change blocked: a WORM database cannot be read.",
-                )
-                if e.code == "worm_state_unavailable"
-                else str(e)
-            )
+            text = change_refusal(e, where="POST /api/runs/{run_id}/redact")
             raise HTTPException(
                 status_code=409, detail=f"{text} Nothing was changed."
             ) from e
@@ -7761,7 +7745,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="capsule.yaml is not a YAML mapping")
 
         try:
-            record = record_from_manifest(manifest, str(manifest.get("run_id", capsule_path.name)))
+            record = record_from_manifest(manifest, run_id_of(manifest, capsule_path.name))
         except CapsuleSystemError as exc:
             # 422 and no tier. The message names fields, never their values.
             raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -11172,6 +11156,16 @@ def create_app(
         # character, so the id can only name a direct child of the capsule dir.
         if not capsule_delete.is_valid_run_id(run_id):
             raise HTTPException(status_code=400, detail="invalid run_id")
+        with _nothing_deleted_yet(run_id):
+            try:
+                audit.check_openable()
+            except (OSError, ValueError) as exc:
+                if StorageWriteError.of(exc) is not None:
+                    raise  # a full or read-only volume has its own answer
+                logger.error(
+                    "delete of %r refused, no audit log (%s)", run_id, type(exc).__name__
+                )
+                raise HTTPException(status_code=503, detail=UNWRITABLE) from None
 
         cap_dir = capsule_dir / run_id
         if not cap_dir.is_dir():
@@ -11304,11 +11298,15 @@ def create_app(
             reason = client_error_text(
                 lost, where=f"deleting capsule {run_id!r}: the audit log"
             )
-            raise HTTPException(
-                status_code=500,
-                detail="audit_append_failed: the capsule was deleted, but its audit entry "
-                f"was not written: {reason}",
-            ) from lost
+            detail = (
+                "audit_append_failed: the capsule was deleted, but its audit entry "
+                f"was not written: {reason}"
+            )
+            if outcome.residue:
+                detail += "; some of its bytes are still on disk"
+            if left:
+                detail += f"; these stores may still hold the run: {', '.join(left)}"
+            raise HTTPException(status_code=500, detail=detail) from lost
         return {"ok": True, "run_id": run_id, "note": note, **partly}
 
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------

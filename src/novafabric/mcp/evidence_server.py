@@ -231,8 +231,10 @@ TOOLS: Final[list[dict[str, Any]]] = [
         "description": (
             "Return allowlisted manifest fields of one capsule (run id, status, times, "
             "call counts, usage totals) and the names of evidence files. Never returns "
-            "prompts, responses, tool arguments, the command line, host or paths; "
-            "withheld fields are named. capture_incomplete or capture_tampered true "
+            "prompts, responses, tool arguments, the command line or the host field; a "
+            "field value not of its expected form (such as a path, an e-mail address or "
+            "a sentence) is left out and its field named. File names are as recorded. "
+            "capture_incomplete or capture_tampered true "
             "means the record is not to be trusted as complete, as does torn_streams (a "
             "record was cut short); tampered true means its seal was removed. Does not "
             "verify a seal: use verify_capsule."
@@ -252,7 +254,8 @@ TOOLS: Final[list[dict[str, Any]]] = [
             "Compare what two capsules' manifests claim: the summary fields (same, "
             "different, or on one side only) and the evidence files (only on one side, "
             "or with a different digest). Opens no evidence file and returns no digest "
-            "value, prompt, response or path. A side with tampered true had its seal "
+            "value, prompt or response; a field value not of its expected form is "
+            "withheld, and file names are as recorded. A side with tampered true had its seal "
             "removed. Does not check either seal: use verify_capsule on each side."
         ),
         "inputSchema": {

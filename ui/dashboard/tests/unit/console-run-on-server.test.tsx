@@ -1,5 +1,5 @@
 /**
- * The Run button of a command form. Twelve read commands can run on a server started
+ * The Run button of a command form. Some read commands can run on a server started
  * with `nova serve --console-read`. The form offers Run only when the server says it
  * serves that operation, sends only what the operation takes, and never lets a value
  * that the server would ignore pass in silence.
@@ -224,12 +224,28 @@ describe('what Run sends', () => {
 });
 
 describe('a parameter that is a run id', () => {
+  // Their run is an argument, not an option.
+  const RUN_AS_ARGUMENT: Record<string, string> = {
+    'nova aibom validate': 'nova aibom validate 01RUNBRAVO --json',
+    'nova ledger status': 'nova ledger status 01RUNBRAVO --format json',
+    'nova media list': 'nova media list 01RUNBRAVO --json',
+    'nova pii status': 'nova pii status 01RUNBRAVO --json',
+  };
   const RUN_COMMANDS = Object.entries(READ_OPERATIONS)
     .filter(([, op]) => 'run_id' in op.params)
     .map(([name, op]) => [name, op.params.run_id!] as const);
 
   it('is taken by the verify commands of a run', () => {
     expect(RUN_COMMANDS.map(([name]) => name)).toEqual([
+      'nova aibom validate',
+      'nova capture-ui show',
+      'nova capture-ui verify',
+      'nova media list',
+      'nova memory trace',
+      'nova provenance show',
+      'nova provenance verify',
+      'nova provenance watermark show',
+      'nova comment list',
       'nova consent verify',
       'nova embodied odd show',
       'nova embodied sim2real show',
@@ -237,8 +253,13 @@ describe('a parameter that is a run id', () => {
       'nova embodied teleop list',
       'nova embodied timing show',
       'nova embodied trajectory verify',
+      'nova eval score list',
       'nova hitl context verify',
+      'nova ledger status',
       'nova model chain verify',
+      'nova pii status',
+      'nova preservation ltv verify',
+      'nova preservation reseal verify',
       'nova safety control show',
       'nova safety signal list',
       'nova safety tripwire list',
@@ -249,7 +270,10 @@ describe('a parameter that is a run id', () => {
     ]);
   });
 
-  it.each(RUN_COMMANDS)('%s offers the run ids the server lists, and sends the one picked', async (name, key) => {
+  // `comment list` needs a subject too and `memory trace` a key: each has its own test below.
+  const RUN_ID_ALONE = RUN_COMMANDS.filter(([name]) => !['nova comment list', 'nova memory trace'].includes(name));
+
+  it.each(RUN_ID_ALONE)('%s offers the run ids the server lists, and sends the one picked', async (name, key) => {
     consoleRead.mockResolvedValue(answer({ status: 'empty', verdicts: [], defects: [] }));
     await act(async () => {
       form(name);
@@ -258,11 +282,40 @@ describe('a parameter that is a run id', () => {
     fireEvent.focus(field(key));
     fireEvent.click(screen.getByRole('button', { name: '01RUNBRAVO' }));
     expect(field(key).value).toBe('01RUNBRAVO');
-    expect(line()).toBe(`${name} --capsule 01RUNBRAVO --json`);
+    expect(line()).toBe(RUN_AS_ARGUMENT[name] ?? `${name} --capsule 01RUNBRAVO --json`);
     await act(async () => {
       fireEvent.click(runButton()!);
     });
     expect(consoleRead.mock.calls[0][1]).toEqual({ run_id: '01RUNBRAVO' });
+  });
+
+  it('comment list sends a subject, with the run id only when it is filled', async () => {
+    consoleRead.mockResolvedValue(answer([]));
+    await act(async () => {
+      form('nova comment list');
+    });
+    expect(screen.getByTestId('run-operation-note').textContent).toContain('--subject takes a run id');
+    expect(runButton()).toHaveProperty('disabled', true);
+    type('subject', '01RUNBRAVO');
+    await act(async () => {
+      fireEvent.click(runButton()!);
+    });
+    expect(consoleRead.mock.calls[0]).toEqual(['comment-list', { subject: '01RUNBRAVO' }, expect.anything()]);
+  });
+
+  it('memory trace sends the run and the key', async () => {
+    consoleRead.mockResolvedValue(answer({ key: 'prefs', writers: [], readers: [] }));
+    await act(async () => {
+      form('nova memory trace');
+    });
+    type('capsule', '01RUNBRAVO');
+    expect(runButton()).toHaveProperty('disabled', true);
+    type('key', 'prefs');
+    expect(line()).toBe('nova memory trace 01RUNBRAVO --key prefs --output json');
+    await act(async () => {
+      fireEvent.click(runButton()!);
+    });
+    expect(consoleRead.mock.calls[0][1]).toEqual({ run_id: '01RUNBRAVO', key: 'prefs' });
   });
 
   it('takes a typed id that the list does not hold', async () => {

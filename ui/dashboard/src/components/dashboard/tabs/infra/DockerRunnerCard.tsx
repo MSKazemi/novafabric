@@ -22,7 +22,7 @@ export default function DockerRunnerCard() {
       </p>
 
       <div>
-        <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)] mb-1.5">Shipped</div>
+        <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)] mb-1.5">Experimental</div>
         <ul className="space-y-0.5">
           {[
             'image — required: fully-qualified image reference',
@@ -32,7 +32,7 @@ export default function DockerRunnerCard() {
             'extra_volumes — list of host:container[:opts] mounts',
             'extra_env — dict of env vars injected alongside NOVAFABRIC_*',
             'Eval containers: OCI digest-pinned via run_eval_container (ADR-0033)',
-            'Anti-patterns enforced: no --privileged, no host namespaces, no socket mount, no hardcoded registry',
+            'Adds no --privileged, host namespace or socket mount itself; network and extra_volumes are not checked',
           ].map((s, i) => (
             <li key={i} className="flex items-start gap-1.5 text-[11px] text-[var(--color-text-muted)]">
               <span className="shrink-0 mt-px text-[var(--color-status-success)]">✓</span>

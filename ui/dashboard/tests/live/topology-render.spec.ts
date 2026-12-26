@@ -387,16 +387,33 @@ test.describe('topology viewer in a real browser', () => {
   });
 
   // Last: it adds a run to the server that the tests above use.
-  test('a graph hidden by the table is right when shown again, after new data and a window resize', async ({ page }) => {
+  test('a graph hidden by another view is right when shown again, after new data and a window resize', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    // The renderer's own error can also be caught and logged instead of thrown.
+    page.on('console', (m) => {
+      if (m.type() === 'error' && m.text().includes('Container has no width')) errors.push(m.text());
+    });
     await open(page, withTopology!);
     await expect.poll(async () => (await drawing(page)).blobs.length, { timeout: 30_000 }).toBe(1);
     await page.getByRole('button', { name: 'Call-graph' }).click();
-    await page.getByRole('button', { name: 'Table' }).click();
+
+    // Each view that hides the graph, with a window resize while it is open: sigma renders,
+    // and so measures its container, on the next frame.
+    const nextFrames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    for (const [view, width] of [['Treemap', 900], ['3D (experimental)', 850], ['Table', 800]] as const) {
+      await page.getByRole('button', { name: view, exact: true }).click();
+      await expect(page.getByLabel('Agent topology graph')).toBeHidden();
+      // Its code is loaded on demand. It draws a canvas only once a snapshot window exists.
+      if (view === '3D (experimental)') {
+        await expect(page.getByRole('region', { name: '3D view' })).toContainText('TV-5 3D View');
+      }
+      await page.setViewportSize({ width, height: 500 });
+      await nextFrames();
+      expect(errors, `errors while the ${view} view is open`).toEqual([]);
+    }
     await expect(page.getByRole('row')).toHaveCount(2); // the header and one cluster
 
-    await page.setViewportSize({ width: 800, height: 500 });
     addRun(withTopology!, 'model-new');
     const seeded = await fetch(`${withTopology!.base}/api/topology/seed`, {
       method: 'POST',

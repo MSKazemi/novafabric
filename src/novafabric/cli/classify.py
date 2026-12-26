@@ -39,6 +39,7 @@ from novafabric.cli._path_arg import require_local_path
 from novafabric.governance import AISystemRecord, ClassificationResult, RiskTierClassifier
 from novafabric.governance.capsule_record import CapsuleSystemError, record_from_manifest
 from novafabric.governance.classifier import _DEFAULT_VOCAB_DIR
+from novafabric.registry.runs_cache import run_id_of
 
 app = typer.Typer(
     name="classify",
@@ -374,7 +375,7 @@ def from_capsule(
         raise typer.Exit(code=2)
 
     try:
-        record = record_from_manifest(manifest, str(manifest.get("run_id", capsule_dir.name)))
+        record = record_from_manifest(manifest, run_id_of(manifest, capsule_dir.name))
     except CapsuleSystemError as exc:
         raise _refuse(str(exc)) from exc
 
