@@ -1839,6 +1839,9 @@ def create_app(
     rocrate_exports = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
     # Validations apart from the run reads, which a long one would stall.
     validations = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
+    # An asset spec is as long as its request, and parsing megabytes of YAML takes seconds:
+    # off the event loop, and one at a time, so that their memory does not add up.
+    spec_parsers = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-spec")
     # A replay re-checks stored schemas for up to a minute: off the event loop, and
     # a few at once, so one slow capsule does not hold back every other replay.
     replays = ContextThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-replay")
@@ -5571,7 +5574,9 @@ def create_app(
 
         try:
             try:
-                spec = validate_spec(tmp_path)
+                spec = await asyncio.get_running_loop().run_in_executor(
+                    spec_parsers, validate_spec, tmp_path
+                )
             except SpecValidationError as e:
                 audit.append(
                     action="register_asset",
@@ -5681,7 +5686,9 @@ def create_app(
                 f.write(spec_yaml)
                 tmp = Path(f.name)
             try:
-                spec = validate_spec(tmp)
+                spec = await asyncio.get_running_loop().run_in_executor(
+                    spec_parsers, validate_spec, tmp
+                )
                 args = {"name": spec.name, "version": spec.version}
                 register_asset(
                     spec,
@@ -14465,7 +14472,9 @@ def create_app(
                 tmp.write(spec_yaml)
                 tmp_path = Path(tmp.name)
             try:
-                validate_spec(tmp_path)
+                await asyncio.get_running_loop().run_in_executor(
+                    spec_parsers, validate_spec, tmp_path
+                )
                 return {"ok": True, "valid": True, "errors": [], "note": "Spec is valid"}
             except SpecValidationError as exc:
                 return {

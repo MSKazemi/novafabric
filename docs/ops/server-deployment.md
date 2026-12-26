@@ -930,7 +930,8 @@ refused with a `400`.
 ### What a name may hold (experimental)
 
 - A new name of a SCIM user or group, an organization or a workspace, a new workspace membership
-  `principal`, role `subject` or API key `owner` is refused when it shows nothing (empty, only
+  `principal`, role `subject` or API key `owner` is refused when it is longer than 1,024
+  characters, shows nothing (empty, only
   spaces, joiners or blank-looking characters), is `.` or `..`, or holds a control character (`NUL`, a tab and a
   line break are ones), a line or paragraph separator (U+2028, U+2029), a space other than the ASCII
   one (a no-break or an ideographic space, for example), a bidirectional control (U+202A–U+202E,

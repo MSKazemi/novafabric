@@ -15,6 +15,10 @@ from novafabric._oneline import _BLANK_LOOKING, hidden_characters
 #: letters of a script written without spaces, where a name has no line to break.
 _ZERO_WIDTH_SPACE = "\u200b"
 
+#: Looked at before the characters: a request chooses the length, and routes check on the
+#: event loop.
+MAX_NAME_CHARS = 1024
+
 
 def _shows(ch: str) -> bool:
     # Not a space, a control or format character, or a mark that needs a letter to sit on.
@@ -23,6 +27,8 @@ def _shows(ch: str) -> bool:
 
 def name_problem(name: str) -> str | None:
     """Why *name* is refused as a new name, to follow the name of the field; else ``None``."""
+    if len(name) > MAX_NAME_CHARS:
+        return f"must be at most {MAX_NAME_CHARS:,} characters"
     # Each distinct character once where that answers: a request chooses the length.
     chars = set(name)
     categories = {unicodedata.category(ch) for ch in chars}

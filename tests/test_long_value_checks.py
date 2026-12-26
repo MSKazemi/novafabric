@@ -15,6 +15,8 @@ from novafabric._names import name_problem
 from novafabric._safe_path import MAX_SEGMENT_BYTES, is_safe_path_segment, require_path_segment
 
 LONG = 200_000
+#: A long name that is still within the length a name may have.
+SHORT = 1_000
 
 
 @pytest.fixture
@@ -61,11 +63,11 @@ def test_a_long_word_is_quoted_by_its_distinct_characters(
 @pytest.mark.parametrize(
     ("name", "problem"),
     [
-        ("x" * LONG, None),
-        (" " * LONG, "must not be blank"),
-        (" " * LONG + "x", None),
-        ("x" * LONG + "\n", "control character"),
-        ("x" * LONG + "\u00a0", "space other than the ASCII one"),
+        ("x" * SHORT, None),
+        (" " * SHORT, "must not be blank"),
+        (" " * SHORT + "x", None),
+        ("x" * SHORT + "\n", "control character"),
+        ("x" * SHORT + "\u00a0", "space other than the ASCII one"),
     ],
     ids=["plain", "blank", "leading-blanks", "newline", "no-break-space"],
 )
@@ -75,3 +77,17 @@ def test_a_long_name_is_checked_by_its_distinct_characters(
     found = name_problem(name)
     assert found is None if problem is None else found is not None and problem in found
     assert len(lookups) <= 3 * len(set(name))
+
+
+@pytest.mark.parametrize(
+    "name", ["x" * 1_025, "a" + "\u200d" * LONG, " " * LONG], ids=["plain", "joiners", "blank"]
+)
+def test_an_over_long_name_is_refused_before_its_characters(
+    name: str, lookups: list[str]
+) -> None:
+    assert name_problem(name) == "must be at most 1,024 characters"
+    assert lookups == []
+
+
+def test_the_longest_name_that_is_taken(lookups: list[str]) -> None:
+    assert name_problem("x" * 1_024) is None

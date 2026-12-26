@@ -1,0 +1,117 @@
+"""The spec routes parse their YAML off the event loop, and one spec at a time.
+
+PyYAML takes seconds for each MiB, so a large spec parsed on the loop stops every other
+request of the server.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.spec import validator  # noqa: E402
+
+TOKEN = "spec-parsing-token-0123456789abcdef"
+HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
+ROUTES: dict[str, tuple[str, dict[str, Any]]] = {
+    "validate": ("/api/validate-spec", {}),
+    "register": ("/api/assets", {"confirmed": True}),
+    "register-from-yaml": ("/api/assets/register-from-yaml", {}),
+}
+
+
+def _spec(name: str) -> str:
+    return (
+        'novafabric_spec_version: "1"\nasset_type: prompt\n'
+        f'name: {name}\nversion: "1.0.0"\nstatus: development\n'
+        'spec:\n  template: "Analyze this input."\n'
+    )
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    capsules = tmp_path / "runs"
+    capsules.mkdir()
+    app = create_app(
+        capsule_dir=capsules, token=TOKEN, db_path=tmp_path / "registry.db", static_dir=None
+    )
+    with TestClient(app) as c:
+        yield c
+
+
+def _post(client: TestClient, route: str, name: str) -> Any:
+    path, extra = ROUTES[route]
+    return client.post(path, headers=HEADERS, json={"spec_yaml": _spec(name), **extra})
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_the_spec_is_parsed_off_the_event_loop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    real = validator.validate_spec
+    on_the_loop: list[bool] = []
+
+    def watched(path: Path) -> Any:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_the_loop.append(False)
+        else:
+            on_the_loop.append(True)
+        return real(path)
+
+    monkeypatch.setattr(validator, "validate_spec", watched)
+
+    answer = _post(client, route, "one-prompt")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["ok"] is True, answer.text
+    assert on_the_loop == [False]
+
+
+def test_one_spec_is_parsed_at_a_time(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each parse of a large spec holds much memory, so they must not add up.
+    real = validator.validate_spec
+    lock = threading.Lock()
+    now: list[int] = [0]
+    most: list[int] = [0]
+
+    def slow(path: Path) -> Any:
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.2)
+        with lock:
+            now[0] -= 1
+        return real(path)
+
+    monkeypatch.setattr(validator, "validate_spec", slow)
+
+    with ThreadPoolExecutor(3) as pool:
+        answers = list(pool.map(lambda n: _post(client, "validate", f"prompt-{n}"), range(3)))
+
+    assert [a.json()["valid"] for a in answers] == [True, True, True]
+    assert most == [1]
+
+
+def test_an_over_long_role_subject_is_refused(client: TestClient) -> None:
+    answer = client.post(
+        "/api/admin/roles", headers=HEADERS, json={"subject": "a" * 1_025, "role": "reader"}
+    )
+
+    assert answer.status_code == 422, answer.text
+    assert "at most 1,024 characters" in answer.text
