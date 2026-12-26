@@ -453,7 +453,7 @@ published, so the step to v0.124.0 is from v0.122.0, and the notes of **both** v
 
 1. Read the release notes for each version you will cross ([`docs/releases/`](../releases/), section
    "Behaviour changes and upgrade notes"). From v0.122.0, work through both lists of the upgrade guide
-   ([this release](upgrade-guide.md#this-release-before-during-after-going-back) and
+   ([v0.122.0 to v0.124.0](upgrade-guide.md#from-v01220-to-v01240) and
    [from v0.122.0](upgrade-guide.md#from-v01220-before-during-after-going-back)). v0.124.0 has many
    behaviour changes; for example, while `novaseal.yaml` does not load (also for one unknown key),
    `nova verify` exits 1 even for an intact seal, and new captures stay unsealed.

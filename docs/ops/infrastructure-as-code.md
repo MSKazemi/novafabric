@@ -241,7 +241,7 @@ may not have it yet. If the download finds no asset, use the newest release that
 `novafabric-compose-<version>.tar.gz`, and the same version in every command below.
 
 ```bash
-V=0.124.0
+V=0.125.0
 gh release download "v$V" --repo MSKazemi/novafabric \
   --pattern "novafabric-compose-$V.tar.gz" --pattern "novafabric-compose-$V.tar.gz.sigstore.json"
 cosign verify-blob "novafabric-compose-$V.tar.gz" \
@@ -263,7 +263,7 @@ check the copy, wait for the first boot to finish, and stop the host-installed
 server:
 
 ```bash
-V=0.124.0
+V=0.125.0
 sha256sum -c "novafabric-compose-$V.sha256"
 sudo cloud-init status --wait
 mountpoint /var/lib/novafabric          # stop here if it is not a mount point
@@ -290,7 +290,7 @@ sudo docker info --format '{{.DockerRootDir}}'   # must print /var/lib/novafabri
 sudo install -d -m 0700 /var/lib/novafabric/compose
 sudo tar -xzf "novafabric-compose-$V.tar.gz" -C /var/lib/novafabric/compose
 sudo -i
-cd /var/lib/novafabric/compose/novafabric-compose-0.124.0
+cd /var/lib/novafabric/compose/novafabric-compose-0.125.0
 export NOVA_DATA_DIR=/var/lib/novafabric/compose/data
 sha256sum -c SHA256SUMS
 ```

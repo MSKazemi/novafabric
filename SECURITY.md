@@ -91,6 +91,17 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.125.0
+
+- Evidence Bundle verification, `nova verify-envelope` and signed approvals refuse a JSON object that names a key
+  twice.
+- `nova serve` records dashboard sign-ins and limits refused ones.
+- Run deletes by `nova serve`, `nova capsule delete` and the retention purge erase only the directory they checked.
+- Erasure records are kept with the key destruction and name every destroyed key (experimental).
+- More secret forms are masked, and the incident handover refuses telephone numbers (experimental).
+- The knowledge graph's reader of capsule ZIPs limits what one archive unpacks to.
+- Details: the CHANGELOG `[0.125.0]` section and the [release note](docs/releases/v0.125.0.md).
+
 ### 0.124.0
 
 Contains what was prepared as 0.123.0, which was never tagged or published.

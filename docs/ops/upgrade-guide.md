@@ -19,10 +19,10 @@ when you need to go back. Labels follow the
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
-is v0.124.0 and the published one before it is v0.122.0. From that one there are two lists: this one and
-[the second one](#from-v01220-before-during-after-going-back). **Work through both.** The steps of the upgrade, with its
-**database migration**, are in the second. From an older release, read the entries in
-[§6](#6-version-specific-upgrade-notes) first.
+is v0.125.0 and the one before it is v0.124.0. From v0.124.0 this list is enough. From v0.122.0 or older, also work
+through [From v0.122.0 to v0.124.0](#from-v01220-to-v01240) and
+[From v0.122.0](#from-v01220-before-during-after-going-back), which has the steps of that upgrade and its database
+migration.
 
 ### Dashboard and server versions
 
@@ -36,7 +36,7 @@ number:
 | v0.119.0 | 1.6 |
 | v0.120.0 to v0.122.0 | 1.7 |
 | v0.124.0 | 1.9 |
-| not yet released | 1.10 |
+| v0.125.0 | 1.10 |
 
 No `nova` command prints the contract; `GET /api/version` returns it as `api_contract`. The contract
 says what the dashboard can expect of this API. It does not promise that a dashboard of one release
@@ -44,6 +44,71 @@ works with a server of another, and it does not change the Run Capsule or Eviden
 See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-console-experimental--issues-263-283-first-slice).
 
 ### Before
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. No database migration is new, but a backup is still the only fully supported way back. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| `nova serve` behind a reverse proxy: name the proxy in `FORWARDED_ALLOW_IPS`. After 10 refused sign-ins within 60 seconds from one address, `POST /api/session` answers 429; without the setting all clients share that limit. | `env \| grep FORWARDED_ALLOW_IPS` in the environment of `nova serve` |
+| Make sure that the audit log can be written. A legal hold is now placed or released only when the log can take the record. | `nova audit-log export --source audit > /dev/null` exits 0 |
+| MLflow publish and link (experimental): give an `https://` address as `tracking_uri` where a proxy redirects to it, and no `databricks` address. | run one publish or link job against your server |
+| Airflow (experimental): `NovaVerifyOperator` with `require_archived=True` now needs `durable_capsule_root=True` on the `NovaCaptureOperator`. Set it only where the capsule root outlives the worker. | run one DAG |
+| `nova eval evidence-gate` in CI (experimental): pin the score config on both sides, and pass `--accept-imported-capsules` only where an imported capsule may pass. | run the gate once on a known good pair |
+| A job that reads `nova lineage export-prov --format prov-n` as text: update it, see the table below. | compare the output of one run |
+| `nova redact` on very large runs: it now stops after 600 seconds. Pass `--time-limit SECONDS` or set `NOVAFABRIC_REDACT_TIME_LIMIT` (at most 86400). | the command exits 0 |
+
+### During
+
+Stop every server, capture and proxy, install the new release, start one server, check `/readyz` and reload open
+dashboard pages. There is no database migration. The query index is rebuilt once. If you serve the dashboard from
+somewhere other than this `nova serve` (experimental, not supported across releases), plan to rebuild it from this
+release.
+
+### After
+
+| What is different | Check |
+|---|---|
+| **PROV-N output has another form.** `used` and `wasGeneratedBy` lines end in the `-` time marker, the `prov` prefix is no longer declared, a name that starts with `-` or `.` or ends with `.` has that character escaped with a backslash, and an activity time that is not a valid `xsd:dateTime` is `-`. PROV-JSON is unchanged. | programs that match these lines |
+| **`nova redact` and the redact route of `nova serve` stop after 600 seconds.** Nothing is rewritten then: the command exits 2, the route answers 413, and the run counts as not redacted. A redaction now also reads `tool-permission-events.jsonl`, and a folder that cannot be read stops it (exit 2, or 409). | scripts that redact large runs read the exit code |
+| The checks of an uploaded file (experimental) answer 413 for a list or object of more than 10,000 items. | clients of `POST /api/console/read/…` |
+| **MLflow publish, link and link check (experimental) follow no redirect and refuse Databricks.** See [redirects](../integrations/mlflow.md#redirects-are-not-followed). A comparison with a capsule that may be missing calls now says `inconclusive`, and its `schema_version` is `0.2.0`. | programs that switch on the comparison state |
+| Support bundles, `nova serve` records and log lines and SIEM exports mask more (ruleset `v27`, experimental), and the dashboard audit log masks the value under a key such as `accessToken`. What was written before is not changed. | make a support bundle again before you share it |
+| Evidence Bundle verification, `nova verify-envelope` and signed approvals refuse a JSON object that names a key twice. | `nova verify <bundle>.zip` for the bundles you rely on |
+| `nova safety-case verify` exits 7 for a replay claim whose attestation file cannot be read as one, or whose `capsule.yaml` is absent or blank. | run it once on the cases you rely on |
+| `nova hold` exits 1, and the dashboard API answers 503, when the audit log cannot take the record. No hold is placed or released then. | monitoring of the disk and permissions of the audit log |
+| A delete of a run by `nova serve`, `nova capsule delete` or the retention purge erases nothing when the directory changed after the checks (409 `run_changed`, exit 1), and refuses a link in the capsule store. | run failed deletes again after a look |
+| `nova serve` answers 409 for a run that changes while it is read. | clients retry |
+| `--runner kubernetes`: when no pod can say how the workload ended, the capsule says `status: aborted`, `error.type: OutcomeUnknown`, and exit code 1 is a placeholder. | pipelines that read the status |
+| The Art. 12 report gives `requirements[].basis` the new value `not_stated` unless a remote biometric identification system is declared. | a consumer that validates `basis` accepts it |
+| A PROV export of a capsule whose lineage `artifact_ref` is not an object is refused (422 on the route), with the line named. | correct or leave out that capsule |
+| Scores (experimental): in a score window (Python only), listed runs that hold the same recording are `recording_reused`, not separate passes. A second writer of one capsule's scores waits, and over HTTP gets 503 with `Retry-After` after 3 seconds. | clients retry a 503 |
+| `nova kg audit` also counts the `USES_SERVER` and `ATTRIBUTED_TOOL` edges, so an edge of these two with a call count of zero now shows. | run it once |
+| `nova incident handover` (experimental) refuses a text that holds a telephone number in a written form that it knows. | run one handover |
+| The MCP tool `replay_support` (experimental) answers `unknown` for a very large capsule file. | see the CHANGELOG for the limits |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+### Going back
+
+No database migration has to be undone. Install v0.124.0 again. These differences remain:
+
+| What to know | Check |
+|---|---|
+| Before you go back, run `nova retention apply` or a new erasure with this release, so that the note of an erasure that was cut off is written to the audit log: v0.124.0 does not write that entry (experimental). | the audit log has the `erasure.request` entry |
+| Its `nova restore` reads only `dek_fingerprint` of an erasure receipt, not `other_dek_fingerprints`, so it can bring back one of those further keys (experimental). | restore with this release |
+| It follows redirects and writes to Databricks again from the MLflow publish and link functions (experimental). | give it final addresses only |
+| It verifies a bundle or an envelope that names a key twice again, and masks less. | check such files with this release |
+| It places and releases a legal hold also when the audit log cannot take the record. | look at the audit log after each hold |
+
+---
+
+## From v0.122.0 to v0.124.0
+
+**Status: works today.** The changes of v0.124.0, for an installation that is still on v0.122.0 or older. "This
+release" in it means v0.124.0 and every later one. Work through it together with
+[the next list](#from-v01220-before-during-after-going-back), which has the steps of that upgrade, with its
+**database migration**.
+
+### Before (to v0.124.0)
 
 Install this release in a second virtualenv (here `new/`), so that you can run its checks while the old release serves.
 
@@ -64,7 +129,7 @@ Install this release in a second virtualenv (here `new/`), so that you can run i
 | `nova serve` with the knowledge graph on Linux: a graph worker that uses more than 4096 MiB is now stopped. For another limit set `NOVAFABRIC_KG_WORKER_MAX_MB` to a whole number of at least 512. With any other value `nova serve` does not start (exit 2). | `env \| grep KG_WORKER_MAX_MB` |
 | `nova server` with webhooks (experimental) and a SQLite registry: close the registry database to other users, `chmod 600` on `registry.db` and, where they exist, `registry.db-wal` and `registry.db-shm`. It holds webhook URLs and can hold their signing secrets. Until then the server warns at each start, and `nova doctor --check-server` prints `FAIL secret-files` and exits 1. Creating a webhook or changing its URL now also closes the file, so a group that reads it loses access. Close the copies that an earlier `nova restore --force` moved aside too: `chmod 600` on each `.pre-restore-*/registry.db*` in the NovaFabric home. Neither the server nor `nova doctor` looks at them. | `nova doctor --check-server` with the new release and the server's own settings shows no `FAIL secret-files`; `ls -l "$NOVAFABRIC_HOME"/.pre-restore-*/registry.db*` shows `-rw-------` for each copy, or finds none |
 
-### During
+### During (to v0.124.0)
 
 Follow [During (from v0.122.0)](#during-from-v01220). It has **one database migration**. Two things are added to it:
 
@@ -74,7 +139,7 @@ Follow [During (from v0.122.0)](#during-from-v01220). It has **one database migr
 | If you serve the dashboard from somewhere other than this `nova serve` (experimental, not supported across releases), plan to rebuild it from this release. The dashboard API contract goes from 1.7 (v0.122.0) to 1.9. | the **Dashboard** and **Server** lines under **About this console** show the same contract |
 | At the end, replace saved copies of the offline browser verifier. An older copy does not check the unsigned parts of `manifest.json`. | open a known good bundle with the new page |
 
-### After
+### After (to v0.124.0)
 
 | What is different | Check |
 |---|---|
@@ -190,7 +255,7 @@ Follow [During (from v0.122.0)](#during-from-v01220). It has **one database migr
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
-### Going back
+### Going back (to v0.124.0)
 
 Follow [Going back (from v0.122.0)](#going-back-from-v01220). It undoes the **database migration** and names the capsules
 that v0.122.0 does not read. These differences remain as well:
