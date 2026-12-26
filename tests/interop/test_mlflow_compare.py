@@ -254,6 +254,103 @@ def test_records_the_capsule_lost_are_not_a_difference(capsule: Path) -> None:
         compare_run(capsule, RUN, client=Mlflow(capsule))
 
 
+def _health(capsule: Path, **blocks: dict[str, int]) -> None:
+    (capsule / "capture-health.json").write_text(json.dumps(blocks), encoding="utf-8")
+
+
+def _verdicts(report: RunComparison) -> dict[str, tuple[str, str | None]]:
+    items = _items(report)
+    return {name: (items[name].state, items[name].reason) for name in ("model_calls", "tool_calls")}
+
+
+@pytest.mark.parametrize(
+    ("wire_capture", "reason"),
+    [
+        ("unavailable", "no_capture_hook"),
+        ("not-reported", "no_capture_hook"),
+        ("none-active", "no_capture_hook"),
+        ("skipped-concurrent", "no_capture_hook"),
+        ("unknown", "no_capture_hook"),
+        ("scoped-truncated", "capture_truncated"),
+    ],
+)
+@pytest.mark.parametrize("mlflow_has_more", [False, True])
+def test_calls_that_may_not_have_been_seen_give_no_verdict(
+    capsule: Path, wire_capture: str, reason: str, mlflow_has_more: bool
+) -> None:
+    _write(capsule, metadata={"wire_capture": wire_capture})
+    client = Mlflow(capsule)
+    if mlflow_has_more:  # equal counts would read "same", unequal ones "different"
+        client.traces.append(_trace("t9", _span("1", "LLM"), _span("2", "TOOL")))
+    report = compare_run(capsule, RUN, client=client)
+    assert _verdicts(report) == dict.fromkeys(("model_calls", "tool_calls"), ("inconclusive", reason))
+    calls = _items(report)["model_calls"]
+    # Both counts stay readable: the capsule's is a lower bound.
+    assert (calls.sides, calls.capsule, calls.mlflow) == (("capsule",), 2, 2 + mlflow_has_more)
+    assert _items(report)["outcome"].state == "same"
+
+
+@pytest.mark.parametrize("wire_capture", ["installed", "installed-contended", "scoped-concurrent"])
+def test_a_hook_that_saw_everything_leaves_the_verdict(capsule: Path, wire_capture: str) -> None:
+    _write(capsule, metadata={"wire_capture": wire_capture})
+    report = compare_run(capsule, RUN, client=Mlflow(capsule))
+    assert {i.state for i in report.items} == {"same"}, report
+
+
+def test_no_hook_and_no_recorded_call_is_not_a_missing_call(capsule: Path) -> None:
+    _write(capsule, metadata={"wire_capture": "none-active"}, tool_call_count=0)
+    (capsule / "tool-calls.jsonl").unlink()
+    tools = _items(compare_run(capsule, RUN, client=Mlflow(capsule)))["tool_calls"]
+    assert (tools.state, tools.reason, tools.capsule, tools.mlflow) == (
+        "inconclusive", "no_capture_hook", None, 1,
+    )
+
+
+def test_a_drop_that_may_not_be_a_loss_gives_no_verdict_for_its_stream(capsule: Path) -> None:
+    drops = {"tool-calls.jsonl": 1}
+    _health(capsule, dropped_events=drops, uncertain_events=drops)
+    report = compare_run(capsule, RUN, client=Mlflow(capsule))
+    assert _verdicts(report) == {
+        "model_calls": ("same", None),
+        "tool_calls": ("inconclusive", "drops_uncertain"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("skipped", "expected"),
+    [("2", ("inconclusive", "import_spans_skipped")), ("0", ("same", None))],
+)
+def test_an_import_that_skipped_spans_gives_no_verdict(
+    capsule: Path, skipped: str, expected: tuple[str, str | None]
+) -> None:
+    _write(capsule, capture_mode="otel-import", metadata={"otlp.spans_skipped": skipped})
+    report = compare_run(capsule, RUN, client=Mlflow(capsule))
+    assert _verdicts(report) == dict.fromkeys(("model_calls", "tool_calls"), expected)
+
+
+def test_every_reason_is_named_and_a_side_not_read_comes_first(capsule: Path) -> None:
+    _write(
+        capsule,
+        capture_mode="otel-import",
+        metadata={"otlp.spans_skipped": "1", "wire_capture": "not-reported"},
+    )
+    client = Mlflow(capsule)
+    assert _items(compare_run(capsule, RUN, client=client))["model_calls"].reason == (
+        "no_capture_hook, import_spans_skipped"
+    )
+    client.trace_error = TimeoutError(URI)
+    assert _verdicts(compare_run(capsule, RUN, client=client)) == dict.fromkeys(
+        ("model_calls", "tool_calls"), ("not_readable", "timeout")
+    )
+
+
+def test_the_new_state_is_a_new_schema_version_and_old_reports_still_load(capsule: Path) -> None:
+    report = compare_run(capsule, RUN, client=Mlflow(capsule))
+    assert report.schema_version == "0.2.0"
+    old = report.model_dump(mode="json") | {"schema_version": "0.1.0"}
+    assert RunComparison.model_validate(old).schema_version == "0.1.0"
+
+
 @pytest.mark.parametrize(
     ("ours", "theirs", "state"),
     [

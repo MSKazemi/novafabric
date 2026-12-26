@@ -25,6 +25,9 @@ from typing import Any
 import pytest
 import yaml
 
+# One xdist worker, so the module-scoped demo run happens once and not once per worker.
+pytestmark = pytest.mark.xdist_group("example-k8s-two-tenant-binding")
+
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "examples" / "k8s-two-tenant-binding"
 #: token -> (user, namespaces its RoleBindings let it read)

@@ -123,6 +123,31 @@ def test_no_websocket_route_is_opened_by_what_a_browser_attaches_itself(
         assert info.value.code == expected, (path, info.value.code)
 
 
+def test_no_websocket_route_reads_the_session_cookie(app: FastAPI) -> None:
+    """A signed-in page's cookie and page key open no socket: a ticket is needed."""
+    client = TestClient(app, base_url="http://127.0.0.1:4321")
+    own_page = {"sec-fetch-site": "same-origin", "origin": "http://127.0.0.1:4321"}
+    opened = client.post(
+        "/api/session",
+        json={"ticket": app.state.browser_sessions.mint_link_ticket()},
+        headers={**own_page, "x-nova-session": "new"},
+    )
+    assert opened.status_code == 200, opened.text
+    headers = {
+        **HOST,
+        **own_page,
+        "x-nova-session": opened.json()["page_key"],
+        "cookie": "; ".join(f"{name}={value}" for name, value in client.cookies.items()),
+    }
+    assert client.get("/api/stats", headers=headers).status_code == 200, "a signed-in request"
+    for path in _ws_paths(app):
+        with pytest.raises(WebSocketDisconnect) as info:
+            with client.websocket_connect(path, headers=headers, subprotocols=SUBPROTOCOLS):
+                pass
+        expected = 1011 if path == "/anything" else 4401
+        assert info.value.code == expected, (path, info.value.code)
+
+
 def test_the_tv5_websocket_accepts_the_right_token(app: FastAPI) -> None:
     """The TV-5 route is reachable: the WebSocket catch-all must not shadow it."""
     client = TestClient(app)

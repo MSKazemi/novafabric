@@ -335,6 +335,7 @@ def test_the_json_report_and_exit_code_for_each_verdict(tmp_path: Path) -> None:
         report = json.loads(result.stdout)
         assert set(report.pop("capsules").values()) == {"valid"}
         assert report.pop("significance")["candidate"]["n"] == 30
+        assert datetime.datetime.fromisoformat(report.pop("generated_at")).tzinfo
         assert report == {
             "mode": "report-only",
             "enforced": False,
@@ -346,6 +347,12 @@ def test_the_json_report_and_exit_code_for_each_verdict(tmp_path: Path) -> None:
             "candidate": str(cand),
             "findings": findings,
             "imported_scores": 0,
+            "imported_capsules": 0,
+            "report_version": "0.1.0",
+            "experiment_digests": {
+                "baseline": load_experiment(str(base)).content_hash,
+                "candidate": load_experiment(str(cand)).content_hash,
+            },
         }
 
 
@@ -433,6 +440,7 @@ def _runs(
     listed: int | None = None,
     run_id: Callable[[int], str] = lambda index: f"run-{index}",
     status: str | None = "success",
+    origin: dict[str, object] | None = None,
 ) -> Path:
     """Items whose sealed capsules hold *scores*; an item lists the first *listed* of them."""
     config = _key(tmp_path)
@@ -441,6 +449,7 @@ def _runs(
         capsule = tmp_path / tag / f"i{index}"
         capsule.mkdir(parents=True)
         manifest = {"run_id": run_id(index)} | ({} if status is None else {"status": status})
+        manifest |= origin or {}
         (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
         held = scores(index)
         for score in held:
@@ -874,3 +883,98 @@ def test_more_harm_is_not_an_improvement(tmp_path: Path) -> None:
     report = evaluate_evidence_gate(*pair, metric="harmful", direction="lower-better")
     assert report.verdict is GateVerdict.UNKNOWN
     assert [f.code for f in report.findings] == ["direction_unsupported"]
+
+
+_OTLP = {"capture_mode": "otel-import", "metadata": {"capture_level": "ingested-otlp"}}
+_TEMPORAL = {"metadata": {"capture_level": "imported-temporal-history"}}
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [_OTLP, _TEMPORAL, {"capture_level": "imported-test-report"}, {"capture_mode": "manual"}],
+    ids=["otlp", "temporal", "test-report", "manual"],
+)
+def test_a_capsule_that_was_not_observed_is_no_pass(
+    tmp_path: Path, origin: dict[str, object]
+) -> None:
+    """A seal on an import shows that the stored bytes did not change, not that the run ran."""
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True)], origin=origin)
+    assert _gate(base, cand) == ("UNKNOWN", {"capture_imported"})
+    assert _gate(base, cand, accept_imported_scores=True) == ("UNKNOWN", {"capture_imported"})
+    assert _gate(base, cand, accept_imported_capsules=True) == ("PASS_CANDIDATE", set())
+
+
+@pytest.mark.parametrize("mode", ["cli-wrapper", "sdk-decorator"])
+def test_a_captured_run_is_not_called_imported(tmp_path: Path, mode: str) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    origin = {"capture_mode": mode, "capture_level": "standard"}
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True)], origin=origin)
+    assert _gate(base, cand) == ("PASS_CANDIDATE", set())
+
+
+def test_an_imported_failure_of_a_capsule_is_not_hidden(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(False)], origin=_OTLP)
+    assert _gate(base, cand) == ("FAIL", {"capture_imported", "regression"})
+
+
+def test_the_command_refuses_imported_capsules_unless_told(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True)], origin=_OTLP)
+    args = ["eval", "evidence-gate", str(base), str(cand), "--metric", "exact_match"]
+    args += ["--direction", "higher-better"]
+
+    refused = CliRunner().invoke(app, args)
+    accepted = CliRunner().invoke(app, [*args, "--accept-imported-capsules"])
+    as_json = CliRunner().invoke(app, [*args, "--accept-imported-capsules", "--json"])
+
+    assert (refused.exit_code, accepted.exit_code, as_json.exit_code) == (0, 0, 0)
+    assert "unknown: capture_imported" in refused.output
+    assert "PASS_CANDIDATE" in accepted.output
+    assert f"note: {_ITEMS} imported capsule(s) were accepted" in accepted.output
+    report = json.loads(as_json.stdout)
+    assert (report["verdict"], report["imported_capsules"]) == ("PASS_CANDIDATE", _ITEMS)
+
+
+def _pinned(tmp_path: Path, path: Path, digit: str | None) -> Path:
+    """The experiment at *path* saved again, its metric pinned to a score config."""
+    if digit is None:
+        return path
+    record = load_experiment(str(path)).model_dump(mode="json")
+    record |= {
+        "experiment_id": new_ulid(),
+        "status": "running",
+        "content_hash": None,
+        "finalized_at": None,
+        "score_config_ref": "exact_match@1",
+        "score_config_digest": "sha256:" + digit * 64,
+    }
+    pinned = finalize_experiment(Experiment.model_validate(record))
+    return save_experiment(pinned, tmp_path / "experiments")
+
+
+@pytest.mark.parametrize(
+    ("base_pin", "cand_pin", "codes"),
+    [
+        (None, None, set()),
+        ("a", "a", set()),
+        ("a", "b", {"score_config_differs"}),
+        ("a", None, {"score_config_not_pinned"}),
+        (None, "a", {"score_config_not_pinned"}),
+    ],
+)
+def test_a_pin_on_one_side_only_is_not_a_pass(
+    tmp_path: Path, base_pin: str | None, cand_pin: str | None, codes: set[str]
+) -> None:
+    base = _pinned(tmp_path, _experiment(tmp_path, "base", [True] * _ITEMS), base_pin)
+    cand = _pinned(tmp_path, _experiment(tmp_path, "cand", [True] * _ITEMS), cand_pin)
+    assert _gate(base, cand) == ("UNKNOWN" if codes else "PASS_CANDIDATE", codes)
+
+
+def test_the_report_names_only_the_experiments_it_read(tmp_path: Path) -> None:
+    cand = _experiment(tmp_path, "cand", [True] * 30)
+    report = evaluate_evidence_gate(
+        str(tmp_path / "nope.json"), str(cand), metric="exact_match", direction="higher-better"
+    )
+    assert report.experiment_digests == {"candidate": load_experiment(str(cand)).content_hash}

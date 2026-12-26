@@ -51,14 +51,22 @@ def evidence_gate_cmd(
             help="Count scores imported from another tool; without it they give UNKNOWN.",
         ),
     ] = False,
+    accept_imported_capsules: Annotated[
+        bool,
+        typer.Option(
+            "--accept-imported-capsules",
+            help="Count capsules NovaFabric did not capture; without it they give UNKNOWN.",
+        ),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Emit the report as JSON.")] = False,
 ) -> None:
     """Report PASS_CANDIDATE, FAIL or UNKNOWN for a candidate (experimental, report-only).
 
     Report-only: it blocks nothing, writes nothing and exits 0 for every verdict it
-    could work out. Read the verdict from the output. Exit 2: a command line it cannot
-    parse, or (after the report) a baseline or candidate that cannot be loaded or
-    evaluated.
+    could work out. Read the verdict from the output. The candidate is judged against
+    --p0 and --p1; its pass rate is not compared with the baseline's. Exit 2: a command
+    line it cannot parse, or (after the report) a baseline or candidate that cannot be
+    loaded or evaluated.
     """
     require_local_path(experiments_dir, "--experiments-dir")
     from novafabric.eval.evidence_gate import evaluate_evidence_gate
@@ -75,6 +83,7 @@ def evidence_gate_cmd(
         beta=beta,
         accept_unsigned_scores=accept_unsigned_scores,
         accept_imported_scores=accept_imported_scores,
+        accept_imported_capsules=accept_imported_capsules,
     )
     # A verdict on evidence is a result; no evidence at all is bad input.
     unusable = [f.detail for f in report.findings if f.code in _NOT_EVALUATED]
@@ -84,6 +93,8 @@ def evidence_gate_cmd(
         _print_report(report, accept_unsigned_scores)
         if accept_imported_scores:
             typer.echo(f"note: {report.imported_scores} imported score(s) were accepted")
+        if accept_imported_capsules:
+            typer.echo(f"note: {report.imported_capsules} imported capsule(s) were accepted")
     if unusable:
         typer.echo(one_line(f"error: could not evaluate: {'; '.join(unusable)}"), err=True)
         raise typer.Exit(code=2)

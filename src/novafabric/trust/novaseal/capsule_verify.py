@@ -33,9 +33,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    CapsuleRootChangedError,
     find_capsule_special_entries,
     open_capsule_file,
     read_capsule_file,
+    walk_capsule_modes,
 )
 from novafabric._capsule_incomplete import (
     capture_incomplete_note,
@@ -594,26 +596,19 @@ def _regular_files(capsule_dir: Path) -> tuple[tuple[str, ...], tuple[str, ...]]
     which read as "every file is covered by the seal".
     """
     files: list[str] = []
-    unread: set[Path] = set()
-
-    def _unlisted(exc: OSError) -> None:
-        if not isinstance(exc, FileNotFoundError):
-            unread.add(Path(exc.filename or capsule_dir))
-
-    for dirpath, dirnames, filenames in os.walk(capsule_dir, onerror=_unlisted):
-        here = Path(dirpath)
-        for name in dirnames + filenames:
-            try:
-                mode = (here / name).lstat().st_mode
-            except FileNotFoundError:
-                continue
-            except OSError:
-                unread.add(here)
-                continue
+    unread: set[str] = set()
+    try:
+        for rel, mode in walk_capsule_modes(
+            capsule_dir,
+            operation="seal verification",
+            unlisted=lambda directory, _exc: unread.add(directory or "."),
+        ):
             if stat.S_ISREG(mode):
-                files.append((here / name).relative_to(capsule_dir).as_posix())
+                files.append(rel)
+    except CapsuleRootChangedError:
+        unread.add(".")  # held for this request, and no longer that directory
     errors = tuple(
-        f"cannot list the directory {visible(path.relative_to(capsule_dir).as_posix())!r}: "
+        f"cannot list the directory {visible(path)!r}: "
         "files added to it were not checked against the seal"
         for path in sorted(unread)[:_MAX_SPECIAL_REPORTED]
     )

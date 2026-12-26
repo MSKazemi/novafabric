@@ -1146,6 +1146,19 @@ def apply_cmd(
             f"It is on record now ({late.record_id}).",
             err=True,
         )
+    if executor.recorded_erasures:
+        typer.echo(
+            f"Note: {executor.recorded_erasures} earlier erasure(s) of a subject's key were "
+            "not in the audit log. They are now.",
+            err=True,
+        )
+    if executor.erasures_left:
+        shred_unrecorded = True
+        typer.echo(
+            f"Error: {executor.erasures_left} earlier erasure(s) of a subject's key are still "
+            "not in the audit log. Fix the log and run this command again.",
+            err=True,
+        )
     if executor.unusable_notes:
         shred_unrecorded = True
         typer.echo(

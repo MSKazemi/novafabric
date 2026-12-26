@@ -104,6 +104,8 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: quote; and the secret path of a Microsoft Teams webhook URL. It also reads ``\\/`` as
 #: ``/``, so that a URL or a token written with escaped slashes reads as one.
 #: The same names are secret command-line flags (``--db-pass x``, ``--basic-auth u:p``).
+#: It also masks the rest of a split ``sk-`` key before ``:`` or ``=`` and over more
+#: apostrophes, and a quoted value that starts with the other quote.
 REDACTION_RULESET_VERSION = "v26"
 
 #: Placeholder written in place of any redacted value.
@@ -310,7 +312,9 @@ _SPACED_SECRET_RE = re.compile(
 _DELIMITED_SECRET_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
     rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
-    r"""(?=["'](?:[,;](?![\s"']|\Z)|;[ \t]++(?=[^"'\r\n0-9]*+[0-9])))"""
+    r"""(?=["'](?:[,;](?![\s"']|\Z)|;[ \t]++(?=[^"'\r\n0-9]*+[0-9]))"""
+    # v26: also one that starts with the other quote (``token="'x"``).
+    r"""|"'(?=[^\s"'()\[\]{}<>;,+]{4})|'"(?=[^\s"'()\[\]{}<>;,+]{4}))"""
     r"""(?="((?:[^"\\\r\n]|\\.)++)"(?![^\s,;)\]}&])|'((?:[^'\\\r\n]|\\.)++)'(?![^\s,;)\]}&])"""
     r"""|["'](;[ \t]*+(?=[^\s"'0-9]{0,64}+[0-9])[^\s"'()\[\]{}<>;,]{8,}+)(?=[\r\n]|\Z))""",
     re.IGNORECASE,
@@ -575,10 +579,25 @@ _BEARER_RE = re.compile(
 
 #: Ruleset v22 — an ``sk-`` key split by an apostrophe (``sk-ab'…``, ``'sk-'…``, as a shell
 #: joins it): too short on either side for the value patterns. What follows must start with a
-#: letter or a digit and be no name with a value of its own, so that no flag or key is taken.
+#: letter or a digit and be no name of a secret with a value of its own, so that no flag or
+#: key is taken. v26: also over more apostrophes, as they stand or as a shell writes one
+#: inside single quotes, and whatever follows the key (``…: rejected``).
+_APOSTROPHE = r"""(?:'(?:"'"')?)"""
+_NO_SECRET_NAME_HERE = (
+    r"(?!(?=[A-Za-z0-9_\-]*?(?i:" + _DENY_FRAGMENTS + r"))"
+    r"""[A-Za-z0-9_\-]*+[\\"']*+\s*+[=:>\[\]])"""
+)
+#: ``'sk-'environment=prod``: ``sk-`` closed by its own quote, then a word without a digit that
+#: has a value of its own. That is a prefix named in a text, not a key.
+_NOT_A_QUOTED_PREFIX = r"""(?!(?<='sk-)'[A-Za-z_\-]*+[\\"']*+\s*+[=:>\[\]])"""
 _SPLIT_KEY_RE = re.compile(
     _unjoined("sk-", r"[A-Za-z0-9_\-]")
-    + r"""sk-[A-Za-z0-9_\-]{0,19}+'[A-Za-z0-9][A-Za-z0-9_\-]{7,}+(?![\\"']*+\s*+[=:>\[\]])"""
+    + "sk-"
+    + _NOT_A_QUOTED_PREFIX
+    + rf"[A-Za-z0-9_\-]{{0,19}}+{_APOSTROPHE}(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}"
+    + _NO_SECRET_NAME_HERE
+    + r"[A-Za-z0-9][A-Za-z0-9_\-]{7,}+"
+    + rf"(?:{_APOSTROPHE}{_NO_SECRET_NAME_HERE}[A-Za-z0-9_\-]++)*+"
 )
 
 #: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or

@@ -13,10 +13,12 @@ import { api } from '../../../lib/api';
 import type { EnergyConfidence, SafetyBackingState } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
+import { readFailureText } from '../../../lib/capabilityState';
 import TabShell from './TabShell';
 import ResultCard from './ResultCard';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import LoadError from '../../ui/LoadError';
 
 /** Energy receipts listed in the card; the rest are counted, never silently dropped. */
 const MAX_RECEIPT_ROWS = 20;
@@ -67,7 +69,14 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
 
   const energy = useMutation((rid: string) => api.getRunEnergy(rid), { silentSuccess: true });
   const ledger = useMutation((rid: string) => api.getRunLedger(rid), { silentSuccess: true });
-  const safety = useMutation((rid: string) => api.getRunSafetyCase(rid), { silentSuccess: true });
+  // The hook keeps only the message, so the HTTP status is put into words here: a refusal
+  // must not read as "Could not load".
+  const safety = useMutation(
+    (rid: string) => api.getRunSafetyCase(rid).catch((e: unknown) => {
+      throw new Error(readFailureText(e));
+    }),
+    { silentSuccess: true },
+  );
 
   const rid = runId.trim();
   const disabled = !rid;
@@ -215,7 +224,7 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
         {(safety.result || safety.error) && shows('safety') && (
           <ResultCard title="Safety case (ADR-0095)" runId={ranFor.safety}>
             {safety.error ? (
-              <p className="text-[var(--color-status-failure)]">{safety.error}</p>
+              <LoadError what="the safety case" error={safety.error} />
             ) : safety.result ? (
               <>
                 <div className="flex items-center gap-3 mb-1 text-[10px] text-[var(--color-text-faint)]">

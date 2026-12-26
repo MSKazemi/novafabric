@@ -22,7 +22,9 @@ block, ADR-0017 error envelope, append-only + idempotent semantics.
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -212,3 +214,22 @@ def test_the_audit_log_does_not_repeat_a_refused_value(
     entry = json.loads(audit.read_text().splitlines()[-1])
     assert (entry["action"], entry["error"]) == ("score_submit", error)
     assert "CANARY" not in audit.read_text()
+
+
+def test_a_capsule_another_writer_holds_is_a_503_after_a_short_wait(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    holder = os.open(capsule_dir / RUN_ID, os.O_RDONLY)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        started = time.monotonic()
+        resp = client.post(f"/v0/capsules/{RUN_ID}/scores", json=_body())
+        waited = time.monotonic() - started
+    finally:
+        os.close(holder)
+
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["retry-after"]
+    assert waited < 30  # not the 60 s of the CLI and the SDK
+    assert not (capsule_dir / RUN_ID / SCORES_FILENAME).exists()

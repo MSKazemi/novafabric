@@ -65,6 +65,8 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     same name. Nothing verifies it.
     With *archive_file_systems*, such as ``["nfs4"]``, a capsule is ``ARCHIVED`` only
     on a file system of one of these types; it changes nothing else.
+    *durable_capsule_root* says that the storage under *capsule_root* outlives the
+    worker. Without it the capsule is never called ``ARCHIVED``.
 
     A killed or timed-out task ends the command, and its capsule is still recorded.
     """
@@ -82,6 +84,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         receipt_root: str | None = None,
         deployment: str | None = None,
         archive_file_systems: Sequence[str] | None = None,
+        durable_capsule_root: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -94,6 +97,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         self.receipt_root = receipt_root
         self.deployment = _deployment(deployment)
         self.archive_file_systems = _file_systems(archive_file_systems)
+        self.durable_capsule_root = durable_capsule_root
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
@@ -118,7 +122,10 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         # A negative status means a signal ended `nova` itself, possibly mid-write.
         if outcome.capsule_dir and outcome.exit_code >= 0:
             state, digest = archive.persist(
-                outcome.capsule_dir, self.capsule_root, self.archive_file_systems
+                outcome.capsule_dir,
+                self.capsule_root,
+                self.archive_file_systems,
+                durable_root=self.durable_capsule_root,
             )
         reference = {
             **outcome.reference(attempt),

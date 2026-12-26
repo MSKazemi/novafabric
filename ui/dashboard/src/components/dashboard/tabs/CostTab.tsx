@@ -7,6 +7,8 @@ import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import ReportChart from '../ReportChart';
 import CostToolsPanel from '../CostToolsPanel';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import LoadError from '../../ui/LoadError';
+import { readFailureText } from '../../../lib/capabilityState';
 
 // DB-COST-1 — Cost report tab (v0.19.0, cap-002 / ADR-0066)
 // Stub-aware: degrades gracefully when NOVA_CLICKHOUSE_URL is unset.
@@ -221,11 +223,11 @@ export default function CostTab() {
         setPricing(r.pricing);
         setPricingSource(r.source);
       })
-      .catch((e) => setPricingErr((e as Error).message));
+      .catch((e) => setPricingErr(readFailureText(e)));
     // Default load: empty report (no run_id, last 7 days)
     api.costReport()
       .then(setReport)
-      .catch((e) => setErr((e as Error).message));
+      .catch((e) => setErr(readFailureText(e)));
   }, []);
 
   const refresh = useCallback(async () => {
@@ -237,7 +239,7 @@ export default function CostTab() {
       const r = await api.costReport({ run_id: runId.trim() || undefined, days });
       setReport(r);
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -309,7 +311,7 @@ export default function CostTab() {
         </button>
 
         {err && (
-          <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 font-mono">{err}</div>
+          <LoadError what="the cost report" error={err} />
         )}
 
         {report && <ReportPanel report={report} />}
@@ -320,10 +322,9 @@ export default function CostTab() {
         <p className="text-[10px] text-[var(--color-text-faint)]">
           {pricingSource && <>Source: <span className="font-mono">{pricingSource}</span> · </>}estimates only
         </p>
-        {pricingErr && (
-          <p className="text-[11px] font-mono text-[var(--color-status-failure)]">{pricingErr}</p>
-        )}
-        <PricingPanel rows={pricing} />
+        {pricingErr
+          ? <LoadError what="the price table" error={pricingErr} />
+          : <PricingPanel rows={pricing} />}
       </section>
 
       <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">

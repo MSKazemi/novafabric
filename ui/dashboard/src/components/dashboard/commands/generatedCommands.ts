@@ -681,6 +681,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--experiments-dir", "Experiment store."],
     ["--accept-unsigned-scores", "Count scores that no seal covers; without it they give UNKNOWN.", {"type": "toggle"}],
     ["--accept-imported-scores", "Count scores imported from another tool; without it they give UNKNOWN.", {"type": "toggle"}],
+    ["--accept-imported-capsules", "Count capsules NovaFabric did not capture; without it they give UNKNOWN.", {"type": "toggle"}],
     ["--json", "Emit the report as JSON.", {"type": "toggle"}],
   ]],
   ["eval export-inspect", "govern", "Export a capsule's scores.jsonl as an Inspect-compatible JSON log (NF-024).", [
@@ -1303,7 +1304,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--to", "Target entity as 'kind:ref', e.g. dataset:secrets.", {"required": true}],
     ["--max-depth", "Maximum path length to search.", {"type": "number", "defaultValue": "6"}],
   ]],
-  ["kg audit", "audit", "Check KG health: node/edge counts, orphaned edges, zero-call-count anomalies.", [
+  ["kg audit", "audit", "Check KG health: node/edge counts, zero-call-count anomalies.", [
     ["--path", "KuzuDB path for the capsule knowledge graph.", {"defaultValue": ".nova/kg/nova_kg.kuzu"}],
     ["--output", "Output format: json|text", {"defaultValue": "text"}],
   ]],
@@ -1680,7 +1681,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["row-id", "", {"required": true}],
     ["--subject", "The subject of a row whose name is damaged."],
     ["--tenant", "The tenant of a row whose tenant is damaged."],
-    ["--from-db", "Another copy of dek.db: take the damaged columns from the row with the same key."],
+    ["--from-db", "Another copy of dek.db: take the damaged columns from the row with the same key, or, for a damaged key, from the row of the same subject and creation time."],
     ["--erasure-unchecked", "Repair although the audit log cannot tell whether the subject was erased. Check your own records first.", {"type": "toggle"}],
     ["--confirm", "Make the change. Without it the command only says what it would do.", {"type": "toggle"}],
   ]],

@@ -49,6 +49,7 @@ __all__ = [
     "RUN_CHANGED",
     "ContextThreadPoolExecutor",
     "confine_capsule_root",
+    "held_identity",
     "held_while_written",
     "hold_capsule",
     "holding_capsules",
@@ -175,6 +176,17 @@ def hold_capsule(cdir: Path) -> Path:
         raise HTTPException(status_code=409, detail=RUN_CHANGED)
     pin_capsule_root(cdir, holds.setdefault(cdir, identity))  # the first one found
     return cdir
+
+
+def held_identity(cdir: Path) -> list[int]:
+    """``[st_dev, st_ino]`` *cdir* is held by, else of the directory there now.
+
+    For a reader in another process, which pins the directory it is told. ``[0, 0]``,
+    which no directory has, when there is none.
+    """
+    holds = _request_holds.get()
+    found = (holds.get(cdir) if holds else None) or _directory_identity(cdir)
+    return list(found or (0, 0))
 
 
 @contextmanager

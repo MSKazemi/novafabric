@@ -261,12 +261,14 @@ def _extract_body_from_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
         try:
             parsed = json.loads(body_raw)
         except Exception:
+            # Not a JSON body: there are no request fields to read from it.
             return {}
         return parsed if isinstance(parsed, dict) else {}
     if isinstance(body_raw, str):
         try:
             parsed = json.loads(body_raw)
         except Exception:
+            # Not a JSON body: there are no request fields to read from it.
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
@@ -797,6 +799,7 @@ def _content_encoding(response: Any) -> str:
         headers = getattr(response, "headers", None) or {}
         return str(headers.get("content-encoding", "") or "").strip().lower()
     except Exception:  # noqa: BLE001
+        # Unreadable headers: the body is treated as not encoded.
         return ""
 
 
@@ -843,6 +846,7 @@ class _Reads:
         try:
             self._feed(data)
         except Exception:  # noqa: BLE001
+            # Nothing from the copy may raise into the workload's own read of the body.
             pass
 
     def mode(

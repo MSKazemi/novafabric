@@ -674,7 +674,7 @@ def kg_audit_cmd(
         typer.Option("--output", "-o", help="Output format: json|text"),
     ] = "text",
 ) -> None:
-    """Check KG health: node/edge counts, orphaned edges, zero-call-count anomalies.
+    """Check KG health: node/edge counts, zero-call-count anomalies.
 
     Exit code 0 = no issues found.
     Exit code 1 = issues detected (see output for details).

@@ -103,6 +103,7 @@ def is_empty_body(response: Any) -> bool:
 
         return type(getattr(response, "content", None)) is EmptyStreamReader
     except Exception:  # noqa: BLE001
+        # Without that reader class, the response is taken to have a body.
         return False
 
 

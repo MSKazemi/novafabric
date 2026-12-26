@@ -619,6 +619,26 @@ def test_an_issued_read_token_gets_a_websocket_ticket_and_one_without_read_does_
     assert "ticket" not in refused.json()
 
 
+@pytest.mark.parametrize("path", ["/topology/stream", "/api/tv5/ws"])
+def test_a_websocket_refuses_a_header_token_whose_scope_does_not_hold_read(
+    build: Any, path: str
+) -> None:
+    """A known token is not enough: the scope is checked before the socket is accepted."""
+    client = build().client
+    token_store.issue("nothing", "stream-no-scope-token-abcdefghij", "audit")
+    token_store.tokens_path().write_text(
+        token_store.tokens_path().read_text().replace('"scope": "audit"', '"scope": "bogus"')
+    )
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect(
+            path,
+            headers={"host": HOST, "authorization": "Bearer stream-no-scope-token-abcdefghij"},
+            subprotocols=["nova-tdp-v1"],
+        ):
+            pass
+    assert refused.value.code == 4401
+
+
 @pytest.mark.parametrize("path", ["/api/runs/stream", "/metrics/stream"])
 def test_the_query_token_opens_no_event_stream(build: Any, path: str) -> None:
     built = build()

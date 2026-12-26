@@ -20,6 +20,9 @@ import os
 import stat
 from collections.abc import Sequence
 from pathlib import Path
+from typing import BinaryIO
+
+from novafabric._capsule_fs import CapsuleLinkError, CapsuleSpecialFileError, open_capsule_file
 
 __all__ = [
     "CorruptCapsuleError",
@@ -30,12 +33,7 @@ __all__ = [
 ]
 
 _CHUNK = 1024 * 1024
-_OPEN_FLAGS = (
-    os.O_RDONLY
-    | getattr(os, "O_NOFOLLOW", 0)
-    | getattr(os, "O_NONBLOCK", 0)
-    | getattr(os, "O_CLOEXEC", 0)
-)
+_OPERATION = "a finance export"
 
 
 class CorruptCapsuleError(Exception):
@@ -62,21 +60,19 @@ def sha256_bytes(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _open_regular(path: Path, what: str, st: os.stat_result) -> int:
-    """Open ``path`` without following a symlink; the fd must be the file ``st`` described."""
+def _open_regular(capsule_dir: Path, rel: str, what: str, st: os.stat_result) -> BinaryIO:
+    """Open capsule file ``rel`` following no link; it must be the file ``st`` described."""
+    path = capsule_dir / rel
     try:
-        fd = os.open(path, _OPEN_FLAGS)
-    except OSError as exc:
+        fh = open_capsule_file(capsule_dir, rel, operation=_OPERATION)
+    # A swapped capsule root is not this file's fault: that error passes through.
+    except (OSError, ValueError, CapsuleLinkError, CapsuleSpecialFileError) as exc:
         raise CorruptCapsuleError(f"cannot read {what} {path}: {exc}") from exc
-    try:
-        fst = os.fstat(fd)
-    except OSError as exc:  # pragma: no cover - fstat of an fd we just opened
-        os.close(fd)
-        raise CorruptCapsuleError(f"cannot read {what} {path}: {exc}") from exc
-    if not stat.S_ISREG(fst.st_mode) or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
-        os.close(fd)
+    fst = os.fstat(fh.fileno())
+    if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+        fh.close()
         raise CorruptCapsuleError(f"{what} {path} changed while being opened")
-    return fd
+    return fh
 
 
 def _lstat_regular(path: Path, what: str, sealed: bool) -> os.stat_result | None:
@@ -125,9 +121,8 @@ def read_sealed(
     st = _lstat_regular(path, what, recorded is not None)
     if st is None:
         return None
-    fd = _open_regular(path, what, st)
     try:
-        with os.fdopen(fd, "rb") as fh:
+        with _open_regular(capsule_dir, rel, what, st) as fh:
             data = fh.read(limit + 1)
     except OSError as exc:  # pragma: no cover - read of an open regular file
         raise CorruptCapsuleError(f"cannot read {what} {path}: {exc}") from exc
@@ -140,20 +135,21 @@ def read_sealed(
     return data
 
 
-def hash_regular_file(path: Path, what: str) -> tuple[str, int]:
-    """Stream-hash regular file ``path`` (no symlinks) → ``('sha256:<hex>', size)``.
+def hash_regular_file(capsule_dir: Path, rel: str, what: str) -> tuple[str, int]:
+    """Stream-hash capsule file ``rel`` (no symlinks) → ``('sha256:<hex>', size)``.
 
     Raises:
-        CorruptCapsuleError: ``path`` is a symlink, not a regular file, or unreadable.
+        CorruptCapsuleError: ``rel`` or a directory on its path is a symlink, or it is
+            not a regular file, or unreadable.
     """
+    path = capsule_dir / rel
     st = _lstat_regular(path, what, sealed=True)
     if st is None:  # pragma: no cover - sealed=True never returns None
         raise CorruptCapsuleError(f"{what} {path} is not a regular file")
-    fd = _open_regular(path, what, st)
     h = hashlib.sha256()
     size = 0
     try:
-        with os.fdopen(fd, "rb") as fh:
+        with _open_regular(capsule_dir, rel, what, st) as fh:
             while chunk := fh.read(_CHUNK):
                 h.update(chunk)
                 size += len(chunk)

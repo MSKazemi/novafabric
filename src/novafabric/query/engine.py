@@ -73,6 +73,8 @@ _CALL_SCHEMA: tuple[tuple[str, str], ...] = _DIM_COLUMNS + (
 _SCORE_SCHEMA: tuple[tuple[str, str], ...] = _DIM_COLUMNS + (
     ("name", "TEXT"),
     ("value", "DOUBLE"),
+    ("subject", "TEXT"),
+    ("imported_human", "INTEGER"),
 )
 
 
@@ -424,6 +426,8 @@ class QueryIndex:
                     score.model_id,
                     score.name,
                     score.value,
+                    score.subject,
+                    int(score.imported_human),
             )
             for score in scores
         ]
@@ -493,7 +497,7 @@ class QueryIndex:
         """:meth:`fetch_scores`, a row at a time. Finish one before the next query."""
         if for_aggregation:
             check_score_predicates(predicates)
-        columns = _COLUMNS + ("name", "value")
+        columns = _COLUMNS + ("name", "value", "subject", "imported_human")
         return self._fetch("scores", columns, predicates, since_epoch, until_epoch)
 
     def close(self) -> None:

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, type RefObject } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, type ComponentProps, type RefObject } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
 import { askWhenFree } from '../../../lib/askWhenFree';
@@ -8,6 +8,7 @@ import { DiffSection } from '../../replay/ReplayViewer';
 import TraceDiffGraph from '../../diff/TraceDiffGraph';
 import AlignedDiffView from '../../diff/AlignedDiffView';
 import PartNotice from '../../ui/PartNotice';
+import Button from '../../ui/primitives/Button';
 import { DIFF_PAGE_ITEMS, MAX_PAGE_ITEMS, joinDiffPages, joinRunPages, nextOffset, pageOf } from '../../../lib/diffPage';
 import { focusEventsViewWhenShown } from '../../replay/ReplayProvenance';
 import type { OpenInvestigation } from '../../diff/RecordLink';
@@ -21,14 +22,14 @@ import {
   mayHaveDivergedEarlier,
   type ComparisonVerdictKind,
 } from '../../diff/alignedComparison';
-import { ErrorBox } from '../helpers';
+import { ErrorBox, Loading } from '../helpers';
 import { runLabel } from '../../../lib/runUtils';
 import RunName from '../../ui/RunName';
 import { SuggestInput } from '../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { forgetDiffPair, recallDiffPair, rememberDiffPair, useDiffPairUrl, type DiffPair } from '../../../lib/diffUrlState';
 import { currentSignIn } from '../../../lib/signOutMemory';
-import { notifyUrlStateChanged } from '../../../lib/useUrlState';
+import { notifyUrlStateChanged, useUrlState, writeUrlParams } from '../../../lib/useUrlState';
 import MultiAlignedTable from '../../diff/MultiAlignedTable';
 import TimelineView from '../../diff/TimelineView';
 import { isRefusal, refusalText } from '../../../lib/freshness';
@@ -241,7 +242,7 @@ interface MultiDiffResult {
 /** Columns beyond this stop being readable; more runs keep the cards. */
 const MAX_TABLE_RUNS = 5;
 
-export default function DiffTab({ initialIds, onOpenInvestigation }: {
+function DiffView({ initialIds, onOpenInvestigation }: {
   initialIds?: string[];
   /** Opens a run or event as a new history entry, so Back returns to the comparison. */
   onOpenInvestigation?: OpenInvestigation;
@@ -922,6 +923,35 @@ function MultiDiffCard({
           {result.report && <DiffSection report={result.report} />}
         </div>
       )}
+    </div>
+  );
+}
+
+// Its own chunk: a comparison does not pay for it.
+const DriftView = lazy(() => import('./diff/DriftView'));
+
+/** The Diff tab: the comparison of runs, or with `?sub=drift` the drift of behaviour. */
+export default function DiffTab(props: ComponentProps<typeof DiffView>) {
+  const [sub] = useUrlState('sub', '');
+  const show = (next: 'drift' | null) => {
+    writeUrlParams({ sub: next }, 'push');
+    notifyUrlStateChanged();
+    // The button pressed leaves with its view.
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+  };
+  if (sub === 'drift') {
+    return (
+      <Suspense fallback={<Loading />}>
+        <DriftView onBack={() => show(null)} />
+      </Suspense>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <Button size="sm" onClick={() => show('drift')}>Check for drift</Button>
+      </div>
+      <DiffView {...props} />
     </div>
   );
 }

@@ -76,7 +76,7 @@ from novafabric._capsule_fs import (
     CapsuleEntryError,
     capsule_root_is_pinned,
     list_capsule_dir_files,
-    read_file_held_to_pin,
+    read_capsule_file,
 )
 from novafabric._oneline import visible
 from novafabric._safe_path import require_path_segment
@@ -216,14 +216,14 @@ def _load_checkpoint(capsule_dir: Path) -> dict[str, Any] | None:
     """The checkpoint, or None when there is no file."""
     rel = f"{LEDGER_DIRNAME}/{CHECKPOINT_FILENAME}"
     try:
-        data = json.loads(read_file_held_to_pin(capsule_dir, rel, operation="ledger verify"))
+        data = json.loads(read_capsule_file(capsule_dir, rel, operation="ledger verify"))
     except FileNotFoundError:
         ledger = capsule_dir / LEDGER_DIRNAME
         # A link that leads nowhere is there: it is not "never anchored".
         if os.path.lexists(capsule_dir / rel) or (os.path.lexists(ledger) and not ledger.is_dir()):
             raise _UnreadableCheckpointError from None
         return None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, CapsuleEntryError) as exc:
         raise _UnreadableCheckpointError from exc
     if not isinstance(data, dict):
         raise _UnreadableCheckpointError
@@ -284,7 +284,8 @@ def _verify_streams(
             )
         except TimeoutError:  # the caller's limit, an OSError: not a finding
             raise
-        except OSError as exc:  # no permission, a name too long for a file
+        # also a link or special file, and no permission or a name too long for a file
+        except (OSError, CapsuleEntryError) as exc:
             # An unreadable chain is already a verdict of verify_chain.
             return LedgerVerdict(
                 ok=False,

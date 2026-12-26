@@ -97,6 +97,9 @@ def main() -> int:
     args = parser.parse_args()
     # Ray sends usage statistics by default; this example sends nothing.
     os.environ["RAY_USAGE_STATS_ENABLED"] = "0"
+    # Under "uv run", Ray would start every worker with "uv run" too. The replicas must use this
+    # interpreter, and must start where uv is not on the path.
+    os.environ.setdefault("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0")
     try:
         import ray
         from ray import serve

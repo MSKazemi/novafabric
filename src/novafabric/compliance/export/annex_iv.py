@@ -235,7 +235,7 @@ class AnnexIVExporter:
         seal: ReportSeal,
     ) -> AnnexIVDocument:
         manifest = self._load_manifest(capsule_dir)
-        if manifest.get("run_id") is not None:  # the templates and references quote it
+        if "run_id" in manifest:  # the templates and references quote it
             manifest = {**manifest, "run_id": run_id_of(manifest, capsule_dir.name)}
         overrides = operator_overrides or {}
         elements: list[AnnexIVElement] = []

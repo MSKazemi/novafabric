@@ -59,6 +59,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._capsule_fs import read_capsule_file as _read_member
 from novafabric._lines import split_lines
 from novafabric._stored_record import StoredRecordError
 from novafabric.pii.dek.store import DataSubjectDEK, DEKStore
@@ -438,6 +439,7 @@ def read_capsule_file(
 
     Raises:
         OSError: the file cannot be read.
+        CapsuleEntryError: the file is a link or is not a regular file.
         UnicodeDecodeError: a JSONL or YAML file, or a file holding NUL bytes, is
             not valid UTF-8.
         yaml.YAMLError: a YAML file does not parse.
@@ -447,11 +449,11 @@ def read_capsule_file(
     from novafabric import _bounded_yaml  # noqa: PLC0415
     from novafabric.masking._pipeline import _walk_mode
 
-    path = capsule_dir / rel
+    data = _read_member(capsule_dir, rel, operation="rendering pseudonymised values")
     mode = _walk_mode(rel)
     if mode == "jsonl":
         records: list[Any] = []
-        for lineno, line in enumerate(split_lines(path.read_text(encoding="utf-8")), start=1):
+        for lineno, line in enumerate(split_lines(data.decode("utf-8")), start=1):
             if not line.strip():
                 continue
             try:
@@ -466,10 +468,10 @@ def read_capsule_file(
         return records
     if mode == "yaml":
         return _render_obj(
-            _bounded_yaml.safe_load(path.read_text(encoding="utf-8")), "", rel, keyring, run_id
+            _bounded_yaml.safe_load(data.decode("utf-8")), "", rel, keyring, run_id
         )
-    decoded = decode_text(path.read_bytes())
-    text = decoded[0] if decoded is not None else path.read_text(encoding="utf-8")
+    decoded = decode_text(data)
+    text = decoded[0] if decoded is not None else data.decode("utf-8")
     out: list[str] = []
     for lineno, line in enumerate(split_lines(text, keepends=True), start=1):
         body = line.rstrip("\r\n")

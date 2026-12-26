@@ -13,8 +13,10 @@ from typing import Any
 import pytest
 import yaml
 
+from novafabric.capture.finalize import seal_capsule
 from novafabric.interop.mlflow_link import TAG_CAPSULE_DIGEST, MlflowLinkError, link_run
 from novafabric.interop.mlflow_sync import publish_run
+from novafabric.trust.novaseal.local_identity import init_local_identity
 
 EXPERIMENT = "7"
 CAPSULE_RUN_ID = "01HZY0000000000000000000AA"
@@ -418,6 +420,54 @@ def test_unconfirmed_write_is_not_reported_as_published(
     receipt = _publish(capsule, client)
     assert receipt.status == status
     assert receipt.mlflow_run_id is not None
+
+
+def test_sealing_after_a_publish_is_a_conflict(
+    capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The digest covers ``.seal/``, so the published run stands for the unsealed capsule."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    init_local_identity(home)
+    client = FakeClient()
+    first = _publish(capsule, client)
+
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))
+    assert seal_capsule(capsule, manifest) is None
+    after = _publish(capsule, client)
+
+    assert (first.status, after.status) == ("published", "conflict")
+    assert after.seal_status == "valid"
+    assert after.capsule_digest != first.capsule_digest
+    assert len(client.creates) == 1
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        (None, "readback_mismatch"),
+        ("set_terminated", "terminate_failed"),
+        ("get_run", "readback_failed"),
+        ("lost_response", "write_failed"),
+    ],
+)
+def test_publishing_again_after_the_server_lost_the_tags_makes_a_second_run(
+    capsule: Path, failure: str | None, status: str
+) -> None:
+    """The tags are the only way back to a run, whatever the first call answered."""
+    client = FakeClient()
+    client.drop_tags = True
+    client.lose_create_response = failure == "lost_response"
+    client.fail |= {failure} if failure in ("set_terminated", "get_run") else set()
+    first = _publish(capsule, client)
+
+    client.lose_create_response = False
+    client.fail.clear()
+    again = _publish(capsule, client)
+
+    assert (first.status, again.status) == (status, "readback_mismatch")
+    assert len(client.runs) == 2
 
 
 @pytest.mark.parametrize("status", ["RUNNING", None, "something-else"])

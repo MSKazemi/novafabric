@@ -57,6 +57,7 @@ from novafabric.audit import resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.pii._private_sqlite import prepare_private_database
 from novafabric.pii.dek import ErasureDeferredReceipt, ErasureHeldReceipt, open_dek_store
+from novafabric.pii.erasure_audit import NoteErasure, drop_erasure_note
 
 logger = logging.getLogger(__name__)
 
@@ -797,6 +798,7 @@ def execute_request(
     home: Path,
     retention_months: int | None = None,
     hold_roots: Iterable[Path] = (),
+    noted: NoteErasure | None = None,
 ) -> ErasureRequestRecord:
     """Execute one PENDING request synchronously through ``DEKStore.erase_subject``.
 
@@ -810,9 +812,18 @@ def execute_request(
     - ``KeyError``, no prior completion  -> FAILED (``subject_not_found``)
     - ``KeyError``, a row that may be one cannot be read -> FAILED (``StoredRecordError``)
     - any other exception          -> FAILED (error receipt, sanitized detail)
+
+    The store keeps a note of an erasure, in the transaction that destroys the key, until the
+    row holds the receipt. With *noted* it keeps it longer: the caller writes the
+    ``erasure.request`` audit entry with ``noted.record_id``, and then drops the note
+    (``drop_erasure_note``).
     """
     if record.state != STATE_PENDING:
         return record  # terminal already — nothing to (re-)execute
+    note = noted or NoteErasure(
+        actor=f"dashboard:{record.requested_by}",
+        via="POST /api/compliance/erasure/request",
+    )
     hash_prefix = record.subject_sha256[:12]
     receipt_dir = home / "evidence" / "erasure"
 
@@ -826,6 +837,7 @@ def execute_request(
                 capsule_ids=list(record.capsule_ids),
                 retention_months=retention_months,
                 hold_roots=hold_roots,
+                before_destroy=note,
             )
         finally:
             dek_store.close()
@@ -843,9 +855,9 @@ def execute_request(
                 "prior_receipt_sha256": prior.receipt_sha256,
             }
             # The key destroyed then, so a restore can match this record too.
-            fingerprint = (prior.receipt or {}).get("dek_fingerprint")
-            if isinstance(fingerprint, str):
-                receipt["dek_fingerprint"] = fingerprint
+            for name in ("dek_fingerprint", "other_dek_fingerprints"):
+                if value := (prior.receipt or {}).get(name):
+                    receipt[name] = value
             if key_text_may_remain(prior):  # nothing shows that it was cleared since
                 receipt["key_text_may_remain"] = True
             if unchecked := getattr(exc, "count", 0):  # UncheckedKeyCopiesError
@@ -878,6 +890,8 @@ def execute_request(
         state = STATE_COMPLETED
     final = queue.finalize(record.request_id, state=state, receipt=receipt)
     _write_receipt_file(receipt_dir, final)
+    if noted is None:
+        drop_erasure_note(home, note.record_id)
     event = f"erasure_request_{state.lower()}"
     logger.info(
         event,

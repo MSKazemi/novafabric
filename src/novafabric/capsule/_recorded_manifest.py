@@ -7,10 +7,10 @@ log, as ``nova redact`` does.
 
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 
+from novafabric._capsule_fs import sha256_required_capsule_file
 from novafabric.capsule._manifest_write import (
     MANIFEST_NAME,
     ManifestWriteError,
@@ -59,7 +59,6 @@ def write_recorded_manifest(
 
 def _sha256_of(manifest: Path) -> str | None:
     """The digest of the manifest that is replaced, or None when there is none."""
-    try:
-        return hashlib.sha256(manifest.read_bytes()).hexdigest()
-    except FileNotFoundError:
-        return None
+    return sha256_required_capsule_file(
+        manifest.parent, manifest.name, operation="a manifest rewrite"
+    )

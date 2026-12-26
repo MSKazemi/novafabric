@@ -5,6 +5,10 @@
 * a summary field's text is returned only in that field's form (summary, diff and
   lineage run links alike);
 * ``replay_support`` answers ``unknown`` instead of comparing too many record pairs;
+* a large capsule inside the caps is answered within the call time limit, the other
+  tools stay free, and no timestamp is read once per compared pair;
+* a YAML file too large to parse in time is refused unread, the calls made grow in
+  step with the records, and no record pair is compared past the pair cap;
 * a ``command`` that is not a list of arguments is a blocker, not ``internal_error``.
 """
 
@@ -14,14 +18,19 @@ import base64
 import copy
 import json
 import shutil
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from novafabric.capture import record_roles
 from novafabric.mcp import evidence_tools
+from novafabric.mcp.evidence_server import EvidenceServer
 from novafabric.mcp.evidence_tools import EvidenceScope
+from novafabric.replay import _capsule_seal, _contract
+from novafabric.replay._contract import interceptable_tool_calls
 
 from .conftest import seal, write_capsule
 
@@ -302,3 +311,310 @@ def test_too_many_record_pairs_is_unknown_not_guessed(
     result = scope.replay_support("r1")
     assert {m["status"] for m in result["modes"].values()} == {"unknown"}
     assert result["modes"]["mocked"]["blockers"] == [{"code": "input_too_large", "file": name}]
+
+
+# -- replay_support: time limit and growth -----------------------------------
+
+_MESSAGES = {"gen_ai.request.messages": [{"role": "user", "content": "x"}]}
+_SDK = {**_MESSAGES, "model_call_id": "m1", "gen_ai.response.id": "r"}
+
+
+def _tool_record(proxy: bool, started: Any, finished: Any) -> dict[str, Any]:
+    return {
+        "transport": "mcp", "tool_name": "f", "arguments": {}, "status": "success",
+        "started_at": started, "finished_at": finished, "mcp": {"method": "tools/call"},
+        "extensions": {"io.novafabric.capture_method": "proxy"} if proxy else {},
+    }
+
+
+def _jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    path.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+
+def _call(server: EvidenceServer, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    response = server.handle_message(
+        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    )
+    assert response is not None and "result" in response, response
+    result: dict[str, Any] = response["result"]
+    return result
+
+
+def test_a_large_capsule_is_answered_in_time_and_leaves_the_server_free(runs: Path) -> None:
+    """Both streams inside every cap, each with one very long timestamp that all
+    the other records are compared with. The bound is the server's own default
+    call limit, far above what the work needs."""
+    capsule = write_capsule(runs, "r1")
+    copies = 20_000
+    _jsonl(
+        capsule / "model-calls.jsonl",
+        [_MESSAGES] * copies + [{**_SDK, "started_at": "x" * 1_000_000}],
+    )
+    _jsonl(
+        capsule / "tool-calls.jsonl",
+        [_tool_record(False, list(range(100_000)), "9")]
+        + [_tool_record(True, "2", "3")] * copies,
+    )
+    server = EvidenceServer(_scope(runs))
+    _call(server, "initialize", {"protocolVersion": "2025-11-25"})
+
+    answer = _call(server, "tools/call", {"name": "replay_support", "arguments": {"capsule": "r1"}})
+    assert answer["isError"] is False, answer["structuredContent"]
+    assert answer["structuredContent"]["modes"]["forensic"]["status"] == "no_known_blocker"
+    after = _call(server, "tools/call", {"name": "list_capsules", "arguments": {}})
+    assert after["isError"] is False, after["structuredContent"]
+
+
+def test_timestamps_of_model_calls_are_not_read_once_per_pair(
+    runs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counted, not timed: twice the records must not cost more than twice the reads."""
+    reads = 0
+    parse = record_roles._parse_ts
+
+    def counting(value: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        return parse(value)
+
+    monkeypatch.setattr(record_roles, "_parse_ts", counting)
+    # No SDK record encloses a wire copy, so every pair is compared.
+    wire = {**_MESSAGES, "started_at": "2026-01-01T00:00:01", "finished_at": "2026-01-01T00:00:09"}
+    sdk = {**_SDK, "started_at": "2026-01-01T00:00:03", "finished_at": "2026-01-01T00:00:04"}
+    scope = _scope(runs)
+
+    def reads_for(name: str, copies: int) -> int:
+        nonlocal reads
+        capsule = write_capsule(runs, name)
+        _jsonl(capsule / "model-calls.jsonl", [wire] * copies + [sdk] * copies)
+        reads = 0
+        result = scope.replay_support(name)
+        assert result["modes"]["forensic"]["status"] in ("no_known_blocker", "unknown")
+        return reads
+
+    small = reads_for("small", 100)
+    assert 0 < reads_for("large", 200) <= 2 * small
+    # Past the pair cap no pair is compared at all, so the growth stops there.
+    monkeypatch.setattr(evidence_tools, "MAX_REPLAY_RECORD_PAIRS", 200 * 200 - 1)
+    assert reads_for("past-cap", 200) == 0
+
+
+class _Stamp:
+    """A timestamp that counts how often it is turned into text."""
+
+    reads = 0
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __str__(self) -> str:
+        type(self).reads += 1
+        return self.text
+
+
+def test_timestamps_of_tool_calls_are_not_read_once_per_pair() -> None:
+    def reads_for(copies: int) -> int:
+        # No hook record encloses a proxy record, so every pair is compared.
+        records = [_tool_record(False, _Stamp("3"), _Stamp("4")) for _ in range(copies)]
+        records += [_tool_record(True, _Stamp("1"), _Stamp("9")) for _ in range(copies)]
+        _Stamp.reads = 0
+        assert len(interceptable_tool_calls(records)) == 2 * copies
+        return _Stamp.reads
+
+    small = reads_for(100)
+    assert 0 < reads_for(200) <= 2 * small
+
+
+# -- replay_support: large YAML files ----------------------------------------
+
+
+def _dense_yaml() -> str:
+    """4 MiB that takes the YAML parser far past any limit used here."""
+    return "a: [" + "1," * (2 * 1024 * 1024) + "1]\n"
+
+
+@pytest.mark.parametrize("name", ["replay.yaml", "env.lock", "capsule.yaml"])
+def test_a_large_yaml_file_is_refused_in_time_and_leaves_the_server_free(
+    runs: Path, name: str
+) -> None:
+    """Refusing the file takes no parsing. The call that follows is on another
+    capsule: the other tools still parse a large manifest."""
+    capsule = write_capsule(runs, "r1")
+    write_capsule(runs, "r2")
+    head = "run_id: r1\n" if name == "capsule.yaml" else ""
+    (capsule / name).write_text(head + _dense_yaml())
+    server = EvidenceServer(_scope(runs), call_timeout=15)
+    _call(server, "initialize", {"protocolVersion": "2025-11-25"})
+
+    answer = _call(server, "tools/call", {"name": "replay_support", "arguments": {"capsule": "r1"}})
+    assert answer["isError"] is False, answer["structuredContent"]
+    mocked = answer["structuredContent"]["modes"]["mocked"]
+    assert mocked["status"] == "unknown"
+    assert mocked["blockers"] == [{"code": "input_too_large", "file": name}]
+    after = _call(
+        server, "tools/call", {"name": "get_capsule_summary", "arguments": {"capsule": "r2"}}
+    )
+    assert after["isError"] is False, after["structuredContent"]
+
+
+@pytest.mark.parametrize(
+    ("name", "cap", "head"),
+    [
+        ("replay.yaml", "MAX_REPLAY_YAML_BYTES", "mode: best-effort\n#"),
+        ("env.lock", "MAX_REPLAY_YAML_BYTES", "mode: best-effort\n#"),
+        ("capsule.yaml", "MAX_REPLAY_MANIFEST_BYTES", "run_id: r1\n#"),
+    ],
+    ids=["replay.yaml", "env.lock", "capsule.yaml"],
+)
+def test_a_yaml_file_is_read_up_to_its_cap(runs: Path, name: str, cap: str, head: str) -> None:
+    capsule = write_capsule(runs, "r1")
+    at_cap = head + "x" * (getattr(evidence_tools, cap) - len(head))
+    scope = _scope(runs)
+    (capsule / name).write_text(at_cap)
+    assert scope.replay_support("r1")["modes"]["forensic"]["status"] == "no_known_blocker"
+    (capsule / name).write_text(at_cap + "x")
+    assert scope.replay_support("r1")["modes"]["forensic"]["blockers"] == [
+        {"code": "input_too_large", "file": name}
+    ]
+
+
+def test_an_oversized_manifest_is_never_parsed_for_the_seal(
+    runs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both seal reads and the removed-seal check parse the manifest, so none runs.
+    The seal is then ``not_checked``, never ``unsealed``."""
+
+    def parses(*_: object, **__: object) -> None:
+        raise AssertionError("parsed the manifest")
+
+    monkeypatch.setattr(_capsule_seal, "read_capsule_seal", parses)
+    monkeypatch.setattr(evidence_tools, "_removed_seal", parses)
+    capsule = write_capsule(runs, "r1")
+    with (capsule / "capsule.yaml").open("a") as manifest:
+        manifest.write("#" + "x" * evidence_tools.MAX_REPLAY_MANIFEST_BYTES + "\n")
+    (capsule / "model-calls.jsonl").write_text('{"torn')
+    scope = _scope(runs)
+    result = scope.replay_support("r1")
+    assert result["seal"] == {"state": "not_checked"}
+    assert {m["status"] for m in result["modes"].values()} == {"unknown"}
+    assert result["torn_streams"] == ["model-calls.jsonl"]
+    assert "capture_incomplete" not in result
+    # What needs no parsing is still said.
+    (capsule / ".seal").mkdir()
+    result = scope.replay_support("r1")
+    assert result["seal"] == {"state": "invalid"} and result["tampered"] is True
+
+
+# -- replay_support: growth of the whole answer ------------------------------
+
+
+def _mixed_capsule(capsule: Path, n: int) -> None:
+    """*n* of each shape the up-front checks pair, nest or look up: proxy twins,
+    nested calls, denied tools, and wire and SDK records of distinct requests."""
+    tools: list[dict[str, Any]] = []
+    models: list[dict[str, Any]] = []
+    for i in range(n):
+        for proxy, started, finished in ((False, "1", "4"), (True, "2", "3")):
+            tools.append({**_tool_record(proxy, started, finished), "arguments": {"i": i}})
+        tools.append(
+            {
+                "tool_call_id": f"t{i}", "tool_name": f"n{i}", "transport": "shell",
+                "arguments": {}, "status": "success",
+                "extensions": {"io.novafabric.within_tool_call_id": f"t{i - 1}"} if i else {},
+            }
+        )
+        wire = {"gen_ai.request.messages": [{"role": "user", "content": f"q{i}"}]}
+        models += [wire, {**wire, "model_call_id": f"m{i}", "gen_ai.response.id": "r"}]
+    _jsonl(capsule / "tool-calls.jsonl", tools)
+    _jsonl(capsule / "model-calls.jsonl", models)
+    (capsule / "replay.yaml").write_text(
+        "tool_overrides:\n" + "".join(f"- {{tool_name: n{i}, allow: false}}\n" for i in range(n))
+    )
+
+
+def test_the_calls_made_grow_in_step_with_the_records(runs: Path) -> None:
+    """Counted, not timed: every Python and built-in call of one answer. A step
+    that looked at every other record for each record would quadruple it."""
+    scope = _scope(runs)
+    calls = 0
+
+    def count(_frame: Any, event: str, _arg: Any) -> None:
+        nonlocal calls
+        calls += event in ("call", "c_call")
+
+    def calls_for(name: str, n: int) -> int:
+        nonlocal calls
+        capsule = write_capsule(runs, name)
+        _mixed_capsule(capsule, n)
+        calls = 0
+        previous = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            result = scope.replay_support(name)
+        finally:
+            sys.setprofile(previous)
+        assert result["modes"]["forensic"]["status"] == "no_known_blocker", result
+        return calls
+
+    calls_for("warm-up", 5)  # imports, which are made once
+    small = calls_for("small", 100)
+    assert calls_for("large", 400) <= 5 * small
+
+
+@pytest.mark.parametrize(
+    ("make", "module", "compare"),
+    [
+        (
+            lambda capsule, n: _jsonl(
+                capsule / "tool-calls.jsonl",
+                [_tool_record(False, "3", "4")] * n + [_tool_record(True, "1", "9")] * n,
+            ),
+            _contract,
+            "_nests",
+        ),
+        (
+            lambda capsule, n: _jsonl(
+                capsule / "model-calls.jsonl",
+                [{**_MESSAGES, "started_at": "2026-01-01T00:00:01",
+                  "finished_at": "2026-01-01T00:00:09"}] * n
+                + [{**_SDK, "started_at": "2026-01-01T00:00:03",
+                    "finished_at": "2026-01-01T00:00:04"}] * n,
+            ),
+            record_roles,
+            "_contains",
+        ),
+    ],
+    ids=["proxy-hook", "wire-sdk"],
+)
+def test_no_record_pair_is_compared_past_the_cap(
+    runs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make: Callable[[Path, int], None],
+    module: Any,
+    compare: str,
+) -> None:
+    """No record encloses its partner, so every pair is compared, up to the cap;
+    a larger capsule then costs no comparison at all."""
+    compared = 0
+    real = getattr(module, compare)
+
+    def counting(*args: Any) -> Any:
+        nonlocal compared
+        compared += 1
+        return real(*args)
+
+    monkeypatch.setattr(module, compare, counting)
+    monkeypatch.setattr(evidence_tools, "MAX_REPLAY_RECORD_PAIRS", 100 * 100)
+    scope = _scope(runs)
+
+    def compared_for(name: str, n: int) -> int:
+        nonlocal compared
+        make(write_capsule(runs, name), n)
+        compared = 0
+        scope.replay_support(name)
+        return compared
+
+    # A few steps of one answer do the matching, each over every pair once.
+    assert 0 < compared_for("at-cap", 100) <= 4 * 100 * 100
+    assert compared_for("twice", 200) == 0
+    assert compared_for("ten-times", 1000) == 0

@@ -99,9 +99,11 @@ from pathlib import Path, PurePosixPath
 from typing import IO, BinaryIO, Final, Literal, ParamSpec, TypeVar
 
 from novafabric._decode_error import decode_utf8
+from novafabric._lines import split_lines
 from novafabric._safe_path import fsync_dir
 
 __all__ = [
+    "MAX_WALK_DEPTH",
     "CapsuleEntryError",
     "CapsuleFileTooLargeError",
     "CapsuleLinkError",
@@ -121,14 +123,16 @@ __all__ = [
     "iter_capsule_dirs",
     "list_capsule",
     "list_capsule_dir_files",
+    "list_capsule_dir_names",
     "make_capsule_dir",
     "open_capsule_file",
     "open_capsule_file_for_write",
     "open_capsule_member_for_write",
     "pin_capsule_root",
     "read_capsule_file",
+    "read_capsule_manifest_member",
+    "count_capsule_lines",
     "read_capsule_member_or_none",
-    "read_file_held_to_pin",
     "read_capsule_text",
     "read_capsule_text_or_none",
     "read_required_capsule_file",
@@ -138,6 +142,7 @@ __all__ = [
     "replace_capsule_file",
     "resolve_capsule_root",
     "sha256_required_capsule_file",
+    "walk_capsule_modes",
     "with_capsule_root_pins",
 ]
 
@@ -151,6 +156,9 @@ _NOFOLLOW: Final[int] = getattr(os, "O_NOFOLLOW", 0)
 _DIR_FLAGS: Final[int] = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _CLOEXEC
 _FILE_FLAGS: Final[int] = os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | _CLOEXEC
 _COPY_CHUNK: Final[int] = 1024 * 1024
+#: The deepest directory below a capsule root that :func:`walk_capsule_modes` lists.
+#: Each is opened one part at a time, so the cost of a chain grows with its square.
+MAX_WALK_DEPTH: Final[int] = 256
 
 
 class CapsuleEntryError(Exception):
@@ -427,17 +435,6 @@ def check_capsule_root_pins(*, operation: str) -> None:
         os.close(_open_root_fd(Path(base), operation, CapsuleLinkError))
 
 
-def read_file_held_to_pin(root: Path, rel: str, *, operation: str) -> bytes:
-    """``(root / rel).read_bytes()``, but from the pinned directory when *root* has a pin.
-
-    For a reader that opens by name outside a pin and must not be led to another
-    directory inside one.
-    """
-    if not capsule_root_is_pinned(root):
-        return (root / rel).read_bytes()
-    return read_capsule_file(root, rel, operation=operation)
-
-
 def list_capsule_dir_files(root: Path, subdir: str, *, operation: str) -> list[tuple[str, int]]:
     """``(name, size)`` of the regular files directly in ``root/subdir``, by name.
 
@@ -468,6 +465,110 @@ def list_capsule_dir_files(root: Path, subdir: str, *, operation: str) -> list[t
             return sorted(found)
         finally:
             os.close(fd)
+    finally:
+        os.close(root_fd)
+
+
+def _open_dir_below(root_fd: int, rel: str) -> int:
+    """An fd on directory *rel* below *root_fd* (``""`` for itself), following no link."""
+    fd = os.open(".", _DIR_FLAGS, dir_fd=root_fd)
+    try:
+        for part in PurePosixPath(rel).parts:
+            next_fd = os.open(part, _DIR_FLAGS | _NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+#: What opening a directory says when there is none there to list: absent, not a
+#: directory, or a link, which is never followed.
+_NOT_A_DIRECTORY_ERRNOS: Final = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+
+
+def list_capsule_dir_names(root: Path, subdir: str, *, operation: str) -> list[str]:
+    """The name of every entry directly in ``root/subdir``, of any kind, sorted.
+
+    As :func:`list_capsule_dir_files`, for a reader that has to see a link or a
+    FIFO at a name so that it can report it. ``"."`` lists *root* itself.
+    """
+    root_fd = _open_root_fd(root, operation, CapsuleLinkError)
+    try:
+        try:
+            fd = _open_dir_below(root_fd, subdir)
+        except OSError as exc:
+            if exc.errno in _NOT_A_DIRECTORY_ERRNOS:
+                return []
+            raise
+        try:
+            return sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+    finally:
+        os.close(root_fd)
+
+
+def walk_capsule_modes(
+    root: Path,
+    subdir: str = "",
+    *,
+    operation: str,
+    unlisted: Callable[[str, OSError], None],
+) -> Iterator[tuple[str, int]]:
+    """``(path relative to root, lstat mode)`` of everything below ``root/subdir``.
+
+    For a reader that reports links, or passes over them, where :func:`list_capsule`
+    refuses the capsule. No link below *root* is followed, and a pinned capsule is
+    walked through its own descriptor or refused. *unlisted* is told of a directory
+    that cannot be listed, or that holds an entry that cannot be looked at (``""``
+    is *root*); it may raise. A directory more than :data:`MAX_WALK_DEPTH` below
+    *root* is one that cannot be listed. What is removed during the walk is passed over.
+
+    Raises:
+        CapsuleRootChangedError: *root* is pinned and is not that directory any more.
+    """
+    try:
+        root_fd = _open_root_fd(root, operation, CapsuleLinkError)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        unlisted("", exc)
+        return
+    try:
+        pending = [subdir]
+        while pending:
+            here = pending.pop()
+            if len(PurePosixPath(here).parts) > MAX_WALK_DEPTH:
+                reason = f"nested more than {MAX_WALK_DEPTH} directories deep"
+                unlisted(here, OSError(errno.ENAMETOOLONG, reason))
+                continue
+            try:
+                fd = _open_dir_below(root_fd, here)
+            except OSError as exc:
+                if exc.errno not in _NOT_A_DIRECTORY_ERRNOS:
+                    unlisted(here, exc)
+                continue
+            found: list[tuple[str, int]] = []
+            try:
+                for name in os.listdir(fd):
+                    rel = f"{here}/{name}" if here else name
+                    try:
+                        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        unlisted(here, exc)
+                        continue
+                    found.append((rel, mode))
+                    if stat.S_ISDIR(mode):
+                        pending.append(rel)
+            except OSError as exc:
+                unlisted(here, exc)
+            finally:
+                os.close(fd)
+            yield from found
     finally:
         os.close(root_fd)
 
@@ -786,6 +887,26 @@ def read_manifest_bytes(path: Path) -> bytes:
 def read_manifest_text(path: Path) -> str:
     """:func:`read_manifest_bytes`, decoded as UTF-8."""
     return read_manifest_bytes(path).decode("utf-8")
+
+
+def read_capsule_manifest_member(path: Path, *, operation: str = "this operation") -> str:
+    """:func:`read_manifest_text` for a manifest in a capsule: never a link or special file.
+
+    Same limit and same error for a manifest over it; *path*'s parent is the capsule root.
+
+    Raises:
+        CapsuleEntryError: *path* is a link or is not a regular file, or is too large.
+        CapsuleManifestTooLargeError: the file is larger than the limit (an ``OSError`` too).
+        FileNotFoundError: *path* does not exist.
+    """
+    with open_capsule_file(path.parent, path.name, operation=operation) as handle:
+        size = os.fstat(handle.fileno()).st_size
+        data = read_at_most(handle, size, MAX_CAPSULE_MANIFEST_BYTES)
+    if len(data) > MAX_CAPSULE_MANIFEST_BYTES:
+        raise CapsuleManifestTooLargeError(
+            f"{path.name} is larger than {MAX_CAPSULE_MANIFEST_BYTES} bytes"
+        )
+    return data.decode("utf-8")
 
 
 def read_capsule_file(
@@ -1470,3 +1591,13 @@ def _copy_listing(
             with _exclusive_writer(target, stat.S_IMODE(st.st_mode)) as out:
                 shutil.copyfileobj(src, out, _COPY_CHUNK)
             os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+
+
+def count_capsule_lines(path: Path) -> int:
+    """The non-blank lines of the capsule stream *path*; 0 when there is none.
+
+    Raises:
+        CapsuleEntryError: the stream is a link, a FIFO or otherwise cannot be used.
+    """
+    text = read_required_capsule_member(path, operation="capture")
+    return sum(1 for line in split_lines(text or "") if line.strip())

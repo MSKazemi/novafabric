@@ -21,6 +21,7 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     read_at_most,
     read_capsule_file,
+    walk_capsule_modes,
 )
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric._decode_error import without_document
@@ -51,6 +52,7 @@ from novafabric.diff._withheld import (
     stream_not_compared,
     stream_note,
 )
+from novafabric.registry.runs_cache import run_id_of
 
 
 class CapsuleFileError(ValueError):
@@ -421,26 +423,19 @@ def _output_files(capsule: Path) -> dict[str, Path]:
     nothing to the evidence digests. ``tests/test_diff_alignment_corpus.py`` pins
     the walked set against ``_evidence_digests`` so the two cannot drift.
     """
-    root = capsule / "outputs"
     found: dict[str, Path] = {}
 
-    def refuse(exc: OSError) -> None:
-        raise exc
+    def refuse(directory: str, exc: OSError) -> None:
+        raise _unreadable(capsule / directory, exc) from exc
 
     # Not ``Path.rglob``: it skips a directory it cannot list, so the files in it
-    # would read as absent, and two runs could compare as unchanged.
-    try:
-        if not stat.S_ISDIR(os.lstat(root).st_mode):
-            return {}
-        for directory, _, names in os.walk(root, onerror=refuse):
-            for name in names:
-                path = Path(directory) / name
-                if stat.S_ISREG(os.lstat(path).st_mode):
-                    found[path.relative_to(capsule).as_posix()] = path
-    except FileNotFoundError:
-        return found
-    except OSError as exc:
-        raise _unreadable(Path(exc.filename or root), exc) from exc
+    # would read as absent, and two runs could compare as unchanged. Walked through
+    # the capsule, so a held run is the only directory whose names are listed.
+    for rel, mode in walk_capsule_modes(
+        capsule, "outputs", operation="nova diff", unlisted=refuse
+    ):
+        if stat.S_ISREG(mode):
+            found[rel] = capsule / rel
     return found
 
 
@@ -755,8 +750,11 @@ class DiffEngine:
         budget = None if limits is None else _ReadBudget(limits)
         manifest_a = _load_yaml(capsule_a / "capsule.yaml", budget)
         manifest_b = _load_yaml(capsule_b / "capsule.yaml", budget)
-        run_a_id = manifest_a.get("run_id", str(capsule_a))
-        run_b_id = manifest_b.get("run_id", str(capsule_b))
+        # A manifest with no run_id key is still named by its path, as it was.
+        run_a_id, run_b_id = (
+            run_id_of(manifest, capsule.resolve().name) if "run_id" in manifest else str(capsule)
+            for manifest, capsule in ((manifest_a, capsule_a), (manifest_b, capsule_b))
+        )
 
         report = DiffReport(run_a_id=run_a_id, run_b_id=run_b_id)
 

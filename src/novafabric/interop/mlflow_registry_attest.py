@@ -32,7 +32,7 @@ optional import.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from novafabric.evidence.intoto import (
     DSSE_PAYLOAD_TYPE,
@@ -46,8 +46,11 @@ from novafabric.interop.mlflow_link import (
     _capsule_identity,
 )
 from novafabric.interop.mlflow_registry import (
+    _NEVER_STATED,
     _VERSION_RE,
+    CompletenessGrade,
     RegistryClient,
+    grade_registered_model,
     read_registered_model,
 )
 from novafabric.interop.mlflow_sync import _FINAL_STATUSES
@@ -60,6 +63,22 @@ LIMITATIONS: tuple[str, ...] = (
     "Does not show that the registry, or whoever can write to it, is honest.",
     "A stage or alias is not recorded, and no approval or promotion is implied.",
 )
+
+
+def _check_completeness(predicate: Any) -> None:
+    """Refuse a completeness grade that :func:`attest_model_version` would not sign.
+
+    A statement signed before the field was added has none, and stays valid. Other keys
+    of the field are ignored, so that a later addition does not break this check.
+    """
+    if "provenanceCompleteness" not in predicate:
+        return
+    graded = predicate["provenanceCompleteness"]
+    if graded["grade"] not in get_args(CompletenessGrade):
+        raise ValueError("unknown completeness grade")
+    missing = graded["missing"]
+    if not (isinstance(missing, list) and all(item in missing for item in _NEVER_STATED)):
+        raise ValueError("the completeness grade does not list what MLflow never states")
 
 
 def attest_model_version(
@@ -107,6 +126,7 @@ def attest_model_version(
         "capsuleRunId": run_id,
         "sealStatus": seal,
         "weightsDigestVerified": False,
+        "provenanceCompleteness": grade_registered_model(found).model_dump(mode="json"),
         "observedAt": found.resolved_at,
         "limitations": list(LIMITATIONS),
     }
@@ -142,7 +162,8 @@ def verify_model_version_attestation(
 
     Raises:
         MlflowLinkError: bad signature, another kind of statement, a statement that
-            :func:`attest_model_version` would not make, an unusable capsule, or a
+            :func:`attest_model_version` would not make (including its completeness
+            grade), an unusable capsule, or a
             capsule whose digest is not the attested one.
     """
     try:
@@ -153,6 +174,7 @@ def verify_model_version_attestation(
         )
         if statement["predicateType"] != PREDICATE_TYPE:
             raise ValueError("not a model-version statement")
+        _check_completeness(statement["predicate"])
         (subject,) = statement["subject"]
         attested = subject["digest"]["sha256"]
         predicate: dict[str, Any] = statement["predicate"]

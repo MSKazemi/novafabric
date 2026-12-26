@@ -543,6 +543,7 @@ def _extract_token_raw(tsr_der: bytes) -> bytes | None:
         _, start, end, _ = children[1]
         return outer[start:end]
     except Exception:
+        # Malformed DER: None tells the caller the token could not be parsed.
         return None
 
 
@@ -572,6 +573,7 @@ def _extract_signed_data_value(token_der: bytes) -> bytes | None:
         sd_tag, _, _, sd_value = sd_children[0]
         return sd_value if sd_tag == 0x30 else None
     except Exception:
+        # Malformed DER: None tells the caller the token could not be parsed.
         return None
 
 
@@ -593,6 +595,7 @@ def _extract_signer_info_value(sd_value: bytes) -> bytes | None:
                 return si_value
         return None
     except Exception:
+        # Malformed DER: None tells the caller the token could not be parsed.
         return None
 
 
@@ -650,6 +653,7 @@ def _parse_signer_info(
 
         return signed_attrs_raw, sig_alg_oid, signature_bytes
     except Exception:
+        # Malformed DER: None tells the caller the token could not be parsed.
         return None
 
 

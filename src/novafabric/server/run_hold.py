@@ -2,28 +2,23 @@
 
 A request names a run, never a location, and the name can be made to mean something else
 between finding the directory and reading it. The hold itself is
-:mod:`novafabric.serve.capsule_access`; this module gives it the server's answers and adds
-what a delete needs.
+:mod:`novafabric.serve.capsule_access`; this module gives it the server's answers. What a
+delete needs is :func:`~novafabric.server.capsule_delete.held_for_delete`, which the other
+delete paths use too.
 """
 
 from __future__ import annotations
 
 import logging
-import os
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from novafabric._capsule_fs import (
-    CapsuleRootChangedError,
-    capsule_roots_held,
-    check_capsule_root_pins,
-)
+from novafabric._capsule_fs import CapsuleRootChangedError
 from novafabric.serve.capsule_access import RUN_CHANGED, hold_capsule, holding_capsules
+from novafabric.server.capsule_delete import held_for_delete
 from novafabric.server.errors import ConflictError, error_response
 
 __all__ = [
@@ -51,25 +46,6 @@ def hold_run_directory(cdir: Path) -> Path:
         return hold_capsule(cdir)
     except HTTPException as exc:  # no longer a directory
         raise run_changed_error() from exc
-
-
-@contextmanager
-def held_for_delete(run_dir: Path) -> Iterator[tuple[int, int]]:
-    """Hold *run_dir* while a delete checks it; yield the identity the delete must move.
-
-    Not held to the end of the request, where a deleted run is gone by design. What is
-    refused here stays here, so that a bulk delete reports it for this run alone.
-
-    Raises:
-        CapsuleRootChangedError: *run_dir* is not, or did not stay, one real directory.
-    """
-    with capsule_roots_held(run_dir, tell_outer=False):
-        try:
-            found = os.lstat(run_dir)
-        except FileNotFoundError as exc:
-            raise CapsuleRootChangedError(f"capsule directory {run_dir} was removed") from exc
-        yield found.st_dev, found.st_ino
-        check_capsule_root_pins(operation="capsule delete")
 
 
 async def _run_changed(request: Request, exc: Exception) -> JSONResponse:

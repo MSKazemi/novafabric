@@ -24,6 +24,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _seal_capsule import seal_in_place  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric import _capsule_fs  # noqa: E402
@@ -35,25 +36,43 @@ from novafabric._capsule_fs import (  # noqa: E402
     pin_capsule_root,
     read_capsule_file,
 )
+from novafabric.assure import completeness  # noqa: E402
+from novafabric.capsule import _unseal  # noqa: E402
+from novafabric.capsule_migration._converter import CapsuleMigrator  # noqa: E402
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
 from novafabric.compliance.export import _seal_guard, ro_crate  # noqa: E402
 from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: E402
+from novafabric.diff import _engine as diff_engine  # noqa: E402
 from novafabric.evidence.bundle import EvidenceBundleBuilder  # noqa: E402
+from novafabric.kg import capsule_ingest  # noqa: E402
+from novafabric.kg import worker as kg_worker  # noqa: E402
+from novafabric.kg.isolated import IsolatedKG  # noqa: E402
 from novafabric.kg.spkg import provo_mapping  # noqa: E402
+from novafabric.kg.store import KGStore  # noqa: E402
 from novafabric.lineage import _importer  # noqa: E402
 from novafabric.query import content_index  # noqa: E402
 from novafabric.registry import runs_cache  # noqa: E402
+from novafabric.safetycase import compiler as safety_compiler  # noqa: E402
+from novafabric.safetycase.compiler import SafetyCaseCompiler  # noqa: E402
 from novafabric.serve import app as serve_app  # noqa: E402
-from novafabric.serve import capsule_access, capsule_loader, capsule_watcher  # noqa: E402
+from novafabric.serve import (  # noqa: E402
+    capsule_access,
+    capsule_loader,
+    capsule_watcher,
+    run_detail_read,
+)
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.introspect import iter_routes  # noqa: E402
 from novafabric.serve.report_registry import REPORTS  # noqa: E402
+from novafabric.serve.routers import replay_workspace  # noqa: E402
 from novafabric.serve.routers.compliance_exports import EXPORT_KINDS  # noqa: E402
 from novafabric.serve.seal_listing import SealListing  # noqa: E402
 from novafabric.trust.ledger import _chain, _verify  # noqa: E402
+from novafabric.trust.novaseal import capsule_verify  # noqa: E402
 
 TOKEN = "t" * 32
 RUN = "01HZZZZZZZZZZZZZZZZZZZZZZA"
+OTHER = "01HZZZZZZZZZZZZZZZZZZZZZZB"
 #: Never in an answer: it is only in the directory outside the capsule directory.
 SECRET = "outside-9f27c1"
 CHANGED = "Not shown: run changed while reading, retry."
@@ -196,6 +215,34 @@ def test_no_route_answers_from_a_directory_swapped_after_it_was_resolved(
         "POST /api/ingest-capsule",
         "GET /api/reports/capsule-compare",
         "GET /api/reports/compliance-posture",
+        "GET /api/runs/{run_id}/safety-case",
+        "GET /api/runs/{run_id}/redaction-proof",
+        "GET /api/runs/{run_id}/scan-secrets",
+        "GET /api/runs/{run_id}/diagnose",
+        "GET /api/runs/{run_id}/forensics-timeline",
+        "GET /api/runs/{run_id}/replayability",
+        "GET /api/runs/{run_id}/trust-radar",
+        "GET /api/runs/{run_id}/redaction-xray",
+        "GET /api/assure/{run_id}",
+        "GET /api/governance/classify",
+        "GET /api/diff",
+        "GET /api/evidence/completeness/{run_id}",
+        "GET /api/lineage/{run_id}/emit-openlineage",
+        "POST /api/runs/{run_id}/replay/dry-run",
+        "POST /api/runs/{run_id}/replay/semantic",
+        "POST /api/runs/{run_id}/replay/exact",
+        "POST /api/runs/{run_id}/validate",
+        "POST /api/runs/{run_id}/scores",
+        "POST /api/runs/{run_id}/export-system-card",
+        "POST /api/compliance/audit/report",
+        "POST /api/compliance/export/aibom",
+        "POST /api/compliance/export/c2pa",
+        "POST /api/compliance/export/hipaa-proof",
+        "POST /api/compliance/export/nist-rmf",
+        "POST /api/compliance/export/ropa",
+        "POST /api/seal/sigstore/sign",
+        "POST /api/lineage/export-prov",
+        "POST /api/evidence/{run_id}/bind",
     ):
         assert expected in reached, f"{expected} not reached: {reached}"
     assert len(reached) >= 20, reached
@@ -827,3 +874,515 @@ def test_every_route_that_reads_one_run_holds_it(
         "GET /api/reports/capsule-compare",
     ):
         assert expected in judged, f"{expected} not judged: {judged}"
+
+
+# ---------- a listing or a second process reads only the held run ----------
+
+
+def _swapped_around(
+    monkeypatch: pytest.MonkeyPatch,
+    owner: Any,
+    name: str,
+    run: Path,
+    outside: Path,
+    *,
+    undo: bool = True,
+) -> list[bool]:
+    """Swap *run* while ``owner.name`` runs; with *undo*, put it back as it returns."""
+    real = getattr(owner, name)
+    swapped: list[bool] = []
+
+    def around(*args: Any, **kwargs: Any) -> Any:
+        if not run.is_symlink():
+            _swap(run, outside)
+            swapped.append(True)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            if undo and run.is_symlink():
+                _undo(run)
+
+    monkeypatch.setattr(owner, name, around)
+    return swapped
+
+
+def _undone_before(
+    monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, run: Path
+) -> None:
+    """Put *run* back before ``owner.name`` reads it."""
+    real = getattr(owner, name)
+
+    def after_the_swap(*args: Any, **kwargs: Any) -> Any:
+        if run.is_symlink():
+            _undo(run)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, after_the_swap)
+
+
+def _calls_of(capsule: Path, model: str) -> None:
+    call = {
+        "model_call_id": f"call-{model}",
+        "parent_span_id": f"agent-{model}",
+        "gen_ai.system": "openai",
+        "gen_ai.request.model": model,
+        "started_at": "2027-01-02T10:00:00Z",
+    }
+    (capsule / "model-calls.jsonl").write_text(json.dumps(call) + "\n", encoding="utf-8")
+
+
+def _graph(db_path: Path) -> str:
+    return json.dumps(IsolatedKG().call(db_path, "topology", {"max_nodes": 500, "max_edges": 500}))
+
+
+def _graph_after(
+    monkeypatch: pytest.MonkeyPatch, run: Path, outside: Path, *, op: str, undo: bool
+) -> list[Path]:
+    """Swap *run* while the worker does *op*; return the graph file it was asked for."""
+    real = IsolatedKG.call
+    asked: list[Path] = []
+
+    def call(self: IsolatedKG, db_path: Any, name: str, *args: Any, **kwargs: Any) -> Any:
+        if name != op:
+            return real(self, db_path, name, *args, **kwargs)
+        asked.append(Path(db_path))
+        _swap(run, outside)
+        try:
+            return real(self, db_path, name, *args, **kwargs)
+        finally:
+            if undo:
+                _undo(run)
+
+    monkeypatch.setattr(IsolatedKG, "call", call)
+    return asked
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_the_graph_worker_ingests_only_the_held_run(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, undo: bool
+) -> None:
+    pytest.importorskip("kuzu")
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    _calls_of(run, "model-inside")
+    _calls_of(outside, "model-zzoutside")
+    asked = _graph_after(monkeypatch, run, outside, op="ingest_capsule", undo=undo)
+    response = client.post("/api/kg/ingest", json={"capsule_path": RUN})
+    assert asked, response.text
+    assert response.status_code == 409, response.text
+    assert "zzoutside" not in _graph(asked[0])
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_a_bulk_ingest_stores_nothing_from_a_swapped_run(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, undo: bool
+) -> None:
+    pytest.importorskip("kuzu")
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    _calls_of(run, "model-inside")
+    _calls_of(outside, "model-zzoutside")
+    asked = _graph_after(monkeypatch, run, outside, op="ingest", undo=undo)
+    response = client.post("/api/kg/ingest-all", json={})
+    assert asked, response.text
+    assert response.status_code == 200, response.text
+    assert (response.json()["newly_ingested"], response.json()["failed"]) == (0, 1)
+    assert "zzoutside" not in _graph(asked[0])
+
+
+def test_an_unchanged_run_is_still_taken_into_the_graph(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("kuzu")
+    client = _client(home)
+    run = _capsule(home / "capsules" / RUN)
+    _calls_of(run, "model-inside")
+    response = client.post("/api/kg/ingest", json={"capsule_path": RUN})
+    assert response.status_code == 200, response.text
+    assert response.json()["ingested"] == 1, response.text
+    other = _capsule(home / "capsules" / OTHER, run_id=OTHER)
+    _calls_of(other, "model-second")
+    response = client.post("/api/kg/ingest-all", json={})
+    assert response.status_code == 200, response.text
+    assert (response.json()["newly_ingested"], response.json()["failed"]) == (2, 0)
+
+
+def test_a_run_swapped_while_the_worker_reads_it_keeps_what_it_had(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("kuzu")
+    run = _capsule(tmp_path / "run")
+    outside = _capsule(tmp_path / "outside", SECRET)
+    _calls_of(run, "model-inside")
+    _calls_of(outside, "model-zzoutside")
+    found = run.lstat()
+    args = {"dir": str(run), "novaseal_valid": False, "seal_status": "absent",
+            "pin": [found.st_dev, found.st_ino]}
+    store = KGStore(str(tmp_path / "g.kuzu"))
+    try:
+        steps: dict[str, Any] = {"progress": lambda _d: None, "should_stop": lambda: False}
+        kg_worker.run_op(store, "ingest_capsule", args, **steps)
+        before = store.get_topology_graph(max_nodes=500, max_edges=500)
+        swapped = _swapped_around(
+            monkeypatch, capsule_ingest, "read_capsule_text_or_none", run, outside
+        )
+        answer = kg_worker.run_op(store, "ingest_capsule", args, **steps)
+        assert swapped
+        assert answer == {"changed": True}
+        assert store.get_topology_graph(max_nodes=500, max_edges=500) == before
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_a_migration_copies_only_the_held_source(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, undo: bool
+) -> None:
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    for capsule in (run, outside):
+        (capsule / "capsule.yaml").write_text(
+            json.dumps({"run_id": RUN, "schema_version": "0.1.0"}), encoding="utf-8"
+        )
+    output = home / "nova" / "exports" / "migrated"
+    output.parent.mkdir(parents=True)
+    swapped = _swapped_around(
+        monkeypatch, CapsuleMigrator, "migrate", run, outside, undo=undo
+    )
+    response = client.post(
+        "/api/capsule-migrate", json={"source": str(run), "output": str(output)}
+    )
+    assert swapped, response.text
+    assert response.status_code == 409, response.text
+    assert not (output / "inputs" / f"{SECRET}.txt").exists()
+
+
+def test_an_unchanged_source_is_still_migrated(home: Path) -> None:
+    client = _client(home)
+    run = _capsule(home / "capsules" / RUN)
+    (run / "capsule.yaml").write_text(
+        json.dumps({"run_id": RUN, "schema_version": "0.1.0"}), encoding="utf-8"
+    )
+    output = home / "nova" / "exports" / "migrated"
+    output.parent.mkdir(parents=True)
+    response = client.post(
+        "/api/capsule-migrate", json={"source": str(run), "output": str(output)}
+    )
+    assert response.json()["ok"] is True, response.text
+    assert (output / "inputs" / "inside.txt").is_file()
+
+
+def test_a_seal_check_names_no_file_of_a_swapped_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    run, outside = _captured(home, tmp_path)
+    seal_in_place(run, tmp_path / "keys")
+    shutil.rmtree(outside)
+    shutil.copytree(run, outside)
+    (outside / f"{SECRET}.txt").write_text(SECRET, encoding="utf-8")
+    swapped = _swapped_around(monkeypatch, capsule_verify, "_regular_files", run, outside)
+    response = client.post(f"/api/runs/{run.name}/verify", json={})
+    assert swapped, response.text
+    assert SECRET not in response.text
+    assert response.status_code == 409, response.text
+
+
+def test_the_kept_seals_of_a_held_run_are_not_listed_after_a_swap(tmp_path: Path) -> None:
+    run = _capsule(tmp_path / "run")
+    outside = _capsule(tmp_path / "outside", SECRET)
+    (run / ".seal.unsealed-20270102T100000Z").mkdir()
+    (outside / f".seal.unsealed-{SECRET}").mkdir()
+    with capsule_root_pin_scope() as refusals:
+        _pin(run)
+        assert _unseal.kept_seal_names(run) == [".seal.unsealed-20270102T100000Z"]
+        _swap(run, outside)
+        assert _unseal.kept_seal_names(run) == []
+        assert refusals
+
+
+def test_a_safety_case_names_no_eval_file_of_a_swapped_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    (run / "eval-results").mkdir()
+    (outside / "eval-results").mkdir()
+    # A result that is read and passes: what cannot be read beside it is then named.
+    passing = json.dumps({"consensus_verdict": "pass", "successes": 100, "sample_size": 100})
+    for capsule, name in ((run, "both"), (outside, "both"), (outside, SECRET)):
+        (capsule / "eval-results" / f"{name}.json").write_text(passing, encoding="utf-8")
+    resolve = SafetyCaseCompiler._RESOLVERS["judge_aggregate"]
+    swapped: list[bool] = []
+
+    def swapping(compiler: SafetyCaseCompiler, capsule_dir: Path) -> Any:
+        if not run.is_symlink():
+            _swap(run, outside)  # as the eval results are about to be listed
+            swapped.append(True)
+        return resolve(compiler, capsule_dir)
+
+    for kind in ("judge_aggregate", "eval_result"):
+        monkeypatch.setitem(SafetyCaseCompiler._RESOLVERS, kind, swapping)
+    _undone_before(monkeypatch, safety_compiler, "_load_json", run)
+    response = client.get(f"/api/runs/{RUN}/safety-case")
+    assert swapped, response.text
+    assert SECRET not in response.text
+    assert response.status_code == 409, response.text
+
+
+def test_a_safety_case_limit_names_no_file_of_a_swapped_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = TestClient(
+        create_app(token=TOKEN, capsule_dir=home / "capsules", max_diff_bytes=1000),
+        base_url="http://127.0.0.1",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        raise_server_exceptions=False,
+    )
+    run, outside = _run_and_outside(home, tmp_path)
+    (outside / "eval-results").mkdir()
+    large = json.dumps({"x": "y" * 4000})
+    (outside / "eval-results" / f"{SECRET}.json").write_text(large, encoding="utf-8")
+    # Swapped while the files are listed, and again while a listed one is measured.
+    swapped = _swap_after_hold(monkeypatch, run, outside)
+    _undone_before(monkeypatch, run_detail_read, "check_files", run)
+    check_file = run_detail_read._check_file
+
+    def measured(capsule_dir: Path, name: str, limits: Any) -> None:
+        if not name.startswith("eval-results/"):
+            return check_file(capsule_dir, name, limits)
+        _swap(run, outside)
+        try:
+            return check_file(capsule_dir, name, limits)
+        finally:
+            _undo(run)
+
+    monkeypatch.setattr(run_detail_read, "_check_file", measured)
+    response = client.get(f"/api/runs/{RUN}/safety-case")
+    assert swapped, response.text
+    assert SECRET not in response.text
+    assert response.status_code == 409, response.text
+
+
+def test_a_run_comparison_lists_no_output_of_a_swapped_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    _capsule(home / "capsules" / OTHER, run_id=OTHER)
+    for capsule, name in ((run, "inside"), (outside, SECRET)):
+        (capsule / "outputs").mkdir()
+        (capsule / "outputs" / f"{name}.txt").write_text(name, encoding="utf-8")
+    swapped = _swapped_around(monkeypatch, diff_engine, "_output_files", run, outside)
+    response = client.get(f"/api/diff?run_a={RUN}&run_b={OTHER}")
+    assert swapped, response.text
+    assert SECRET not in response.text
+    assert response.status_code == 409, response.text
+
+
+def test_the_outputs_of_a_run_are_still_compared(home: Path) -> None:
+    client = _client(home)
+    run = _capsule(home / "capsules" / RUN)
+    _capsule(home / "capsules" / OTHER, run_id=OTHER)
+    (run / "outputs" / "deep").mkdir(parents=True)
+    (run / "outputs" / "deep" / "only-here.txt").write_text("x", encoding="utf-8")
+    (run / "outputs" / "linked").symlink_to(run / "inputs", target_is_directory=True)
+    found = run.lstat()
+    with capsule_root_pin_scope():
+        pin_capsule_root(run, (found.st_dev, found.st_ino))
+        assert list(diff_engine._output_files(run)) == ["outputs/deep/only-here.txt"]
+    assert list(diff_engine._output_files(run)) == ["outputs/deep/only-here.txt"]
+    response = client.get(f"/api/diff?run_a={RUN}&run_b={OTHER}")
+    assert response.status_code != 409, response.text
+
+
+def test_an_assurance_check_names_no_stream_of_a_swapped_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    run, outside = _run_and_outside(home, tmp_path)
+    (outside / f"{SECRET}.jsonl").write_text("{}\n", encoding="utf-8")
+    real = completeness.incomplete_capsule_kind
+    swapped: list[bool] = []
+
+    def swapping(capsule_dir: Path) -> Any:
+        kind = real(capsule_dir)
+        _swap(run, outside)  # as the streams are about to be listed
+        swapped.append(True)
+        return kind
+
+    monkeypatch.setattr(completeness, "incomplete_capsule_kind", swapping)
+    _undone_before(monkeypatch, completeness, "_stream_gap", run)
+    response = client.get(f"/api/assure/{RUN}")
+    assert swapped, response.text
+    assert SECRET not in response.text
+    assert response.status_code == 409, response.text
+
+
+def test_a_linked_stream_is_still_a_completeness_gap(tmp_path: Path) -> None:
+    run = _capsule(tmp_path / "run")
+    (run / "tool-calls.jsonl").symlink_to(run / "trace.jsonl")
+    assert "tool-calls.jsonl cannot be read" in completeness.completeness_gaps(run, [])
+
+
+def _replay(root: Path, name: str, note: str) -> Path:
+    """A mocked replay of ``RUN`` whose result and calls say *note*."""
+    directory = root / name
+    directory.mkdir(parents=True)
+    result = {"replay_id": name, "replay_of_run_id": RUN, "mode": "mocked",
+              "status": "success", "divergence_reason": note}
+    (directory / "replay_result.yaml").write_text(json.dumps(result), encoding="utf-8")
+    manifest = {"run_id": name, "replay_of_run_id": RUN, "replay_mode": "mocked"}
+    (directory / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+    call = {"model_call_id": note, "gen_ai.request.model": note, "provenance": note}
+    (directory / "model-calls.jsonl").write_text(json.dumps(call) + "\n", encoding="utf-8")
+    return directory
+
+
+@pytest.mark.parametrize(
+    ("read", "undo"),
+    [("_candidate_dirs", False), ("_parse_result", True), ("_calls", True)],
+)
+def test_a_replay_list_reads_nothing_through_a_swapped_replay(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str, undo: bool
+) -> None:
+    client = _client(home)
+    _capsule(home / "capsules" / RUN)
+    replay = _replay(home / "nova" / "replays", OTHER, "inside")
+    outside = _replay(tmp_path / "elsewhere", OTHER, SECRET)
+    if read == "_candidate_dirs":
+        real = replay_workspace._candidate_dirs
+
+        def swapping(root: Path) -> tuple[list[Path], int]:
+            found = real(root)
+            if replay in found[0] and not replay.is_symlink():
+                _swap(replay, outside)  # after the scan
+            return found
+
+        monkeypatch.setattr(replay_workspace, read, swapping)
+    else:
+        _swapped_around(monkeypatch, replay_workspace, read, replay, outside, undo=undo)
+    response = client.get(f"/api/runs/{RUN}/replayability")
+    assert response.status_code == 200, response.text
+    assert SECRET not in response.text
+
+
+def test_an_unchanged_replay_is_still_listed(home: Path) -> None:
+    client = _client(home)
+    _capsule(home / "capsules" / RUN)
+    _replay(home / "nova" / "replays", OTHER, "inside")
+    listed = client.get(f"/api/runs/{RUN}/replayability").json()["recorded_replays"]
+    assert [(r["replay_id"], r["calls_state"]) for r in listed] == [(OTHER, "present")]
+
+
+def test_a_walk_stops_at_a_depth_and_says_so(tmp_path: Path) -> None:
+    run = _capsule(tmp_path / "run")
+    deep = run / "outputs"
+    for _ in range(300):
+        deep /= "d"
+    deep.mkdir(parents=True)
+    (deep / "bottom.txt").write_text("x", encoding="utf-8")
+    shallow = run / "outputs" / "/".join("s" * 100)
+    shallow.mkdir(parents=True)
+    (shallow / "seen.txt").write_text("x", encoding="utf-8")
+    unlisted: list[str] = []
+    listed = [
+        rel
+        for rel, _mode in _capsule_fs.walk_capsule_modes(
+            run, "outputs", operation="test", unlisted=lambda d, _e: unlisted.append(d)
+        )
+    ]
+    assert len(unlisted) == 1 and unlisted[0].startswith("outputs/d/"), unlisted
+    assert not [rel for rel in listed if rel.endswith("bottom.txt")]
+    assert [rel for rel in listed if rel.endswith("seen.txt")]
+    with pytest.raises(diff_engine.CapsuleFileError):
+        diff_engine._output_files(run)
+    _files, errors = capsule_verify._regular_files(run)
+    assert errors and "cannot list the directory" in errors[0]
+
+
+def test_a_replay_renamed_into_place_between_the_reads_is_left_out(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    _capsule(home / "capsules" / RUN)
+    replay = _replay(home / "nova" / "replays", OTHER, "inside")
+    other = _replay(tmp_path / "elsewhere", OTHER, SECRET)
+    real = replay_workspace._parse_result
+    renamed: list[bool] = []
+
+    def renaming(path: Path, run_id: str) -> Any:
+        doc = real(path, run_id)
+        if path.parent == replay and not renamed:
+            replay.rename(tmp_path / "moved-away")
+            other.rename(replay)  # a real directory, after its result was read
+            renamed.append(True)
+        return doc
+
+    monkeypatch.setattr(replay_workspace, "_parse_result", renaming)
+    response = client.get(f"/api/runs/{RUN}/replayability")
+    assert renamed, response.text
+    assert response.status_code == 200, response.text
+    assert SECRET not in response.text
+
+
+@pytest.mark.parametrize("outside_bytes", [None, replay_workspace.MAX_MEMBER_BYTES + 1])
+@pytest.mark.parametrize("read", ["_read_bounded", "_read_member"])
+def test_a_replay_member_of_a_swapped_directory_is_refused_not_measured(
+    tmp_path: Path, read: str, outside_bytes: int | None
+) -> None:
+    run = _capsule(tmp_path / "run")
+    outside = _capsule(tmp_path / "outside", SECRET)
+    (run / "model-calls.jsonl").write_text("{}\n", encoding="utf-8")
+    if outside_bytes is not None:
+        with (outside / "model-calls.jsonl").open("wb") as handle:
+            handle.truncate(outside_bytes)
+    with capsule_root_pin_scope():
+        _pin(run)
+        _swap(run, outside)
+        with pytest.raises(CapsuleRootChangedError):
+            if read == "_read_bounded":
+                replay_workspace._read_bounded(run / "model-calls.jsonl", 10)
+            else:
+                replay_workspace._read_member(run, "model-calls.jsonl")
+
+
+def test_a_replay_renamed_into_place_while_it_is_opened_is_left_out(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    _capsule(home / "capsules" / RUN)
+    replay = _replay(home / "nova" / "replays", OTHER, "inside")
+    other = _replay(tmp_path / "elsewhere", OTHER, SECRET)
+    real = serve_app.replay_capsule
+    renamed: list[bool] = []
+
+    def renaming(replay_id: str) -> tuple[Path, str] | None:
+        found = real(replay_id)
+        if not renamed:
+            replay.rename(tmp_path / "moved-away")
+            other.rename(replay)  # after its manifest was read, before it is held
+            renamed.append(True)
+        return found
+
+    monkeypatch.setattr(serve_app, "replay_capsule", renaming)
+    response = client.get(f"/api/runs/{RUN}/replayability")
+    assert renamed, response.text
+    assert response.status_code == 200, response.text
+    assert response.json()["recorded_replays"] == []
+
+
+def test_a_replay_is_not_said_to_have_no_capsule_after_a_swap(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(home)
+    _capsule(home / "capsules" / RUN)
+    replay = _replay(home / "nova" / "replays", OTHER, "inside")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    swapped = _swapped_around(monkeypatch, replay_workspace, "_comparison", replay, outside)
+    response = client.get(f"/api/runs/{RUN}/replayability")
+    assert swapped, response.text
+    assert response.status_code == 200, response.text
+    states = [r["comparison"]["state"] for r in response.json()["recorded_replays"]]
+    assert "no_capsule" not in states

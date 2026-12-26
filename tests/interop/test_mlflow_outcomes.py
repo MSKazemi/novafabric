@@ -246,6 +246,59 @@ def test_a_replay_that_ran_nothing_is_unknown_and_never_a_pass(tmp_path: Path) -
     assert window_alarm(result, BASELINE).verdict is AlarmVerdict.inconclusive
 
 
+def replay(tmp_path: Path, number: int, source: Path, **extra: Any) -> Path:
+    """The capsule a mocked replay of *source* leaves: the same recorded responses."""
+    of = yaml.safe_load((source / "capsule.yaml").read_text(encoding="utf-8"))["run_id"]
+    return capsule(tmp_path, number, replay_mode="mocked", replay_of_run_id=of, **extra)
+
+
+def test_replaying_one_recording_many_times_is_not_many_passes(tmp_path: Path) -> None:
+    source = capsule(tmp_path, 1)
+    runs = [replay(tmp_path, n + 100, source) for n in range(20)]
+    result = window(runs, [receipt(run, True) for run in runs])
+
+    assert {(r.outcome, r.reason) for r in result.runs} == {(None, "recording_reused")}
+    alarm = window_alarm(result, BASELINE)
+    assert (alarm.verdict, alarm.window_n) == (AlarmVerdict.inconclusive, 0)
+
+
+def test_a_run_and_a_replay_of_its_replay_hold_one_recording(tmp_path: Path) -> None:
+    source = capsule(tmp_path, 1)
+    first = replay(tmp_path, 2, source)
+    runs = [source, first, replay(tmp_path, 3, first)]
+    result = window(runs, [receipt(run, True) for run in runs])
+
+    assert [r.reason for r in result.runs] == ["recording_reused"] * 3
+
+
+def test_a_failure_of_a_replayed_recording_still_counts(tmp_path: Path) -> None:
+    source = capsule(tmp_path, 1)
+    runs = [source, replay(tmp_path, 2, source)]
+    result = window(runs, [receipt(source, True), receipt(runs[1], False)])
+
+    assert [(r.outcome, r.reason) for r in result.runs] == [
+        (None, "recording_reused"),
+        (False, None),
+    ]
+
+
+def test_one_replay_of_each_of_several_recordings_passes(tmp_path: Path) -> None:
+    runs = [replay(tmp_path, n + 100, capsule(tmp_path, n)) for n in range(20)]
+    result = window(runs, [receipt(run, True) for run in runs])
+
+    assert window_alarm(result, BASELINE).verdict is AlarmVerdict.no_regression
+
+
+def test_a_replay_that_ran_nothing_does_not_spend_the_recording(tmp_path: Path) -> None:
+    source = capsule(tmp_path, 1)
+    read_only = capsule(
+        tmp_path, 2, replay_mode="forensic", replay_of_run_id="01HZY000000000000000000001"
+    )
+    result = window([source, read_only], [receipt(source, True), receipt(read_only, True)])
+
+    assert [r.reason for r in result.runs] == [None, "replay_mode_unsupported"]
+
+
 def _not_detected() -> str:
     section = GUIDE.read_text(encoding="utf-8").split("## Regression alarm over saved receipts")[1]
     return " ".join(section.split("\n## ")[0].split("Not detected:")[1].split())

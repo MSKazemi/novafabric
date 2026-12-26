@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    list_capsule_dir_names,
     read_capsule_file,
     read_capsule_text,
     replace_capsule_file,
@@ -157,8 +158,8 @@ def has_kept_seal(capsule_dir: Path) -> bool:
 
 def kept_seal_names(capsule_dir: Path) -> list[str]:
     try:
-        names = os.listdir(capsule_dir)
-    except OSError:
+        names = list_capsule_dir_names(capsule_dir, ".", operation="unseal record")
+    except (OSError, CapsuleEntryError):  # a held run that changed is refused to the request
         return []
     return sorted(n for n in names if n.startswith(UNSEALED_SEAL_PREFIX))
 

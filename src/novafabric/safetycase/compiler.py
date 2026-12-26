@@ -38,7 +38,12 @@ from typing import Any
 import yaml
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_file
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    is_capsule_regular_file,
+    list_capsule_dir_names,
+    read_capsule_file,
+)
 from novafabric._capsule_incomplete import record_incomplete_reason
 from novafabric._capsule_manifest import SEALED_ENVELOPE
 from novafabric.capsule.ulid_util import is_valid_ulid, new_ulid
@@ -86,8 +91,14 @@ DEFAULT_PASS_THRESHOLD = 0.7
 KAPPA_CONTESTED_THRESHOLD = 0.6
 
 
-def _sha256_file(path: Path) -> str:
-    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+def _read_evidence(capsule_dir: Path, path: Path) -> bytes:
+    """The bytes of *path*, a file of *capsule_dir*; never through a link or from a FIFO."""
+    rel = path.relative_to(capsule_dir).as_posix()
+    return read_capsule_file(capsule_dir, rel, operation="safety case")
+
+
+def _sha256_file(capsule_dir: Path, path: Path) -> str:
+    return "sha256:" + hashlib.sha256(_read_evidence(capsule_dir, path)).hexdigest()
 
 
 #: consensus verdicts that say the eval failed (first word, case-insensitive)
@@ -130,12 +141,26 @@ def _subject_digests(statement: dict[str, Any]) -> set[str]:
     }
 
 
-def _load_json(path: Path) -> dict[str, Any] | None:
+def _load_json(capsule_dir: Path, path: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(_read_evidence(capsule_dir, path))
+    except (OSError, ValueError, CapsuleEntryError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _eval_files(capsule_dir: Path) -> list[Path]:
+    """Every ``eval-results/*.json`` entry, listed through the held capsule directory.
+
+    Of any kind: a link or FIFO there is a result that cannot be read, not no result.
+    """
+    try:
+        names = list_capsule_dir_names(
+            capsule_dir, "eval-results", operation="the safety case"
+        )
+    except OSError:
+        return []
+    return [capsule_dir / "eval-results" / n for n in names if n.endswith(".json")]
 
 
 class NotACapsuleError(ValueError):
@@ -548,7 +573,7 @@ class SafetyCaseCompiler:
         be this capsule's current ``capsule.yaml`` (CONTESTED otherwise).
         """
         path = capsule_dir / "attestations" / "reperformance.json"
-        data = _load_json(path)
+        data = _load_json(capsule_dir, path)
         if data is None:
             return None
         ev = Evidence(
@@ -557,7 +582,7 @@ class SafetyCaseCompiler:
             artifact_ref=ArtifactRef(
                 kind="reperformance",
                 path_in_bundle=str(path.relative_to(capsule_dir)),
-                sha256=_sha256_file(path),
+                sha256=_sha256_file(capsule_dir, path),
             ),
             attestation_ref=str(path.relative_to(capsule_dir)),
         )
@@ -614,6 +639,13 @@ class SafetyCaseCompiler:
 
     def _resolve_eval(self, capsule_dir: Path) -> _Resolved | None:
         eval_dir = capsule_dir / "eval-results"
+        if eval_dir.is_symlink():
+            # Not listed: the names would be those of another directory.
+            return _Resolved(
+                None,
+                BackingState.CONTESTED,
+                contest_reason="eval-results is a symlink; its results are not weighed.",
+            )
         if not eval_dir.is_dir():
             return None
         # Review misc-1-05: every eval file counts and the weakest state wins — the
@@ -623,8 +655,8 @@ class SafetyCaseCompiler:
         start = self._evidence_counter
         resolutions: list[_Resolved] = []
         unreadable: list[str] = []
-        for path in sorted(eval_dir.glob("*.json")):
-            data = _load_json(path)
+        for path in _eval_files(capsule_dir):
+            data = _load_json(capsule_dir, path)
             if data is None:
                 unreadable.append(str(path.relative_to(capsule_dir)))
                 continue
@@ -679,7 +711,7 @@ class SafetyCaseCompiler:
             artifact_ref=ArtifactRef(
                 kind="eval_result",
                 path_in_bundle=str(path.relative_to(capsule_dir)),
-                sha256=_sha256_file(path),
+                sha256=_sha256_file(capsule_dir, path),
             ),
             eval_context=EvalContext(
                 judges=judges,
@@ -768,7 +800,7 @@ class SafetyCaseCompiler:
 
     def _resolve_completeness(self, capsule_dir: Path) -> _Resolved | None:
         path = capsule_dir / "completeness.json"
-        data = _load_json(path)
+        data = _load_json(capsule_dir, path)
         if data is None:
             return None
         ev = Evidence(
@@ -777,7 +809,7 @@ class SafetyCaseCompiler:
             artifact_ref=ArtifactRef(
                 kind="completeness_assertion",
                 path_in_bundle=str(path.relative_to(capsule_dir)),
-                sha256=_sha256_file(path),
+                sha256=_sha256_file(capsule_dir, path),
             ),
             attestation_ref=None,
         )
@@ -821,7 +853,7 @@ class SafetyCaseCompiler:
 
     def _resolve_criterion_binding(self, capsule_dir: Path) -> _Resolved | None:
         path = capsule_dir / "criterion-bindings.json"
-        data = _load_json(path)
+        data = _load_json(capsule_dir, path)
         if data is None:
             return None
         bindings = data.get("bindings", [])
@@ -837,7 +869,7 @@ class SafetyCaseCompiler:
             artifact_ref=ArtifactRef(
                 kind="criterion_binding",
                 path_in_bundle=str(path.relative_to(capsule_dir)),
-                sha256=_sha256_file(path),
+                sha256=_sha256_file(capsule_dir, path),
             ),
             attestation_ref=None,
         )
@@ -864,11 +896,11 @@ class SafetyCaseCompiler:
 
         try:
             digest = (
-                _sha256_file(capsule_dir / SEALED_ENVELOPE)
+                _sha256_file(capsule_dir, capsule_dir / SEALED_ENVELOPE)
                 if is_capsule_regular_file(capsule_dir, SEALED_ENVELOPE)
                 else None
             )
-        except OSError:
+        except (OSError, CapsuleEntryError):
             digest = None
         if digest is None:
             if not self._seal_broken:

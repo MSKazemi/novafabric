@@ -785,7 +785,7 @@ under `ui/dashboard/src/components/`. The last column lists the other words that
 | Name | Shown today by | Other words, and why they stay |
 |---|---|---|
 | `loading` | `ui/Skeleton.tsx` | plain "Loading…" text in many views instead of the skeleton |
-| `empty` | `ui/EmptyState.tsx` | own "No …" lines, for example in `dashboard/tabs/ReportsTab.tsx` and `capsule/ConversationThread.tsx` |
+| `empty` | `ui/EmptyState.tsx` | own "No …" lines, for example in `dashboard/tabs/compliance/SubjectProofPanel.tsx` and `capsule/ConversationThread.tsx` |
 | `error` | `ui/LoadError.tsx`; `LoadFailedNotice` in `ui/SuggestionsNotice.tsx` when the view works without the read | own lines with the same words, counted per file by the guard below. Kept: "Error: …" of `ErrorBox` in `dashboard/helpers.tsx`, for an action that failed and for a table that could not load (`ui/DataTable.tsx`) |
 | `denied` | `ui/LoadError.tsx` (a read), `ui/ActionGateNote.tsx` (an action) | kept: "Refused" and "Refused by the server" say the server answered no; "Not permitted" says the control was disabled before anything was sent |
 | `partial` | `ui/PartNotice.tsx`, `ui/TruncationNotice.tsx` | kept: "incomplete" for something that did not finish: a capture, an erasure, the runs index, a record of the EU AI Act export |
@@ -852,7 +852,7 @@ response reveals *who did what*.
 
 Add tests in `tests/test_serve_app.py` using the `client` fixture — three tests minimum: auth required (no token → 401), unknown run → 404, happy path → expected shape.
 
-The matching dashboard panel goes in that tab's directory — `ui/dashboard/src/components/dashboard/tabs/<tab>/<Panel>.tsx` — and is rendered by the tab shell (see *Tab structure* above). Add a `Dashboard equivalent:` note in `docs/cli-reference.md` under the corresponding CLI command, and if the command now has a real panel, upgrade its `commandParity.json` entry from `builder-only` to `real-panel` with its `tab` and `api` (the guard checks the `api` string appears in **both** `ui/dashboard/src/lib/api.ts` and `src/novafabric/serve/`).
+The matching dashboard panel goes in that tab's directory — `ui/dashboard/src/components/dashboard/tabs/<tab>/<Panel>.tsx` — and is rendered by the tab shell (see *Tab structure* above). Add a `Dashboard equivalent:` note in `docs/cli-reference.md` under the corresponding CLI command, and if the command now has a real panel, upgrade its `commandParity.json` entry from `builder-only` to `real-panel` with its `tab` and `api` (the guard checks the `api` string appears in **both** `ui/dashboard/src/lib/api.ts` and `src/novafabric/serve/`), and name the panel in `tests/serve/command_parity_screens.json`: the file the tab draws and the code in it that does the command's job.
 
 ## Extending the query surface (filter bar, widgets, anything user-facing)
 

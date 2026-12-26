@@ -943,6 +943,7 @@ def _payload_capsule_id(dsse_bytes: bytes) -> str | None:
     try:
         return hashlib.sha256(extract_payload(dsse_bytes)).hexdigest()
     except Exception:
+        # An envelope with no readable payload has no capsule id to compare.
         return None
 
 

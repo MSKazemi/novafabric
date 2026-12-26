@@ -1,1 +1,0 @@
-import{Rt as e}from"./ui.DGeegnvO.js";var t=e();function n(){return(0,t.jsx)(`span`,{className:`text-2xs font-mono px-1.5 py-px rounded shrink-0 border border-[color-mix(in_oklab,var(--color-status-pending)_40%,transparent)] text-[var(--color-status-pending)]`,children:`unsealed`})}export{n as t};

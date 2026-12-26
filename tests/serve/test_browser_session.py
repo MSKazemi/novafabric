@@ -320,6 +320,14 @@ def test_a_matching_origin_is_enough_without_fetch_metadata(built: Built) -> Non
     assert _issue(client, headers) == 200
 
 
+def test_without_origin_or_fetch_metadata_the_page_key_decides(built: Built) -> None:
+    """A browser's same-origin GET over plain http to another host sends neither."""
+    client, page = built.signed_in()
+    keyed = {"x-nova-session": page["x-nova-session"]}
+    assert client.get("/api/stats", headers=keyed).status_code == 200
+    assert client.get("/api/stats", headers={"x-nova-session": "wrong"}).status_code == 401
+
+
 # ---------- Bearer clients are unchanged ----------
 
 

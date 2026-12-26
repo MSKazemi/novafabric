@@ -5,7 +5,7 @@
  */
 import type { CapsuleVerifyResult, EvidenceSummary, VerifyResult } from './api';
 import type { BundleVerdict } from './evidenceVerdict';
-import { buildTrustChecks, trustVerdict } from '../components/dashboard/trust/checks';
+import { MISSING_SEAL_WORDS, buildTrustChecks, missingSeal, trustVerdict } from '../components/dashboard/trust/checks';
 
 export type Read<T> =
   | { status: 'idle' }
@@ -96,7 +96,12 @@ function markOf<T>(read: Read<T>, done: (value: T) => Mark): Mark {
 export function sealMark(read: Read<CapsuleVerifyResult>): Mark {
   return markOf(read, (r) => {
     if (removedSeal(r)) return { tone: 'failure', word: 'Failed', failed: true };
-    if (r.sealed === false) return { tone: 'neutral', word: 'Not sealed' };
+    if (r.sealed === false) {
+      const state = missingSeal(r);
+      return state === 'record-unusable'
+        ? { tone: 'pending', word: 'Could not check' }
+        : { tone: 'neutral', word: MISSING_SEAL_WORDS[state] };
+    }
     const { tone } = trustVerdict(r, buildTrustChecks(r));
     if (tone === 'passed') return { tone: 'success', word: 'Passed' };
     if (tone === 'failed') return { tone: 'failure', word: 'Failed', failed: true };
@@ -181,7 +186,11 @@ export function answerOf(
   const passed = (id: string) => checks.some((c) => c.id === id && c.status === 'passed');
 
   const notes = bundleNotes(bundle);
-  if (result && removedSeal(result)) notes.unshift(result.message ?? 'The seal of this run was removed.');
+  // The server's words say why there is no seal; for a run never sealed, the headline says it all.
+  if (result?.sealed === false
+    && (missingSeal(result) !== 'never-sealed' || result.sealed_manifest_digest_status === 'removal_not_checked')) {
+    notes.unshift(result.message ?? `${MISSING_SEAL_WORDS[missingSeal(result)]}.`);
+  }
   if (completeness.status === 'done' && brokenSeal(completeness.value)) {
     notes.push(`The capsule’s seal does not verify: ${completeness.value.seal_reason || completeness.value.seal_status}`);
   }
@@ -214,7 +223,10 @@ export function answerOf(
         ? 'Not checked: this server cannot check the seal'
         : 'Not checked: the seal could not be read';
   } else if (!sealed) {
-    title = 'Not sealed: nothing about this run is checked';
+    const state = missingSeal(seal.value);
+    title = state === 'record-unusable'
+      ? MISSING_SEAL_WORDS[state]
+      : `${MISSING_SEAL_WORDS[state]}: nothing about this run is checked`;
   } else {
     const verdict = trustVerdict(seal.value, checks);
     title = verdict.tone === 'passed' ? 'Every seal check passed.' : verdict.headline;

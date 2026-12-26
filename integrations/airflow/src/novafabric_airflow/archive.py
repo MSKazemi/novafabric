@@ -2,11 +2,14 @@
 
 No Airflow import and no NovaFabric import.
 
-``ARCHIVED`` needs all of these: the capsule root is not on storage known to be
-lost with the machine, container or pod, it is on a listed file system if the DAG
-gives a list, every file and directory of the capsule was flushed without an
-error, and the bytes read back give the recorded digest.
+``ARCHIVED`` needs all of these: the caller declared the capsule root durable, it
+is not on storage known to be lost with the machine, container or pod, it is on a
+listed file system if the DAG gives a list, every file and directory of the capsule
+was flushed without an error, and the bytes read back give the recorded digest.
 Anything else is ``UNKNOWN``: it is not known whether the evidence is kept.
+
+The declaration is needed because a disk that is deleted with its machine looks
+like any other disk from inside it. It is believed, not proven.
 
 It is not a replica or a backup, and a read may be answered from the page cache.
 A checking worker on another machine is the stronger read.
@@ -39,12 +42,18 @@ _MOUNTS = Path("/proc/self/mountinfo")
 
 
 def persist(
-    capsule_dir: str, capsule_root: str, file_systems: Collection[str] | None = None
+    capsule_dir: str,
+    capsule_root: str,
+    file_systems: Collection[str] | None = None,
+    *,
+    durable_root: bool = False,
 ) -> tuple[str, str | None]:
     """Flush the capsule and read it back: ``(state, digest)``.
 
-    With *file_systems*, only a capsule on one of these file system types can be
-    ``ARCHIVED``. The digest is ``None`` whenever the state is ``UNKNOWN``.
+    *durable_root* says that the storage under *capsule_root* outlives the worker;
+    only ``True`` does. With *file_systems*, only a capsule on one of these file
+    system types can be ``ARCHIVED``. The digest is ``None`` whenever the state is
+    ``UNKNOWN``.
     """
     try:
         root, capsule = _inside(capsule_dir, capsule_root)
@@ -65,6 +74,10 @@ def persist(
             _fsync(parent)
             if parent == root:
                 break
+        # Flushed all the same: only the claim needs the declaration.
+        if durable_root is not True:
+            log.warning("capsule persistence not confirmed: capsule root not declared durable")
+            return UNKNOWN, None
         return ARCHIVED, capsule_digest(capsule)
     except (OSError, ValueError) as exc:
         # The type only: the message can hold paths.

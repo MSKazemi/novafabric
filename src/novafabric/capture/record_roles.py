@@ -210,10 +210,22 @@ def _is_wire_shaped(record: Mapping[str, Any]) -> bool:
     )
 
 
-def _contains(outer: Mapping[str, Any], inner: Mapping[str, Any]) -> bool | None:
+_Span = tuple[datetime | None, datetime | None]
+
+
+def _span(record: Any) -> _Span:
+    """The parsed start and finish of *record*; ``None`` for what it lacks.
+
+    Read once per record: a timestamp is capsule data of any length, and the
+    matching below compares each record with many others."""
+    if not isinstance(record, Mapping):
+        return None, None
+    return _parse_ts(record.get("started_at")), _parse_ts(record.get("finished_at"))
+
+
+def _contains(outer: _Span, inner: _Span) -> bool | None:
     """True/False when both records carry parseable timestamps, else None."""
-    o_start, o_end = _parse_ts(outer.get("started_at")), _parse_ts(outer.get("finished_at"))
-    i_start, i_end = _parse_ts(inner.get("started_at")), _parse_ts(inner.get("finished_at"))
+    (o_start, o_end), (i_start, i_end) = outer, inner
     if None in (o_start, o_end, i_start, i_end):
         return None
     try:
@@ -246,13 +258,14 @@ def _legacy_transport_links(records: Sequence[Any]) -> dict[int, str]:
         same = wire[i + 1] and keys[i + 1] == keys[i]
         brk[i] = brk[i + 1] if same else i + 1
 
+    spans = [_span(r) for r in records]
     links: dict[int, str] = {}
-    for i, rec in enumerate(records):
+    for i in range(n):
         if not wire[i]:
             continue
         cands = groups.get(str(keys[i]), [])
         for j in cands[bisect_right(cands, i):]:
-            enclosed = _contains(records[j], rec)
+            enclosed = _contains(spans[j], spans[i])
             if enclosed is False:
                 continue
             if enclosed is None and j > brk[i]:

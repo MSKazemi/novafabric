@@ -1,4 +1,4 @@
-"""Signed approvals in an incident handover, unsigned ones named as such, no e-mail addresses."""
+"""Signed approvals in an incident handover, unsigned ones named as such, no personal contact details."""
 
 from __future__ import annotations
 
@@ -395,3 +395,171 @@ def test_a_version_suffix_is_not_an_email_address(tmp_path: Path) -> None:
     statement = _build(tmp_path, "", links=["retest=model@20240620"])
 
     assert statement["predicate"]["links"][0]["ref"] == "model@20240620"
+
+
+# Numbers from the ranges kept for fiction, and obvious placeholders.
+_PHONES = [
+    "+393331234567",
+    "+39 333 123 4567",
+    "+44 20 7946 0958",
+    "+44 (0)20 7946 0958",
+    "(+39) 333 1234567",
+    "+1 (555) 010-4477",
+    "+1.555.010.4477",
+    "(555) 010-4477",
+    "555-010-4477",
+    "555.010.4477",
+    "(555) 010 4477",
+    "1-555-010-4477",
+    "1 555 010 4477",
+    "0039 333 123 4567",
+    "020 7946 0958",
+    "(020) 7946 0958",
+    "020 7946 0958 12 times",
+    "06 39 98 12 34",
+    "0333-1234567",
+    "333 1234567",
+    "333-1234567",
+    "Tel.555-010-4477",
+    "Tel.020 7946 0958",
+    "555\u2013010\u20134477",  # en dashes, as a word processor writes them
+]
+
+
+@pytest.mark.parametrize("number", _PHONES)
+def test_a_telephone_number_in_any_of_its_written_forms_is_refused(
+    tmp_path: Path, number: str
+) -> None:
+    with pytest.raises(handover.HandoverError) as refused:
+        _build(tmp_path, "", cause=handover.StatedCause(f"call {number}."))
+
+    assert str(refused.value) == "the cause holds a telephone number; nothing was signed"
+
+
+# Spaces and dashes that word processors write; a cause refuses such spaces as it is.
+@pytest.mark.parametrize(
+    "number",
+    [
+        "+39\u00a0333\u00a01234567",
+        "+39\u202f333\u202f123\u202f4567",
+        "020\u20097946\u20090958",
+        "Marco\u2014333 1234567",
+        "Marco\u2013333 1234567",
+        "555\u2014010\u20144477",
+    ],
+)
+def test_unicode_spaces_and_dashes_do_not_hide_a_telephone_number(
+    tmp_path: Path, number: str
+) -> None:
+    with pytest.raises(handover.HandoverError) as refused:
+        _build(tmp_path, f"call {number}.")
+
+    assert str(refused.value) == "seal note 1 of bundle 1 holds a telephone number; nothing was signed"
+
+
+@pytest.mark.parametrize("name", ["evidence_01-20261226.zip", "evidence_001-20261226.zip"])
+def test_a_file_named_by_index_and_date_is_not_a_telephone_number(
+    tmp_path: Path, name: str
+) -> None:
+    statement = _build(tmp_path, "", file=name)
+
+    assert statement["subject"][0]["name"] == name
+
+
+_PHONE = "+15550104477"
+
+
+@pytest.mark.parametrize(
+    ("given", "field"),
+    [
+        ({"record": {"classification": f"reported by {_PHONE}"}}, "the classification"),
+        ({"record": {"run_ids": ["run-a", _PHONE]}}, "run id 2 of the incident"),
+        ({"file": "call_555-010-4477.zip"}, "the file name of bundle 1"),
+        ({"note": f"sealed, ring {_PHONE}"}, "seal note 1 of bundle 1"),
+        ({"links": [f"approval={_PHONE}"]}, "link 1 (approval)"),
+        ({"links": ["decision=tel:555-010-4477"]}, "link 1 (decision)"),
+    ],
+    ids=["classification", "run-id", "file-name", "seal-note", "link", "tel"],
+)
+def test_a_telephone_number_is_refused_by_field_and_never_printed(
+    tmp_path: Path, given: dict[str, Any], field: str
+) -> None:
+    with pytest.raises(handover.HandoverError) as refused:
+        _build(tmp_path, given.pop("note", ""), **given)
+
+    assert str(refused.value).startswith(field), refused.value
+    assert "telephone number" in str(refused.value)
+    assert "4477" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "01JG2M4N8P9QRSTVWXYZ012345",
+        "123e4567-e89b-12d3-a456-426614174000",
+        "01234567-0123-4567-8901-234567890123",
+        "run-20261226-120000-1234567",
+        "20261226T120000Z",
+        "2026-12-26T10:00:00.123456+05:30",
+        "2026-12-26 10:00:00 +0000",
+        "05-06-2026 12:00",
+        "05.06.2026 12:00",
+        "05 06 2026 10 retries",
+        "09:00 2026-12-26",
+        "1766750000",
+        "1766750000123",
+        "0.124.0",
+        "1.2.3+20261226120000",
+        "120.0.6099.109",
+        "10.0.19045.3803",
+        "sha256:" + "3f" * 32,
+        "sha256:" + "0123456789" * 6 + "0123",
+        "commit 0123456789",
+        "192.168.100.200",
+        "10.100.200.254:8080",
+        "2001:db8::0123:4567",
+        "CHG-4411",
+        "INC-2026-000123456",
+        "exit codes 0 100 200",
+        "HTTP 200 404 5000",
+        "ports 443 808 8080",
+        "shape 224 224 3000",
+        "free dropped 512 256 1024",
+        "nodes 001 002 003",
+        "555 010 4477",
+        "HTTP 302 1234567 times",
+        "0.333 1234567",
+        "run 01 2026-12-26",
+        "run 01 26-12-2026",
+        "run 001 2026-12-26",
+        "evidence_01-20261226.zip",
+        "evidence_001-20261226.zip",
+        "evidence_01-20261226-101500.zip",
+    ],
+)
+def test_ids_times_versions_digests_and_addresses_are_not_telephone_numbers(
+    tmp_path: Path, value: str
+) -> None:
+    statement = _build(
+        tmp_path,
+        f"run run-a: carried {value}",
+        record={"classification": f"seen {value}", "run_ids": ["run-a", value]},
+        cause=handover.StatedCause(f"seen {value}."),
+    )
+
+    assert statement["predicate"]["stated_cause"]["text"] == f"seen {value}."
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "https://tracker.example/INC-7#note-1766750000",
+        "https://git.example/org/repo/pull/9",
+        "http://192.168.100.200:8080/runs/01JG2M4N8P9QRSTVWXYZ012345",
+        "model-2026-12-26",
+    ],
+)
+def test_a_reference_with_numbers_is_not_a_telephone_number(tmp_path: Path, ref: str) -> None:
+    statement = _build(tmp_path, "", links=[f"retest={ref}"])
+
+    assert statement["predicate"]["links"][0]["ref"] == ref

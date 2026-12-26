@@ -492,7 +492,9 @@ A changed success shape or a removed field is a MAJOR bump of `API_CONTRACT_VERS
 or a refusal moving from a `200` body to a `4xx` status with a changelog migration note, is a MINOR
 one. Check the second case by reading the release's changelog. The steps are in
 [API reference, "Dashboard API contract version"](api-reference.md#dashboard-api-contract-version).
-The tag you push becomes the baseline the next release is compared with.
+The tag you push becomes the baseline the next release is compared with. When the contract changed, add
+the release and its contract to the table in the
+[upgrade guide, "Dashboard and server versions"](ops/upgrade-guide.md#dashboard-and-server-versions).
 
 ## 7. Commit and tag
 

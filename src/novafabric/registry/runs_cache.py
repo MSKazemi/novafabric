@@ -139,11 +139,16 @@ def _unreadable_values(run_id: str, capsule_path: object) -> tuple[Any, ...]:
 def manifest_run_id(manifest: dict[str, Any], directory_name: str) -> str | None:
     """The run_id *manifest* names, as text, else *directory_name*.
 
+    A null or empty ``run_id`` names none, as an absent key does: as text it was
+    ``None``, one id shared by every such capsule, so all but the first were skipped.
+
     ``None`` when what it names cannot be text of the index: a list or mapping (its
     printed form is an id nothing else knows the run by), bytes, a surrogate
     (replaced, the id would name no directory), or a number too long for ``str()``.
     """
-    named = manifest.get("run_id", directory_name)
+    named = manifest.get("run_id")
+    if named is None or named == "":
+        return directory_name
     if isinstance(named, bytes | dict | list | tuple | set):
         return None
     try:
@@ -587,13 +592,19 @@ def index_runs(
             return
         owners[run_id] = str(here)
         inserted += 1
+        # An earlier release listed some of these under the printed value, and
+        # that row would stay: its capsule is still there, so no prune takes it.
+        stale: list[str] = []
         if named is None:
-            # An earlier release listed some of these under the printed value, and
-            # that row would stay: its capsule is still there, so no prune takes it.
-            for old in [r for r, p in owners.items() if p == str(here) and r != run_id]:
-                conn.execute("DELETE FROM runs_cache WHERE run_id = ?", (old,))
-                del owners[old]
-                forget_content(old)
+            stale = [r for r, p in owners.items() if p == str(here) and r != run_id]
+        elif "run_id" in m and m["run_id"] in (None, ""):
+            printed = str(m["run_id"])  # looked up, not searched for: O(1) per capsule
+            if printed != run_id and owners.get(printed) == str(here):
+                stale = [printed]
+        for old in stale:
+            conn.execute("DELETE FROM runs_cache WHERE run_id = ?", (old,))
+            del owners[old]
+            forget_content(old)
         # ADR-0204 (experimental): content-index the redacted capsule text.
         # Fail-open — never blocks runs_cache population.
         if moved:

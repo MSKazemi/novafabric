@@ -329,7 +329,8 @@ def _documents_from(result: Any) -> list[dict[str, Any]]:
         return docs
     try:
         items = list(result)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- capture must never block the workload
+        logger.debug("record.wrap_retriever: the result could not be listed")
         return docs
     for i, item in enumerate(items):
         doc_id: str | None = None
@@ -423,6 +424,7 @@ def wrap_retriever(
         try:
             returned_count: int | None = len(result)
         except Exception:
+            # A result without a length is recorded with its count unknown (null).
             returned_count = None
         documents = _documents_from(result) if _payloads_enabled() else None
         vector_retrieval(

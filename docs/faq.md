@@ -348,6 +348,9 @@ That is why the project says *secret-scanned*, never
   `password=`, `api_key:` or `client_secret=` in plain text, with 8 characters or more, a digit and a
   letter (rule `named-secret-value`, pack 0.14.0, works today). A shorter one, one of only letters or
   only digits, and one under a quoted JSON key are kept;
+- the rest of a value whose start another rule took (`password_<64 hex>-…`, `api_key=<64 hex>:…`),
+  when no four letters or digits stand in a row in that rest: it is read as an ending such as `-v2`
+  and kept;
 - credentials of a provider that has no rule;
 - most text whose own punctuation is percent-encoded, such as `Bearer%20…` or `password%3A%20…`. From pack 0.15.0
   (works today) a credential parameter and a password in an encoded URL are found (`?next=%2Fcb%26token%3D…`), and a

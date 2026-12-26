@@ -17,6 +17,9 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 
+# One xdist worker, so the module-scoped demo run happens once and not once per worker.
+pytestmark = pytest.mark.xdist_group("example-openshift-like-demo")
+
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "openshift-like-demo"
 
 

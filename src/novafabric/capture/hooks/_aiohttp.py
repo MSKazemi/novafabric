@@ -146,6 +146,7 @@ def _extract_body(kwargs: dict[str, Any]) -> dict[str, Any]:
         try:
             parsed = json.loads(raw)
         except Exception:
+            # Not a JSON body: there are no request fields to read from it.
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}

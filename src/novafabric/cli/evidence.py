@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 import typer
 from rich.console import Console
 
-from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
@@ -691,8 +691,10 @@ def _existing_ledger_ref(capsule_dir: Path) -> "LedgerRef | None":
         # Written after sealing: nothing shows what is in it, so it is not cited.
         return None
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(
+            read_capsule_file(capsule_dir, checkpoint_name, operation="evidence attest-replay")
+        )
+    except (OSError, ValueError, CapsuleEntryError):
         return None
     checkpoint_id = data.get("checkpoint_id")
     if not checkpoint_id:

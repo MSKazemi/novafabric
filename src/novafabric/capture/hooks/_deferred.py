@@ -20,7 +20,8 @@ This is the ``sys.meta_path``-based deferred install flagged as future work in
 Safety invariants (never violated):
 
 * **Never block the workload.** A callback that raises is swallowed — a broken
-  hook must not break the workload's own import of its SDK.
+  hook must not break the workload's own import of its SDK. It is logged and
+  counted as a lost tool-call record.
 * **One-shot.** Each target fires at most once; re-imports are not re-wrapped.
   It is consumed when the module has executed, not when its spec is found: a
   probe such as ``importlib.util.find_spec`` imports nothing.
@@ -47,6 +48,20 @@ if TYPE_CHECKING:
 PostImportCallback = Callable[["ModuleType"], None]
 
 
+def _note_failed_callback(name: str, exc: Exception) -> None:
+    """Log and count the hook that did not install. Never raises.
+
+    The callbacks registered here patch tool calls, so the loss is counted against
+    the tool-call stream.
+    """
+    from novafabric.capture.hooks._fail_open import (  # noqa: PLC0415 -- failure path only
+        TOOL_CALLS_STREAM,
+        note_capture_failure,
+    )
+
+    note_capture_failure(name, TOOL_CALLS_STREAM, exc)
+
+
 class _PostImportLoader:
     """Wrap a real module loader and run ``callback`` after the module executes.
 
@@ -69,10 +84,10 @@ class _PostImportLoader:
         self._real.exec_module(module)  # type: ignore[attr-defined]
         try:
             self._callback(module)
-        except Exception:
+        except Exception as exc:
             # Fail-open: a hook-install failure must never break the workload's
             # own import of its SDK. The default eager path is equally defensive.
-            pass
+            _note_failed_callback(module.__name__, exc)
 
     def __getattr__(self, item: str) -> object:
         # Forward any other loader protocol method (get_filename, is_package,
@@ -156,8 +171,8 @@ def register_post_import_hook(name: str, callback: PostImportCallback) -> None:
     if existing is not None:
         try:
             callback(existing)
-        except Exception:
-            pass
+        except Exception as exc:
+            _note_failed_callback(name, exc)
         return
     if _finder is None:
         _finder = _PostImportFinder()

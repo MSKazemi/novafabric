@@ -256,6 +256,7 @@ def query_cmd(
                 use_cache=not no_cache,
                 rebuild_cache=rebuild_index,
                 progress=_show_progress if live else None,
+                note_scores=True,
             )
         finally:
             if live:
@@ -286,3 +287,5 @@ def query_cmd(
     ):
         if note is not None:
             typer.echo(f"Warning: {note}", err=True)
+    for caveat in result.get("score_caveats", ()):
+        typer.echo(f"Note: {caveat}", err=True)

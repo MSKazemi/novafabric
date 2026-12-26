@@ -482,6 +482,8 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "capsule/_unseal.py:_write_record",
         "capture/finalize.py:_write_seal_files",
         "cli/redact.py:_write_proof",
+        # only inside recorded_rewrite, at the .v0.bak names no seal lists
+        "cli/migrate_schema.py:_back_up",
         "trust/ledger/_anchor.py:append_attestation_line",
         # anchor_capsule refuses a sealed file before it calls these two.
         "trust/ledger/_chain.py:write_chain",

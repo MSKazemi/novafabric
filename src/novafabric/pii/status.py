@@ -46,6 +46,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from novafabric import _paths as _nf_paths
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric._decode_error import without_document
 from novafabric._safe_path import capsule_ref_path, in_store_tombstones, is_safe_path_segment
 from novafabric.compliance.pii.manifest import RedactionManifest
@@ -179,9 +180,17 @@ def _hmac_subject(pepper: bytes, subject_id: str) -> str:
 def _load_manifest(manifest_path: Path) -> RedactionManifest:
     """Parse a redaction manifest, raising :class:`ManifestInvalidError` on failure."""
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = json.loads(
+            read_capsule_text(manifest_path.parent, manifest_path.name, operation="pii status")
+        )
         return RedactionManifest.model_validate(data)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
+    except (
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        ValidationError,
+        CapsuleEntryError,
+    ) as exc:
         raise ManifestInvalidError(
             f"Cannot parse redaction manifest at {manifest_path}: {exc}"
         ) from without_document(exc)
@@ -221,8 +230,12 @@ def _resolve_capsule(
             # output included: one that is not a UTF-8 JSON object is skipped, never
             # a traceback that hides every other capsule.
             try:
-                data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                data = json.loads(
+                    read_capsule_text(
+                        manifest_path.parent, manifest_path.name, operation="pii status"
+                    )
+                )
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, CapsuleEntryError):
                 continue
             if isinstance(data, dict) and data.get("capsule_id") == capsule:
                 return capsule, manifest_path.parent, manifest_path

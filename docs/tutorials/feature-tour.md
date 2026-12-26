@@ -634,7 +634,7 @@ Additional KG dashboard panels:
 | Panel | CLI equivalent |
 |---|---|
 | **KG Query** | `nova kg query <agent-id>` — models, tools and MCP servers one agent used |
-| **KG Audit** | `nova kg audit` — orphaned edges and zero-call-count anomalies |
+| **KG Audit** | `nova kg audit` — node and edge counts, zero-call-count anomalies |
 | **Entity Queue** | `nova kg entity-queue list/approve/reject` — human review queue for ambiguous entities |
 | **KG Aliases** | `nova kg alias list <canonical>` / `nova kg alias register` — alias → canonical entity mapping management |
 

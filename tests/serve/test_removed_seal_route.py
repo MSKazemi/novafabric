@@ -80,6 +80,7 @@ def test_a_removed_seal_of_a_logged_run_reads_as_tampering(tmp_path: Path, log: 
     data = response.json()
     assert data["sealed"] is False
     assert data["tampered"] is True
+    assert data["seal_logged_and_gone"] is True
     assert "tampering" in data["message"] and RUN in data["message"]
     assert data["not_covered_by_seal"] is None
     assert str(tmp_path) not in response.text  # no server path in the answer
@@ -98,9 +99,25 @@ def test_an_unusable_unseal_record_does_not_hide_a_removed_seal(
     data = response.json()
     assert data["sealed"] is False
     assert data["tampered"] is True
+    assert data["unseal_record_unusable"] is True
+    assert "seal_logged_and_gone" not in data  # the damaged record is what the screens report
     assert "unseal-record.json cannot be used" in data["message"]
     assert "tampering" in data["message"] and RUN in data["message"]
     assert str(tmp_path) not in response.text
+
+
+def test_a_finding_that_cannot_tell_claims_no_logged_seal(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.trust.novaseal import manifest_digest
+    from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
+
+    monkeypatch.setattr(manifest_digest, "removed_seal_detail", lambda _: CANNOT_TELL_SEALED)
+
+    data = _verify(tmp_path, _capsule(tmp_path)).json()
+
+    assert data["tampered"] is True
+    assert "seal_logged_and_gone" not in data
 
 
 def test_a_run_the_log_does_not_hold_keeps_the_old_answer(tmp_path: Path, log: Any) -> None:

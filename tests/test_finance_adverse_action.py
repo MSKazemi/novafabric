@@ -404,12 +404,14 @@ def test_unreadable_model_calls_is_corrupt(tmp_path: Path, monkeypatch: pytest.M
     cap = _full(tmp_path)
     real = os.open
 
-    def boom(path: Any, flags: int, *args: Any) -> int:
+    def boom(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
         if Path(path).name == "model-calls.jsonl":
             raise PermissionError("denied")
-        return real(path, flags, *args)
+        return real(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(_sealed_read.os, "open", boom)
+    # Or the reader sees an os.open without dir_fd and takes the non-POSIX fallback.
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {boom})
     with pytest.raises(CorruptCapsuleError, match="cannot read model-calls stream"):
         collect_capsule_facts(cap)
 
@@ -417,7 +419,7 @@ def test_unreadable_model_calls_is_corrupt(tmp_path: Path, monkeypatch: pytest.M
 def test_unreadable_input_is_corrupt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cap = _full(tmp_path)
 
-    def boom(path: Path) -> tuple[str, int]:
+    def boom(capsule_dir: Path, rel: str) -> tuple[str, int]:
         raise PermissionError("denied")
 
     monkeypatch.setattr(collect, "_sha256_file", boom)

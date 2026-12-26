@@ -25,6 +25,26 @@ for call in report.calls:
     print(call.tool_name, call.correlation, call.api_user, call.authorization, call.reasons)
 ```
 
+`report.maturity` is `experimental`: the maturity of the binding itself, not a grade of the
+evidence. The field is optional and can hold `works today`, `experimental` or `planned`. A saved
+report without it still loads, with `None`.
+
+The report also names its sources and counts the audit events. `audit_log_sha256` and
+`otlp_trace_sha256` are the SHA-256 of the audit log and trace export used, next to
+`tool_calls_sha256`. `audit_coverage` counts the non-blank lines of the audit log:
+
+| Count | Meaning |
+|---|---|
+| `read` | All of them: the sum of the three below |
+| `matched` | Events whose audit ID is among the `requests` of a call |
+| `unmatched` | Other usable events, for example of another namespace, or of a call that could not be linked. It does not show that no tool call caused them |
+| `unusable` | Lines that could not be used as an audit event |
+
+A request has one event per stage, so these count events, not requests. A `matched` event need not
+be `allowed`. Lines removed before the export are not counted. All three fields are `None` when the
+evidence did not verify; `otlp_trace_sha256` is also `None` when the envelope has no trace source. A
+report saved without them still loads.
+
 ## What you need to capture
 
 1. Tool calls recorded by `nova mcp-proxy`, which keeps the request as sent. The in-process

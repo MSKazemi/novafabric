@@ -268,3 +268,107 @@ def test_the_notes_of_every_name_are_those_of_each_name() -> None:
     ]
 
     assert every_score_note(runs) == score_notes(runs, "a") + score_notes(runs, "b")
+
+
+MEAN = "avg(score[correct]) AS correct"
+
+
+def query(store: Path, *args: str, select: str = MEAN) -> Any:
+    return cli("query", "--select", select, "--capsule-dir", str(store), *args)
+
+
+def test_query_says_that_reviewers_differ_and_were_imported(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    imported(make_capsule(store), feedback(True, 0), feedback(False, 1))
+
+    for _ in range(2):  # the second read comes from the row cache
+        result = query(store, "--json")
+
+        payload = json.loads(result.stdout)
+        assert payload["rows"] == [{"correct": 0.5}]
+        notes = " ".join(payload["score_caveats"])
+        assert DIFFER in notes
+        assert "2 human score(s) were imported" in notes
+        assert all(who not in result.output for who in REVIEWERS)
+
+    table = query(store)
+
+    assert DIFFER in said(table)
+    assert IMPORTED in said(table)
+    assert DIFFER not in table.stdout  # the table itself is unchanged
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("--scope", "tree"), ("--scope", "root"), ("--group-by", "status")],
+)
+def test_query_notes_the_scores_a_scope_or_group_reads(
+    tmp_path: Path, args: tuple[str, str]
+) -> None:
+    store = tmp_path / "store"
+    imported(make_capsule(store), feedback(True, 0), feedback(False, 1))
+
+    notes = " ".join(json.loads(query(store, *args, "--json").stdout)["score_caveats"])
+
+    assert DIFFER in notes
+    assert "2 human score(s)" in notes
+
+
+@pytest.mark.parametrize(
+    ("select", "args"),
+    [
+        (MEAN, ("--where", "status = error")),  # the run is filtered out
+        ("avg(score[other])", ()),  # another score
+        ("count()", ()),  # no score is read
+    ],
+)
+def test_query_notes_only_the_scores_in_the_answer(
+    tmp_path: Path, select: str, args: tuple[str, ...]
+) -> None:
+    store = tmp_path / "store"
+    imported(make_capsule(store), feedback(True, 0), feedback(False, 1))
+
+    result = query(store, *args, "--json", select=select)
+
+    assert "score_caveats" not in json.loads(result.stdout)
+    assert DIFFER not in said(query(store, *args, select=select))
+
+
+def test_query_over_agreeing_native_scores_has_no_note(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    capsule = make_capsule(store)
+    native(capsule, True, who="one")
+    native(capsule, True, who="two")
+
+    assert "score_caveats" not in json.loads(query(store, "--json").stdout)
+
+
+def test_the_library_result_is_unchanged_unless_asked(tmp_path: Path) -> None:
+    from novafabric.query import plan_from_query_object, run_query
+
+    store = tmp_path / "store"
+    imported(make_capsule(store), feedback(True, 0), feedback(False, 1))
+
+    result = run_query(plan_from_query_object({}, select=MEAN), store)
+
+    assert "score_caveats" not in result  # the server's answers do not change
+
+
+@pytest.mark.parametrize("output", ["table", "csv", "json"])
+def test_a_saved_view_says_the_same(tmp_path: Path, output: str) -> None:
+    store = tmp_path / "store"
+    views = tmp_path / "views"
+    imported(make_capsule(store), feedback(True, 0), feedback(False, 1))
+    cli("view", "save", "mean", "--select", MEAN, "--views-dir", str(views))
+
+    result = cli(
+        "view", "run", "mean", "--format", output,
+        "--views-dir", str(views), "--capsule-dir", str(store),
+    )  # fmt: skip
+
+    if output == "json":
+        assert DIFFER in " ".join(json.loads(result.stdout)["score_caveats"])
+    else:
+        assert DIFFER in said(result)
+        assert IMPORTED in said(result)
+        assert DIFFER not in result.stdout

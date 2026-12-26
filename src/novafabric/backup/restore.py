@@ -128,6 +128,7 @@ from novafabric.pii.dek.store import (
     keep_unrecorded_erasures,
     read_unrecorded_erasures,
 )
+from novafabric.pii.erasure_audit import named_fingerprints, read_erasure_note
 from novafabric.retention.actions import RECEIPT_NOT_WRITTEN, bounded_names
 from novafabric.retention.derived import drop_index_rows
 from novafabric.retention.holds import (
@@ -1943,7 +1944,7 @@ def _replay_shred_evidence(
             continue
         # That receipt is taken on its contents alone, so it must show which key it is of.
         if moved and not (
-            (subject_id, str(receipt.get("dek_fingerprint"))) in gone
+            any((subject_id, f) in gone for f in named_fingerprints(receipt))
             if key is None
             else _carries_fingerprint(receipt, key[0])
         ):
@@ -1998,7 +1999,9 @@ def _replay_shred_evidence(
     #: Fingerprint to record id of every note. Its key is destroyed also when the record is
     #: logged: the receipt file read for that record may be of something else.
     noted = {
-        str(note.receipt["dek_fingerprint"]): record_id for record_id, note in notes.items()
+        fingerprint: record_id
+        for record_id, note in notes.items()
+        for fingerprint in named_fingerprints(note.receipt)
     }
     wanted = fingerprints | noted.keys()
     if wanted:
@@ -3880,13 +3883,17 @@ def _read_shred_notes(
             continue
         for row in rows:
             record_id, receipt_json, record_json = row
+            erasure = read_erasure_note(record_json)
             try:
-                record = RetentionActionRecord.model_validate_json(record_json)
+                record = erasure or RetentionActionRecord.model_validate_json(record_json)
                 receipt = ErasureReceipt.model_validate_json(receipt_json)
             except ValueError:  # its text is not shown: it can name the subject
                 damaged.setdefault(record_id, []).append(db)
                 continue
-            if record.record_id != record_id or receipt.dek_fingerprint is None:
+            # An erasure of copies without a readable key names none, and is no damage.
+            if record.record_id != record_id or (
+                erasure is None and receipt.dek_fingerprint is None
+            ):
                 damaged.setdefault(record_id, []).append(db)
                 continue
             notes.setdefault(record_id, _ShredNote(row, receipt.model_dump(mode="json"), own))
@@ -3911,7 +3918,9 @@ def _keep_shred_notes(
             [
                 note.row
                 for record_id, note in notes.items()
-                if note.own or record_id in record_ids or note.receipt["dek_fingerprint"] in held
+                if note.own
+                or record_id in record_ids
+                or held.intersection(named_fingerprints(note.receipt))
             ],
         )
     except (sqlite3.Error, OSError, SealedCapsuleError) as exc:
@@ -4015,10 +4024,9 @@ def _read_erasure_fingerprints(log_path: Path) -> tuple[set[str], set[str]]:
         details = entry.get("details")
         if not isinstance(details, dict) or details.get("state") != "COMPLETED":
             continue
-        fingerprint = details.get("dek_fingerprint")
-        if isinstance(fingerprint, str) and _FINGERPRINT_RE.match(fingerprint):
-            fingerprints.add(fingerprint)
-        else:
+        named = [f for f in named_fingerprints(details) if _FINGERPRINT_RE.match(f)]
+        fingerprints.update(named)
+        if not named:
             unfingerprinted.add(
                 json.dumps([entry.get("timestamp"), details], sort_keys=True, default=str)
             )
@@ -4363,7 +4371,7 @@ def _fingerprint_of(dek_hex: object) -> Optional[str]:
 def _carries_fingerprint(receipt: dict[str, object], dek_hex: object) -> bool:
     """Whether *receipt* is of the destruction of the key *dek_hex*, by its fingerprint."""
     fingerprint = _fingerprint_of(dek_hex)
-    return fingerprint is not None and fingerprint == receipt.get("dek_fingerprint")
+    return fingerprint is not None and fingerprint in named_fingerprints(receipt)
 
 
 def _was_shredded(

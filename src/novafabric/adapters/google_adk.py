@@ -22,8 +22,8 @@ from typing import Any
 
 import yaml
 
+from novafabric._capsule_fs import count_capsule_lines as _count_jsonl
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
-from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture.env import capture_environment, host_info
@@ -42,12 +42,6 @@ _log = logging.getLogger(__name__)
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _count_jsonl(path: Path) -> int:
-    if not path.exists():
-        return 0
-    return sum(1 for line in split_lines(path.read_text()) if line.strip())
 
 
 #: Upper bound on invocations in flight through one plugin. A Runner serves

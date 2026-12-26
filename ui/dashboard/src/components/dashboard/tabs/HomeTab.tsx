@@ -15,6 +15,8 @@ import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
 import StatusMark, { type StatusTone } from '../../ui/primitives/StatusMark';
 import { toneFor } from '../../ui/primitives/StatusPill';
 import { VIEW_HEADING_ID } from '../../../lib/layout';
+import { Loading } from '../helpers';
+import EmptyState from '../../ui/EmptyState';
 
 // ── System Health types ───────────────────────────────────────────────
 
@@ -651,9 +653,11 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
           {recentRuns.length > 0
             ? recentRuns.map((r, i) => <ActivityRow key={r.run_id ?? i} run={r} onOpen={openRun} />)
             : (
-              <p className="px-4 py-6 text-xs text-[var(--color-text-faint)]">
-                {counts ? 'No runs yet.' : error ? 'Recent runs could not be loaded, so whether there are any is unknown.' : 'Loading…'}
-              </p>
+              counts
+                ? <EmptyState variant="inline" message="No runs yet." />
+                : error
+                  ? <p className="px-4 py-6 text-xs text-[var(--color-text-faint)]">Recent runs could not be loaded, so whether there are any is unknown.</p>
+                  : <Loading />
             )
           }
         </div>

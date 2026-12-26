@@ -107,7 +107,9 @@ MASKING_LIMIT_LINES: tuple[str, ...] = (
     "characters takes the next word with it only if that word holds a digit or a",
     "sign. A value written right after its name with nothing between them",
     "(passwordX, -pX) is not recognised. After a flag (--password ab cd), a first",
-    "word shorter than four characters is not replaced either.",
+    "word shorter than four characters is not replaced either. A quoted value that",
+    "starts with ; and then a space, after a name without quotes, is not replaced",
+    "unless it holds a digit (password=\"; word\").",
 )
 
 #: Why each static member is in the bundle, as printed in ``MANIFEST.txt``.

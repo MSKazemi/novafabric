@@ -8822,6 +8822,13 @@ paths:
         was written).
 
 
+        An export with no GenAI span writes no capsule. It is still a 200, logged as
+
+        a warning (counts only), and ``partialSuccess.rejectedSpans`` says how many
+
+        spans were not imported.
+
+
         A request is one capsule. With the server''s ``NOVA_OTLP_SPLIT_TRACES=1``
 
         (experimental; a request cannot change this) each trace with GenAI spans
@@ -12411,13 +12418,16 @@ paths:
   /api/runs/{run_id}/verify:
     post:
       description: "Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion (nova verify).\n\
-        \nReturns:\n  sealed=False  — capsule has no .seal/ directory (was not sealed)\n  configured —\
-        \ whether a novaseal.yaml was found on this host. False no\n    longer means \"not verified\"\
-        : like `nova verify` and the trust radar,\n    the capsule is then verified from its own files\
-        \ (no local log, no\n    operator anchors), and every field below is still returned\n  signature_ok,\
-        \ timestamp_ok, log_integrity_ok, valid, errors — full result\n  capsule_binding_ok — ADR-0251\
-        \ binding (capsule.yaml + evidence_digests +\n    log-entry capsule_id); valid is the verdict\
-        \ `nova verify` exits on\n  timestamp_ok is null when no RFC 3161 token is present (ADR-0301)\n\
+        \nReturns:\n  sealed=False  — capsule has no .seal/ directory (was not sealed)\n  unseal_record_unusable=True\
+        \ — only with sealed=False: unseal-record.json cannot\n    be used, so whether a seal was removed\
+        \ on purpose is not known\n  seal_logged_and_gone=True — only with sealed=False: the NovaSeal\
+        \ log holds this\n    run's seal and no record explains why .seal/ is gone (tampered is true too)\n\
+        \  configured — whether a novaseal.yaml was found on this host. False no\n    longer means \"\
+        not verified\": like `nova verify` and the trust radar,\n    the capsule is then verified from\
+        \ its own files (no local log, no\n    operator anchors), and every field below is still returned\n\
+        \  signature_ok, timestamp_ok, log_integrity_ok, valid, errors — full result\n  capsule_binding_ok\
+        \ — ADR-0251 binding (capsule.yaml + evidence_digests +\n    log-entry capsule_id); valid is the\
+        \ verdict `nova verify` exits on\n  timestamp_ok is null when no RFC 3161 token is present (ADR-0301)\n\
         \  timestamp_trust — anchored | unanchored | absent | invalid: timestamp_ok says a\n    token\
         \ is intact; only \"anchored\" (tsa_ca_certs in novaseal.yaml) is trusted time\n  sealer_log,\
         \ log_inclusion, unanchored_claims — what the logs established\n    (ADR-0297 Amendment 2); unanchored_claims\
@@ -13157,6 +13167,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
+        '429':
+          content:
+            application/json:
+              schema:
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
+                type: object
+          description: Too many refused sign-ins; `Retry-After` says when to try again.
       summary: Open Session
       tags:
       - session

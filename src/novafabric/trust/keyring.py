@@ -151,6 +151,7 @@ def verify_sig(public_key: Ed25519PublicKey, sig_b64: str, payload: bytes) -> bo
         public_key.verify(sig_bytes, payload)
         return True
     except Exception:
+        # Fail closed: anything that cannot be verified is not a valid signature.
         return False
 
 

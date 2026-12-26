@@ -117,7 +117,10 @@ def repair_cmd(
         None,
         "--from-db",
         dir_okay=False,
-        help="Another copy of dek.db: take the damaged columns from the row with the same key.",
+        help=(
+            "Another copy of dek.db: take the damaged columns from the row with the same key, "
+            "or, for a damaged key, from the row of the same subject and creation time."
+        ),
     ),
     erasure_unchecked: bool = typer.Option(
         False,

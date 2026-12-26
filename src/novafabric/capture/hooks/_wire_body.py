@@ -252,6 +252,7 @@ def content_encoding(headers: Any) -> str:
         value = headers.get("content-encoding", "") if headers is not None else ""
         return str(value or "").strip().lower()
     except Exception:  # noqa: BLE001
+        # Unreadable headers: the body is treated as not encoded.
         return ""
 
 
@@ -394,6 +395,7 @@ class WireBodySink:
             for _ in self._decompressor.flush():  # nothing is left to emit
                 pass
         except Exception:  # noqa: BLE001
+            # The decompressor state is unknown: the body is marked as cut short.
             self._cut_short = True
 
     def _append(self, text: str) -> None:

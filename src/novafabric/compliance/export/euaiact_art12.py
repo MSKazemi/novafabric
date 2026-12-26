@@ -32,8 +32,10 @@ capsule-verified fact from an operator assertion.
 
 Each row also has a ``basis`` (see :class:`Art12Requirement`): an AI Act duty; a
 standards item that goes beyond the Act's text (log tamper-evidence — the Act does
-not expressly require it); or NovaFabric evidence that supports Act duties without
-being one itself (input/output records).
+not expressly require it); NovaFabric evidence that supports Act duties without
+being one itself (input/output records); or not stated, when the row's provision
+binds only remote biometric identification systems and none was declared (period
+of use).
 
 It renders evidence that **supports** an Art. 12 assessment; it does not certify
 conformity (no verdict field). It runs offline against a local capsule — no server
@@ -87,7 +89,9 @@ ART12_STANDARD = (
 #: ``standards`` — a logging-standard topic that goes beyond the Act's text.
 #: ``novafabric_evidence`` — evidence NovaFabric records in support of Act duties,
 #: not an Act duty itself.
-RequirementBasis = Literal["ai_act", "standards", "novafabric_evidence"]
+#: ``not_stated`` — no basis is claimed: the provision the row cites binds only
+#: systems this report was not told about.
+RequirementBasis = Literal["ai_act", "standards", "novafabric_evidence", "not_stated"]
 
 #: (requirement_key, human description) for the rows every report carries. Order
 #: is stable for deterministic output; the first six keys are the original rows
@@ -148,11 +152,23 @@ ART12_RBI_REQUIREMENTS: tuple[tuple[str, str], ...] = (
      "only)"),
 )
 
-#: The basis of each row that is not an AI Act duty; every other row is ``ai_act``.
+#: The basis of each row that is not an AI Act duty. Apart from these and
+#: ``_RBI_ONLY_DUTY_ROWS``, every row is ``ai_act``.
 ART12_NON_ACT_BASIS: dict[str, RequirementBasis] = {
     "input_output_records": "novafabric_evidence",
     "tamper_evidence": "standards",
 }
+
+#: Rows every report carries whose provision binds only remote biometric
+#: identification systems. Without that declaration the row is still evidence, but
+#: calling it an AI Act duty would claim an obligation that may not apply.
+_RBI_ONLY_DUTY_ROWS: frozenset[str] = frozenset({"period_of_use"})
+
+
+def _requirement_basis(key: str, *, remote_biometric_identification: bool) -> RequirementBasis:
+    if key in _RBI_ONLY_DUTY_ROWS and not remote_biometric_identification:
+        return "not_stated"
+    return ART12_NON_ACT_BASIS.get(key, "ai_act")
 
 
 def art12_requirements(
@@ -183,7 +199,8 @@ class Art12ConformanceReport(BaseModel):
         default_factory=list,
         description=(
             "One entry per completeness_summary row: the provision it cites and "
-            "whether that is an AI Act duty, a standards item or NovaFabric evidence."
+            "whether that is an AI Act duty, a standards item, NovaFabric evidence "
+            "or not stated."
         ),
     )
     remote_biometric_identification: bool = Field(
@@ -620,7 +637,11 @@ def _render_art12(
 
     requirements = [
         Art12Requirement(
-            field_name=key, label=label, basis=ART12_NON_ACT_BASIS.get(key, "ai_act"),
+            field_name=key,
+            label=label,
+            basis=_requirement_basis(
+                key, remote_biometric_identification=remote_biometric_identification
+            ),
         )
         for key, label in art12_requirements(
             remote_biometric_identification=remote_biometric_identification

@@ -226,8 +226,8 @@ follows one. They all share one module (`novafabric._capsule_fs`):
   `otel-genai-spans.json`.
 - **`nova capture` itself, once the workload has run.** The workload writes into
   its own capsule, and with `--runner docker` the capsule directory is mounted
-  read-write into the container (with `--runner kubernetes` it is copied back by
-  `kubectl cp`). So capture treats the capsule as untrusted input from the moment
+  read-write into the container (with `--runner kubernetes`, `kubectl cp` tries to
+  copy it back). So capture treats the capsule as untrusted input from the moment
   the runner returns. Following a link the container planted would be a
   container-to-host write: before this was fixed, a `model-calls.jsonl` link made
   the secret scanner rewrite the file it pointed at, and a FIFO at
@@ -524,7 +524,7 @@ Choose one with `nova capture --runner <name>`:
 |---|---|---|---|
 | **`local`** | v0.5.x | Runs the workload as a local subprocess. Default; no remote infrastructure needed. | — |
 | **`docker`** | v0.6 | Runs the workload inside a Docker container. The image must already have NovaFabric installed. Capsule directory is mounted as a volume so artifacts land on the host. | `image` |
-| **`kubernetes`** | v0.6.1 | Runs the workload as a Kubernetes `Job` via `kubectl` shell-out. A `kubectl cp` copy-back is attempted; it fails once the pod has completed. | `image`, `namespace` |
+| **`kubernetes`** | v0.6.1 | Runs the workload as a Kubernetes `Job` via `kubectl` shell-out. A `kubectl cp` copy-back is attempted; it fails once the pod has completed. Experimental: records no model or tool calls. | `image`, `namespace` |
 | **`slurm`** | v0.6.1 | Runs the workload as a SLURM batch job: the generated script goes to `sbatch` on stdin (never `--wrap`), polled with `sacct`. Trusts a shared filesystem for artifacts (no rsync). | `partition` |
 | **`lsf`** | — | Runs the workload as an IBM LSF batch job: the script goes to `bsub` on stdin, polled with `bjobs`. Shared filesystem, no rsync. | — (`queue` defaults to `normal`) |
 | **`pbs`** | — | Runs the workload as a PBS batch job: the script piped to `qsub`, a masked copy kept as `nova-<run>.pbs`, polled with `qstat`. Shared filesystem, no rsync. | — (`queue` defaults to `default`) |

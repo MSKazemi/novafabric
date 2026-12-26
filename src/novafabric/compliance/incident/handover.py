@@ -12,8 +12,9 @@ NovaFabric states no cause. The operator can state one, as a hypothesis or as su
 evidence the statement names; it stays the operator's claim and nothing tests it. Other
 values are words that somebody wrote too, and can name a cause: a classification, a run id,
 a file name, a link, a note of a bundle's signer. ``text_sources`` says whose words each
-such field holds. All of them are scanned for secrets and e-mail addresses first, because the
-recipient reads them. Names of people are not recognised.
+such field holds. All of them are scanned for secrets, e-mail addresses and telephone numbers
+first, because the recipient reads them. A telephone number is known only by how it is written
+(see ``_PHONE``), and names of people are not recognised.
 
 The key that checks a bundle ships inside it, so only the operator's evidence trust
 list says who signed one. With a list, a bundle from any other key is refused;
@@ -129,8 +130,46 @@ def _holds_email(value: str) -> bool:
     return any(span.entity_type == "EMAIL" for span in _DETECTOR.detect(value))
 
 
+#: A date, year first or day first: after "01" or "001" it is an index and a date.
+_DATE = (
+    r"(?:(?:19|20)\d\d(?:-(?:0[1-9]|1[0-2])-|(?:0[1-9]|1[0-2]))(?:0[1-9]|[12]\d|3[01])"
+    r"|(?:0[1-9]|[12]\d|3[01])-(?:0[1-9]|1[0-2])-(?:19|20)\d\d)(?!\d)"
+)
+#: Only numbers written the way people write them. A bare run of digits is as likely an
+#: epoch time or an id, and digits with spaces are how counts and shapes are written, so
+#: both pass where nothing else marks a number; so does anything inside a longer word.
+_PHONE = re.compile(
+    # With "+" and a country code, grouped or not.
+    r"(?<![A-Za-z0-9])\+[1-9](?:[ .()-]{0,2}\d){6,14}(?![A-Za-z0-9])"
+    # The other forms start a token or follow "Tel.", never a decimal point or the
+    # minutes or seconds of a time.
+    r"|(?<![A-Za-z0-9+-])(?<!\d\.)(?<!\d:)(?:"
+    # 3-3-4 digits: spaces only after "1" or "(...)", else "-" or "." twice.
+    r"1[ .-]\d{3}[ .-]\d{3}[ .-]\d{4}"
+    r"|\(\d{3}\) ?\d{3}[ .-]\d{4}"
+    r"|\d{3}([.-])\d{3}\1\d{4}"
+    # An Italian mobile: 32x to 39x, then seven digits.
+    r"|3[2-9]\d[ -]\d{7}"
+    # Neither form below begins with a number that only counts something dated.
+    r"|(?!0\d{0,4}[ -]" + _DATE + r")(?:"
+    # 00 and a country code, then groups.
+    r"00[1-9]\d{0,2}(?=[ -])(?:\)?[ -]?\(?\d){8,14}"
+    # A leading 0, then groups of 9 to 11 digits in all. Not a day-month-year date.
+    r"|(?!0\d[ -]\d\d[ -](?:19|20)\d\d)(?=\(?0[1-9]\d{0,3}\)?[ -]\d\d)\(?0(?:\)?[ -]?\d){8,10}"
+    r"))(?![A-Za-z0-9])(?![.:-]\d)"
+)
+#: Non-breaking, thin and other typographic spaces.
+_SPACES = re.compile(r"[\u00a0\u2000-\u200a\u202f\u205f\u3000]")
+#: A word processor's hyphen, between two digits. Elsewhere such a dash is punctuation.
+_DASHES = re.compile(r"(?<=\d)[\u2010-\u2015\u2212](?=\d)")
+
+
+def _holds_phone(value: str) -> bool:
+    return _PHONE.search(_DASHES.sub("-", _SPACES.sub(" ", value))) is not None
+
+
 def _refuse_secrets(values: Iterable[tuple[str, str]]) -> None:
-    """Refuse the first ``(field, value)`` with a secret or an e-mail address.
+    """Refuse the first ``(field, value)`` with a secret or personal contact details.
 
     Only the field is named, never the value.
     """
@@ -141,6 +180,8 @@ def _refuse_secrets(values: Iterable[tuple[str, str]]) -> None:
             )
         if _holds_email(value):
             raise HandoverError(f"{name} holds an e-mail address; nothing was signed")
+        if _holds_phone(value):
+            raise HandoverError(f"{name} holds a telephone number; nothing was signed")
 
 
 def _numbered(values: Iterable[str], name: str) -> list[tuple[str, str]]:
@@ -235,6 +276,8 @@ def _link_entry(number: int, link: str) -> dict[str, str]:
         raise HandoverError(f"link {number} ({kind}): REF looks like it holds a secret")
     if _holds_email(ref):
         raise HandoverError(f"link {number} ({kind}): REF holds an e-mail address")
+    if _holds_phone(ref):
+        raise HandoverError(f"link {number} ({kind}): REF holds a telephone number")
     return {"kind": kind, "ref": ref, "source": OPERATOR}
 
 
@@ -295,7 +338,8 @@ def build_handover(
         HandoverError: a bundle does not verify, is signed by a key outside the
             operator's trust list, or holds no run the incident names; the
             configured trust list cannot be used; a link, an approval or the cause is
-            refused; or a text to be signed holds an e-mail address or looks like a secret.
+            refused; or a text to be signed holds an e-mail address or a telephone number, or
+            looks like a secret.
     """
     # Before anything else can fail: the errors below name the incident and the files.
     _refuse_secrets(

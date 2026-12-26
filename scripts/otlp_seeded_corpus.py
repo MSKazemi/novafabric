@@ -53,8 +53,17 @@ class NetworkUsed(RuntimeError):
     """A case tried to open a network connection."""
 
 
+def _in_order(value: Any) -> list[Any]:
+    """A set of the imported result, sorted so that the digest is the same on every run."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
+    raise TypeError(f"not JSON serializable: {type(value).__name__}")
+
+
 def sha256_json(value: Any) -> str:
-    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    text = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=_in_order
+    )
     return hashlib.sha256(text.encode()).hexdigest()
 
 

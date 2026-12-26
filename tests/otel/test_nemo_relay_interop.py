@@ -335,6 +335,8 @@ def test_no_source_span_identity_reaches_the_capsule(kind: str, tmp_path: Path) 
     assert not [i for i in source_ids if i in blob]
     assert "nemo_relay.uuid" not in blob
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    # NovaFabric's own fixed statement about env.lock and host, not a source span's scope.
+    assert manifest["metadata"].pop("otlp.environment_scope") == "importer"
     assert not [k for k in manifest["metadata"] if "scope" in k or "resource" in k]
     assert manifest["metadata"]["capture_level"] == "ingested-otlp"
     assert manifest["capture_mode"] == "otel-import"

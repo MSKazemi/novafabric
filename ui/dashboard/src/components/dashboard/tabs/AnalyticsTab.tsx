@@ -13,6 +13,8 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice from '../../ui/SealCountNotice';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 import { useChartWidth } from '../../../lib/useChartWidth';
+import LoadError from '../../ui/LoadError';
+import EmptyState from '../../ui/EmptyState';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
@@ -403,7 +405,7 @@ function QueryPanelBody() {
         )}
       </div>
       {waiting && <p role="status" className="text-[11px] text-[var(--color-text-muted)]">{waiting}</p>}
-      {error && <p role="alert" className="text-[11px] font-mono text-[var(--color-status-failure)]">{error}</p>}
+      {error && <LoadError what="the query result" error={error} />}
       {result && (
         <>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
@@ -447,7 +449,7 @@ export default function AnalyticsTab() {
     } catch (e) {
       if (ticket !== latestLoad.current) return;
       if (isRefusal(e)) setLoaded(null);
-      setError(e instanceof Error ? e.message : String(e));
+      setError(readFailureText(e));
     }
   }, [days]);
 
@@ -497,16 +499,14 @@ export default function AnalyticsTab() {
       }
     >
       {error && (
-        <p className="text-[11px] font-mono text-[var(--color-status-failure)]">{error}</p>
+        <LoadError stale={data !== null} what="the analytics summary" error={error} cli="nova trend" onRetry={() => void load()} />
       )}
       <SealCountNotice source={data} />
       {data?.aggregate && !data.aggregate.computable && (
         <AggregateRefusal verdict={data.aggregate} testId="analytics-refusal" />
       )}
       {data && data.totals && data.buckets.length === 0 && !error && (
-        <p className="text-[11px] font-mono text-[var(--color-text-faint)]">
-          No runs in the selected window. Capture a run with `nova capture` and it will appear here.
-        </p>
+        <EmptyState variant="inline" message="No runs in the selected window." cliCommand="nova capture" />
       )}
       {data && data.totals && data.buckets.length > 0 && (
         <div className="space-y-4">

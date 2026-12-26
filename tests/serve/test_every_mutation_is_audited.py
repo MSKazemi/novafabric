@@ -7,6 +7,9 @@ A new ``POST``, ``PUT``, ``PATCH`` or ``DELETE`` route fails here until it eithe
   the call its source must still hold. The route also carries ``record_refusal``, for a
   refusal or failure the handler leaves without a record, and has a case in
   ``test_refusals_are_audited.py``.
+* ``SIGNS_IN``: the public sign-in routes. They have no credential to name before they
+  check one, so ``record_refusal`` cannot wrap them; the session store writes their
+  records (``test_sign_in_audit_and_limit.py``). The entry is the call into the store.
 * ``HASH_CHAINED``: recorded in the hash-chained audit log instead, with where.
 * ``NOT_RECORDED``: no record, with the reason.
 """
@@ -68,6 +71,11 @@ WRITES_ITS_OWN = {
     "POST /api/topology/credential": _APPEND,
     "POST /api/views": "audit_append(",
     "DELETE /api/views/{view_id}": "audit_append(",
+}
+
+SIGNS_IN = {
+    "POST /api/session": "sessions.open(",
+    "DELETE /api/session": "sessions.end(",
 }
 
 HASH_CHAINED = {
@@ -180,13 +188,11 @@ NOT_RECORDED = {
         "collector ingest, not a dashboard action; a record is written only when the "
         "server is set to store content"
     ),
-    "POST /api/session": "browser sign-in; it changes no stored data",
-    "DELETE /api/session": "sign-out; each viewer token it revokes is recorded",
     "POST /api/stream-ticket": "a 30 s ticket to read a live stream",
     "POST /api/evidence/{bundle_id}/download-ticket": "a 60 s ticket to read one bundle",
 }
 
-_LISTS = (WRITES_ITS_OWN, HASH_CHAINED, NOT_RECORDED)
+_LISTS = (WRITES_ITS_OWN, SIGNS_IN, HASH_CHAINED, NOT_RECORDED)
 
 
 def _mutating(routes: list[Any], prefix: str = "") -> Iterator[tuple[str, Callable[..., Any]]]:
@@ -234,7 +240,7 @@ def test_every_mutating_route_is_recorded_or_says_why_not() -> None:
     assert not stale, f"no such mutating route: {stale}"
     lost = sorted(
         name
-        for name, call in WRITES_ITS_OWN.items()
+        for name, call in (WRITES_ITS_OWN | SIGNS_IN).items()
         if call not in inspect.getsource(routes[name])
     )
     assert not lost, f"the handler no longer holds its audit call: {lost}"

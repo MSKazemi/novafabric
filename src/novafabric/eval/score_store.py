@@ -13,6 +13,8 @@ Readers use :func:`capsule_scores` (or :func:`scores_at` for a path a caller typ
 :func:`score_target` or :func:`append_capsule_score`. A writer verifies the seal first and
 adds nothing under a broken one. A reader returns what there is
 and attaches :func:`seal_findings`.
+
+A writer that looks at the scores before it appends holds :func:`score_turn` across both.
 """
 
 from __future__ import annotations
@@ -20,6 +22,9 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import threading
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -47,11 +52,22 @@ from novafabric.eval.scores import (
     read_scores,
 )
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover -- Windows: no flock, so writers do not take turns
+    fcntl = None  # type: ignore[assignment]
+
+#: Longest wait, in seconds, for another writer of the same capsule's scores.
+TURN_WAIT_S = 60.0
+
 SCORE_STORE_DIRNAME = "scores"
 _MAX_ENVELOPE_BYTES = 64 * 1024 * 1024
 _OPERATION = "the score store"
 
 logger = logging.getLogger(__name__)
+
+#: The capsule directories whose turn this thread has: ``(st_dev, st_ino)``.
+_held = threading.local()
 
 
 class ScoreStoreError(ValueError):
@@ -72,6 +88,79 @@ class ScoreSealBrokenError(ScoreStoreError):
     The message names the capsule directory and the reason code only, so it can go to a
     caller of the API as it is.
     """
+
+
+class ScoreTurnBusyError(ScoreStoreError):
+    """Another writer of the capsule's scores did not finish in time; nothing is written."""
+
+
+@contextlib.contextmanager
+def score_turn(capsule_dir: str | Path, *, wait_s: float | None = None) -> Iterator[None]:
+    """One writer at a time looks at a capsule's scores and then appends to them.
+
+    For a writer whose append depends on what is already there (a ``score_id`` that is
+    there, an import that was made): without the turn, two at once both append. A writer
+    that appends whatever is there needs none; each line is locked on its own.
+
+    The turn is ``flock`` on the capsule directory, so no file is added to the capsule. A
+    thread that has it may take it again. It is between writers on one filesystem, and not
+    between two copies of a sealed capsule, which share their stored scores.
+
+    There is no turn, and writers run as they would alone, so two at once can both append:
+    on Windows; where the filesystem refuses ``flock``, which NFS does for a directory
+    (an exclusive lock needs a file open for writing) and some Lustre mounts do; and where
+    the directory cannot be opened, which the writer then reports itself.
+
+    *wait_s* is the longest wait for the turn; ``None`` is :data:`TURN_WAIT_S`.
+
+    Raises:
+        ScoreTurnBusyError: another writer kept the turn for longer than that.
+    """
+    descriptor = None
+    if fcntl is not None:
+        with contextlib.suppress(OSError):
+            descriptor = os.open(capsule_dir, os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY)
+    if descriptor is None:
+        yield
+        return
+    try:
+        info = os.fstat(descriptor)
+        key = (info.st_dev, info.st_ino)
+        held: set[tuple[int, int]] = _held.__dict__.setdefault("directories", set())
+        if key in held:  # flock on a second descriptor would wait for this thread
+            yield
+            return
+        _wait_for_turn(descriptor, Path(capsule_dir), TURN_WAIT_S if wait_s is None else wait_s)
+        held.add(key)
+        try:
+            yield
+        finally:
+            held.discard(key)
+    finally:
+        os.close(descriptor)  # releases the lock
+
+
+def _wait_for_turn(descriptor: int, capsule_dir: Path, wait_s: float) -> None:
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise ScoreTurnBusyError(
+                    f"another writer of the scores of {capsule_dir} did not finish in time; "
+                    "nothing was written",
+                    public_message="another writer of this capsule's scores is running; retry",
+                ) from None
+            time.sleep(0.02)
+        except OSError as exc:
+            logger.warning(
+                "no turn for the scores of %s (%s): do not write them from two places at once",
+                capsule_dir.name,
+                type(exc).__name__,
+            )
+            return
 
 
 def broken_seal_message(capsule_dir: Path) -> str | None:

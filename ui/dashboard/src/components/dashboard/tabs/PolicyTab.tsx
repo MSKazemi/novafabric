@@ -8,11 +8,16 @@ import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
+import { ErrorBox } from '../helpers';
+import LoadError from '../../ui/LoadError';
+import EmptyState from '../../ui/EmptyState';
+import { readFailureText } from '../../../lib/capabilityState';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
   const [data, setData] = useState<CaptureLevelInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [selected, setSelected] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   // `level` is the level the instruction was made for: it is shown only while that
@@ -23,7 +28,7 @@ function CaptureLevelPanel() {
   useEffect(() => {
     api.captureLevelGet()
       .then((r) => { setData(r); setSelected(r.current_level); })
-      .catch((e) => setErr((e as Error).message));
+      .catch((e) => setLoadErr(readFailureText(e)));
   }, []);
 
   const gate = useActionAvailability(FEATURE_CAPABILITY.captureLevelSet);
@@ -37,7 +42,7 @@ function CaptureLevelPanel() {
       const r = await api.captureLevelSet(selected);
       setResult({ level: selected, instruction: r.instruction, note: r.note });
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(readFailureText(e));
     } finally {
       setSubmitting(false);
     }
@@ -65,9 +70,8 @@ function CaptureLevelPanel() {
         </span>
       </div>
 
-      {err && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 font-mono">{err}</div>
-      )}
+      {loadErr && <LoadError what="the capture level" error={loadErr} />}
+      {err && <ErrorBox message={err} />}
 
       {data && (
         <>
@@ -224,7 +228,7 @@ export default function PolicyTab() {
       }
       setDecision(result);
     } catch (e) {
-      setError((e as Error).message);
+      setError(readFailureText(e));
     } finally {
       setSubmitting(false);
     }
@@ -405,9 +409,7 @@ export default function PolicyTab() {
 
       {/* Error */}
       {error && (
-        <div className="rounded border border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] p-4 text-sm text-[var(--color-status-failure)]">
-          <p>Error: {error}</p>
-        </div>
+        <ErrorBox message={error} />
       )}
 
       {/* OPA not found warning */}
@@ -515,7 +517,7 @@ function PolicyTestPanel() {
       const r = await api.policyTest(bundlePath.trim() || undefined);
       setResult(r);
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -549,7 +551,7 @@ function PolicyTestPanel() {
         </button>
       </div>
       <ActionGateNote availability={gate} />
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <ErrorBox message={err} />}
       {result && (
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
@@ -607,7 +609,7 @@ function PolicyExplainPanel() {
       }
       setResult(r);
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -643,7 +645,7 @@ function PolicyExplainPanel() {
         </button>
       </div>
       <SuggestionsNotice what="recent decision ids" suggestions={recent} />
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <LoadError what="the decision history" error={err} />}
       {result && (
         <div className="space-y-1.5">
           <p className="text-[10px] text-[var(--color-text-faint)] font-mono">
@@ -656,7 +658,7 @@ function PolicyExplainPanel() {
             </p>
           )}
           {result.entries.length === 0 ? (
-            searchedAll && <p className="text-xs text-[var(--color-text-faint)]">No entries found for this decision ID.</p>
+            searchedAll && <EmptyState variant="inline" message="No entries found for this decision ID." />
           ) : (
             <pre className="text-[11px] font-mono text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)] p-3 overflow-x-auto max-h-64 overflow-y-auto whitespace-pre-wrap">
               {JSON.stringify(result.entries, null, 2)}
@@ -686,7 +688,7 @@ function PolicyInventoryPanel() {
       const r = await api.policyList(namespace.trim() || undefined);
       setResult(r);
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -720,7 +722,7 @@ function PolicyInventoryPanel() {
           {loading ? '…' : 'Load'}
         </button>
       </div>
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <LoadError what="the policy bundle" error={err} />}
       {result && (
         <div className="space-y-3">
           <div className="space-y-1.5">
@@ -806,7 +808,7 @@ function PolicySignPanel() {
       });
       setResult(r);
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(readFailureText(e));
     } finally {
       setSubmitting(false);
     }
@@ -901,7 +903,7 @@ function PolicySignPanel() {
         {submitting ? 'signing…' : 'Sign & Store'}
       </button>
       <ActionGateNote availability={signGate} />
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <ErrorBox message={err} />}
       {result && (
         <div className="rounded border border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] px-3 py-2 space-y-1">
           <p className="text-xs text-[var(--color-status-success)] font-mono">

@@ -1061,6 +1061,9 @@ class GenAIIngestResult:
     #: keyed digest of the request the spans came in, set by the server that received
     #: it (:func:`novafabric.serve.otlp_resend.request_digest`).
     request_digest: str | None = None
+    #: record fields that hold a value NovaFabric wrote and the span did not state,
+    #: as ``<record>.<field>``; the writer adds its manifest fields.
+    filled_fields: set[str] = field(default_factory=set)
 
     @property
     def genai_spans(self) -> int:
@@ -2100,11 +2103,19 @@ def _map_spans(
             event.update(_TOOL_NOT_REPORTED)
             # A span need not have a name; the schema's tool_name may not be empty.
             event["tool_name"] = names.bound(tool_name) or "unknown"
+            result.filled_fields.update(
+                f"tool_call.{key}" for key, value in _TOOL_NOT_REPORTED.items() if value
+            )
+            if not attrs.get("gen_ai.tool.name"):
+                result.filled_fields.add("tool_call.tool_name")
             result.tool_calls.append(event)
             result.tool_call_origins.append(origin)
         else:
-            event.setdefault("gen_ai.operation.name", "chat")
+            if "gen_ai.operation.name" not in event:
+                event["gen_ai.operation.name"] = "chat"
+                result.filled_fields.add("model_call.gen_ai.operation.name")
             event["semconv_version"] = SEMCONV_VERSION
+            result.filled_fields.add("model_call.semconv_version")
             result.model_calls.append(event)
             result.model_call_origins.append(origin)
 
@@ -2445,6 +2456,19 @@ def write_ingest_capsule_finalized(
     start_dt, end_dt = _parse_iso(created_at), _parse_iso(finished_at)
     if start_dt and end_dt and end_dt >= start_dt:
         duration_ms = int((end_dt - start_dt).total_seconds() * 1000)
+    # Always written by NovaFabric; the rest only when the export did not give it.
+    filled = result.filled_fields | {
+        "manifest.mutating_tool_count",
+        "manifest.working_directory",
+    }
+    if not starts:
+        filled.add("manifest.created_at")
+    if not ends:
+        filled.add("manifest.finished_at")
+    if not (starts and ends and start_dt and end_dt and end_dt >= start_dt):
+        filled.add("manifest.duration_ms")
+    if any(not record["timestamp_utc"] for record in result.guardrail_events):
+        filled.add("guardrail_event.timestamp_utc")
 
     writer = CapsuleWriter(run_id, base_dir)
     writer.open()
@@ -2520,6 +2544,9 @@ def write_ingest_capsule_finalized(
         "otlp.spans_ingested": str(result.genai_spans),
         "otlp.spans_skipped": str(result.skipped_spans + result.unclassified_spans),
         "otlp.spans_repeated": str(result.spans_repeated),
+        # env.lock and host describe the machine that imported, not the traced run.
+        "otlp.environment_scope": "importer",
+        "otlp.filled_fields": json.dumps(sorted(filled)),
     }
     if result.request_digest is not None:
         metadata["otlp.request_digest"] = result.request_digest

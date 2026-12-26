@@ -70,12 +70,20 @@ def _load_manifest(capsule: str) -> dict[str, Any]:
         capsule_dir = resolve_capsule_ref(capsule)
     except CapsuleRefError as exc:
         raise _fail(str(exc)) from exc
-    path = capsule_dir / _MANIFEST_NAME
-    if path.is_symlink():
-        raise _fail(f"{_MANIFEST_NAME} is a symbolic link; refusing to follow it")
+    from novafabric._capsule_fs import (  # noqa: PLC0415
+        CapsuleEntryError,
+        CapsuleLinkError,
+        read_capsule_file,
+    )
+
     try:
-        with path.open("rb") as fh:
-            raw = fh.read(MAX_MANIFEST_BYTES + 1)
+        raw = read_capsule_file(
+            capsule_dir, _MANIFEST_NAME, limit=MAX_MANIFEST_BYTES + 1, operation="nova model"
+        )
+    except CapsuleLinkError as exc:
+        raise _fail(f"{_MANIFEST_NAME} is a symbolic link; refusing to follow it") from exc
+    except CapsuleEntryError as exc:
+        raise _fail(f"could not read {_MANIFEST_NAME}: {exc}") from exc
     except OSError as exc:
         raise _fail(f"could not read {_MANIFEST_NAME}: {exc.strerror or exc}") from exc
     if len(raw) > MAX_MANIFEST_BYTES:

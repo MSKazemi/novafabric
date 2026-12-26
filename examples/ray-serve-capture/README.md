@@ -10,7 +10,7 @@ language model. Ray is not a NovaFabric dependency.
 ## Run it in one command
 
 ```bash
-pip install novafabric "ray[serve]==2.61.0"
+pip install novafabric -r examples/ray-serve-capture/requirements.txt
 python examples/ray-serve-capture/demo.py --out ./ray-demo
 ```
 
@@ -18,11 +18,60 @@ python examples/ray-serve-capture/demo.py --out ./ray-demo
 capsule and replays it in forensic mode, and matches the client's calls to the server's receipts.
 Then it sends concurrent requests, crashes a replica and retries, compares latency, and stops the
 server. It prints each check and writes `result.json`; the exit code is 1 when a check failed. It
-uses loopback only. It needs NovaFabric 0.124.0 or later. It passed on 2026-12-24 against Ray Serve
-2.61.0 on one Linux machine (Python 3.12).
+uses loopback only. It needs NovaFabric 0.124.0 or later.
+[`requirements.txt`](requirements.txt) pins Ray (Apache-2.0) for this example only.
 
 [`clean-install.sh`](clean-install.sh) does the same from a wheel built from this checkout, in a
 fresh environment and in a network namespace that has only the loopback device (Linux, `uv`, `sudo`).
+
+## What was run, and what was not
+
+**Run for real**, on 2026-12-26: `clean-install.sh` with a wheel built from a fresh checkout (the
+wheel still carried version 0.123.0, a number that was never published), Ray Serve 2.61.0 with two replicas, Python 3.12.16, one Linux
+VM with 32 virtual CPUs, no network device but loopback. To repeat it from the repository:
+`uv run pytest tests/test_example_ray_serve_capture.py -m ray_e2e -n 0 -s`.
+
+What it printed about its checks (the `nova capture` messages are left out):
+
+```text
+ok   the endpoint is up
+ok   the request that found it up has a receipt
+ok   client under nova capture: exit 0
+ok   one capsule of the client: 1
+ok   one call per scenario, none counted twice: 5
+ok   redaction proof
+ok   nova validate: exit 0
+ok   nova replay --mode forensic: exit 0
+     receipt: success  (handler_return)
+     receipt: success  (handler_return)
+     receipt: partial cancelled (handler_return)
+     receipt: success  (stream_end)
+     receipt: partial cancelled (stream_end)
+ok   one receipt per request: 5
+ok   the full stream ended
+ok   the closed stream and the timeout are partial
+ok   client calls with a receipt of the same X-Request-ID: 4 of 4
+ok   40 requests, 20 at a time: {200: 40}
+ok   each has its own receipt: 40
+ok   receipts name the replica that answered: {'86s55hg7': 20, 'vvfwnkws': 20}
+ok   a replica that dies gives an error: 500
+ok   the client's retry with the same id is answered
+ok   one receipt: the attempt that answered: ['success']
+ok   after the restart, receipts name a new replica
+receipts kept during the measurement: 1592 of 3120 requests (a full queue drops them)
+ok   the server stopped: exit 0
+ok   receipts of the last requests survive a normal stop: 10
+ok   no receipt holds the prompt: 0
+all checks passed
+```
+
+**Only against a stand-in:** the other tests in
+[`tests/test_example_ray_serve_capture.py`](../../tests/test_example_ray_serve_capture.py) run the
+client against a standard-library HTTP server, and the server code against a stubbed `ray` module.
+They are what an ordinary test run covers.
+
+**Not run:** a multi-node cluster, KubeRay, a real model, the OpenAI SDK as the client, and sealing
+or exporting the capsule.
 
 ## Run it step by step
 
@@ -66,6 +115,8 @@ The registry file keeps every default provider pattern and adds one for
 - The record is made at the HTTP layer, one per HTTP attempt. An OpenAI SDK client pointed at the
   same URL is recorded by the SDK hook as well, with the HTTP record linked to it as its
   transport, so the call counts once. This example exercises httpx only.
+- Forensic replay reads this capsule. A strict mocked replay would refuse it: one of the five
+  calls has no response to serve.
 - Sealing and signed verification are not part of this demo; see
   [`blackbox_demo/`](../blackbox_demo/).
 
@@ -76,4 +127,12 @@ The registry file keeps every default provider pattern and adds one for
 p50 and p95 with their range, and how many receipts were kept: expect many to be dropped, see
 [the limits](../../docs/integrations/ray-serve.md#cost-and-limits). Requests go one at a time to a
 synthetic endpoint, so the figures are not model latency or throughput, and they hold for that
-machine only. The page above has the figures of one run.
+machine only. The page above has the figures of an earlier run of the receipts.
+
+From the run of 2026-12-26 described above, 500 requests per repeat:
+
+| Mode | Repeats | p50 ms | p95 ms | p50 against no capture |
+|---|---|---|---|---|
+| no capture | 6 | 10.45 (10.40 to 10.68) | 12.10 (12.03 to 12.37) |  |
+| nova capture on the client | 6 | 10.90 (10.63 to 10.95) | 12.45 (12.17 to 12.53) | +0.45 ms (+4%) |
+| receipts in the replica | 6 | 11.38 (11.31 to 11.53) | 17.15 (16.94 to 17.51) | +0.93 ms (+9%) |

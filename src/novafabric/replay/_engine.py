@@ -37,6 +37,7 @@ from novafabric.policy import (
     deployment_environment_from_capsule,
     get_policy_engine,
 )
+from novafabric.registry.runs_cache import run_id_of
 from novafabric.replay._capsule_seal import SERVING_MODES, CapsuleSeal, read_capsule_seal
 from novafabric.replay._child_observer import OBSERVE_ENV, ROLE_ENV, SITE_ENV
 from novafabric.replay._contract import (
@@ -323,6 +324,13 @@ def _capsule_not_masked(result: ReplayResult) -> None:
 #: being flattened into an exit code.
 REPLAY_SUBPROCESS_TIMEOUT_S = 600
 
+
+
+def _source_run_id(manifest: dict[str, Any], capsule_dir: Path) -> str:
+    """The run a replay is of. A null or empty ``run_id`` is named by its directory."""
+    if "run_id" not in manifest:
+        return "unknown"
+    return run_id_of(manifest, capsule_dir.resolve().name)
 
 
 def _now() -> str:
@@ -698,7 +706,7 @@ class ReplayEngine:
         dry_run = self._flags.dry_run
         result = ReplayResult(
             replay_id=replay_id,
-            replay_of_run_id=manifest.get("run_id", "unknown"),
+            replay_of_run_id=_source_run_id(manifest, self._capsule_dir),
             mode=self._flags.mode,
             status="dry_run" if dry_run else "aborted",
             start_time=now,
@@ -762,7 +770,7 @@ class ReplayEngine:
             )
 
         env_warnings = EnvironmentResolver().check(recorded_env_lock)
-        run_id = manifest.get("run_id", "unknown")
+        run_id = _source_run_id(manifest, self._capsule_dir)
         evaluator = PolicyEvaluator(replay_policy, self._flags)
         # ADR-0306 r3c: a call made inside a tool call that is certain to be
         # served is never made, so it refuses nothing up front (mocked only).

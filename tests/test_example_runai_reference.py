@@ -23,6 +23,9 @@ from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 pytest.importorskip("openai")
 
+# One xdist worker, so the module-scoped demo run happens once and not once per worker.
+pytestmark = pytest.mark.xdist_group("example-runai-reference")
+
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures" / "runai"
 SCOPE = {

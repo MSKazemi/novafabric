@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
@@ -36,6 +37,14 @@ from novafabric.eval.scores import (
     effective_scores,
     read_scores,
 )
+from novafabric.evidence.completeness import recorded_capture_level
+
+#: ``capture_mode`` values of a run that NovaFabric did not observe: it was built from what
+#: another program reported.
+_NOT_OBSERVED_MODES = ("otel-import", "manual")
+
+#: How the capture level that an importer records starts.
+_IMPORTED_LEVELS = ("ingested-", "imported-")
 
 #: Seal reasons that say the capsule was altered. Every other failure to verify says only
 #: that it could not be checked, which is UNKNOWN rather than FAIL.
@@ -96,6 +105,12 @@ class EvidenceGateReport(BaseModel):
     significance: dict[str, Any] | None = None
     #: Scores the results rest on that came from another tool, accepted or not.
     imported_scores: int = 0
+    #: Capsules with a scored item that NovaFabric did not capture, accepted or not.
+    imported_capsules: int = 0
+    report_version: str = "0.1.0"
+    generated_at: str | None = None
+    #: ``content_hash`` of each finalized experiment record read, by ``baseline``/``candidate``.
+    experiment_digests: dict[str, str] = Field(default_factory=dict)
 
 
 def _check_side(
@@ -104,8 +119,10 @@ def _check_side(
     metric: str,
     accept_unsigned_scores: bool,
     accept_imported_scores: bool,
+    accept_imported_capsules: bool,
     verified: Callable[[Path], bool] | None,
     capsules: dict[str, str],
+    imported_capsules: set[Path],
     judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]],
     findings: list[Finding],
 ) -> int:
@@ -160,6 +177,16 @@ def _check_side(
             continue
         manifest = read_capsule_manifest(directory, operation="evidence gate")
         data = manifest.data if manifest is not None else {}
+        origin = _import_origin(data)
+        if origin is not None:
+            imported_capsules.add(directory.resolve())
+            if not accept_imported_capsules:
+                add(
+                    "capture_imported",
+                    f"the capsule was imported, not captured by NovaFabric ({origin}); a seal "
+                    "shows that the stored bytes did not change, not that the run happened",
+                    ref,
+                )
         run_id, status = data.get("run_id"), data.get("status")
         if not isinstance(run_id, str) or not run_id:
             add("run_not_identified", "the capsule names no run", ref)
@@ -253,6 +280,21 @@ def _check_side(
             if problem is not None:
                 add("judge_calibration_unknown", problem, ref)
     return imported
+
+
+def _import_origin(manifest: dict[str, Any]) -> str | None:
+    """What in *manifest* says that the run was imported, or None.
+
+    A manifest that says neither is not called imported: native captures record no capture
+    level, so only what an importer writes can be told apart.
+    """
+    mode = manifest.get("capture_mode")
+    if isinstance(mode, str) and mode in _NOT_OBSERVED_MODES:
+        return f"capture_mode {mode!r}"
+    level = recorded_capture_level(manifest)
+    if isinstance(level, str) and level.startswith(_IMPORTED_LEVELS):
+        return f"capture_level {level!r}"
+    return None
 
 
 def _in_chains(scores: list[Score], metric: str) -> list[Score]:
@@ -350,9 +392,13 @@ def evaluate_evidence_gate(
     beta: float = 0.05,
     accept_unsigned_scores: bool = False,
     accept_imported_scores: bool = False,
+    accept_imported_capsules: bool = False,
     verified: Callable[[Path], bool] | None = None,
 ) -> EvidenceGateReport:
-    """Report PASS_CANDIDATE, FAIL or UNKNOWN for *candidate* against *baseline*.
+    """Report PASS_CANDIDATE, FAIL or UNKNOWN for *candidate*, with *baseline* as evidence.
+
+    The candidate's outcomes are judged against *p0* and *p1*. Its pass rate is not compared
+    with the baseline's.
 
     Never raises for bad or missing evidence: that is an UNKNOWN with a finding.
     Altered capsules give FAIL. Any other gap gives UNKNOWN whatever the scores say.
@@ -363,6 +409,8 @@ def evaluate_evidence_gate(
     capsules: dict[str, str] = {}
     significance: dict[str, Any] | None = None
     imported = 0
+    imported_capsules: set[Path] = set()
+    digests: dict[str, str] = {}
 
     def add(code: str, detail: str) -> None:
         findings.append(Finding(code=code, detail=detail))
@@ -374,6 +422,9 @@ def evaluate_evidence_gate(
                 sides.append(load_experiment(ref, experiments_dir))
             except ExperimentError as exc:
                 add(f"{label}_unavailable", str(exc))
+                continue
+            if (digest := sides[-1].content_hash) is not None:
+                digests[label] = digest
         judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]] = {}
         for experiment in sides:
             imported += _check_side(
@@ -381,8 +432,10 @@ def evaluate_evidence_gate(
                 metric=metric,
                 accept_unsigned_scores=accept_unsigned_scores,
                 accept_imported_scores=accept_imported_scores,
+                accept_imported_capsules=accept_imported_capsules,
                 verified=verified,
                 capsules=capsules,
+                imported_capsules=imported_capsules,
                 judged_for=judged_for,
                 findings=findings,
             )
@@ -407,8 +460,17 @@ def evaluate_evidence_gate(
                     f"{len(unpaired)} of {len(comparison.per_item)} item(s) lack a {metric!r} "
                     f"score on one side or both and were not judged, e.g. {unpaired[0]!r}",
                 )
-            if comparison.score_config and comparison.score_config.comparable is False:
-                add("score_config_differs", comparison.score_config.message)
+            config = comparison.score_config
+            if config and config.comparable is False:
+                add("score_config_differs", config.message)
+            # Pins are optional, so none on either side is no gap. One on one side only means
+            # the other side cannot be shown to use that definition.
+            elif (
+                config
+                and config.comparable is None
+                and (config.baseline_digest or config.candidate_digest)
+            ):
+                add("score_config_not_pinned", config.message)
             _judge(comparison.significance, direction=direction, p0=p0, findings=findings)
     except AmbiguousScoreError as exc:
         # Not compared: with no known result there is no regression to report either.
@@ -434,6 +496,9 @@ def evaluate_evidence_gate(
         capsules=capsules,
         significance=significance,
         imported_scores=imported,
+        imported_capsules=len(imported_capsules),
+        generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        experiment_digests=digests,
     )
 
 

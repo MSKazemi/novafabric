@@ -117,7 +117,7 @@ def test_incomplete_tree_scope_is_named_for_table_and_csv(
             "incomplete_reasons": ["parent2: 2 of 3 children have arrived"],
         }
     )
-    monkeypatch.setattr(view_cli, "run_query", lambda plan, base: canned)
+    monkeypatch.setattr(view_cli, "run_query", lambda plan, base, **_: canned)
 
     result = _run(views_dir, capsule_dir, "--format", fmt)
 
@@ -141,12 +141,12 @@ def test_complete_tree_scope_and_json_output_stay_silent(
             "incomplete_reasons": [],
         }
     )
-    monkeypatch.setattr(view_cli, "run_query", lambda plan, base: complete)
+    monkeypatch.setattr(view_cli, "run_query", lambda plan, base, **_: complete)
     assert "Warning:" not in _run(views_dir, capsule_dir, "--format", "csv").stderr
 
     # JSON carries the flags itself, so it gets no extra warning.
     incomplete = _canned_result({"scope": "tree", "complete": False, "incomplete_reasons": []})
-    monkeypatch.setattr(view_cli, "run_query", lambda plan, base: incomplete)
+    monkeypatch.setattr(view_cli, "run_query", lambda plan, base, **_: incomplete)
     result = _run(views_dir, capsule_dir, "--json")
     assert result.exit_code == 0, result.output
     assert "Warning:" not in result.stderr

@@ -6,9 +6,11 @@ met it again, so every capsule after it stayed unlisted.
 """
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -20,6 +22,7 @@ from novafabric.registry.runs_cache import (
     query_runs_page,
     upsert_run,
 )
+from novafabric.serve.capsule_loader import list_run_summaries
 from novafabric.serve.capsule_watcher import CapsuleWatcher
 
 
@@ -272,5 +275,151 @@ def test_a_row_listed_under_the_text_of_a_list_is_replaced(
     build_runs_index(tmp_path, conn, incremental=incremental)
 
     assert _rows(conn) == {"01BBB": "unreadable"}
+    ids = {r[0] for r in conn.execute("SELECT run_id FROM capsule_index_state")}
+    assert ids == {"01BBB"}
+
+
+#: A surrogate has no UTF-8 form; YAML reads this escape as one.
+SURROGATE = r'"a\ud800"'
+UNREADABLE = "unreadable"
+COUNTS = ["model_call_count", "tool_call_count", "mutating_tool_count"]
+
+
+def _listed_row(tmp_path: Path, line: str) -> dict[str, Any]:
+    """Index *line* between two good capsules and return its row as a page answers it."""
+    _good(tmp_path, "01AAA")
+    _bad(tmp_path, "01BBB", line.encode() + b"\n")
+    _good(tmp_path, "01CCC")
+    conn = _conn()
+
+    assert build_runs_index(tmp_path, conn, incremental=False) == 3
+
+    page = query_runs_page(conn)
+    json.dumps(page, ensure_ascii=False, allow_nan=False).encode()  # an answer carries it
+    rows = {row["run_id"]: row for row in page}
+    assert set(rows) == {"01AAA", "01BBB", "01CCC"}
+    return rows["01BBB"]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["status", "created_at", "finished_at", "duration_ms", "exit_code", "novafabric_version"],
+)
+def test_a_surrogate_is_listed_replaced(tmp_path: Path, field: str) -> None:
+    assert _listed_row(tmp_path, f"{field}: {SURROGATE}")[field] == "a\ufffd"
+
+
+@pytest.mark.parametrize(
+    ("line", "command"),
+    [
+        (f"command: [{SURROGATE}]", ["a\ufffd"]),
+        (f"command: {{{SURROGATE}: {SURROGATE}}}", {"a\ufffd": "a\ufffd"}),
+        ("command: {a: 1}", {"a": 1}),
+    ],
+    ids=["surrogate-token", "surrogate-mapping", "mapping"],
+)
+def test_a_command_the_index_can_hold_is_listed(
+    tmp_path: Path, line: str, command: object
+) -> None:
+    assert _listed_row(tmp_path, line)["command"] == command
+
+
+@pytest.mark.parametrize("field", COUNTS)
+@pytest.mark.parametrize(
+    "value", [SURROGATE, "{a: 1}", HUGE], ids=["surrogate", "mapping", "huge"]
+)
+def test_such_a_count_is_unknown(tmp_path: Path, field: str, value: str) -> None:
+    row = _listed_row(tmp_path, f"{field}: {value}")
+    assert row[field] is None
+    assert row["status"] != UNREADABLE
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "finished_at: {a: 1}",
+        "duration_ms: {a: 1}",
+        "exit_code: {a: 1}",
+        "novafabric_version: {a: 1}",
+        f"duration_ms: {HUGE}",
+        f"exit_code: {HUGE}",
+        f"novafabric_version: {HUGE}",
+        f"command: [{HUGE}]",
+    ],
+    ids=lambda line: line.replace(HUGE, "huge"),
+)
+def test_a_mapping_or_long_number_lists_the_run_as_unreadable(
+    tmp_path: Path, line: str
+) -> None:
+    assert _listed_row(tmp_path, line)["status"] == UNREADABLE
+
+
+def test_a_decimal_integer_yaml_cannot_read_is_skipped_and_named(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Past Python's digit limit the manifest does not load, and the log says why."""
+    _bad(tmp_path, "01BBB", b"exit_code: " + b"9" * 5000 + b"\n")
+    conn = _conn()
+
+    with caplog.at_level(logging.WARNING, logger="novafabric.registry.runs_cache"):
+        assert build_runs_index(tmp_path, conn) == 0
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("01BBB" in m and "impossible value" in m for m in messages), messages
+
+
+@pytest.mark.parametrize("line", ["run_id: null", "run_id:", "run_id: ''"])
+@pytest.mark.parametrize("incremental", [True, False], ids=["poll", "reindex"])
+def test_a_manifest_that_names_no_run_id_is_listed_under_its_directory(
+    tmp_path: Path, line: str, incremental: bool
+) -> None:
+    for name in ("01BBB", "01CCC"):  # two of them: neither holds the other's row
+        _bad(tmp_path, name, f"{line}\nstatus: ok\n".encode())
+    conn = _conn()
+
+    assert build_runs_index(tmp_path, conn, incremental=incremental) == 2
+
+    assert _rows(conn) == {"01BBB": "ok", "01CCC": "ok"}
+    scanned = {summary["run_id"] for summary in list_run_summaries(tmp_path)}
+    assert scanned == {"01BBB", "01CCC"}
+
+
+def test_the_watcher_lists_a_null_run_id_under_its_directory(tmp_path: Path) -> None:
+    store = tmp_path / "capsules"
+    database = tmp_path / "registry.db"
+    store.mkdir()
+    watcher = CapsuleWatcher(store, db_path=database, backend="polling")
+    try:
+        _bad(store, "01BBB", b"run_id: null\nstatus: ok\n")
+        assert watcher._index_capsule(store / "01BBB")[0]
+    finally:
+        watcher.close()
+    conn = sqlite3.connect(database)
+    try:
+        assert _rows(conn) == {"01BBB": "ok"}
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("line", "listed_before"), [("run_id: null", "None"), ("run_id: ''", "")]
+)
+@pytest.mark.parametrize("incremental", [True, False], ids=["poll", "reindex"])
+def test_a_row_listed_under_the_text_of_no_run_id_is_replaced(
+    tmp_path: Path, line: str, listed_before: str, incremental: bool
+) -> None:
+    """An earlier release listed "None" or an empty id: one capsule keeps one row."""
+    _bad(tmp_path, "01BBB", f"{line}\nstatus: ok\n".encode())
+    conn = _conn()
+    conn.execute(
+        "INSERT INTO runs_cache (run_id, status, capsule_path) VALUES (?,?,?)",
+        (listed_before, "ok", str((tmp_path / "01BBB").resolve())),
+    )
+    ensure_content_index(conn)
+    index_docs(conn, listed_before, [])
+
+    build_runs_index(tmp_path, conn, incremental=incremental)
+
+    assert _rows(conn) == {"01BBB": "ok"}
     ids = {r[0] for r in conn.execute("SELECT run_id FROM capsule_index_state")}
     assert ids == {"01BBB"}

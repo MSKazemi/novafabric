@@ -241,7 +241,10 @@ def publish_run(
 
     An existing run with the same capsule run id and another digest is a
     ``conflict``; a deleted one is not recreated. A remote failure is reported in
-    ``status``, not raised, and publishing again is safe. Without the publish lock
+    ``status``, not raised, and publishing again is safe if the server keeps tags: a
+    run that lost them is not found, so a second one is made. So check the run first
+    after ``terminate_failed``, ``readback_failed`` or ``readback_mismatch``. Sealing
+    a published capsule changes its digest, so seal first. Without the publish lock
     (see the module docstring) nothing is looked up or written; a dry run takes none.
 
     Raises:

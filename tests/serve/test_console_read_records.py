@@ -203,7 +203,7 @@ def test_streams_over_the_size_limit_are_refused_before_they_are_read(
     _chain.write_chain(directory, "model-calls")
     monkeypatch.setattr(console_read, "_MAX_LEDGER_BYTES", 100)
     read: list[str] = []
-    monkeypatch.setattr(_chain, "read_file_held_to_pin", lambda *a, **k: read.append("read"))
+    monkeypatch.setattr(_chain, "read_capsule_file", lambda *a, **k: read.append("read"))
 
     response = _post(_client(home), LEDGER)
 

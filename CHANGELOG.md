@@ -11,6 +11,33 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Added
+
+- **A capsule imported over OTLP says what NovaFabric did not observe** (experimental).
+  `metadata.otlp.environment_scope: importer` marks `env.lock` and `host` as the importing machine's,
+  and `metadata.otlp.filled_fields` lists the fields NovaFabric filled in. Both are new optional
+  metadata; older capsules are unchanged.
+
+### Fixed
+
+- **The [dashboard](docs/dashboard.md) and [API reference](docs/api-reference.md) pages say what the two
+  WebSockets check:** a token that holds `read` or more. They said that the scope is not checked and that
+  only the server token opens one from a header. No behaviour changed.
+- **More capsule readers refuse a link or a special file where a capsule file is expected**, among
+  them the ledger commands, PII status, the safety case compiler, schema migration, framework
+  adapters and the finance exports. The capsule directory itself may still be a link.
+- **An OTLP export with no GenAI span is no longer silently accepted.** The server logs a warning,
+  and the `200` answer counts the spans in `partialSuccess.rejectedSpans`. A collector may report
+  that field; the OpenTelemetry Python SDK's OTLP/HTTP exporter does not read it (experimental).
+- **`replay_support` and `nova replay` read each record's timestamps once when they pair duplicate
+  call records.** A crafted capsule with a very long timestamp, or one that is not text, could keep
+  the MCP evidence server busy far past its call time limit.
+
+### Changed
+
+- **`nova serve` sends the dashboard's `.js` and `.css` files gzip-compressed** (experimental) to a
+  browser that accepts it. `/api` answers are never compressed. No new dependency.
+
 ## [0.124.0] - 2026-12-26
 
 A security and correctness minor release with many behaviour changes; **read the upgrade notes before you

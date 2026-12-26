@@ -597,7 +597,8 @@ job, do not use `--runner slurm`: submit your own batch script with `#SBATCH --r
 
 ### 3.4 Kubernetes (KubernetesRunner)
 
-**Works today.** The workload runs as a Kubernetes `Job`. The runner submits the
+**Experimental.** The runner records no model or tool calls (see the warning below).
+The workload runs as a Kubernetes `Job`. The runner submits the
 manifest via `kubectl apply`, polls for Job completion, retrieves logs via
 `kubectl logs`, tries to copy the in-pod capsule back with `kubectl cp` (see
 **Capsule artifact sync** below: this fails once the pod has completed), and then
@@ -652,12 +653,36 @@ runners:
         memory: "8Gi"
 ```
 
+**How the run ended:**
+
+| What happened | `capsule.yaml` `status` and `error.type` | exit code |
+|---|---|---|
+| The workload exited 0 | `success` | 0 |
+| The workload failed | `failure`, `NonZeroExit` | the container's |
+| Out of memory, a signal that the cluster reports as one, or an evicted pod that still shows how the container ended | `aborted`, `KilledBySignal`; the message names which | the container's |
+| The Job failed and no pod says how: the pod was deleted or replaced, the lookup failed, or the container itself exited 0 | `aborted`, `OutcomeUnknown` | 1, a placeholder |
+| The Job was deleted while it was watched | `aborted`, `KilledBySignal` | 1 |
+| The deadline passed | `aborted`, `Timeout` | 124 |
+| The container cannot start (missing Secret or key, unreadable image name) | `failure`, `WorkloadNotStarted` | 127 |
+| `kubectl apply` was refused (RBAC, an invalid manifest) | `failure`, `WorkloadNotStarted` | 125 |
+
+The pod is never restarted (`restartPolicy: Never`, `backoffLimit: 0`). These cases are
+tested with a faked `kubectl`, not against a live cluster.
+
 > ### ⚠ Wire-level capture does not run under the Kubernetes runner
 >
-> `--runner kubernetes` records **stdout, exit code and the environment lock**,
-> but **not model calls or tool calls**: `model-calls.jsonl` and
+> `--runner kubernetes` records **the container log and the exit code**, and
+> **no model or tool calls**: `model-calls.jsonl` and
 > `tool-calls.jsonl` come back **empty regardless of what the workload did**, and
 > the capsule still reports `status: success`.
+>
+> Its `env.lock` and `host` fields do not describe the pod: the environment lock describes
+> the machine that ran `nova`. The capsule names the image and, when the cluster reports it,
+> the image digest; it does not name the namespace, pod or node.
+> `outputs/stdout.txt` holds the container log, which is the workload's stdout and stderr
+> together; `outputs/stderr.txt` holds what `kubectl` and the runner printed.
+> `kubectl logs` returns only the latest log file, so the start of a long log that the
+> kubelet has rotated (at 10 MiB by default) is missing, and nothing in the capsule says so.
 >
 > The runner does not inject NovaFabric's capture hook loader into the pod — its
 > capsule is an `emptyDir`, so neither the Docker bind-mount nor the SLURM
@@ -794,10 +819,6 @@ runner then writes `[novafabric] WARNING: the in-pod capsule was not copied back
 with `kubectl`'s message to the capture's stderr and returns the workload's own
 result. Files the workload writes under `/novafabric/capsule` are lost with the
 Job.
-
-**Known limitation (v0.6):** The KubernetesRunner does not surface the workload's
-exact exit code when the Job fails. It reports `0` on `succeeded` and `1` on
-`failed`. Exact exit codes are queued for a v0.6.x follow-up.
 
 **Live test on a throwaway cluster (experimental):** `make test-live-k8s` runs
 `scripts/kind_live_runner_smoke.sh`: it creates a Kind cluster with a unique name (the
@@ -1145,7 +1166,8 @@ you cannot configure pull credentials at the daemon level.
 stderr is expected with `--runner kubernetes`: the copy runs after the workload
 exits, and `kubectl cp` cannot read from a completed pod. Re-running the copy by
 hand does not work either, and the runner has already deleted the Job. stdout,
-the exit status and the environment lock are recorded without the copy.
+the exit status and the submitting machine's environment lock are recorded without
+the copy.
 
 ### Wire calls to an unlisted endpoint are not recorded
 
@@ -2111,8 +2133,9 @@ You now have the operational picture for deploying NovaFabric across every runne
 3. Validate it: `nova validate ~/.novafabric/capsules/<run-id>/`.
 4. Confirm wire capture fired: check that `metadata.wire_capture_hooks` in
    `capsule.yaml` names your SDK and that `model-calls.jsonl` is non-empty; if not, see §5 "model-calls.jsonl is empty or missing".
-5. For SLURM/K8s, verify the compute-node environment can `import novafabric` and
-   that the capsule directory is on shared storage before scaling out.
+5. For SLURM, verify the compute-node environment can `import novafabric` and
+   that the capsule directory is on shared storage before scaling out. With
+   `--runner kubernetes` there are no model or tool calls to confirm (§3.4).
 
 ### Where to go next
 

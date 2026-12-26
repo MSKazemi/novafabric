@@ -10,6 +10,7 @@ Supports two event sources:
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -47,6 +48,17 @@ logger = logging.getLogger(__name__)
 
 #: How long JetStream waits before it redelivers a batch that was not stored.
 NAK_DELAY_S = 30.0
+
+#: Lines of one event file in a capsule ZIP that are read however small the ZIP is. Past
+#: that, one line for every :data:`ZIP_BYTES_PER_LINE` bytes of the ZIP: the reader keeps
+#: something for each record, and repeated lines compress to almost nothing. Real records
+#: differ in their ids and times, so each takes more room than that.
+MIN_ZIP_MEMBER_LINES = 100_000
+ZIP_BYTES_PER_LINE = 8
+
+#: Unpacked bytes of the event files of one capsule ZIP, counted together. The line limits
+#: do not bound this: a line may be 16 MiB, and one over that is still unpacked to skip it.
+MAX_ZIP_EVENT_BYTES = 1024 * 1024 * 1024
 
 
 def _stored(flush: Callable[[], bool]) -> bool:
@@ -106,6 +118,13 @@ def _member_lines(fh: IO[bytes], too_long_in: str | None = None) -> Iterator[str
         text = line.decode("utf-8", errors="replace").strip()
         if text:
             yield text
+
+
+def _has_more_lines(zf: zipfile.ZipFile, member: str, most: int) -> bool:
+    """Whether *member* holds more than *most* lines, blank ones included."""
+    with open_member(zf, member) as fh:
+        lines = iter_bounded_lines(fh, MAX_JSONL_LINE_BYTES)
+        return next(itertools.islice(lines, most, None), None) is not None
 
 
 def _role_input(line: str) -> Any:
@@ -207,6 +226,10 @@ class CapsuleEventConsumer:
                 zipfile.ZipFile(raw, "r") as zf,
             ):
                 names = zf.namelist()
+                most_lines = max(
+                    MIN_ZIP_MEMBER_LINES,
+                    os.fstat(raw.fileno()).st_size // ZIP_BYTES_PER_LINE,
+                )
 
                 def _match(fname: str) -> list[str]:
                     # Accept the file at any path depth within the zip
@@ -215,9 +238,32 @@ class CapsuleEventConsumer:
                 wanted = [f for f in PREFERRED_EVENT_FILES if _match(f)] or [
                     FALLBACK_EVENT_FILE
                 ]
+                # From the ZIP's index, before any member is opened, so a refused capsule
+                # is not partly read. It is a true bound: no more than the size the index
+                # declares is read from a member.
+                unpacked = sum(zf.getinfo(m[0]).file_size for f in wanted if (m := _match(f)))
+                if unpacked > MAX_ZIP_EVENT_BYTES:
+                    logger.warning(
+                        "CapsuleEventConsumer: the event files of %s unpack to %d bytes, "
+                        "over the limit of %d; nothing of it is read",
+                        zip_path,
+                        unpacked,
+                        MAX_ZIP_EVENT_BYTES,
+                    )
+                    return
                 for fname in wanted:
                     matches = _match(fname)
                     if matches:
+                        # Before anything is kept or yielded: all of the file or none.
+                        if _has_more_lines(zf, matches[0], most_lines):
+                            logger.warning(
+                                "CapsuleEventConsumer: %s/%s holds more than %d lines; "
+                                "not read",
+                                zip_path,
+                                matches[0],
+                                most_lines,
+                            )
+                            continue
                         # ADR-0305, as for a directory: transport records are not calls.
                         counts: list[bool] | None = None
                         if fname == "model-calls.jsonl":

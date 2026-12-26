@@ -150,7 +150,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova kg alias list` | List all aliases registered for a canonical entity name. | experimental | panel (`kg` tab), **limited** | `GET /api/kg/aliases` | — |
 | `nova kg alias register` | Register an alias → canonical entity mapping, replacing the one it had. | experimental | panel (`kg` tab), **limited** | `POST /api/kg/aliases` | — |
 | `nova kg attack-path` | Shortest attack path between two entities in the SPKG. | experimental | panel (`kg` tab), **limited** | `POST /api/kg/attack-path` | — |
-| `nova kg audit` | Check KG health: node/edge counts, orphaned edges, zero-call-count anomalies. | experimental | panel (`kg` tab), **limited** | `GET /v1/kg/audit` | — |
+| `nova kg audit` | Check KG health: node/edge counts, zero-call-count anomalies. | experimental | panel (`kg` tab), **limited** | `GET /v1/kg/audit` | — |
 | `nova kg blast-radius` | Impact/blast-radius of an entity across the SPKG. | experimental | panel (`kg` tab), **limited** | `POST /api/kg/blast-radius` | — |
 | `nova kg build` | Build the SPKG for a capsule: canonical PROV-O (SHACL-gated) + operational LPG. | experimental | builder only | — | — |
 | `nova kg build-provenance` | Build the SPKG PROV-O provenance graph for a capsule. | experimental | builder only | — | — |

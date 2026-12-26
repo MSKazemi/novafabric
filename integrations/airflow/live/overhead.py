@@ -85,7 +85,7 @@ def measure(
 
     capture = operators.NovaCaptureOperator(
         task_id="capture", command=command, capsule_root=str(capsules),
-        receipt_root=str(receipts), nova_executable=nova)
+        receipt_root=str(receipts), nova_executable=nova, durable_capsule_root=True)
     checks = [
         operators.NovaVerifyOperator(
             task_id=name, capture_task_id="capture", capsule_root=str(capsules),

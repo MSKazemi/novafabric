@@ -57,6 +57,7 @@ from novafabric.eval.score_submission import (
     CapsuleUnusableError,
     IdempotencyConflictError,
     SeenScores,
+    submission_turn,
     submit_request,
 )
 from novafabric.eval.score_submission import ScoreSubmissionRequest as Request
@@ -313,6 +314,25 @@ def import_feedback(
 
     policy = resolve_result_content()
     _capsule_identity(Path(capsule_dir))  # refuses a missing or broken capsule early
+    # One turn for the whole import: what to record is decided from the scores as read.
+    with submission_turn(capsule_dir):
+        return _record_assessments(
+            capsule_dir, mlflow_trace_id, assessments,
+            policy=policy, db_path=db_path, role_key=role_key, sources=sources,
+        )
+
+
+def _record_assessments(
+    capsule_dir: str | Path,
+    mlflow_trace_id: str,
+    assessments: list[Any],
+    *,
+    policy: ResultContent,
+    db_path: Path | None,
+    role_key: str,
+    sources: Collection[FeedbackSource],
+) -> FeedbackImportReceipt:
+    """:func:`import_feedback` once the trace is read, in the caller's turn."""
     subject = annotation_subject_digest(capsule_dir)
 
     def wanted(assessment: Any) -> bool:

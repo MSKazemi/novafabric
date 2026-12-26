@@ -6,12 +6,14 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -949,10 +951,11 @@ def _post(client: TestClient, op_id: str, params: object = None) -> Any:
     return client.post(OPERATIONS[op_id].path, json=PARAMS[op_id] if params is None else params)
 
 
-def _printed(op_id: str) -> Any:
+def _printed(op_id: str, arguments: list[str] | None = None) -> Any:
     import importlib
 
-    where, arguments = COMMANDS[op_id]
+    where, usual = COMMANDS[op_id]
+    arguments = usual if arguments is None else arguments
     module, name = where.split(".")
     app: Typer = getattr(importlib.import_module(f"novafabric.cli.{module}"), name)
     result = CliRunner().invoke(
@@ -1117,6 +1120,129 @@ def test_a_value_that_looks_like_a_path_is_refused(client: TestClient, op_id: st
         for value in ("../x", "a/../b", "/etc/passwd", "~/x", "a\\..\\b", "x:/etc", "x\0", "."):
             response = _post(client, op_id, {**PARAMS[op_id], name: value})
             assert response.status_code == 422, f"{name}={value!r}: {response.text}"
+
+
+#: One value of each JSON type; a parameter must refuse all but those of its own.
+JSON_VALUES: tuple[tuple[str, object], ...] = (
+    ("null", None),
+    ("boolean", True),
+    ("integer", 1),
+    ("number", 1.5),
+    ("string", "1"),
+    ("array", ["x"]),
+    ("object", {"x": "y"}),
+)
+
+
+def _types_of(schema: dict[str, Any]) -> set[str]:
+    """The JSON types that *schema* admits."""
+    found = {t for part in schema.get("anyOf", [schema]) for t in [part.get("type")] if t}
+    return found | ({"integer"} if "number" in found else set())
+
+
+@pytest.mark.parametrize("op_id", ALL)
+def test_a_value_of_the_wrong_type_is_refused(home: Path, op_id: str) -> None:
+    client = _client(home)  # refused before a store is read, so none is filled
+    fields = OPERATIONS[op_id].params.model_json_schema().get("properties", {})
+
+    for name, schema in fields.items():
+        own = _types_of(schema)
+        assert own, f"{name} has no type this test can read: {schema}"
+        for kind, value in JSON_VALUES:
+            if kind in own:
+                continue
+            response = _post(client, op_id, {**PARAMS[op_id], name: value})
+            assert response.status_code == 422, f"{name}={value!r}: {response.text}"
+            errors = response.json()["detail"]
+            assert {tuple(e["loc"]) for e in errors} == {("body", name)}, errors
+            for error in errors:
+                assert error["type"] == "literal_error" or error["type"].endswith("_type"), error
+
+    for body in ([], "x", 1, True):  # the body itself is an object
+        response = client.post(OPERATIONS[op_id].path, json=body)
+        assert response.status_code == 422, f"{body!r}: {response.text}"
+        errors = response.json()["detail"]
+        assert [e["loc"] for e in errors] == [["body"]], errors
+        assert errors[0]["type"].endswith("_type"), errors
+
+
+_NO_LABEL = "label.get: the label does not resolve on this asset"
+_NO_PRICE = "pricing.show: no price catalog has a price for this model"
+
+
+@pytest.mark.parametrize(
+    ("op_id", "params", "detail"),
+    [
+        ("label.get", {"asset": "prompt:missing", "label": "production"}, _NO_LABEL),
+        ("label.get", {"asset": "prompt:missing", "label": "latest"}, _NO_LABEL),
+        ("label.get", {"asset": "prompt:triage", "label": "missing"}, _NO_LABEL),
+        ("prompt.get", {"ref": "missing"}, None),
+        ("prompt.get", {"ref": "missing@1"}, None),
+        ("prompt.get", {"ref": "triage@99"}, None),
+        ("prompt.history", {"prompt_id": "missing"}, None),
+        ("prompt.diff", {"ref_a": "missing@1", "ref_b": "triage@2"}, None),
+        ("prompt.diff", {"ref_a": "triage@1", "ref_b": "missing@2"}, None),
+        ("prompt.diff", {"ref_a": "triage@1", "ref_b": "triage@99"}, None),
+        ("pricing.show", {"model_id": "acme/missing"}, _NO_PRICE),
+    ],
+)
+def test_a_missing_id_is_not_found(
+    client: TestClient, tmp_path: Path, op_id: str, params: dict[str, str], detail: str | None
+) -> None:
+    response = _post(client, op_id, params)
+
+    assert response.status_code == 404, response.text
+    said = re.escape(detail or f"{op_id}: no such prompt or prompt version")
+    logged = r" \(details in the server log, error ref [0-9a-f]{12}\)"
+    assert set(response.json()) == {"detail"}
+    assert re.fullmatch(said + logged, response.json()["detail"]), response.text
+    _assert_no_path(response.text, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("op_id", "params", "arguments", "nothing"),
+    [
+        ("label.list", {"asset": "prompt:missing"}, ["list", "prompt:missing", "--json"], []),
+        (
+            "label.history",
+            {"asset": "prompt:missing"},
+            ["history", "prompt:missing", "--json"],
+            [],
+        ),
+        (
+            "label.history",
+            {"asset": "prompt:triage", "label": "missing"},
+            ["history", "prompt:triage", "missing", "--json"],
+            [],
+        ),
+        (
+            "label.status",
+            {"asset": "prompt:missing"},
+            ["status", "prompt:missing", "--json"],
+            {
+                "asset_name": "missing",
+                "protections": [],
+                "pointers": [],
+                "pending_moves": [],
+                "protection_changes": [],
+            },
+        ),
+    ],
+)
+def test_the_labels_of_a_missing_id_are_none_as_the_command_says(
+    client: TestClient,
+    op_id: str,
+    params: dict[str, str],
+    arguments: list[str],
+    nothing: object,
+) -> None:
+    response = _post(client, op_id, params)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "operation": op_id, "result": nothing, "truncated": False, "warnings": [],
+    }  # fmt: skip
+    assert _printed(op_id, arguments) == nothing
 
 
 def test_the_parameters_have_no_path() -> None:
@@ -1646,20 +1772,41 @@ def test_a_prompt_over_the_size_limit_is_refused_before_it_is_read(
     assert seen == []
 
 
-def test_a_locked_registry_is_a_timeout(client: TestClient, home: Path, tmp_path: Path) -> None:
+def test_a_locked_registry_is_a_timeout(
+    client: TestClient, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.registry import read_only
+
+    real, waits = read_only.read_without_writing, []
+
+    def observed(db_path: Path, query: Callable[[sqlite3.Connection], Any], **options: Any) -> Any:
+        def timed(conn: sqlite3.Connection) -> Any:
+            started = time.monotonic()
+            try:
+                return query(conn)
+            except sqlite3.OperationalError:
+                waited = time.monotonic() - started
+                waits.append((conn.execute("PRAGMA busy_timeout").fetchone()[0], waited))
+                raise
+
+        return real(db_path, timed, **options)
+
+    monkeypatch.setattr(read_only, "read_without_writing", observed)
     db = home / "nova" / "registry.db"
     writer = sqlite3.connect(db, isolation_level=None)
     try:
         assert writer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
         writer.execute("BEGIN EXCLUSIVE")
-        started = time.monotonic()
         response = _post(client, "label.list")
-        waited = time.monotonic() - started
     finally:
         writer.close()
     assert response.status_code == 504, response.text
     assert "locked" in response.json()["detail"]
-    assert 1.5 < waited < 4.5
+    # One read, which waited for the lock as long as the route says and not SQLite's default.
+    # The wait is read from the connection: how long the request takes depends on the runner.
+    [(busy_ms, waited)] = waits
+    assert busy_ms == 2000
+    assert waited > 1.5  # it did wait; a slow runner only waits longer
     _assert_no_path(response.text, tmp_path)
     assert _post(client, "label.list").status_code == 200
 
@@ -1684,25 +1831,36 @@ def test_a_copy_stops_at_the_time_limit_and_gives_its_place_back(
     from novafabric import _sqlite_snapshot
 
     (home / "nova" / "registry.db-wal").write_bytes(b"x" * 100)
-    real, copies = _sqlite_snapshot._copy_once, []
+    real, deadlines = _sqlite_snapshot._copy_once, []
+    # The copy's own clock: it moves only here, so the runner's speed plays no part.
+    clock = [time.monotonic()]
+    monkeypatch.setattr(
+        _sqlite_snapshot,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0], sleep=time.sleep, time=time.time, time_ns=time.time_ns
+        ),
+    )
 
-    def slow(*args: Any) -> bool:
-        copies.append(args)
-        time.sleep(0.05)
-        real(*args)
+    def moved(source: Path, target: Path, limit: _sqlite_snapshot.CopyLimit) -> bool:
+        deadlines.append(limit.deadline)
+        real(source, target, limit)
+        # The request's time is up now; a copy that got no limit is a minute older.
+        clock[0] = limit.deadline or clock[0] + 60
         return False  # as when a writer moved the files meanwhile
 
-    monkeypatch.setattr(_sqlite_snapshot, "_copy_once", slow)
-    op = dataclasses.replace(OPERATIONS["label.list"], timeout_seconds=0.5)
+    monkeypatch.setattr(_sqlite_snapshot, "_copy_once", moved)
+    op = dataclasses.replace(OPERATIONS["label.list"], timeout_seconds=30)
     monkeypatch.setitem(OPERATIONS, "label.list", op)
     timed = _client(home)
     started = time.monotonic()
     response = _post(timed, "label.list")
-    # The test client returns when the thread has ended too, which is what counts here.
-    assert time.monotonic() - started < 5
+    ended = time.monotonic()
+    # 504, not the error of a copy that only gave up by its own longer default.
     assert response.status_code == 504, response.text
+    [deadline] = deadlines
+    assert started + 30 <= deadline <= ended + 30
     _assert_no_path(response.text, tmp_path)
-    assert copies
 
 
 def test_a_read_that_waits_for_a_copy_gives_its_place_back_at_the_time_limit(
@@ -1710,19 +1868,32 @@ def test_a_read_that_waits_for_a_copy_gives_its_place_back_at_the_time_limit(
 ) -> None:
     from novafabric import _sqlite_snapshot
 
+    held, waits = threading.Lock(), []
+    held.acquire()  # as another thread's copy does
+
+    def acquire(timeout: float = -1) -> bool:
+        got = held.acquire(timeout=timeout)
+        waits.append((timeout, got))
+        return got
+
+    monkeypatch.setattr(
+        _sqlite_snapshot, "_LOCK", SimpleNamespace(acquire=acquire, release=held.release)
+    )
     op = dataclasses.replace(OPERATIONS["label.list"], timeout_seconds=0.5)
     monkeypatch.setitem(OPERATIONS, "label.list", op)
     timed = _client(home)
-    _sqlite_snapshot._LOCK.acquire()  # as another thread's copy does
-    copy_ends = threading.Timer(5, _sqlite_snapshot._LOCK.release)
-    copy_ends.start()
+    hang_guard = threading.Timer(60, held.release)  # ends a wait that has no limit
+    hang_guard.start()
     try:
         response = _post(timed, "label.list")
-        # The test client returns when the thread has ended: still during the copy.
-        assert copy_ends.is_alive()
     finally:
-        copy_ends.join()
+        hang_guard.cancel()
     assert response.status_code == 504, response.text
+    # The test client returns when the thread has ended: it gave up without the lock,
+    # having waited no longer than what was left of the request's time.
+    [(timeout, got)] = waits
+    assert 0 <= timeout <= 0.5
+    assert not got
     _assert_no_path(response.text, tmp_path)
 
 

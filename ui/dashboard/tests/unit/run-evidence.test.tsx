@@ -286,6 +286,20 @@ describe('a seal that is gone or broken', () => {
     expect(result()).toHaveAttribute('data-tone', 'failure');
   });
 
+  // `sealed: false` also answers a record the server could not use: it does not know whether there was a seal.
+  it('does not say there is no seal when the unseal record cannot be used', async () => {
+    const message = 'The record of the removal is damaged.';
+    serve({ seal: { sealed: false, configured: null, unseal_record_unusable: true, message } });
+    await check();
+    await checked();
+    expect(result()).toHaveTextContent('Not checked: the unseal record cannot be used');
+    expect(result()).not.toHaveTextContent('Not sealed');
+    expect(result()).toHaveTextContent(message);
+    expect(result()).toHaveAttribute('data-tone', 'pending');
+    expect(row(/Seal/)).toHaveTextContent('Could not check');
+    expect(row(/Seal/)).not.toHaveTextContent('Not sealed');
+  });
+
   it.each(['invalid', 'digest_mismatch'])(
     'does not read counts over a broken seal as a claim: %s', async (seal_status) => {
       serve({ seal: ANCHORED, brokenSeal: { seal_status, seal_reason: 'trace.jsonl changed' } });

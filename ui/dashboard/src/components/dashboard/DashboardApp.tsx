@@ -73,8 +73,9 @@ const OnboardingPanel = lazy(() => import('./onboarding/OnboardingPanel'));
 function writeTabParam(t: Tab): void {
   try {
     const p = new URLSearchParams(window.location.search);
-    // The sessions view is part of the Runs tab: choosing Runs again must leave it.
-    const leftSessions = p.get('sub') === 'sessions';
+    // The sessions and drift views are part of the Runs and Diff tabs: choosing the tab
+    // again must leave them.
+    const leftSubView = p.get('sub') === 'sessions' || p.get('sub') === 'drift';
     if (t === 'home') p.delete('tab'); else p.set('tab', t);
     // Sub-navigation belongs to the tab that opened it — carrying ?sub= across
     // a tab switch would deep-link a group the new tab does not have.
@@ -87,7 +88,7 @@ function writeTabParam(t: Tab): void {
     if (t !== 'runs') stripRunsViewParams(p);
     const qs = p.toString();
     window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`);
-    if (leftSessions) notifyUrlStateChanged();
+    if (leftSubView) notifyUrlStateChanged();
   } catch { /* ignore */ }
 }
 
@@ -464,12 +465,19 @@ function DashboardInner() {
     handleOpenRun(runId);
     document.getElementById('main-content')?.focus({ preventScroll: true });
   }, [handleOpenRun]);
-  // #276: an evidence link in an alert's triage panel, or in a comparison, is a journey
-  // the operator returns from. The view holding the link closes, so focus moves to the main region (#280).
+  // #276: an evidence link in an alert's triage panel, in a comparison, or from an open run
+  // to its evidence or a comparison, is a journey the operator returns from. The view holding the link closes, so focus moves to the main region (#280).
   const handleOpenFromAlert = useCallback((target: InvestigationTarget, ctx: InvestigationLinkContext) => {
     handleOpenInvestigation(target, ctx, { newEntry: true });
     document.getElementById('main-content')?.focus({ preventScroll: true });
   }, [handleOpenInvestigation]);
+
+  // An open run's links. Leaving for Evidence or Diff keeps an entry, so Back returns to
+  // the run and the event that were being read; Lineage carries both along itself.
+  const handleOpenFromRun = useCallback((target: InvestigationTarget, ctx: InvestigationLinkContext) => {
+    if (target === 'lineage') handleOpenInvestigation(target, ctx);
+    else handleOpenFromAlert(target, ctx);
+  }, [handleOpenInvestigation, handleOpenFromAlert]);
 
   // The comparison of a run and its replay (#269): a history entry, so Back returns to the
   // replay workspace. The Diff tab reads the pair from the URL when it opens.
@@ -639,7 +647,7 @@ function DashboardInner() {
               onNavigate={handleTabChange}
               onCompareTo={handleCompareTo}
               onCompareReplay={handleCompareReplay}
-              onInvestigate={handleOpenInvestigation}
+              onInvestigate={handleOpenFromRun}
             />
           )}
           {tab === 'registry' && (

@@ -69,7 +69,7 @@ describe('Capture Level Policy result follows the selected level', () => {
     captureLevelSet.mockRejectedValueOnce(new Error('503 Service Unavailable'));
     await choose('minimal');
     fireEvent.click(screen.getByRole('button', { name: 'Set' }));
-    expect(await screen.findByText('503 Service Unavailable')).toBeTruthy();
+    expect(await screen.findByText('Error: 503 Service Unavailable')).toBeTruthy();
     await choose('forensic');
     await waitFor(() => expect(screen.queryByText(instruction('forensic'))).toBeNull());
   });

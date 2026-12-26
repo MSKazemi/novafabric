@@ -20,8 +20,8 @@ from typing import Any
 
 import yaml
 
+from novafabric._capsule_fs import count_capsule_lines as _count_jsonl
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
-from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._streaming import CANCELLED
 from novafabric.capture.env import capture_environment, host_info
@@ -48,12 +48,6 @@ def _now() -> str:
 #: (a tool, a model response) is fed back or retried and the run can go on.
 _RUN_ENDING_SPAN_TYPE = "agent"
 _ERROR_MESSAGE_MAX = 500
-
-
-def _count_jsonl(path: Path) -> int:
-    if not path.exists():
-        return 0
-    return sum(1 for line in split_lines(path.read_text()) if line.strip())
 
 
 class NovaCapsuleTracingProcessor(_TracingProcessor):

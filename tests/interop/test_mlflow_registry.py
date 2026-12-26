@@ -16,6 +16,7 @@ import yaml
 from novafabric.interop.mlflow_link import MlflowLinkError
 from novafabric.interop.mlflow_registry import (
     check_registered_model,
+    grade_registered_model,
     read_registered_model,
     record_registered_model,
 )
@@ -375,3 +376,37 @@ def test_an_address_that_names_no_single_registry_never_answers_same(uri: str) -
     assert (now.version_state, now.alias_state) == ("unreadable", "unreadable")
     registry.aliases["champion"] = "2"  # a difference is still reported
     assert check_registered_model(ref, client=registry).alias_state == "moved"
+
+
+@pytest.mark.parametrize(
+    ("answer", "grade", "absent"),
+    [
+        ({}, "source_linked", ()),
+        ({"model_id": None}, "source_linked", ("logged_model_id",)),
+        ({"run_id": None}, "source_linked", ("source_run_id",)),
+        ({"run_id": None, "model_id": None}, "version_only",
+         ("source_run_id", "logged_model_id")),
+        ({"creation_timestamp": None}, "version_only", ("version_created_at",)),
+    ],
+)
+def test_the_completeness_grade_says_what_is_missing(
+    answer: dict[str, Any], grade: str, absent: tuple[str, ...]
+) -> None:
+    registry = Registry()
+    registry.answer = answer
+    ref = read_registered_model("credit", version="1", client=registry)
+    graded = grade_registered_model(ref)
+    # MLflow gives neither of the last two, so no grade stands for a verified model.
+    assert (graded.grade, graded.missing) == (
+        grade, (*absent, "weights_digest", "execution_evidence")
+    )
+
+
+def test_an_unnamed_registry_links_no_source(capsule: Path) -> None:
+    ref = read_registered_model("credit", version="1", client=Registry(uri=None))
+    assert record_registered_model(capsule, ref) is True
+    facet = facet_from_capsule(_manifest(capsule))
+    assert facet is not None and facet.registered_models is not None
+    graded = grade_registered_model(facet.registered_models[0])
+    assert graded.grade == "version_only"
+    assert graded.missing[0] == "registry_source"

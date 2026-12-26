@@ -325,9 +325,9 @@ def incident_handover_cmd(
     each bundle's SHA-256, run ids, signer and seal notes, and the linked runs no
     bundle covers. It copies none of a bundle's records. Words that somebody typed,
     such as the classification, a file name or a seal note, are signed as that
-    party's (text_sources); one that looks like a secret or holds an e-mail address is
-    refused. Names of people are not recognised. Every bundle must verify and hold a
-    linked run. The incident's status is not changed.
+    party's (text_sources); one that looks like a secret, or holds an e-mail address or a
+    written telephone number, is refused. Names of people are not recognised. Every bundle must
+    verify and hold a linked run. The incident's status is not changed.
 
     It states no cause unless you give --cause. That is signed as your claim, as a
     hypothesis or as supported by the evidence you name; nothing tests it.

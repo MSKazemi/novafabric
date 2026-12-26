@@ -85,6 +85,8 @@ test('keyboard only: from the run id to the verdict, with one check and no write
   await page.keyboard.press('Enter');
   await expect(record.getByRole('status').filter({ hasText: 'receipts' }))
     .toContainText('1 of 2 receipts not intact · 1 withdrawn');
+  // A button that is disabled while it runs hands the focus to the page body.
+  await expect(record.getByRole('button', { name: 'Verify again' })).toBeFocused();
   // The task as a person does it: the run id, Enter, the kind, the button, Enter.
   test.info().annotations.push({ type: 'main task', description: `${Date.now() - started} ms in the browser script` });
   await expect(record.getByRole('list', { name: 'Receipts that are not intact' })).toContainText('consent-0002');

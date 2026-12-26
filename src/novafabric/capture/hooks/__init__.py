@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import functools
 import importlib
 import importlib.util
@@ -708,15 +707,20 @@ def _install_on_import(
             return True  # the layer was taken down before the SDK was imported
         if checked and _is_patched(sdk_module):
             return True  # imported again around the same classes: a second patch records twice
-        hook = make()
+        hook = None
         try:
+            hook = make()
             _install_listed(hook)
             if not checked or _is_patched(sdk_module):
                 return True
             _installed.remove(hook)
-        except Exception:  # noqa: BLE001 -- the workload's import goes on
+        except Exception as exc:  # noqa: BLE001 -- the workload's import goes on
             _log.debug("capture: the %s hook did not install", sdk_module, exc_info=True)
-        hook.uninstall()  # it may have patched a part
+            # A checked SDK left unpatched is counted later (note_unpatched_sdks).
+            if not checked:
+                _note_unpatched(sdk_module, capture, exc)
+        if hook is not None:
+            hook.uninstall()  # it may have patched a part
         return False
 
     #: Whether there is a method to check. The other hooks patch nothing when installed.
@@ -734,7 +738,10 @@ class SdkNotPatched(RuntimeError):
     """An SDK was in use without its capture hook."""
 
 
-def _note_unpatched(sdk_module: str, capture: _lifecycle.LiveCapture) -> None:
+def _note_unpatched(
+    sdk_module: str, capture: _lifecycle.LiveCapture, error: Exception | None = None
+) -> None:
+    """Count one record lost because *sdk_module* has no hook; *error* says why."""
     from novafabric.capture.hooks._fail_open import (
         MODEL_CALLS_STREAM,
         TOOL_CALLS_STREAM,
@@ -744,8 +751,10 @@ def _note_unpatched(sdk_module: str, capture: _lifecycle.LiveCapture) -> None:
     capture.gap = True
     _ensure_recorder(capture.writer)  # with --fast-emit the first hook makes it
     _adopt_recorder(capture)
-    stream = TOOL_CALLS_STREAM if sdk_module == "mcp" else MODEL_CALLS_STREAM
-    note_capture_failure(sdk_module, stream, SdkNotPatched(sdk_module))
+    # The hooks with no method to check are the tool-call sinks.
+    tools = sdk_module == "mcp" or sdk_module not in _PATCHED_METHOD
+    stream = TOOL_CALLS_STREAM if tools else MODEL_CALLS_STREAM
+    note_capture_failure(sdk_module, stream, error or SdkNotPatched(sdk_module))
 
 
 def note_unpatched_sdks() -> None:
@@ -966,8 +975,10 @@ def install_all_deferred(
         if can_watch:
             _install_on_import(sdk_module, make, capture)
         elif _is_sdk_available(sdk_module):
-            with contextlib.suppress(Exception):  # the workload goes on without this hook
+            try:
                 _install_listed(make())
+            except Exception as exc:  # noqa: BLE001 -- the workload goes on without this hook
+                _note_unpatched(sdk_module, capture, exc)
 
     _install_plugins(parent_span_id)
 
@@ -1105,8 +1116,8 @@ def _remove_layer() -> None:
     for hook in _installed:
         try:
             hook.uninstall()  # type: ignore[attr-defined]
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning("capture: a hook did not uninstall (%s)", type(exc).__name__)
     _installed.clear()
     _lifecycle.discard_private_directory()  # no plugin holds it any more
     _layer_changer = None
@@ -1117,6 +1128,6 @@ def _remove_layer() -> None:
             from novafabric.capture.event_recorder import clear_current_recorder
             clear_current_recorder(_recorder_set_by_install)  # type: ignore[arg-type]
         except Exception:
-            pass
+            _log.debug("capture: could not clear the recorder", exc_info=True)
         finally:
             _recorder_set_by_install = None

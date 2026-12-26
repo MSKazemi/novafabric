@@ -890,6 +890,7 @@ def _make_stream_wrappers(module: Any) -> tuple[type, type] | None:
             try:  # collected, neither read to its end nor closed
                 self._nf_sink.finish(error=ResponseNotRead())
             except Exception:  # noqa: BLE001
+                # A finaliser must not raise, and a collected stream has no caller to report to.
                 pass
 
     class _AsyncTee(base_async):  # type: ignore[misc, valid-type]
@@ -917,6 +918,7 @@ def _make_stream_wrappers(module: Any) -> tuple[type, type] | None:
             try:  # collected, neither read to its end nor closed
                 self._nf_sink.finish(error=ResponseNotRead())
             except Exception:  # noqa: BLE001
+                # A finaliser must not raise, and a collected stream has no caller to report to.
                 pass
 
     return _SyncTee, _AsyncTee

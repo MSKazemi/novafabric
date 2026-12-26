@@ -173,12 +173,14 @@ def _repaired(form: _Format, original: str, redacted: str, name: str) -> str:
         if _same_types(before, form.load(redacted)):
             return redacted
     except Exception:  # noqa: BLE001, S110
+        # The redacted text no longer parses: the repair below is tried next.
         pass
     try:
         quoted = form.quote(original, redacted)
         if _same_types(before, form.load(quoted)):
             return quoted
     except Exception:  # noqa: BLE001, S110
+        # Quoting did not help either: the warning below reports the file.
         pass
     logger.warning(
         "novafabric.secrets: %s does not parse as before after redaction", name

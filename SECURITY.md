@@ -314,7 +314,8 @@ STRIDE analysis in the project's internal threat model:
     name a narrower one (`read`, `operate`, `audit`). The links it prints carry
     a single-use ticket, not the token; the dashboard exchanges it for a
     short-lived `HttpOnly`, `SameSite=Strict` cookie that counts only on
-    same-origin requests that also carry a per-session page key. It refuses a
+    same-origin requests that also carry a per-session page key (details:
+    [Dashboard sign-in](#dashboard-sign-in-in-nova-serve)). It refuses a
     non-loopback `--host` (exit 2) unless the hidden `--insecure` flag is
     given. `--insecure` lifts only that refusal: authentication stays on, and
     a DNS-rebinding guard still answers `403` to any request whose `Host`
@@ -540,6 +541,106 @@ read, no capsule is deleted: every governed delete path and `nova retention` ref
 In v0.107.0 and earlier, an unreadable or truncated `worm.db` was treated as "no locks". This does not make the local
 adapter tamper-proof. For compliance retention, use object-store locks (S3 Object Lock, Azure immutable blob, GCS
 Bucket Lock).
+
+### Dashboard sign-in in `nova serve`
+
+Status: works today, inside `nova serve`, which is experimental. `nova server`
+has no dashboard and no cookie sign-in. There are no user accounts: whoever
+presents a token or an unused link is signed in as that token, also where OIDC
+variables are set.
+
+**Signing in**
+
+- A printed link carries a ticket that works once, for 10 minutes. It stands for
+  the server token (`admin`), or, from `nova serve --new-link --scope
+  read|operate`, for an issued token of that scope.
+- The page sends the ticket, or a pasted token, to `POST /api/session`. It gets
+  back a session cookie and a random page key, and stores only the key. A token
+  for a server on another origin, or one for which no session could be opened,
+  is held in the page's memory instead.
+- The cookie (`nova_session_<port>`) is `HttpOnly`, `SameSite=Strict`, `Path=/`,
+  with no expiry date of its own. It is `Secure` only when the server sees HTTPS:
+  its own TLS, or a proxy named in `FORWARDED_ALLOW_IPS` that reports it.
+
+**When a cookie counts**
+
+Cookies are not separated by port, so another service on the same host can
+receive this one. It counts only when all of these hold:
+
+- `X-Nova-Session` carries that session's page key;
+- the request has no `Authorization` header;
+- `Sec-Fetch-Site`, if sent, is `same-origin`; otherwise the `host:port` of
+  `Origin`, if sent, equals `Host`. A request with neither header passes this
+  step, so the page key is what protects it.
+
+There is no separate CSRF token. Another origin cannot send `X-Nova-Session`
+without a CORS preflight, which `nova serve` does not allow. CORS is off unless
+`NOVAFABRIC_SERVE_DEV_CORS` is on; it then allows four loopback development
+origins, without cookies. A session has exactly the scope of its token and is
+recorded in the audit log under that token's fingerprint.
+
+**How a session ends**
+
+- After 8 hours, or 30 minutes without a request that carries cookie and key (a
+  page's own polling counts as use), or when the server restarts. Sessions are
+  held in memory: at most 256, and 32 per token; the oldest is dropped first.
+- **Disconnect** (`DELETE /api/session`, decided by the page key) ends the
+  session, its unused stream and download tickets and its open streams, and
+  revokes the topology-viewer tokens it asked for. It revokes no other token,
+  also none that the session issued. If the request does not reach the server,
+  the session lasts until a time limit.
+- `nova serve --end-sessions` ends every session and unused link, and revokes the
+  tokens of scoped links and topology viewers. Open session streams close at
+  their next check (15 seconds by default, 30 at most). It does not change the
+  server token: if that token leaked, replace it and restart the server.
+- Revoking the issued token behind a session ends its access and its streams.
+
+**Records and the sign-in limit**
+
+- Signing in, signing out and a refused sign-in are written to the dashboard
+  audit log (`session.sign_in`, `session.sign_out`, `session.refused`), without
+  tokens, tickets, page keys, cookies or source addresses.
+- After 10 refused sign-ins within 60 seconds from one address,
+  `POST /api/session` answers `429` with `Retry-After`. A token is then not looked
+  at. A fresh link still signs in, and open sessions are not affected.
+- An IPv6 /64 counts as one address, and so do all loopback addresses together.
+  So another local user can block token sign-in from the same machine by sending
+  wrong tokens; a fresh link still signs in. The address is the one the server sees:
+  `X-Forwarded-For` counts only from a proxy named in `FORWARDED_ALLOW_IPS`, so
+  behind a proxy that is not named there all clients share one limit.
+- The log cannot be flooded by this: per address and window it takes one record
+  of a `429` and 10 of requests from another origin (which use up no sign-in). Per
+  window it takes in all at most 100 refused sign-ins, and at most 20 requests from
+  another origin, counted apart so that they cannot keep a wrong token out of the
+  log. The counts are held in memory.
+
+**The two WebSockets** (`/topology/stream`, `/api/tv5/ws`) never read the cookie.
+They need `Authorization: Bearer`, or a single-use ticket that lasts 30 seconds,
+from `POST /api/stream-ticket`; `?token=` is not accepted. The token must hold
+`read`. Before accepting, the server checks `Host`, and `Origin` where one is
+sent: it must have the host and port of `Host`, or name a host listed with
+`--allowed-host` (then any port). A socket is closed when its session is signed
+out or ended, or its issued token stops being active.
+
+**What this does not protect against**
+
+- Whoever can read `.serve-token`, or has an unused link, or has both the cookie
+  and the page key, has that access. Script that runs in the dashboard's own
+  origin can use the session, although it cannot read the cookie; the
+  Content-Security-Policy limits which scripts run there.
+- **A time limit does not close a stream that is already open.** It goes on
+  until sign-out, `--end-sessions`, revocation of an issued token, a restart or a
+  disconnect. If you think a session was copied, run `--end-sessions`.
+- A stream that a script opened with the server token, without a session, is
+  closed by neither sign-out nor `--end-sessions`.
+- Over plain HTTP, tokens, tickets, page keys and cookies can be read on the
+  network. Use TLS for any non-loopback bind.
+- The sign-in limit covers `POST /api/session` only. A wrong token sent to any
+  other route is answered `401` with no limit and no record, so the limit does not
+  protect a weak token. Keep a pinned `NOVAFABRIC_SERVE_TOKEN` long and random.
+- A time limit, a restart and `--end-sessions` write no sign-out record. An audit
+  log that cannot be written stops neither sign-in nor sign-out; the server's log
+  says that the record was lost.
 
 ### What a capsule stores: model responses (changed in v0.109.0)
 

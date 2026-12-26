@@ -159,7 +159,7 @@ def test_capture_then_verify(operators: ModuleType, tmp_path: Path) -> None:
     store: dict[str, Any] = {}
     capture = operators.NovaCaptureOperator(
         task_id="run", command=[sys.executable, "-c", "print('ok')"],
-        capsule_root=str(tmp_path), nova_executable=nova,
+        capsule_root=str(tmp_path), nova_executable=nova, durable_capsule_root=True,
     )
     capture.execute({"ti": _TaskInstance("run", store)})
     verify = operators.NovaVerifyOperator(
@@ -178,7 +178,8 @@ def test_capture_then_verify(operators: ModuleType, tmp_path: Path) -> None:
 
 def _capture_and_verify(
     operators: ModuleType, root: Path, monkeypatch: pytest.MonkeyPatch,
-    exit_code: int, *, require_archived: bool = False, **capture: Any,
+    exit_code: int, *, require_archived: bool = False, declared: object = True,
+    **capture: Any,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Capture (stubbed), then verify with the structure check stubbed ``VALID``."""
     capsule = root / "01MAHV03GR9WB4G9YZR1YXFRFF"
@@ -191,7 +192,8 @@ def _capture_and_verify(
     monkeypatch.setattr(evidence, "check", lambda *a, **k: evidence.VALID)
     store: dict[str, Any] = {}
     op = operators.NovaCaptureOperator(
-        task_id="run", command=["x"], capsule_root=str(root), **capture
+        task_id="run", command=["x"], capsule_root=str(root),
+        durable_capsule_root=declared, **capture,
     )
     if exit_code:
         with pytest.raises(operators.WorkloadFailedError):
@@ -204,6 +206,20 @@ def _capture_and_verify(
     )
     result = verify.execute({"ti": _TaskInstance("check", store)})
     return store[operators.XCOM_KEY], result
+
+
+@pytest.mark.parametrize("declared", [False, None, "False", "yes"])
+def test_only_an_explicitly_declared_capsule_root_is_archived(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, declared: object,
+) -> None:
+    # Capture and the default check go on; only the gate that asks for it fails.
+    reference, result = _capture_and_verify(
+        operators, tmp_path, monkeypatch, 0, declared=declared)
+    assert (reference["archive"], reference["capsule_digest"]) == ("UNKNOWN", None)
+    assert (result["state"], result["archive"]) == (evidence.VALID, "UNKNOWN")
+    with pytest.raises(operators.EvidenceGateError, match="archive UNKNOWN"):
+        _capture_and_verify(
+            operators, tmp_path, monkeypatch, 0, declared=declared, require_archived=True)
 
 
 @pytest.mark.parametrize(
@@ -410,7 +426,7 @@ def test_an_interrupted_task_ends_the_agent_and_keeps_its_capsule(
     pid_file = tmp_path / "pid"
     op = operators.NovaCaptureOperator(
         task_id="run", command=_agent(pid_file), capsule_root=str(root),
-        receipt_root=str(receipt_root), nova_executable=nova,
+        receipt_root=str(receipt_root), nova_executable=nova, durable_capsule_root=True,
     )
     store: dict[str, Any] = {}
     if how == "timeout":

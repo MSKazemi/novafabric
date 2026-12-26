@@ -40,6 +40,12 @@ def _mounts(
     monkeypatch.setattr(archive, "_MOUNTS", table)
 
 
+def _bind(tmp_path: Path, source: str) -> None:
+    """Add a bind mount of the directory *source* of a disk onto the capsule root."""
+    with archive._MOUNTS.open("a", encoding="utf-8") as table:
+        table.write(f"9 1 8:9 {source} {tmp_path} rw shared:1 - ext4 src rw\n")
+
+
 def _capsule(root: Path) -> Path:
     capsule = root / "attempt" / RUN_ID
     (capsule / "outputs").mkdir(parents=True)
@@ -49,7 +55,7 @@ def _capsule(root: Path) -> Path:
 
 
 def _reference(capsule: Path, root: Path) -> dict[str, object]:
-    state, digest = archive.persist(str(capsule), str(root))
+    state, digest = archive.persist(str(capsule), str(root), durable_root=True)
     return {"capsule_dir": str(capsule), "archive": state, "capsule_digest": digest}
 
 
@@ -69,7 +75,8 @@ def test_storage_failure_at_capture_reads_unknown(
         raise OSError("no space left on device")
 
     monkeypatch.setattr(archive.os, "fsync", full_disk)
-    assert archive.persist(str(capsule), str(tmp_path)) == (archive.UNKNOWN, None)
+    assert archive.persist(str(capsule), str(tmp_path), durable_root=True) == (
+        archive.UNKNOWN, None)
 
 
 def test_nothing_to_persist_reads_unknown(tmp_path: Path) -> None:
@@ -77,7 +84,7 @@ def test_nothing_to_persist_reads_unknown(tmp_path: Path) -> None:
     root.mkdir()
     outside = _capsule(tmp_path / "elsewhere")
     for path in (str(root / "gone"), str(outside), str(root), ""):
-        assert archive.persist(path, str(root)) == (archive.UNKNOWN, None)
+        assert archive.persist(path, str(root), durable_root=True) == (archive.UNKNOWN, None)
 
 
 @pytest.mark.parametrize("damage", ["edited", "partial", "lost", "link", "wrong_root"])
@@ -123,6 +130,13 @@ def test_storage_lost_with_the_machine_is_never_archived(
 ) -> None:
     capsule = _capsule(tmp_path)
     _mounts(monkeypatch, tmp_path, "/", "ext4", str(tmp_path), kind)
+    assert archive.persist(str(capsule), str(tmp_path), durable_root=True) == (
+        archive.UNKNOWN, None)
+
+
+def test_a_disk_nobody_declared_durable_is_never_archived(tmp_path: Path) -> None:
+    # A cloud instance disk looks like any other disk from inside the worker.
+    capsule = _capsule(tmp_path)
     assert archive.persist(str(capsule), str(tmp_path)) == (archive.UNKNOWN, None)
 
 
@@ -149,7 +163,8 @@ def test_a_kubernetes_empty_dir_on_disk_is_never_archived(
         monkeypatch, tmp_path, "/", "overlay", str(tmp_path), "ext4",
         sources={str(tmp_path): source},
     )
-    assert archive.persist(str(capsule), str(tmp_path)) == (archive.UNKNOWN, None)
+    assert archive.persist(str(capsule), str(tmp_path), durable_root=True) == (
+        archive.UNKNOWN, None)
     assert "emptyDir" in caplog.text and "1b2c3d" not in caplog.text
 
 
@@ -165,7 +180,7 @@ def test_another_volume_on_the_same_kind_of_disk_is_archived(
         monkeypatch, tmp_path, "/", "overlay", str(tmp_path), "ext4",
         sources={str(tmp_path): source},
     )
-    assert archive.persist(str(capsule), str(tmp_path))[0] == archive.ARCHIVED
+    assert archive.persist(str(capsule), str(tmp_path), durable_root=True)[0] == archive.ARCHIVED
 
 
 def test_with_a_list_only_a_listed_file_system_is_archived(
@@ -174,9 +189,13 @@ def test_with_a_list_only_a_listed_file_system_is_archived(
     capsule = _capsule(tmp_path)
     shared = ("nfs4", "ceph")
     # An instance disk looks like any other ext4; only the list can leave it out.
-    assert archive.persist(str(capsule), str(tmp_path), shared) == (archive.UNKNOWN, None)
+    assert archive.persist(str(capsule), str(tmp_path), shared, durable_root=True) == (
+        archive.UNKNOWN, None)
     _mounts(monkeypatch, tmp_path, "/", "ext4", str(tmp_path), "nfs4")
-    assert archive.persist(str(capsule), str(tmp_path), shared)[0] == archive.ARCHIVED
+    state, _ = archive.persist(
+        str(capsule), str(tmp_path), shared, durable_root=True
+    )
+    assert state == archive.ARCHIVED
 
 
 @pytest.mark.parametrize(
@@ -190,7 +209,8 @@ def test_a_list_never_makes_lost_storage_archived(
         monkeypatch, tmp_path, "/", "ext4", str(tmp_path), kind,
         sources={str(tmp_path): source},
     )
-    assert archive.persist(str(capsule), str(tmp_path), (kind,)) == (archive.UNKNOWN, None)
+    assert archive.persist(str(capsule), str(tmp_path), (kind,), durable_root=True) == (
+        archive.UNKNOWN, None)
 
 
 def test_with_a_list_an_unknown_file_system_is_not_archived(
@@ -198,7 +218,35 @@ def test_with_a_list_an_unknown_file_system_is_not_archived(
 ) -> None:
     monkeypatch.setattr(archive, "_MOUNTS", tmp_path / "none")
     capsule = _capsule(tmp_path)
-    assert archive.persist(str(capsule), str(tmp_path), ("nfs4",)) == (archive.UNKNOWN, None)
+    assert archive.persist(str(capsule), str(tmp_path), ("nfs4",), durable_root=True) == (
+        archive.UNKNOWN, None)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "/var/lib/kubelet/pods/u1/volumes/kubernetes.io~empty-dir/capsules",
+        "/pods/u1/volumes/kubernetes.io~empty-dir/capsules",  # kubelet on its own disk
+        "/var/lib/kubelet/pods/u1/volumes/kubernetes.io~empty-dir/capsules/sub",
+    ],
+)
+def test_a_kubernetes_empty_dir_is_never_archived_even_when_declared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    capsule = _capsule(tmp_path)
+    _mounts(monkeypatch, tmp_path, "/", "ext4")
+    _bind(tmp_path, source)
+    assert archive.persist(str(capsule), str(tmp_path), durable_root=True) == (
+        archive.UNKNOWN, None)
+
+
+def test_a_declared_kubernetes_persistent_volume_is_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capsule(tmp_path)
+    _mounts(monkeypatch, tmp_path, "/", "ext4")
+    _bind(tmp_path, "/var/lib/kubelet/pods/u1/volumes/kubernetes.io~csi/pvc-1/mount")
+    assert archive.persist(str(capsule), str(tmp_path), durable_root=True)[0] == archive.ARCHIVED
 
 
 def test_the_innermost_and_last_mount_decides(
@@ -209,16 +257,18 @@ def test_the_innermost_and_last_mount_decides(
     escaped = str(root).replace(" ", "\\040")
     durable = ("/", "overlay", escaped, "tmpfs", escaped, "nfs4", f"{escaped}-2", "tmpfs")
     _mounts(monkeypatch, tmp_path, *durable)
-    assert archive.persist(str(capsule), str(root))[0] == archive.ARCHIVED
+    assert archive.persist(str(capsule), str(root), durable_root=True)[0] == archive.ARCHIVED
     _mounts(monkeypatch, tmp_path, "/", "ext4", escaped, "tmpfs")
-    assert archive.persist(str(capsule), str(root))[0] == archive.UNKNOWN
+    assert archive.persist(str(capsule), str(root), durable_root=True)[0] == archive.UNKNOWN
 
 
 def test_without_a_mount_table_the_file_system_is_not_judged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(archive, "_MOUNTS", tmp_path / "none")
-    assert archive.persist(str(_capsule(tmp_path)), str(tmp_path))[0] == archive.ARCHIVED
+    capsule = str(_capsule(tmp_path))
+    assert archive.persist(capsule, str(tmp_path), durable_root=True)[0] == archive.ARCHIVED
+    assert archive.persist(capsule, str(tmp_path)) == (archive.UNKNOWN, None)
 
 
 def _meeting_nova(tmp_path: Path) -> str:
@@ -270,7 +320,8 @@ def test_two_tries_of_one_task_write_the_archive_at_the_same_time(
         outcome = evidence.capture([str(meet), str(number)], str(root), attempt, nova=nova)
         assert (outcome.exit_code, outcome.evidence) == (0, evidence.CAPTURED)
         assert outcome.capsule_dir is not None
-        return (outcome, *archive.persist(outcome.capsule_dir, str(root)))
+        persisted = archive.persist(outcome.capsule_dir, str(root), durable_root=True)
+        return (outcome, *persisted)
 
     with ThreadPoolExecutor(2) as pool:
         tries = list(pool.map(one_try, [1, 2]))

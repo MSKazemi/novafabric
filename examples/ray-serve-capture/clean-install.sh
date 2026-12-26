@@ -9,7 +9,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 
 uv build -q --wheel --out-dir "$work/dist" "$here/../.."
 uv venv -q --python 3.12 "$work/venv"
-uv pip install -q --python "$work/venv/bin/python" "$work"/dist/*.whl "ray[serve]==2.61.0"
+uv pip install -q --python "$work/venv/bin/python" "$work"/dist/*.whl -r "$here/requirements.txt"
 cp -r "$here" "$work/demo"  # away from the checkout, so only the wheel can be imported
 cd "$work"
 

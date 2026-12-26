@@ -14,6 +14,9 @@ from typing import Any
 
 import pytest
 
+# One xdist worker, so the module-scoped demo run happens once and not once per worker.
+pytestmark = pytest.mark.xdist_group("example-mlflow-demo")
+
 REPO = Path(__file__).resolve().parent.parent
 
 

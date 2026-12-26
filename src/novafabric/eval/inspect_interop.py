@@ -63,6 +63,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric._decode_error import without_document
 from novafabric._json_depth import NestingTooDeepError, check_nesting
 from novafabric._skipped_lines import count_skipped_lines
@@ -534,8 +535,12 @@ def _read_import_record(capsule_dir: Path) -> dict[str, Any]:
     if not record_path.is_file():
         return _read_eval_ledger(capsule_dir)
     try:
-        loaded = json.loads(record_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        loaded = json.loads(
+            read_capsule_text(
+                capsule_dir, IMPORT_RECORD_PATH.as_posix(), operation="reading an import record"
+            )
+        )
+    except (json.JSONDecodeError, UnicodeDecodeError, CapsuleEntryError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
 

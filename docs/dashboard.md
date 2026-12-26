@@ -25,7 +25,7 @@ The limit is 30 seconds for the health check the Admin tab's `nova doctor` butto
 
 **With the keyboard and a screen reader** *(works today)*: a failed connection is announced and is also the description of the **Session token** field; **Connect** keeps the focus while it waits and after a failure, so Enter tries again. The result of `nova doctor` is announced in one sentence (`Diagnostics finished: 8 of 9 checks ok. Failed: opa_binary.`); when nothing failed, the focus stays on the button. Each **Copy** is announced, also when the same command is copied twice. This is checked through the roles and live regions the browser exposes, not with a screen reader.
 
-The panel offers two **copy-only** commands: `nova doctor` (run without a flag it runs no check and only prints a hint naming the `--check-*` flags, so add one, for example `nova doctor --check-extras`) and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
+The panel offers two **copy-only** commands: `nova doctor --troubleshoot` (offline and read-only: it says what is known, what is not, and the next step) and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
 
 The support bundle uses an allowlisted, redacted file set, but **inspect its contents (including optional logs) before choosing to share it**. The dashboard never shares it automatically. A support bundle is troubleshooting material, not a Run Capsule, Evidence Bundle, verification result, or guarantee that every possible secret has been removed.
 
@@ -40,7 +40,7 @@ This guidance works locally and needs no additional server endpoint, cloud accou
 | Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open; marked stale while the server is unreachable and read again when it is back | the same, and the `nova server flush-jwks-cache` command to copy |
 | "Not available here" notices (`lib/capabilities.ts`) | `GET /api/doctor`, shared by every panel that needs it | only the `extras` list, in memory, re-read after 30 seconds when the window regains focus | names the extra to install. It reads no check result |
 | Command registry | never for these two commands | nothing | `nova doctor` is listed with the Ops tab as its panel; `nova support-bundle` is **CLI-only** |
-| CLI `nova doctor` | does not contact the dashboard server | nothing | runs only the checks you name with `--check-*` flags ([CLI reference](cli-reference.md#nova-doctor---check-extras---check-storage---check-scheduler---check-tokens---check-server---check-cves)) |
+| CLI `nova doctor` | does not contact the dashboard server | nothing | runs only what you name: `--troubleshoot` or the `--check-*` flags ([CLI reference](cli-reference.md#nova-doctor---check-extras---check-storage---check-scheduler---check-tokens---check-server---check-cves)) |
 | CLI `nova support-bundle` *(experimental)* | does not contact the dashboard server | writes one local `.tar.gz` | allowlisted, redacted files; its `doctor.json` is the storage report of `nova doctor --check-storage`, not the dashboard's list of checks |
 
 No health result is written to browser storage, and there is no shared health-check store: the
@@ -237,7 +237,7 @@ has an **Open** button that opens that run by its ID, as a new history entry. Ba
 focus to the button, or to the *Recent Activity* heading when a refresh no longer lists the run.
 A row without a usable run ID has no button, and **View all** still opens the whole list.
 Unknown values fall back to the default rather than rendering a state the UI cannot show. Switching to another tab drops these keys,
-except that the investigation links below carry `run` and `event` into the Lineage view
+except that the investigation links below carry the run to the Lineage, Evidence and Diff views
 ([Shared investigation context](#shared-investigation-context-the-same-run-in-runs-evidence-and-lineage-experimental--issue-255)).
 A filter change never closes the open run or moves its selected event. When the filtered list does not hold that
 run, a line above the run says that the filter hides it. When only a part of the filtered list is loaded, the line
@@ -329,6 +329,29 @@ says so and sends no read.
 
 The address holds the view: `?tab=runs&sub=sessions&session=<id>&turn=<n>`. Covered by
 `tests/unit/sessions-screen.test.tsx` and `tests/e2e/dashboard-sessions.spec.ts`.
+
+### Drift view *(experimental)*
+
+**Diff → Check for drift** (or "Diff › Drift" in the command palette) is for one question: did behaviour
+change between runs, and what changed? **The server computes no drift.** The view reads one thing, the
+drift alerts the server has recorded, and writes the rest as `nova drift` lines to copy and run on a
+machine that holds the capsules.
+
+- **Recorded drift alerts** (`GET /api/alerts/recent`, the newest 200 alerts): the metric, output or
+  behaviour drift, the time and how delivery went. An alert holds no size of the change and no run id.
+  Only `nova drift detect` records one, when its result is over the threshold **and** an alert endpoint
+  (`NOVA_ALERTS_*`) is set where the command runs, in an audit or events log this server reads. **An empty
+  list does not mean that nothing drifted**, and the view says so. A server without an endpoint, older
+  alerts that were not read, a failed read and a refused one are each said.
+- **Two runs:** `nova drift collect --emit fingerprint` and `nova drift fingerprint` measure the change;
+  `nova drift collect --emit root-cause` and `nova drift root-cause` list what changed between the inputs of
+  the two runs, as a correlation and not a cause. Run A and run B of the comparison fill the two fields.
+- **Two periods:** `nova drift collect --emit detect` and `nova drift detect`, for one metric.
+- **Low scores:** `nova drift collect --emit silent-failure` and `nova drift silent-failure` list the runs
+  that reported success with a score under your threshold.
+
+No threshold has a default. A line can be copied only when every value in it is filled in. The address is
+`?tab=diff&sub=drift`. Covered by `tests/unit/drift-screen.test.tsx` and `tests/e2e/dashboard-drift.spec.ts`.
 
 ### Filter bar *(experimental — ADR-0232 D1/D3, ADR-0233)*
 
@@ -1101,6 +1124,14 @@ per-check verification list above, labelled **Evidence (verification)** in these
 **Lineage** view. Moving between them keeps the same run selected, and the same event when one
 is selected.
 
+- **From an open run to its evidence.** Below the run's header, **Evidence of this run** opens
+  the Evidence view with the run ID filled in ([Evidence of a run](#evidence-of-a-run-experimental),
+  `?tab=evidence&run=<id>`). Nothing is checked until you press **Check this run**.
+- **From an open run to a comparison.** **Compare with another run** opens the Diff tab with the
+  run as run A (`?tab=diff&run_a=<id>`). You choose run B.
+- **Back returns to where you were.** Both links add a history entry, so Back returns to the
+  run, the view and the event you left. Neither screen shows one event, so their address does
+  not carry it.
 - **From Runs to Lineage.** Below the run's header, **Lineage graph** opens the Lineage tab scoped
   to that run's node (`?tab=lineage&run=<id>&lineage_focus=run:<id>`), keeping the event.
 - **From Lineage back.** When the Lineage tab's URL names a run, a bar at the top shows it and
@@ -1112,7 +1143,8 @@ is selected.
   `token` key is dropped from it. **Enter** follows a link. **Ctrl/⌘-click** or *Open in new tab*
   opens it in a new tab, which reads the token from this browser's storage. The current view
   is marked as the current page for screen readers. A plain click stays in the app and, like
-  a tab switch, replaces the URL instead of adding a history entry.
+  a tab switch, replaces the URL instead of adding a history entry, except where this page
+  says that Back returns.
 - **A run ID in a link is a claim, not a fact.** It names which run to open. Only the server
   decides whether that run exists and whether you may see it. The inspector says which case
   you hit:
@@ -1131,10 +1163,11 @@ is selected.
   (verification).
 
 Read-only: this uses `GET /api/runs/{id}` and `GET /api/lineage/edges`, which the views already
-call, and adds no backend route, schema or CLI change. Not in this slice: links from Diff,
-Registry, Risk, Storage or Spine, which still use their own `run_id` keys; a compare-run
-context. A tab switch still replaces the URL, as before, so it adds no history entry; the one
-exception is a jump from an alert's triage panel (below), which Back undoes.
+call, and adds no backend route, schema or CLI change. Not in this slice: links from
+Registry, Risk, Storage or Spine, which still use their own `run_id` keys. A tab switch still
+replaces the URL, as before, so it adds no history entry, and it does not take the run along;
+the exceptions are the two links from an open run above and a jump from an alert's triage
+panel (below), which Back undoes.
 
 ### When the metadata rebuild is offered
 
@@ -1271,9 +1304,12 @@ apart from the one alert action described below — (a dialog: focus moves into 
 three questions without leaving the page, and for an incident it also shows the record:
 - **Which run?** For an incident, the runs its `run_ids` name. Each is loaded with
   `GET /api/runs/{id}` (at most 5; the rest are listed by id) and shows its status, creation
-  time and capsule directory, with an **Open run** link to the Runs tab (a normal link:
-  **Back** returns to the incident). With two or more runs, a link opens the first two in
-  **Diff**. When the server refuses or cannot find a run, the panel shows the HTTP status and
+  time and capsule directory, with an **Open run** link to the Runs tab and, when its capsule
+  is on disk, an **Open Integrity checks** link to that run's verification view (nothing is
+  verified until you press **Verify** there). A run that was refused, not found or not yet
+  loaded gets no Integrity link. These are normal links: **Back** returns to the Incidents tab
+  and reopens the same incident's panel (`?tab=incidents&incident=<id>`). With two or more
+  runs, a link opens the first two in **Diff**. When the server refuses or cannot find a run, the panel shows the HTTP status and
   the server's message and fills nothing in. For a seal alert, the panel shows the **capsule
   that failed** (its directory and seal capsule id) and, separately, the run that capsule's own
   `capsule.yaml` *claims* — badged **not verified** (see below), never loaded as the alert's
@@ -1586,6 +1622,12 @@ Stop with `Ctrl+C`. The session token is **not** rotated per start: it persists 
 `$NOVAFABRIC_HOME/.serve-token` (or is pinned with `NOVAFABRIC_SERVE_TOKEN`) so the same
 token is accepted after a restart. Browser sessions are not kept, from a link or from a pasted token: paste the token
 again, or open a new link (`nova serve --new-link`). Delete the file to rotate it (`serve/auth.py`).
+
+**Compressed dashboard files (experimental).** `nova serve` sends the dashboard's own `.js` and `.css`
+files gzip-compressed to a browser that accepts it; on the built files this is under a third of the
+size. A request for a range of a file is answered from the file as it is. Nothing else is compressed,
+and no `/api` answer: compressed beside text that somebody else wrote, a captured secret shows through
+in the length of the answer. Leave compression off for `/api` in a proxy in front of the server.
 
 ### Topology view modes
 
@@ -2041,6 +2083,25 @@ the server's release, contract and build SHA, the compatibility verdict, the cap
 flag-dependent capability that is not enabled with the flag that enables it, and the CLI fallback
 (`nova --version` on the server host).
 
+Each value on that panel has one source. The dashboard's values are fixed when the bundle is built; the
+server's are read from `GET /api/version` of the server you are connected to.
+
+| About field | Source | CLI or API equivalent |
+|---|---|---|
+| Dashboard: release | `version` in `pyproject.toml` at build time; "unknown" when the build could not read it | none: it is the release the bundle was built from, not the one installed on the server |
+| Dashboard: API contract | `DASHBOARD_API_CONTRACT` compiled into the bundle; a test keeps it equal to the server's in the same source tree | `info.x-nova-api-contract` in `api/openapi-dashboard.yaml` |
+| Dashboard: frontend build digest | sha256 over the build inputs, computed at build time (below) | none |
+| Server: release | `version`, from the installed package's metadata | `nova --version` on the server host |
+| Server: API contract | `api_contract` | `GET /api/version`; no `nova` command prints it |
+| Server: build | `build_sha`; left out when the build records none, and for a source checkout's commit (`build_sha_source` is `git`), which is not a release build | `nova --version` on the server host, which says which of the two it is |
+| Compatibility | the dashboard's comparison of the contract and capabilities above | none |
+| Served here, Not served, Not reported, Not enabled | `capabilities` and `flag_dependent`, read off the server's mounted routes, compared with the names this bundle knows | `GET /api/version` |
+
+The panel shows no Run Capsule schema version, topology protocol or other artifact version. Those that
+the server reports are in the `identity` block of `GET /api/version`
+([API reference](api-reference.md#the-identity-block-of-get-apiversion)). The `0.1.0` in
+`ui/dashboard/package.json` is the version of a private, unpublished npm package and is shown nowhere.
+
 The dashboard line also shows the **frontend build digest** *(experimental)*. It shows the first 12
 hex digits; hovering shows the full value. The digest is a sha256 over the inputs the bundle was built
 from: `src/`, `public/`, `astro.config.mjs`, `scripts/ajv-standalone.mjs`, `package.json`,
@@ -2155,7 +2216,9 @@ A short list, for completeness — the dashboard is not strictly a subset:
 
   **A route with no classification is denied to everyone**, including the server token and a caller that sends no credential. That is deliberate: a forgotten classification then breaks a feature loudly instead of disclosing evidence quietly. A CI guard fails on the first unclassified route, so you should never meet this in a release.
 
-  **Not yet:** roles assigned through `POST /api/admin/roles` are *not* read back as scopes — that surface is now `admin`-gated, which is what closes the cross-mode escalation, but per-request consultation of `role_assignments` arrives with tenant scoping (ADR-0229). WebSocket subscriptions (`/api/tv5/ws`, `/topology/stream`) still check host and token only, not scope.
+  **Not yet:** roles assigned through `POST /api/admin/roles` are *not* read back as scopes — that surface is now `admin`-gated, which is what closes the cross-mode escalation, but per-request consultation of `role_assignments` arrives with tenant scoping (ADR-0229).
+
+  The two WebSockets (`/api/tv5/ws`, `/topology/stream`) are not in the scope table, which lists HTTP routes. Each checks for itself before it accepts a connection: the host, the `Origin` a browser sends, and a token that holds `read` or more (the server token, or an issued one), sent in the header or through a [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks).
 
 - **Tenancy posture** *(experimental, ADR-0229).* Authorization says what a credential may do; tenancy says whose data it may see. The stores behind the `nova serve` and `nova server` routes do not share a tenancy model:
 
@@ -2168,7 +2231,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
   Because stores are unsafe — including the runs index behind `/api/runs` — **multi-tenant mode is refused rather than served**. Setting `NOVAFABRIC_SERVE_TENANCY=multi` makes `nova serve` exit before binding a socket, naming every blocking store and why (a direct `create_app()` call raises the same message):
 
   ```
-  NOVAFABRIC_SERVE_TENANCY=multi was requested, but 73 store(s) behind the serve
+  NOVAFABRIC_SERVE_TENANCY=multi was requested, but 74 store(s) behind the serve
   and server routes cannot answer a tenant-scoped question:
     - annotation_queues: no tenant field, so
       /api/console/read/annotate-queue-list would span every tenant
@@ -2210,11 +2273,11 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - `action` — e.g. `register_asset`, `eval_asset`, `promote_asset`, `forensic_replay`, `redact`, `export_evidence`
 - `args` — the action-specific arguments (no secrets — the YAML body of `register_asset` is recorded only as a length, not the content)
 - `cli_equivalent` — the `nova …` command a human could re-run; empty when there is none, as for issuing or revoking a dashboard token. Since v0.124.0 each value in it is quoted for a shell. Records written by v0.122.0 and earlier releases are not rewritten and keep their line as it was
-- `actor_token_fp` — the acting subject. On action records it is a fingerprint of the credential: for the server token, 12 hex characters of a domain-separated SHA-256 (stable, and never a prefix of the token); for an issued token, the start of its listed fingerprint. On `authz.denied` records it is `local` for the server token, the issued token's fingerprint, or `anonymous`. Never the token itself, nor any part of it. Records written before this fix carried the token's first 8 characters; rotate the serve token if those records left the machine
+- `actor_token_fp` — the acting subject. On action records it is a fingerprint of the credential: for the server token, 12 hex characters of a domain-separated SHA-256 (stable, and never a prefix of the token); for an issued token, the start of its listed fingerprint. On `authz.denied` records it is `local` for the server token, the issued token's fingerprint, or `anonymous`; on `session.refused` records it is `anonymous`. Never the token itself, nor any part of it. Records written before this fix carried the token's first 8 characters; rotate the serve token if those records left the machine
 - `result` — `ok`, `error`, or `denied`
 - `error` — present only on failures
 
-An authorization failure is itself an audited event: a **403** appends an `authz.denied` record with top-level `required_scope`, `held_scope` and `resource` (ADR-0231 D4 — a SIEM rule that has to reach into a free-form payload to find them breaks the next time that payload changes). A **401** appends nothing — a 401 is usually a stale browser tab, and recording the credential that produced it would put the bearer token back in a log that v0.98.0 took it out of.
+An authorization failure is itself an audited event: a **403** appends an `authz.denied` record with top-level `required_scope`, `held_scope` and `resource` (ADR-0231 D4 — a SIEM rule that has to reach into a free-form payload to find them breaks the next time that payload changes). A **401** appends nothing — a 401 is usually a stale browser tab, and recording the credential that produced it would put the bearer token back in a log that v0.98.0 took it out of. The exception is a [refused sign-in](#what-is-recorded), recorded without anything that was presented.
 
 Records also carry, since ADR-0231:
 
@@ -2242,6 +2305,7 @@ These calls write a record, for an attempt that is refused or fails too.
 | Assets | `register_asset`, `eval_asset`, `approve_asset`, `promote_asset`, `rollback_asset`, `unregister_asset` |
 | Runs | `forensic_replay`, `dry_run_replay`, `semantic_replay`, `exact_replay`, `redact`, `score_submit`, `capsule_delete` (also `_refused`, `_failed`) |
 | Other exports | `export_evidence`, `export_system_card`, `evidence_cart_export`, and `export_<kind>` for the other Compliance exports |
+| Dashboard sign-in *(experimental)* | `session.sign_in` (`args.method` is `link` or `token`), `session.sign_out`, `session.refused` (result `denied`) |
 | Administration | `issue_token`, `revoke_token`, `issue_topology_credential`, `revoke_topology_credential`, `assign_role`, `revoke_role`, `dashboard_apply`, `view_save`, `view_delete`, `incident_open`, `incident_transition`, `erasure_request`, `seal_bypass` |
 
 A refused Compliance export or saved view records the HTTP status in place of the refusal's text, which can quote the request. A viewer token that cannot be revoked at sign-out is recorded as `revoke_topology_credential` with the result `error`.
@@ -2256,7 +2320,7 @@ These attempts are not recorded, on purpose:
 
 - **Revoking a token or a role** (`revoke_token`, `revoke_role`) goes ahead without the check, so that access can be taken away while the log is broken.
 - **Issuing a token or a viewer credential** (`issue_token`, `issue_topology_credential`) hands nothing out when the record cannot be written: the answer is `503` and the token is withdrawn.
-- **Signing out** ends the session whether or not the revoked viewer tokens can be recorded.
+- **Signing in and out** goes ahead whether or not it can be recorded; the server log names a lost record. That includes the viewer tokens a sign-out revokes.
 - **Deleting a run** answers `500` with `audit_append_failed` when the capsule was deleted and its record was not written. The text also names the stores that may still hold the run.
 
 A seal bypass is recorded in the seal's own chained log before it takes effect; a failed dashboard record of it is only logged by the server.
@@ -2265,8 +2329,10 @@ Not written to this log:
 
 - **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain.
 - **Reading and checking** (queries, verify, validate, compare, cost, knowledge graph searches, the audit report) stores nothing. A refused policy check is recorded as `authz.denied`.
-- **Signing in** and the short-lived stream and download tickets. Signing out records each viewer token it revokes.
+- **The short-lived stream and download tickets**, a sign-out that was refused, and a session that ends by a time limit, a restart or `nova serve --end-sessions`.
 - **OTLP ingest** is a collector's traffic, not a dashboard action. Trace ingest is recorded only when the server is set to store content.
+
+**Refused sign-ins are limited.** After 10 within 60 seconds from one address, `POST /api/session` answers `429` with `Retry-After`; a fresh link still signs in. To keep callers without a credential from filling the log, it takes at most one `429` record per address in that window, 100 refused sign-ins in all and, counted apart, 20 requests from another origin. All loopback addresses count as one address, so another local user can block token sign-in from the same machine; a link still works. Details: [Dashboard sign-in](../SECURITY.md#dashboard-sign-in-in-nova-serve).
 
 The records name what a call was about by identifiers and paths. They hold no key material, no knowledge graph names and no list of policy subjects, only how many; `export_evidence` records the path of its signing key.
 
@@ -3315,12 +3381,15 @@ exports as:
 ## Parity classification (ADR-0200; shipped v0.64.0)
 
 `ui/dashboard/src/components/dashboard/commands/commandParity.json` classifies **every**
-`nova` CLI command as `real-panel` (a wired dashboard panel exists — claim is
-machine-verified against the API client and serve routes), `builder-only`
+`nova` CLI command as `real-panel` (a wired dashboard panel exists), `builder-only`
 (copy-only Commands-tab builder), or `cli-only` with a mandatory reason
 (process lifecycle, destructive filesystem operation, CI-oriented).
 `tests/serve/test_command_parity_classification.py` fails CI when a new CLI
-command lands unclassified — parity can no longer regress silently. Destructive
+command lands unclassified — parity can no longer regress silently. For every `real-panel` command
+`tests/serve/command_parity_screens.json` names the file that draws the panel and the code in it that
+does the command's job, and `tests/serve/test_command_parity_screens.py` fails when the claimed tab
+no longer draws that file, the code is gone or the claimed route is not called. It reads source text:
+that the named code does what the command does is for the reviewer. Destructive
 operations staying `cli-only` *with a recorded reason* is the intended honest
 end-state, not a gap.
 

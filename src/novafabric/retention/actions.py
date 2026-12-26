@@ -33,12 +33,13 @@ import logging
 import os
 import sqlite3
 from collections.abc import Callable, Iterable
-from contextlib import nullcontext, suppress
+from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from novafabric._capsule_fs import CapsuleRootChangedError
 from novafabric._safe_path import atomic_write_bytes, safe_child
 from novafabric._storage_full import caused_by_full_volume
 from novafabric.audit import AuditEventType, AuditLog, audit_room
@@ -49,6 +50,7 @@ from novafabric.pii.dek import (
     ErasureReceipt,
     active_erasure_holds,
 )
+from novafabric.pii.erasure_audit import read_erasure_note, record_pending_erasures
 from novafabric.retention.binding_holds import BINDING_HOLD_PREFIX
 from novafabric.retention.derived import (
     RunIdDirs,
@@ -154,6 +156,28 @@ def _may_have_acted(record: RetentionActionRecord) -> bool:
     )
 
 
+#: ``reason`` of a purge skipped because its directory was not the one checked.
+RUN_CHANGED_SKIPPED = "run_changed: the capsule directory changed while it was checked"
+
+
+class _PurgeHold(ExitStack):
+    """The hold on the directory a purge checks, until the purge moves it."""
+
+    #: ``(st_dev, st_ino)`` of the held directory; ``None`` when nothing is held.
+    identity: tuple[int, int] | None = None
+
+    def take(self, decision: PlannedDecision) -> None:
+        """Hold the directory *decision* would purge, when a real one is there."""
+        path = decision.item.path
+        if (
+            decision.action is RetentionAction.PURGE
+            and path is not None
+            and path.is_dir()
+            and not os.path.islink(path)  # refused, and never held: it is not followed
+        ):
+            self.identity = self.enter_context(capsule_delete.held_for_delete(path))
+
+
 class SweepExecutor:
     """Applies a sweep plan one item at a time, bounded and fail-safe (D6).
 
@@ -242,6 +266,10 @@ class SweepExecutor:
         self.key_copies_left: list[str] = []
         #: After :meth:`execute`: the notes of a destroyed key that say nothing usable.
         self.unusable_notes: list[str] = []
+        #: After :meth:`execute`: erasures by command, route or queue that this one put on
+        #: record, and those that it could not.
+        self.recorded_erasures = 0
+        self.erasures_left = 0
         #: What each retained capsule of the inventory carries, for the preview.
         self._retained_by_subject: dict[str, set[str]] | None = None
         self._purged = False
@@ -337,6 +365,7 @@ class SweepExecutor:
         self.key_text_left = []
         self.key_copies_left = []
         self.unusable_notes = []
+        self.recorded_erasures = self.erasures_left = 0
         self._named_receipts = None
         self._covered_this_pass = {}
         self._keys_gone_now = set()
@@ -542,6 +571,24 @@ class SweepExecutor:
                 return self._record(decision, SweepOutcome.SKIPPED, reason=refusal)
             return self._record(decision, SweepOutcome.DRY_RUN)
 
+        try:
+            with _PurgeHold() as hold:
+                hold.take(decision)  # before the first check of the directory
+                return self._check_and_apply(decision, hold)
+        except CapsuleRootChangedError as exc:
+            log.warning("retention: %s changed, skipping: %s", decision.item.item_id, exc)
+            return self._record(decision, SweepOutcome.SKIPPED, reason=RUN_CHANGED_SKIPPED)
+        except OSError as exc:
+            # Letting go looks at the held directory again, which one that may be searched
+            # but not read refuses. It is this item's error, not the sweep's.
+            log.warning("retention: cannot check %s: %s", decision.item.item_id, exc)
+            return self._record(
+                decision, SweepOutcome.ERROR, reason=f"delete_check_failed: {exc}"
+            )
+
+    def _check_and_apply(
+        self, decision: PlannedDecision, hold: _PurgeHold
+    ) -> RetentionActionRecord:
         # D4 at apply time: the plan's hold snapshot may be stale.
         try:
             held = self._hold_check(decision)
@@ -567,8 +614,10 @@ class SweepExecutor:
                 if decision.action is RetentionAction.EXPIRE_METADATA:
                     return self._apply_expire(decision)
                 if decision.action is RetentionAction.PURGE:
-                    return self._apply_purge(decision)
+                    return self._apply_purge(decision, hold)
                 return self._apply_crypto_shred(decision)
+        except CapsuleRootChangedError:
+            raise  # not a backend error: _dispatch records it
         except Exception as exc:  # noqa: BLE001 — fail-safe sweep (D6)
             self.storage_full = self.storage_full or caused_by_full_volume(exc)
             log.warning(
@@ -594,6 +643,9 @@ class SweepExecutor:
         path = decision.item.path
         if decision.action is not RetentionAction.PURGE or path is None or not path.is_dir():
             return None
+        if os.path.islink(path):  # linked since the plan, which never lists one
+            self._refused += 1
+            return "linked capsule directory (not followed)"
         try:
             # Seals are left to the planner and _apply_purge, which make the same check
             # and keep the digest; here only this run's --include-sealed opts in.
@@ -696,7 +748,13 @@ class SweepExecutor:
             raise
         return self._record(decision, SweepOutcome.APPLIED)
 
-    def _apply_purge(self, decision: PlannedDecision) -> RetentionActionRecord:
+    def _apply_purge(
+        self, decision: PlannedDecision, hold: _PurgeHold | None = None
+    ) -> RetentionActionRecord:
+        if hold is None:
+            with _PurgeHold() as own:
+                own.take(decision)
+                return self._apply_purge(decision, own)
         path = decision.item.path
         if path is None or not path.is_dir():
             return self._record(
@@ -705,6 +763,9 @@ class SweepExecutor:
                 reason="already_absent",
                 not_erased=not_erased(),
             )
+        identity = hold.identity
+        if identity is None:  # there now, and not there to be held and checked
+            return self._record(decision, SweepOutcome.SKIPPED, reason=RUN_CHANGED_SKIPPED)
         seal_digest: str | None = None
         # Re-checked here, not trusted from the plan: a seal may have been added since.
         if is_sealed(path):
@@ -717,6 +778,7 @@ class SweepExecutor:
         graph = graph_entry(path)  # before the delete moves it
         known = self._known_run_ids()
         left: list[str] = []  # local stores that keep rows of the run
+        hold.close()  # the last look at the held directory: the delete must move that one
         # The other delete paths' core: moved aside first, and a failure to drop the
         # rows puts the capsule back for the next sweep.
         outcome = capsule_delete.execute_delete(
@@ -729,6 +791,7 @@ class SweepExecutor:
                 external=self._external,
             ),
             reap=False,  # no index connection here: it could erase another capsule
+            identity=identity,
         )
         self._purged = True
         self._gone.append(decision)  # the external stores are cleared per group
@@ -1236,20 +1299,31 @@ class SweepExecutor:
         return found
 
     def _record_earlier_shreds(self) -> None:
-        """Put on record the keys that earlier sweeps destroyed without saying so.
+        """Put on record the keys that earlier sweeps and erasures destroyed without saying so.
 
         Such a sweep was cut off, or could not write the receipt or the audit entry. The
         plan is not asked: the capsule may be locked or gone by now, the key is gone anyway.
+        So was an erasure by command, route or queue that still has its note.
         """
         store, audit = self._dek_store, self._audit_log
-        rows = store.unrecorded_erasures() if store is not None else []
-        if not rows or audit is None:
+        if store is None or audit is None:
+            return
+        self.recorded_erasures, self.erasures_left = record_pending_erasures(store, audit)
+        rows = store.unrecorded_erasures()
+        if not rows:
             return
         on_record = {
             (entry.get("details") or {}).get("record_id")
             for entry in audit.select([AuditEventType.RETENTION_ACTION])
         }
         for record_id, receipt_json, record_json in rows:
+            note = read_erasure_note(record_json)
+            if note is not None and note.record_id == record_id:
+                try:  # an entry that could not be written stays; this one never can be
+                    ErasureReceipt.model_validate_json(receipt_json)
+                except ValueError:
+                    self.unusable_notes.append(str(record_id))
+                continue
             try:
                 record = RetentionActionRecord.model_validate_json(record_json)
                 receipt = ErasureReceipt.model_validate_json(receipt_json)

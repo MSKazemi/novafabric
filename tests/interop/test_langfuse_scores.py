@@ -109,6 +109,9 @@ def test_maps_both_shapes_and_keeps_no_free_text(tmp_path: Path) -> None:
         ({"observationId": "obs-unbound"}, "subject_not_bound"),
         ({"traceId": ..., "observationId": ..., "sessionId": "x"}, "unsupported_target"),
         ({"datasetRunId": "x"}, "unsupported_target"),
+        # A record that names its target twice is not resolved to either.
+        ({"subject": {"kind": "trace", "id": "tr-1"}}, "ambiguous_target"),
+        ({"traceId": ..., "observationId": ..., "subject": "tr-1"}, "ambiguous_target"),
         ({"traceId": ..., "observationId": ...}, "no_target"),
         ({"name": "other"}, "evaluator_not_bound"),
         ({"source": "API"}, "evaluator_not_bound"),

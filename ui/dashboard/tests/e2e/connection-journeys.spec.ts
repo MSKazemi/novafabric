@@ -155,9 +155,9 @@ for (const width of WIDTHS) {
           await expectReadable(page, theme, `${name} at ${cell}`);
           await keepPictures(page, testInfo, `${picture}-${width}-${theme}`);
 
-          const copy = help(page).getByRole('button', { name: 'Copy nova doctor', exact: true });
-          await tabTo(page, copy, `${name}: Copy nova doctor`, { max: 1 });
-          await copyTwice(page, copy, 'nova doctor');
+          const copy = help(page).getByRole('button', { name: 'Copy nova doctor --troubleshoot', exact: true });
+          await tabTo(page, copy, `${name}: Copy nova doctor --troubleshoot`, { max: 1 });
+          await copyTwice(page, copy, 'nova doctor --troubleshoot');
 
           server.mode = 'up';
           await tabTo(page, connect, `${name}: back to Connect`, { back: true, max: 1 });
@@ -187,9 +187,9 @@ for (const width of WIDTHS) {
       await expect(page.getByText('Diagnostics finished: 1 of 2 checks ok. Failed: opa_binary.')).toBeAttached();
       await keepPictures(page, testInfo, `failed-check-${width}-${theme}`);
 
-      const copy = help(page).getByRole('button', { name: 'Copy nova doctor', exact: true });
-      await tabTo(page, copy, 'help: Copy nova doctor', { max: 1 });
-      await copyTwice(page, copy, 'nova doctor');
+      const copy = help(page).getByRole('button', { name: 'Copy nova doctor --troubleshoot', exact: true });
+      await tabTo(page, copy, 'help: Copy nova doctor --troubleshoot', { max: 1 });
+      await copyTwice(page, copy, 'nova doctor --troubleshoot');
       await page.keyboard.press('Escape');
       await expect(trigger).toBeFocused();
 

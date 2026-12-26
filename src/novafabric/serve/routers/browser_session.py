@@ -6,6 +6,10 @@ key that must accompany it. ``DELETE /api/session`` ends the session and clears
 the cookie; it needs that key. Both routes need the same proof of a same-origin
 page as any cookie request.
 
+An address with too many refused sign-ins gets 429 and ``Retry-After``. A token is
+then not looked at, so that a right guess is not told apart from a wrong one. A link
+ticket still is: it cannot be guessed, so a fresh link always signs in.
+
 A router, not inline routes: ``serve/app.py``'s inline-route count is frozen.
 """
 
@@ -24,10 +28,15 @@ from novafabric.serve.browser_session import (
     SessionRefusedError,
     cookie_name,
     from_own_page,
+    record_refused_sign_in,
     session_cookie,
 )
+from novafabric.serve.documented_refusals import documented_refusals
+from novafabric.serve.sign_in_limit import source_of
 
 _NO_STORE = {"Cache-Control": "private, no-store"}
+_NOT_OWN_PAGE = "not a same-origin dashboard request"
+_TOO_MANY = "too many refused sign-ins from this address"
 
 
 class SessionRequest(BaseModel):
@@ -54,7 +63,7 @@ class SessionClosedResponse(BaseModel):
 
 def _require_own_page(request: Request) -> None:
     if not from_own_page(request.headers):
-        raise HTTPException(status_code=403, detail="not a same-origin dashboard request")
+        raise HTTPException(status_code=403, detail=_NOT_OWN_PAGE)
 
 
 def _is_https(request: Request) -> bool:
@@ -65,11 +74,21 @@ def _is_https(request: Request) -> bool:
 def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
     """Build the session router."""
     router = APIRouter(tags=["session"])
+    guard = sessions.sign_in_guard
+
+    def too_many(source: str, method: str, wait: int) -> HTTPException:
+        if guard.refused_over_limit(source):
+            record_refused_sign_in(method, _TOO_MANY)
+        return HTTPException(
+            status_code=429,
+            detail=f"{_TOO_MANY}; try again later",
+            headers={"Retry-After": str(wait)},
+        )
 
     @router.post(
         SESSION_PATH,
         operation_id="dashboardOpenSession",
-        responses={200: {"model": SessionResponse}},
+        responses={200: {"model": SessionResponse}, **documented_refusals(429)},
         response_model=None,
     )
     async def open_session(
@@ -78,15 +97,28 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
         authorization: str | None = Header(default=None),
     ) -> JSONResponse:
         """Exchange a link ticket, or a Bearer token, for the session cookie."""
-        _require_own_page(request)
+        source = source_of(request.client.host if request.client else None)
+        token = extract_bearer(authorization)
+        method = "link" if token is None else "token"
+        if not from_own_page(request.headers):
+            if guard.refused_foreign(source):
+                record_refused_sign_in(method, _NOT_OWN_PAGE)
+            raise HTTPException(status_code=403, detail=_NOT_OWN_PAGE)
+        # No await from here to the count, so requests in flight cannot pass the limit.
+        wait = guard.retry_after(source)
+        if wait and method == "token":
+            raise too_many(source, method, wait)
         try:
-            token = extract_bearer(authorization)
             if token is None:
                 token = sessions.redeem_link_ticket(body.ticket or "")
             session_id, page_key = sessions.open(
-                token, page_key=request.headers[SESSION_HEADER]
+                token, page_key=request.headers[SESSION_HEADER], method=method
             )
         except SessionRefusedError as exc:
+            if wait:
+                raise too_many(source, method, wait) from None
+            if guard.refused(source):
+                record_refused_sign_in(method, str(exc))
             raise HTTPException(status_code=401, detail=str(exc)) from None
         opened = SessionResponse(expires_in=int(SESSION_TTL_S), page_key=page_key)
         response = JSONResponse(content=opened.model_dump(), headers=_NO_STORE)

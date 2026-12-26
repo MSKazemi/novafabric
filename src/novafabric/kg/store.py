@@ -1168,10 +1168,16 @@ class KGStore:
     def get_audit(self) -> dict[str, Any]:
         """Return a KG health audit summary.
 
-        Checks for:
-        - Total node and edge counts per table
-        - Orphaned edges (edges whose source/target node no longer exists)
+        Reports:
+        - Node counts per node table
+        - Edge counts per relationship table
         - Edges with zero call_count (data anomaly)
+
+        A store built before USES_SERVER and ATTRIBUTED_TOOL existed, opened
+        read-only, has no such table and is counted as having none of them.
+
+        Edges without an end node are not counted: Kuzu keeps a node while an
+        edge uses it, so the store cannot hold one.
         """
         try:
             audit: dict[str, Any] = {"store_health": "ok", "db_path": str(self.db_path)}
@@ -1184,19 +1190,23 @@ class KGStore:
                 count = int(res.get_next()[0])
                 audit[f"node_{label.lower()}_count"] = count
 
-            # Edge counts per rel table
-            for rel in ("CALLS", "USES_TOOL", "ROUTES_TO", "SERVED_BY"):
-                res = self._conn.execute(f"MATCH ()-[e:{rel}]->() RETURN count(e)")
-                count = int(res.get_next()[0])
-                audit[f"edge_{rel.lower()}_count"] = count
-
-            # Zero call_count edges (anomalous)
+            # Edges per rel table, and those with zero call_count (anomalous).
+            # Only the two later tables may be absent; a missing older one is damage.
+            present = {
+                str(row[0])
+                for row in self._rows("CALL show_tables() WHERE type = 'REL' RETURN name")
+            }
             zero_cc: dict[str, int] = {}
-            for rel in ("CALLS", "USES_TOOL", "ROUTES_TO", "SERVED_BY"):
-                res = self._conn.execute(
-                    f"MATCH ()-[e:{rel}]->() WHERE e.call_count = 0 RETURN count(e)"
-                )
-                zero_cc[rel] = int(res.get_next()[0])
+            for rel in (
+                "CALLS", "USES_TOOL", "ROUTES_TO", "SERVED_BY",
+                "USES_SERVER", "ATTRIBUTED_TOOL",
+            ):
+                if rel in ("USES_SERVER", "ATTRIBUTED_TOOL") and rel not in present:
+                    audit[f"edge_{rel.lower()}_count"] = zero_cc[rel] = 0
+                    continue
+                match = f"MATCH ()-[e:{rel}]->() "
+                audit[f"edge_{rel.lower()}_count"] = self._count(match + "RETURN count(e)")
+                zero_cc[rel] = self._count(match + "WHERE e.call_count = 0 RETURN count(e)")
             audit["zero_call_count_edges"] = zero_cc
             audit["issues"] = [
                 f"{rel}: {cnt} zero-call-count edges"

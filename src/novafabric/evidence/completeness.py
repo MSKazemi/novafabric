@@ -153,8 +153,8 @@ class CoverageReport(BaseModel):
         default_factory=list,
         description=(
             "What this capture could not record, whatever the streams hold: the limits of "
-            "an import, or model and tool calls when no hook was active. Empty means "
-            "nothing is stated, not that nothing was missed"
+            "an import, or model and tool calls when no hook was active or the capture "
+            "may have a gap. Empty means nothing is stated, not that nothing was missed"
         ),
     )
     streams: list[StreamCoverage]
@@ -411,18 +411,20 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         )
     not_captured = list(_NOT_CAPTURED_BY_OTEL_IMPORT) if capture_mode == "otel-import" else []
     wire_capture = metadata.get("wire_capture")
+    gap = None
     if isinstance(wire_capture, str) and wire_capture in _NO_ACTIVE_HOOKS:
-        hooks = (
-            "no capture hook is known to have been active "
-            f"(metadata.wire_capture: {wire_capture})"
-        )
+        gap = "no capture hook is known to have been active"
+    elif wire_capture == "scoped-truncated":
+        gap = "the capture may have a gap"
+    if gap:
+        gap = f"{gap} (metadata.wire_capture: {wire_capture})"
         recorded = any(
             s.observed for s in streams if s.stream in ("model-calls.jsonl", "tool-calls.jsonl")
         )
         not_captured.append(
-            f"model and tool calls: calls were recorded, but {hooks}, so others may be missing"
+            f"model and tool calls: calls were recorded, but {gap}, so others may be missing"
             if recorded
-            else f"model and tool calls: {hooks}, so an empty stream does not mean "
+            else f"model and tool calls: {gap}, so an empty stream does not mean "
             "that no call was made"
         )
     return CoverageReport(

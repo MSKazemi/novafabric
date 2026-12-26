@@ -6,7 +6,9 @@ so that tools that read that format can check NovaFabric's signature.
 
 > **Status: experimental.** Library API only; there is no CLI command. The format is an individual
 > IETF Internet-Draft: it is not endorsed by the IETF, it can change, and this page tracks revision
-> 04 only. A NovaFabric receipt has **not** been checked with a third-party verifier yet.
+> 04 only. On 2026-12-26, on main at `32371c5cee6`, `scripts/acta_independent_verify.py` with
+> `@veritasacta/verify` 0.11.1 accepted the receipt and refused a changed payload, signature, `kid`
+> and another key ([the verifier is by the draft's author](#checking-with-another-verifier)).
 
 ## Use
 
@@ -81,10 +83,10 @@ a disposable machine; it needs Node 18 or later.
 uv run python scripts/acta_independent_verify.py
 ```
 
-No result of this script is published yet, so the status above stands. That release describes itself
-as following revision 03 of the draft, with some checks from the revision 04 text; a pass would show
-that it accepts the signature and envelope, not that it knows the `novafabric:evidence-bundle` type
-or compared the receipt with the bundle.
+The status note above gives the result of a run. That release describes itself as following
+revision 03 of the draft, with some checks from the revision 04 text; a pass shows that it accepts
+the signature and envelope, not that it knows the `novafabric:evidence-bundle` type or compared the
+receipt with the bundle.
 
 ## Not covered
 

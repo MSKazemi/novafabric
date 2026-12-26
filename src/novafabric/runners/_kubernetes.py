@@ -255,11 +255,11 @@ class KubernetesRunner:
             return "kubectl get job returned JSON that is not an object"
         return doc
 
-    def _workload_end(self, job_name: str, namespace: str) -> tuple[int, str | None]:
+    def _workload_end(self, job_name: str, namespace: str) -> tuple[int, str | None] | None:
         """``(exit code, what killed it)`` of a failed Job's workload container.
 
-        ``(1, None)`` when the pod cannot say (evicted, deleted, lookup failed):
-        the run failed either way.
+        ``None`` when no pod can say (deleted, replaced, lookup failed): the run
+        failed, but how the workload ended is not known.
         """
         try:
             done = subprocess.run(
@@ -273,14 +273,19 @@ class KubernetesRunner:
                         continue
                     end = container["state"]["terminated"]
                     code = end["exitCode"]
-                    if type(code) is not int or code == 0:
+                    # "ContainerStatusUnknown" carries a made-up 137 from the kubelet.
+                    if type(code) is not int or code == 0 or (
+                        end.get("reason") == "ContainerStatusUnknown"
+                    ):
                         continue
                     if end.get("reason") == "OOMKilled":
                         return code, "OOMKilled"
+                    if pod["status"].get("reason") == "Evicted":
+                        return code, "Evicted"
                     return code, f"signal {end['signal']}" if end.get("signal") else None
         except Exception:  # noqa: BLE001 — the exit code must not cost the result
             _log.warning("kubernetes runner: could not read the exit code of job %s", job_name)
-        return 1, None
+        return None
 
     def _delete_job(self, job_name: str, namespace: str) -> dict[str, Any]:
         """``kubectl delete job`` (background propagation removes its pod); the outcome."""
@@ -593,7 +598,9 @@ class KubernetesRunner:
                 capture_output=True, timeout=10,
             )
             if pods.returncode == 0 and pods.stdout.strip():
-                name, _, image_id = pods.stdout.decode().strip().partition("\t")
+                # errors="replace": a garbled reply must not cost the capsule.
+                reply = pods.stdout.decode(errors="replace")
+                name, _, image_id = reply.strip().partition("\t")
                 pod_name = name.strip() or None
                 if pod_name:
                     image_resolution = parse_kubernetes_image_id(image_id)
@@ -654,6 +661,9 @@ class KubernetesRunner:
                 f"{sync_error}\n"
             ).encode()
 
+        # The Job only says it failed; its pod says how, so ask before deleting it.
+        end = self._workload_end(job_name, namespace) if failed else None
+
         # 6. Best-effort cleanup of the Job (and its Pod).
         deleted = self._delete_job(job_name, namespace)
 
@@ -685,8 +695,9 @@ class KubernetesRunner:
             b"[novafabric] WARNING: wire-level capture did not run. The "
             b"Kubernetes runner does not inject the hook loader into the pod, so "
             b"model-calls.jsonl and tool-calls.jsonl will be empty regardless of "
-            b"what the workload did. stdout, exit code and the environment lock "
-            b"are still captured. See ADR-0272.\n"
+            b"what the workload did. The container log and the exit code are still "
+            b"recorded; env.lock describes the machine that ran nova, not the pod. "
+            b"See ADR-0272.\n"
         )
 
         if gone_polls >= _JOB_GONE_POLLS:
@@ -722,8 +733,18 @@ class KubernetesRunner:
             )
 
         exit_code, killed_by = 0, None
-        if not succeeded:  # the Job only says it failed; the pod says how
-            exit_code, killed_by = self._workload_end(job_name, namespace)
+        if failed:
+            if end is None:
+                return RunnerJobResult(
+                    exit_code=1, runner_status="unknown",
+                    stdout=stdout_bytes, stderr=stderr_bytes,
+                    runner_error=(
+                        f"job {job_name} failed and no pod says how the workload ended; "
+                        "exit code 1 is a placeholder"
+                    ),
+                    runner_metadata=runner_metadata,
+                )
+            exit_code, killed_by = end
         return RunnerJobResult(
             exit_code=exit_code, runner_status="killed" if killed_by else "completed",
             runner_error=(
