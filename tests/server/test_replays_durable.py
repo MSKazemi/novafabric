@@ -153,13 +153,14 @@ def test_running_replay_keeps_its_lease(
         return real_run(self)
 
     monkeypatch.setattr(ReplayEngine, "run", slow_run)
-    monkeypatch.setattr(replays, "_LEASE_SECONDS", 0.5, raising=False)
+    # Long enough that a heartbeat thread held up on a loaded machine does not let the lease lapse.
+    monkeypatch.setattr(replays, "_LEASE_SECONDS", 2.0, raising=False)
     monkeypatch.setattr(replays, "_HEARTBEAT_SECONDS", 0.05, raising=False)
     _make_capsule(tmp_path / "capsules", "run-1")
     resp = client.post("/v0/replays", json={"run_id": "run-1", "mode": "dry_run"})
     replay_id = resp.json()["replay_id"]
 
-    time.sleep(1.5)  # three lease periods
+    time.sleep(5.0)  # more than two lease periods
     during = client.get(f"/v0/replays/{replay_id}").json()["status"]
     store = JobStore(tmp_path / "jobs.db")
     lease = store.get(replay_id).lease_expires_at

@@ -16,8 +16,9 @@ longer forwards the submitting shell's environment (ADR-0270).
 A security and correctness minor release with many behaviour changes; **read the upgrade notes before you
 upgrade.** More checks refuse empty, damaged or unfinished input, legal holds and WORM locks stop more than
 deletes, more secrets are masked, the server limits and records more, and the dashboard shows more of what the
-commands show. It also contains what was prepared as 0.123.0, which was never tagged or published, so read that
-section too. See [the release note](docs/releases/v0.124.0.md).
+commands show. See [the release note](docs/releases/v0.124.0.md).
+
+It also contains what was prepared as 0.123.0, which was never tagged or published, so read that section too.
 
 ### Added
 
