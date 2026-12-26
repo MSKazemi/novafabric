@@ -2,7 +2,7 @@
 section: Security
 ---
 
-- **A few more forms of a secret are masked** (ruleset `v26`, experimental). In support bundles,
+- **A few more forms of a secret are masked** (ruleset `v27`, experimental). In support bundles,
   `nova serve` records and SIEM exports: the rest of an `sk-` key split by apostrophes when `:` or
   `=` follows it or more apostrophes stand in it, and a quoted value that starts with the other
   quote (`token="'…"`), when four characters follow that quote with no space, quote or one of

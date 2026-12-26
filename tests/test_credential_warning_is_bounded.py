@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -56,15 +57,18 @@ def scanned(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 @pytest.mark.parametrize(
     "fields",
     [
-        {"description": "word " * 400_000},
-        {"tags": [f"value-{n}" for n in range(200_000)]},
-        {"tags": {f"key-{n}": "" for n in range(200_000)}},
-        {"tags": {"k" * 2_000_000: "x"}},
+        # Built in the test: a value here is held by every process that collects the suite.
+        lambda: {"description": "word " * 400_000},
+        lambda: {"tags": [f"value-{n}" for n in range(200_000)]},
+        lambda: {"tags": {f"key-{n}": "" for n in range(200_000)}},
+        lambda: {"tags": {"k" * 2_000_000: "x"}},
     ],
     ids=["one-text", "many-values", "many-keys", "one-key"],
 )
-def test_the_work_does_not_grow_with_the_text(fields: dict[str, Any], scanned: list[int]) -> None:
-    message = credential_warning(fields, kept_in="it")
+def test_the_work_does_not_grow_with_the_text(
+    fields: Callable[[], dict[str, Any]], scanned: list[int]
+) -> None:
+    message = credential_warning(fields(), kept_in="it")
     # A value is looked at alone and once more behind its key.
     assert sum(scanned) <= 3 * MAX_CHECKED_CHARS
     assert len(scanned) < 10_000

@@ -7,17 +7,17 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **308 HTTP routes** and **2 WebSocket routes**: 211 in
+The `nova serve` dashboard server exposes **312 HTTP routes** and **2 WebSocket routes**: 211 in
 the generated tables, 16 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
-2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 76 in
+2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 80 in
 [Console read operations](#console-read-operations-experimental), and the 3 TV-5 HTTP routes plus both WebSockets in
 [Conditional routes](#conditional-routes-tv-5-and-websockets-experimental). That is every route
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`; `--console-read` adds
 `/api/console/read/*`. The authorization table
-classifies all 308 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 312 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -424,6 +424,17 @@ which names the file and the limit; a local server has these limits only when yo
 `inputs/` and `outputs/`, which are scanned whatever their size, so they do not bound how long a redaction
 takes. A redaction takes
 [time in proportion to the size of the run](benchmarks.md#redacting-a-run-of-tiny-values).
+
+It has a time limit (works today), on a local server and on a shared one: `600` seconds, or
+`NOVAFABRIC_REDACT_TIME_LIMIT` (`1` to `86400`, read when the server starts). At the limit the
+route answers **413**, names the limit and writes nothing, so treat the run as not redacted. It
+answers **409**, and writes nothing, when a file it reads or the run's `redaction-proof.json` was
+changed, added or removed during the scan, when the run was sealed or put on hold meanwhile, or
+when a folder under `inputs/` or `outputs/` cannot be read. It reads
+[the same files as `nova redact`](cli-reference.md#nova-redact-capsule); no other file of the run
+is scanned. The writes after the scan are made file by
+file: if they stop part way (a full disk, a folder that cannot be written), it answers **500**, the
+run may be partly redacted and has no new redaction proof.
 
 ### Request body size (works today)
 
@@ -934,9 +945,10 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 
 ### Checks on uploaded files (experimental)
 
-*Status: **experimental**, under the same flag, `--console-read`.* Ten commands that read a document you hold
-answer for an uploaded copy of it. No run is named and no store of the server is read. The dashboard has no form
-for them yet: call the route.
+*Status: **experimental**, under the same flag, `--console-read`.* Fourteen commands that read a document you hold
+answer for an uploaded copy of it. Ten name no run and read no store of the server. Four check the document against
+one run of the server's capsule directory, which `run_id` names. The dashboard has no form for them yet: call the
+route.
 
 | Method | Path | Scope | Files (most bytes) and other parameters | The same as |
 |---|---|---|---|---|
@@ -950,9 +962,13 @@ for them yet: call the route.
 | `POST` | `/api/console/read/replay-equivalence-check` | `read` | `baseline`, `replay` (64 KiB together, at most 1,000 calls each); optional `mode`, `tolerance`, `rule`, `commutable`, `idempotent` | `nova replay-equivalence check` |
 | `POST` | `/api/console/read/insurance-sla-verify` | `read` | `sla` (64 KiB); `observed`; optional `evidence_ref` | `nova insurance sla verify --json` |
 | `POST` | `/api/console/read/insurance-coverage-check` | `read` | `exclusions`, `facts` (64 KiB each); `event_kind` | `nova insurance coverage check --json` |
+| `POST` | `/api/console/read/assure-baseline-verify` | `read` | `pin` (64 KiB); `run_id` | `nova assure-baseline verify` |
+| `POST` | `/api/console/read/eval-suite-chain-verify` | `read` | `document` (1 MiB); `run_id` | `nova eval suite-chain verify --capsule --json`, without `--root` |
+| `POST` | `/api/console/read/safety-case-verify` | `read` | `case` (1 MiB, at most 1,000 nodes and 10,000 references); `run_id` | `nova safety-case verify --json` |
+| `POST` | `/api/console/read/evidence-runai-verify` | `read` | `statement`, `workloads`, `audit` (1 MiB each, at most 5,000 records in an export); `public_key` (PEM text, 4 KiB); optional `run_id` | `nova evidence runai verify --json`, without `--bundle` |
 
 The body is `application/json`. Each file parameter is the **base64 of the file's bytes**; there is no multipart, no
-archive and no `Content-Encoding` (**415**), and no parameter names a file, a URL, a run or a private key. The answer
+archive and no `Content-Encoding` (**415**), and no parameter names a file, a URL or a private key. The answer
 has the shape of a console read, and `result` is what the command prints; the two insurance results have no
 `capsule_path`.
 
@@ -982,6 +998,22 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 - **A server card is checked from the upload only.** The server fetches no URL; validate one with the command.
 - **Two at a time**, apart from the console reads; the next is **429** with `Retry-After`. A check that takes over 10
   seconds is **504**.
+
+#### The four that also read a run
+
+- **The run is named by id.** `run_id` is resolved as for every run route: an unknown run is **404**, and a run that
+  is linked from outside the capsule directory or holds a link at its top level is **403**. A path is **422**. The
+  refusals repeat neither the id nor a path of the server. The audit record also holds the run id.
+- **Nothing is written** to the run or to a store. A run over 256 MiB, or of more than 10,000 files and folders, is
+  **413**; so is a score log over 16 MiB or a replay attestation over 1 MiB. A safety case with an id over 256
+  characters or an artifact path over 1,024 is **413** too.
+- **A match is with what you sent.** A baseline pin is not authenticated, and the `case_hash` of a safety case is an
+  unkeyed hash: neither says who wrote the file, and each answer says so in `warnings`.
+- **`eval-suite-chain-verify` re-hashes no task or scorer file.** It walks the run's scores to the suite's scorers,
+  so its verdict is `broken` or `incomplete`, never `intact`.
+- **`evidence-runai-verify` checks the signature against `public_key` only**, and names that key by the SHA-256 of
+  its raw bytes. `result.check` is `consistent`, `invalid` or `unknown`, with `reasons`. A statement that names a
+  capsule is `unknown` without `run_id`. No export is kept.
 
 ## Conditional routes: TV-5 and WebSockets (experimental)
 
@@ -1824,8 +1856,8 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/holds` | list holds; a reason over 4,000 characters is cut and says so; 413 when the ledgers are over 16 MiB together, long reasons cut. Holds of retention bindings are listed apart, in `binding_holds`, and what cannot be read in `binding_holds_unknown` (experimental) |
-| `POST` | `/api/holds` | create hold; 400 for a `reason` over 4,000 characters; audited as `hold.create` with actor `serve-api:<credential fingerprint>` |
-| `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>` |
+| `POST` | `/api/holds` | create hold; 400 for a `reason` over 4,000 characters; audited as `hold.create` with actor `serve-api:<credential fingerprint>`; 503 and no hold when the audit log takes no entry; `audit_recorded: false` when the hold was placed and its entry was lost |
+| `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>`; 503 and nothing released when the audit log takes no entry; `audit_recorded: false` when released and the entry was lost |
 
 ## Schema  (1)
 
@@ -1991,7 +2023,7 @@ API. It is not a lifecycle promise: the deprecation windows above still apply on
 `nova server` API.
 
 `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
-`MAJOR.MINOR` string (`1.9` today). `GET /api/version` reports it as `api_contract`, and the
+`MAJOR.MINOR` string (`1.10` today). `GET /api/version` reports it as `api_contract`, and the
 generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
 the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
 contract it was built for (`DASHBOARD_API_CONTRACT` in

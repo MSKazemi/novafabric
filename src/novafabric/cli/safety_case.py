@@ -20,12 +20,14 @@ from rich.console import Console
 
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._output import emit_json
 from novafabric.compliance.export.safety_case import render_safety_case
 from novafabric.safetycase.compiler import NotACapsuleError, SafetyCaseCompiler
 from novafabric.safetycase.models import SafetyCase
 from novafabric.safetycase.templates import KNOWN_TEMPLATE_IDS, TemplateError
 from novafabric.safetycase.verifier import (
     unchecked_replay_claims,
+    verification_record,
     verify_exit_code,
     verify_safety_case,
 )
@@ -177,6 +179,7 @@ def verify_cmd(
     capsule: Annotated[
         str, typer.Option("--capsule", help="Capsule directory the case was built from")
     ],
+    json_out: Annotated[bool, typer.Option("--json", help="Emit the verdict as JSON.")] = False,
 ) -> None:
     """Re-verify a safety case against its capsule: artifacts, case_hash, I1, subject.
 
@@ -198,7 +201,9 @@ def verify_cmd(
     capsule_dir = _resolve_capsule(capsule)
     case = _load_case(case_file)
     verdict = verify_safety_case(case, capsule_dir)
-    if verdict.ok:
+    if json_out:
+        emit_json(json.dumps(verification_record(verdict)))
+    elif verdict.ok:
         console.print(f"[green]✓[/green] {verdict.summary()}")
     else:
         console.print(f"[red]✗[/red] {verdict.summary()}")

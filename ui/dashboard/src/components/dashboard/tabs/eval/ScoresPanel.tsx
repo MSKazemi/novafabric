@@ -17,7 +17,7 @@ import { useUrlState } from '../../../../lib/useUrlState';
 import { parseRunParam } from '../../../../lib/investigationContext';
 import { cellText } from '../../commands/resultShape';
 import type { ResultState } from '../../commands/ResultView';
-import { HEADING, INPUT, MUTED, ReadFailed, useRead } from './reads';
+import { HEADING, INPUT, MUTED, ReadFailed, Reading, useRead } from './reads';
 
 export interface ScoreRecord {
   score_id?: string;
@@ -127,8 +127,8 @@ function Body({ outcome, scores, checks, onRetry }: {
   onRetry: () => void;
 }) {
   if (outcome === null || outcome.state === 'cancelled') return null;
-  if (outcome.state === 'loading') return <p role="status" className={MUTED}>Reading the scores…</p>;
-  if (outcome.state !== 'done') return <ReadFailed outcome={outcome} onRetry={onRetry} />;
+  if (outcome.state === 'loading') return <Reading>Reading the scores…</Reading>;
+  if (outcome.state !== 'done') return <ReadFailed what="the scores" outcome={outcome} onRetry={onRetry} />;
   const { truncated, warnings } = outcome.answer;
   const evaluators = new Set(scores.map((s) => s.evaluator_id)).size;
   return (

@@ -466,8 +466,8 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "capture/media.py:_store_blob",
         "capture/orchestrator.py:_emit_otel_genai_spans",
         "capture/orchestrator.py:_mark_content_provenance",
-        "capture/secrets.py:_scan_large_artifact",
-        "capture/secrets.py:_scan_text_bytes",
+        # The scanner's direct write; a redaction holds its writes instead (below).
+        "capture/secrets.py:_replace",
         "capture/workload_health.py:_write_handoff",
         "capture/workload_hooks.py:report_active_hooks",
         "energy/_sampler.py:_flush_locked",
@@ -482,6 +482,8 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "capsule/_unseal.py:_write_record",
         "capture/finalize.py:_write_seal_files",
         "cli/redact.py:_write_proof",
+        # The held writes of a redaction: its caller refuses a sealed capsule first.
+        "capture/_redaction_limit.py:commit",
         # only inside recorded_rewrite, at the .v0.bak names no seal lists
         "cli/migrate_schema.py:_back_up",
         "trust/ledger/_anchor.py:append_attestation_line",

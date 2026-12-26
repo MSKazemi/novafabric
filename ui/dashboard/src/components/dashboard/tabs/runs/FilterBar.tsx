@@ -7,11 +7,12 @@
  * shows the equivalent CLI. Draft text is transient (ADR-0232 D2 carve-out) —
  * only the *applied* filter and scope reach the URL.
  */
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, FILTER_DIMENSIONS, type FilterRunsResult, type FilterSuggestResult } from '../../../../lib/api';
 import { FIELD_BORDER_COLOR } from '../../../../lib/fieldClass';
 import CopyButton from '../../../ui/CopyButton';
+import Combobox from '../../../ui/Combobox';
 import SegmentedControl from '../../../ui/primitives/SegmentedControl';
 import UnusableCapsulesNotice from '../../../ui/UnusableCapsulesNotice';
 import { activeTerm, completeTerm, FILTER_SCOPES, SCOPE_LABEL, type FilterScope } from './viewState';
@@ -46,11 +47,9 @@ export default function FilterBar({
   suggest = api.suggestFilterValues,
 }: FilterBarProps) {
   const [draft, setDraft] = useState(value);
-  const [open, setOpen] = useState(false);
-  const [highlight, setHighlight] = useState(-1);
   const [suggestions, setSuggestions] = useState<FilterSuggestResult | null>(null);
   const cache = useRef(new Map<string, FilterSuggestResult>());
-  const listId = useId();
+  const inputId = useId();
   const errorId = useId();
   const hintId = useId();
 
@@ -73,63 +72,49 @@ export default function FilterBar({
     return () => { cancelled = true; };
   }, [dimension, suggest]);
 
-  const options = useMemo(() => {
+  const matching = useMemo(() => {
     if (!suggestions || !term || suggestions.dimension !== term.dimension) return [];
     const p = term.partial.toLowerCase();
-    return suggestions.values.filter(v => v.toLowerCase().startsWith(p)).slice(0, MAX_VISIBLE_SUGGESTIONS);
+    return suggestions.values.filter(v => v.toLowerCase().startsWith(p));
   }, [suggestions, term]);
+  const options = matching.slice(0, MAX_VISIBLE_SUGGESTIONS);
 
-  const showList = open && options.length > 0;
+  const partialNote = !suggestions?.truncated
+    ? null
+    : suggestions.incomplete_reasons?.length
+      ? `Partial list: ${suggestions.incomplete_reasons.join('; ')}.`
+      : `Partial list — more ${dimension} values exist; type to narrow.`;
 
-  function apply(text: string) {
-    setOpen(false);
-    setHighlight(-1);
-    onApply(text.trim());
+  // Nothing is said for a dimension whose values have not been read.
+  let announcement = '';
+  if (options.length > 0) {
+    announcement = `${options.length} ${options.length === 1 ? 'suggestion' : 'suggestions'}`;
+    if (suggestions?.truncated || matching.length > options.length) announcement += '. The list is partial.';
+  } else if (dimension && suggestions?.dimension === dimension && suggestions.values.length > 0 && term?.partial) {
+    announcement = 'No suggestions match.';
   }
 
-  function choose(v: string) {
-    setDraft(completeTerm(draft, v));
-    setHighlight(-1);
-  }
-
-  function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'ArrowDown' && options.length > 0) {
-      e.preventDefault();
-      setOpen(true);
-      setHighlight(h => (h + 1) % options.length);
-    } else if (e.key === 'ArrowUp' && options.length > 0) {
-      e.preventDefault();
-      setHighlight(h => (h <= 0 ? options.length - 1 : h - 1));
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      if (showList && highlight >= 0) choose(options[highlight]!);
-      else apply(draft);
-    } else if (e.key === 'Escape') {
-      if (showList) { e.preventDefault(); e.stopPropagation(); setOpen(false); }
-    }
-  }
+  const apply = (text: string) => onApply(text.trim());
 
   return (
     <div className="space-y-1.5" data-testid="filter-bar">
       <div className="relative">
-        <label htmlFor={`${listId}-input`} className="sr-only">Filter runs</label>
-        <input
-          id={`${listId}-input`}
-          type="text"
-          role="combobox"
-          aria-expanded={showList}
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-activedescendant={showList && highlight >= 0 ? `${listId}-opt-${highlight}` : undefined}
+        <label htmlFor={inputId} className="sr-only">Filter runs</label>
+        <Combobox
+          id={inputId}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${errorId} ${hintId}` : hintId}
           value={draft}
-          onChange={e => { setDraft(e.target.value); setOpen(true); setHighlight(-1); }}
-          onFocus={() => setOpen(true)}
-          onBlur={() => setOpen(false)}
-          onKeyDown={onKeyDown}
+          onValueChange={setDraft}
+          options={options}
+          onPick={v => setDraft(completeTerm(draft, v))}
+          onEnter={() => apply(draft)}
+          // The bar is no form: Enter is only "apply".
+          onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
+          listLabel={`Observed ${dimension} values`}
+          listNote={partialNote}
+          announcement={announcement}
           spellCheck={false}
-          autoComplete="off"
           placeholder="Filter, e.g. status:error"
           className={clsx(
             'w-full text-xs rounded border bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none',
@@ -138,37 +123,6 @@ export default function FilterBar({
               : `${FIELD_BORDER_COLOR} focus:border-[var(--color-accent)]`,
           )}
         />
-        {showList && (
-          <ul
-            id={listId}
-            role="listbox"
-            aria-label={`Observed ${dimension} values`}
-            className="absolute z-20 mt-1 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-lg text-xs font-mono max-h-56 overflow-y-auto"
-          >
-            {options.map((opt, i) => (
-              <li
-                key={opt}
-                id={`${listId}-opt-${i}`}
-                role="option"
-                aria-selected={i === highlight}
-                onMouseDown={e => { e.preventDefault(); choose(opt); }}
-                className={clsx(
-                  'px-2 py-1 cursor-pointer truncate',
-                  i === highlight ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]' : 'hover:bg-[var(--color-bg-sunken)]',
-                )}
-              >
-                {opt}
-              </li>
-            ))}
-            {suggestions?.truncated && (
-              <li role="presentation" className="px-2 py-1 text-2xs text-[var(--color-text-faint)] border-t border-[var(--color-border)]">
-                {suggestions.incomplete_reasons?.length
-                  ? `Partial list: ${suggestions.incomplete_reasons.join('; ')}.`
-                  : `Partial list — more ${dimension} values exist; type to narrow.`}
-              </li>
-            )}
-          </ul>
-        )}
         <p id={hintId} className="mt-0.5 text-2xs text-[var(--color-text-muted)]">
           Enter applies it. Example: <code className="font-mono whitespace-nowrap">status:error -model:gpt-4o</code>
         </p>

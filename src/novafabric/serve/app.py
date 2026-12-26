@@ -90,6 +90,7 @@ from novafabric.capsule._manifest_write import (
     SealedCapsuleError,
     sealed_capsule_containing,
 )
+from novafabric.capture._redaction_limit import resolve_time_limit
 from novafabric.query.cache import RunDateStore
 from novafabric.registry.runs_cache import (
     count_cached_runs,
@@ -221,6 +222,7 @@ from novafabric.serve.mutation_audit import (
     of_field,
     refusal_recorder,
     sent,
+    unrecorded,
     withdraw_unrecorded,
     write_record,
 )
@@ -1806,6 +1808,8 @@ def create_app(
         max_workers=1, thread_name_prefix="nova-sigstore-v"
     )
     sigstore_verifying: asyncio.Future[SigstoreVerificationResult] | None = None
+    # A bad NOVAFABRIC_REDACT_TIME_LIMIT stops the start, not the first redaction.
+    redact_time_limit = resolve_time_limit()
     # Capsules a redaction is running on (``POST /api/runs/{run_id}/redact``).
     _redactions_running: set[str] = set()
     _redactions_lock = threading.Lock()
@@ -4323,6 +4327,7 @@ def create_app(
             check_json_size,
             read_bundle_manifest,
         )
+        from novafabric.evidence.selection import _unique_keys  # noqa: PLC0415
 
         manifest: dict[str, Any] = {}
         dsse_statement: dict[str, Any] = {}
@@ -4367,7 +4372,7 @@ def create_app(
                     raw = _bounded_member(zf, dsse_path, _EVIDENCE_MEMBER_MAX_BYTES)
                     try:
                         check_json_size(raw)
-                        envelope_raw = _json.loads(raw)
+                        envelope_raw = _json.loads(raw, object_pairs_hook=_unique_keys)
                     except (ValueError, RecursionError):
                         envelope_raw = None  # the verdict already says unverified
                     if isinstance(envelope_raw, dict):
@@ -4378,7 +4383,7 @@ def create_app(
                         try:
                             payload = base64.b64decode(payload_b64 + "==")
                             check_json_size(payload)
-                            decoded = _json.loads(payload)
+                            decoded = _json.loads(payload, object_pairs_hook=_unique_keys)
                         except Exception:  # noqa: BLE001
                             decoded = None
                         dsse_statement = decoded if isinstance(decoded, dict) else {}
@@ -5493,24 +5498,24 @@ def create_app(
             build_console_read_router,
         )
 
-        app.include_router(
-            build_console_read_router(
-                verify_token,
-                stores=ReadStores.of_this_server(
-                    db_path,
-                    capsules=capsule_dir,
-                    kg=_server_kg_path(capsule_dir),
-                    # The gateway of the knowledge-graph routes, made further down.
-                    kg_worker=lambda: app.state.kg_worker,
-                    holds=hold_locations,
-                ),
-            )
+        read_stores = ReadStores.of_this_server(
+            db_path,
+            capsules=capsule_dir,
+            kg=_server_kg_path(capsule_dir),
+            # The gateway of the knowledge-graph routes, made further down.
+            kg_worker=lambda: app.state.kg_worker,
+            holds=hold_locations,
         )
+        app.include_router(build_console_read_router(verify_token, stores=read_stores))
         from novafabric.serve.routers.console_upload import (  # noqa: PLC0415
             build_console_upload_router,
         )
 
-        app.include_router(build_console_upload_router(verify_token, record_call=record_call))
+        app.include_router(
+            build_console_upload_router(
+                verify_token, record_call=record_call, stores=read_stores
+            )
+        )
 
     # ---------- version identity + served capabilities (issues #263/#283) ----------
     # The dashboard compares this with the API contract it was built for and
@@ -6707,9 +6712,18 @@ def create_app(
         try:
             from novafabric.capsule._manifest_write import is_sealed
             from novafabric.capsule._unseal import has_unfinished_unseal
+            from novafabric.capture._redaction_limit import (
+                ENV_TIME_LIMIT,
+                CapsuleChangedError,
+                RedactionTimeLimitError,
+                StagedRedaction,
+                UnreadableFolderError,
+                time_limit,
+            )
             from novafabric.capture.secrets import STREAMS_READ_WHOLE, SecretScannerV0
             from novafabric.cli.redact import (
                 SEALED_REFUSAL,
+                _proof_as_it_is,
                 _read_proof,
                 _run_id_for_capsule,
                 _write_proof,
@@ -6795,23 +6809,43 @@ def create_app(
         class _PriorProofUnusableError(Exception):
             """The capsule's earlier proof cannot be used; the scan did not start."""
 
+        class _WritesUnfinishedError(Exception):
+            """The writes after the scan stopped: the run may be partly redacted."""
+
         def _redact_and_write() -> dict[str, Any]:
             # A prior proof is read before the scan: if it cannot be used, nothing is
             # written, so what it recorded (unsafe_skips included) is not dropped.
             prior: dict[str, Any] = {}
+            proof_before = _proof_as_it_is(proof_path)  # taken before it is read below
             if os.path.lexists(proof_path):
                 try:
                     prior = _read_proof(proof_path)
                 except Exception as e:  # noqa: BLE001 — typer.Exit from the CLI helper
                     raise _PriorProofUnusableError(repr(e)) from e
-            scanner = SecretScannerV0(
-                capsule_dir=cdir, run_id=proof_run_id, strategy_overrides=None
-            )
-            proof = scanner.scan_and_redact()
-            # Preserve any prior unsafe_skips
-            if prior.get("unsafe_skips"):
-                proof["unsafe_skips"] = prior["unsafe_skips"]
-            _write_proof(proof_path, proof)
+            with StagedRedaction(cdir) as staged:
+                scanner = SecretScannerV0(
+                    capsule_dir=cdir,
+                    run_id=proof_run_id,
+                    strategy_overrides=None,
+                    staged=staged,
+                )
+                with time_limit(redact_time_limit):
+                    proof = scanner.scan_and_redact()
+                # The scan can be long: a hold or a writer may have come since.
+                check_rewritable(cdir, locations=hold_locations)
+                staged.check_unchanged()
+                if _proof_as_it_is(proof_path) != proof_before:
+                    raise CapsuleChangedError("the redaction proof changed during the scan")
+                if is_sealed(cdir):
+                    raise CapsuleChangedError("the capsule was sealed while it was scanned")
+                # Preserve any prior unsafe_skips
+                if prior.get("unsafe_skips"):
+                    proof["unsafe_skips"] = prior["unsafe_skips"]
+                try:
+                    staged.commit(operation="nova serve")
+                    _write_proof(proof_path, proof)
+                except Exception as e:
+                    raise _WritesUnfinishedError(type(e).__name__) from e
             return proof
 
         # The scan reads and rewrites every file of the run: one at a time per capsule,
@@ -6837,8 +6871,65 @@ def create_app(
                 status_code=409,
                 detail="a redaction of this run is already running; try again when it has ended",
             )
+
+        def _refused(reason: str) -> None:
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=nova_command("nova redact", cdir),
+                actor_token_fp=actor_fp,
+                result="error",
+                error=f"refused: {reason}",
+            )
+
         try:
             proof = await asyncio.to_thread(_redact_and_write)
+        except RedactionTimeLimitError as e:
+            _refused("time limit")
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"Not done: the redaction reached its time limit of {e.seconds} s. "
+                    "Nothing was redacted or rewritten, so treat this run as not redacted. "
+                    f"Set a larger {ENV_TIME_LIMIT} and restart the server, or run "
+                    "`nova redact --time-limit` on its machine."
+                ),
+            ) from e
+        except UnreadableFolderError as e:
+            _refused("a folder of the capsule cannot be read")
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "a folder of the run cannot be read, so nothing was redacted or "
+                    "rewritten. Make it readable on the server's machine and redact again."
+                ),
+            ) from e
+        except CapsuleChangedError as e:
+            _refused("the capsule changed during the scan")
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "the run was changed or sealed while it was scanned. "
+                    "Nothing was redacted or rewritten."
+                ),
+            ) from e
+        except _WritesUnfinishedError as e:
+            logger.warning("redact: the writes of %s did not finish (%s)", cdir.name, e)
+            _refused("the writes did not finish; the run may be partly redacted")
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    "the writes did not finish: this run may be partly redacted and has "
+                    "no new redaction proof. Treat it as not redacted, fix the cause and "
+                    "redact it again."
+                ),
+            ) from e
+        except DeleteBlockedError as e:
+            _refused(e.code)
+            text = change_refusal(e, where="POST /api/runs/{run_id}/redact")
+            raise HTTPException(
+                status_code=409, detail=f"{text} Nothing was changed."
+            ) from e
         except _PriorProofUnusableError as e:
             audit.append(
                 action="redact",
@@ -8899,10 +8990,10 @@ def create_app(
             _record_bypass_attempt(audit_args, cli_equivalent, actor_fp, error=str(exc))
             raise HTTPException(status_code=503, detail=str(exc)) from None
 
-        _record_bypass_attempt(
+        recorded = _record_bypass_attempt(
             {**audit_args, "bypass_uuid": bypass_uuid}, cli_equivalent, actor_fp
         )
-        return {
+        stored = {
             "bypass_uuid": bypass_uuid,
             "capsule_id": capsule_id,
             "authorized_by": authorized_by,
@@ -8911,28 +9002,24 @@ def create_app(
             "notification_status": notification["notification_status"],
             "notification_sent_to": notification["notification_sent_to"],
         }
+        return stored if recorded else unrecorded(stored)
 
     def _record_bypass_attempt(
         args: dict[str, Any], cli_equivalent: str, actor_fp: str, error: str | None = None
-    ) -> None:
-        """Dashboard-audit one bypass attempt; a failure here is logged, not raised.
+    ) -> bool:
+        """Dashboard-audit one bypass attempt; False when the record was not written.
 
         The chained ``seal.bypass.create`` entry (written by ``put_bypass``, fail
         closed) is the control; this record is the dashboard's own trail.
         """
-        try:
-            audit.append(
-                action="seal_bypass",
-                args=args,
-                cli_equivalent=cli_equivalent,
-                actor_token_fp=actor_fp,
-                result="error" if error else "ok",
-                error=error,
-            )
-        except OSError as exc:
-            logger.warning(
-                "dashboard audit append failed for seal_bypass: %s", type(exc).__name__
-            )
+        return write_record(
+            action="seal_bypass",
+            args=args,
+            cli_equivalent=cli_equivalent,
+            actor_token_fp=actor_fp,
+            result="error" if error else "ok",
+            error=error,
+        )
 
     @app.get("/api/seal/log/verify", dependencies=[Depends(verify_token)])
     async def seal_log_verify_endpoint(
@@ -12573,7 +12660,10 @@ def create_app(
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
         try:
-            from novafabric.compliance.export.prov_json import export_prov_json  # noqa: PLC0415
+            from novafabric.compliance.export.prov_json import (  # noqa: PLC0415
+                LineageLineRefusedError,
+                export_prov_json,
+            )
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -12590,6 +12680,14 @@ def create_app(
                 "skipped_lines": sum(count_skipped_lines(cap_dir, "lineage.jsonl").values()),
                 "note": "W3C PROV-JSON lineage export",
             }
+        except LineageLineRefusedError as exc:
+            # The message is ours: a line number and a field name, no path.
+            raise HTTPException(
+                status_code=422,
+                detail=client_error_text(
+                    exc, where="POST /api/lineage/export-prov", message=str(exc)
+                ),
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,

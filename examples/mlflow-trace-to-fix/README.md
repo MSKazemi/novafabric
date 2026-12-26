@@ -16,10 +16,13 @@ The exit code is 0 only if every check in step 5 holds, for both bugs.
 ## What it does
 
 1. **Record.** `nova capture` runs [`agent.py`](agent.py), which refunds an order a second time. The
-   sealed capsule is linked to an MLflow run with `link_run`.
-2. **Find.** A reviewer marked a trace of that run wrong. Its `mlflow.sourceRun` names the run, and the
-   run's tag names the capsule. `check_link` compares the capsule and the tag with the saved link
-   receipt, and `score_receipt` keeps the verdict next to the capsule digest.
+   sealed capsule is linked to an MLflow run with `link_run`, and the link receipt is saved as
+   `link-receipt.json`. The capsule of a correct run, linked to another MLflow run, is in the same
+   store.
+2. **Find.** A reviewer marked a trace of the failing run wrong. Its `mlflow.sourceRun` names the run,
+   and the run's tag names the capsule. `check_link` compares the capsule and the tag with the link
+   receipt, and `score_receipt` keeps the verdict next to the capsule digest, in
+   `score-receipt.json`.
 3. **Before.** `nova replay --mode mocked` runs the old code. The order comes from the recording, and
    the failure happens again.
 4. **After.** [`agent_fixed.py`](agent_fixed.py) takes the place of `agent.py` and the same capsule is
@@ -46,6 +49,11 @@ the agent pays the customer all the same. The replay raises the recorded error a
 class, so code that catches it by name takes another path.
 
 If the recorded run already meets the expectation, there is no failure to fix and the check fails.
+
+**The provenance grade.** The verdict in `score-receipt.json`, and under `trace.provenance` in the
+report, has the grade `imported_unverified`: MLflow reported it, and NovaFabric did not check that it
+is right or who gave it. The grade is about the verdict. That the trace belongs to the capsule rests
+on the run's tag and the link receipt, neither of which is signed.
 
 Two traces lead nowhere, and the report says so. A trace without an MLflow run has no capsule. A
 capsule imported from a trace has no program to start, so `nova replay` refuses it.

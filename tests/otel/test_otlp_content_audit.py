@@ -365,6 +365,20 @@ def test_an_audit_append_failure_is_logged_not_raised(
     assert any(CONTENT_STORED_ACTION in r.getMessage() for r in caplog.records)
 
 
+def test_a_log_that_is_a_link_is_logged_not_raised(
+    audit_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    (tmp_path / "elsewhere.jsonl").touch()
+    audit_file.symlink_to(tmp_path / "elsewhere.jsonl")
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    result = ingest_otlp_json(_payload())
+    with caplog.at_level(logging.WARNING):
+        assert record_content_stored(result, capsule_id="x", actor_token_fp="ab12") is None
+    assert any(CONTENT_STORED_ACTION in r.getMessage() for r in caplog.records)
+    assert (tmp_path / "elsewhere.jsonl").read_text() == ""
+
+
 # ── the start-up warning ────────────────────────────────────────────────────
 
 

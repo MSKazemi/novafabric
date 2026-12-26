@@ -118,7 +118,7 @@ def record_content_stored(
             extra={"sealed": bool(finalized is not None and finalized.sealed)},
             resource=f"capsule:{capsule_id}",
         )
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001 — whatever it is, the data is written
         _log.warning(
             "dashboard audit append failed for %s: %s",
             CONTENT_STORED_ACTION,

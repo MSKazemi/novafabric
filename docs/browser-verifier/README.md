@@ -67,6 +67,11 @@ v0.122.0 and earlier check this in neither). The page reads only the block-style
 NovaFabric writes: for one with comments, flow or block-scalar values, tags or merge keys it
 answers NOT VERIFIED.
 
+Both verifiers fail a bundle in which a JSON object they read names a key twice (`manifest.json`,
+an envelope or its statement, `selection.json`, a redaction proof, a capsule's sealed manifest):
+two readers could keep different values. A sealed manifest holding an integer too long to read also
+fails. A page from an earlier release checks neither in the sealed manifest.
+
 A bundle must also have **exactly one reading**, in both verifiers: every byte belongs to a
 listed member or to the ZIP index, there is no ZIP comment, each member's header agrees
 with that index, and the index marks no member as a link or another special file or gives it a setuid, setgid

@@ -1,13 +1,15 @@
 /**
- * The experimental five-area navigation in a real browser: the switch, the 30 view links,
- * focus after navigation, the classic preferences, and both themes at four widths.
- * `dashboard-shell.spec.ts` covers the classic layout, which stays the default.
+ * The experimental five-area navigation in a real browser: the switch, the 30 view links and
+ * `g` shortcuts, focus after navigation, history, the classic preferences, and both themes at
+ * four widths. `dashboard-shell.spec.ts` and `dashboard-run-history.spec.ts` cover the links,
+ * shortcuts and history of the classic layout, which stays the default.
  */
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { dirname, join } from 'node:path';
 import { TAB_REGISTRY } from '../../src/lib/tabRegistry';
-import { gotoDashboard, mockApi, nav, tabButton, urlParam } from './fixtures/dashboard';
+import { RUNS, gotoDashboard, mockApi, nav, runSearchPage, tabButton, urlParam } from './fixtures/dashboard';
+import { LINKS } from './fixtures/links';
 import { pageLevelOverflow } from './fixtures/overflow';
 import { VIEW_ROUTES } from './fixtures/views';
 
@@ -17,6 +19,8 @@ const THEMES = ['light', 'dark'] as const;
 
 const area = (page: Page, name: string) => nav(page).getByRole('button', { name, exact: true });
 const heading = (page: Page) => page.getByRole('heading', { level: 1 });
+// The heading is one element for all views: take the focus off it, or it stays there from the last move.
+const blur = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
 async function useFiveAreas(page: Page, theme?: 'light' | 'dark') {
   await page.addInitScript((t) => {
@@ -63,6 +67,107 @@ test('every view link opens its view in its area', async ({ page }) => {
     await expect(tabButton(page, label), id).toHaveAttribute('aria-current', 'page');
     await expect(heading(page), id).toHaveText(label);
   }
+});
+
+test('g and the key of each view open it in its area, with the focus on its heading', async ({ page }) => {
+  test.setTimeout(180_000);
+  await useFiveAreas(page);
+  await mockApi(page);
+  // Policy is not the first link, so every shortcut below is a move to another view.
+  await gotoDashboard(page, 'tab=policy');
+  for (const [id, label, key] of LINKS) {
+    await blur(page);
+    await page.keyboard.press('g');
+    await page.keyboard.press(key);
+    await expect(heading(page), id).toHaveText(label);
+    await expect(heading(page), id).toBeFocused();
+    await expect(tabButton(page, label), id).toHaveAttribute('aria-current', 'page');
+    await expect.poll(() => urlParam(page, 'tab'), id).toBe(id === 'home' ? null : id);
+  }
+});
+
+test('Back, Forward and reload restore the view, the filter, the run and the event', async ({ page }) => {
+  await useFiveAreas(page);
+  await mockApi(page, Object.fromEntries(['run-001', 'run-002', 'run-003'].map((id) => [`/api/runs/${id}`, {
+    body: {
+      run_id: id, capsule_path: `/capsules/${id}`, manifest: { run_id: id }, model_calls: [], trace: [],
+      tool_calls: ['read_file', 'parse_table'].map((tool_name, i) => ({
+        tool_call_id: `T${i + 1}`, tool_name, status: 'success', started_at: `2026-07-22T10:00:0${i}Z`, duration_ms: 200,
+      })),
+      lineage: [], assets: [], inputs: [], outputs: [],
+    },
+  }])));
+  // The server's answer per status: run-001 is an error, the others succeeded.
+  await page.route((url) => url.pathname === '/api/runs/search', (route) => {
+    const status = new URL(route.request().url()).searchParams.get('status');
+    const items = RUNS.filter((r) => !status || status === (r.run_id === 'run-001' ? 'error' : 'success'));
+    return route.fulfill({ json: runSearchPage({ items }) });
+  });
+
+  const row = (i: number) => page.getByRole('button', { name: new RegExp(`python job_${i}\\.py`) });
+  const selected = page.getByRole('listbox', { name: 'Run events in recorded order' })
+    .getByRole('option', { selected: true });
+  const opened = (id: string) => page.getByRole('region', { name: 'Run detail' }).locator('header h2')
+    .filter({ hasText: id });
+  const chip = (name: string) => page.getByRole('group', { name: 'Run status' })
+    .getByRole('button', { name, exact: true });
+  const shows = async (run: string, status: 'all' | 'success') => {
+    await expect(heading(page)).toHaveText('Runs');
+    await expect(area(page, 'Investigate')).toHaveAttribute('aria-expanded', 'true');
+    await expect(tabButton(page, 'Runs')).toHaveAttribute('aria-current', 'page');
+    await expect(chip(status)).toHaveAttribute('aria-pressed', 'true');
+    await expect(row(1)).toHaveCount(status === 'all' ? 1 : 0);
+    await expect(opened(run)).toBeVisible();
+    await expect.poll(() => ['tab', 'run', 'status'].map((k) => urlParam(page, k)))
+      .toEqual(['runs', run, status === 'all' ? null : status]);
+  };
+  const reading = async (status: 'all' | 'success') => {
+    await shows('run-002', status);
+    await expect(selected).toContainText('parse_table');
+    expect(['view', 'event'].map((k) => urlParam(page, k))).toEqual(['events', 'tool:T2']);
+  };
+  const evidence = async () => {
+    await expect(heading(page)).toHaveText('Evidence');
+    await expect(area(page, 'Evidence & Trust')).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('textbox', { name: 'Run ID' })).toHaveValue('run-002');
+  };
+
+  await gotoDashboard(page, 'tab=runs&run=run-002&view=events');
+  await page.getByRole('option', { name: /parse_table/ }).click();
+  await chip('success').click();
+  await reading('success');
+
+  // To another view and back.
+  await page.getByRole('link', { name: 'Evidence of this run' }).click();
+  await evidence();
+  await expect(heading(page)).toBeFocused();
+  await blur(page);
+  await page.goBack();
+  await reading('success');
+  await expect(heading(page)).toBeFocused();
+  await blur(page);
+  await page.goForward();
+  await evidence();
+  await expect(heading(page)).toBeFocused();
+
+  await page.reload();
+  await evidence();
+  await page.goBack();
+  await reading('success');
+  await page.reload();
+  await reading('success');
+
+  // Another run, then the filter, each undone by Back.
+  await row(3).click();
+  await shows('run-003', 'success');
+  await page.goBack();
+  await reading('success');
+  await page.goForward();
+  await shows('run-003', 'success');
+  await page.goBack();
+  await reading('success');
+  await page.goBack();
+  await reading('all');
 });
 
 test('focus lands on the view heading after navigation, not on the first load', async ({ page }) => {

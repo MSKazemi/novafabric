@@ -74,6 +74,13 @@
       border: 1px solid CanvasText;
     }
 
+    /* A solid fill is painted as the canvas here, so its label takes the system's text colour
+       and not the colour meant for the fill. `!important`: the theme and accent rules set both. */
+    :root {
+      --color-accent-fg: CanvasText !important;
+      --color-on-status: CanvasText !important;
+    }
+
     ::selection {
       background: Highlight;
       color: HighlightText;

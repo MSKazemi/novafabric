@@ -80,6 +80,7 @@ function writeTabParam(t: Tab): void {
     // Sub-navigation belongs to the tab that opened it — carrying ?sub= across
     // a tab switch would deep-link a group the new tab does not have.
     p.delete('sub');
+    p.delete('records');
     // So do the entity a palette entry chose in Registry or Incidents.
     p.delete('asset');
     p.delete('incident');

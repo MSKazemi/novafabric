@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from novafabric.evidence.selection import RepeatedKeyError, _unique_keys
+
 #: An approval is one signature and a certificate: a few kilobytes.
 MAX_APPROVAL_BYTES = 1 << 20
 _DECISIONS = ("approved", "rejected")
@@ -59,9 +61,12 @@ def _read_bytes(path: Path) -> bytes:
 def _envelope(data: bytes) -> bytes:
     """The DSSE envelope in *data*: the bare one, or the file the bundle store writes."""
     try:
-        document = json.loads(data)
+        document = json.loads(data, object_pairs_hook=_unique_keys)
         if isinstance(document, dict) and isinstance(document.get("envelope"), str):
-            return str(document["envelope"]).encode("utf-8")
+            data = str(document["envelope"]).encode("utf-8")
+            json.loads(data, object_pairs_hook=_unique_keys)
+    except RepeatedKeyError as exc:
+        raise ApprovalRecordError(str(exc)) from exc
     except (ValueError, RecursionError) as exc:
         raise ApprovalRecordError("it is not a signed approval: not JSON") from exc
     return data
@@ -100,9 +105,11 @@ def read_approval(path: Path) -> ApprovalRecord:
     try:
         payload, _subject = verify_promote_envelope(envelope, APPROVAL_PAYLOAD_TYPE, trust=trust)
         key = envelope_signer_key(envelope)
-        predicate = json.loads(payload)
+        predicate = json.loads(payload, object_pairs_hook=_unique_keys)
     except EnvelopeError as exc:
         raise ApprovalRecordError(exc.public_message or str(exc)) from exc
+    except RepeatedKeyError as exc:
+        raise ApprovalRecordError(str(exc)) from exc
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
         raise ApprovalRecordError("it is not a signed approval: its content is damaged") from exc
 

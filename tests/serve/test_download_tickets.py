@@ -599,7 +599,7 @@ def test_support_bundle_and_audit_redaction_drop_ticket_values() -> None:
         redact_value,
     )
 
-    assert REDACTION_RULESET_VERSION == "v26"
+    assert REDACTION_RULESET_VERSION == "v27"
     secret = dt.DownloadTicketStore().mint("b1", "s")
     line = f"GET http://127.0.0.1:4321/api/evidence/b1/download?ticket={secret}&x=1"
     assert redact_line(line) == (

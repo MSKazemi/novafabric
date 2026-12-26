@@ -118,6 +118,10 @@ def _segment_problem(value: object) -> str | None:
         return "it is not a string"
     if not value:
         return "it is empty"
+    # Before the scans below: they look at each character, and a value can come from a
+    # request. A character takes at least one byte.
+    if len(value) > MAX_SEGMENT_BYTES:
+        return f"it is longer than {MAX_SEGMENT_BYTES} bytes"
     if "\x00" in value:
         return "it contains a NUL byte"
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):

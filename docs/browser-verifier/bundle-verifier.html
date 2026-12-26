@@ -934,16 +934,30 @@ source you trust, not from whoever sent you the bundle.</p>
     return isMap(metadata) && metadata.has(MARKER) && yamlTruthy(metadata.get(MARKER));
   }
 
+  /** JSON.parse keeps the last of a repeated key and says nothing, so it is asked here. */
+  function refuseRepeatedKey(text) {
+    try { parseJson(text); }
+    catch (err) {
+      JSON.parse(text); // text that is not JSON is for the caller to report
+      if (err.message.endsWith("duplicate key")) throw new OverLimit("has a repeated key");
+      // parseJson stopped here, so it did not look for a repeated key further on.
+      throw new OverLimit(err.message.startsWith("an integer of more than")
+        ? `holds ${err.message}` : `cannot be checked for a repeated key (${err.message})`);
+    }
+  }
+
   /** The same question of the manifest the capsule's own seal signed. */
   function signedMarked(bytes, records) {
     if (bytes.length > MAX_DOCUMENT_BYTES) throw new OverLimit("too large");
     records.take(bytes.length);
     const text = utf8(bytes);
     records.count(text);
+    refuseRepeatedKey(text);
     const payload = JSON.parse(text).payload || "";
     const standard = payload.replace(/-/g, "+").replace(/_/g, "/");
     const body = utf8(base64(standard + "=".repeat((4 - (standard.length % 4)) % 4)));
     records.count(body);
+    refuseRepeatedKey(body);
     const signed = JSON.parse(body);
     const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
     if (!object(signed) || !object(signed.metadata)) return false;

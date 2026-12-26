@@ -252,6 +252,14 @@ def test_every_mutating_route_is_recorded_or_says_why_not() -> None:
     assert not open_, f"a refusal of these routes may go unrecorded: add record_refusal: {open_}"
 
 
+def test_the_dashboard_guide_names_every_recorded_action() -> None:
+    guide = (Path(__file__).parents[2] / "docs" / "dashboard.md").read_text(encoding="utf-8")
+    listed = guide.split("\n### What is recorded\n", 1)[1].split("\n## ", 1)[0]
+    actions = {getattr(e, "__audit_action__", "") for e in _serve_routes().values()} - {""}
+    unnamed = sorted(a for a in actions if f"`{a}`" not in listed)
+    assert not unnamed, f"docs/dashboard.md does not say these are recorded: {unnamed}"
+
+
 def test_the_guard_fails_on_a_new_silent_route() -> None:
     app = FastAPI()
     app.add_api_route("/guard-probe", lambda: None, methods=["PUT"])

@@ -167,14 +167,32 @@ after, and three of these processes ran at once. One run of each; seconds of CPU
 | records that each hold one made-up key | 11.5 (17.9) | 43.8 (49.6) | 275,862 |
 
 - **Time follows the size.** Four times the size took 2.7 to 3.8 times the CPU.
-- **There is no time limit.** `nova redact` and a local `nova serve` redact a run of any size.
-  `nova serve` refuses a run over its
-  [`--max-diff-*` limits](api-reference.md#long-runs-paging-and-the-comparison-limits), which a shared
-  server has by default and a local one only when you set them.
-- **The limits do not bound the time.** They hold one file at a time, and only the record files,
-  `capsule.yaml` and `redaction-proof.json`. Files under `inputs/` and `outputs/`, and the run's
-  other files, are scanned whatever their size.
-- **Not measured:** an idle machine, runs over 8 MB, and large files in `outputs/`.
+- **Not measured** on the laptop: an idle machine, runs over 8 MB, and large files in `outputs/`.
+
+On 2026-12-26 the same script, with `--mb 8 32`, ran a development build of NovaFabric (commit
+`b9f8ba07523`) on one AWS VM in `eu-central-1` with 32 virtual CPUs (Linux 7.0.0, Python 3.12.16),
+at a load average between 1.0 and 2.2. One run of each, wall time in seconds:
+
+| Nearly all of the run is | 8 MB | 32 MB |
+|---|---|---|
+| empty objects (`{}`) | 1.9 | 7.5 |
+| small named numbers | 2.0 | 8.4 |
+| model calls of one short signed `thinking` block | 3.9 | 15.6 |
+| records that each hold one made-up key | 12.4 | 52.0 |
+
+**The time limit.** `nova redact` and `nova serve`'s redact route stop after 600 seconds by default
+([`--time-limit`](cli-reference.md#nova-redact-capsule)) and then write nothing.
+
+- **What 600 seconds covers**, extrapolated from the tables, not measured: on the VM about 370 MB of
+  the slowest shape and 1 GB or more of the others; on the busy laptop about 95 MB of the slowest
+  shape and 250 MB or more of the others.
+- **How far past the limit a scan runs.** On a second VM of the same type, in `us-east-2`, 32 MB
+  runs of each shape given 1 or 5 seconds ended at most half a second later:
+  `python scripts/bench_redact.py --mb 32 --time-limit 1` (and `5`).
+- **The `--max-diff-*` limits of `nova serve`** still refuse a run over a size before it is scanned
+  ([the limits](api-reference.md#long-runs-paging-and-the-comparison-limits)).
+- **Not measured:** how far past the limit a run of hundreds of MB without whitespace goes, and the
+  time of the writes that follow a scan.
 
 ## 2. NovaSeal signing latency
 

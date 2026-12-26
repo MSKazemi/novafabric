@@ -132,7 +132,7 @@ test('a verify command takes a run from the server list and shows Failed with it
   await expect(page.getByRole('heading', { name: 'nova consent verify', exact: true })).toBeVisible();
   const capsule = page.locator('#cmd-field-capsule');
   await capsule.focus();
-  await page.getByRole('list', { name: 'Suggestions' }).getByRole('button').first().click();
+  await page.getByRole('listbox', { name: 'Suggestions' }).getByRole('option').first().click();
   const runId = await capsule.inputValue();
   expect(runId).not.toBe('');
   await expect(page.getByTestId('command-preview')).toHaveText(`nova consent verify --capsule ${runId} --json`);
@@ -185,7 +185,7 @@ test('the Coverage view marks the forms that can run', async ({ page }) => {
   await mockApi(page);
   await gotoDashboard(page, 'tab=commands&cmdview=coverage&covq=--console-read');
   // The header row and the forms that can run.
-  await expect(page.getByRole('row')).toHaveCount(38);
+  await expect(page.getByRole('row')).toHaveCount(37);
   await expect(page.getByRole('row', { name: /nova label get\b/ })).toContainText('Runs on a server');
 });
 

@@ -94,7 +94,10 @@ def _discover_facet_modules() -> tuple[tuple[str, str], ...]:
     src = REPO_ROOT / "src" / "novafabric"
     found: list[tuple[str, str]] = []
     for path in sorted(src.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), str(path))
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "FACET_NAME" not in text:  # parsing the whole tree costs every collector memory
+            continue
+        tree = ast.parse(text, str(path))
         for node in tree.body:
             if not isinstance(node, ast.Assign) or not isinstance(
                 node.value, ast.Constant

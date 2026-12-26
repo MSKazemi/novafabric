@@ -49,14 +49,6 @@ ALLOWED = {
     ("_command_line.py", "nova_argv with a name that is not written out"),
     ("serve/app.py", "nova_argv with a name that is not written out"),
 }
-#: Lines still written by hand. They are left out of this check until they move to the
-#: helper; do not add to this set.
-NOT_YET = {
-    ("cli/backup.py", "nova backup verify "),
-    ("cli/retention.py", "nova capsule delete "),
-}
-#: The same for a gap that stands unquoted: instructions to a person restoring a backup.
-NOT_YET_GAPS = {("backup/restore.py", "nova pii erase <subject> ")}
 
 
 def _text(node: ast.AST) -> str:
@@ -261,8 +253,7 @@ def test_no_gap_stands_unquoted_before_another_word() -> None:
     for path in FILES:
         file = path.relative_to(SRC).as_posix()
         for line, text in loose_gaps(path.read_text(encoding="utf-8")):
-            if not any(file == known and text.startswith(start) for known, start in NOT_YET_GAPS):
-                offenders.append(f"{file}:{line}: {text}")
+            offenders.append(f"{file}:{line}: {text}")
     assert offenders == []
     assert loose_gaps('x = 1\ny = "nova diff <a> b"') == [(2, "nova diff <a> b")]
     assert loose_gaps('x = f"run `nova diff <a> {b}`"') == [(1, "nova diff <a> ‹value›")]
@@ -277,12 +268,11 @@ def test_no_gap_stands_unquoted_before_another_word() -> None:
 def _offenders(src: Path) -> tuple[list[str], set[tuple[str, str]]]:
     """``file:line: text`` of each line under *src* written by hand, and the exceptions used."""
     used, offenders = set(), []
-    known = ALLOWED | NOT_YET
     for path in sorted(src.rglob("*.py")):
         file = path.relative_to(src).as_posix()
         code = path.read_text(encoding="utf-8")
         for line, text in hand_made(code, templates=file.startswith(SERVER)):
-            allowed = [a for a in known if a[0] == file and text.startswith(a[1])]
+            allowed = [a for a in ALLOWED if a[0] == file and text.startswith(a[1])]
             used.update(allowed)
             if not allowed:
                 offenders.append(f"{file}:{line}: {text}")

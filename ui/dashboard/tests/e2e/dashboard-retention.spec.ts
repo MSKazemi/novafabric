@@ -91,6 +91,20 @@ test('a server without the reads offers no form and keeps the commands', async (
   await expect(section).toContainText('nova retention apply');
 });
 
+test('a refused read says so and is retried from the keyboard', async ({ page }) => {
+  const section = await open(page, true);
+  await page.route('**/api/console/read/retention-status', (route) => route.fulfill({
+    status: 403, contentType: 'application/json', body: JSON.stringify({ detail: 'needs scope read' }),
+  }));
+  await section.getByLabel('Registry', { exact: true }).fill('prod');
+  await section.getByLabel('Registry', { exact: true }).press('Enter');
+  await expect(section.getByRole('alert')).toContainText('Refused: the retention preview');
+  await tabTo(page, section.getByRole('button', { name: 'Retry loading the retention preview' }));
+  const again = page.waitForRequest('**/api/console/read/retention-status');
+  await page.keyboard.press('Enter');
+  await again;
+});
+
 for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   for (const scheme of ['dark', 'light'] as const) {
     test(`the dry run fits ${width}px, ${scheme}`, async ({ page }, info) => {

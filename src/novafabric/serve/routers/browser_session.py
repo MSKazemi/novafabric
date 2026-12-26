@@ -19,6 +19,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from novafabric.serve import audit
 from novafabric.serve.auth import extract_bearer
 from novafabric.serve.browser_session import (
     SESSION_HEADER,
@@ -32,6 +33,7 @@ from novafabric.serve.browser_session import (
     session_cookie,
 )
 from novafabric.serve.documented_refusals import documented_refusals
+from novafabric.serve.mutation_audit import unrecorded
 from novafabric.serve.sign_in_limit import source_of
 
 _NO_STORE = {"Cache-Control": "private, no-store"}
@@ -111,9 +113,11 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
         try:
             if token is None:
                 token = sessions.redeem_link_ticket(body.ticket or "")
-            session_id, page_key = sessions.open(
-                token, page_key=request.headers[SESSION_HEADER], method=method
-            )
+            # A sign-in goes on without its record, and the answer says so.
+            with audit.keeping_answers() as lost:
+                session_id, page_key = sessions.open(
+                    token, page_key=request.headers[SESSION_HEADER], method=method
+                )
         except SessionRefusedError as exc:
             if wait:
                 raise too_many(source, method, wait) from None
@@ -121,7 +125,8 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
                 record_refused_sign_in(method, str(exc))
             raise HTTPException(status_code=401, detail=str(exc)) from None
         opened = SessionResponse(expires_in=int(SESSION_TTL_S), page_key=page_key)
-        response = JSONResponse(content=opened.model_dump(), headers=_NO_STORE)
+        answer = opened.model_dump()
+        response = JSONResponse(content=unrecorded(answer) if lost else answer, headers=_NO_STORE)
         response.set_cookie(
             cookie_name(request.headers),
             session_id,
@@ -142,9 +147,12 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
         """End the page's session, also when its cookie is an older one or gone."""
         _require_own_page(request)
         session_id = session_cookie(request.headers) or ""
-        if not sessions.end(session_id, request.headers[SESSION_HEADER]):
+        with audit.keeping_answers() as lost:
+            ended = sessions.end(session_id, request.headers[SESSION_HEADER])
+        if not ended:
             raise HTTPException(status_code=403, detail="not this session's page key")
-        response = JSONResponse(content={"ok": True}, headers=_NO_STORE)
+        answer = {"ok": True}
+        response = JSONResponse(content=unrecorded(answer) if lost else answer, headers=_NO_STORE)
         if sessions.has(session_id):  # another tab's sign-in, which stays
             return response
         response.delete_cookie(

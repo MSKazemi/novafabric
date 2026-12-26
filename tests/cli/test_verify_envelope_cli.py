@@ -171,3 +171,22 @@ def test_help_smoke() -> None:
     result = runner.invoke(app, ["verify-envelope", "--help"])
     assert result.exit_code == 0
     assert_flag_in_help(result, "--key")
+
+
+@pytest.mark.parametrize(
+    ("member", "repeated"),
+    [('"payload": ', '"payload": "shown instead", '), ('"sig": ', '"sig": "shown instead", ')],
+    ids=["top-level", "in-a-signature"],
+)
+def test_an_envelope_that_repeats_a_key_fails(tmp_path: Path, member: str, repeated: str) -> None:
+    key = Ed25519PrivateKey.generate()
+    envelope = _write_env(tmp_path, key)
+    text = envelope.read_text()
+    assert member in text
+    envelope.write_text(text.replace(member, repeated + member, 1))
+    public = _public_pem(key, tmp_path / "signer.pub.pem")
+
+    result = runner.invoke(app, ["verify-envelope", str(envelope), "--key", str(public)])
+
+    assert result.exit_code == 1, result.output
+    assert "envelope verification FAILED: a key is repeated" in " ".join(result.output.split())

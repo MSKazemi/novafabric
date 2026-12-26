@@ -337,3 +337,94 @@ describe('a server without the retention reads', () => {
     expect(screen.queryByTestId('feature-unavailable')).toBeNull();
   });
 });
+
+describe('the states are drawn by the shared components', () => {
+  const explainOne = async () => {
+    await userEvent.type(registry(), 'prod');
+    await userEvent.type(screen.getByLabelText('Capsule id'), 'run-a{Enter}');
+  };
+
+  it.each([
+    ['the preview', preview],
+    ['the explanation', explainOne],
+  ])('loading: %s', async (_name, ask) => {
+    consoleRead.mockReturnValue(new Promise(() => {}));
+    render(<RetentionSection />);
+    await ask();
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
+  });
+
+  it('the server has not answered yet', () => {
+    served.state = { state: 'pending' };
+    render(<RetentionSection />);
+    expect(screen.getByTestId('capability-pending')).toBeTruthy();
+  });
+
+  it('keeps no control when the server has not said what it serves', () => {
+    served.state = { state: 'unknown' };
+    render(<RetentionSection />);
+    expect(screen.queryByRole('button', { name: /Preview retention/ })).toBeNull();
+    expect(screen.getByTestId('feature-unavailable').textContent).toContain('has not said what it serves');
+  });
+
+  it.each([
+    ['the retention preview', preview],
+    ['the retention explanation', explainOne],
+  ])('denied, with a retry: %s', async (what, ask) => {
+    consoleRead.mockRejectedValue(new ServeApiError(403, 'needs scope read'));
+    render(<RetentionSection />);
+    await ask();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(`Refused: ${what}`);
+    expect(alert.textContent).toContain('needs scope read');
+    await userEvent.click(screen.getByRole('button', { name: `Retry loading ${what}` }));
+    await waitFor(() => expect(consoleRead).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    [500, 'Could not load the retention preview'],
+    [405, 'Not available on this server: the retention preview'],
+  ])('a %i is said as that', async (code, headline) => {
+    consoleRead.mockRejectedValue(new ServeApiError(code, 'no'));
+    render(<RetentionSection />);
+    await preview();
+    expect((await screen.findByRole('alert')).textContent).toContain(headline);
+    expect(verdict()).toBe('');
+  });
+
+  it('an answer it cannot read is a failed read, with a retry', async () => {
+    serveBoth(status(), { due: 'none' });
+    render(<RetentionSection />);
+    await preview();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not load the retention preview');
+    expect(alert.textContent).toContain('cannot be read');
+    expect(screen.getByRole('button', { name: 'Retry loading the retention preview' })).toBeTruthy();
+  });
+
+  it('partial: a cut preview', async () => {
+    serveBoth(status(), plan([record('run-a')]), { truncated: true });
+    render(<RetentionSection />);
+    await preview();
+    expect((await screen.findByTestId('retention-part')).textContent).toContain('The server cut this list.');
+  });
+
+  it('partial: a cut explanation', async () => {
+    consoleRead.mockResolvedValue(answer({
+      registry: 'prod', item_id: 'run-a', swept_by_apply: true, active_legal_holds: [], worm_locked_until: null,
+      matched_bindings: [], binding_holds: [], binding_holds_unknown: [],
+    }, { truncated: true }));
+    render(<RetentionSection />);
+    await explainOne();
+    expect((await screen.findByTestId('retention-explain-part')).textContent).toContain('The server cut this list.');
+  });
+
+  it('partial: capsules that could not be read', async () => {
+    const lost = { unreadable_capsules: ['run-broken'], redaction_manifest_unreadable: [] };
+    serveBoth(status(), plan([], [], { unknown_subjects: lost }));
+    render(<RetentionSection />);
+    await preview();
+    const part = await screen.findByTestId('retention-unknown');
+    expect(part.querySelector('strong')?.textContent).toBe('Not everything could be read.');
+  });
+});

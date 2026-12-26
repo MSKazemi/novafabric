@@ -23,11 +23,14 @@ differs.
 Faithful for entities, activities, and the three relation types NovaFabric emits
 (``wasGeneratedBy``, ``used``, ``wasDerivedFrom``). Optional activity start/end
 times are carried in PROV-JSON; in PROV-N they are emitted positionally only when
-they parse as an xsd:dateTime, otherwise omitted (`-`) so output stays valid.
+they are an xsd:dateTime, otherwise omitted (`-`) so output stays valid.
+Usage and generation record no time of their own, so theirs is always ``-``: the
+grammar does not allow the second argument without it.
 """
 from __future__ import annotations
 
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -37,8 +40,12 @@ from novafabric.compliance.export.prov_json import export_prov_json
 # PROV-N writes dateTime literals bare, so the whole value must be a dateTime: a
 # prefix match let the rest of a capsule's timestamp become PROV-N statements.
 _DATETIME_RE = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?", re.ASCII
+    r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])"
+    r"T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]((0\d|1[0-3]):[0-5]\d|14:00))?",
+    re.ASCII,
 )
+# PROV-N predeclares these; a document must not declare them (section 3.7.4).
+_PREDECLARED = frozenset({"prov", "xsd"})
 
 
 @sealed_export()
@@ -63,6 +70,20 @@ def _escape_string(value: str) -> str:
     return value.replace("\n", "\\n").replace("\r", "\\r")
 
 
+def _qname(name: str) -> str:
+    """A ``prefix:local`` id as a PROV-N qualified name.
+
+    A local part cannot start with ``-`` or ``.``, or end with ``.``, unless that
+    character is backslash-escaped; the name it stands for is unchanged.
+    """
+    prefix, colon, local = name.partition(":")
+    if local.endswith("."):
+        local = f"{local[:-1]}\\."
+    if local.startswith(("-", ".")):
+        local = f"\\{local}"
+    return f"{prefix}{colon}{local}"
+
+
 def _render_attrs(attrs: dict[str, Any]) -> str:
     """Render an optional-attribute list ``[k=v, ...]`` or ``""`` if empty.
 
@@ -81,28 +102,34 @@ def _render_attrs(attrs: dict[str, Any]) -> str:
 
 
 def _time_or_dash(value: Any) -> str:
-    if isinstance(value, str) and _DATETIME_RE.fullmatch(value):
-        return value
-    return "-"
+    if not isinstance(value, str) or not _DATETIME_RE.fullmatch(value):
+        return "-"
+    try:
+        date.fromisoformat(value[:10])  # the pattern accepts 30 February
+    except ValueError:
+        return "-"
+    return value
 
 
 def prov_json_to_prov_n(doc: dict[str, Any]) -> str:
     """Render a PROV-JSON ``dict`` (as produced by :func:`export_prov_json`) to PROV-N."""
     lines: list[str] = ["document"]
 
-    for prefix, uri in doc.get("prefix", {}).items():
+    prefixes = {k: v for k, v in doc.get("prefix", {}).items() if k not in _PREDECLARED}
+    for prefix, uri in prefixes.items():
         lines.append(f"  prefix {prefix} <{uri}>")
-    if doc.get("prefix"):
+    if prefixes:
         lines.append("")
 
     # Entities
     for eid, attrs in doc.get("entity", {}).items():
+        eid = _qname(eid)
         rendered = _render_attrs(attrs or {})
         lines.append(f"  entity({eid}, {rendered})" if rendered else f"  entity({eid})")
 
     # Activities: activity(id, startTime, endTime, [attrs])
     for aid, attrs in doc.get("activity", {}).items():
-        attrs = attrs or {}
+        aid, attrs = _qname(aid), attrs or {}
         start = _time_or_dash(attrs.get("prov:startTime"))
         end = _time_or_dash(attrs.get("prov:endTime"))
         rendered = _render_attrs(attrs)
@@ -114,13 +141,15 @@ def prov_json_to_prov_n(doc: dict[str, Any]) -> str:
 
     # Relations (identifier before ';' is optional but we keep it for traceability)
     for rid, rel in doc.get("wasGeneratedBy", {}).items():
-        lines.append(f"  wasGeneratedBy({rid}; {rel['prov:entity']}, {rel['prov:activity']})")
+        entity, activity = _qname(rel["prov:entity"]), _qname(rel["prov:activity"])
+        lines.append(f"  wasGeneratedBy({_qname(rid)}; {entity}, {activity}, -)")
     for rid, rel in doc.get("used", {}).items():
-        lines.append(f"  used({rid}; {rel['prov:activity']}, {rel['prov:entity']})")
+        activity, entity = _qname(rel["prov:activity"]), _qname(rel["prov:entity"])
+        lines.append(f"  used({_qname(rid)}; {activity}, {entity}, -)")
     for rid, rel in doc.get("wasDerivedFrom", {}).items():
-        lines.append(
-            f"  wasDerivedFrom({rid}; {rel['prov:generatedEntity']}, {rel['prov:usedEntity']})"
-        )
+        generated = _qname(rel["prov:generatedEntity"])
+        used = _qname(rel["prov:usedEntity"])
+        lines.append(f"  wasDerivedFrom({_qname(rid)}; {generated}, {used})")
 
     lines.append("endDocument")
     return "\n".join(lines) + "\n"

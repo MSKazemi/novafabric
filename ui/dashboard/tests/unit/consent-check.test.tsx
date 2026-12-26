@@ -198,7 +198,7 @@ describe('consent check on a server that cannot run it', () => {
     served.state = { state: 'not-enabled', flag: null };
     show();
     expect(button()).toBeNull();
-    expect(screen.getByTestId('consent-check-unavailable').textContent).toContain('This server cannot run this command.');
+    expect(screen.getByTestId('consent-check-unavailable').textContent).toContain('Not available here:');
     expect(screen.getByTestId('consent-check-unavailable').textContent).toContain('--console-read');
   });
 

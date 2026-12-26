@@ -37,12 +37,14 @@ import os
 import re
 import stat
 from collections import Counter
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
+from novafabric._capped_list import CappedList
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
 from novafabric._decode_error import decode_utf8
 from novafabric.eval.scores import Score, ScoreSource, imported_human_note
@@ -59,6 +61,7 @@ __all__ = [
     "SuiteScorer",
     "SuiteTask",
     "load_suite_provenance",
+    "provenance_of_bytes",
     "provenance_digest",
     "verify_suite_chain",
 ]
@@ -76,6 +79,8 @@ MAX_TASKS = 10_000
 MAX_SCORERS = 1_000
 _HASH_CHUNK = 1024 * 1024
 _MAX_REPORTED_ERRORS = 5
+#: Past this many, errors are counted only: listing them builds one object for each.
+_MAX_LISTABLE_ERRORS = 100
 
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 
@@ -212,6 +217,8 @@ def _read_document_bytes(path: Path) -> bytes:
 
 def _summarise(exc: ValidationError) -> str:
     # Locations and messages only: the offending input values are not echoed.
+    if exc.error_count() > _MAX_LISTABLE_ERRORS:
+        return f"{exc.error_count()} errors, too many to list"
     parts = [
         f"{'.'.join(str(p) for p in err['loc']) or '<document>'}: {err['msg']}"
         for err in exc.errors()[:_MAX_REPORTED_ERRORS]
@@ -228,7 +235,11 @@ def load_suite_provenance(path: Path) -> SuiteProvenance:
             :data:`MAX_DOCUMENT_BYTES`, not UTF-8 JSON, a duplicate key, or not
             a valid document (unknown field, bad digest, missing field, ...).
     """
-    data = _read_document_bytes(path)
+    return provenance_of_bytes(_read_document_bytes(path), str(path))
+
+
+def provenance_of_bytes(data: bytes, path: str) -> SuiteProvenance:
+    """:func:`load_suite_provenance` of a document already read; *path* names it in errors."""
     try:
         raw = json.loads(decode_utf8(data), object_pairs_hook=_refuse_duplicate_keys)
     except UnicodeDecodeError:
@@ -314,7 +325,10 @@ def _check_artifact(
 
 
 def _check_structure(
-    provenance: SuiteProvenance, findings: list[ChainFinding], notes: list[str]
+    provenance: SuiteProvenance,
+    findings: list[ChainFinding],
+    notes: list[str],
+    check: Callable[[], None],
 ) -> dict[str, SuiteScorer]:
     for label, ids in (
         ("task", [t.task_id for t in provenance.tasks]),
@@ -337,6 +351,7 @@ def _check_structure(
     used: set[str] = set()
     for task in provenance.tasks:
         for scorer_id in task.scorers:
+            check()
             used.add(scorer_id)
             if scorer_id not in by_id:
                 findings.append(ChainFinding(
@@ -354,8 +369,10 @@ def _walk_scores(
     by_id: dict[str, SuiteScorer],
     used_by_tasks: set[str],
     findings: list[ChainFinding],
+    check: Callable[[], None],
 ) -> None:
     for score in scores:
+        check()
         scorer = by_id.get(score.evaluator_id)
         sid = score.score_id
         if scorer is None:
@@ -395,6 +412,8 @@ def verify_suite_chain(
     *,
     root: Path | None = None,
     scores: list[Score] | None = None,
+    check: Callable[[], None] | None = None,
+    max_findings: int | None = None,
 ) -> SuiteChainReport:
     """Walk suite → tasks → scorers (and scores → scorers when *scores* is given).
 
@@ -402,11 +421,15 @@ def verify_suite_chain(
     digests un-rehashed. *scores* are the capsule's score records; ``None``
     leaves the score binding unwalked. Either makes an otherwise clean chain
     ``incomplete``. Reads only; raises nothing for a broken chain.
+
+    At most *max_findings* (at least 1) are kept. *check* is called for each scorer a
+    task names and each score, and may raise to stop.
     """
-    findings: list[ChainFinding] = []
+    look = check or (lambda: None)
+    findings: CappedList[ChainFinding] = CappedList(max_findings)
     unchecked: list[str] = []
     notes: list[str] = []
-    by_id = _check_structure(provenance, findings, notes)
+    by_id = _check_structure(provenance, findings, notes, look)
     used_by_tasks = {sid for task in provenance.tasks for sid in task.scorers}
 
     rehashed = 0
@@ -437,7 +460,7 @@ def verify_suite_chain(
     elif not scores:
         unchecked.append("the capsule has no scores, so no score was walked to a scorer")
     else:
-        _walk_scores(scores, by_id, used_by_tasks, findings)
+        _walk_scores(scores, by_id, used_by_tasks, findings, look)
         imported = sum(s.imported for s in scores if s.source is ScoreSource.HUMAN)
         if imported:
             notes.append(imported_human_note(imported))

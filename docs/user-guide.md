@@ -894,6 +894,7 @@ rewrites matches in place as `[REDACTED:rule-id]` and writes
 `redaction-proof.json` before the capsule closes. It scans every file in the
 capsule: the call and event streams, `env.lock`, `assets.jsonl`,
 `lineage.jsonl`, everything under `inputs/` and `outputs/`, and the manifest. A
+folder it cannot read is named in the proof as skipped. A
 final pass rescans the finished capsule before it is digested and sealed. The
 rule pack matches known key formats (LLM providers, vector stores, AWS, GitHub,
 NovaFabric's own keys), URL passwords and a value directly after a name such as

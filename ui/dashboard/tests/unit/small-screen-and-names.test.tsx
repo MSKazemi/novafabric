@@ -126,7 +126,7 @@ describe('names and texts', () => {
 
   it('a suggestion field is never wider than its column', () => {
     render(<SuggestInput aria-label="Run" value="" onChange={() => {}} suggestions={[]} className="w-56" />);
-    expect(screen.getByRole('textbox', { name: 'Run' })).toHaveClass('max-w-full', 'w-56');
+    expect(screen.getByRole('combobox', { name: 'Run' })).toHaveClass('max-w-full', 'w-56');
   });
 
   it('the Schema view states one number of event types, the one the server sent', async () => {

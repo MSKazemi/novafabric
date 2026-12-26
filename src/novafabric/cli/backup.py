@@ -25,6 +25,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._command_line import nova_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
@@ -232,7 +233,9 @@ def create(
             "custody rules (docs/novaseal-key-management.md), never alongside "
             "ordinary data backups.[/yellow]"
         )
-    console.print(f"[dim]Verify with: nova backup verify {result.archive_path}[/dim]")
+    verify_line = nova_command("nova backup verify", str(result.archive_path))
+    # Not folded: a folded line does not run.
+    console.print(f"[dim]Verify with: {escape(verify_line)}[/dim]", soft_wrap=True)
 
 
 SIGNER_KEY_HELP = (

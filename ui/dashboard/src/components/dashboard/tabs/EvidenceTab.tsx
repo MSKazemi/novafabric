@@ -5,6 +5,7 @@ import { isRefusal } from '../../../lib/freshness';
 import EvidenceList from '../../evidence/EvidenceList';
 import EvidenceDetailPanel from '../../evidence/EvidenceDetail';
 import RunRecordsPanel from '../../evidence/RunRecordsPanel';
+import { RECORDS_ASKED } from '../../../lib/recordsView';
 import RunEvidence from '../../evidence/RunEvidence';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 import type { Tab } from '../Sidebar';
@@ -49,6 +50,13 @@ export default function EvidenceTab({ onNavigate, onCountChange, onInvestigate }
   }, []); // onCountChange intentionally excluded — accessed via ref
 
   useEffect(() => { refresh(); }, [refresh]);
+
+  // The palette asked for the records of a run: leave an open bundle, which hides them.
+  useEffect(() => {
+    const leave = () => setSelectedId(null);
+    window.addEventListener(RECORDS_ASKED, leave);
+    return () => window.removeEventListener(RECORDS_ASKED, leave);
+  }, []);
 
   // 'r' key shortcut to refresh (consistent with other tabs)
   useEffect(() => {

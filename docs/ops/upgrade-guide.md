@@ -35,7 +35,8 @@ number:
 |---|---|
 | v0.119.0 | 1.6 |
 | v0.120.0 to v0.122.0 | 1.7 |
-| this release | 1.9 |
+| v0.124.0 | 1.9 |
+| not yet released | 1.10 |
 
 No `nova` command prints the contract; `GET /api/version` returns it as `api_contract`. The contract
 says what the dashboard can expect of this API. It does not promise that a dashboard of one release

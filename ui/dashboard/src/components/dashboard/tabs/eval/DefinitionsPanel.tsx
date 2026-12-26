@@ -11,7 +11,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { cellText } from '../../commands/resultShape';
 import { readOperationOf } from '../../commands/consoleRead';
 import ResultView from '../../commands/ResultView';
-import { HEADING, INPUT, LABEL, MUTED, PANEL, ReadFailed, useRead } from './reads';
+import { HEADING, INPUT, LABEL, MUTED, PANEL, ReadFailed, Reading, useRead } from './reads';
 
 interface Definition {
   name?: string;
@@ -47,9 +47,9 @@ export default function DefinitionsPanel() {
   return (
     <section aria-label="Score definitions" className={PANEL}>
       <h3 className={HEADING}>Score definitions</h3>
-      {outcome?.state === 'loading' && <p role="status" className={MUTED}>Reading the definitions…</p>}
+      {outcome?.state === 'loading' && <Reading>Reading the definitions…</Reading>}
       {outcome && !['loading', 'done', 'cancelled'].includes(outcome.state) && (
-        <ReadFailed outcome={outcome as Parameters<typeof ReadFailed>[0]['outcome']} onRetry={load} />
+        <ReadFailed what="the score definitions" outcome={outcome as Parameters<typeof ReadFailed>[0]['outcome']} onRetry={load} />
       )}
       {outcome?.state === 'done' && outcome.answer.truncated && (
         <PartNotice testId="definitions-part" shown="The server cut this list.">

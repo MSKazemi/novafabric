@@ -3,8 +3,9 @@
     python examples/mlflow-trace-to-fix/run.py OUTPUT_DIR
 
 Captures ``agent.py``, links the capsule to a run of a **simulated** MLflow, starts from
-a trace of that run which a reviewer marked wrong, finds the capsule, replays it with the
-old and with the fixed code, and runs ``check.py``. After the link it writes nothing to
+a trace of that run which a reviewer marked wrong, finds the capsule among it and one of a
+correct run, keeps the verdict's provenance grade, replays it with the old and with the
+fixed code, and runs ``check.py``. After the link it writes nothing to
 MLflow, and it closes, merges and deploys nothing. Then it replays a second kind of bug,
 ``agent_error.py``, which ignores the error of a failed tool.
 
@@ -135,7 +136,7 @@ def _flow(out: Path) -> dict[str, Any]:
     sys.path.insert(0, str(HERE.parent / "mlflow-demo"))
     from simulated_mlflow import SimulatedMlflow
 
-    from novafabric.interop.mlflow_link import check_link, link_run
+    from novafabric.interop.mlflow_link import check_link, link_run, write_receipt
     from novafabric.interop.mlflow_scores import score_receipt
     from novafabric.otel import ingest_otlp_json, write_ingest_capsule
 
@@ -143,14 +144,21 @@ def _flow(out: Path) -> dict[str, Any]:
     program = out / "agent.py"  # the "deployed" program; a replay starts this same path
     store = out / "capsules"
 
-    # Production: a run is captured and linked to its MLflow run. Only the forensic level
-    # keeps the tool results that a replay needs.
+    # Production: two runs are captured and each is linked to its MLflow run, first one of
+    # correct code, so that the store holds a capsule that the trace must not lead to. Only
+    # the forensic level keeps the tool results that a replay needs.
+    client: Any = SimulatedMlflow()
+    shutil.copy(HERE / "agent_fixed.py", program)
+    command = ("capture", "--output-dir", out / "correct", "--", sys.executable, program)
+    correct = _made(out / "correct", _nova(*command, level="forensic"))
     shutil.copy(HERE / "agent.py", program)
     command = ("capture", "--output-dir", store, "--", sys.executable, program)
     captured = _made(store, _nova(*command, level="forensic"))
-    client: Any = SimulatedMlflow()
+    correct = Path(shutil.move(correct, store / correct.name))
+    link_run(correct, client.add_run(), client=client, dry_run=False)
     mlflow_run = client.add_run()
     link = link_run(captured, mlflow_run, client=client, dry_run=False)
+    write_receipt(link, out / "link-receipt.json", capsule_dir=captured)
     client.get_trace = {"tr-wrong": _trace(mlflow_run), "tr-not-captured": _trace(None)}.get
 
     # Investigation: from the trace somebody marked wrong to the capsule.
@@ -173,6 +181,9 @@ def _flow(out: Path) -> dict[str, Any]:
             "marked": {score.name: score.value for score in receipt.scores},
             "capsule_matches_link": linked.capsule_matches,
             "tag": linked.tag_state,
+            "capsules_in_the_store": sum((p / "capsule.yaml").is_file() for p in store.iterdir()),
+            # How far to trust the verdict that marked the run: MLflow said so, no more.
+            "provenance": {score.name: score.grade for score in receipt.scores},
             "capsule_of_a_run_nobody_captured": find_capsule(client, "tr-not-captured", store),
         },
         "capsules": {k: str(v) for k, v in capsules.items()},

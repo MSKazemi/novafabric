@@ -371,7 +371,7 @@ status:error asset:"my agent"     # terms are ANDed; quote values with spaces
   because `nova query` cannot filter by them either. The equivalent `nova query` command is
   shown under the results with a copy button.
 - **Suggestions are observed values.** After `model:` the bar lists models actually present
-  in the last 30 days (↑/↓ to move, Enter to complete). When more than 100 exist the list
+  in the last 30 days (↑/↓ to move, Enter to complete, Escape to close). When more than 100 exist the list
   says it is **partial** rather than implying the value does not exist.
 - **Scope** (ADR-0233): `node` lists the matching runs; `root` lists the root run of every
   capsule tree containing a match; `tree` lists every capsule in those trees, siblings
@@ -1114,7 +1114,8 @@ server's list was cut.
 The other `nova evidence` commands are under **Commands that run in a terminal**, each **Copy only**
 with its reason: `sample-index`, `export-selection`, `bind-custody`, `attest-replay` and `runai import`
 sign with a private key on the host, and `verify-sample`, `check-admissibility` and `runai verify` need
-a file you hold, which the console cannot upload.
+a file you hold, which no screen of the console uploads (`nova serve` has an experimental
+[upload route](api-reference.md#checks-on-uploaded-files-experimental) for `runai verify`).
 
 ### Shared investigation context: the same run in Runs, Evidence and Lineage *(experimental — issue #255)*
 
@@ -2148,7 +2149,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **In-browser ed25519 verification — showcase page only.** The static `/showcase/evidence` demo checks a bundled fixture with `SubtleCrypto.verify('Ed25519', …)` and has a tamper toggle that flips a byte. The live Evidence tab no longer verifies in the browser: a single DSSE signature check there ignored every member digest, so its Verify button shows the server verifier's verdict instead.
 - **Server-side bundle verification (v0.11).** `POST /api/evidence/{id}/verify` runs the same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every attestation's DSSE signature, signed subjects recomputed from the bundle's content), plus the RFC 3161 TSR and NovaSeal Merkle log inclusion, and returns structured per-check results with `signer_trust`. To pin the signer offline, run `nova verify <bundle>.zip --public-key <pem>`.
 - **Single-pane audit log.** Dashboard actions that change something, and exports, append to `~/.novafabric/dashboard-audit.jsonl` ([what is recorded](#what-is-recorded)); the Audit tab shows recent entries newest-first with the equivalent CLI command. The CLI does not have an equivalent unified audit log for its own invocations (each command logs its own outputs). **v0.12.9 (DU-6):** action-type filter dropdown — derived dynamically from loaded entries — narrows the list to a single action type (promote / eval / rollback / approve / register / …).
-- **Context-aware autocomplete on all ref inputs (v0.12.7).** Every text input that accepts a database reference — lineage query ref, diff run A/B, holds registry name, policy resource ref — shows a live-filtered dropdown populated from data already on the page. Focus the field to browse the top eight items; type to filter. The CLI has shell-level completion (Tab) but no live database-backed suggestions.
+- **Context-aware autocomplete on all ref inputs (v0.12.7).** Every text input that accepts a database reference — lineage query ref, diff run A/B, holds registry name, policy resource ref — shows a live-filtered dropdown populated from data already on the page. Focus the field to browse the top eight items; type to filter. ↑/↓ highlight a suggestion, Enter takes it, Escape closes the list, and focus stays in the field. A screen reader hears how many suggestions match. The CLI has shell-level completion (Tab) but no live database-backed suggestions.
 - **Staleness indicator on Home tab resume cards (v0.12.9, DU-7).** Resume cards older than 24 hours show an amber border and a "Last updated X — may be stale" tooltip. Useful for detecting runs that started but never completed.
 - **Copy a capsule path from the Capture tab.** The "Recent capsules" panel lists the 5 most recent runs; when `capsule_path` is present, **Copy path** puts that directory's path on the clipboard. The path is on the server's machine, and the dashboard does not open it (a page cannot open a `file://` link).
 
@@ -2305,6 +2306,7 @@ These calls write a record, for an attempt that is refused or fails too.
 | Assets | `register_asset`, `eval_asset`, `approve_asset`, `promote_asset`, `rollback_asset`, `unregister_asset` |
 | Runs | `forensic_replay`, `dry_run_replay`, `semantic_replay`, `exact_replay`, `redact`, `score_submit`, `capsule_delete` (also `_refused`, `_failed`) |
 | Other exports | `export_evidence`, `export_system_card`, `evidence_cart_export`, and `export_<kind>` for the other Compliance exports |
+| Console upload checks *(experimental)* | `console_upload_check`: the operation, and the size and SHA-256 of each file sent, not what the file holds |
 | Dashboard sign-in *(experimental)* | `session.sign_in` (`args.method` is `link` or `token`), `session.sign_out`, `session.refused` (result `denied`) |
 | Administration | `issue_token`, `revoke_token`, `issue_topology_credential`, `revoke_topology_credential`, `assign_role`, `revoke_role`, `dashboard_apply`, `view_save`, `view_delete`, `incident_open`, `incident_transition`, `erasure_request`, `seal_bypass` |
 
@@ -2320,14 +2322,14 @@ These attempts are not recorded, on purpose:
 
 - **Revoking a token or a role** (`revoke_token`, `revoke_role`) goes ahead without the check, so that access can be taken away while the log is broken.
 - **Issuing a token or a viewer credential** (`issue_token`, `issue_topology_credential`) hands nothing out when the record cannot be written: the answer is `503` and the token is withdrawn.
-- **Signing in and out** goes ahead whether or not it can be recorded; the server log names a lost record. That includes the viewer tokens a sign-out revokes.
+- **Signing in and out** goes ahead whether or not it can be recorded; the answer then carries `audit_recorded: false` and the server log names the lost record. A sign-out revokes its viewer tokens either way.
 - **Deleting a run** answers `500` with `audit_append_failed` when the capsule was deleted and its record was not written. The text also names the stores that may still hold the run.
 
-A seal bypass is recorded in the seal's own chained log before it takes effect; a failed dashboard record of it is only logged by the server.
+A seal bypass is recorded in the seal's own chained log before it takes effect; when the dashboard record of it cannot be written, the answer carries `audit_recorded: false`.
 
 Not written to this log:
 
-- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain.
+- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`.
 - **Reading and checking** (queries, verify, validate, compare, cost, knowledge graph searches, the audit report) stores nothing. A refused policy check is recorded as `authz.denied`.
 - **The short-lived stream and download tickets**, a sign-out that was refused, and a session that ends by a time limit, a restart or `nova serve --end-sessions`.
 - **OTLP ingest** is a collector's traffic, not a dashboard action. Trace ingest is recorded only when the server is set to store content.
@@ -2500,13 +2502,27 @@ it holds, `none`, or `unreadable` for a malformed block. A capsule that is not o
 read that fails, are shown as errors, never as "no record". A finding of the server about the
 seal stands above the records.
 
+The command palette opens this section directly: **Evidence › Media provenance** or **Evidence ›
+Consent receipts** chooses the kind and puts the cursor in the run id field. The address names the
+kind (`?tab=evidence&records=media` or `records=conversation`), so it can be bookmarked.
+
 #### Media provenance
 
 What a run recorded about its images, audio and video: the record that `nova provenance show`,
 `nova provenance output` and `nova provenance watermark show` print.
 
-**These are stored results. The page compares nothing again.** To compare again, use
-`nova provenance verify`; the page shows that command for the run.
+**These are stored results. The page compares nothing by itself.** On a server started with
+`nova serve --experimental --console-read`, **Verify bindings** under the record has the server do
+what `nova provenance verify` does, reading only:
+
+- The first line says how many bindings **failed**, or that all **matched now**, or how many matched
+  and how many are not established (no hash binding declared, or nothing to compare with). A binding
+  that was not compared is never counted as matched, and says why.
+- The certificate chain is not checked, as in the CLI: no offline verifier ships.
+- When the server cuts a long list, the page gives no total of it.
+- Without `--console-read` there is no button: the page says so and keeps the command to copy.
+
+`nova provenance bind` changes the capsule, so it is copy only.
 
 - **The first line says what the record holds**, with a mark and in words: how many bindings
   failed when they were recorded, that all matched, or how many declare no hash binding.
@@ -2535,8 +2551,7 @@ What differs from the CLI:
   commands print a block with such an entry as if the run had none.
 - At most 200 rows of each list are shown; the counts are of the whole record.
 - `nova provenance watermark show --bind` (read claims from manifests, and `--write` them),
-  `nova provenance verify` and `nova provenance bind` stay in the CLI: the page shows the
-  command to copy.
+  and `nova provenance bind` stay in the CLI: the page shows the command to copy.
 - A run without the record says so and shows the `nova provenance bind` line that looks for
   manifests without changing the capsule.
 
@@ -2709,7 +2724,7 @@ button under them. The server then does what `nova consent verify` does, and rea
 - When the server cuts a long list, the page does not give a total. It says how many defects it can
   see at least, or that the server found none.
 - An answer the page cannot read, or one that contradicts itself, is shown as an error, not as a result.
-- Without `--console-read` there is no button: the page says so, and the command stays there to copy.
+- Without `--console-read` there is no button: the page says so, with the command to run in a terminal.
 - The check reads the run with your token. When the server refuses, the page says so.
 
 The check is offered also for a list of receipts that the page cannot draw.
@@ -2785,8 +2800,9 @@ without it the section says so and shows the commands to copy.
   whether apply includes the capsule in its sweep.
 - **Apply stays in a terminal.** `nova retention apply` destroys data. The page shows the command to copy
   and has no control that runs it.
-- An answer the page cannot read is shown as an error, never as "nothing is due". Editing the registry
-  clears the earlier answer.
+- A read that is refused or fails, or an answer the page cannot read, is shown as that with a **Retry**
+  button, never as "nothing is due". A cut list and capsules that could not be read are marked above the
+  tables. Editing the registry clears the earlier answer.
 
 What differs from the CLI: the server reads only its own capsule directory (no `--capsule-dir`, `--worm-db`
 or `--action`), and there is no JSON output here. The Commands tab offers the raw result of the same reads.
@@ -3221,7 +3237,8 @@ the dashboard that `nova serve` serves.
   now keeps a minimum height and the pane scrolls.
 - **Forced colors (Windows High Contrast)** *(experimental)*: a `forced-colors: active` block in
   `src/styles/global.css` keeps the focus ring, control borders and status pills visible with
-  system colors; outlines are never removed. A Playwright test emulates forced colors and checks
+  system colors, and gives the label of a filled button or badge the system's text colour;
+  outlines are never removed. A Playwright test emulates forced colors and checks
   the focus outline and a control border resolve to non-`none` styles. It has not been reviewed
   by eye in a real high-contrast session.
 - **Keyboard-only journeys in a real browser** *(experimental, runs in CI)*:
@@ -3255,6 +3272,31 @@ the dashboard that `nova serve` serves.
   session token is not photographed. Not covered: other browsers, what opens on a click, server
   mode, and a person's review.
 - **Manual screen-reader walkthrough (NVDA / VoiceOver): not done yet.**
+
+### Picture tests and forced colors *(experimental, not in CI yet)*
+
+`npm run test:pictures` in `ui/dashboard/` (after `npm run build:dashboard`) compares pictures of
+the shell and five main views (Home, one open run, a two-run Diff, Evidence, Admin) at 390, 768,
+1024 and 1440 px in the light and dark themes, on mocked data with a fixed clock. One differing
+pixel fails. The pictures are in `tests/pictures/baseline/` and are those of Chromium from the
+pinned Playwright on Ubuntu 24.04: another system draws text differently, so compare and update
+them only there. The `browser-gates` job does not run this comparison yet.
+
+To change a picture on purpose:
+
+1. On Ubuntu 24.04 run `npm run build:dashboard`, then
+   `npm run test:pictures -- --update-snapshots=all`. Narrow it with `-g home-` for one view.
+2. Look at every picture that `git status` lists as changed. A picture you did not mean to change
+   is a finding, not noise.
+3. Commit the changed pictures in the same commit as the change that caused them.
+
+If the update ran on another machine, pass `--output <dir>`: the run also writes each picture
+there, to copy into `tests/pictures/baseline/`. A failed comparison leaves the expected, actual
+and difference pictures in `test-results/`.
+
+`tests/e2e/dashboard-a11y.spec.ts`, which `browser-gates` runs, also checks the text contrast of
+the five views in emulated forced colors, at 390 and 1440 px in both themes. That is not a review
+in a real high-contrast session.
 
 ### Known gaps
 

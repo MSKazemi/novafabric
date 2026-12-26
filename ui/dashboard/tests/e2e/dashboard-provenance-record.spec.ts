@@ -78,7 +78,7 @@ test('keyboard only: one bounded read of the run record, no write, the stored re
   await expect(manifests).toContainText('Certificate chain not checked: no offline verifier');
   await expect(record.getByRole('table', { name: 'Output receipts' }).getByRole('row')).toHaveCount(2);
   await expect(record.getByRole('table', { name: 'Watermark claims' })).toContainText('Nothing claimed');
-  await expect(record.getByRole('note')).toContainText('1 media file not read when the record was made.');
+  await expect(record.getByRole('note').filter({ hasText: 'media file' })).toContainText('1 media file not read when the record was made.');
   await expect(record.getByTestId('provenance-command-show')).toHaveText('nova provenance show --capsule ~/runs/run-media-1');
   await expect(record.getByTestId('provenance-command-verify')).toHaveText('nova provenance verify --capsule ~/runs/run-media-1');
   // The manifest is whole in a one-line page: the records of a long run are not fetched.

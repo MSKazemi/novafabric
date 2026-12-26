@@ -1,5 +1,6 @@
 import atexit
 import contextlib
+import hashlib
 import os
 import platform
 import shutil
@@ -17,6 +18,7 @@ import _data_roots
 import _live_audit_guard
 import _logger_registry  # noqa: F401 -- patches pytest's log capture on import
 import pytest
+from _coverage_memory import pytest_runtest_logfinish  # noqa: F401 -- a hook
 from _data_roots import changed_state_files, real_state_dirs, state_files, stray_data_roots
 from _directory_fixtures import (  # noqa: F401 -- fixtures
     _clean_events_env,
@@ -80,6 +82,22 @@ CONTAINER_FIXTURES = frozenset(
 def pytest_report_header() -> str:
     # Which hermetic backend can run depends on the kernel, and a run log names it nowhere else.
     return f"kernel: {platform.system()} {platform.release()}"
+
+
+#: A ``str``/``bytes`` parameter longer than this gets a short id.
+_LONG_PARAM = 200
+
+
+def pytest_make_parametrize_id(val: object, argname: str) -> str | None:
+    """Keep a long parameter value out of the test id.
+
+    pytest escapes the whole value into the id (up to 4 MB here) and keeps it in the node
+    id, name and keywords, in every xdist worker and in the controller.
+    """
+    if not isinstance(val, str | bytes) or len(val) <= _LONG_PARAM:
+        return None
+    raw = val if isinstance(val, bytes) else val.encode("utf-8", "surrogatepass")
+    return f"{argname}-{len(val)}-{hashlib.sha256(raw).hexdigest()[:12]}"
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

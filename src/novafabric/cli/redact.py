@@ -19,6 +19,7 @@ from rich.console import Console
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import (
+    read_capsule_file,
     read_capsule_text_or_none,
     read_required_capsule_member,
     replace_capsule_file,
@@ -31,7 +32,21 @@ from novafabric.capsule._unseal import (
     UnsealError,
     UnsealEvent,
     finish_unseal,
+    has_unfinished_unseal,
+    manifest_after_unseal,
     unseal_capsule,
+)
+from novafabric.capture._redaction_limit import (
+    DEFAULT_TIME_LIMIT_SECONDS,
+    ENV_TIME_LIMIT,
+    MAX_TIME_LIMIT_SECONDS,
+    MIN_TIME_LIMIT_SECONDS,
+    CapsuleChangedError,
+    RedactionTimeLimitError,
+    StagedRedaction,
+    UnreadableFolderError,
+    resolve_time_limit,
+    time_limit,
 )
 from novafabric.capture.key_notice import credential_warning
 from novafabric.capture.secrets import (
@@ -326,6 +341,13 @@ def _read_proof(path: Path) -> dict[str, Any]:
     return proof
 
 
+def _proof_as_it_is(path: Path) -> str | None:
+    """The proof file's text now, to tell whether it was written during a scan."""
+    if not os.path.lexists(path):
+        return None
+    return read_capsule_text_or_none(path.parent, path.name, operation="nova redact")
+
+
 _FORCE_REDACT = nova_command(
     "nova redact", gap("capsule"), options=[FORCE_UNSEAL_FLAG, ("--rationale", gap("why"))]
 )
@@ -430,6 +452,26 @@ def _finish_unseal(capsule_dir: Path) -> None:
             f"kept in {escape(kept)}",
             soft_wrap=True,
         )
+
+
+@contextmanager
+def _writes(*, seal_removed: bool) -> Iterator[None]:
+    """Say what state the capsule is in when the writes of its redaction do not finish.
+
+    They are made one file after another, then the proof, so some may have been made.
+    """
+    try:
+        yield
+    except BaseException:  # Ctrl-C too
+        err_console.print(
+            "[red]✗[/red] the writes did not finish: the capsule may be partly redacted "
+            "and has no new redaction proof. Treat it as not redacted, fix the cause and "
+            "run `nova redact` again.",
+            soft_wrap=True,
+        )
+        if seal_removed:
+            err_console.print("Its seal had already been removed.", soft_wrap=True)
+        raise
 
 
 def _is_usable_proof(proof: dict[str, Any]) -> bool:
@@ -547,6 +589,17 @@ def redact_cmd(
             "unsealed. Requires --rationale."
         ),
     ),
+    time_limit_seconds: int | None = typer.Option(
+        None,
+        "--time-limit",
+        min=MIN_TIME_LIMIT_SECONDS,
+        max=MAX_TIME_LIMIT_SECONDS,
+        help=(
+            "Seconds the scan may take. At the limit nothing is redacted or rewritten "
+            f"and the command exits 2. Default: {DEFAULT_TIME_LIMIT_SECONDS}, or "
+            f"{ENV_TIME_LIMIT}."
+        ),
+    ),
 ) -> None:
     """Re-scan a capsule and redact any detected secrets.
 
@@ -559,6 +612,11 @@ def redact_cmd(
     While a legal hold is active, a retention binding with legal_hold: true
     matches the capsule, or a WORM lock is on the run, nothing is changed
     (exit 2). No flag overrides this.
+
+    The scan has a time limit (--time-limit). Every file it reads is scanned before any is
+    written: at the limit the capsule is as it was, so treat it as not redacted. The
+    writes then go file by file: if they stop part way (a full disk, Ctrl-C), the
+    capsule is partly redacted and has no new proof.
 
     Scope: single capsule.
 
@@ -590,6 +648,10 @@ def redact_cmd(
         raise typer.Exit(code=1)
 
     overrides = _parse_overrides(list(strategy_override))
+    try:
+        limit = resolve_time_limit(time_limit_seconds)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
     metadata_only = (
         not overrides
         and not review
@@ -666,6 +728,7 @@ def redact_cmd(
     run_id = _run_id_for_capsule(capsule_dir)
     prior_unsafe_skips: list[dict[str, Any]] = []
     prior_proof_id = None
+    proof_before = _proof_as_it_is(proof_path)  # taken before it is read below
     if os.path.lexists(proof_path) and not clear_unsafe_skips:
         prior = _read_proof(proof_path)
         prior_unsafe_skips = list(prior.get("unsafe_skips", []))
@@ -674,28 +737,81 @@ def redact_cmd(
     with _recorded(capsule_dir) as entry:
         entry["replaced_proof_id"] = prior_proof_id
         entry["cleared_unsafe_skips"] = clear_unsafe_skips
-        if sealed:
-            assert rationale is not None  # guarded above
-            entry["seal_moved_to"] = _unseal(capsule_dir, rationale).seal_moved_to
-        else:
-            _finish_unseal(capsule_dir)
+        # Nothing is written before the scan has ended, the unseal steps included, so
+        # capsule.yaml is scanned as they will leave it.
+        unfinished = not sealed and has_unfinished_unseal(capsule_dir)
+        manifest = manifest_after_unseal(capsule_dir) if sealed or unfinished else None
 
-        scanner = SecretScannerV0(
-            capsule_dir=capsule_dir,
-            run_id=run_id,
-            strategy_overrides=overrides or None,
-        )
-        proof = scanner.scan_and_redact()
+        try:
+            with StagedRedaction(capsule_dir) as staged:
+                scanner = SecretScannerV0(
+                    capsule_dir=capsule_dir,
+                    run_id=run_id,
+                    strategy_overrides=overrides or None,
+                    staged=staged,
+                    as_written=None if manifest is None else {"capsule.yaml": manifest},
+                )
+                with time_limit(limit):
+                    proof = scanner.scan_and_redact()
+                # The scan can be long: a hold or a writer may have come since.
+                _refuse_when_held(capsule_dir)
+                staged.check_unchanged()
+                # A mark made during the scan is not in the proof about to be written.
+                if _proof_as_it_is(proof_path) != proof_before:
+                    raise CapsuleChangedError(
+                        "the capsule's redaction proof changed while it was scanned"
+                    )
+                if not sealed and is_sealed(capsule_dir):
+                    raise CapsuleChangedError("the capsule was sealed while it was scanned")
+                if prior_unsafe_skips:
+                    proof["unsafe_skips"] = prior_unsafe_skips
+                proof = recompute_chain_hash(proof)
+                redacted = sorted({str(f["target_ref"]) for f in proof["findings"]})
+                entry["findings"] = len(proof["findings"])
 
-        if prior_unsafe_skips:
-            proof["unsafe_skips"] = prior_unsafe_skips
-
-        proof = recompute_chain_hash(proof)
-        redacted = sorted({str(f["target_ref"]) for f in proof["findings"]})
-        entry["findings"] = len(proof["findings"])
-        entry["redacted_files"] = redacted[:_MAX_FILES_IN_ENTRY]
-        entry["redacted_files_count"] = len(redacted)
-        _write_proof(proof_path, proof)
+                # The first write to the capsule is here or below.
+                if sealed:
+                    assert rationale is not None  # guarded above
+                    entry["seal_moved_to"] = _unseal(capsule_dir, rationale).seal_moved_to
+                else:
+                    _finish_unseal(capsule_dir)
+                with _writes(seal_removed=sealed or unfinished):
+                    # A staged capsule.yaml must not replace other bytes than it was made of.
+                    if manifest is not None and manifest != read_capsule_file(
+                        capsule_dir, "capsule.yaml", operation="nova redact"
+                    ):
+                        raise OSError("capsule.yaml is not as the unseal was to leave it")
+                    # Named only now: a refused redaction has rewritten none of them.
+                    entry["redacted_files"] = redacted[:_MAX_FILES_IN_ENTRY]
+                    entry["redacted_files_count"] = len(redacted)
+                    staged.commit(operation="nova redact")
+                    _write_proof(proof_path, proof)
+        except RedactionTimeLimitError as exc:
+            entry["refused"] = f"time limit of {exc.seconds} s; nothing was redacted"
+            console.print(
+                f"[red]✗[/red] time limit of {escape(exc.seconds)} s reached: nothing was "
+                "redacted or rewritten. The capsule is as it was, so treat it as not "
+                "redacted. To allow more time, pass --time-limit or set "
+                f"{escape(ENV_TIME_LIMIT)} (at most {escape(MAX_TIME_LIMIT_SECONDS)}).",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=2) from None
+        except UnreadableFolderError as exc:
+            entry["refused"] = f"{exc}; nothing was redacted"
+            console.print(
+                f"[red]✗[/red] {escape(str(exc))}: nothing was redacted or rewritten. "
+                "Make the folder readable and run `nova redact` again.",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=2) from None
+        except CapsuleChangedError as exc:
+            entry["refused"] = f"{exc}; nothing was redacted"
+            console.print(
+                f"[red]✗[/red] {escape(str(exc))}: nothing was redacted or rewritten. "
+                "Run it again when nothing else writes to the capsule.",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=2) from None
     total = proof["findings_count"]["total"]
     skip_count = len(proof.get("unsafe_skips", []))
     console.print(

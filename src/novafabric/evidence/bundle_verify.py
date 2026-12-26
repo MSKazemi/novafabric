@@ -92,7 +92,9 @@ from novafabric.evidence.selection import (
     CURATED_NOTE,
     SELECTION_FILENAME,
     BundleSelection,
+    RepeatedKeyError,
     SelectionError,
+    _unique_keys,
     parse_selection,
 )
 from novafabric.evidence.signing import verify_with_pem
@@ -438,7 +440,7 @@ def verify_bundle_signatures(
             raw_envelope = bounded(path)
             envelopes.take(raw_envelope)
             envelopes.scan(raw_envelope)
-            envelope = json.loads(raw_envelope)
+            envelope = json.loads(raw_envelope, object_pairs_hook=_unique_keys)
             del raw_envelope
             cert = key_member(cert_path)
             if not _CERTIFICATE_PEM.fullmatch(cert):
@@ -829,7 +831,7 @@ def _once(hashed: dict[str, Any], key: str, compute: Callable[[], Any]) -> Any:
 
 def _chain_hash(proof: bytes) -> str | None:
     """The proof's ``chain_hash``, or None when it records none: never "" to match."""
-    recorded = json.loads(proof)
+    recorded = json.loads(proof, object_pairs_hook=_unique_keys)
     value = recorded.get("chain_hash") if isinstance(recorded, dict) else None
     if not isinstance(value, str):
         return None
@@ -1207,6 +1209,20 @@ def _selection_check(
     return (None if problems else selection), problems
 
 
+def _one_reading_problem(document: bytes) -> str:
+    """Why the JSON *document* cannot be read one way; "" when it can, or is not JSON."""
+    try:
+        json.loads(document, object_pairs_hook=_unique_keys)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return ""
+    except RepeatedKeyError:
+        return "has a repeated key"
+    except ValueError:
+        # The one other refusal of ``json.loads``; nothing after the number was looked at.
+        return f"holds an integer of more than {sys.get_int_max_str_digits()} digits"
+    return ""
+
+
 def _incomplete_captures(
     copies: list[str],
     read: Callable[[str], bytes],
@@ -1233,6 +1249,10 @@ def _incomplete_captures(
         try:
             records.take(data)
             records.scan(data)
+            # Checked first: a document with no one reading is refused, never passed over
+            # as one whose payload cannot be read.
+            if why := _one_reading_problem(data):
+                return why
             try:
                 payload = extract_payload(data)
             except Exception:  # noqa: BLE001 -- an unreadable envelope is not marked
@@ -1240,7 +1260,7 @@ def _incomplete_captures(
             records.scan(payload)
         except ValueError as exc:
             return str(exc)
-        return ""
+        return _one_reading_problem(payload)
 
     marks = (
         ("capsule.yaml", manifest_bytes_mark_incomplete),
@@ -1469,7 +1489,7 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     except ValueError as exc:
         raise BundleArchiveError(f"manifest.json {exc}") from exc
     try:
-        manifest = json.loads(raw)
+        manifest = json.loads(raw, object_pairs_hook=_unique_keys)
     except ValueError as exc:
         raise BundleArchiveError(
             f"manifest.json is not valid JSON: {exc}"

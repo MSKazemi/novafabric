@@ -47,6 +47,7 @@ from novafabric.compliance.incident.handover_check import (
     render_report,
 )
 from novafabric.evidence.intoto import DSSE_PAYLOAD_TYPE, binds_empty_input, dsse_verify
+from novafabric.evidence.selection import RepeatedKeyError, _unique_keys
 from novafabric.evidence.signing import signing_key_id
 
 console = Console(emoji=False)
@@ -226,7 +227,10 @@ def verify_envelope_cmd(
             "expected sha256: followed by 64 hex digits", param_hint="'--expected-key-id'"
         )
     try:
-        env = json.loads(envelope.read_text(encoding="utf-8"))
+        env = json.loads(envelope.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
+    except RepeatedKeyError as exc:  # it was read, and it has no one reading
+        console.print(f"[red]✗ envelope verification FAILED[/red]: {safe(exc)}")
+        raise typer.Exit(code=1) from exc
     except (OSError, ValueError) as exc:  # missing, unreadable or not JSON
         raise typer.BadParameter(
             f"cannot read the envelope {envelope}: {exc}", param_hint="'ENVELOPE'"

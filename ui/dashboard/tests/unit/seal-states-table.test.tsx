@@ -50,7 +50,7 @@ describe.each(TABLE.map((row) => [row.state, row] as const))('seal state %s', (s
     vi.spyOn(api, 'capsuleVerify').mockResolvedValue(result);
     const user = userEvent.setup();
     render(<CapsuleVerifyPanel runIds={[]} />);
-    await user.type(screen.getByRole('textbox', { name: 'Run ID' }), 'R1{Enter}');
+    await user.type(screen.getByRole('combobox', { name: 'Run ID' }), 'R1{Enter}');
     await screen.findAllByText((_, el) => el?.textContent === row.shows.seal_tab);
     noFalseNotSealed(text());
   });

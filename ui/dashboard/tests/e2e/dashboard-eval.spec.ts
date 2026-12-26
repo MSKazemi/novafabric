@@ -49,7 +49,7 @@ test('keyboard only: see the scores of a run and check the card behind one', asy
   const scores = page.getByRole('region', { name: 'Scores', exact: true });
   await expect(scores).toContainText('Pick a run to see its scores.');
 
-  await tabTo(page, 'textbox', 'Run');
+  await tabTo(page, 'combobox', 'Run');
   await page.keyboard.type('01RUNALPHA');
   await page.keyboard.press('Enter');
   await expect(scores).toContainText('2 scores from 2 evaluators');

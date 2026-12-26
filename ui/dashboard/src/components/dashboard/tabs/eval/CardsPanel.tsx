@@ -10,7 +10,7 @@ import { Button } from '../../../ui/primitives';
 import StatusMark, { type StatusTone } from '../../../ui/primitives/StatusMark';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ResultView from '../../commands/ResultView';
-import { HEADING, INPUT, LABEL, MUTED, PANEL, ReadFailed, useRead } from './reads';
+import { HEADING, INPUT, LABEL, MUTED, PANEL, ReadFailed, Reading, useRead } from './reads';
 
 export interface CardCheckRecord {
   ref: string;
@@ -151,8 +151,8 @@ export default function CardsPanel({ onCheck, onKeyChange }: {
           <Button onClick={runShow} disabled={!named}>Show card</Button>
         </div>
       </form>
-      {verify.outcome?.state === 'loading' && <p role="status" className={MUTED}>Checking the card…</p>}
-      {failed && <ReadFailed outcome={verify.outcome as Parameters<typeof ReadFailed>[0]['outcome']} onRetry={runVerify} />}
+      {verify.outcome?.state === 'loading' && <Reading>Checking the card…</Reading>}
+      {failed && <ReadFailed what="the card check" outcome={verify.outcome as Parameters<typeof ReadFailed>[0]['outcome']} onRetry={runVerify} />}
       {check && <Checked check={check} />}
       <ResultView outcome={show.outcome} command="nova eval card show" onCancel={show.cancel} />
     </section>

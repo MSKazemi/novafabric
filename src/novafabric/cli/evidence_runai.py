@@ -15,11 +15,13 @@ from rich.console import Console
 
 from novafabric.capsule._manifest_write import sealed_capsule_protecting
 from novafabric.cli._markup import safe
+from novafabric.cli._output import emit_json
 from novafabric.evidence.k8s_audit import K8sAuditSourceError, _read_source
 from novafabric.evidence.runai import (
     MAX_SOURCE_BYTES,
     RunAISourceError,
     derive_runai_evidence,
+    verification_record,
     verify_runai_evidence,
 )
 from novafabric.evidence.signing import LocalSigner
@@ -147,6 +149,7 @@ def runai_verify_cmd(
         Optional[Path],
         typer.Option("--bundle", help="An Evidence Bundle of the capsule the statement names"),
     ] = None,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit the result as JSON.")] = False,
 ) -> None:
     """Check a derived statement offline against the exports and a pinned key.
 
@@ -169,6 +172,9 @@ def runai_verify_cmd(
         capsule_dir=capsule,
         bundle=bundle,
     )
+    if json_out:
+        emit_json(json.dumps(verification_record(result)))
+        raise typer.Exit(code=_EXIT_CODES[result.status])
     _report(result.status, result.reasons)
 
 

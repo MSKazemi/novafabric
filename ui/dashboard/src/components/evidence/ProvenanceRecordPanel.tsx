@@ -9,6 +9,7 @@ import {
 import { novaCommand, pathWord, type CommandOption } from '../../lib/shell';
 import EmptyState from '../ui/EmptyState';
 import StatusMark, { type StatusTone } from '../ui/primitives/StatusMark';
+import ProvenanceVerify from './ProvenanceVerify';
 import { CommandLine, Faint, Lines, Mono, RecordTable, Short, malformed } from './recordParts';
 
 export const NOT_RECHECKED = 'Stored in the run record and not checked again here.';
@@ -233,7 +234,10 @@ export default function MediaProvenanceSection({ view, runId, path }: { view: Re
         <p>
           {NOT_RECHECKED} {anyFailed ? 'To see why a check failed, compare again:' : 'To compare again:'}
         </p>
+        <ProvenanceVerify runId={runId} />
         <CommandLine testId="provenance-command-verify" text={provenanceCommand('verify', path)} />
+        <p>Binding a manifest changes the capsule, so it is copy only:</p>
+        <CommandLine testId="provenance-command-bind" text={provenanceCommand('bind', path)} />
         <p className="text-[var(--color-text-faint)]">{HONESTY_LINE}</p>
       </div>
     </div>

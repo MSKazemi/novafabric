@@ -66,9 +66,12 @@ def test_a_capsule_cloned_from_git_validates(capsule_dir: Path, tmp_path: Path) 
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
 
+    # The local clone below copies the object directory: nothing may change it in the background.
+    quiet = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+
     def git(*args: str, cwd: Path) -> None:
         subprocess.run(
-            ["git", "-c", "core.hooksPath=/dev/null", *args],
+            ["git", "-c", "core.hooksPath=/dev/null", *quiet, *args],
             cwd=cwd, env=env, check=True, capture_output=True, timeout=60,
         )
 

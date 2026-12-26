@@ -63,7 +63,7 @@ from novafabric.serve.topology import TDP_STREAM_PATH, TDP_SUBPROTOCOL
 #: The dashboard's copy (``DASHBOARD_API_CONTRACT`` in
 #: ``ui/dashboard/src/lib/versionContract.ts``) is checked against the value
 #: written into ``api/openapi-dashboard.yaml`` (``info.x-nova-api-contract``).
-API_CONTRACT_VERSION: Final[str] = "1.9"
+API_CONTRACT_VERSION: Final[str] = "1.10"
 
 #: Capability name -> the ``(METHOD, path template)`` whose presence on the
 #: running app means the capability is served. One representative route per

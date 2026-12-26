@@ -6,6 +6,7 @@ import CapabilityGate, { CapabilityPending, TabCapabilityGate } from '../../src/
 import ChartCard from '../../src/components/ui/ChartCard';
 import CommandPalette, { type Command } from '../../src/components/ui/CommandPalette';
 import ConfirmDialog from '../../src/components/ui/ConfirmDialog';
+import Combobox from '../../src/components/ui/Combobox';
 import CopyButton, { COPIED_MS } from '../../src/components/ui/CopyButton';
 import DataTable, { type Column } from '../../src/components/ui/DataTable';
 import EmptyState from '../../src/components/ui/EmptyState';
@@ -120,6 +121,20 @@ function Suggest({ start = '' }: { start?: string }) {
   );
 }
 
+function NotedCombobox() {
+  const [value, setValue] = useState('');
+  return (
+    <div className="relative">
+      <Combobox
+        aria-label="Model" className={`h-7 px-2 rounded text-xs ${FIELD_EDGE}`}
+        value={value} onValueChange={setValue} onPick={setValue} options={NAMES}
+        listLabel="Observed model values" announcement="3 suggestions. The list is partial."
+        listNote="Partial list — more values exist; type to narrow."
+      />
+    </div>
+  );
+}
+
 function Broken({ message }: { message: string }): never {
   throw new Error(message);
 }
@@ -204,6 +219,9 @@ export const SHARED: Record<string, GalleryStates> = {
     },
     pending: { stage: 260, show: <ConfirmDialog pending title="Rebuild the index?" body="Reads stay available." onConfirm={noop} onCancel={noop} /> },
     'title only': { stage: 260, show: <ConfirmDialog title="Sign out?" onConfirm={noop} onCancel={noop} /> },
+  },
+  'Combobox.tsx': {
+    'open, with a note on a partial list': { stage: 170, act: type('run'), show: <NotedCombobox /> },
   },
   'CopyButton.tsx': {
     plain: { show: <CopyButton text="nova kg status" /> },

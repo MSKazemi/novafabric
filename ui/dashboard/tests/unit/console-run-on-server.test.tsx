@@ -284,7 +284,7 @@ describe('a parameter that is a run id', () => {
     });
     expect(listRuns).toHaveBeenCalledTimes(1);
     fireEvent.focus(field(key));
-    fireEvent.click(screen.getByRole('button', { name: '01RUNBRAVO' }));
+    fireEvent.click(screen.getByRole('option', { name: '01RUNBRAVO' }));
     expect(field(key).value).toBe('01RUNBRAVO');
     expect(line()).toBe(RUN_AS_ARGUMENT[name] ?? `${name} --capsule 01RUNBRAVO --json`);
     await act(async () => {

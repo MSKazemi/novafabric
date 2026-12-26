@@ -196,7 +196,7 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 308 entries at the time of writing: 228 ``read``,
+# router prefixes included. 312 entries at the time of writing: 232 ``read``,
 # 34 ``admin``, 31 ``operate``, 8 ``public``, 7 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
@@ -383,7 +383,8 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     # The console's read operations (`nova serve --console-read`, experimental). Each
     # entry repeats the scope declared in serve/console_read.py; the router refuses to be
     # built when the two differ.
-    # Its upload checks (serve/console_upload.py): they read an uploaded file, no store.
+    # Its upload checks (serve/console_upload.py): they read an uploaded file, and no store
+    # but the run it names.
     ("POST", "/api/console/read/a2a-card-verify"): Scope.read,
     ("POST", "/api/console/read/assure-alarm-check"): Scope.read,
     ("POST", "/api/console/read/assure-impact-report"): Scope.read,
@@ -394,6 +395,10 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/console/read/replay-equivalence-check"): Scope.read,
     ("POST", "/api/console/read/insurance-sla-verify"): Scope.read,
     ("POST", "/api/console/read/insurance-coverage-check"): Scope.read,
+    ("POST", "/api/console/read/assure-baseline-verify"): Scope.read,
+    ("POST", "/api/console/read/eval-suite-chain-verify"): Scope.read,
+    ("POST", "/api/console/read/safety-case-verify"): Scope.read,
+    ("POST", "/api/console/read/evidence-runai-verify"): Scope.read,
     ("POST", "/api/console/read/search"): Scope.read,
     ("POST", "/api/console/read/session-show"): Scope.read,
     ("POST", "/api/console/read/view-show"): Scope.read,

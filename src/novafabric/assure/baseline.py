@@ -43,6 +43,7 @@ of its own and is deliberately not invented here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -50,7 +51,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from novafabric._hashutil import InvalidDigestError, validate_digest
-from novafabric.evidence.merkle import capsule_merkle_root
+from novafabric.evidence.merkle import capsule_merkle_root, capsule_root
 
 SCHEMA_VERSION = "0.1.0"
 FACET_NAME = "baseline"
@@ -280,7 +281,10 @@ class BaselineVerification(BaseModel):
 
 
 def verify_pin(
-    pin: BaselinePin, capsule_dirs: dict[str, Path]
+    pin: BaselinePin,
+    capsule_dirs: dict[str, Path],
+    *,
+    check: Callable[[], None] | None = None,
 ) -> list[BaselineVerification]:
     """Recompute each pinned run's sealed root and report agreement.
 
@@ -290,6 +294,8 @@ def verify_pin(
     false`` would fabricate a finding.
 
     The pin is never modified — not even on a mismatch. See the module docstring.
+    *check* is called before each file and chunk that is hashed; a ``TimeoutError``
+    it raises passes through.
 
     Raises:
         BaselineError: a run being verified appears in the pin more than once with
@@ -318,14 +324,17 @@ def verify_pin(
         if directory is None:
             continue
         try:
-            observed = _as_prefixed(capsule_merkle_root(directory))
+            observed = _as_prefixed(capsule_root(directory, check=check))
             # A pin recorded before ADR-0310 holds a v1 (content-only) root.
             # Without a manifest there is no capsule to match, whatever the roots say.
             matches = _has_manifest(directory) and (
                 observed == run.baseline_root
-                or _as_prefixed(capsule_merkle_root(directory, version=1)) == run.baseline_root
+                or _as_prefixed(capsule_root(directory, version=1, check=check))
+                == run.baseline_root
             )
         except Exception as exc:
+            if check is not None and isinstance(exc, TimeoutError):
+                raise  # the caller's deadline, not a root that cannot be computed
             raise BaselineError(
                 f"cannot recompute the sealed root of {directory}: {exc}"
             ) from exc
@@ -338,6 +347,28 @@ def verify_pin(
             )
         )
     return results
+
+
+def verification_of_document(
+    document: dict[str, Any],
+    run_id: str,
+    capsule_dir: Path,
+    *,
+    check: Callable[[], None] | None = None,
+) -> BaselineVerification | None:
+    """:func:`verify_pin` of one run, for a parsed pin or a capsule that carries one.
+
+    ``None`` when *run_id* is not in the pin, so nothing was verified.
+
+    Raises:
+        BaselineError: the pin is invalid or ambiguous, or the root cannot be computed.
+        ValueError: the document is not a pin.
+    """
+    record = facet_from_capsule(document)
+    if record is None:
+        record = BaselinePin.model_validate(document)
+    results = verify_pin(record, {run_id: capsule_dir}, check=check)
+    return results[0] if results else None
 
 
 def _has_manifest(capsule_dir: Path) -> bool:

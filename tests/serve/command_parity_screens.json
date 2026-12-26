@@ -355,6 +355,9 @@
     "nova provenance show": "<Manifests ",
     "nova provenance watermark show": "<Watermarks "
   },
+  "components/evidence/ProvenanceVerify.tsx": {
+    "nova provenance verify": "runConsoleRead('provenance-verify'"
+  },
   "components/evidence/RunEvidence.tsx": {
     "nova evidence bind": "api.evidenceBind(",
     "nova evidence completeness": "api.evidenceCompleteness("

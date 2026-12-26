@@ -8,10 +8,14 @@ import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import { HIDDEN_SECRET, holdsSecret, shownText } from '../../../../lib/shownText';
 import { RecordTable } from '../../../evidence/recordParts';
 import ActionButton from '../../../ui/ActionButton';
+import { CapabilityPending } from '../../../ui/CapabilityGate';
 import EmptyState from '../../../ui/EmptyState';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
-import StatusMark from '../../../ui/primitives/StatusMark';
-import { FAILURE_TEXT, runConsoleRead, type ReadOutcome } from '../../commands/consoleRead';
+import LoadError from '../../../ui/LoadError';
+import PartNotice from '../../../ui/PartNotice';
+import { SkeletonRows } from '../../../ui/Skeleton';
+import ConsoleReadError, { type FailedRead } from '../../commands/ConsoleReadError';
+import { runConsoleRead } from '../../commands/consoleRead';
 import { CliRefRow } from '../admin/helpers';
 
 export const NOTHING_REMOVED = 'This page removes nothing. It shows what applying a retention policy would do.';
@@ -37,7 +41,7 @@ interface Explanation {
   matched: Obj[]; holds: string[]; bindingHolds: Obj[]; unknownHolds: Obj[]; lockedUntil: string | null; acted: boolean;
   createdAt: unknown; warnings: string[]; truncated: boolean;
 }
-type Failed = Exclude<ReadOutcome, { state: 'done' } | { state: 'cancelled' }> | { state: 'unreadable' };
+type Failed = FailedRead | { state: 'unreadable' };
 type Shown<T> = { kind: 'idle' } | { kind: 'running' } | { kind: 'ok'; value: T } | { kind: 'failed'; why: Failed };
 
 function unknownOf(v: unknown): Unknown | null {
@@ -48,20 +52,10 @@ function unknownOf(v: unknown): Unknown | null {
   };
 }
 
-function Failure({ why }: { why: Failed }) {
-  const words = why.state === 'unreadable' ? null : FAILURE_TEXT[why.state];
-  return (
-    <div role="alert" className="rounded-lg border border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] p-3 space-y-1">
-      <p className="flex items-center gap-2 text-sm font-medium text-[var(--color-text)]">
-        <StatusMark tone="failure" size={12} />
-        {words ? words.title : UNREADABLE}
-      </p>
-      {why.state !== 'unreadable' && why.message && (
-        <p className="text-xs font-mono text-[var(--color-text-muted)] break-words">{why.message}</p>
-      )}
-      {words && <p className="text-xs text-[var(--color-text)]">{words.next}</p>}
-    </div>
-  );
+/** A read that was refused, failed or cannot be read: never an empty answer. */
+function Failure({ why, what, onRetry }: { why: Failed; what: string; onRetry: () => void }) {
+  if (why.state === 'unreadable') return <LoadError what={what} error={UNREADABLE} onRetry={onRetry} variant="bordered" />;
+  return <ConsoleReadError outcome={why} what={what} onRetry={onRetry} />;
 }
 
 function Warnings({ list }: { list: string[] }) {
@@ -116,18 +110,19 @@ function PreviewResult({ value }: { value: Preview }) {
         <Warnings list={[`A purge would not erase everything: ${notErased.join(', ')} would keep its copy.`]} />
       )}
       {(unknown.capsules.length > 0 || unknown.keys > 0) && (
-        <div data-testid="retention-unknown" className="text-xs text-[var(--color-text)] space-y-1">
-          <p>
-            Not everything could be read
-            {unknown.capsules.length > 0 && `: the data subjects of ${least}${counted(unknown.capsules.length, 'capsule')} are not known`}
-            {unknown.keys > 0 && ` · ${counted(unknown.keys, 'key')} of the key store cannot be read`}.
-          </p>
+        <PartNotice testId="retention-unknown" shown="Not everything could be read.">
+          {unknown.capsules.length > 0 && `The data subjects of ${least}${counted(unknown.capsules.length, 'capsule')} are not known.`}
+          {unknown.keys > 0 && ` ${counted(unknown.keys, 'key')} of the key store cannot be read.`}
           {unknown.capsules.length > 0 && (
-            <p className="font-mono text-[11px] [overflow-wrap:anywhere]">{unknown.capsules.map(shownText).join(', ')}</p>
+            <span className="mt-1 block font-mono text-[11px] [overflow-wrap:anywhere]">{unknown.capsules.map(shownText).join(', ')}</span>
           )}
-        </div>
+        </PartNotice>
       )}
-      {truncated && note('The server cut a long list, so not every row is here.')}
+      {truncated && (
+        <PartNotice testId="retention-part" shown="The server cut this list.">
+          Not every row is here. Run the command below for all of them.
+        </PartNotice>
+      )}
       {bindings.length === 0 ? (
         !truncated && <EmptyState variant="inline" message="This registry has no enabled retention binding." />
       ) : (
@@ -202,6 +197,11 @@ function ExplanationResult({ value }: { value: Explanation }) {
   return (
     <>
       <Warnings list={warnings} />
+      {truncated && (
+        <PartNotice testId="retention-explain-part" shown="The server cut this list.">
+          Not every matching binding is here.
+        </PartNotice>
+      )}
       <ul className="text-xs text-[var(--color-text)] space-y-0.5 [overflow-wrap:anywhere]">
         <li>Active registry legal holds: {holds.length ? <span className="font-mono">{holds.map(shownText).join(', ')}</span> : 'none listed'}</li>
         <li>Binding legal holds: {bindingHoldsText(value)}</li>
@@ -300,7 +300,13 @@ export default function RetentionSection() {
 
   const field = `${FIELD_EDGE} w-56 max-w-full px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`;
   const label = 'flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]';
-  const notServed = served.state === 'not-enabled' || served.state === 'not-served';
+  // Until the server has said that it serves the reads, there is nothing to press.
+  const notServed = served.state !== 'available' && served.state !== 'pending';
+  const notServedReason = served.state === 'unknown'
+    ? 'the server has not said what it serves'
+    : served.state === 'not-enabled'
+      ? 'this server was started without the console read operations'
+      : 'this server does not serve the retention reads';
 
   return (
     <section aria-labelledby="retention-title" className="space-y-3">
@@ -314,14 +320,12 @@ export default function RetentionSection() {
       {notServed && (
         <FeatureUnavailable
           feature="Retention preview"
-          reason={served.state === 'not-enabled'
-            ? 'this server was started without the console read operations'
-            : 'this server does not serve the retention reads'}
+          reason={notServedReason}
           enable="nova serve --experimental --console-read"
           cli={planLine(name)}
         />
       )}
-      {(served.state === 'pending' || served.state === 'unknown') && note('Checking what this server can show…')}
+      {served.state === 'pending' && <CapabilityPending />}
 
       {served.state === 'available' && (
         <>
@@ -356,7 +360,8 @@ export default function RetentionSection() {
               Preview retention
             </ActionButton>
           </form>
-          {preview.kind === 'failed' && <Failure why={preview.why} />}
+          {preview.kind === 'running' && <SkeletonRows rows={2} />}
+          {preview.kind === 'failed' && <Failure why={preview.why} what="the retention preview" onRetry={() => void loadPreview()} />}
           <Verdict testId="retention-verdict">{preview.kind === 'ok' && previewVerdict(preview.value)}</Verdict>
           {preview.kind === 'ok' && <PreviewResult value={preview.value} />}
 
@@ -387,7 +392,8 @@ export default function RetentionSection() {
               Explain
             </ActionButton>
           </form>
-          {explained.kind === 'failed' && <Failure why={explained.why} />}
+          {explained.kind === 'running' && <SkeletonRows rows={2} />}
+          {explained.kind === 'failed' && <Failure why={explained.why} what="the retention explanation" onRetry={() => void explain()} />}
           <div data-testid={explained.kind === 'ok' ? 'retention-explanation' : undefined} className="space-y-2">
             <Verdict>{explained.kind === 'ok' && explainVerdict(explained.value)}</Verdict>
             {explained.kind === 'ok' && <ExplanationResult value={explained.value} />}

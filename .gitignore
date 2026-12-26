@@ -150,6 +150,7 @@ celerybeat.pid
 *.png
 !docs/**/*.png
 !ui/dashboard/public/**/*.png
+!ui/dashboard/tests/pictures/baseline/*.png
 !ui/dashboard/src/**/*.png
 !integrations/claude-plugin/.claude-plugin/icon.png
 # Manuscript figures. Every figure in papers/ is TikZ today, so nothing has

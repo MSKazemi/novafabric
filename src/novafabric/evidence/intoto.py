@@ -6,6 +6,8 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+from novafabric.evidence.selection import _unique_keys
+
 INTOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 DSSE_PAYLOAD_TYPE = "application/vnd.in-toto+json"
 
@@ -120,7 +122,8 @@ def dsse_verify(
 
     `verify_fn(pae_bytes, signature_bytes) -> bool` must perform the actual
     cryptographic check. `check_payload` sees the verified payload before it is parsed
-    and raises to refuse it. Raises ValueError on signature failure.
+    and raises to refuse it. Raises ValueError on signature failure, and on a payload
+    that repeats a key: two readers of one signed statement could see different values.
     """
     payload = base64.b64decode(envelope["payload"])
     pae = dsse_pae(envelope["payloadType"], payload)
@@ -129,5 +132,5 @@ def dsse_verify(
         raise ValueError("DSSE signature verification failed")
     if check_payload is not None:
         check_payload(payload)
-    statement: dict[str, Any] = json.loads(payload)
+    statement: dict[str, Any] = json.loads(payload, object_pairs_hook=_unique_keys)
     return statement

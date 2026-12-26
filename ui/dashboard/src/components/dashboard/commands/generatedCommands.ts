@@ -845,6 +845,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--audit", "The audit export that was imported"],
     ["--capsule", "The Run Capsule the statement names"],
     ["--bundle", "An Evidence Bundle of the capsule the statement names"],
+    ["--json", "Emit the result as JSON.", {"type": "toggle"}],
   ]],
   ["evidence sample-index", "audit", "Sign which runs were sampled for review, and their Evidence Bundles (experimental).", [
     ["--population", "Text file of every run ID in scope, one per line", {"required": true}],
@@ -1913,6 +1914,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--clear-unsafe-skips", "Drop existing unsafe_skips entries before writing the proof.", {"type": "toggle"}],
     ["--review", "Interactive triage of findings (requires a TTY). Stub in v0.4.", {"type": "toggle"}],
     ["--force-unseal", "Redact a sealed capsule: remove its seal first (kept under a new name, never deleted) and record it, so `nova verify` reports the capsule as unsealed. Requires --rationale.", {"type": "toggle"}],
+    ["--time-limit", "Seconds the scan may take. At the limit nothing is redacted or rewritten and the command exits 2. Default: 600, or NOVAFABRIC_REDACT_TIME_LIMIT.", {"type": "number"}],
   ]],
   ["redaction-xray", "infra", "Render a Redaction / Secret-scan X-Ray from a capsule's protection metadata.", [
     ["document", ""],
@@ -2054,6 +2056,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["safety-case verify", "govern", "Re-verify a safety case against its capsule: artifacts, case_hash, I1, subject.", [
     ["case-file", "", {"required": true}],
     ["--capsule", "Capsule directory the case was built from", {"required": true}],
+    ["--json", "Emit the verdict as JSON.", {"type": "toggle"}],
   ]],
   ["scan-secrets", "debug", "Report secrets and PII findings in a capsule's redaction log (read-only).", [
     ["capsule-dir", "", {"required": true}],

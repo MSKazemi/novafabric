@@ -1,0 +1,36 @@
+/**
+ * The 30 views as people have bookmarked and learned them: `?tab=` id, name, second key after g.
+ * Written out, not read from Sidebar.tsx, so a renamed id or a moved key fails here.
+ */
+export const LINKS: Array<[id: string, label: string, key: string]> = [
+  ['home', 'Home', 'h'],
+  ['analytics', 'Analytics', 'a'],
+  ['cost', 'Cost', 'x'],
+  ['dashboards', 'Dashboards', '4'],
+  ['runs', 'Runs', 'r'],
+  ['diff', 'Diff', 'd'],
+  ['capture', 'Capture', 't'],
+  ['registry', 'Registry', 'g'],
+  ['governance', 'Governance', 'v'],
+  ['eval', 'Eval', 'e'],
+  ['risk', 'Risk', 'k'],
+  ['policy', 'Policy', 'p'],
+  ['holds', 'Holds', 'z'],
+  ['lineage', 'Lineage', 'l'],
+  ['kg', 'KG', 'n'],
+  ['evidence', 'Evidence', 'w'],
+  ['seal', 'Seal', 's'],
+  ['spine', 'Spine', 'y'],
+  ['audit', 'Audit', 'u'],
+  ['compliance', 'Compliance', 'c'],
+  ['incidents', 'Incidents', 'i'],
+  ['schema', 'Schema', 'm'],
+  ['infra', 'Infra', 'f'],
+  ['storage', 'Storage', 'b'],
+  ['ops', 'Ops', 'o'],
+  ['alerts', 'Alerts', 'j'],
+  ['admin', 'Admin', 'q'],
+  ['commands', 'Commands', '1'],
+  ['reports', 'Reports', '2'],
+  ['export', 'Export', '3'],
+];

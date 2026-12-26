@@ -18,6 +18,9 @@ import pytest
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SELECTOR = REPO / "scripts" / "testsel.py"
 
+# `index` parses every test file, about 500 MB at its peak: one worker builds it, not each.
+pytestmark = pytest.mark.xdist_group("test-selector")
+
 
 @pytest.fixture(scope="module")
 def testsel():

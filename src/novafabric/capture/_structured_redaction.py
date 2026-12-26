@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 import yaml
 
 from novafabric import _bounded_yaml
+from novafabric.capture._redaction_limit import checkpoint
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +205,8 @@ def keep_structure(name: str, original: str, redacted: str) -> str:
     new_lines = redacted.split("\n")
     if len(new_lines) != len(lines):  # a rule read across lines: no line has its pair
         return redacted
-    return "\n".join(
-        new if new == old else _repaired(_JSON, old, new, name)
-        for old, new in zip(lines, new_lines, strict=True)
-    )
+    repaired: list[str] = []
+    for old, new in zip(lines, new_lines, strict=True):
+        checkpoint()
+        repaired.append(new if new == old else _repaired(_JSON, old, new, name))
+    return "\n".join(repaired)
