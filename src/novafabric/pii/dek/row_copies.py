@@ -3,7 +3,8 @@
 ``nova pii dek-rows`` copies a row, with its key, there before it repairs or removes it
 (ADR-0417). Destroying the row in ``dek.db`` does not reach such a copy, so an erasure
 deletes the copies of the subject's key, and counts those it cannot delete or cannot judge.
-A copy is of the subject when it names the subject or holds the same key.
+A copy is of the subject when it names the subject or holds the same key. A restore that
+repeats an erasure takes only those that hold the key it destroys again.
 """
 
 from __future__ import annotations
@@ -47,6 +48,15 @@ class RowCopies:
     matched: list[RowCopy] = field(default_factory=list)
     #: Files that may be a copy of the subject's key, and cannot be told or deleted.
     unchecked: int = 0
+    #: With ``only_key``: files that name the subject and hold another key; they stay.
+    other_key: int = 0
+
+    def split(self, dek_hex: str | None) -> tuple[RowCopies, RowCopies]:
+        """The copies that hold *dek_hex*, with the unchecked count; and all the others."""
+        key = None if dek_hex is None else dek_hex.lower()
+        same = [c for c in self.matched if key is not None and (c.dek_hex or "").lower() == key]
+        rest = [c for c in self.matched if c not in same]
+        return RowCopies(same, self.unchecked), RowCopies(rest)
 
     def delete(self) -> int:
         """Delete the matched copies; returns how many files may still hold the key."""
@@ -79,6 +89,10 @@ def _text(raw: object) -> str | None:
         return None
 
 
+def _is_key(raw: bytes | None) -> bool:
+    return raw is not None and len(raw) == 64 and raw.isascii()
+
+
 def _read(path: Path) -> list[tuple[str | None, bytes | None, str | None]]:
     """``(subject, key, created_at)`` of each row of *path*; nothing is written."""
     uri = f"file:{quote(str(path.absolute()))}?mode=ro"
@@ -99,11 +113,15 @@ def find_row_copies(
     dek_hex: object = None,
     *,
     other_keys: Iterable[object] = (),
+    only_key: bool = False,
 ) -> RowCopies:
     """The copies under *home* of the key of *subject_id*, which is *dek_hex* when known.
 
     *other_keys* are the keys that ``dek.db`` holds for other subjects whose names can be read:
     a copy without a readable name that holds one of them is not of this subject.
+
+    With *only_key*, a copy is matched by *dek_hex* alone, not by the name: the subject may
+    have been captured again, and a copy of that later key can be the only one.
     """
     found = RowCopies()
     directory = home / ROW_BACKUP_DIR
@@ -139,13 +157,20 @@ def find_row_copies(
             continue
         mine = [
             row for row in rows
-            if row[0] == subject_id or (own is not None and (row[1] or b"").lower() == own)
+            if (row[0] == subject_id and not only_key)
+            or (own is not None and (row[1] or b"").lower() == own)
         ]
-        if mine and len(rows) == 1:  # more rows: not a copy of ours, others' keys are in it
+        named = [row for row in rows if only_key and row[0] == subject_id]
+        if named and not mine:
+            # "Another" only when both keys can be read: else it may be the one asked for.
+            if own is not None and len(rows) == 1 and _is_key(named[0][1]):
+                found.other_key += 1
+            else:
+                found.unchecked += 1
+        elif mine and len(rows) == 1:  # more rows: not a copy of ours, others' keys are in it
             _, key, created = mine[0]
-            usable = key is not None and len(key) == 64 and key.isascii()
             found.matched.append(
-                RowCopy(path, key.decode() if usable and key else None, created)
+                RowCopy(path, key.decode() if key and _is_key(key) else None, created)
             )
         elif mine or not rows or any(
             row[0] is None and (row[1] or b"").lower() not in others for row in rows

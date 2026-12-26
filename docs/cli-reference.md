@@ -7895,10 +7895,13 @@ exists in that copy, and in every backup set and disk snapshot that has the row.
 
 **An erasure deletes the copies.** When a subject's key is destroyed (`nova pii erase`, the erasure queue, the REST routes,
 `nova retention apply`, and the replay of an erasure by `nova restore`), the copies that name the subject or hold the same
-key are deleted too. A subject whose row was removed is erased from its copy, under the same legal holds and retention
+key are deleted too. `nova restore` deletes only the copies that hold the key it destroys again: a copy of another key of
+that subject, captured later, stays, and the restore says how many there are. A subject whose row was removed is erased from
+its copy, under the same legal holds and retention
 window. A held or deferred erasure deletes nothing. When a file in `dek-row-backups/` cannot be read, shows no subject, or
 cannot be deleted, the result says so: the receipt and the audit entry carry `key_copies_may_remain`, the number of such
-files. Check them and delete them. Backup sets and disk snapshots are not reached.
+files. Check them and delete them. A sweep that finds no key for a subject while such a file is there records the capsule as
+`skipped` (`row_copies_unchecked`), not as having no key. Backup sets and disk snapshots are not reached.
 
 Exit codes: `0` done, or a dry run that would do it; `1` refused or failed; `3` held by a legal hold or a WORM lock.
 

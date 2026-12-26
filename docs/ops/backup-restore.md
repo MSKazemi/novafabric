@@ -608,7 +608,9 @@ published.
   the key by `dek_fingerprint`, the evidence by `record_id` or `request_id`, and the restored `home`; it
   never names the subject. `key_text_may_remain: true` beside `destroyed` means that another program began to
   read `dek.db` meanwhile, so the text of the key can stay in the file until every program that uses it is
-  stopped; the step says so too. A key that nothing names has no entry. When the log does not take an entry, the
+  stopped; the step says so too. `other_key_copies_kept` beside `destroyed` is the number of files in
+  `dek-row-backups/` that hold another key under the subject's name: the restore keeps them, because no record
+  says that key was erased. A key that nothing names has no entry. When the log does not take an entry, the
   step fails and prints it: keep that line.
 
   An erasure destroys the subject's key and deletes no capsule, so the restore removes no

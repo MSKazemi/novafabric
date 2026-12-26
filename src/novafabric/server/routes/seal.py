@@ -20,6 +20,7 @@ from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
     require_path_segment,
+    resolve_inside,
     safe_child,
 )
 from novafabric.capsule._manifest_write import sealed_capsule_containing
@@ -273,9 +274,10 @@ async def verify_seal_chain(
     if keeps_capsules_locally(store):
         try:
             capsule_path = safe_child(capsule_dir, capsule_id, field="capsule_id")
+            checked_path = resolve_inside(capsule_dir, capsule_path, field="capsule_id")
         except (UnsafePathSegmentError, PathEscapeError) as exc:
             raise BadRequestError(path_refusal(exc, field="capsule_id")) from exc
-        if not capsule_path.is_dir():
+        if not checked_path.is_dir():
             # Not read by its name, which may be filled meanwhile.
             return _verify_absent(capsule_id, held=True)
         return _verify_chain(capsule_id, hold_run_directory(capsule_path))

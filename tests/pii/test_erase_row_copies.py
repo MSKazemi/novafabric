@@ -8,21 +8,28 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner, Result
 
 from novafabric.audit import AuditEventType, AuditLog
+from novafabric.backup import create_backup, restore_backup
 from novafabric.cli.main import app
 from novafabric.pii.dek import DEKStore
+from novafabric.pii.dek.row_copies import RowCopies
 from novafabric.pii.dek.store import (
     ErasureDeferredReceipt,
     ErasureHeldReceipt,
     ErasureReceipt,
     dek_fingerprint,
 )
+from novafabric.registry.store import get_connection, init_schema
+from novafabric.retention.actions import SweepExecutor
 from novafabric.retention.holds import place_hold
+from novafabric.retention.models import RetentionBinding, SweepItem
+from novafabric.retention.sweep import HoldContext, plan_sweep
 
 
 @pytest.fixture()
@@ -273,3 +280,233 @@ def test_the_queue_says_that_a_copy_was_not_judged(home: Path) -> None:
 
     assert done.state == eq.STATE_FAILED
     assert done.error_class == "row_copies_unchecked"
+
+
+def _noted(_: ErasureReceipt) -> tuple[str, str]:
+    return "record-1", "{}"
+
+
+def _notes(home: Path) -> list[dict[str, object]]:
+    store = DEKStore(home / "dek.db")
+    try:
+        return [json.loads(receipt) for _, receipt, _ in store.unrecorded_erasures()]
+    finally:
+        store.close()
+
+
+def _sql(home: Path, statement: str) -> None:
+    conn = sqlite3.connect(home / "dek.db")
+    with conn:
+        conn.execute(statement)
+    conn.close()
+
+
+def _refuse_notes(home: Path) -> None:
+    """The write that puts an erasure on record fails, as on a full disk."""
+    _sql(
+        home,
+        "CREATE TRIGGER no_note BEFORE INSERT ON unrecorded_erasures "
+        "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+    )
+
+
+def _cut_off_at_the_last_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = RowCopies.delete
+
+    def cut_off(copies: RowCopies) -> int:
+        if copies.matched:
+            raise SystemExit("cut off")
+        return real(copies)
+
+    monkeypatch.setattr(RowCopies, "delete", cut_off)
+
+
+def test_a_removed_row_keeps_its_copy_when_the_erasure_cannot_be_noted(home: Path) -> None:
+    key = _key(home, "alice")
+    _damage(home, "tenant_id")
+    _remove()
+    _refuse_notes(home)
+
+    with pytest.raises(sqlite3.DatabaseError):
+        _erase(home, before_destroy=_noted)
+
+    assert _holding(home, key)
+    _sql(home, "DROP TRIGGER no_note")
+    assert isinstance(_erase(home, before_destroy=_noted), ErasureReceipt)
+    assert not _copies(home)
+    [note] = _notes(home)
+    assert "key_copies_may_remain" not in note
+
+
+def test_the_only_copy_of_a_key_goes_after_the_erasure_is_noted(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = _key(home, "alice")
+    _damage(home, "tenant_id")
+    _remove()
+    _cut_off_at_the_last_copy(monkeypatch)
+
+    with pytest.raises(SystemExit):
+        _erase(home, before_destroy=_noted)
+
+    assert _holding(home, key)
+    [note] = _notes(home)
+    assert note["key_copies_may_remain"] == 1
+
+
+def test_the_only_copy_of_an_older_key_stays_when_the_erasure_cannot_be_noted(
+    home: Path,
+) -> None:
+    old = _key(home, "alice")
+    _damage(home, "tenant_id")
+    _remove()
+    store = DEKStore(home / "dek.db")
+    new = store.get_or_create_dek("alice").dek_hex
+    store.close()
+    _refuse_notes(home)
+
+    with pytest.raises(sqlite3.DatabaseError):
+        _erase(home, before_destroy=_noted)
+
+    assert _key(home, "alice") == new
+    assert _holding(home, old)
+    _sql(home, "DROP TRIGGER no_note")
+    result = _erase(home, before_destroy=_noted)
+    assert isinstance(result, ErasureReceipt) and result.key_copies_may_remain is None
+    assert not _copies(home)
+
+
+class _BusyAfterTheCommit:
+    """A connection that another program locks before the second ``BEGIN IMMEDIATE``."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn, self._begins = conn, 0
+
+    def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+        if sql == "BEGIN IMMEDIATE":
+            self._begins += 1
+            if self._begins == 2:
+                raise sqlite3.OperationalError("database is locked")
+        return self._conn.execute(sql, *args)  # type: ignore[arg-type]
+
+    def __enter__(self) -> object:
+        return self._conn.__enter__()
+
+    def __exit__(self, *exc: object) -> object:
+        return self._conn.__exit__(*exc)  # type: ignore[arg-type]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._conn, name)
+
+
+@pytest.mark.parametrize("noted", [True, False])
+def test_a_store_locked_after_the_commit_claims_no_more_than_was_done(
+    home: Path, noted: bool
+) -> None:
+    key = _key(home, "alice")
+    _damage(home, "tenant_id")
+    _remove()
+    store = DEKStore(home / "dek.db")
+    store._conn = _BusyAfterTheCommit(store._conn)  # type: ignore[assignment]
+    try:
+        if noted:  # on record already, so the receipt says that the copy stayed
+            result = store.erase_subject("alice", [], 0, before_destroy=_noted)
+            assert isinstance(result, ErasureReceipt) and result.key_copies_may_remain == 1
+        else:  # nothing was destroyed and nothing noted: the erasure did not happen
+            with pytest.raises(sqlite3.OperationalError):
+                store.erase_subject("alice", [], 0)
+    finally:
+        store.close()
+
+    assert _holding(home, key)
+
+
+SHRED = RetentionBinding.model_validate(
+    {"id": "all", "match": {"age": "PT0S"}, "window": "PT0S", "action": "crypto-shred"}
+)
+
+
+def _sweeper(home: Path, store: DEKStore) -> SweepExecutor:
+    return SweepExecutor(
+        registry="reg", principal="test", audit_log=AuditLog(home.parent / "audit.jsonl"),
+        dek_store=store, receipt_dir=home / "receipts", retention_months=0,
+        hold_check=lambda _: None,
+    )
+
+
+def _plan(subject: str) -> object:
+    item = SweepItem(
+        item_id="run-1",
+        created_at=datetime.now(timezone.utc) - timedelta(days=1),
+        pii_subject_id=subject,
+    )
+    return plan_sweep([item], [SHRED], HoldContext())
+
+
+def test_a_sweep_does_not_record_no_key_over_a_copy_of_unknown_owner(home: Path) -> None:
+    _damage(home, "subject_id")
+    _remove("--owner-unknown")
+    store = DEKStore(home / "dek.db")
+    try:
+        [record] = _sweeper(home, store).execute(_plan("alice"), dry_run=False)
+    finally:
+        store.close()
+
+    assert (record.outcome.value, record.reason) == ("skipped", "row_copies_unchecked")
+
+
+def test_a_sweep_that_records_a_cut_off_erasure_names_the_copy_that_stayed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _damage(home, "tenant_id")
+    _remove()
+    (home / "receipts").mkdir()
+    store = DEKStore(home / "dek.db")
+    try:
+        with monkeypatch.context() as patch:
+            _cut_off_at_the_last_copy(patch)
+            with pytest.raises(SystemExit):
+                _sweeper(home, store).execute(_plan("alice"), dry_run=False)
+        later = _sweeper(home, store)
+        later.execute([], dry_run=False)
+    finally:
+        store.close()
+
+    assert [r.item_id for r in later.recorded_late] == ["run-1"]
+    assert later.key_copies_left == ["run-1"]
+
+
+def test_a_restore_replay_deletes_only_copies_of_the_key_it_destroys(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.backup.create.load_signing_profile", lambda: None)
+    (home / "capsules").mkdir()
+    conn = get_connection(home / "registry.db")
+    init_schema(conn)
+    conn.close()
+    first = _key(home, "alice")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    done = CliRunner().invoke(app, ["pii", "erase", "alice", "--retention-months", "0"])
+    assert done.exit_code == 0, done.output
+    store = DEKStore(home / "dek.db")
+    second = store.get_or_create_dek("alice").dek_hex  # captured again
+    store.close()
+    _damage(home, "tenant_id")
+    _remove()
+    assert _holding(home, second)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    [step] = [s for s in result.steps if s.name == "key-replay-record"]
+    assert step.ok, step.detail
+    store = DEKStore(home / "dek.db")
+    assert store.get_dek("alice") is None  # the erased key is destroyed again
+    store.close()
+    assert first != second and _holding(home, second), "a key that was never erased is gone"
+    assert "hold another key" in step.detail
+    [entry] = [
+        json.loads(line)
+        for line in (tmp_path / "audit.jsonl").read_text().splitlines()
+        if '"restore.key_replay"' in line
+    ]
+    assert entry["details"]["other_key_copies_kept"] == 1

@@ -1084,7 +1084,8 @@ class SweepExecutor:
         except _KeyStillNeededError as exc:
             return self._record(decision, SweepOutcome.SKIPPED, reason=str(exc))
         except KeyError as exc:
-            if getattr(exc, "count", 0):  # UncheckedKeyCopiesError
+            unchecked = getattr(exc, "count", 0)  # UncheckedKeyCopiesError
+            if unchecked:
                 self.key_copies_left.append(item_id)
             # Already shredded or never registered: idempotent no-op (D2). A receipt of this
             # capsule that names the subject shows the first, and a restore needs it: it
@@ -1092,6 +1093,10 @@ class SweepExecutor:
             receipt = self._covered_this_pass.get((item_id, subject_id)) or self._own_receipt(
                 decision.item, subject_id.__eq__
             )
+            if receipt is None and unchecked:  # its key may be in one of those files
+                return self._record(
+                    decision, SweepOutcome.SKIPPED, reason="row_copies_unchecked"
+                )
             if receipt is None:
                 return self._record(decision, SweepOutcome.APPLIED, reason="no_dek")
             return self._record(
@@ -1254,6 +1259,8 @@ class SweepExecutor:
                 self.unusable_notes.append(str(record_id))
                 continue
             record = self._shredded(record, receipt, late=True)
+            if receipt.key_copies_may_remain:
+                self.key_copies_left.append(record.item_id)
             if record_id in on_record:
                 self._forget_shred(record_id)
                 continue

@@ -44,7 +44,7 @@ from collections.abc import Callable, Iterable
 from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -60,6 +60,9 @@ from novafabric._stored_record import StoredRecordError, reading_stored_record, 
 from novafabric.compliance._retention import retention_ends
 from novafabric.pii._private_sqlite import prepare_private_database
 from novafabric.registry.read_only import open_in_use
+
+if TYPE_CHECKING:
+    from novafabric.pii.dek.row_copies import RowCopies
 
 logger = logging.getLogger(__name__)
 
@@ -663,7 +666,9 @@ class DEKStore:
         The copies that ``nova pii dek-rows`` made of the subject's key are deleted with it
         (:mod:`novafabric.pii.dek.row_copies`); ``key_copies_may_remain`` counts the files that
         may still hold it. A subject with no row but such a copy is erased from the copy, under
-        the same holds and retention window.
+        the same holds and retention window. A copy of the key of the row goes before the
+        commit; a copy that is the only one of its key goes after the commit that keeps the
+        note of *before_destroy*, so no key is gone without it.
 
         Args:
             subject_id: Data subject identifier.
@@ -838,18 +843,30 @@ class DEKStore:
                 ).fetchone():
                     raise RuntimeError("the subject has a new key; repeat the erasure")
 
-            # Under the write lock, which `dek-rows` needs to make a copy. Before the commit: a
-            # crash leaves the key in dek.db to erase again, never only in a copy.
-            left = row_copies.find_row_copies(
+            # Under the write lock, which `dek-rows` needs to make a copy. A copy of the key of
+            # the row goes now: a crash leaves that key in dek.db to erase again, never only in
+            # a copy. Any other copy is the only one of its key, so it goes after the commit.
+            duplicates, only = row_copies.find_row_copies(
                 home, subject_id, dek_hex, other_keys=others
-            ).delete()
-            if left:
-                receipt = receipt.model_copy(update={"key_copies_may_remain": left})
+            ).split(None if row is None else row[2])
+            left = duplicates.delete()
+            # Until they are deleted, the note counts those that go after the commit.
+            receipt = receipt.model_copy(
+                update={"key_copies_may_remain": left + len(only.matched) or None}
+            )
             if note is not None:
                 self._conn.execute(
                     "INSERT INTO unrecorded_erasures (record_id, receipt_json, record_json) "
                     "VALUES (?, ?, ?)",
                     (note[0], receipt.model_dump_json(), note[1]),
+                )
+            self._conn.commit()
+
+            if only.matched:
+                receipt = self._delete_only_copies(
+                    receipt, only, left,
+                    note_id=None if note is None else note[0],
+                    on_record=row is not None or note is not None,
                 )
 
         # ADR-0314: the overwrite and delete above are WAL frames; the frames that
@@ -882,6 +899,46 @@ class DEKStore:
                 "method": "aes-256-gcm-dek-destruction",
             },
         )
+        return receipt
+
+    def _delete_only_copies(
+        self,
+        receipt: ErasureReceipt,
+        copies: RowCopies,
+        left: int,
+        *,
+        note_id: str | None,
+        on_record: bool,
+    ) -> ErasureReceipt:
+        """Delete the copies that are the only ones of their keys, and count what stayed.
+
+        The caller holds the lock and has committed. When the store cannot be locked, the
+        copies stay and *receipt*, which counts them, is returned; unless nothing was
+        *on_record* yet, so that the erasure did not happen and can be repeated.
+
+        Raises:
+            sqlite3.Error: as above.
+        """
+        locked = False
+        try:
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                locked = True
+                left += copies.delete()
+                receipt = receipt.model_copy(update={"key_copies_may_remain": left or None})
+                if note_id is not None:
+                    self._conn.execute(
+                        "UPDATE unrecorded_erasures SET receipt_json = ? WHERE record_id = ?",
+                        (receipt.model_dump_json(), note_id),
+                    )
+        except sqlite3.Error as exc:
+            if not locked and not on_record:
+                raise
+            # The note, if any, counts more copies than stayed: the safe side.
+            logger.warning(
+                "dek_erasure_copies_not_settled",
+                extra={"event": "dek_erasure_copies_not_settled", "error": type(exc).__name__},
+            )
         return receipt
 
     def unrecorded_erasures(self) -> list[tuple[str, bytes, bytes]]:

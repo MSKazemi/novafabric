@@ -1485,6 +1485,7 @@ class _ReplayedKeys:
         error: Optional[str],
         text_left: bool,
         copies_left: int = 0,
+        other_key_copies: int = 0,
         **details: object,
     ) -> None:
         outcome = "destroyed" if error is None else "failed"
@@ -1492,6 +1493,8 @@ class _ReplayedKeys:
             details["key_text_may_remain"] = True
         if copies_left:
             details["key_copies_may_remain"] = copies_left
+        if other_key_copies:
+            details["other_key_copies_kept"] = other_key_copies
         self._note(
             subject, dek_hex, 5 if error is None else 4, evidence,
             {"outcome": outcome, **details},
@@ -1557,6 +1560,11 @@ def _record_replayed_keys(
         f". Files in dek-row-backups/ may still hold {copies} destroyed key(s): check them "
         "and delete them"
     )
+    other = sum(int(str(details.get("other_key_copies_kept", 0))) for _, details in found)
+    kept_copies = (
+        f". {other} file(s) in dek-row-backups/ hold another key under the name of a subject "
+        "whose key was destroyed again, and were kept: check whether that key is to be erased too"
+    )
     still = (
         f". The text of {text_left} destroyed key(s) may still be in dek.db, because another "
         "program is reading it: stop every program that uses this home"
@@ -1568,7 +1576,7 @@ def _record_replayed_keys(
             f"{outcomes.count('destroyed')} key(s) destroyed again and {outcomes.count('kept')} "
             f"kept{f', {failed} not destroyed' if failed else ''}: "
             f"each has a restore.key_replay entry in {audit_log}{still if text_left else ''}"
-            f"{copied if copies else ''}"
+            f"{copied if copies else ''}{kept_copies if other else ''}"
         ),
     )
 
@@ -1969,10 +1977,10 @@ def _replay_shred_evidence(
                     record_id=record_id, hold_ids=hold_ids,
                 )
                 continue
-            error, text_left, copies_left = _try_force_shred(dek_db, subject_id, key[0])
+            error, text_left, copies_left, other = _try_force_shred(dek_db, subject_id, key[0])
             replayed.destroyed(
                 subject_id, key[0], item_id, error=error, text_left=text_left,
-                copies_left=copies_left, record_id=record_id,
+                copies_left=copies_left, other_key_copies=other, record_id=record_id,
             )
             if error is not None:
                 destroy_errors.append(f"{record.get('item_id')}: {error}")
@@ -2019,10 +2027,10 @@ def _replay_shred_evidence(
                     name_in_store, dek_hex, "legal_hold_active", erasure, hold_ids=hold_ids
                 )
                 continue
-            error, text_left, copies_left = _try_force_shred(dek_db, name_in_store, dek_hex)
+            error, text_left, copies_left, other = _try_force_shred(dek_db, name_in_store, dek_hex)
             replayed.destroyed(
                 name_in_store, dek_hex, erasure, error=error, text_left=text_left,
-                copies_left=copies_left,
+                copies_left=copies_left, other_key_copies=other,
             )
             if error is not None:
                 destroy_errors.append(f"{erasure}: {error}")
@@ -2348,10 +2356,10 @@ def _check_recorded_erasures(
                 request_id=request, hold_ids=hold_ids,
             )
             continue
-        error, text_left, copies_left = _try_force_shred(dek_db, row.subject_id, dek_hex)
+        error, text_left, copies_left, other = _try_force_shred(dek_db, row.subject_id, dek_hex)
         replayed.destroyed(
             subject, dek_hex, request, error=error, text_left=text_left,
-            copies_left=copies_left, request_id=request,
+            copies_left=copies_left, other_key_copies=other, request_id=request,
         )
         if error is not None:
             errors.append(f"{row.request_id}: {error}")
@@ -4386,23 +4394,27 @@ def _was_shredded(
 
 def _try_force_shred(
     dek_db: Path, subject_id: Union[str, bytes], dek_hex: object
-) -> tuple[Optional[str], bool, int]:
-    """Why :func:`_force_shred_dek` failed, or None; what it returned; and how many files of
-    ``dek-row-backups/`` may still hold the key, after deleting the copies of it."""
+) -> tuple[Optional[str], bool, int, int]:
+    """Why :func:`_force_shred_dek` failed, or None; what it returned; how many files of
+    ``dek-row-backups/`` may still hold the key, after deleting the copies of it; and how many
+    hold another key of the subject. Only the key that the evidence names goes: a later one
+    of the subject was not erased, and its copy can be the only one."""
     from novafabric.pii.dek.row_copies import find_row_copies  # noqa: PLC0415
 
     try:
         text_left = _force_shred_dek(dek_db, subject_id)
     except sqlite3.Error as exc:
-        return f"could not destroy ({type(exc).__name__})", False, 0
+        return f"could not destroy ({type(exc).__name__})", False, 0, 0
     except SealedCapsuleError as exc:
-        return f"could not destroy: {exc}", False, 0
+        return f"could not destroy: {exc}", False, 0, 0
     try:
         others = [key for name, key, _ in _dek_rows(dek_db) if isinstance(name, str)]
     except sqlite3.Error:
         others = []  # more copies are counted as not told apart
-    copies = find_row_copies(dek_db.parent, subject_id, dek_hex, other_keys=others)
-    return None, text_left, copies.delete()
+    copies = find_row_copies(
+        dek_db.parent, subject_id, dek_hex, other_keys=others, only_key=True
+    )
+    return None, text_left, copies.delete(), copies.other_key
 
 
 def _force_shred_dek(dek_db: Path, subject_id: Union[str, bytes]) -> bool:
