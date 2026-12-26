@@ -1333,6 +1333,12 @@ section too. See [the release note](docs/releases/v0.124.0.md).
 
 ### Changed
 
+- **Behaviour change: a workspace-bound API key is refused on stored data** (experimental). With
+  `server.api_keys.enforce_workspace_binding` on (off by default), a key bound to a workspace now gets
+  `403 workspace_binding_org_scope` on stored data (capsules, assets, lineage, evidence, seals, replays and registration
+  suggestions), on `/metrics` and on organization-wide administration. It can still upload capsules, read its own usage,
+  manage the API keys and webhooks of its workspace and read that workspace. Give other jobs a key without a workspace.
+
 - **The [MLflow guide](docs/integrations/mlflow.md) separates native, imported, offline and signed
   evidence and says how to roll back.** Two "Since" versions in its support matrix are corrected
   (OTLP export 0.121.0, MLflow trace import 0.60.0), and it says which rows no published release has.
