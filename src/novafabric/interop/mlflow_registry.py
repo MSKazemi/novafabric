@@ -129,7 +129,8 @@ def _client(
     """The client to ask, and the registry it asks as it may be recorded."""
     if client is not None:
         own = getattr(client, "_registry_uri", None)  # MLflow has no public name for it
-        _refuse_databricks(None, own)
+        # A wrapper may say only where it tracks; MLflow's own client says both.
+        _refuse_databricks(None, own if own is not None else getattr(client, "tracking_uri", None))
         if registry_uri is not None and own != registry_uri:
             raise MlflowLinkError("the client does not say that it reads this registry_uri")
         return client, _registry_source(own)
