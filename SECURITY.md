@@ -117,7 +117,8 @@ Contains what was prepared as 0.123.0, which was never tagged or published.
 - **Trust checks:** `verify_bundle_archive` no longer reports a signer as anchored when the trusted keys are an empty
   generator, and `nova seal verify` (experimental) refuses an approval signed with the proposer's own key. Many misspelt
   safety settings are refused, or fall to the safer behaviour.
-- **Server replay** of a mocked run is sandboxed with bubblewrap, gets no server environment, reads only what its
+- **Server replay** of a mocked run is sandboxed with bubblewrap, gets only the program and library
+  paths, the locale and the time zone of the server's environment, reads only what its
   program needs and no longer reads an adapter entry file.
 - **`nova verify`** fails a sealed capsule or Evidence Bundle whose capture stopped part way, and an in-process capsule
   whose secret scan did not complete is no longer taken as scanned.

@@ -433,7 +433,7 @@ section too. See [the release note](docs/releases/v0.124.0.md).
   disables the matching controls, with the reason, on a server that leaves a name out. Against an
   older server nothing changes, and the server still authorizes every request.
 
-- **The command palette finds every `nova` command and says where it lives.** Press Ctrl/⌘+K and type a
+- **The command palette finds every `nova` command and says where it lives** (experimental). Press Ctrl/⌘+K and type a
   command, or words of its description. Each command shows its place: on a screen, as a form that builds
   the line to copy, or CLI only, with the reason. `Enter` opens that screen or that form. The palette runs
   no command, and it loads the list only when it opens. The open form of the Commands tab is now part of
@@ -1763,7 +1763,7 @@ section too. See [the release note](docs/releases/v0.124.0.md).
   with a `model` field alone is sent as before, and a stream, a file, a form, a compressed body or
   one over 16 MiB is not examined. **If your own local API takes such a body**, add `--permissive`.
 
-- **Behaviour change: `nova replay` no longer sends a model request it has no recorded answer for**
+- **Behaviour change: `nova replay` refuses a model request it recognises and has no recorded answer for**
   (experimental). A `mocked` or `intervention` replay now refuses it before it leaves the process
   and fails with the divergence `unrecorded_model_call`; before, the request was sent, and the
   replay could end `status: success`, exit 0. This covers a `POST` through `httpx`, `aiohttp`,
@@ -8100,7 +8100,8 @@ section too. See [the release note](docs/releases/v0.124.0.md).
 **Not tagged or published.** These changes ship in v0.124.0.
 
 A security and correctness minor release with behaviour changes; **read the upgrade notes.** Server replay of a
-mocked run is now sandboxed and passes no server environment, `nova verify` fails a capture that stopped part way,
+mocked run is now sandboxed and passes no server environment beyond program and library paths, locale and time zone,
+`nova verify` fails a capture that stopped part way,
 a killed capture stays private until `nova doctor --recover` redacts it, and capture below `forensic`, replay
 results and cross-origin dashboard access are stricter. New in the dashboard: a comparison of three to five runs,
 word differences and links to evidence. Building the Go collector now needs Go 1.27.0.
@@ -8272,9 +8273,10 @@ word differences and links to evidence. Building the Go collector now needs Go 1
 
 - **A mocked replay now says when the model asked for a function the capsule holds no result for.**
   Such a function runs live if the workload runs it, and the replay said nothing. The fidelity block
-  now lists it in an advisory `undeclared_tool_calls` check (experimental) and `nova replay` prints a
-  warning naming it. The verdict, status and exit codes are unchanged, so `--require-faithful` still
-  passes such a run; `--refuse-undeclared` refuses the reply before the function runs.
+  now lists it in an `undeclared_tool_calls` check (experimental) and `nova replay` prints a warning
+  naming it. When the function ran live, or may have, the verdict is `not_compared`, not `faithful`,
+  and `--require-faithful` exits `4`; the default exit code is unchanged. `--refuse-undeclared`
+  refuses the reply before the function runs.
 
 - **OTLP ingest records NeMo Agent Toolkit function calls as tool calls** (experimental). The
   toolkit exports its functions as OpenInference `CHAIN` spans, so they were read as agent spans:
