@@ -38,6 +38,8 @@ Reading needs `mlflow` installed (`pip install mlflow`). `MLFLOW_TRACKING_URI` a
 names the registry that answered:
 
 - an address that redirects: give the final one
+- a Databricks registry URI, or a client of one: MLflow can send those requests with the Databricks
+  SDK, which may follow redirects whatever NovaFabric sets
 - a `client` together with another `registry_uri` than the client's own
 - an address with a query, or with a path that looks like a secret
 - a SQLite file that does not exist, which MLflow would create
@@ -97,7 +99,7 @@ and holds the entry: keep it.
 | | `not_used` | The model was not read through an alias |
 
 `same` needs an `http` or `https` address, written as when the model was read. For a database
-(`sqlite:`), `databricks` or a local path only the kind of registry is recorded, so a copy could not
+(`sqlite:`) or a local path only the kind of registry is recorded, so a copy could not
 be told from the original: `same` is never answered there. A difference is still reported.
 
 ## Completeness grade

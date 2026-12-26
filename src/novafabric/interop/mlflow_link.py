@@ -275,7 +275,7 @@ def _refuse_databricks(client: object, tracking_uri: str | None) -> None:
         scheme = ""
     if scheme.startswith("databricks") or target.startswith("databricks"):
         raise MlflowLinkError(
-            "a Databricks tracking URI is refused: MLflow can send its requests with the "
+            "a Databricks tracking or registry URI is refused: MLflow can send requests with the "
             "Databricks SDK, which may follow redirects whatever NovaFabric sets"
         )
 

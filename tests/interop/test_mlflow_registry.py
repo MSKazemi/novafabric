@@ -368,7 +368,7 @@ def test_another_registry_is_never_reported_as_the_same() -> None:
         )
 
 
-@pytest.mark.parametrize("uri", ["sqlite:////srv/a.db", "databricks://prod", "/srv/mlruns"])
+@pytest.mark.parametrize("uri", ["sqlite:////srv/a.db", "/srv/mlruns"])
 def test_an_address_that_names_no_single_registry_never_answers_same(uri: str) -> None:
     registry = Registry(uri)
     ref = read_registered_model("credit", alias="champion", client=registry)

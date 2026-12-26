@@ -5346,7 +5346,8 @@ which means nothing is stated, not that nothing was missed. The report is not si
 add `--mlflow-run`.
 
 **Comparison with an MLflow run** (`--coverage --mlflow-run ID --mlflow-uri URI`, experimental;
-tested with stand-in clients, and from the source tree against one MLflow 3.19.0 server). Adds an `mlflow` object to the report,
+tested with stand-in clients, and from the source tree against one MLflow 3.19.0 server). A Databricks `--mlflow-uri` is
+[refused](integrations/mlflow.md#redirects-are-not-followed), exit `2`. Adds an `mlflow` object to the report,
 with one entry per item:
 
 ```bash
