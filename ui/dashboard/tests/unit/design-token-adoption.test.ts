@@ -318,8 +318,8 @@ function isRead(token: string, code: string): boolean {
 
 describe('design token adoption: every token has a reader', () => {
   const css = TOKENS_CSS.replace(/\/\*[\s\S]*?\*\//g, '');
-  const theme = css.match(/@theme\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
-  const declared = [...theme.matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((m) => m[1]!);
+  // Every block, not only @theme: a token declared for a theme, an accent or a density needs a reader too.
+  const declared = [...new Set([...css.matchAll(/(?<![\w-])(--[\w-]+)\s*:/g)].map((m) => m[1]!))];
   const styles = walkAll(join(SRC, 'styles')).filter((p) => !p.endsWith('tokens.css'));
   const code = [
     ...FILES.map((f) => stripComments(f.text)),
