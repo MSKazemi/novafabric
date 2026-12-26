@@ -9,6 +9,7 @@
  */
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../../../../lib/api';
+import { readFailureText } from '../../../../lib/capabilityState';
 import type { AssetSummary, AssetDiffResult, RollbackVersion } from '../../../../lib/api';
 import type { EvalHistoryEntry } from '../../EvalSparkline';
 import { nextStatusFor } from './lifecycle';
@@ -97,7 +98,7 @@ export function useRegistryActions({
       .then((data) => setEvalHistory(data.history as EvalHistoryEntry[]))
       .catch((e: unknown) => {
         setEvalHistory(null);
-        setEvalHistoryError(`Could not load eval history: ${(e as Error).message}`);
+        setEvalHistoryError(readFailureText(e));
       })
       .finally(() => setEvalHistoryLoading(false));
   }, [evalTarget]);
@@ -209,7 +210,7 @@ export function useRegistryActions({
       // must not hide the failure, and an empty list here is not "0 recorded".
       setApprovals([]);
       setApprovalsSupported(true);
-      setApprovalsError(`Could not load approvals: ${(e as Error).message}`);
+      setApprovalsError(readFailureText(e));
     }
     finally { setApprovalsLoading(false); }
   }, []);

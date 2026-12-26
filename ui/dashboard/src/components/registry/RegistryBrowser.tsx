@@ -1,5 +1,6 @@
 import { useMemo, useState, useEffect } from 'react';
 import EmptyState from '../ui/EmptyState';
+import LoadError from '../ui/LoadError';
 import { clsx } from 'clsx';
 import { registry as fixtureRegistry, type AssetRecord, type EvalResult } from '../../lib/fixtures';
 
@@ -179,9 +180,7 @@ export default function RegistryBrowser({
           </div>
           <p className="mt-2 text-sm text-[var(--color-text-muted)]">{selected.description}</p>
           {detailState === 'error' && (
-            <p role="alert" className="mt-2 text-sm text-[var(--color-status-failure)]">
-              Could not load this asset's spec and eval results: {detailStatus?.error}
-            </p>
+            <div className="mt-2"><LoadError what="this asset's spec and eval results" error={detailStatus?.error} /></div>
           )}
 
           {/* Version pills */}

@@ -984,16 +984,20 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 - **Strict reading.** A file that is not UTF-8 JSON, repeats a key, holds `NaN`, is nested past 512 levels, or
   contains the text `PRIVATE KEY`, also spelled with JSON escapes, is **422** (a key that is itself encoded, as
   base64 for example, is not detected); so is one the command cannot use. The text does not say why: run the
-  command for that. A file, a list or a result over its limit is **413**, and a body that takes over 10 seconds to
-  arrive is **408**.
+  command for that. On every one of these routes a list or an object, of the request or of a file, holds at most
+  10,000 items; the table names the lower limits. The signed payload inside the statement of
+  `evidence-runai-verify` is held to the same rules: one that is not strict JSON is answered `invalid`, also where the
+  command, which reads it less strictly, answers otherwise. A file, a list or a result over its limit is **413**, and a body
+  that takes over 10 seconds to arrive is **408**.
 - **No answer without a check.** Two empty trajectories, a tool call with a key other than `name` and `arguments`
   (the comparison reads no other), or coverage documents with nothing to compare, are **422**; the commands answer for
   them.
 - **A file vouches for itself only.** `a2a-card-verify` compares the card with the fingerprint recorded in the same
   file, and `assure-run-check` takes the time of the last run from the attestation, which is not authenticated. Each
   answer says so in `warnings`.
-- **A signature is checked only against the key you send.** `eval-dataset-version-verify` names that key by the
-  SHA-256 of its raw bytes and says nothing about who holds it. Without `public_key` the status is `unverified`.
+- **A signature is checked only against the key you send.** `eval-dataset-version-verify` and
+  `evidence-runai-verify` name that key by the SHA-256 of its raw bytes, say in `warnings` whether what was signed
+  matches it, and say nothing about who holds it. Without `public_key` the status of a chain is `unverified`.
   `a2a-card-verify` checks no signature. At most 500 findings of a chain are listed (`truncated`).
 - **A server card is checked from the upload only.** The server fetches no URL; validate one with the command.
 - **Two at a time**, apart from the console reads; the next is **429** with `Retry-After`. A check that takes over 10

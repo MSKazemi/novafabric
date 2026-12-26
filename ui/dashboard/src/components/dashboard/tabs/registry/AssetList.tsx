@@ -13,6 +13,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { AssetSummary } from '../../../../lib/api';
 import EvalSparkline, { type EvalHistoryEntry } from '../../EvalSparkline';
 import TruncationNotice from '../../../ui/TruncationNotice';
+import { loadFailureHeadline } from '../../../../lib/loadFailure';
 import { writeResumeItem } from '../HomeTab';
 import { StatusBadge } from './lifecycle';
 import { ActionGateNotes, useActionAvailability } from '../../../ui/ActionGateNote';
@@ -162,7 +163,7 @@ export default function AssetList({
                           <button
                             type="button"
                             onClick={() => onRetrySparkline(a.id)}
-                            title={`Could not load the eval history: ${sparklineErrors[a.id]}`}
+                            title={`${loadFailureHeadline('the eval history', sparklineErrors[a.id])}: ${sparklineErrors[a.id]}`}
                             // Starts with the text the button shows (speech input finds it by that).
                             aria-label={`${sparklineHistory[a.id] ? 'not current, retry' : 'unknown, retry'}: eval trend of ${a.name}. ${sparklineErrors[a.id]}`}
                             className="text-[10px] underline text-[var(--color-status-failure)]"

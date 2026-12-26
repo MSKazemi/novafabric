@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
+import ToggleButton from '../../../ui/primitives/ToggleButton';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
@@ -88,19 +89,14 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
       <div className="flex items-center gap-2">
         <label className="text-[10px] text-[var(--color-text-faint)] shrink-0">Phase:</label>
         {([1, 2, 3] as const).map((p) => (
-          <button
+          <ToggleButton
             key={p}
             onClick={() => setPhase(p)}
-            aria-pressed={phase === p}
-            className={[
-              'text-[10px] px-2.5 py-1 rounded border transition-colors',
-              phase === p
-                ? 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_15%,transparent)] text-[var(--color-accent)]'
-                : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-accent)]',
-            ].join(' ')}
+            pressed={phase === p}
+            className="text-[10px] px-2.5 py-1"
           >
             {p}
-          </button>
+          </ToggleButton>
         ))}
         <span className="text-[10px] text-[var(--color-text-faint)]">
           {phase === 1 ? '≤24h initial' : phase === 2 ? '≤72h detailed' : '≤1 month final'}

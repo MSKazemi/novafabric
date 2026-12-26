@@ -17,6 +17,7 @@ const FAILED: Array<{ tab: string; routes: RouteTable; headline: string; never: 
   { tab: 'holds', routes: { '/api/holds': refused }, headline: 'Refused: legal holds', never: /no active/i },
   { tab: 'risk', routes: { '/api/governance/vocabularies': refused }, headline: 'Refused: the vocabularies', never: /No vocabularies loaded/ },
   { tab: 'runs', routes: { '/api/runs/search': down }, headline: 'Could not load the runs list', never: /No capsules yet/ },
+  { tab: 'evidence', routes: { '/api/evidence': refused }, headline: 'Refused: the evidence bundles', never: /No evidence bundles found/ },
 ];
 
 async function expectAccessible(page: Page) {

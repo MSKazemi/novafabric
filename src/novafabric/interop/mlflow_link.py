@@ -34,6 +34,12 @@ receipt is the record; :func:`check_link` compares a tag against it and never
 updates the receipt from a tag. The receipt is unsigned, so it is as trustworthy
 as the place it is kept.
 
+While a run is read or written, MLflow's HTTP client is told to follow no redirect and
+to queue no write. :func:`link_run` raises :class:`MlflowLinkError` when MLflow reports a
+3xx status; otherwise the failure is a status. A Databricks tracking URI is refused, and
+so is a client whose ``tracking_uri`` is one. A client or a tracking store plugin that
+sends requests by other means than MLflow's HTTP client is not covered.
+
 ``mlflow`` is an optional import, made only when a ``tracking_uri`` is given
 without a client.
 """
@@ -44,18 +50,20 @@ import importlib
 import logging
 import os
 import re
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
-from novafabric.adapters.mlflow import names_missing_sqlite_file
+from novafabric.adapters.mlflow import _HTTP_STATUS_RE, names_missing_sqlite_file
+from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.events.hygiene import redact_url
 from novafabric.evidence.merkle import capsule_root
 
@@ -78,6 +86,19 @@ _ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _MAX_RECEIPT_BYTES = 64 * 1024
 #: Store addresses that are named by their scheme; anything else may be part of a secret.
 _STORE_SCHEMES = frozenset({"file", "sqlite", "postgresql", "mysql", "mssql", "uc"})
+#: MLflow settings, read by MLflow at each call, that hold while a run is written.
+_QUIET: Final = {
+    # Ending a run prints its address, with the login when the tracking URI holds one.
+    "MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT": "true",
+    # Creating a run reports usage to the MLflow project's own server.
+    "MLFLOW_DISABLE_TELEMETRY": "true",
+    # A queued write is sent after these settings are put back, so it could follow a redirect.
+    "MLFLOW_ENABLE_ASYNC_LOGGING": "false",
+}
+#: Set to "false" while a caller must hear from the address it named, or not at all.
+_REDIRECTS: Final = "MLFLOW_ALLOW_HTTP_REDIRECTS"
+_quiet_lock = threading.Lock()
+_quiet_before: list[dict[str, str | None]] = []
 
 LinkStatus = Literal[
     "local_only",
@@ -201,14 +222,79 @@ def _default_client(tracking_uri: str, **options: str) -> TrackingClient:
     return client
 
 
-def _read_run(client: TrackingClient, run_id: str) -> tuple[dict[str, str], str, str] | None:
-    """``(tags, status, lifecycle stage)`` or None when the run cannot be read."""
+@contextmanager
+def _quiet_mlflow(*, redirects: bool = True) -> Iterator[None]:
+    """Hold :data:`_QUIET` for one call and put the caller's settings back.
+
+    With ``redirects=False`` MLflow also follows no redirect, to any address.
+
+    MLflow takes these from the environment only, so the whole process has them
+    meanwhile. Of calls that overlap in threads, the first saves and the last restores.
+    """
+    with _quiet_lock:
+        _quiet_before.append({key: os.environ.get(key) for key in (*_QUIET, _REDIRECTS)})
+        os.environ.update(_QUIET if redirects else {**_QUIET, _REDIRECTS: "false"})
+    try:
+        yield
+    finally:
+        with _quiet_lock:
+            if len(_quiet_before) > 1:
+                _quiet_before.pop()
+            else:
+                for key, value in _quiet_before.pop().items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+
+
+def _refuse_redirect(exc: Exception, left_behind: str) -> None:
+    """Raise when *exc* reports a redirect: publishing again would only meet it again."""
+    answered = _HTTP_STATUS_RE.search(exception_text(exc))
+    if answered is None or not answered.group(1).startswith("3"):
+        return
+    # ``from None``: the exception text can hold the tracking URI with its credentials.
+    raise MlflowLinkError(
+        f"the MLflow server answered with a redirect (HTTP {answered.group(1)}), which is "
+        "not followed. Give as tracking_uri the address it redirects to, for example "
+        f"https:// where a proxy redirects http://. {left_behind}"
+    ) from None
+
+
+def _refuse_databricks(client: object, tracking_uri: str | None) -> None:
+    """Raise when the requests would be Databricks ones, where a redirect cannot be stopped.
+
+    With a *client* its own address counts; *tracking_uri* then only labels the receipt.
+    """
+    target = tracking_uri if client is None else getattr(client, "tracking_uri", None)
+    if not isinstance(target, str):
+        return
+    try:
+        scheme = urlsplit(target).scheme
+    except ValueError:  # malformed: MLflow refuses it
+        scheme = ""
+    if scheme.startswith("databricks") or target.startswith("databricks"):
+        raise MlflowLinkError(
+            "a Databricks tracking URI is refused: MLflow can send its requests with the "
+            "Databricks SDK, which may follow redirects whatever NovaFabric sets"
+        )
+
+
+def _read_run(
+    client: TrackingClient, run_id: str, left_behind: str | None = None
+) -> tuple[dict[str, str], str, str] | None:
+    """``(tags, status, lifecycle stage)`` or None when the run cannot be read.
+
+    With *left_behind*, a redirect answer raises and the message ends with it.
+    """
     try:
         run = client.get_run(run_id)
         return dict(run.data.tags), str(run.info.status), str(run.info.lifecycle_stage)
     except Exception as exc:  # noqa: BLE001 — third-party client; any failure is "unavailable"
         # The exception text can hold the tracking URI with its credentials.
         _log.warning("mlflow_get_run_failed", extra={"error_type": type(exc).__name__})
+        if left_behind is not None:
+            _refuse_redirect(exc, left_behind)
         return None
 
 
@@ -257,15 +343,17 @@ def link_run(
     nothing is written. A finished run can still be tagged; a deleted run is not.
     With ``dry_run=False`` the run is read and written under the link lock (see the
     module docstring).
-    A remote failure is reported in ``status``, not raised.
+    A remote failure is reported in ``status``; a redirect whose status MLflow reports
+    raises instead.
 
     Raises:
         MlflowLinkError: bad run id, unusable capsule or invalid seal, ``mlflow``
-            not installed or rejecting ``tracking_uri``, or ``dry_run=False`` with no
-            destination.
+            not installed or rejecting ``tracking_uri``, ``dry_run=False`` with no
+            destination, a Databricks destination, or a redirect answer.
     """
     if not _ID_RE.fullmatch(mlflow_run_id):
         raise MlflowLinkError(f"not an MLflow run id: {mlflow_run_id[:64]!r}")
+    _refuse_databricks(client, tracking_uri)
     capsule_run_id, digest, seal, _ = _capsule_identity(Path(capsule_dir))
     if client is None and tracking_uri is not None:
         client = _default_client(tracking_uri)
@@ -290,14 +378,19 @@ def link_run(
     if client is None:
         return receipt("local_only")
     wanted = {TAG_CAPSULE_DIGEST: digest, TAG_CAPSULE_RUN_ID: capsule_run_id}
+
+    def link() -> MlflowLinkReceipt:
+        with _quiet_mlflow(redirects=False):
+            return _link_to(client, mlflow_run_id, wanted, dry_run, receipt)
+
     if dry_run:
-        return _link_to(client, mlflow_run_id, wanted, dry_run, receipt)
+        return link()
     # mlflow_run_id matched _ID_RE, so it is a plain file name part.
     lock = Path(capsule_dir).resolve().parent / f".{mlflow_run_id}.mlflow-link.lock"
     with _exclusive_lock(lock) as refused:
         if refused:
             return receipt("link_in_progress" if refused == "busy" else "lock_unavailable")
-        return _link_to(client, mlflow_run_id, wanted, dry_run, receipt)
+        return link()
 
 
 def _link_to(
@@ -308,7 +401,7 @@ def _link_to(
     receipt: Callable[..., MlflowLinkReceipt],
 ) -> MlflowLinkReceipt:
     """Read the run and, unless *dry_run*, write the missing tags."""
-    run = _read_run(client, mlflow_run_id)
+    run = _read_run(client, mlflow_run_id, "No tag was written.")
     if run is None:
         return receipt("run_unavailable")
     tags, run_status, stage = run
@@ -328,9 +421,13 @@ def _link_to(
             client.set_tag(mlflow_run_id, key, wanted[key])
         except Exception as exc:  # noqa: BLE001 — third-party client, e.g. write denied
             _log.warning("mlflow_set_tag_failed", extra={"error_type": type(exc).__name__})
+            done = ", ".join(written) or "none"
+            _refuse_redirect(exc, f"Tags written before this one: {done}.")
             return receipt("write_failed", run_status, tuple(written))
         written.append(key)
-    after = _read_run(client, mlflow_run_id)
+    after = _read_run(
+        client, mlflow_run_id, f"Tags written and not read back: {', '.join(written)}."
+    )
     if after is None:
         return receipt("readback_failed", run_status, tuple(written))
     if any(after[0].get(key) != value for key, value in wanted.items()):
@@ -376,14 +473,16 @@ def check_link(
 ) -> LinkCheck:
     """Compare the capsule, and the run's tags when *client* is given, with *receipt*.
 
-    Read-only. Raises :class:`MlflowLinkError` for an unusable capsule or a seal
-    that no longer verifies.
+    Read-only. Raises :class:`MlflowLinkError` for an unusable capsule, a seal that no
+    longer verifies, or a Databricks *client*.
     """
+    _refuse_databricks(client, None)
     capsule_run_id, digest, _, _ = _capsule_identity(Path(capsule_dir))
     matches = capsule_run_id == receipt.capsule_run_id and digest == receipt.capsule_digest
     state: TagState = "not_checked"
     if client is not None:
-        run = _read_run(client, receipt.mlflow_run_id)
+        with _quiet_mlflow(redirects=False):
+            run = _read_run(client, receipt.mlflow_run_id)
         if run is None:
             state = "unavailable"
         else:

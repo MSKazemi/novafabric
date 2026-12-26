@@ -64,19 +64,19 @@ describe('EvalDialog history', () => {
   });
 
   it('a failed read shows the error, not "no eval runs"', () => {
-    dialog({ history: null, historyError: 'Could not load eval history: 503 Service Unavailable' });
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not load eval history: 503 Service Unavailable');
+    dialog({ history: null, historyError: '503 Service Unavailable' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load the eval history503 Service Unavailable');
     expect(screen.queryByText(EMPTY)).toBeNull();
   });
 
   it('an error wins over a leftover history list', () => {
-    dialog({ history: [], historyError: 'Could not load eval history: boom' });
+    dialog({ history: [], historyError: 'boom' });
     expect(screen.queryByText(EMPTY)).toBeNull();
     expect(screen.getByTestId('eval-history-error')).toBeInTheDocument();
   });
 
   it('while loading, no error and no empty state is shown', () => {
-    dialog({ historyLoading: true, historyError: 'Could not load eval history: boom' });
+    dialog({ historyLoading: true, historyError: 'boom' });
     expect(screen.getByText('Loading history…')).toBeInTheDocument();
     expect(screen.queryByTestId('eval-history-error')).toBeNull();
     expect(screen.queryByText(EMPTY)).toBeNull();
@@ -90,7 +90,7 @@ describe('useRegistryActions eval history', () => {
     act(() => { result.current.setEvalTarget(asset); });
     await waitFor(() => expect(result.current.evalHistoryLoading).toBe(false));
     await waitFor(() => expect(result.current.evalHistoryError).not.toBeNull());
-    expect(result.current.evalHistoryError).toBe('Could not load eval history: 503 Service Unavailable');
+    expect(result.current.evalHistoryError).toBe('503 Service Unavailable');
     expect(result.current.evalHistory).toBeNull();
   });
 

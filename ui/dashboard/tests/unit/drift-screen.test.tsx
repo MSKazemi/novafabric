@@ -157,10 +157,29 @@ describe('the recorded drift alerts', () => {
     expect(box.textContent).toContain('does not mean that nothing drifted');
   });
 
-  it('says that a full page may not hold every alert', async () => {
-    alertsRecent.mockResolvedValue(feed([row()], { total: 200 }));
+  it.each([
+    ['the server cut the read', { truncated: true }],
+    ['the page is full', { total: 200 }],
+  ])('shows a part as a part, with the shared notice (%s)', async (_name, over) => {
+    alertsRecent.mockResolvedValue(feed([row()], over));
     render(<DriftView />);
-    expect(await screen.findByText(/Older alerts were not read/)).toBeTruthy();
+    const notice = await screen.findByTestId('drift-part');
+    expect(notice.textContent).toBe('Older alerts were not read. There may be more.');
+  });
+
+  it('shows no part notice when every alert was read', async () => {
+    alertsRecent.mockResolvedValue(feed([row()]));
+    render(<DriftView />);
+    await screen.findByRole('list', { name: 'Recorded drift alerts' });
+    expect(screen.queryByTestId('drift-part')).toBeNull();
+  });
+
+  it('says that it is reading before the answer, and claims nothing', () => {
+    alertsRecent.mockReturnValue(new Promise(() => {}));
+    render(<DriftView />);
+    const box = screen.getByTestId('drift-recorded');
+    expect(within(box).getByRole('status').textContent).toBe('Loading…');
+    expect(box.textContent).not.toContain('No drift alert');
   });
 
   it('shows a failed read and a refused one as that, never as none', async () => {

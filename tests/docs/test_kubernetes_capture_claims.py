@@ -7,10 +7,10 @@ landed, update the pages in the same change.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
+from _public_tree import tracked_paths
 
 from novafabric.runners import KubernetesRunner
 
@@ -31,9 +31,7 @@ def _read(path: str) -> str:
 
 
 def _public_pages() -> list[str]:
-    tracked = subprocess.run(
-        ["git", "ls-files", "*.md"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
-    ).stdout.split()
+    tracked = tracked_paths(REPO_ROOT, "*.md")
     # Release notes, the changelog and SECURITY.md's advisories are history: they
     # describe their own version.
     history = ("docs/releases/", "changelog.d/", "CHANGELOG.md", "SECURITY.md", "design/")

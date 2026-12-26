@@ -229,7 +229,8 @@ describe('TriagePanel', () => {
   it('reports a refused run with the server message and invents no status or path', async () => {
     const loadRun = vi.fn(async () => { throw new ServeApiError(403, 'forbidden for this workspace'); });
     render(<TriagePanel model={incidentTriage({ ...incident, run_ids: ['run-a'] })} onClose={() => {}} loadRun={loadRun} />);
-    await waitFor(() => expect(screen.getByText(/HTTP 403/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Refused: this run')).toBeTruthy());
+    expect(screen.getByText(/HTTP 403/)).toBeTruthy();
     expect(screen.getByText(/forbidden for this workspace/)).toBeTruthy();
     expect(screen.queryByText('success')).toBeNull();
     // The command keeps its placeholder rather than a guessed directory.

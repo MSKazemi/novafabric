@@ -68,9 +68,10 @@ from novafabric.interop.mlflow_link import (
     _capsule_identity,
     _default_client,
     _describe_source,
+    _quiet_mlflow,
 )
 from novafabric.interop.mlflow_registry import _failure
-from novafabric.interop.mlflow_sync import _VIEW_ALL, TAG_SYNC_RECORD_ID, _quiet_mlflow
+from novafabric.interop.mlflow_sync import _VIEW_ALL, TAG_SYNC_RECORD_ID
 
 #: 0.2.0 added the item state ``inconclusive``.
 SCHEMA_VERSION: Literal["0.2.0"] = "0.2.0"

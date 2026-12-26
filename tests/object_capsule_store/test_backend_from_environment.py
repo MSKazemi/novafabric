@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from typer.testing import CliRunner
@@ -86,7 +87,8 @@ def test_the_adapter_uses_the_s3_settings(
 def test_s3_needs_no_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOVA_S3_BUCKET", BUCKET)
     adapter: Any = make_adapter("s3")
-    assert "amazonaws.com" in adapter._client.meta.endpoint_url
+    host = urlsplit(adapter._client.meta.endpoint_url).hostname
+    assert host is not None and host.endswith(".amazonaws.com")
 
 
 def test_arguments_win_over_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:

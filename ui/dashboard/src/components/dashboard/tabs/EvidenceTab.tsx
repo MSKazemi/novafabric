@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../../lib/api';
 import type { EvidenceSummary } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
+import { readFailureText } from '../../../lib/capabilityState';
+import LoadError from '../../ui/LoadError';
 import EvidenceList from '../../evidence/EvidenceList';
 import EvidenceDetailPanel from '../../evidence/EvidenceDetail';
 import RunRecordsPanel from '../../evidence/RunRecordsPanel';
@@ -44,7 +46,7 @@ export default function EvidenceTab({ onNavigate, onCountChange, onInvestigate }
           setTotal(null);
           onCountChangeRef.current?.(undefined);
         }
-        setError(e instanceof Error ? e.message : String(e));
+        setError(readFailureText(e));
       })
       .finally(() => setLoading(false));
   }, []); // onCountChange intentionally excluded — accessed via ref
@@ -94,17 +96,7 @@ export default function EvidenceTab({ onNavigate, onCountChange, onInvestigate }
   if (loading && bundles.length === 0) {
     list = <p className="py-6 text-center text-[var(--color-text-faint)] text-sm">Loading evidence bundles…</p>;
   } else if (error) {
-    list = (
-      <div className="p-4 text-sm space-y-2">
-        <p className="text-[var(--color-status-failure)]">Failed to load evidence bundles: {error}</p>
-        <button
-          onClick={refresh}
-          className="text-xs px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
-        >
-          Retry
-        </button>
-      </div>
-    );
+    list = <LoadError what="the evidence bundles" error={error} onRetry={refresh} variant="bordered" />;
   }
 
   return (

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _client_paths import MARK, watched
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
@@ -84,7 +85,7 @@ def _a2a() -> bytes:
 
 
 def _window() -> bytes:
-    return _json({"metric": "task_pass", "baseline": [1] * 60, "window": [1, 0] * 30})
+    return _json({"metric": CANARY, "baseline": [1] * 60, "window": [1, 0] * 30})
 
 
 def _corpus() -> bytes:
@@ -138,15 +139,17 @@ def _calls(*names: str) -> bytes:
 
 
 def _sla() -> bytes:
-    return _json({"metric": "availability", "operator": "gte", "threshold": 99.9, "window": "30d"})
+    terms = {"metric": "availability", "operator": "gte", "threshold": 99.9, "window": "30d"}
+    return _json({**terms, "unit": CANARY})
 
 
 def _exclusions() -> bytes:
-    return _json({"exclusions": [{"exclusion_id": "CG 40 47", "fact_markers": ["genai_output"]}]})
+    return _json({"exclusions": [{"exclusion_id": CANARY, "fact_markers": ["genai_output"]}]})
 
 
 def _facts() -> bytes:
-    return _json({"trigger_facts": [{"fact_ref": _DIGEST, "marker": "genai_output"}]})
+    facts = [{"fact_ref": _DIGEST, "marker": "genai_output"}]
+    return _json({"trigger_facts": [*facts, {"fact_ref": _DIGEST, "marker": CANARY}]})
 
 
 #: For each operation: its files (parameter -> bytes) and its other parameters.
@@ -609,6 +612,163 @@ def test_an_invalid_server_card_is_an_answer_that_repeats_no_value(client: TestC
         "problem": "Server Card field(s) do not have the required type: auth",
     }
     assert CANARY not in response.text
+
+
+# ---------------------------------------------------------------------------
+# No path or URL of the client is followed
+# ---------------------------------------------------------------------------
+
+#: The parameters that are not a file, of each operation. None of them may name a place:
+#: a new one is added here only after it was looked at.
+_OTHER_PARAMETERS: dict[str, set[str]] = {
+    "a2a-card.verify": set(),
+    "assure-alarm.check": {"drift_flags", "p0", "p1"},
+    "assure-impact.report": {"worst"},
+    "assure-run.check": {"now"},
+    "passport.verify": set(),
+    "mcp.card.validate": set(),
+    "eval.dataset-version.verify": {"ref", "public_key"},
+    "replay-equivalence.check": {"mode", "tolerance", "rule", "commutable", "idempotent"},
+    "insurance.sla.verify": {"observed", "evidence_ref"},
+    "insurance.coverage.check": {"event_kind"},
+}
+@pytest.mark.parametrize("op_id", sorted(CASES))
+def test_no_parameter_of_it_names_a_place(op_id: str) -> None:
+    op = UPLOAD_OPERATIONS[op_id]
+    assert set(op.params.model_fields) - set(op.files) == _OTHER_PARAMETERS[op_id]
+
+
+@pytest.mark.parametrize("kind", ["path", "file-url", "url"])
+@pytest.mark.parametrize("op_id", sorted(CASES))
+def test_a_path_or_a_url_the_client_writes_is_not_followed(
+    client: TestClient, tmp_path: Path, op_id: str, kind: str
+) -> None:
+    secret = tmp_path / f"{MARK}.json"
+    secret.write_text(CANARY + "-inside", encoding="utf-8")
+    value = {
+        "path": str(secret),
+        "file-url": secret.as_uri(),
+        "url": f"https://{MARK}.invalid/card.json",
+    }[kind]
+    files, _ = CASES[op_id]
+    documents = {
+        name: _b64(
+            raw.replace(CANARY.encode(), value.encode()).replace(
+                b"https://agent.example/a2a", value.encode()
+            )
+        )
+        for name, raw in files.items()
+    }
+    if op_id == "mcp.card.validate":
+        card = json.loads(_server_card())
+        card["auth"] = {"type": "oidc", "issuer": value}
+        card["endpoints"] = [{"transport": "streamable-http", "url": value}]
+        documents = {"card": _b64(_json(card))}
+    for name, sent in documents.items():
+        assert MARK.encode() in base64.b64decode(sent), f"{name} names no place"
+    bodies = [_body(op_id, **documents)]
+    for name in sorted(_OTHER_PARAMETERS[op_id]):
+        for written in (value, [value]):
+            bodies.append(_body(op_id, **{name: written}))
+
+    with watched() as openings:
+        for body in bodies:
+            response = _post(client, op_id, body)
+            assert response.status_code in (200, 422), response.text
+            assert CANARY + "-inside" not in response.text
+
+        assert openings == []
+        secret.read_bytes()  # the watch does see an open
+        assert openings == ["open"]
+
+
+# ---------------------------------------------------------------------------
+# Item counts
+# ---------------------------------------------------------------------------
+
+_TOO_MANY = "holds more than 10000 items"
+
+
+@pytest.mark.parametrize("op_id", sorted(CASES))
+def test_no_list_of_a_file_holds_more_than_ten_thousand_items(
+    client: TestClient, op_id: str
+) -> None:
+    for name in UPLOAD_OPERATIONS[op_id].files:
+        body = _body(op_id, **{name: _b64(_json({"a": [{"b": [0] * 10_001}]}))})
+        response = _post(client, op_id, body)
+        assert response.status_code == 413, response.text
+        assert _TOO_MANY in response.json()["detail"]
+        # One less is read: whatever refuses it then, the count does not.
+        body = _body(op_id, **{name: _b64(_json({"a": [{"b": [0] * 10_000}]}))})
+        assert _TOO_MANY not in _post(client, op_id, body).text
+
+
+def test_an_object_of_a_file_holds_at_most_ten_thousand_keys(client: TestClient) -> None:
+    corpus = {str(n): 0 for n in range(10_001)}
+    body = _body("assure-impact.report", corpus=_b64(_json(corpus)))
+    response = _post(client, "assure-impact.report", body)
+    assert response.status_code == 413 and _TOO_MANY in response.json()["detail"]
+
+
+def test_a_chain_of_more_than_ten_thousand_entries_is_refused(client: TestClient) -> None:
+    body = _body("eval.dataset-version.verify", chain=_b64(_json([{}] * 10_001)))
+    response = _post(client, "eval.dataset-version.verify", body)
+    assert response.status_code == 413, response.text
+    assert _TOO_MANY in response.json()["detail"]
+    body = _body("eval.dataset-version.verify", chain=_b64(_json([{}] * 10_000)))
+    assert _post(client, "eval.dataset-version.verify", body).status_code == 422
+
+
+def test_a_parameter_over_the_item_count_is_refused_and_is_no_failure(
+    client: TestClient,
+) -> None:
+    body = _body("replay-equivalence.check", commutable=["a"] * 10_001)
+    response = _post(client, "replay-equivalence.check", body)
+    assert response.status_code == 413, response.text
+    assert _TOO_MANY in response.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# What is said of the key
+# ---------------------------------------------------------------------------
+
+
+def _fingerprint(key: Ed25519PrivateKey) -> str:
+    raw = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def test_a_chain_signed_by_the_key_is_said_to_match_it(client: TestClient) -> None:
+    warnings = _post(client, "eval.dataset-version.verify").json()["warnings"]
+    assert warnings == [
+        "every signature matches the key you supplied "
+        f"({_fingerprint(SIGNER)}); who holds it is not checked"
+    ]
+
+
+@pytest.mark.parametrize("entries", ["another key", "unsigned", "none"])
+def test_a_chain_is_not_said_to_match_a_key_it_does_not(
+    client: TestClient, entries: str
+) -> None:
+    other = Ed25519PrivateKey.from_private_bytes(b"\x08" * 32)
+    pem = other.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    changed: dict[str, Any] = {"public_key": pem.decode()}
+    signer = other
+    if entries != "another key":
+        chain = json.loads(_chain())
+        del chain[1]["sig"]
+        changed = {"chain": _b64(_json(chain if entries == "unsigned" else []))}
+        signer = SIGNER
+
+    body = _body("eval.dataset-version.verify", **changed)
+    answer = _post(client, "eval.dataset-version.verify", body).json()
+
+    assert answer["result"]["status"] == "failed"
+    assert not any("matches the key you supplied" in text for text in answer["warnings"])
+    assert any(
+        f"not shown to be signed by the key you supplied ({_fingerprint(signer)})" in text
+        for text in answer["warnings"]
+    )
 
 
 # ---------------------------------------------------------------------------

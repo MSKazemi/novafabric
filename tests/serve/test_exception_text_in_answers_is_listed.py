@@ -10,6 +10,10 @@ in ``nova serve`` and ``nova server``, and finds each use of the error's own tex
   and nothing that is stored.
 * :data:`REVIEWED`: one place, for a class that Python or a library raises too.
 
+A function takes an error when a parameter is annotated with an error class. A parameter
+with no annotation, or ``object`` or ``Any``, counts too when it is named like an error or
+a call in the two packages hands it one.
+
 A new one fails. Answer with ``client_error_text`` or ``withheld_text``; list it only after
 reading every message the class is raised with.
 
@@ -22,7 +26,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "novafabric"
@@ -137,6 +141,9 @@ REVIEWED: dict[str, str] = {
     "serve/routers/console_upload.py::_answer::ReadUnusableError": (
         "the upload checks' own fixed sentences; they quote nothing of the file"
     ),
+    "serve/routers/console_upload.py::_request_parameters::ReadTooLargeError": (
+        "one fixed sentence about the item count; it quotes nothing of the request"
+    ),
     "serve/routers/console_upload.py::_request_parameters::ReadUnusableError": (
         "one fixed sentence about a private key; it quotes nothing of the request"
     ),
@@ -146,6 +153,14 @@ REVIEWED: dict[str, str] = {
     "serve/paths.py::confine::OSError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::RuntimeError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::ValueError": "replaced by the caller (_path_refusal_text)",
+    "serve/refusal_text.py::change_refusal::Any": (
+        "DeleteBlockedError: the two codes that name a server file are withheld; the other "
+        "sentences name a run, a registry or a hold"
+    ),
+    "serve/refusal_text.py::delete_refusal::Any": (
+        "DeleteBlockedError: the two codes that name a server file are withheld; the other "
+        "sentences name a run, a registry or a hold"
+    ),
     "serve/refusal_text.py::score_refusal::Exception": (
         "an error without a public_message carries a sentence for the caller"
     ),
@@ -424,10 +439,17 @@ def _raw_uses(node: ast.AST, names: set[str]) -> Iterator[ast.AST]:
 
 
 def _error_classes(annotation: ast.expr | None) -> list[str]:
+    """The classes *annotation* or an ``except`` clause names, one by one."""
     if annotation is None:
         return []
-    items = annotation.elts if isinstance(annotation, ast.Tuple) else [annotation]
-    return [ast.unparse(item) for item in items]
+    if isinstance(annotation, ast.Tuple):
+        return [name for item in annotation.elts for name in _error_classes(item)]
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return _error_classes(annotation.left) + _error_classes(annotation.right)
+    if isinstance(annotation, ast.Subscript):
+        if ast.unparse(annotation.value).rpartition(".")[2] in ("Optional", "Union"):
+            return _error_classes(annotation.slice)
+    return [ast.unparse(annotation)]
 
 
 def _is_error_name(name: str) -> bool:
@@ -435,44 +457,118 @@ def _is_error_name(name: str) -> bool:
     return last.endswith(("Error", "Exception", "_Unauthenticated", "_Forbidden"))
 
 
-def _sources(node: ast.AST) -> Iterator[tuple[str, list[str], list[ast.stmt]]]:
+#: Annotations that do not say what a parameter holds.
+UNTELLING = frozenset({"object", "Any", "typing.Any"})
+_ERROR_PARAMETER = re.compile(r"(^|_)(e|ex|exc|err|error|exception)$")
+
+Function = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
+
+
+def _parameter_classes(parameter: ast.arg, handed: bool) -> list[str]:
+    """The classes under which *parameter* is followed; empty when it holds no error."""
+    kinds = [c for c in _error_classes(parameter.annotation) if c != "None"]
+    errors = [c for c in kinds if _is_error_name(c)]
+    if errors:
+        return errors
+    if set(kinds) - UNTELLING:
+        return []
+    if handed or _ERROR_PARAMETER.search(parameter.arg):
+        return kinds[:1] or ["untyped"]
+    return []
+
+
+def _sources(
+    node: ast.AST, handed: set[tuple[ast.AST, str]]
+) -> Iterator[tuple[str, list[str], list[ast.stmt]]]:
     """``(variable, classes, body)`` of each error *node* itself binds."""
     if isinstance(node, ast.ExceptHandler) and node.name:
         yield node.name, _error_classes(node.type), node.body
-    elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+    elif isinstance(node, Function):
+        body: list[ast.stmt] = [ast.Expr(node.body)] if isinstance(node, ast.Lambda) else node.body
         for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
-            classes = [c for c in _error_classes(arg.annotation) if _is_error_name(c)]
+            classes = _parameter_classes(arg, (node, arg.arg) in handed)
             if classes:
-                yield arg.arg, classes, node.body
+                yield arg.arg, classes, body
+
+
+def _bound_errors(
+    node: ast.AST, function: str, handed: set[tuple[ast.AST, str]]
+) -> Iterator[tuple[str, str, list[str], list[ast.stmt]]]:
+    """``(function, variable, classes, body)`` of each error bound under *node*."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        function = node.name
+    for var, classes, body in _sources(node, handed):
+        yield function, var, classes, body
+    for child in ast.iter_child_nodes(node):
+        yield from _bound_errors(child, function, handed)
+
+
+def _handed_parameters(call: ast.Call, function: Function, names: set[str]) -> list[str]:
+    """The parameters of *function* that *call* gives the error to."""
+    parameters = [arg.arg for arg in [*function.args.posonlyargs, *function.args.args]]
+    if isinstance(call.func, ast.Attribute) and parameters[:1] in (["self"], ["cls"]):
+        parameters = parameters[1:]
+    given = [p for p, value in zip(parameters, call.args, strict=False) if _is_one_of(value, names)]
+    return given + [k.arg for k in call.keywords if k.arg and _is_one_of(k.value, names)]
+
+
+def uses_in(sources: Mapping[str, str]) -> list[tuple[str, str, int]]:
+    """``(place, class, line)`` of each raw use; the place is ``file::function::class``.
+
+    A call is matched to every function of that name in *sources*, and followed until no
+    further parameter is handed an error.
+    """
+    trees = {filename: ast.parse(source) for filename, source in sources.items()}
+    functions: dict[str, list[Function]] = {}
+    for tree in trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                functions.setdefault(node.name, []).append(node)
+    handed: set[tuple[ast.AST, str]] = set()
+    while True:
+        bound = [
+            (filename, function, classes, body, _aliases(body, var))
+            for filename, tree in trees.items()
+            for function, var, classes, body in _bound_errors(tree, "<module>", handed)
+        ]
+        calls = (
+            (node, names)
+            for *_, body, names in bound
+            for statement in body
+            for node in ast.walk(statement)
+            if isinstance(node, ast.Call) and not _not_an_answer(node)
+        )
+        found = handed | {
+            (function, parameter)
+            for call, names in calls
+            for function in functions.get(ast.unparse(call.func).rpartition(".")[2], [])
+            for parameter in _handed_parameters(call, function, names)
+        }
+        if found == handed:
+            break
+        handed = found
+    uses: list[tuple[str, str, int]] = []
+    for filename, function, classes, body, names in bound:
+        lines = [use.lineno for s in body for use in _raw_uses(s, names)]  # type: ignore[attr-defined]
+        for name in classes:
+            last = name.rpartition(".")[2]
+            uses.extend((f"{filename}::{function}::{last}", last, line) for line in lines)
+    return uses
 
 
 def exception_text_uses(source: str, filename: str) -> list[tuple[str, str, int]]:
-    """``(place, class, line)`` of each raw use; the place is ``file::function::class``."""
-    found = []
-
-    def visit(node: ast.AST, function: str) -> None:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            function = node.name
-        for var, classes, body in _sources(node):
-            names = _aliases(body, var)
-            lines = [use.lineno for s in body for use in _raw_uses(s, names)]  # type: ignore[attr-defined]
-            for name in classes:
-                last = name.rpartition(".")[2]
-                found.extend((f"{filename}::{function}::{last}", last, line) for line in lines)
-        for child in ast.iter_child_nodes(node):
-            visit(child, function)
-
-    visit(ast.parse(source), "<module>")
-    return found
+    """:func:`uses_in` of one file."""
+    return uses_in({filename: source})
 
 
 def _all_uses() -> list[tuple[str, str, int]]:
-    uses = []
-    for package in ("serve", "server"):
-        for path in sorted((SRC / package).rglob("*.py")):
-            name = path.relative_to(SRC).as_posix()
-            uses += exception_text_uses(path.read_text(encoding="utf-8"), name)
-    return uses
+    return uses_in(
+        {
+            path.relative_to(SRC).as_posix(): path.read_text(encoding="utf-8")
+            for package in ("serve", "server")
+            for path in sorted((SRC / package).rglob("*.py"))
+        }
+    )
 
 
 def _unlisted(uses: list[tuple[str, str, int]]) -> list[str]:
@@ -516,6 +612,54 @@ def test_a_new_raw_answer_is_found() -> None:
 def test_a_new_handler_function_is_found() -> None:
     source = "async def h(request, exc: OSError):\n    return JSONResponse({'detail': str(exc)})\n"
     assert _unlisted(exception_text_uses(source, "x.py")) == ["x.py::h::OSError (line 2)"]
+
+
+def test_a_parameter_that_may_hold_an_error_is_followed() -> None:
+    for parameter, name, found in (
+        ("e", "e", "untyped"),
+        ("exc: object", "exc", "object"),
+        ("write_error: Any", "write_error", "Any"),
+        ("problem: OSError | None", "problem", "OSError"),
+        ("problem: Optional[ValueError]", "problem", "ValueError"),
+    ):
+        source = f"def helper({parameter}):\n    return str({name})\n"
+        assert _unlisted(exception_text_uses(source, "x.py")) == [f"x.py::helper::{found} (line 2)"]
+    inline = "def route():\n    return sorted(found, key=lambda exc: str(exc))\n"
+    assert _unlisted(exception_text_uses(inline, "x.py")) == ["x.py::route::untyped (line 2)"]
+
+
+def test_a_helper_that_is_handed_an_error_is_followed() -> None:
+    caught = "def route():\n    try:\n        f()\n    except ValueError as exc:\n        "
+    for helper, call in (
+        ("def helper(value):\n    return str(value)\n", "return helper(exc)"),
+        ("def helper(where, value):\n    return str(value)\n", "return helper('a', value=exc)"),
+        (
+            "def helper(value: object):\n    return f'{value}'\n",
+            "first = exc\n        helper(first)",
+        ),
+        (
+            "class A:\n    def helper(self, value):\n        return repr(value)\n",
+            "return self.helper(exc)",
+        ),
+        (
+            "def helper(value):\n    return inner(value)\ndef inner(item):\n    return str(item)\n",
+            "return helper(exc)",
+        ),
+    ):
+        sources = {"helpers.py": helper, "x.py": f"{caught}{call}\n"}
+        assert _unlisted(uses_in(sources)), helper
+
+
+def test_a_parameter_that_holds_no_error_is_not_followed() -> None:
+    source = (
+        "def helper(value):\n    return str(value)\n"
+        "def named(error: str):\n    return f'{error}'\n"
+        "def route():\n    try:\n        f()\n    except ValueError as exc:\n"
+        "        logger.warning('failed: %s', helper)\n"
+        "        audit.append(exc)\n"
+        "    return helper(1), named('a')\n"
+    )
+    assert exception_text_uses(source, "x.py") == []
 
 
 def test_logged_audited_and_withheld_text_passes() -> None:

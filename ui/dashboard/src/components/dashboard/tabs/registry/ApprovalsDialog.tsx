@@ -5,6 +5,7 @@
  */
 import type { AssetSummary } from '../../../../lib/api';
 import type { ApprovalRecord } from './useRegistryActions';
+import LoadError from '../../../ui/LoadError';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
@@ -60,9 +61,7 @@ export default function ApprovalsDialog({
 
         {/* Approval count — or why it is unknown */}
         {!loading && error ? (
-          <div role="alert" data-testid="approvals-load-error" className="text-xs text-[var(--color-status-failure)]">
-            {error}
-          </div>
+          <div data-testid="approvals-load-error"><LoadError what="the approvals" error={error} /></div>
         ) : (
           <div className="text-xs text-[var(--color-text-muted)]">
             {loading

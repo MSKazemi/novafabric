@@ -20,6 +20,7 @@ import CopyButton from '../../../ui/CopyButton';
 import EmptyState from '../../../ui/EmptyState';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 import LoadError from '../../../ui/LoadError';
+import PartNotice from '../../../ui/PartNotice';
 import Button from '../../../ui/primitives/Button';
 import Input from '../../../ui/primitives/Input';
 import SegmentedControl from '../../../ui/primitives/SegmentedControl';
@@ -74,7 +75,7 @@ function RecordedList({ answer }: { answer: AlertsRecentResult & { truncated?: b
         />
       )}
       {partial && (
-        <p className="text-xs text-[var(--color-text-muted)]">Older alerts were not read, so there may be more.</p>
+        <PartNotice testId="drift-part" shown="Older alerts were not read.">There may be more.</PartNotice>
       )}
     </>
   );

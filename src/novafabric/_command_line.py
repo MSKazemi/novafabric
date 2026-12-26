@@ -94,8 +94,10 @@ def quote(word: str) -> str:
         return f"<{name}>{tail}"
     if isinstance(word, _HomePath):
         return f"~/{quote(word[2:])}"
-    if any(unicodedata.category(ch) in _UNSEEN for ch in word):
-        return f"$'{''.join(map(_escaped, word))}'"
+    # Each distinct character once: a recorded word can be as long as a request body.
+    chars = set(word)
+    if any(unicodedata.category(ch) in _UNSEEN for ch in chars):
+        return f"$'{word.translate({ord(ch): _escaped(ch) for ch in chars})}'"
     quoted = shlex.quote(word)
     # zsh replaces a bare `=name` with the path of `name`.
     return f"'{word}'" if quoted == word and word.startswith("=") else quoted

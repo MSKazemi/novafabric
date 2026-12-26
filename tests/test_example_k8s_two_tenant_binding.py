@@ -60,7 +60,8 @@ def _api_server(log: Path) -> Iterator[str]:
             token = self.headers["Authorization"].removeprefix("Bearer ")
             user, allowed = USERS.get(token, (None, set()))
             code = 401 if user is None else 200 if namespace in allowed else 403
-            audit_id = self.headers.get("Audit-ID") or str(uuid.uuid4())
+            sent_id = self.headers.get("Audit-ID") or str(uuid.uuid4())
+            audit_id = sent_id.replace("\r", "").replace("\n", "")  # goes back in a header
             event: dict[str, Any] = {
                 "kind": "Event",
                 "apiVersion": "audit.k8s.io/v1",

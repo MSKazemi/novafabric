@@ -23,17 +23,19 @@ def _shows(ch: str) -> bool:
 
 def name_problem(name: str) -> str | None:
     """Why *name* is refused as a new name, to follow the name of the field; else ``None``."""
-    categories = {unicodedata.category(ch) for ch in name}
+    # Each distinct character once where that answers: a request chooses the length.
+    chars = set(name)
+    categories = {unicodedata.category(ch) for ch in chars}
     if "Cs" in categories:  # a lone surrogate, which JSON can spell
         return "holds a character that cannot be written as UTF-8"
-    if not any(map(_shows, name)):
+    if not any(map(_shows, chars)):
         return "must not be blank"
     if name in (".", ".."):  # a URL drops these segments, so a browser cannot remove them
         return 'must not be "." or ".."'
     if (
         categories & {"Cc", "Zl", "Zp"}
         or _ZERO_WIDTH_SPACE in name
-        or any(ch != " " and unicodedata.category(ch) == "Zs" for ch in name)
+        or any(ch != " " and unicodedata.category(ch) == "Zs" for ch in chars)
         or next(hidden_characters(name), None) is not None
     ):
         return (

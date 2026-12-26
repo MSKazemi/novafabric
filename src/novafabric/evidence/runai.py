@@ -30,6 +30,7 @@ import base64
 import functools
 import json
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -598,11 +599,17 @@ def _check_binding(
     return Verification(status=status, reasons=claimed.reasons + [r for _, r in problems])
 
 
-def _open_envelope(envelope: Any, public_pem: bytes) -> tuple[Derivation, str]:
+def _open_envelope(
+    envelope: Any, public_pem: bytes, check_payload: Callable[[bytes], None] | None = None
+) -> tuple[Derivation, str]:
     if envelope["payloadType"] != DSSE_PAYLOAD_TYPE or len(envelope["signatures"]) != 1:
         raise ValueError("unexpected envelope")
     base64.b64decode(envelope["payload"], validate=True)
-    statement = dsse_verify(envelope, lambda pae, sig: verify_with_pem(public_pem, pae, sig))
+    statement = dsse_verify(
+        envelope,
+        lambda pae, sig: verify_with_pem(public_pem, pae, sig),
+        check_payload=check_payload,
+    )
     if statement["_type"] != INTOTO_STATEMENT_TYPE or statement["predicateType"] != PREDICATE_TYPE:
         raise ValueError("unexpected statement type")
     return (
@@ -619,6 +626,7 @@ def verify_runai_evidence(
     audit_export: Path | bytes | None = None,
     capsule_dir: Path | None = None,
     bundle: Path | None = None,
+    check_payload: Callable[[bytes], None] | None = None,
 ) -> Verification:
     """Check a derived statement offline.
 
@@ -627,12 +635,14 @@ def verify_runai_evidence(
     statement that names a capsule also needs *capsule_dir* or an Evidence Bundle
     of it, and each one supplied must match. A bad signature or a mismatch is
     ``INVALID``; anything uncheckable is ``UNKNOWN``. An export is named by its path,
-    or given as the bytes of the file.
+    or given as the bytes of the file. *check_payload* sees the signed payload before it
+    is parsed: a ``ValueError`` from it makes the statement ``INVALID``, any other error
+    is the caller's to handle.
     """
     if trusted_public_key_pem is None:
         return Verification(status="UNKNOWN", reasons=["no_trusted_signer_key"])
     try:
-        claimed, subject = _open_envelope(envelope, trusted_public_key_pem)
+        claimed, subject = _open_envelope(envelope, trusted_public_key_pem, check_payload)
     except (KeyError, IndexError, TypeError, ValueError, ValidationError, RecursionError):
         return Verification(status="INVALID", reasons=["signature_or_statement_invalid"])
     if subject != claimed.workload_source.sha256:

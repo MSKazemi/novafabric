@@ -225,7 +225,7 @@ describe('ReplayWorkspace', () => {
     expect(screen.getByText('nova replay /runs/R1 --mode forensic')).toBeInTheDocument();
     // No server answer: nothing is startable.
     expect(screen.queryByRole('button', { name: /^run in dashboard/i })).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await user.click(screen.getByRole('button', { name: 'Retry loading the replayability report' }));
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('would refuse')).toBeInTheDocument();
   });
@@ -265,7 +265,7 @@ describe('ReplayWorkspace', () => {
     expect(screen.queryByText(/does not report recorded replays/)).toBeNull();
     expect(screen.queryByText(/no replay of this run has been recorded/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /^run in dashboard/i })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry loading the replayability report' })).toBeInTheDocument();
     expect(onAction).not.toHaveBeenCalled();
   });
 

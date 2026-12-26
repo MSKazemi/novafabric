@@ -67,8 +67,9 @@ from novafabric.interop.mlflow_link import (
     _capsule_identity,
     _default_client,
     _describe_source,
+    _quiet_mlflow,
 )
-from novafabric.interop.mlflow_sync import _FINAL_STATUSES, _quiet_mlflow
+from novafabric.interop.mlflow_sync import _FINAL_STATUSES
 from novafabric.provenance.model_provenance import (
     ModelProvenanceError,
     RegisteredModelRef,

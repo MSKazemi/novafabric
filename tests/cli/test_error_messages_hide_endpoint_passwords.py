@@ -160,7 +160,7 @@ def test_storage_validate_reports_success_without_the_password(
     result = runner.invoke(app, ["storage", "validate", "--endpoint", url])
     assert result.exit_code == 0
     assert SECRET not in result.output
-    assert "http://h.invalid:9000" in result.output
+    assert "'endpoint': 'http://h.invalid:9000" in result.output
 
 
 @pytest.mark.parametrize("url", [*WITH_SECRET, f"nova:{SECRET}@h.invalid"])

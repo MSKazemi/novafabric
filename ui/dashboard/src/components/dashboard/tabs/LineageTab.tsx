@@ -9,6 +9,7 @@ import LineageInvestigationBar from './lineage/LineageInvestigationBar';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 import { Loading, ErrorBox } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
+import ToggleButton from '../../ui/primitives/ToggleButton';
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
@@ -137,19 +138,14 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
       {/* Mode select */}
       <div className="flex gap-1 flex-wrap">
         {(['provenance', 'blast-radius', 'replay-chain', 'time-travel'] as QueryMode[]).map((m) => (
-          <button
+          <ToggleButton
             key={m}
             onClick={() => { setMode(m); setResult(null); setError(null); }}
-            aria-pressed={mode === m}
-            className={[
-              'px-2.5 py-1 text-[10px] rounded border transition-colors',
-              mode === m
-                ? 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_15%,transparent)] text-[var(--color-accent)]'
-                : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-accent)]',
-            ].join(' ')}
+            pressed={mode === m}
+            className="px-2.5 py-1 text-[10px]"
           >
             {modeLabel[m]}
-          </button>
+          </ToggleButton>
         ))}
       </div>
 

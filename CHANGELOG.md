@@ -24,6 +24,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **A capsule that the final manifest check refuses to seal no longer keeps what it refused.** The
+  entry is replaced by a `[REDACTED:…]` marker before `capsule.yaml` is first written, and the capsule
+  is still left unsealed with the reason in `metadata.finalization_error`.
+- **A very long id, name or recorded value holds `nova serve` for less time.** An id over 255
+  characters is now refused for its length first, also when it has another fault, and most of the name
+  and command-line checks look up each distinct character once. A long name with many characters that
+  may be hidden ones can still take seconds to check. Nothing changes for values of ordinary length.
 - **The [dashboard](docs/dashboard.md) and [API reference](docs/api-reference.md) pages say what the two
   WebSockets check:** a token that holds `read` or more. They said that the scope is not checked and that
   only the server token opens one from a header. No behaviour changed.

@@ -19,7 +19,8 @@ then checks what an operator relies on:
    dashboard URL with its token when stdout is not a terminal, so for them a
    token in the logs is a ``WARN``; from the next release on it fails;
 7. evidence: ``nova seal init``, ``nova capture`` of a one-line program,
-   ``nova verify`` of the capsule, and the run listed by ``/api/runs``;
+   ``nova verify`` of the capsule, and the run listed by ``/api/runs`` within
+   ``LIST_WAIT_SECONDS`` (the server indexes new runs in the background);
 8. ``docker compose restart``, then ``down`` and ``up`` again: each time the
    token, the sealed capsule and a row written to PostgreSQL are still there;
 9. ``docker compose down -v`` (unless ``--keep``).
@@ -74,6 +75,7 @@ import secrets
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -132,6 +134,10 @@ _STARTUP_ERRORS = (
     "failed to mount",
     "Traceback (most recent call last)",
 )
+#: How long GET /api/runs may take to list a new capture. Once the runs index holds a
+#: run, the list is read from it alone, and ``nova serve`` adds a capsule to it in a
+#: background pass every 2 s; the margin is for a loaded CI host.
+LIST_WAIT_SECONDS = 30
 
 
 def _version_key(version: str) -> tuple[int, ...]:
@@ -195,6 +201,8 @@ class Smoke:
     sudo_chown: bool = False
     keep: bool = False
     wait_timeout: int = 300
+    sleep: Callable[[float], None] = time.sleep
+    monotonic: Callable[[], float] = time.monotonic
     out: Callable[[str], None] = print
     failures: list[str] = field(default_factory=list)
     secrets_seen: list[str] = field(default_factory=list)
@@ -492,14 +500,27 @@ class Smoke:
                            timeout=120)
         if res.returncode != 0 or "signature_ok=True" not in res.stdout.replace("\n", " "):
             self.fatal(name, f"nova verify exited {res.returncode} without signature_ok=True")
-        status, body = self.http(self.url("/api/runs"), token)
-        try:
-            listed = {r.get("run_id") for r in json.loads(body).get("runs", [])}
-        except (ValueError, AttributeError):
-            listed = set()
-        if status != 200 or run_id not in listed:
-            self.fatal(name, f"run {run_id} is not listed by GET /api/runs ({status})")
+        self.wait_until_listed(name, run_id, token)
         self.ok(name, f"capsule {run_id} verifies (signature_ok=True) and is listed")
+
+    def wait_until_listed(self, name: str, run_id: str, token: str) -> None:
+        """Poll GET /api/runs until it lists ``run_id``, for ``LIST_WAIT_SECONDS`` at most.
+
+        A new capture is listed only after the server's next index pass. Any answer
+        other than 200 fails at once: waiting cannot explain it.
+        """
+        deadline = self.monotonic() + LIST_WAIT_SECONDS
+        while True:
+            status, body = self.http(self.url("/api/runs"), token)
+            try:
+                listed = {r.get("run_id") for r in json.loads(body).get("runs", [])}
+            except (ValueError, AttributeError):
+                listed = set()
+            if status == 200 and run_id in listed:
+                return
+            if status != 200 or self.monotonic() >= deadline:
+                self.fatal(name, f"run {run_id} is not listed by GET /api/runs ({status})")
+            self.sleep(1)
 
     def psql(self, name: str, sql: str) -> str:
         res = self.must(name, "exec", "-T", "postgres", "psql", "-U", "nova", "-d", "nova",
