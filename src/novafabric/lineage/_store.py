@@ -142,7 +142,7 @@ def _forget_folder_rows(
 ) -> set[str]:
     """Delete the rows an earlier import of this capsule stored under a folder name.
 
-    Until 0.123.0 the importer keyed a capsule by its folder, not by its ``run_id``.
+    Up to v0.122.0 the importer keyed a capsule by its folder, not by its ``run_id``.
     A row is this capsule's when its edge names *run_id* and is one of its edges or is
     stored under *folder*; an edge that names no run counts under *folder* only. A row
     that names another run is never touched. Returns the keys that were used.

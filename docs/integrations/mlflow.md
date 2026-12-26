@@ -17,9 +17,8 @@ experiment first.
 only, except the one `nova` option in the table; **not available** is not built. "Since" is the first
 release that has it.
 
-As of 2026-12-26 the rows marked 0.124.0 are on `main` and in no published release: the latest one on
-PyPI is 0.122.0, and 0.123.0 was never published. To use them before 0.124.0 is out, install from a
-checkout of `main`.
+The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release before it is 0.122.0;
+0.123.0 was never published.
 
 | Capability | Status | Since | Tested against MLflow |
 |---|---|---|---|

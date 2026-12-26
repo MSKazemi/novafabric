@@ -457,7 +457,8 @@ It calls the operators directly, so Airflow's scheduling and its XCom requests a
 numbers. `--work` must be a new or empty folder on a disk. The file from `--out` holds every sample,
 the versions and the machine. Measure on a machine that does nothing else.
 
-One run on 2026-12-24, 50 rounds, with an unreleased build of NovaFabric that calls itself 0.123.0,
+One run on 2026-12-24, 50 rounds, with an unreleased build of NovaFabric that calls itself 0.123.0 (a
+version that was never published),
 Airflow 3.4.1 and Python 3.12.3 on an AWS `c7i.8xlarge` (32 virtual CPUs, Xeon Platinum 8488C). The
 machine had finished another check just before, so its load was still falling when the run began:
 

@@ -91,17 +91,40 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
-### 0.124.0 (not yet released)
+### 0.124.0
 
-Prepared as 0.123.0, which was never tagged or published.
+Contains what was prepared as 0.123.0, which was never tagged or published.
 
-- **Server replay** of a mocked run is sandboxed with bubblewrap, gets no server environment, reads only what its
+- **Masking** covers more passwords, tokens and keys in capsules, support bundles, logs and exports, and below `forensic` a
+  network event no longer keeps the query of the requested URL. Existing files are not changed: check them before you
+  share them.
+- **Project maskers:** from v0.59.0 to v0.122.0 a masking step that failed could leave a file unmasked. The changelog says
+  how to find such captures.
+- **Passwords in URLs and DSNs** are no longer shown in messages of the storage and backup commands, and a small archive
+  from another party can no longer make NovaFabric use far more memory than its size.
+- **Requests from web pages** are refused by `nova api-proxy`, `nova mcp-proxy --listen` and
+  `nova server start --insecure-no-auth`.
+- **Deletes (experimental)** follow the longest retention window of any registry and find legal holds beside a linked
+  capsule tree; `nova restore --force` keeps those holds and refuses to lose WORM locks.
+- **Crypto-shred (experimental):** `nova retention apply` no longer destroys a key while a capsule it cannot look into may
+  share it, and `nova restore` no longer destroys the key of a subject captured again after a shred. An erasure also
+  deletes the key-row copies that `nova pii dek-rows` made. Do not change `NOVA_PII_PEPPER`.
+- **Holds (experimental):** redaction, recovery, schema migration and the commands that rewrite `capsule.yaml` follow legal
+  holds and WORM locks; `revoke_tenant_kek` follows legal holds.
+- **Seals:** an unusable entry at `.seal` no longer reads as "not sealed", and exports refuse a capsule without a seal while
+  `novaseal.yaml` does not load.
+- **Evidence Bundles:** an edit of the manifest entries that no signature covers now fails verification.
+- **Trust checks:** `verify_bundle_archive` no longer reports a signer as anchored when the trusted keys are an empty
+  generator, and `nova seal verify` (experimental) refuses an approval signed with the proposer's own key. Many misspelt
+  safety settings are refused, or fall to the safer behaviour.
+- **Server replay** of a mocked run is sandboxed with bubblewrap, gets only the program and library
+  paths, the locale and the time zone of the server's environment, reads only what its
   program needs and no longer reads an adapter entry file.
 - **`nova verify`** fails a sealed capsule or Evidence Bundle whose capture stopped part way, and an in-process capsule
   whose secret scan did not complete is no longer taken as scanned.
 - **Replay results** hold keyed digests instead of compared content, the MCP evidence server no longer presents
   tampered or incomplete evidence as good, and browser headers, sign-out and log redaction are stricter.
-- Details: the CHANGELOG `[0.123.0]` section and the [release note](docs/releases/v0.123.0.md).
+- Details: the CHANGELOG `[0.124.0]` and `[0.123.0]` sections and the [release note](docs/releases/v0.124.0.md).
 
 ### 0.122.0
 

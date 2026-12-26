@@ -855,6 +855,7 @@ _FIELD_CHANGES: dict[str, Any] = {
     "implemented": False,
     "owner_issue": "owner-x",
     "push_on_main_only": True,
+    "skipped_by_design": ("only-this",),
 }
 
 
