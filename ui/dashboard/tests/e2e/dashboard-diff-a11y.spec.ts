@@ -174,12 +174,16 @@ test('keyboard: a suggestion can be chosen, and leaving the field closes the lis
   await mockDiff(page);
   await gotoDashboard(page, 'tab=diff');
   const runA = page.getByLabel('Run A', { exact: true });
-  const list = page.getByRole('list', { name: 'Suggestions' });
+  const list = page.getByRole('listbox', { name: 'Suggestions' });
+  const options = list.getByRole('option');
   await expect(runA).not.toHaveValue('');
   await runA.fill('run-00');
-  await page.keyboard.press('Tab');
-  await expect(list.getByRole('button').first()).toBeFocused();
-  const chosen = await list.getByRole('button').first().innerText();
+  await expect(runA).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('ArrowDown');
+  await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+  // The open list, with an option highlighted: no other axe run sees this state.
+  expect(await violations(page)).toEqual([]);
+  const chosen = await options.first().innerText();
   await page.keyboard.press('Enter');
   await expect(runA).toHaveValue(chosen);
   await expect(runA).toBeFocused();
@@ -187,6 +191,13 @@ test('keyboard: a suggestion can be chosen, and leaving the field closes the lis
 
   await runA.fill('run-00');
   await expect(list).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(runA).toBeFocused();
+
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  // Back, not on: the next field is a suggestion field too and opens its own list.
   await page.keyboard.press('Shift+Tab');
   await expect(list).toHaveCount(0);
 });

@@ -389,13 +389,17 @@ def read_bundle(path: Path) -> tuple[str | None, str, TimestampFacts]:
             ``manifest.dsse.tsr``, or no ``subject.run_id``.
     """
     from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS  # noqa: PLC0415
+    from novafabric.evidence.selection import _unique_keys  # noqa: PLC0415
 
     unreadable: tuple[type[BaseException], ...] = (
         CorruptEvidenceError, KeyError, ValueError, AttributeError, *MEMBER_READ_ERRORS,
     )  # fmt: skip
     try:
         with zipfile.ZipFile(path) as zf:
-            manifest = json.loads(_read_member(zf, _MANIFEST, _MANIFEST_MAX_BYTES))
+            # Nothing is verified here, so at least no repeated key picks the run.
+            manifest = json.loads(
+                _read_member(zf, _MANIFEST, _MANIFEST_MAX_BYTES), object_pairs_hook=_unique_keys
+            )
             if not isinstance(manifest, dict):
                 raise ValueError("manifest.json is not an object")
             run_id = manifest.get("subject", {}).get("run_id")

@@ -16,8 +16,8 @@ class TestExportProvNLibrary:
         text = export_prov_n(minimal_capsule_dir)
         assert text.startswith("document\n")
         assert text.rstrip().endswith("endDocument")
-        # prefixes are always declared
-        assert "prefix prov <http://www.w3.org/ns/prov#>" in text
+        # prov is predeclared by PROV-N and must not be declared again
+        assert "prefix prov" not in text
         assert "prefix nf <https://novafabric.io/terms/>" in text
 
     def test_wasderivedfrom_edge_renders(self, minimal_capsule_dir: Path) -> None:
@@ -49,7 +49,7 @@ class TestExportProvNLibrary:
         text = export_prov_n(minimal_capsule_dir)
         # wasGeneratedBy(id; entity, activity)
         assert "wasGeneratedBy(" in text
-        assert "nf:ent-1, nf:act-1)" in text
+        assert "nf:ent-1, nf:act-1, -)" in text
 
     def test_missing_capsule_dir_raises(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):

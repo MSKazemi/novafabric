@@ -1,0 +1,135 @@
+"""A legal hold is not changed when the audit log cannot take the record of it.
+
+The log is checked before the ledger changes. A record that is lost afterwards is
+reported to the caller, who is not told that nothing happened.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from novafabric.audit import AuditLog
+from novafabric.cli.hold import app
+from novafabric.retention import holds as hs
+
+
+@pytest.fixture
+def log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    path = tmp_path / "chain" / "audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(path))
+    return path
+
+
+def _break(log: Path) -> None:
+    """Leave a directory where the log was: nothing can be appended to it."""
+    log.unlink(missing_ok=True)
+    log.mkdir(parents=True)
+
+
+def _lose_appends(monkeypatch: pytest.MonkeyPatch) -> None:
+    def full(*_: Any, **__: Any) -> Any:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(AuditLog, "append", full)
+
+
+def _active(registry: str = "r") -> list[str]:
+    return [h.hold_id for h in hs.active_holds(registry)]
+
+
+def test_no_hold_is_placed_when_the_log_takes_no_entry(log: Path) -> None:
+    _break(log)
+    with pytest.raises(OSError, match="no hold was placed"):
+        hs.place_hold("r", "exam", actor="tester")
+    assert _active() == []
+
+
+def test_no_hold_is_released_when_the_log_takes_no_entry(log: Path) -> None:
+    hold_id = hs.place_hold("r", "exam", actor="tester").hold_id
+    _break(log)
+    with pytest.raises(OSError, match="no hold was released"):
+        hs.release_hold(hold_id, actor="tester")
+    assert _active() == [hold_id]
+
+
+def test_a_record_lost_after_placing_is_reported(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lose_appends(monkeypatch)
+    said: list[str] = []
+    record = hs.place_hold("r", "exam", actor="tester", not_recorded=said.append)
+    assert _active() == [record.hold_id]
+    [message] = said
+    assert record.hold_id in message and "not recorded" in message
+
+
+def test_a_record_lost_after_releasing_is_reported(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hold_id = hs.place_hold("r", "exam", actor="tester").hold_id
+    _lose_appends(monkeypatch)
+    said: list[str] = []
+    assert hs.release_hold(hold_id, actor="tester", not_recorded=said.append) == ["r"]
+    assert _active() == []
+    [message] = said
+    assert hold_id in message and "not recorded" in message
+
+
+def test_what_was_released_is_recorded_when_a_later_ledger_fails(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hold_id = hs.place_hold("r", "exam", actor="tester").hold_id
+    line = json.loads((tmp_path / "home" / "registries" / "r" / hs.HOLDS_FILENAME).read_text())
+    other = tmp_path / "data" / "registries"
+    (other / "s").mkdir(parents=True)
+    (other / "s" / hs.HOLDS_FILENAME).write_text(json.dumps({**line, "registry": "s"}) + "\n")
+    release_in = hs._release_in
+    done: list[Path] = []
+
+    def second_fails(path: Path, *args: Any) -> bool:
+        if done:
+            raise OSError(30, "Read-only file system")
+        done.append(path)
+        return release_in(path, *args)
+
+    monkeypatch.setattr(hs, "_release_in", second_fails)
+    roots: Iterable[Path] = [other]
+    with pytest.raises(OSError, match="Read-only"):
+        hs.release_hold(hold_id, actor="tester", extra_roots=roots)
+    released = [e for e in AuditLog(log).query() if e.event_type.value == "hold.release"]
+    assert [e.resource_id for e in released] == ["r"]
+
+
+def _run(*args: str) -> tuple[int, str]:
+    result = CliRunner().invoke(app, list(args))
+    return result.exit_code, " ".join(result.output.split())
+
+
+def test_the_commands_change_nothing_when_the_log_takes_no_entry(log: Path) -> None:
+    hold_id = hs.place_hold("r", "exam", actor="tester").hold_id
+    _break(log)
+    code, said = _run("release", hold_id)
+    assert code == 1 and "no hold was released" in said, said
+    code, said = _run("create", "r", "--reason", "second")
+    assert code == 1 and "no hold was placed" in said, said
+    assert _active() == [hold_id]
+
+
+def test_the_commands_say_when_the_record_was_lost(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lose_appends(monkeypatch)
+    code, said = _run("create", "r", "--reason", "exam")
+    [hold_id] = _active()
+    assert code == 1 and "Hold created" in said and "not recorded" in said, said
+    code, said = _run("release", hold_id)
+    assert code == 1 and "Released hold" in said and "not recorded" in said, said
+    assert _active() == []

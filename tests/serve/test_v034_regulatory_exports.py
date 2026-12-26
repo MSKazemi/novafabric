@@ -335,6 +335,17 @@ class TestLineageExportProv:
         assert "document" in body
         assert "W3C PROV-JSON" in body["note"]
 
+    def test_a_lineage_line_it_refuses_is_422_and_named(
+        self, client: TestClient, capsule_dir: Path
+    ) -> None:
+        edge = {"edge_type": "produced_by", "source": {"kind": "artifact", "artifact_ref": "x"}}
+        (capsule_dir / RUN_ID / "lineage.jsonl").write_text(json.dumps(edge) + "\n")
+
+        res = client.post("/api/lineage/export-prov", json={"run_id": RUN_ID}, headers=AUTH)
+
+        assert res.status_code == 422
+        assert "lineage.jsonl line 1: 'source' artifact_ref is not an object" in res.text
+
     def test_404_on_unknown_run_id(self, client: TestClient) -> None:
         res = client.post(
             "/api/lineage/export-prov",

@@ -40,7 +40,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric._lines import parse_jsonl_text
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.lineage._types import node_ref_from_edge_dict
@@ -65,8 +65,34 @@ _EDGE_TYPE_TO_PROV: dict[str, str] = {
     "": "wasDerivedFrom",
 }
 
+# The names an edge's two ends go by.
+_ENDPOINT_KEYS = ("from_id", "source_id", "source", "from", "to_id", "target_id", "target", "to")
+
 # In these lineage edge types the *source* is the one derived from the target.
 _SOURCE_IS_DERIVED = frozenset({"replayed_from", "derived_from", "depends_on"})
+
+
+class LineageLineRefusedError(CapsuleRequiredFileError):
+    """One ``lineage.jsonl`` line holds a value the lineage-edge schema does not allow.
+
+    The message names the line and the field, and no server path.
+    """
+
+    def __init__(self, lineno: int, why: str) -> None:
+        super().__init__(
+            f"lineage.jsonl line {lineno}: {why}; refused",
+            rel="lineage.jsonl",
+            reason=f"line {lineno}: {why}",
+        )
+
+
+def _require_object_artifact_refs(lineno: int, edge: dict[str, Any]) -> None:
+    """Refuse an endpoint whose ``artifact_ref`` is present and not an object."""
+    for key in _ENDPOINT_KEYS:
+        end = edge.get(key)
+        ref = end.get("artifact_ref") if isinstance(end, dict) else None
+        if ref is not None and not isinstance(ref, dict):
+            raise LineageLineRefusedError(lineno, f"{key!r} artifact_ref is not an object")
 
 
 def _prov_id(prefix: str, local: str) -> str:
@@ -220,6 +246,7 @@ def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
 
     Raises:
         FileNotFoundError: If ``capsule_dir`` does not exist.
+        LineageLineRefusedError: If an edge's ``artifact_ref`` is not an object.
     """
     if not capsule_dir.exists():
         raise FileNotFoundError(f"Capsule directory not found: {capsule_dir}")
@@ -247,7 +274,10 @@ def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
     if capsule_text is None:
         return doc
 
-    edges = [edge for _, edge in parse_jsonl_text(capsule_text)[0]]
+    records = parse_jsonl_text(capsule_text)[0]
+    for lineno, record in records:
+        _require_object_artifact_refs(lineno, record)
+    edges = [edge for _, edge in records]
     if not edges:
         return doc
 

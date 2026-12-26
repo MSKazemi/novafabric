@@ -31,6 +31,7 @@ from pydantic import BaseModel
 from novafabric.retention.binding_holds import declared_binding_holds
 from novafabric.retention.holds import (
     MAX_REASON_CHARS,
+    HoldAuditUnavailableError,
     HoldLocations,
     HoldNotFoundError,
     InvalidRegistryNameError,
@@ -42,6 +43,7 @@ from novafabric.retention.holds import (
     release_hold as _store_release_hold,
 )
 from novafabric.serve.documented_refusals import documented_refusals
+from novafabric.serve.mutation_audit import unrecorded
 
 #: Prefix of the actor recorded in the hash-chained audit log for holds placed or
 #: released here. The full actor is ``serve-api:<credential fingerprint>``: the
@@ -201,18 +203,25 @@ def build_holds_router(
                 f"{len(body.reason):,}; no hold was placed. Keep a longer text elsewhere and "
                 "name it here",
             )
+        lost: list[str] = []
         try:
             record = place_hold(
                 body.registry,
                 body.reason,
                 body.duration_days,
                 actor=_actor(str(credential_fp or "")),
+                not_recorded=lost.append,
             )
+        except HoldAuditUnavailableError:
+            raise HTTPException(
+                status_code=503, detail="the audit log cannot be written, so no hold was placed"
+            ) from None
         except InvalidRegistryNameError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
-        return {k: v for k, v in record.as_dict().items() if k != "released_at"}
+        placed = {k: v for k, v in record.as_dict().items() if k != "released_at"}
+        return unrecorded(placed) if lost else placed
 
     @router.post(
         "/api/holds/{hold_id}/release",
@@ -226,18 +235,25 @@ def build_holds_router(
     ) -> dict[str, Any]:
         if "/" in hold_id or ".." in hold_id:
             raise HTTPException(status_code=400, detail="invalid hold_id")
+        lost: list[str] = []
         try:
             registries = _store_release_hold(
                 hold_id,
                 actor=_actor(str(credential_fp or "")),
                 extra_roots=locations,
+                not_recorded=lost.append,
             )
+        except HoldAuditUnavailableError:
+            raise HTTPException(
+                status_code=503, detail="the audit log cannot be written, so no hold was released"
+            ) from None
         except InvalidRegistryNameError:
             raise HTTPException(status_code=400, detail="invalid hold_id") from None
         except HoldNotFoundError:
             raise HTTPException(
                 status_code=404, detail=f"hold not found or already released: {hold_id}"
             ) from None
-        return {"released": True, "hold_id": hold_id, "registry": registries[0]}
+        released = {"released": True, "hold_id": hold_id, "registry": registries[0]}
+        return unrecorded(released) if lost else released
 
     return router

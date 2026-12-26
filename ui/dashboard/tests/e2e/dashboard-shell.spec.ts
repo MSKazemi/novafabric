@@ -19,6 +19,7 @@ import {
   groupHeader,
   urlParam,
 } from './fixtures/dashboard';
+import { LINKS } from './fixtures/links';
 
 /** The 7 information-architecture groups declared in Sidebar.NAV_GROUPS. */
 const NAV_GROUP_LABELS = [
@@ -185,43 +186,6 @@ test.describe('g-key shortcuts (journey 3)', () => {
     await expect(tabButton(page, 'Compliance')).toHaveCount(0);
   });
 });
-
-/**
- * The 30 views as people have bookmarked and learned them: `?tab=` id, name, second key after g.
- * Written out, not read from Sidebar.tsx, so a renamed id or a moved key fails here.
- */
-const LINKS: Array<[id: string, label: string, key: string]> = [
-  ['home', 'Home', 'h'],
-  ['analytics', 'Analytics', 'a'],
-  ['cost', 'Cost', 'x'],
-  ['dashboards', 'Dashboards', '4'],
-  ['runs', 'Runs', 'r'],
-  ['diff', 'Diff', 'd'],
-  ['capture', 'Capture', 't'],
-  ['registry', 'Registry', 'g'],
-  ['governance', 'Governance', 'v'],
-  ['eval', 'Eval', 'e'],
-  ['risk', 'Risk', 'k'],
-  ['policy', 'Policy', 'p'],
-  ['holds', 'Holds', 'z'],
-  ['lineage', 'Lineage', 'l'],
-  ['kg', 'KG', 'n'],
-  ['evidence', 'Evidence', 'w'],
-  ['seal', 'Seal', 's'],
-  ['spine', 'Spine', 'y'],
-  ['audit', 'Audit', 'u'],
-  ['compliance', 'Compliance', 'c'],
-  ['incidents', 'Incidents', 'i'],
-  ['schema', 'Schema', 'm'],
-  ['infra', 'Infra', 'f'],
-  ['storage', 'Storage', 'b'],
-  ['ops', 'Ops', 'o'],
-  ['alerts', 'Alerts', 'j'],
-  ['admin', 'Admin', 'q'],
-  ['commands', 'Commands', '1'],
-  ['reports', 'Reports', '2'],
-  ['export', 'Export', '3'],
-];
 
 test.describe('every view by its link and by its shortcut', () => {
   // An unknown id shows Home and leaves the address alone, so the address proves nothing here.

@@ -33,7 +33,7 @@ src/novafabric/cli/audit.py:audit_report:1
 src/novafabric/cli/audit.py:audit_verify:7
 src/novafabric/cli/audit_log.py:export_cmd:4
 src/novafabric/cli/audit_log.py:tail_cmd:6
-src/novafabric/cli/backup.py:create:5
+src/novafabric/cli/backup.py:create:4
 src/novafabric/cli/backup.py:restore_cmd:2
 src/novafabric/cli/backup.py:verify:2
 src/novafabric/cli/capsule.py:capsule_delete:5

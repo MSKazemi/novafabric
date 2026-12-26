@@ -5,17 +5,25 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import stat
 import tarfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from novafabric.support_bundle import REDACTION_RULESET_VERSION, build_support_bundle
+from novafabric.support_bundle import REDACTION_RULESET_VERSION, _redact, build_support_bundle
 from novafabric.support_bundle._config import project_config
-from novafabric.support_bundle._redact import mask_record_text, redact_line, redact_value
+from novafabric.support_bundle._redact import (
+    mask_record_text,
+    redact_line,
+    redact_value,
+    without_unseen,
+)
 from novafabric.support_bundle._scrub import LocalIdentity, scrub_text
 
 _PW = "Fake-Pw-1234"
@@ -215,8 +223,227 @@ def test_long_runs_of_the_new_forms_take_linear_time(unit: str) -> None:
     redact_line(unit * 100_000)
 
 
+# ---------- a user and password after a bare "auth:" ----------
+
+
+@pytest.mark.parametrize("line", [
+    f"auth: admin:{_PW}",
+    f"INFO smtp auth: admin:{_PW} rejected",
+    f"Auth : {_MAIL}:{_PW}",
+    f'auth: "admin:{_PW}"',
+    f"auth: 'admin:two words {_PW}'",
+    f"auth: admin:ab,cd;{_PW}",
+    f'{{"msg": "bad login\\nauth: admin:{_PW}"}}',
+])
+def test_an_auth_pair_loses_its_password(line: str) -> None:
+    for shown in (redact_line(line), mask_record_text(line)):
+        assert _PW not in shown
+        assert "uth" in shown and "[REDACTED]" in shown
+
+
+def test_an_auth_pair_keeps_the_user_and_the_rest_of_the_line() -> None:
+    line = f"INFO auth: admin:{_PW} rejected"
+
+    assert redact_line(line) == "INFO auth: admin:[REDACTED] rejected"
+
+
+_PAIR_HEAD, _PAIR_TAIL = "Zq7head", "Zq7tail"
+
+
+@pytest.mark.parametrize("line", [
+    f'auth: admin:{_PAIR_HEAD}"{_PAIR_TAIL}',
+    f"auth: admin:{_PAIR_HEAD}'{_PAIR_TAIL}",
+    f'auth: "admin:{_PAIR_HEAD}\\"{_PAIR_TAIL}"',
+    f"auth: 'admin:{_PAIR_HEAD}'{_PAIR_TAIL}'",
+    f'auth: admin:"{_PAIR_HEAD} {_PAIR_TAIL}"',
+    f'auth: \\"admin:{_PAIR_HEAD} {_PAIR_TAIL}\\"',
+    f'auth: \\"admin:{_PAIR_HEAD}\\\\\\"{_PAIR_TAIL}\\" done',
+    f'auth: \\"admin\\":\\"{_PAIR_HEAD} {_PAIR_TAIL}\\"',
+    f'auth: "admin":"{_PAIR_HEAD} {_PAIR_TAIL}"',
+    f"auth: 'admin': '{_PAIR_HEAD} {_PAIR_TAIL}'",
+    f'auth: "admin":{_PAIR_TAIL}',
+    f"auth: DOMAIN\\admin:{_PAIR_TAIL}",
+    f"auth: realm/admin:{_PAIR_TAIL}",
+    f"auth: o'brien:{_PAIR_TAIL}",
+    f"auth: basic admin:{_PAIR_TAIL}",
+    f"auth: Basic Administrator:{_PAIR_TAIL}",
+    f"auth: a:{_PAIR_HEAD},auth: b:{_PAIR_TAIL}",
+    f"auth: a:{_PAIR_HEAD};auth: b:{_PAIR_TAIL}",
+    f"auth: jane@corp.example:{_PAIR_TAIL}",
+    "auth: jane@corp.example:73519",
+    "auth: admin:73519",
+    "auth: error:Zq7tail",
+    "auth: sha256:Zq7tail",
+    # A second ``auth:`` inside what the first one reads.
+    f"auth: auth: admin:{_PAIR_TAIL}",
+    f"auth: failed,auth: admin:{_PAIR_TAIL}",
+    f"auth:auth:admin:{_PAIR_TAIL}",
+    f"password: auth: admin:{_PAIR_TAIL}",
+    # A URL in the value.
+    f"""auth: a:https://u:{_PAIR_HEAD}",'{_PAIR_TAIL}@host""",
+    f"""auth: a:x,https://u:{_PAIR_HEAD}",'{_PAIR_TAIL}@host""",
+    f"""auth: a:'x,https://u:{_PAIR_HEAD}',{_PAIR_TAIL}@host""",
+    # More than the shape that is kept.
+    f"auth: john.doe:2024){_PAIR_TAIL}",
+    f"auth: db.local:5432;{_PAIR_TAIL}",
+    f"auth: error:401){_PAIR_TAIL}",
+    f'auth: "Basic admin:{_PAIR_TAIL}"',
+    f"auth: admin :{_PAIR_TAIL}",
+    f"auth: admin[1]:{_PAIR_TAIL}",
+])
+def test_no_part_of_an_auth_pair_password_is_left(line: str) -> None:
+    for shown in (redact_line(line), mask_record_text(line)):
+        for part in (_PAIR_HEAD, _PAIR_TAIL, "73519"):
+            assert part not in shown
+
+
+@pytest.mark.parametrize("line, shown", [
+    (f'{{"m": "auth: admin:{_PW}", "n": 1}}', '{"m": "auth: admin:[REDACTED]", "n": 1}'),
+    (f'{{"m":"auth: admin:{_PW}","n":1}}', '{"m":"auth: admin:[REDACTED]","n":1}'),
+    (f'{{"m":"auth: \\"admin:{_PW}\\"","n":1}}',
+     '{"m":"auth: \\"admin:[REDACTED]\\"","n":1}'),
+    (f'auth: "admin:{_PW}" refused', 'auth: "admin:[REDACTED]" refused'),
+    (f"""{{"m":"auth: 'a:{_PW}'","n":1}}""", """{"m":"auth: 'a:[REDACTED]'","n":1}"""),
+    (f"""{{'m': 'auth: "a:{_PW}"', 'n': 1}}""", """{'m': 'auth: "a:[REDACTED]"', 'n': 1}"""),
+])
+def test_the_text_around_an_auth_pair_stays(line: str, shown: str) -> None:
+    assert redact_line(line) == shown
+
+
+@pytest.mark.parametrize("line", [
+    "auth: sha256:" + "0f" * 32,
+    "auth: arn:aws:iam::123456789012:role/reader",
+    "auth: did:web:example.org",
+    "auth: error:401",
+    "auth: error:ECONNREFUSED",
+    "auth: code:invalid_grant",
+    "auth: localhost:5432",
+    "auth: db.local:5432",
+    "auth: 10.0.0.7:443",
+    "auth: 10:32:01",
+    "auth: 2026-12-26T10:32:01Z",
+    "auth: client.go:42:17: expired",
+    '{"m":"auth: db.local:5432","n":1}',
+    "auth: a:https://idp.example.org/login",
+])
+def test_a_known_shape_after_auth_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+    assert mask_record_text(line) == line
+
+
+@pytest.mark.parametrize("line", [
+    "auth: ok",
+    "auth: failed",
+    "auth: error: connection refused",
+    "auth: user admin: login rejected",
+    "auth: https://idp.example.org/login",
+    "auth: std::io::Error",
+    "auth: client.go:42: expired",
+    "auth: db.local:5432",
+    "auth:  status: 401",
+    "oauth: admin:visible",
+    "auth_method: basic:visible",
+    "author: jane:visible",
+])
+def test_ordinary_auth_text_without_a_pair_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("unit", [
+    "auth: ", "auth:a", "auth:a:", "auth: 'a:", "auth:a.", "auth: a.b:1", " ",
+    'auth:a:"', "auth:a:'x", 'auth:a:\\"', "auth:\\", 'auth:a:x"}', 'auth:a:"x ', "auth: basic ",
+    "auth:arn:aws:", 'auth: "arn:aws', "auth:did:a:", "auth:a:x://@", "auth:a[", "auth :",
+])
+def test_long_runs_of_auth_pairs_take_linear_time(unit: str) -> None:
+    line = "auth: " + unit * (200_000 // len(unit))
+    started = time.perf_counter()
+    redact_line(line)
+    assert time.perf_counter() - started < 10.0
+
+
+# ---------- the auth pair rule never shows what the other rules hide ----------
+
+
+# Built from pieces so that no scanner reads this file as a real key.
+_FAKE_KEY = "gh" + "p_" + "Ab1" * 5 + "A"
+_PIECES = (
+    "auth", "auth: ", "a:", ":", " ", "x", ",", ";", '"', "'", "\\", "@", "https://", "[1]", "}",
+    "Bearer ", "Basic ", "--password ", "--pwd ", "--token ", "password=", "token: ",
+    "Authorization: ", "did:", "error:", "-", _FAKE_KEY, "sk" + "-",
+    "\u200b", "\u00ad", "\ufeff", "\x00", "\x07",
+)
+
+
+def _lines() -> list[str]:
+    rng = random.Random(1109)
+    built = [
+        "auth: a:" + "".join(rng.choice(_PIECES) for _ in range(rng.randint(1, 7))) + "Zq7cred99"
+        for _ in range(2000)
+    ]
+    built += [
+        "".join(rng.choice(_PIECES) for _ in range(rng.randint(2, 12))) + " Zq7cred99"
+        for _ in range(2000)
+    ]
+    for unseen in ("", "\u200b", "\u00ad", "\ufeff", "\x00", "\x07"):
+        for word in ("Bearer", "--password", "--pwd", "--token"):
+            built.append(f"auth: a:x{unseen}{word} Zq7cred99")
+    built.append(f"auth: a:{_FAKE_KEY}--pwd Zq7cred99")
+    return built
+
+
+def _only_hides_more(shown: str, without_the_rule: str) -> bool:
+    """Whether *shown* is *without_the_rule* with only further stretches replaced."""
+    text, rest = without_unseen(without_the_rule), without_unseen(shown).split("[REDACTED]")
+    if len(rest) == 1:
+        return rest[0] == text
+    first, *middle, last = rest
+    if not text.startswith(first):
+        return False
+    at = len(first)
+    for piece in middle:
+        found = text.find(piece, at)
+        if found < 0:
+            return False
+        at = found + len(piece)
+    return text.endswith(last) and len(text) - len(last) >= at
+
+
+@pytest.mark.parametrize("mask", [redact_line, mask_record_text])
+def test_the_auth_pair_rule_shows_nothing_the_other_rules_hide(
+    monkeypatch: pytest.MonkeyPatch, mask: Callable[[str], str]
+) -> None:
+    lines = _lines()
+    shown = [mask(line) for line in lines]
+    monkeypatch.setattr(_redact, "_auth_pair_spans", lambda text: [])
+
+    worse = [
+        (line, before, after)
+        for line, after, before in zip(lines, shown, map(mask, lines))
+        if not _only_hides_more(after, before)
+    ]
+
+    assert not worse, f"{len(worse)} lines show more, such as {worse[:3]!r}"
+
+
+@pytest.mark.parametrize("line", [
+    "auth: a:x\u200bBearer Zq7cred99",
+    "auth: a:x\u00adBearer Zq7cred99",
+    "auth: a:x\ufeff--password Zq7cred99",
+    "auth: a:x\x00Bearer Zq7cred99",
+    "auth: a:x\x07--password Zq7cred99",
+])
+def test_a_keyword_glued_to_an_auth_pair_keeps_its_value_hidden(line: str) -> None:
+    for mask in (redact_line, mask_record_text):
+        assert "Zq7cred99" not in mask(line)
+
+
+def test_a_flag_glued_to_an_auth_pair_stays_hidden_in_a_record() -> None:
+    """Only the record form reads a flag that is glued to the word before it."""
+    assert "Zq7cred99" not in mask_record_text(f"auth: a:{_FAKE_KEY}--pwd Zq7cred99")
+
+
 def test_the_ruleset_version_moved() -> None:
-    assert REDACTION_RULESET_VERSION == "v26"
+    assert REDACTION_RULESET_VERSION == "v27"
 
 
 def test_the_forms_are_masked_in_a_log_member(tmp_path: Path) -> None:

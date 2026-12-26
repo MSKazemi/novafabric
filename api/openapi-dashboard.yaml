@@ -2133,7 +2133,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.124.0
-  x-nova-api-contract: '1.9'
+  x-nova-api-contract: '1.10'
   x-nova-capabilities:
     admin_tokens: POST /api/admin/tokens
     alerts: GET /api/alerts/recent
@@ -2144,6 +2144,7 @@ info:
     console_read_annotate_queue_list: POST /api/console/read/annotate-queue-list
     console_read_annotate_queue_show: POST /api/console/read/annotate-queue-show
     console_read_assure_alarm_check: POST /api/console/read/assure-alarm-check
+    console_read_assure_baseline_verify: POST /api/console/read/assure-baseline-verify
     console_read_assure_impact_report: POST /api/console/read/assure-impact-report
     console_read_assure_run_check: POST /api/console/read/assure-run-check
     console_read_capture_ui_show: POST /api/console/read/capture-ui-show
@@ -2164,6 +2165,8 @@ info:
     console_read_eval_score_config_list: POST /api/console/read/eval-score-config-list
     console_read_eval_score_config_show: POST /api/console/read/eval-score-config-show
     console_read_eval_score_list: POST /api/console/read/eval-score-list
+    console_read_eval_suite_chain_verify: POST /api/console/read/eval-suite-chain-verify
+    console_read_evidence_runai_verify: POST /api/console/read/evidence-runai-verify
     console_read_experiment_compare: POST /api/console/read/experiment-compare
     console_read_experiment_list: POST /api/console/read/experiment-list
     console_read_experiment_show: POST /api/console/read/experiment-show
@@ -2202,6 +2205,7 @@ info:
     console_read_retention_explain: POST /api/console/read/retention-explain
     console_read_retention_plan: POST /api/console/read/retention-plan
     console_read_retention_status: POST /api/console/read/retention-status
+    console_read_safety_case_verify: POST /api/console/read/safety-case-verify
     console_read_safety_control_show: POST /api/console/read/safety-control-show
     console_read_safety_signal_list: POST /api/console/read/safety-signal-list
     console_read_safety_tripwire_list: POST /api/console/read/safety-tripwire-list

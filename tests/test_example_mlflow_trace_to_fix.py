@@ -58,8 +58,36 @@ def test_the_marked_trace_leads_to_the_linked_capsule(report: dict[str, Any]) ->
         "marked": {"refund_is_correct": False},
         "capsule_matches_link": True,
         "tag": "matches",
+        "capsules_in_the_store": 2,
+        "provenance": {"refund_is_correct": "imported_unverified"},
         "capsule_of_a_run_nobody_captured": None,
     }
+
+
+def test_the_seeded_failure_is_linked_to_its_capsule_with_a_provenance_grade(
+    report: dict[str, Any],
+) -> None:
+    """The store also holds a capsule of a correct run, which must not be the one named."""
+    recorded = Path(report["capsules"]["recorded"])
+    out = recorded.parent.parent
+    (other,) = [p for p in recorded.parent.iterdir() if p.is_dir() and p != recorded]
+    said = {
+        capsule: json.loads((capsule / "outputs" / "stdout.txt").read_text("utf-8"))["output"]
+        for capsule in (recorded, other)
+    }
+    assert said[recorded] != said[other]
+
+    link = json.loads((out / "link-receipt.json").read_text("utf-8"))
+    receipt = json.loads((out / "score-receipt.json").read_text("utf-8"))
+    assert link["capsule_run_id"] == receipt["capsule_run_id"] == recorded.name
+    assert receipt["capsule_digest"] == link["capsule_digest"]
+    assert receipt["mlflow_trace_id"] == "tr-wrong"
+    (score,) = receipt["scores"]
+    assert (score["name"], score["value"], score["grade"]) == (
+        "refund_is_correct",
+        False,
+        "imported_unverified",
+    )
 
 
 def test_the_fix_holds_on_the_recording_and_the_limits_are_named(report: dict[str, Any]) -> None:

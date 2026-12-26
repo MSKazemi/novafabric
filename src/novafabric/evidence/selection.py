@@ -53,6 +53,10 @@ class SelectionError(ValueError):
     """The runs in scope cannot be declared, or a declaration is not one."""
 
 
+class RepeatedKeyError(ValueError):
+    """A JSON object names a member twice."""
+
+
 class SelectionCounts(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -212,7 +216,7 @@ def parse_selection(data: bytes) -> BundleSelection:
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     # Two readers may keep different ones of a repeated key.
     if len({key for key, _ in pairs}) != len(pairs):
-        raise ValueError("a key is repeated")
+        raise RepeatedKeyError("a key is repeated")
     return dict(pairs)
 
 

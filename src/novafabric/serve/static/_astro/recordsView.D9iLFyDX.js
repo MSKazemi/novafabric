@@ -1,0 +1,1 @@
+var e=`records`,t=`novafabric:recordsasked`,n=!1;function r(){n=!0,window.dispatchEvent(new Event(t))}function i(){let e=n;return n=!1,e}export{i,e as n,r,t};

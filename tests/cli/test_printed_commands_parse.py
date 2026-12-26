@@ -7,7 +7,9 @@ the command has to take it where it is put, with everything the command requires
 from __future__ import annotations
 
 import shlex
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -203,3 +205,40 @@ def test_an_unfinished_run_names_the_store_to_recover_it_in(folder: Path) -> Non
     params = _parsed(_printed(str(refused.value), "nova doctor"))
     assert str(params["capsules"]) == str(folder)
     assert params["recover"] and params["legacy"]  # no run lock: an older capture
+
+
+def test_a_new_backup_set_is_named_to_verify_in_one_line(folder: Path) -> None:
+    home = folder / "home"
+    home.mkdir()
+    with closing(sqlite3.connect(home / "registry.db")) as db:  # a set needs one
+        db.execute("CREATE TABLE t (x)")
+    archive = folder / "a set with a name long enough to be folded [b].tar.gz"
+
+    result = runner.invoke(
+        app,
+        ["backup", "create", "--home", str(home), "--output", str(archive)],
+        env={"COLUMNS": "60"},
+    )
+
+    assert result.exit_code == 0, result.output
+    words = _printed(result.output, "nova backup verify", end="\n")
+    assert _parsed(words)["set_path"] == archive
+
+
+@pytest.mark.parametrize("run_id", ["o'brien run", "-starts-with-a-hyphen"])
+def test_an_unfinished_delete_names_a_command_that_finishes_it(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, run_id: str
+) -> None:
+    from novafabric.cli.retention import _leftover_advice
+    from novafabric.server import capsule_delete
+
+    monkeypatch.setattr(capsule_delete, "resumable_run_id", lambda *_: run_id)
+    monkeypatch.setattr(capsule_delete, "computed_age_days", lambda _: 7)
+
+    advice = _leftover_advice(folder, folder / "tomb", "my registry", folder)
+
+    params = _parsed(_printed(advice, "nova capsule delete"))
+    assert params["capsule_id"] == run_id
+    assert params["registry"] == "my registry"
+    assert str(params["capsule_dir"]) == str(folder)
+    assert params["age_days"] == 7

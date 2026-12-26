@@ -4629,6 +4629,23 @@ Options:
 - `--clear-unsafe-skips` — drop all `unsafe_skips` before writing.
 - `--review` — interactive triage (requires a TTY; v0.4 stub: exits 2 if no TTY, full triage UI **planned**).
 - `--force-unseal` (with `--rationale`) — redact a **sealed** capsule (works today). See below.
+- `--time-limit SECONDS` — how long the scan may take, `1` to `86400` (default `600`, or
+  `NOVAFABRIC_REDACT_TIME_LIMIT`). See **Time limit** below.
+
+**What the re-scan reads** (works today):
+
+- the record streams `model-calls.jsonl`, `tool-calls.jsonl`, `trace.jsonl`,
+  `tool-permission-events.jsonl`, `file_events.jsonl`, `network_events.jsonl`,
+  `human_approvals.jsonl`, `state_transitions.jsonl`, `memory_operations.jsonl`,
+  `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl` and
+  `vector_retrievals.jsonl`;
+- `capsule.yaml`, `env.lock`, `assets.jsonl`, `lineage.jsonl` and `file-effects.json`;
+- every file under `inputs/` and `outputs/`. Links are not followed.
+
+No other file of the capsule is scanned, so a clean result says nothing about one. When a folder
+under `inputs/` or `outputs/` cannot be listed or searched, nothing is redacted and the command
+exits `2`: make the folder readable and run it again. The scan at the end of `nova capture` goes on
+instead, and the proof names such a folder as skipped.
 
 **Sealed capsules.** The seal holds one SHA-256 per evidence file, so a capsule with a `.seal/`
 directory is refused (exit `2`) and nothing is changed. `POST /api/runs/{run_id}/redact` answers
@@ -4653,7 +4670,7 @@ This removes the seal and then redacts:
 - Deleting or purging the capsule still needs the sealed-capsule override.
 - If a step fails after the rename, the command says `UNSEALED, nothing redacted`, exits `2` and
   says what to do. Usually that is to run `nova redact` again (no flag needed): it first moves the
-  left-over `evidence_digests` out of `capsule.yaml`. If the seal could not be recorded or put
+  left-over `evidence_digests` out of `capsule.yaml`, after its scan and before its other writes. If the seal could not be recorded or put
   back, it names the directory to rename to `.seal/`. Until then
   `POST /api/runs/{run_id}/redact` answers `409`.
 - Only one command at a time can remove a capsule's seal; a second one is refused (exit `2`).
@@ -4683,9 +4700,32 @@ the count), the id of the proof that was replaced, and where a removed seal was 
 `false` when the command stopped part way. When the log cannot take the entry, nothing is changed
 (exit `1`). When the log fails after the change, the record is printed (exit `1`): keep it.
 
-**Time.** A re-scan takes time in proportion to the size of the run and has no limit. Expect
+**Time limit** (works today). A re-scan takes time in proportion to the size of the run: expect
 [1 to 6 seconds of CPU per MB](benchmarks.md#redacting-a-run-of-tiny-values) on a laptop, most when
-nearly every record holds a key.
+nearly every record holds a key. It stops after `--time-limit` seconds, `600` by default:
+
+- The scan ends before anything is written. At the limit no file is rewritten or
+  removed, no proof is written, a sealed capsule keeps its seal, and the command exits `2`. The
+  capsule still holds what it held, so **treat it as not redacted**. The attempt is in the audit log.
+- To redact a larger run, raise the limit: `nova redact <capsule> --time-limit 3600`. There is no
+  way to switch it off; the highest value is `86400`.
+- The limit is checked between rules, records and findings, so the command can end a little after
+  it. It covers the scan, not the writes that follow. With `--force-unseal`, and after an
+  interrupted unseal, `capsule.yaml` is scanned as the unseal will leave it, and the seal files
+  are changed only after the scan.
+- The scan at the end of `nova capture`, and of an unfinished capture that is recovered, has no time limit, because a
+  scan stopped there would leave the run stored unredacted.
+
+The command also writes nothing when the scan fails for another reason, when a file it reads or
+the earlier `redaction-proof.json` was changed, added or removed during the scan, or when a hold or
+seal arrived meanwhile (exit `2` for these). This is checked once, just before the writes: something written to the capsule after
+that moment is not seen. Redacted files over 64 MiB in total wait in a private temporary folder
+(`TMPDIR`), which needs room for them.
+
+**The writes are not one step.** After the scan the files are replaced or removed one by one, then
+the proof is written. If that stops part way (a full disk, a folder that cannot be written, Ctrl-C,
+a kill), the capsule is partly redacted and has no new proof; the command says so, except when it is
+killed. Treat such a capsule as not redacted, fix the cause and run the command again.
 
 `--mark-unsafe-skip` cannot be combined with `--strategy-override` or `--review` (exit `1`,
 nothing changed): a re-scan issues new `finding_id`s.
@@ -4714,7 +4754,7 @@ capsule as it is: its seal covers these bytes.
 `unsafe_skips` block `nova export-evidence` unless `--allow-unsafe-skips` is passed.
 
 Exit codes: `0` (proof written), `1` (missing proof, unknown `finding_id`, missing `--rationale`, also with `--force-unseal`, or an audit log that did not take the entry),
-`2` (usage error, a legal hold or WORM lock, a sealed capsule without `--force-unseal`, one whose seal cannot be removed, a failure after the seal was removed, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
+`2` (usage error, the time limit, a file changed during the scan, a legal hold or WORM lock, a sealed capsule without `--force-unseal`, one whose seal cannot be removed, a failure after the seal was removed, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
 with a findings list; nothing is changed).
 
 ---
@@ -5438,7 +5478,7 @@ nova evidence runai import --workloads FILE --audit FILE --source-version VER \
     --cluster-id ID --project-id ID --workload-id ID --audit-entity-type TYPE \
     --key KEY.pem -o STATEMENT [--collected-at WHEN] [--capsule DIR]
 nova evidence runai verify STATEMENT [--pubkey PUB.pem] [--workloads FILE] [--audit FILE] \
-    [--capsule DIR] [--bundle BUNDLE.zip]
+    [--capsule DIR] [--bundle BUNDLE.zip] [--json]
 ```
 
 Offline only. `nova evidence runai import` signs a derived statement about one workload from saved
@@ -5446,7 +5486,8 @@ Run:ai workload and audit JSON exports; `nova evidence runai verify` checks it a
 files and a public key you trust. `--capsule` on import names a Run Capsule in the statement (you
 state the link); a bound statement then needs `--capsule` or `--bundle` to verify as `PASS`.
 Options, linking rules, exit codes (0 `PASS`, 1 `INVALID`,
-2 unusable input, 3 `UNKNOWN`) and limits: [Run:ai offline evidence](ops/runai-offline-evidence.md).
+2 unusable input, 3 `UNKNOWN`). With `--json` the result is
+`{"check": "consistent"|"invalid"|"unknown", "reasons": [...]}` (experimental), with the same exit codes. Limits: [Run:ai offline evidence](ops/runai-offline-evidence.md).
 
 ---
 
@@ -8178,11 +8219,13 @@ Export a W3C PROV provenance graph from a capsule's `lineage.jsonl`, as PROV-JSO
 (default) or PROV-N text — both serializations of the same graph.
 
 `consumed` edges are `used` and `produced_by` edges are `wasGeneratedBy`; `replayed_from`,
-`derived_from` and `depends_on` are `wasDerivedFrom`, the source derived from the target.
+`derived_from` and `depends_on` are `wasDerivedFrom`, the source derived from the target. A line whose
+`artifact_ref` is not an object is refused with its number, and nothing is written.
 
-PROV-JSON **works today** (since v0.32.0). PROV-N (ADR-0176) is **experimental**: its `wasGeneratedBy`
-and `used` lines lack the time or `-` marker that the W3C grammar requires, so a strict parser can refuse
-the document ([standards evidence matrix](standards-evidence-matrix.md#matrix)).
+**works today** — PROV-JSON since v0.32.0; PROV-N added (ADR-0176). PROV-N follows the W3C grammar as
+NovaFabric's own test reads it; no outside PROV-N parser was run
+([standards evidence matrix](standards-evidence-matrix.md#matrix)). The `prov` prefix is predeclared in
+PROV-N, so the document does not declare it, and the time of a `wasGeneratedBy` or `used` line is `-`.
 
 ```bash
 nova lineage export-prov ~/.novafabric/capsules/01HX.../
@@ -11245,7 +11288,8 @@ nova doctor --recover --capsules ./capsules
 nova doctor --recover --legacy
 ```
 
-- Every file is scanned with the built-in secret rules a finished capture uses. A file is replaced only by
+- Every file that can be read is scanned with the built-in secret rules a finished capture uses; a folder
+  that cannot be listed is named in the proof as skipped. A file is replaced only by
   a redacted copy already written to disk; if anything fails the raw files stay, the failure
   is printed and the exit code is **1**. As at capture, a binary file that holds a secret is
   dropped.
@@ -12762,7 +12806,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v26`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v27`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12839,10 +12883,20 @@ character) does not hide a secret, a secret-like key name or a key block; a word
 From `v26` (experimental) `salt`, names ending in `_pass` (also `dbpass`, `smtppass`, `pgpass` and the like) and
 `basic_auth` (also `proxy_auth`, `smtp_auth`) are secret-like names, a bare `pass` or `auth` counts before `=` or a
 closing quote (so `PASS: test_x` and `auth: ok` stay), and the secret part of a Microsoft Teams webhook URL is replaced.
-`v26` also replaces the rest of an `sk-` key split by apostrophes when `:`, `=` or an arrow follows it or when more
+From `v27` (experimental) the output also replaces the rest of an `sk-` key split by apostrophes when `:`, `=` or an arrow follows it or when more
 apostrophes stand in it (`sk-ab'cd'…`), and a quoted value that starts with the other quote (`?token="'x9y8…"`).
 That last rule needs four characters after the other quote with no space, quote or one of `()[]{}<>;,+` among
 them, so `token="'a,b9x8y7"` stays readable.
+Also from `v27`, after a bare `auth:` (and `auth: basic`), two words joined by a colon are read as a user and a
+password, and the password is replaced (`auth: admin:[REDACTED]`). Text of some known shapes stays, so a value of
+such a shape is not replaced: a digest after `sha1`/`sha256`/`md5` and the like, `arn:aws:…`, `did:…`, an error code
+after `error:`, `code:` or `status:`, a time, and `localhost` or a dotted name before a number of up to five digits
+(`client.go:42`, also a user such as `first.last` with such a password). Also not replaced: a password that starts
+with `:`, `//` or a URL scheme (`https://`; a password inside that URL is replaced by the URL rule), the rest of a
+password without quotes after a space, the rest after a quote inside a password that looks like the end of a string,
+a password after a space that follows the second colon, and a user name written with a space or with a bracket that
+is not a short index such as `[1]`. Where the pair stands in text that another rule reads too, such as JSON inside a
+JSON string, more than the password can be replaced.
 In audit records a value is also replaced under a camel-case key such as `accessToken`, `clientSecret` or `dbPass`.
 A line with `\/`, as JSON and PHP write a slash, is also read with `/`; when that reading finds a secret, the line
 is shown that way.
@@ -13404,6 +13458,10 @@ Options:
 - `--reason TEXT` — required; reason for the hold (recorded in audit log)
 - `--duration-days N` — hold duration in days; omit for indefinite hold
 
+<a id="hold-audit-log"></a>The audit log is checked before a hold is placed or released. When it takes no entry, nothing
+changes and the command exits 1. When the entry is lost after the change, the command says that the
+change was done and not recorded, and exits 1: do not repeat it.
+
 Holds are stored in **one store shared with the `/api/holds` routes**:
 `$NOVAFABRIC_HOME/registries/<registry>/holds.jsonl` (append-only; release stamps
 `released_at`). A hold placed here therefore blocks `nova retention`, `nova capsule delete`,
@@ -13488,7 +13546,8 @@ Records the release in the audit log.
 nova hold release hold-a1b2c3d4
 ```
 
-Exits with code 1 if the hold ID is not found or already released.
+Exits with code 1 if the hold ID is not found or already released, and for the
+[audit log cases](#hold-audit-log) above.
 
 ---
 
@@ -17654,7 +17713,9 @@ Re-verify a safety case against the capsule it was built from:
   needed, and the attestation's signature is **not** checked here: it is checked when the case
   is compiled (`--replay-pubkey`), and the file's digest is re-checked above. A case compiled
   before that rule can hold one the file does not back; it is
-  reported as **stale**, not tampered: the case is intact and should be rebuilt (exit `7`).
+  reported as **stale**, not tampered: the case is intact and should be rebuilt (exit `7`). So is a claim
+  whose attestation file cannot be read as an attestation at all, and every such claim when the capsule's
+  `capsule.yaml` is absent or blank.
 
 Releases up to v0.107.0 checked none of the subject, accepted dangling references, and hashed
 any path the case named, so a case built for one capsule verified against another.
@@ -17667,8 +17728,16 @@ Exit `1` means the capsule or the case file could not be used: missing, not a re
 directory or FIFO is refused before it is opened), unreadable, not UTF-8, not JSON, or not a
 safety case. `nova safety-case export` reads the case file the same way.
 
+`--json` *(experimental)* prints the verdict as one object: `ok`, `intact`, `exit_code`, `summary`, `case_hash_ok`,
+`i1_ok`, the four lists of failures and `unchecked_artifacts`. The exit codes are the same.
+
+Evidence that names only an external id is not in the capsule, so nothing is re-hashed for it: the verdict says how
+many such artifacts were not checked, and still exits `0` when all else holds. A failure message quotes at most the
+first 256 characters of an id or a path.
+
 ```bash
 nova safety-case verify case.json --capsule ./my-capsule
+nova safety-case verify case.json --capsule ./my-capsule --json
 ```
 
 ### nova safety-case export

@@ -193,7 +193,11 @@ class Derivation(_Strict):
     capsule: BoundCapsule | None = None
 
 
-def _read(path: Path) -> bytes:
+def _read(path: Path | bytes) -> bytes:
+    if isinstance(path, bytes):  # already read, and bounded by who read it
+        if len(path) > MAX_SOURCE_BYTES:
+            raise RunAISourceError(f"an export is larger than {MAX_SOURCE_BYTES} bytes")
+        return path
     try:
         return _read_source(path, MAX_SOURCE_BYTES)
     except K8sAuditSourceError as exc:
@@ -284,6 +288,7 @@ def _select_workload(
     rows: list[Any], scope: Scope, counts: dict[str, int]
 ) -> WorkloadRecord | None:
     found: list[WorkloadRecord] = []
+    seen: set[WorkloadRecord] = set()  # a list to compare with would be quadratic
     for row in rows:
         counts["workload_rows"] += 1
         try:
@@ -295,9 +300,10 @@ def _select_workload(
             counts["workload_other_id"] += 1
         elif (record.cluster_id, record.project_id) != (scope.cluster_id, scope.project_id):
             counts["workload_out_of_scope"] += 1
-        elif record in found:
+        elif record in seen:
             counts["workload_duplicate"] += 1
         else:
+            seen.add(record)
             found.append(record)
     if len(found) > 1:
         # Two different states for one ID: choosing one would be a guess.
@@ -609,8 +615,8 @@ def verify_runai_evidence(
     envelope: dict[str, Any],
     *,
     trusted_public_key_pem: bytes | None,
-    workload_export: Path | None = None,
-    audit_export: Path | None = None,
+    workload_export: Path | bytes | None = None,
+    audit_export: Path | bytes | None = None,
     capsule_dir: Path | None = None,
     bundle: Path | None = None,
 ) -> Verification:
@@ -620,7 +626,8 @@ def verify_runai_evidence(
     that re-derive identically and a ``PASS`` recorded at derivation time. A
     statement that names a capsule also needs *capsule_dir* or an Evidence Bundle
     of it, and each one supplied must match. A bad signature or a mismatch is
-    ``INVALID``; anything uncheckable is ``UNKNOWN``.
+    ``INVALID``; anything uncheckable is ``UNKNOWN``. An export is named by its path,
+    or given as the bytes of the file.
     """
     if trusted_public_key_pem is None:
         return Verification(status="UNKNOWN", reasons=["no_trusted_signer_key"])
@@ -657,3 +664,13 @@ def verify_runai_evidence(
     if expected != claimed:
         return Verification(status="INVALID", reasons=["derivation_mismatch"])
     return _check_binding(claimed, capsule_dir, bundle)
+
+
+#: The words of :func:`verification_record`: a console must not say ``PASS`` of a check
+#: made against a key the caller supplied (who holds it is not looked at).
+_CHECK_WORDS: dict[str, str] = {"PASS": "consistent", "INVALID": "invalid", "UNKNOWN": "unknown"}
+
+
+def verification_record(result: Verification) -> dict[str, object]:
+    """*result* as ``nova evidence runai verify --json`` prints it."""
+    return {"check": _CHECK_WORDS[result.status], "reasons": list(result.reasons)}

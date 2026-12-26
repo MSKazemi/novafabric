@@ -161,6 +161,8 @@ export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
             <label className="block space-y-1 flex-1 min-w-48">
               <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">run_id (optional)</span>
               <SuggestInput
+                // The wrapping label would also read the open list into the name.
+                aria-label="run_id (optional)"
                 value={runId}
                 onChange={setRunId}
                 suggestions={runIds}

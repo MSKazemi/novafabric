@@ -236,6 +236,19 @@ def _free_name(capsule_dir: Path, stamp: str) -> str:
     return name
 
 
+def manifest_after_unseal(capsule_dir: Path) -> bytes | None:
+    """``capsule.yaml`` as unsealing (or finishing an unseal) will leave it.
+
+    For a caller that reads it before anything is written. None when unsealing leaves the
+    file as it is, or cannot cut it: the unseal then says why and changes nothing.
+    """
+    try:
+        cut = _cut_digests(capsule_dir)
+    except UnsealError:
+        return None
+    return None if cut is None else cut[0].encode("utf-8")
+
+
 def _cut_digests(capsule_dir: Path) -> tuple[str, str, int] | None:
     """``(capsule.yaml without the digests, the removed block, its byte offset)``.
 

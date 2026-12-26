@@ -21,7 +21,7 @@ import { api, getConnection, type ServerAccess, type ServerVersionInfo } from '.
  * the server's `API_CONTRACT_VERSION`) — a unit test and a pytest guard both
  * fail when one side moves without the other.
  */
-export const DASHBOARD_API_CONTRACT = '1.9';
+export const DASHBOARD_API_CONTRACT = '1.10';
 
 // Replaced at build time by astro.config.mjs (`vite.define`) with the
 // `version` in pyproject.toml — the novafabric release this bundle ships in,
@@ -126,6 +126,10 @@ const CONSOLE_UPLOAD_LABELS: Readonly<Record<string, string>> = {
   console_read_replay_equivalence_check: 'Replay equivalence check',
   console_read_insurance_sla_verify: 'SLA breach check',
   console_read_insurance_coverage_check: 'Coverage trigger check',
+  console_read_assure_baseline_verify: 'Baseline pin check (experimental)',
+  console_read_eval_suite_chain_verify: 'Suite provenance chain check (experimental)',
+  console_read_safety_case_verify: 'Safety case check (experimental)',
+  console_read_evidence_runai_verify: 'Run:ai statement check (experimental)',
 };
 
 const forConsoleReads = (value: string): Record<string, string> =>
@@ -206,6 +210,10 @@ export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
   policy_actions: '1.9',
   cost_analysis: '1.9',
   ...forConsoleReads('1.9'),
+  console_read_assure_baseline_verify: '1.10',
+  console_read_eval_suite_chain_verify: '1.10',
+  console_read_safety_case_verify: '1.10',
+  console_read_evidence_runai_verify: '1.10',
 };
 
 /** How to turn on a capability that depends on a `nova serve` flag. */

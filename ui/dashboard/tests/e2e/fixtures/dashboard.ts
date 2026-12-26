@@ -57,7 +57,7 @@ export const VERSION = {
   service: 'nova-serve',
   version: 'e2e-fixture',
   build_sha: 'unknown',
-  api_contract: '1.9',
+  api_contract: '1.10',
   capabilities: [
     'admin_tokens', 'alerts', 'analytics', 'backup_status', 'cost_analysis', 'dashboards',
     'doctor_extras', 'erasure', 'evidence', 'evidence_cart', 'forensics_timeline', 'holds',
@@ -106,6 +106,8 @@ export const VERSION = {
     'console_read_passport_verify', 'console_read_mcp_card_validate',
     'console_read_eval_dataset_version_verify', 'console_read_replay_equivalence_check',
     'console_read_insurance_sla_verify', 'console_read_insurance_coverage_check',
+    'console_read_assure_baseline_verify', 'console_read_eval_suite_chain_verify',
+    'console_read_safety_case_verify', 'console_read_evidence_runai_verify',
     'topology', 'topology_live',
   ],
 };

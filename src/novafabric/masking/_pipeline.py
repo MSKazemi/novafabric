@@ -690,7 +690,9 @@ def default_targets(capsule_dir: Path) -> list[tuple[str, str]]:
     so the masking walk and the built-in walk cannot drift apart.
     """
     walk = list(SCAN_TARGETS)
-    walk.extend((ref, kind) for _path, ref, kind in iter_artifact_targets(capsule_dir))
+    # A folder that cannot be read is passed over here: the scanner names it as skipped.
+    found = iter_artifact_targets(capsule_dir, unreadable=lambda _folder: None)
+    walk.extend((ref, kind) for _path, ref, kind in found)
     return walk
 
 

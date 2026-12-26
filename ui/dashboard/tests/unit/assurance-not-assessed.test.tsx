@@ -40,14 +40,14 @@ const NO_GAPS = body(Array(10).fill('PASS'));
 const FAILED = body(['SKIP', 'FAIL', ...Array(8).fill('PASS')]);
 
 const SURFACES = [
-  { name: 'AssurancePanel', element: <AssurancePanel runIds={['run-A']} />, button: 'Run Assurance Checks' },
-  { name: 'RiskTab', element: <RiskTab />, button: 'Assure' },
+  { name: 'AssurancePanel', element: <AssurancePanel runIds={['run-A']} />, button: 'Run Assurance Checks', field: 'combobox' },
+  { name: 'RiskTab', element: <RiskTab />, button: 'Assure', field: 'textbox' },
 ];
 
 async function verdict(surface: (typeof SURFACES)[number], result: unknown) {
   assureRun.mockResolvedValue(result);
   render(surface.element);
-  fireEvent.change(screen.getByRole('textbox', { name: /run id/i }), { target: { value: 'run-A' } });
+  fireEvent.change(screen.getByRole(surface.field, { name: /run id/i }), { target: { value: 'run-A' } });
   fireEvent.click(screen.getByRole('button', { name: surface.button }));
   return waitFor(() => screen.getByTestId('assure-verdict'));
 }
@@ -157,7 +157,7 @@ describe.each(SURFACES)('$name verdict', (surface) => {
     const error = 'nova assure: redaction-proof.json cannot be used: not valid JSON';
     assureRun.mockResolvedValue({ ok: false, error });
     render(surface.element);
-    fireEvent.change(screen.getByRole('textbox', { name: /run id/i }), { target: { value: 'run-A' } });
+    fireEvent.change(screen.getByRole(surface.field, { name: /run id/i }), { target: { value: 'run-A' } });
     fireEvent.click(screen.getByRole('button', { name: surface.button }));
     await waitFor(() => screen.getByText(error));
     expect(screen.queryByText('Capsule not found')).toBeNull();

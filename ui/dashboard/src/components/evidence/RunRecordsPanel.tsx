@@ -1,16 +1,19 @@
 // What one run stored about itself, one section per kind of record, read once from the run
 // record. Experimental. Stored results only: nothing is computed or compared again.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import { readConversation, type ConversationView } from '../../lib/conversationRecords';
 import { readEmbodied, type EmbodiedView } from '../../lib/embodied';
 import { FIELD_EDGE } from '../../lib/fieldClass';
+import { RECORDS_ASKED, RECORDS_PARAM, takeRecordsRequest } from '../../lib/recordsView';
+import { writeUrlParams } from '../../lib/useUrlState';
 import { readFrontierSafety, type FrontierSafetyView } from '../../lib/frontierSafety';
 import { readMediaProvenance, type MediaProvenanceView } from '../../lib/mediaProvenance';
 import { readScience, type ScienceView } from '../../lib/science';
 import { readTrustRecords, type TrustView } from '../../lib/trustRecords';
 import ActionButton from '../ui/ActionButton';
 import LoadError from '../ui/LoadError';
+import { SkeletonRows } from '../ui/Skeleton';
 import SegmentedControl from '../ui/primitives/SegmentedControl';
 import ConversationSection, { conversationCommand, conversationCount } from './ConversationSection';
 import EmbodiedSection, { embodiedCommand, embodiedCount } from './EmbodiedSection';
@@ -20,6 +23,11 @@ import ScienceSection, { scienceCommand, scienceCount } from './ScienceSection';
 import TrustSection, { trustCommand, trustCount } from './TrustSection';
 
 type Kind = 'media' | 'safety' | 'embodied' | 'science' | 'conversation' | 'trust';
+
+const KINDS: readonly Kind[] = ['media', 'safety', 'embodied', 'science', 'conversation', 'trust'];
+
+const addressKind = () => new URLSearchParams(window.location.search).get(RECORDS_PARAM);
+const namedKind = (): Kind => KINDS.find((k) => k === addressKind()) ?? 'media';
 
 interface Read {
   runId: string;
@@ -40,7 +48,8 @@ const meta = (n: number | 'unreadable') => ` ${n === 0 ? 'none' : typeof n === '
 
 export default function RunRecordsPanel() {
   const [runId, setRunId] = useState('');
-  const [kind, setKind] = useState<Kind>('media');
+  const [kind, setKind] = useState<Kind>(namedKind);
+  const field = useRef<HTMLInputElement>(null);
   const [read, setRead] = useState<Read | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
@@ -52,6 +61,25 @@ export default function RunRecordsPanel() {
     setRead(null);
     setError(null);
     setPending(false);
+  };
+
+  // The palette opened this: the run id is what comes next.
+  useEffect(() => {
+    const focus = () => {
+      if (!takeRecordsRequest()) return;
+      setKind(namedKind());
+      field.current?.focus();
+      field.current?.scrollIntoView({ block: 'center' });
+    };
+    focus();
+    window.addEventListener(RECORDS_ASKED, focus);
+    return () => window.removeEventListener(RECORDS_ASKED, focus);
+  }, []);
+
+  // An address that names a kind goes on naming the one on screen.
+  const choose = (next: Kind) => {
+    setKind(next);
+    if (addressKind() !== null) writeUrlParams({ [RECORDS_PARAM]: next }, 'replace');
   };
 
   const load = async () => {
@@ -99,6 +127,7 @@ export default function RunRecordsPanel() {
         <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
           ID of the run
           <input
+            ref={field}
             name="run-records-id"
             value={runId}
             onChange={(e) => { setRunId(e.target.value); clear(); }}
@@ -110,6 +139,7 @@ export default function RunRecordsPanel() {
           Read record
         </ActionButton>
       </form>
+      {pending && <SkeletonRows rows={2} />}
       {error !== null && (
         <LoadError
           what="the run record"
@@ -140,7 +170,7 @@ export default function RunRecordsPanel() {
                 aria-label="Kind of record"
                 className="max-sm:flex-wrap"
                 value={kind}
-                onChange={setKind}
+                onChange={choose}
                 segments={[
                   { value: 'media', label: 'Media provenance', meta: meta(mediaProvenanceCount(read.media)) },
                   { value: 'safety', label: 'Frontier safety', meta: meta(frontierSafetyCount(read.safety)) },

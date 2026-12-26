@@ -4,6 +4,8 @@ capture, and the serve-time checks that treat a capsule as untrusted data."""
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -99,14 +101,15 @@ def test_a_character_split_across_network_chunks_is_kept_whole() -> None:
 @pytest.mark.parametrize(("encoding", "chunks", "why"), [
     ("br", [b"\x0b\x01\x80"], "content-encoding"),
     ("", [b"\xff\xfe\x00"], "not UTF-8"),
-    ("", [b"x" * (MAX_WIRE_BODY_CHARS + 1)], "character cap"),
+    # partial: built in the test, not held by every process that collects the suite.
+    ("", partial(lambda: [b"x" * (MAX_WIRE_BODY_CHARS + 1)]), "character cap"),
     ("", [b"x"] * (MAX_WIRE_CHUNKS + 1), "chunk cap"),
 ])
 def test_a_body_that_cannot_be_kept_faithfully_is_dropped_with_a_reason(
-    encoding: str, chunks: list[bytes], why: str
+    encoding: str, chunks: list[bytes] | Callable[[], list[bytes]], why: str
 ) -> None:
     sink = WireBodySink(encoding=encoding)
-    for chunk in chunks:
+    for chunk in chunks() if callable(chunks) else chunks:
         sink.add(chunk)
     sink.close()
     assert sink.not_recorded is not None and why in sink.not_recorded
@@ -145,11 +148,13 @@ def test_a_served_record_never_carries_a_header_outside_the_allowlist() -> None:
     ({"chunks": [1, 2]}, "text chunks"),
     ({"chunks": "body"}, "text chunks"),
     ({"chunks": ["x"] * (MAX_WIRE_CHUNKS + 1)}, "chunks"),
-    ({"chunks": ["x" * (MAX_WIRE_BODY_CHARS + 1)]}, "exceeds"),
+    (partial(lambda: {"chunks": ["x" * (MAX_WIRE_BODY_CHARS + 1)]}), "exceeds"),
     ({"headers": "content-type: x"}, "headers"),
 ])
-def test_a_malformed_record_is_refused(change: dict[str, Any], why: str) -> None:
-    reason = unservable_reason(_record(**change))
+def test_a_malformed_record_is_refused(
+    change: dict[str, Any] | Callable[[], dict[str, Any]], why: str
+) -> None:
+    reason = unservable_reason(_record(**(change() if callable(change) else change)))
     assert reason is not None and why in reason
 
 

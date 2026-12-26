@@ -120,9 +120,9 @@ describe('eval history', () => {
       },
     });
     render(<ToastProvider><EvalTab /></ToastProvider>);
-    await screen.findByRole('option', { name: 'smoke' });
+    const suite = (await screen.findByRole('option', { name: 'smoke' })).closest('select')!;
     fireEvent.change(screen.getAllByPlaceholderText('01JABC…')[0], { target: { value: 'R1' } });
-    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'smoke' } });
+    fireEvent.change(suite, { target: { value: 'smoke' } });
     fireEvent.click(screen.getByRole('button', { name: 'Run eval' }));
     expect(await screen.findByText(/^0\.9 ratio/)).toHaveTextContent('passed');
     expect(screen.getByText(/^0\.3 ratio/)).toHaveTextContent('failed');

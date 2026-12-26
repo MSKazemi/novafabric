@@ -78,7 +78,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
     from novafabric.pii.erasure_queue import UnreadableErasureRequest
 
-from novafabric._command_line import nova_command
+from novafabric._command_line import gap, nova_command
 from novafabric._dsn import connect_bounds, libpq_args
 from novafabric._oneline import printable
 from novafabric._safe_path import file_is_there, fsync_dir, leads_through_broken_link
@@ -164,6 +164,10 @@ _DB_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal", ".wal")
 _RETENTION_EVENT = "retention.action"
 #: ``nova pii erase``, ``POST /api/compliance/pii/erase`` and the erasure queue.
 _ERASURE_EVENT = "erasure.request"
+#: The line a person completes to erase a subject again after a restore.
+_ERASE_AGAIN = nova_command(
+    "nova pii erase", gap("subject"), options=[("--retention-months", "0")]
+)
 #: The per-subject key store, under the home.
 DEK_DB = "dek.db"
 _FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -1690,8 +1694,8 @@ def _replay_crypto_shreds(
             f"{detail}, and a destroyed key may be back — restore failed. Fix the access "
             "(permissions, storage that is not mounted) or stop the process that holds the "
             "file, then restore again. If a file cannot be recovered, check in the restored "
-            "home every subject that was shredded (`nova pii erase <subject> "
-            "--retention-months 0` with NOVAFABRIC_HOME set to it), then move it aside "
+            f"home every subject that was shredded (`{_ERASE_AGAIN}` with "
+            "NOVAFABRIC_HOME set to it), then move it aside "
             "yourself, under another name, and restore again. "
             f"{_KEEP_THE_HOME}"
         ),
@@ -2127,8 +2131,8 @@ def _replay_shred_evidence(
                 f"({bounded_names([printable(key) for key in torn])}), in table "
                 f"unrecorded_erasures of {', '.join(stores)}. Each was written when a key was "
                 "destroyed and nothing shows which, so it may exist again, restore failed. "
-                "Find the subject in your own records, run `nova pii erase <subject> "
-                "--retention-months 0` with NOVAFABRIC_HOME set to the restored home, then "
+                f"Find the subject in your own records, run `{_ERASE_AGAIN}` with "
+                "NOVAFABRIC_HOME set to the restored home, then "
                 "delete the row from that table"
             ),
         )
@@ -2207,7 +2211,7 @@ def _replay_shred_evidence(
                 "If it holds none, there is nothing to destroy. If it holds one, find out before "
                 "you use the home when that shred ran: a key from a set taken after it "
                 "(created_at in manifest.json) is in use, so keep it; otherwise destroy it with "
-                "`nova pii erase <subject> --retention-months 0`, taking the subject from the "
+                f"`{_ERASE_AGAIN}`, taking the subject from the "
                 "capsule or your own records, not from the receipt. "
             )
         if uncovered:

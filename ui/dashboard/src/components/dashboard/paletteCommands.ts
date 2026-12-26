@@ -4,6 +4,7 @@
  * view's "not available here" state names, `gate` in lib/tabRegistry.ts).
  * A view with no CLI equivalent carries none; nothing is invented.
  */
+import { askForRecords, RECORDS_PARAM } from '../../lib/recordsView';
 import type { NavGroup, Tab } from '../../lib/tabRegistry';
 import { notifyUrlStateChanged, writeUrlParams } from '../../lib/useUrlState';
 import type { Command } from '../ui/CommandPalette';
@@ -23,6 +24,14 @@ export function openDriftView(open: (tab: Tab) => void): void {
   writeUrlParams({ sub: 'drift' }, 'replace');
   notifyUrlStateChanged();
   document.getElementById('main-content')?.focus({ preventScroll: true });
+}
+
+/** One kind of "Records of a run" on the Evidence tab, ready for a run id. */
+export function openRecordsView(open: (tab: Tab) => void, kind: 'media' | 'conversation'): void {
+  open('evidence');
+  writeUrlParams({ [RECORDS_PARAM]: kind }, 'replace');
+  notifyUrlStateChanged();
+  askForRecords();
 }
 
 export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab) => void): Command[] {
@@ -62,6 +71,27 @@ export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab)
       cli: 'nova drift collect',
       run: () => openDriftView(open),
     });
+  }
+  const evidence = views.find((c) => c.id === 'tab:evidence');
+  if (evidence) {
+    inside.push(
+      {
+        id: 'evidence:media',
+        label: `${evidence.label} › Media provenance`,
+        group: evidence.group,
+        keywords: 'provenance manifest binding watermark c2pa nova provenance show verify output',
+        cli: 'nova provenance verify',
+        run: () => openRecordsView(open, 'media'),
+      },
+      {
+        id: 'evidence:consent',
+        label: `${evidence.label} › Consent receipts`,
+        group: evidence.group,
+        keywords: 'consent receipts subject withdrawn nova consent show verify conversation',
+        cli: 'nova consent verify',
+        run: () => openRecordsView(open, 'conversation'),
+      },
+    );
   }
   return [...views, ...inside];
 }

@@ -11,6 +11,8 @@ import RunRecordsPanel from '@/components/evidence/RunRecordsPanel';
 import { ROW_LIMIT, readMediaProvenance } from '@/lib/mediaProvenance';
 
 const mock = vi.hoisted(() => ({ getRunManifest: vi.fn() }));
+// The check under the record asks what the server serves; here it serves no check.
+vi.mock('@/lib/featureGate', () => ({ useCapabilityState: () => ({ state: 'not-served' }) }));
 vi.mock('@/lib/api', () => ({
   api: mock,
   ServeApiError: class ServeApiError extends Error {
@@ -310,7 +312,7 @@ describe('RunRecordsPanel: media provenance', () => {
       media_provenance: facet([entry()], { blob_refs_refused: ['../out.png (leaves the capsule)'] }),
     }));
     read();
-    const note = await screen.findByRole('note');
+    const note = (await screen.findByText(/not read when the record was made/)).parentElement!;
     expect(note).toHaveTextContent('1 media file not read when the record was made.');
     expect(note).toHaveTextContent('../out.png (leaves the capsule)');
   });

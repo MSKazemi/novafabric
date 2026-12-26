@@ -1214,7 +1214,10 @@
     "limited": "The Evidence tab shows the stored media provenance record of a run by its id: each bound manifest with its stored checks. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent."
   },
   "nova provenance verify": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/console/read/",
+    "limited": "The Evidence tab compares the media bindings of one run again, by its id, when a person asks, on a server started with --console-read (experimental); without it the tab says so and shows the command to copy. It does not take a path or --manifest, so a manifest that is not in the capsule is not found, and it has no --strict. The certificate chain is not checked, as in the command. A list that the server cuts is not counted."
   },
   "nova provenance watermark show": {
     "status": "real-panel",

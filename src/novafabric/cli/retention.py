@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import sqlite3
 from collections.abc import Callable
 from contextlib import suppress
@@ -39,6 +38,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
+from novafabric._command_line import nova_command
 from novafabric._sqlite_util import DatabaseUnusableError
 from novafabric._storage_full import DELETE_ADVICE, caused_by_full_volume
 from novafabric.audit import AuditLog, resolve_audit_log_path
@@ -259,17 +259,19 @@ def _leftover_advice(
             "No command can finish it: check what it holds, then restore or remove "
             "the directory by hand."
         )
-    command = ["nova", "capsule", "delete", run_id, "--registry", registry]
-    if given_dir is not None:
-        command += ["--capsule-dir", str(given_dir)]
     # Without it the command counts the age as 0 and any retention window refuses;
     # it uses the smaller of this and the manifest's age, so it cannot shorten one.
     age = computed_age_days(tomb)
-    if age is not None:
-        command += ["--age-days", str(age)]
-    return (
-        f"Finish it with `{shlex.join(command)}`, or remove the directory once you are sure."
+    command = nova_command(
+        "nova capsule delete",
+        run_id,
+        options=[
+            ("--registry", registry),
+            ("--capsule-dir", str(given_dir)) if given_dir is not None else None,
+            ("--age-days", str(age)) if age is not None else None,
+        ],
     )
+    return f"Finish it with `{command}`, or remove the directory once you are sure."
 
 
 def _pii_pepper() -> bytes | None:

@@ -52,7 +52,7 @@ test('keyboard only: palette to the copied line that measures two runs', async (
   let actions = 0;
   const press = async (key: string) => { await page.keyboard.press(key); actions += 1; };
   const type = async (text: string) => { await page.keyboard.type(text); actions += 1; };
-  const field = (name: string) => page.getByRole('textbox', { name, exact: true });
+  const field = (name: string) => page.getByLabel(name, { exact: true });
 
   await press('Control+k');
   await type('Diff › Drift');

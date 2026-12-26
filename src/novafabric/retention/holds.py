@@ -861,15 +861,59 @@ def _ledger_lock(reg_dir: Path) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _audit(event: str, *, actor: str, registry: str, details: dict[str, Any]) -> None:
+class HoldAuditUnavailableError(OSError):
+    """The audit log cannot take an entry, so no hold was changed."""
+
+
+@contextlib.contextmanager
+def _audit_room(undone: str) -> Iterator[None]:
+    """Claim room for the audit entry before the ledger changes.
+
+    Raises:
+        HoldAuditUnavailableError: the log takes no entry; the message ends with *undone*.
+    """
+    from novafabric.audit import audit_room, resolve_audit_log_path
+    from novafabric.audit._log import AuditLogSealedError
+
+    held = contextlib.ExitStack()
+    try:
+        held.enter_context(audit_room(resolve_audit_log_path()))
+    except AuditLogSealedError:
+        raise  # its own refusal, which callers already answer
+    except OSError as exc:
+        logger.error("legal hold: the audit log cannot be written (%s)", type(exc).__name__)
+        # No path in the message: the API answers with it.
+        raise HoldAuditUnavailableError(f"the audit log cannot be written, so {undone}") from exc
+    with held:
+        yield
+
+
+def _audit(
+    event: str,
+    *,
+    actor: str,
+    registry: str,
+    hold_id: str,
+    not_recorded: Warn,
+    **details: Any,
+) -> None:
+    """Record a change that was made. A lost record is reported, never raised: an error
+    would read as if nothing had changed."""
     from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 
-    AuditLog(resolve_audit_log_path()).append(
-        event_type=AuditEventType(event),
-        actor=actor,
-        resource_id=registry,
-        details=details,
-    )
+    try:
+        AuditLog(resolve_audit_log_path()).append(
+            event_type=AuditEventType(event),
+            actor=actor,
+            resource_id=registry,
+            details={"hold_id": hold_id, **details},
+        )
+    except Exception as exc:  # noqa: BLE001 — the hold has changed, whatever failed here
+        logger.error("legal hold: %s was not recorded (%s)", event, type(exc).__name__)
+        not_recorded(
+            f"{event} of {hold_id} on registry {registry!r} was done but is not recorded "
+            "in the audit log. Do not repeat it; note it by hand."
+        )
 
 
 def place_hold(
@@ -879,13 +923,15 @@ def place_hold(
     *,
     actor: str,
     warn: Warn = log_warning,
+    not_recorded: Warn = log_warning,
 ) -> HoldRecord:
     """Append a new active hold to the canonical ledger and audit it (``hold.create``).
 
     *reason* is stored as written; *warn* gets a message when it looks like it holds a
-    credential.
+    credential, and *not_recorded* when the hold was placed but its audit entry was lost.
 
     Raises:
+        HoldAuditUnavailableError: the audit log takes no entry; no hold was placed.
         InvalidRegistryNameError: *registry* is not a single safe path component.
         ValueError: *reason* is blank or holds a lone surrogate, or *duration_days* is
             negative.
@@ -910,7 +956,7 @@ def place_hold(
         source=canonical_holds_root() / registry / HOLDS_FILENAME,
     )
     reg_dir = record.source.parent
-    with _ledger_lock(reg_dir):
+    with _audit_room("no hold was placed"), _ledger_lock(reg_dir):
         # A torn last line is ended first: glued to it, this hold would be lost.
         with record.source.open("a+b") as f:
             line = (json.dumps(record.as_dict()) + "\n").encode("utf-8")
@@ -920,7 +966,10 @@ def place_hold(
         "hold.create",
         actor=actor,
         registry=registry,
-        details={"hold_id": record.hold_id, "reason": reason, "duration_days": duration_days},
+        hold_id=record.hold_id,
+        not_recorded=not_recorded,
+        reason=reason,
+        duration_days=duration_days,
     )
     if notice:
         warn(notice)
@@ -963,14 +1012,20 @@ def _release_in(path: Path, hold_id: str, released_at: str) -> bool:
 
 
 def release_hold(
-    hold_id: str, *, actor: str, extra_roots: Iterable[Path] = ()
+    hold_id: str,
+    *,
+    actor: str,
+    extra_roots: Iterable[Path] = (),
+    not_recorded: Warn = log_warning,
 ) -> list[str]:
     """Release *hold_id* wherever it is active; return the registries it was released in.
 
     Searches the canonical root and every legacy root, so a hold placed before
     unification (by either surface) can be released from either surface.
+    *not_recorded* is told when a release was done but its audit entry was lost.
 
     Raises:
+        HoldAuditUnavailableError: the audit log takes no entry; nothing was released.
         InvalidRegistryNameError: *hold_id* contains a path separator or ``..``.
         HoldNotFoundError: no active hold with this id exists anywhere.
         StoredRecordError: no ledger that can be read holds it, and one is not UTF-8
@@ -981,24 +1036,34 @@ def release_hold(
     released_at = datetime.now(tz=timezone.utc).isoformat()
     registries: list[str] = []
     unread: StoredRecordError | None = None
-    for registry, path, error in _ledgers(None, extra_roots):
-        # Only a readable ledger can carry a release; an unreadable one stays a hold.
-        if error or not _readable_file(path):
-            continue
-        try:
-            released = _release_in(path, hold_id, released_at)
-        except UnicodeDecodeError as exc:
-            # It protects as before, and must not block a release in another registry.
-            unread = StoredRecordError("a hold ledger cannot be read")
-            unread.add_note(f"the ledger is {str(path)!r}")
-            unread.__cause__ = exc
-            continue
-        if released and registry not in registries:
-            registries.append(registry)
+    try:
+        with _audit_room("no hold was released"):
+            for registry, path, error in _ledgers(None, extra_roots):
+                # Only a readable ledger can carry a release; an unreadable one stays a hold.
+                if error or not _readable_file(path):
+                    continue
+                try:
+                    released = _release_in(path, hold_id, released_at)
+                except UnicodeDecodeError as exc:
+                    # It protects as before, and must not block a release in another registry.
+                    unread = StoredRecordError("a hold ledger cannot be read")
+                    unread.add_note(f"the ledger is {str(path)!r}")
+                    unread.__cause__ = exc
+                    continue
+                if released and registry not in registries:
+                    registries.append(registry)
+    finally:
+        # Also when a later ledger fails: what was released by then is on record.
+        for registry in registries:
+            _audit(
+                "hold.release",
+                actor=actor,
+                registry=registry,
+                hold_id=hold_id,
+                not_recorded=not_recorded,
+            )
     if not registries and unread is not None:
         raise unread
     if not registries:
         raise HoldNotFoundError(f"Hold not found or already released: {hold_id}")
-    for registry in registries:
-        _audit("hold.release", actor=actor, registry=registry, details={"hold_id": hold_id})
     return registries

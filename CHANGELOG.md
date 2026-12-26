@@ -18,6 +18,10 @@ longer forwards the submitting shell's environment (ADR-0270).
   and `metadata.otlp.filled_fields` lists the fields NovaFabric filled in. Both are new optional
   metadata; older capsules are unchanged.
 
+- **The [failing-trace-to-fix example](examples/mlflow-trace-to-fix/README.md) shows how far to trust
+  the verdict it starts from** (experimental). Its report gives the grade `imported_unverified`, the
+  store also holds the capsule of a correct run, and the link receipt is saved. MLflow is simulated.
+
 ### Fixed
 
 - **The [dashboard](docs/dashboard.md) and [API reference](docs/api-reference.md) pages say what the two
@@ -35,6 +39,10 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **Suggestion fields in the dashboard are comboboxes.** The ↑/↓ keys highlight a suggestion, Enter
+  takes it, Escape closes the list and a screen reader hears how many match. Tab now moves on to the
+  next control instead of into the list. The Runs filter suggestions use the same component.
+  New runtime dependency of the dashboard: `@radix-ui/react-popover` (MIT).
 - **`nova serve` sends the dashboard's `.js` and `.css` files gzip-compressed** (experimental) to a
   browser that accepts it. `/api` answers are never compressed. No new dependency.
 

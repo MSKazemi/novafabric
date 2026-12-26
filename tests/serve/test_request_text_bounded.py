@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import logging
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,6 +19,7 @@ pytest.importorskip("fastapi")
 from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric import _safe_path  # noqa: E402
 from novafabric.query.parser import QueryParseError, build_plan  # noqa: E402
 from novafabric.serve import paths, safe_errors  # noqa: E402
 from novafabric.serve.app import _iso_period, _utc_bound, create_app  # noqa: E402
@@ -269,3 +272,44 @@ def test_opening_an_incident_refuses_a_long_field_without_repeating_it(
     body = {"title": "t", "classification": "c", field: "x" * LONG}
     answer = client.post("/api/incidents", headers=AUTH, json=body)
     assert answer.json() == {"ok": False, "error": f"{field} is longer than 64 characters"}
+
+
+# --- run ids ------------------------------------------------------------------
+
+
+@pytest.fixture
+def scanned_chars(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each character of a name that is looked up one by one."""
+    seen: list[str] = []
+
+    def counting(char: str) -> str:
+        seen.append(char)
+        return unicodedata.category(char)
+
+    monkeypatch.setattr(_safe_path, "unicodedata", SimpleNamespace(category=counting))
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("route", "other"),
+    [
+        ("/api/kg/detect", {}),
+        ("/api/kg/attack-path", {"from_entity": "a", "to_entity": "b"}),
+        ("/api/kg/blast-radius", {"entity": "a"}),
+    ],
+)
+def test_a_long_capsule_name_is_refused_before_it_is_scanned(
+    client: TestClient, scanned_chars: list[str], route: str, other: dict[str, str]
+) -> None:
+    answer = client.post(route, headers=AUTH, json={"capsule_path": "x" * LONG, **other})
+    assert answer.status_code == 400, answer.text
+    assert len(answer.text) < 200
+    assert len(scanned_chars) <= _safe_path.MAX_SEGMENT_BYTES
+
+
+@pytest.mark.parametrize("length", [_safe_path.MAX_SEGMENT_BYTES, _safe_path.MAX_SEGMENT_BYTES + 1])
+def test_the_name_limit_is_the_one_before(length: int) -> None:
+    accepted = length <= _safe_path.MAX_SEGMENT_BYTES
+    assert _safe_path.is_safe_path_segment("x" * length) is accepted
+    # Two bytes each: the limit counts bytes, not characters.
+    assert not _safe_path.is_safe_path_segment("é" * length)

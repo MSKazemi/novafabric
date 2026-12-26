@@ -214,7 +214,8 @@ describe('scores of a run', () => {
     replies['eval-score-list'] = new ServeApiError(status, 'no');
     openRun();
     render(<EvalEvidence />);
-    await within(scoresRegion()).findByText(title);
+    const alert = await within(scoresRegion()).findByRole('alert');
+    expect(alert.textContent).toContain(title);
     expect(scoresRegion().textContent).not.toContain('No scores on this run');
   });
 

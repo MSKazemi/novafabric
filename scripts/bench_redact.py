@@ -2,10 +2,12 @@
 
     python scripts/bench_redact.py --mb 2 8
     python scripts/bench_redact.py --mb 2 8 --shape secrets
+    python scripts/bench_redact.py --mb 32 --time-limit 1
 
 Prints one JSON object per shape and size: the seconds of CPU and of wall time one
 ``nova redact`` took, without the start of the process. The two times of one shape show
-whether the cost follows the size of the run. Shapes:
+whether the cost follows the size of the run. With ``--time-limit``, ``stopped`` says
+whether that limit ended it, and ``wall_s`` then how far past the limit it ran. Shapes:
 
 - ``objects``: one record of ``{}``, three bytes a value;
 - ``numbers``: one record of small named numbers;
@@ -69,7 +71,9 @@ SHAPES: dict[str, tuple[str, Callable[[int], str]]] = {
 }
 
 
-def measure(shape: str, size: int, work: Path) -> dict[str, object]:
+def measure(
+    shape: str, size: int, work: Path, time_limit: int | None = None
+) -> dict[str, object]:
     """One ``nova redact`` of a new run of about *size* bytes, in this process."""
     from typer.testing import CliRunner
 
@@ -82,17 +86,23 @@ def measure(shape: str, size: int, work: Path) -> dict[str, object]:
     (capsule / name).write_text(build(size))
     written = (capsule / name).stat().st_size
     wall, cpu = time.monotonic(), time.process_time()
-    result = CliRunner().invoke(app, ["redact", str(capsule)])
+    limit = [] if time_limit is None else ["--time-limit", str(time_limit)]
+    result = CliRunner().invoke(app, ["redact", str(capsule), *limit])
     cpu, wall = time.process_time() - cpu, time.monotonic() - wall
-    if result.exit_code != 0:
+    stopped = result.exit_code == 2 and "time limit" in result.output
+    if result.exit_code != 0 and not stopped:
         raise SystemExit(f"nova redact exited {result.exit_code}: {result.output}")
-    proof = json.loads((capsule / "redaction-proof.json").read_text())
+    findings = None
+    if not stopped:
+        proof = json.loads((capsule / "redaction-proof.json").read_text())
+        findings = proof["findings_count"]["total"]
     return {
         "shape": shape,
         "mb": round(written / 1e6, 2),
-        "findings": proof["findings_count"]["total"],
+        "findings": findings,
         "cpu_s": round(cpu, 2),
         "wall_s": round(wall, 2),
+        **({} if time_limit is None else {"limit_s": time_limit, "stopped": stopped}),
     }
 
 
@@ -100,6 +110,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mb", type=float, nargs="+", default=[2.0, 8.0], help="run sizes")
     parser.add_argument("--shape", choices=SHAPES, nargs="+", default=list(SHAPES))
+    parser.add_argument("--time-limit", type=int, help="passed to nova redact, in seconds")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="nova-bench-redact-") as tmp:
         for name in [n for n in os.environ if n.startswith("NOVAFABRIC_")]:
@@ -108,7 +119,8 @@ def main() -> int:
         for shape in args.shape:
             measure(shape, 1000, Path(tmp))  # imports and patterns, not counted
             for mb in args.mb:
-                print(json.dumps(measure(shape, int(mb * 1e6), Path(tmp))), flush=True)
+                row = measure(shape, int(mb * 1e6), Path(tmp), args.time_limit)
+                print(json.dumps(row), flush=True)
     return 0
 
 

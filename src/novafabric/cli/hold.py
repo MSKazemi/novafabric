@@ -9,6 +9,7 @@ from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.retention.binding_holds import DeclaredBindingHolds, declared_binding_holds
 from novafabric.retention.holds import (
+    HoldAuditUnavailableError,
     HoldLocations,
     HoldNotFoundError,
     HoldRecord,
@@ -29,6 +30,14 @@ app = typer.Typer(
 # Holds written before that store existed (./.novafabric/registries/<registry>/ under
 # the working directory, or <capsule_dir>/../registries/ by `nova serve`) are still
 # read by every deletion gate and can still be released here.
+
+
+def _exit_if_not_recorded(lost: list[str]) -> None:
+    """Say what was done but not recorded, and exit 1 so that a script does not miss it."""
+    for message in lost:
+        print_warning(message)
+    if lost:
+        raise typer.Exit(code=1)
 
 
 @app.command("create")
@@ -54,9 +63,17 @@ def hold_create(
       nova hold create my-registry --reason "Litigation hold for case #42"
       nova hold create my-registry --reason "Audit" --duration-days 90
     """
+    lost: list[str] = []
     try:
-        record = place_hold(registry, reason, duration_days, actor="cli-user", warn=print_warning)
-    except (InvalidRegistryNameError, ValueError) as exc:
+        record = place_hold(
+            registry,
+            reason,
+            duration_days,
+            actor="cli-user",
+            warn=print_warning,
+            not_recorded=lost.append,
+        )
+    except (InvalidRegistryNameError, ValueError, HoldAuditUnavailableError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     console.print(
@@ -66,6 +83,7 @@ def hold_create(
         console.print("  Duration: indefinite")
     else:
         console.print(f"  Duration: {duration_days} days")
+    _exit_if_not_recorded(lost)
 
 
 @app.command("list")
@@ -161,9 +179,11 @@ def hold_release(
     Examples:
       nova hold release <hold-id>
     """
+    lost: list[str] = []
     try:
-        release_hold(hold_id, actor="cli-user")
-    except (InvalidRegistryNameError, HoldNotFoundError) as exc:
+        release_hold(hold_id, actor="cli-user", not_recorded=lost.append)
+    except (InvalidRegistryNameError, HoldNotFoundError, HoldAuditUnavailableError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     console.print(f"[green]Released hold:[/green] {escape(hold_id)}")
+    _exit_if_not_recorded(lost)

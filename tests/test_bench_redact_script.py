@@ -28,3 +28,9 @@ def test_each_shape_is_redacted_and_timed(tmp_path: Path, shape: str, findings: 
     assert result["findings"] == findings  # one for each record of 29 bytes
     assert result["mb"] == 0.01
     assert result["cpu_s"] >= 0 and result["wall_s"] >= 0
+
+
+def test_a_time_limit_is_passed_on_and_reported(tmp_path: Path) -> None:
+    result = _bench().measure("secrets", 10_000, tmp_path, time_limit=3600)
+
+    assert (result["limit_s"], result["stopped"], result["findings"]) == (3600, False, 344)

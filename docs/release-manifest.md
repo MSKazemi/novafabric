@@ -147,8 +147,7 @@ by the release workflow, use the attestation and signature checks of
 
 > **Status: experimental.** The first run, on 2026-12-05 for v0.109.0
 > ([run 47516600366](https://github.com/MSKazemi/novafabric/actions/runs/47516600366)), passed every check, signed the manifest and attached it. The
-> values match [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them),
-> and the `cosign verify-blob` command below verifies it. Releases from v0.110.0 on get theirs
+> `cosign verify-blob` command below verifies it. Releases from v0.110.0 on get theirs
 > from the daily run once every channel is published.
 
 `.github/workflows/verify-release.yml` ([ADR-0328](decisions.md)) runs daily and on demand. From a clean runner, for the

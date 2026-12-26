@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -144,10 +145,20 @@ def evidence_digests(capsule_dir: Path) -> dict[str, Any]:
     """
     digests: dict[str, Any] = {}
     for path in sorted(capsule_dir.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
         rel = path.relative_to(capsule_dir)
         if rel.parts[0] in _DIGEST_EXCLUDED_TOP:
+            continue
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                continue
+        except FileNotFoundError:
+            continue
+        except OSError as exc:  # in a folder that cannot be searched; no name is logged
+            logger.warning(
+                "novafabric: a file that cannot be examined is left out of "
+                "evidence_digests (%s)",
+                type(exc).__name__,
+            )
             continue
         entry = _digest_entry(capsule_dir, rel.as_posix())
         if entry is not None:
@@ -473,7 +484,9 @@ def _finalize_capsule(
     # A link or special file met here was planted after the post-workload sweep
     # (a process the workload left running): never followed or hashed, and
     # recorded as tampering in the signed manifest -- not just logged.
-    record_planted_entries_in_manifest(manifest, find_capsule_special_entries(capsule_dir))
+    record_planted_entries_in_manifest(
+        manifest, find_capsule_special_entries(capsule_dir, skip_unreadable=True)
+    )
     # Last gate: the final manifest (now carrying the digest map) is checked as
     # it will be written. A hit means an earlier stage missed something, so the
     # capsule is NOT sealed — sealing would sign the leak. Fail closed: the

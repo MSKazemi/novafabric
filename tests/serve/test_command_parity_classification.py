@@ -283,9 +283,15 @@ def test_the_evidence_tab_shows_the_stored_media_provenance_of_a_run() -> None:
         assert says in limited, name
         assert "never refuses a run for its seal" in limited, name
         assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
-    # Comparing again reads the media files and binding rewrites the capsule: no route does either.
-    for name in ("verify", "bind"):
-        assert parity[f"nova provenance {name}"] == {"status": "builder-only"}, name
+    # Comparing again is asked of the server, through the read table.
+    verify = dict(parity["nova provenance verify"])
+    limited = verify.pop("limited")
+    assert "when a person asks" in limited
+    assert "--console-read" in limited
+    assert "certificate chain is not checked" in limited
+    assert verify == {"status": "real-panel", "tab": "evidence", "api": "/api/console/read/"}
+    # Binding rewrites the capsule: no route does it.
+    assert parity["nova provenance bind"] == {"status": "builder-only"}
 
 
 def test_the_page_repeats_the_sentence_the_provenance_commands_print() -> None:

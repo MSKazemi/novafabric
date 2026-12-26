@@ -31,9 +31,8 @@ from novafabric.assure.baseline import (
     BaselineError,
     attach_facet,
     baseline_run_from_capsule,
-    facet_from_capsule,
     pin_baseline,
-    verify_pin,
+    verification_of_document,
 )
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
@@ -138,23 +137,17 @@ def verify(
 
     try:
         # Accept either a bare pin or a capsule carrying one in facets.baseline.
-        record = facet_from_capsule(doc)
-        if record is None:
-            from novafabric.assure.baseline import BaselinePin
-
-            record = BaselinePin.model_validate(doc)
-        results = verify_pin(record, {run_id: capsule})
+        result = verification_of_document(doc, run_id, capsule)
     except (BaselineError, ValueError) as exc:
         err_console.print(f"[red]Invalid baseline pin:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
-    if not results:
+    if result is None:
         err_console.print(
             f"[yellow]Run {escape(repr(run_id))} is not in this pin — nothing verified.[/yellow]"
         )
         raise typer.Exit(2)
 
-    result = results[0]
     emit_json(json.dumps(result.model_dump()))
     err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
     if not result.matches:

@@ -38,6 +38,8 @@ from _sealed_capsule import seal_home, sealed_capsule
 from seal.test_verify_bundle_incomplete import _MARKER, _sealed_capture
 from seal.test_verify_evidence_bundle import _files, _make_bundle
 
+from evidence.test_bundle_repeated_keys import SEAL_CASES
+from novafabric.compliance.export import _seal_guard
 from novafabric.evidence.bundle import (
     MEMBERS_STATEMENT_FILES,
     CapsuleSetBundleBuilder,
@@ -45,7 +47,7 @@ from novafabric.evidence.bundle import (
     _canonical_manifest_hash,
     sign_members_statement,
 )
-from novafabric.evidence.bundle_verify import verify_bundle_archive
+from novafabric.evidence.bundle_verify import BundleArchiveError, verify_bundle_archive
 from novafabric.evidence.intoto import dsse_sign, dsse_sign_payload
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
@@ -1277,3 +1279,46 @@ def test_an_overlong_chain_hash_is_no_digest_in_either(built: dict[str, Any]) ->
     bundle = _rewrite(built, "long-chain-hash", edit, source="legacy")
     result = _same(built, bundle, built["key"])
     assert any("chain_hash in" in p for p in result["problems"]), result["problems"]
+
+
+def _repeat_in_manifest(members: dict[str, bytes]) -> None:
+    body = members["manifest.json"].lstrip()
+    members["manifest.json"] = b'{"subject": "shown instead", ' + body[1:]
+
+
+def test_both_refuse_a_repeated_key_in_the_manifest(built: dict[str, Any]) -> None:
+    bundle = _rewrite(built, "repeated-manifest-key", _repeat_in_manifest)
+
+    result = _browser(built, bundle, built["key"])
+
+    assert result["verdict"] == "failed"
+    assert any("duplicate key" in p for p in result["problems"]), result["problems"]
+    with pytest.raises(BundleArchiveError, match="a key is repeated"):
+        _python(bundle, built["key"])
+
+
+@pytest.mark.parametrize("case", SEAL_CASES)
+def test_both_refuse_a_sealed_manifest_without_one_reading(
+    built: dict[str, Any], case: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seal, why = SEAL_CASES[case]
+    copy = tmp_path / "corrected"
+    golden = built["root"] / "golden" / "corrected"
+    shutil.copytree(golden, copy, ignore=shutil.ignore_patterns(".seal"))
+    (copy / ".seal").mkdir()
+    (copy / ".seal" / "manifest.dsse").write_bytes(seal)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "home" / "audit.jsonl"))
+    monkeypatch.setattr(_seal_guard, "seal_is_valid_or_refuse", lambda *_a, **_k: False)
+    bundle = EvidenceBundleBuilder(
+        copy,
+        LocalSigner(built["private"]),
+        built["root"] / f"seal-{case}.zip",
+        allow_unsafe_skips=True,  # the stand-in seal covers no file
+    ).build()
+
+    result = _same(built, bundle, built["key"])
+
+    assert result["verdict"] == "failed"
+    wanted = f"run-capsule/.seal/manifest.dsse {why}; not checked"
+    assert any(wanted in p for p in result["problems"]), result["problems"]

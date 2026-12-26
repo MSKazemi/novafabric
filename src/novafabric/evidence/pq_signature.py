@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives import serialization
 from novafabric._decode_error import without_document
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.evidence.intoto import dsse_sign_payload, dsse_verify
+from novafabric.evidence.selection import _unique_keys
 
 ALGORITHM = "ML-DSA-65"
 SIDECAR_SUFFIX = ".mldsa.json"
@@ -154,7 +155,7 @@ def verify_bundle_pq(bundle_path: Path, public_key_path: Path) -> PqCheck:
             return True
 
         try:
-            envelope = json.loads(raw)
+            envelope = json.loads(raw, object_pairs_hook=_unique_keys)
             if envelope["payloadType"] != PAYLOAD_TYPE:
                 raise PqSignatureError(f"{sidecar.name}: wrong payloadType")
             base64.b64decode(envelope["signatures"][0]["sig"], validate=True)

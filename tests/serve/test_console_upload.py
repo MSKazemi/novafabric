@@ -282,9 +282,10 @@ def _command(op_id: str, tmp_path: Path) -> Any:
     return printed
 
 
-def test_the_registry_holds_the_ten_commands() -> None:
-    assert sorted(UPLOAD_OPERATIONS) == sorted(CASES)
-    assert {op.command for op in UPLOAD_OPERATIONS.values()} == {
+def test_the_registry_holds_the_ten_commands_that_read_no_store() -> None:
+    unbound = {op.id: op for op in UPLOAD_OPERATIONS.values() if not op.stores}
+    assert sorted(unbound) == sorted(CASES)
+    assert {op.command for op in unbound.values()} == {
         "nova " + op_id.replace(".", " ") for op_id in CASES
     }
 
@@ -903,8 +904,8 @@ def test_the_registry_refuses_an_open_model_and_a_repeat() -> None:
         upload_index([_operation(), _operation()])
 
 
-def test_no_upload_operation_reads_a_store() -> None:
-    assert all(op.stores == () for op in UPLOAD_OPERATIONS.values())
+def test_these_uploads_read_no_store_and_two_run_at_a_time() -> None:
+    assert all(UPLOAD_OPERATIONS[op_id].stores == () for op_id in CASES)
     assert console_upload_routes.MAX_UPLOADS_IN_PROGRESS == 2
 
 

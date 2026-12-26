@@ -8,8 +8,9 @@ const PORT = Number(process.env.PW_PORT ?? 4321);
 
 export default defineConfig({
   testDir: './tests',
-  // tests/live boots a real `nova serve`; it has its own config (playwright.live.config.ts).
-  testIgnore: '**/live/**',
+  // tests/live boots a real `nova serve` and tests/pictures compares pictures; each has its own
+  // config (playwright.live.config.ts, playwright.pictures.config.ts).
+  testIgnore: ['**/live/**', '**/pictures/**'],
   timeout: 30_000,
   expect: { timeout: 5_000 },
   fullyParallel: true,

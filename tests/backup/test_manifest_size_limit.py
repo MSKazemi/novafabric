@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -39,11 +40,14 @@ def _home(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize(("manifest", "said"), [
-    (b'{"a": 1}' + b" " * LIMIT, f"manifest.json is larger than {LIMIT} bytes"),
-    (b"[" + b"0," * VALUES + b"0]", f"manifest.json holds more than {VALUES} JSON values"),
+    # Built in the test: a value here is held by every process that collects the suite.
+    (lambda: b'{"a": 1}' + b" " * LIMIT, f"manifest.json is larger than {LIMIT} bytes"),
+    (lambda: b"[" + b"0," * VALUES + b"0]", f"manifest.json holds more than {VALUES} JSON values"),
 ], ids=["bytes", "values"])
-def test_a_manifest_over_a_limit_is_refused(tmp_path: Path, manifest: bytes, said: str) -> None:
-    archive = _set(tmp_path / "set.tar.gz", {"manifest.json": manifest})
+def test_a_manifest_over_a_limit_is_refused(
+    tmp_path: Path, manifest: Callable[[], bytes], said: str
+) -> None:
+    archive = _set(tmp_path / "set.tar.gz", {"manifest.json": manifest()})
     for read in (read_manifest, verify_backup):
         with pytest.raises(BackupVerifyError, match=said):
             read(archive)

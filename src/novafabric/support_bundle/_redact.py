@@ -104,9 +104,10 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: quote; and the secret path of a Microsoft Teams webhook URL. It also reads ``\\/`` as
 #: ``/``, so that a URL or a token written with escaped slashes reads as one.
 #: The same names are secret command-line flags (``--db-pass x``, ``--basic-auth u:p``).
-#: It also masks the rest of a split ``sk-`` key before ``:`` or ``=`` and over more
-#: apostrophes, and a quoted value that starts with the other quote.
-REDACTION_RULESET_VERSION = "v26"
+#: v27 masks the rest of a split ``sk-`` key before ``:`` or ``=`` and over more
+#: apostrophes, a quoted value that starts with the other quote, and the password in
+#: ``auth: <user>:<password>``.
+REDACTION_RULESET_VERSION = "v27"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -313,7 +314,7 @@ _DELIMITED_SECRET_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
     rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
     r"""(?=["'](?:[,;](?![\s"']|\Z)|;[ \t]++(?=[^"'\r\n0-9]*+[0-9]))"""
-    # v26: also one that starts with the other quote (``token="'x"``).
+    # v27: also one that starts with the other quote (``token="'x"``).
     r"""|"'(?=[^\s"'()\[\]{}<>;,+]{4})|'"(?=[^\s"'()\[\]{}<>;,+]{4}))"""
     r"""(?="((?:[^"\\\r\n]|\\.)++)"(?![^\s,;)\]}&])|'((?:[^'\\\r\n]|\\.)++)'(?![^\s,;)\]}&])"""
     r"""|["'](;[ \t]*+(?=[^\s"'0-9]{0,64}+[0-9])[^\s"'()\[\]{}<>;,]{8,}+)(?=[\r\n]|\Z))""",
@@ -549,6 +550,149 @@ _RECORD_FLAG_VALUE_RE = re.compile(
     r"""(?:"([^"\r\n]+)|'([^'\r\n]+)|(?![-\[<])([^\s"',;]{4,}))""",
     re.IGNORECASE,
 )
+#: v27: ``auth: <user>:<password>``. A bare ``auth:`` mostly starts a message (``auth: ok``,
+#: ``auth: error: refused``), so only two words joined by a colon count. Only the word is
+#: consumed and the rest is looked ahead at, so that a pair inside another one is found too.
+_AUTH_PAIR_RE = re.compile(
+    _unjoined("(?i:auth)", r"[A-Za-z0-9_.\-]")
+    + r"""(?i:auth)(?=[ \t]*+:[ \t]*+(?P<open>\\*+["'])?"""
+    + r"""(?:(?i:basic|digest|plain|login|ntlm|simple)[ \t]++(?P<inner>\\*+["'])?)?+"""
+    # The user: it may hold ``/``, ``\``, ``[1]`` and an apostrophe between two characters.
+    + r"""(?P<user>(?:\[[A-Za-z0-9_.\-]{0,32}+\]|[^\s:"'\[\]{}<>]"""
+    + r"""|(?<=[^\s:"'])'(?=[^\s:"']))++)"""
+    + r"""(?P<closed>\\*+["'])?"""
+    # After a quoted user, spaces may surround the colon before a quoted password.
+    + r"""(?(closed)[ \t]*+:(?:[ \t]*+(?=\\*+["']))?|[ \t]*+:)"""
+    + r"""(?!:|//)(?P<quote>\\*+["'])?+(?![A-Za-z][A-Za-z0-9+.\-]*+://)(?P<start>))"""
+)
+#: Punctuation, or a written line break, that may close a value of a known shape.
+_SHAPE_END = r"""["'),;:.\]}>]*+(?:\\++[nrt])?\Z"""
+#: A user and a value that are no user and password, each matched as a whole.
+_AUTH_KEPT_PAIRS: Final = tuple(
+    (re.compile(user), re.compile(value))
+    for user, value in (
+        (r"(?i:sha(?:1|224|256|384|512)|md5)\Z", "[0-9A-Fa-f]{16,}+" + _SHAPE_END),  # a digest
+        (r"arn\Z", r"aws[a-z\-]*+:"),
+        (r"did\Z", r"[a-z0-9]++:"),
+        (  # an error code
+            r"(?i:error|err|code|status|errno)\Z",
+            r"(?:[0-9]{1,5}+|E[A-Z0-9_]{2,}+|[a-z]++(?:_[a-z]++)++)" + _SHAPE_END,
+        ),
+        (  # a time
+            r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{1,2}+\Z",
+            r"[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]++)?)?(?:Z|[+\-][0-9]{2}:?[0-9]{2})?" + _SHAPE_END,
+        ),
+        (  # A host or a file with a port or a line number. An address holds an ``@``.
+            r"(?:localhost|[^@.]*+\.[^@]*+)\Z",
+            r"[0-9]{1,5}+(?::[0-9]{1,5}+)?+" + _SHAPE_END,
+        ),
+    )
+)
+#: A password without quotes runs to white space. A quote ends it only where it can end the
+#: string around the pair: before closing punctuation and a space, or before ``,"``.
+_AUTH_BARE_RE = re.compile(
+    r"""(?:[^\s"']++|["'](?![}\]),;.>]*+(?:\s|\Z)|[}\]]*+,["'{\[]))*+"""
+)
+_AUTH_QUOTE_RE = re.compile(r"""(?<!\\)(\\*+)(["'])|[\r\n]""")
+#: More backslashes than any real nesting of escaped strings writes before a quote.
+_MAX_QUOTE_OPENING: Final = 16
+
+
+def _closing_quote(text: str, start: int, opening: str) -> int:
+    """Where the string that *opening* (a quote and the backslashes before it) began ends.
+
+    With *k* backslashes before the opening quote, the closing one has *k* too, or *k* more
+    than a whole number of escaped pairs, and something that can follow a string comes after
+    it. Without such a quote the string runs to the end of the line.
+    """
+    depth, quote = len(opening) - 1, opening[-1]
+    # An escaped quote may be followed by the quote of the string that holds it.
+    after = " \t\r\n,;:.)]}>\\\"'" if depth else " \t\r\n,;:.)]}>"
+    other = "'" if quote == '"' else '"'
+    for found in _AUTH_QUOTE_RE.finditer(text, start):
+        if found.group(2) is None:
+            return found.start()
+        end = found.end()
+        if (
+            found.group(2) == quote
+            and len(found.group(1)) % (2 * (depth + 1)) == depth
+            and (
+                end == len(text)
+                or text[end] in after
+                # The other quote ends the string around this one: ``{"m":"auth: 'a:b'"}``.
+                or (text[end] == other and text[end + 1 : end + 2] in ("", *" \t\r\n,:)]}"))
+            )
+        ):
+            return end - 1 - depth
+    return len(text)
+
+
+def _auth_pair_spans(text: str) -> list[tuple[int, int]]:
+    """Where the passwords of ``auth: <user>:<password>`` are.
+
+    Where a value ends is the same from every place inside it, so it is kept and used again:
+    no part of *text* is scanned more than once for one kind of value.
+    """
+    spans: list[tuple[int, int]] = []
+    ends: dict[str, int] = {}  # by opening quote, ``""`` for a value without one
+    for pair in _AUTH_PAIR_RE.finditer(text):
+        start = pair.start("start")
+        opening = pair["quote"] or ("" if pair["closed"] else pair["inner"] or pair["open"] or "")
+        end = ends.get(opening, -1)
+        if start >= end:
+            if not opening:
+                bare = _AUTH_BARE_RE.match(text, start)
+                assert bare is not None  # it also matches nothing
+                end = bare.end()
+                if text.startswith(('"', "'"), end):  # the backslashes belong to that quote
+                    end = start + len(text[start:end].rstrip("\\"))
+            elif len(opening) <= _MAX_QUOTE_OPENING:
+                end = _closing_quote(text, start, opening)
+            else:
+                end = len(text)
+            ends[opening] = end
+        user = pair.span("user")
+        kept = any(
+            name.match(text, *user) and value.match(text, start, end)
+            for name, value in _AUTH_KEPT_PAIRS
+        )
+        if end > start and not kept:
+            spans.append((start, end))
+    return spans
+
+
+def _mask_auth_pairs(text: str) -> str:
+    """*text* with each such password replaced, also one that shows only as it is read."""
+    return mask_as_read(text, lambda seen: _mask_spans(seen, _auth_pair_spans(seen)))
+
+
+def _with_auth_pairs(text: str, mask: Callable[[str], str]) -> str:
+    """*mask* over *text*, and the passwords of ``auth: <user>:<password>`` as well.
+
+    No rule of *mask* may lose the word it goes by to this one (``auth: a:x --password y``,
+    with or without a character between them that shows nothing). So *mask* reads *text* as
+    it is, and the pairs are replaced in what it returns: that only takes more away.
+
+    A rule of *mask* may in turn take the word ``auth:`` (``password: auth: a:b``). So *mask*
+    also reads *text* with the pairs replaced first, and where the two results differ only
+    their common start and end are shown, both taken from the first one.
+    """
+    shown = _mask_auth_pairs(mask(text))
+    paired = _mask_auth_pairs(text)
+    if paired == text:
+        return shown
+    other = mask(paired)
+    return shown if other == shown else _common_ends(shown, other)
+
+
+def _common_ends(shown: str, other: str) -> str:
+    """The start and the end of *shown* that *other* has too, with one mark between."""
+    start = len(commonprefix([shown, other]))
+    most = min(len(shown), len(other)) - start  # the two ends do not overlap
+    end = min(len(commonprefix([shown[::-1], other[::-1]])), most)
+    return shown[:start] + REDACTED + shown[len(shown) - end :]
+
+
 #: ``password hunter2``: quoted, or a word that no sentence holds, with a digit or a sign.
 _BARE_PASSWORD_RE = re.compile(
     r"""(?<![\w.\-])(?:password|passwd|passphrase)[ \t]+"""
@@ -580,7 +724,7 @@ _BEARER_RE = re.compile(
 #: Ruleset v22 — an ``sk-`` key split by an apostrophe (``sk-ab'…``, ``'sk-'…``, as a shell
 #: joins it): too short on either side for the value patterns. What follows must start with a
 #: letter or a digit and be no name of a secret with a value of its own, so that no flag or
-#: key is taken. v26: also over more apostrophes, as they stand or as a shell writes one
+#: key is taken. v27: also over more apostrophes, as they stand or as a shell writes one
 #: inside single quotes, and whatever follows the key (``…: rejected``).
 _APOSTROPHE = r"""(?:'(?:"'"')?)"""
 _NO_SECRET_NAME_HERE = (
@@ -1157,8 +1301,9 @@ def _mask_scheme_credentials(line: str) -> str:
 
 
 def redact_line(line: str) -> str:
-    """:func:`_redact_line_as_it_stands`, also over *line* as it is read (ruleset v25)."""
-    return mask_as_read(line, _redact_line_as_it_stands)
+    """:func:`_redact_line_as_it_stands`, also over *line* as it is read (ruleset v25), and the
+    password of an ``auth:`` pair (v27, :func:`_with_auth_pairs`)."""
+    return _with_auth_pairs(line, lambda text: mask_as_read(text, _redact_line_as_it_stands))
 
 
 def _redact_line_as_it_stands(line: str) -> str:
@@ -1243,6 +1388,13 @@ def _redact_line_by_the_rules(line: str) -> str:
 
 
 def mask_record_text(text: str, *, cut: bool = False) -> str:
+    """:func:`_mask_record_text`, and the password of an ``auth:`` pair (v27,
+    :func:`_with_auth_pairs`). *cut* says that *text* was cut off.
+    """
+    return _with_auth_pairs(text, lambda seen: _mask_record_text(seen, cut))
+
+
+def _mask_record_text(text: str, cut: bool) -> str:
     """*text* for a record that is kept for good, such as an audit log.
 
     It shows nothing that :func:`redact_line` masks, and masks more: every place a rule

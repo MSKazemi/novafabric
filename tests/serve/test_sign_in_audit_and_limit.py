@@ -148,6 +148,21 @@ def test_signing_in_again_with_the_same_token_records_no_sign_out(built: Built) 
     assert built.records("session.sign_out") == []
 
 
+def test_a_sign_in_and_out_say_when_their_record_was_lost(built: Built) -> None:
+    built.log.mkdir()  # nothing can be appended to a directory
+    client = built.client()
+    opened = built.bearer(client, TOKEN)
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["audit_recorded"] is False
+    closed = client.delete("/api/session", headers=page_headers(opened))
+    assert closed.status_code == 200, closed.text
+    assert closed.json() == {"ok": True, "audit_recorded": False}
+
+
+def test_a_recorded_sign_in_answer_has_no_audit_field(built: Built) -> None:
+    assert set(built.bearer(built.client(), TOKEN).json()) == {"expires_in", "page_key"}
+
+
 @pytest.mark.parametrize("method", ["link", "token"])
 def test_a_refused_sign_in_is_recorded_without_what_was_presented(
     built: Built, method: str

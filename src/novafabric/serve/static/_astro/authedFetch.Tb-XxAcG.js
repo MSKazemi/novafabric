@@ -1,0 +1,1 @@
+import{Jn as e,Wt as t,Xt as n,tn as r}from"./ui.BFvchMI2.js";async function i(i,a){let{token:o,base:s}=n();if(!o)throw new t(401,`no token configured — connect first`);let c=await fetch(`${s}${i}`,e(o,a));if(c.status===401)throw await r(o,s);return c}export{i as t};

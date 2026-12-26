@@ -3,8 +3,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useCapabilityState } from '../../lib/featureGate';
 import { HIDDEN_ADDRESS, holdsAddress, shownRef, shownText } from '../../lib/shownText';
-import { FAILURE_TEXT, runConsoleRead, type ReadOutcome } from '../dashboard/commands/consoleRead';
+import ConsoleReadError from '../dashboard/commands/ConsoleReadError';
+import { runConsoleRead, type ReadOutcome } from '../dashboard/commands/consoleRead';
+import EmptyState from '../ui/EmptyState';
+import FeatureUnavailable from '../ui/FeatureUnavailable';
+import PartNotice from '../ui/PartNotice';
 import Button from '../ui/primitives/Button';
+import { SkeletonRows } from '../ui/Skeleton';
 
 export const INTACT_MEANS = '“Intact” means a receipt re-checks offline. It does not mean the consent was valid in law.';
 
@@ -70,7 +75,6 @@ function readCheck(result: unknown, truncated: boolean): Checked | null {
 const receipts = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'receipt' : 'receipts'}`;
 
 function verdictLine(c: Checked, truncated: boolean): string {
-  if (c.status === 'empty') return 'This run has no consent records.';
   const withdrawn = c.withdrawn ? ` · ${c.withdrawn} withdrawn` : '';
   if (c.status === 'defective') {
     // A cut list holds only some of them.
@@ -102,15 +106,16 @@ export default function ConsentCheck({ runId }: { runId: string }) {
   if (served.state === 'pending') return null;
   if (served.state !== 'available') {
     return (
-      <p data-testid="consent-check-unavailable" className={muted}>
-        {FAILURE_TEXT.unavailable.title} {FAILURE_TEXT.unavailable.next}
-        {served.state === 'not-enabled' && (
-          <>
-            {' '}A server started with{' '}
-            <code className="font-mono text-[var(--color-text)]">nova serve --experimental --console-read</code> can run it.
-          </>
-        )}
-      </p>
+      <div data-testid="consent-check-unavailable">
+        <FeatureUnavailable
+          feature="Checking consent receipts"
+          reason={served.state === 'unknown'
+            ? 'The server has not said what it serves.'
+            : "This server does not serve the console's read operations."}
+          enable="nova serve --experimental --console-read"
+          cli="nova consent verify --capsule ‹capsule›"
+        />
+      </div>
     );
   }
 
@@ -143,9 +148,16 @@ export default function ConsentCheck({ runId }: { runId: string }) {
           experimental
         </span>
       </div>
-      <p role="status" className={`text-sm font-medium empty:sr-only ${colour}`}>
-        {checked ? verdictLine(checked, answer!.truncated) : ''}
-      </p>
+      <div role="status" className={`text-sm font-medium empty:sr-only ${colour}`}>
+        {checked && checked.status !== 'empty' && <p>{verdictLine(checked, answer!.truncated)}</p>}
+        {checked?.status === 'empty' && <EmptyState variant="inline" message="This run has no consent records." />}
+      </div>
+      {running && <SkeletonRows rows={1} />}
+      {answer?.truncated && (
+        <PartNotice testId="consent-check-part" shown="The server cut this list.">
+          It is not complete. Run nova consent verify in a terminal for all of it.
+        </PartNotice>
+      )}
       {checked && checked.bad.length > 0 && (
         <ul aria-label="Receipts that are not intact" className="text-xs font-mono text-[var(--color-text)] [overflow-wrap:anywhere]">
           {checked.bad.map((b, i) => <li key={i}>{b.index < 0 ? '' : `[${b.index}] `}{b.text}</li>)}
@@ -163,12 +175,7 @@ export default function ConsentCheck({ runId }: { runId: string }) {
           The server's answer cannot be read, so nothing is said about these receipts. Run nova consent verify in a terminal.
         </p>
       )}
-      {failure && (
-        <p role="alert" className="text-xs text-[var(--color-status-failure)] leading-relaxed">
-          {FAILURE_TEXT[failure.state].title} {FAILURE_TEXT[failure.state].next}
-          {failure.message && <span className="block text-[var(--color-text-muted)]">{shownText(failure.message)}</span>}
-        </p>
-      )}
+      {failure && <ConsoleReadError outcome={failure} what="the consent check" cli="nova consent verify" onRetry={run} />}
     </div>
   );
 }

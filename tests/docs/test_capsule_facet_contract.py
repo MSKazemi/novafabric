@@ -49,6 +49,9 @@ def _module_symbols(path: pathlib.Path) -> tuple[set[str], set[str]]:
 def _facet_modules() -> list[pathlib.Path]:
     found = []
     for path in sorted(SRC.rglob("*.py")):
+        # Parsing the whole tree costs every process that collects the suite memory.
+        if "FACET_NAME" not in path.read_text(encoding="utf-8", errors="replace"):
+            continue
         names, _ = _module_symbols(path)
         if "FACET_NAME" in names:
             found.append(path)

@@ -38,7 +38,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 |---|---:|---:|---:|---:|---:|
 | [Capture & replay](#capture--replay) | 27 | 9 | 13 | 5 | 2 |
 | [Inspect & compare](#inspect--compare) | 28 | 14 | 14 | 0 | 1 |
-| [Lineage & provenance](#lineage--provenance) | 46 | 28 | 17 | 1 | 4 |
+| [Lineage & provenance](#lineage--provenance) | 46 | 29 | 16 | 1 | 4 |
 | [Trust & evidence](#trust--evidence) | 43 | 19 | 21 | 3 | 3 |
 | [Evaluation & assurance](#evaluation--assurance) | 59 | 13 | 46 | 0 | 2 |
 | [Registry & promotion](#registry--promotion) | 35 | 16 | 19 | 0 | 12 |
@@ -47,7 +47,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | [Data governance & retention](#data-governance--retention) | 33 | 16 | 17 | 0 | 0 |
 | [Server & operations](#server--operations) | 40 | 12 | 15 | 13 | 0 |
 | [Setup & diagnostics](#setup--diagnostics) | 5 | 3 | 0 | 2 | 0 |
-| **All** | 398 | 185 | 189 | 24 | 24 |
+| **All** | 398 | 186 | 188 | 24 | 24 |
 
 ## Capture & replay
 
@@ -166,7 +166,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova provenance bind` | Bind discoverable C2PA manifests to captured media hashes. | experimental | builder only | — | — |
 | `nova provenance output` | Print the per-artifact output-media receipts and their cross-link. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova provenance show` | Print the `media_provenance` facet a capsule already carries. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova provenance verify` | Report `active_manifest_ok` / `hard_binding_ok` / `cert_chain_ok` per entry. | experimental | builder only | — | — |
+| `nova provenance verify` | Report `active_manifest_ok` / `hard_binding_ok` / `cert_chain_ok` per entry. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova provenance watermark show` | Print recorded watermark-presence claims. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova model chain show` | Print the checkpoint ancestry recorded in a capsule, hop by hop. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova model chain verify` | Walk a capsule's checkpoint ancestry and check its recorded head. | experimental | builder only | — | — |
@@ -184,6 +184,8 @@ On such a server the Commands tab can run those commands, also the ones marked
 **Limited:** `nova provenance output` — The Evidence tab lists the output receipts of the stored media provenance record of a run by its id. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent.
 
 **Limited:** `nova provenance show` — The Evidence tab shows the stored media provenance record of a run by its id: each bound manifest with its stored checks. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent.
+
+**Limited:** `nova provenance verify` — The Evidence tab compares the media bindings of one run again, by its id, when a person asks, on a server started with --console-read (experimental); without it the tab says so and shows the command to copy. It does not take a path or --manifest, so a manifest that is not in the capsule is not found, and it has no --strict. The certificate chain is not checked, as in the command. A list that the server cuts is not counted.
 
 **Limited:** `nova provenance watermark show` — The Evidence tab shows the watermark claims stored in a run, by its id. It cannot read claims from manifests (`--bind`) or write them (`--write`). The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record, while the command refuses a capsule whose seal cannot be read. An entry that does not fit the record shape is left out and counted; the command prints a block with such an entry as absent.
 
@@ -588,7 +590,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 
 - **Capture & replay:** `session add`, `session export`, `session import`, `session new`, `session reindex`, `session replay`, `session verify-bundle`, `capture-ui show`, `capture-ui verify`, `media list`, `collector rebuild`, `replay-equivalence check`, `replay-equivalence regime`
 - **Inspect & compare:** `view run`, `trend`, `insights`, `cost estimate`, `cost rollup`, `pricing add`, `pricing show`, `energy attest`, `energy probe`, `energy verify`, `toolschema conformance`, `toolschema deprecations`, `toolschema impact`, `toolschema track`
-- **Lineage & provenance:** `lineage export-graph`, `lineage metrics`, `lineage root-cause`, `lineage-store migrate`, `graph agent`, `memory lineage`, `memory trace`, `memstore access ledger`, `memstore derive`, `memstore provenance`, `kg build`, `kg build-provenance`, `provenance bind`, `provenance verify`, `model chain verify`, `dataset provenance-card`, `export-rocrate-science`
+- **Lineage & provenance:** `lineage export-graph`, `lineage metrics`, `lineage root-cause`, `lineage-store migrate`, `graph agent`, `memory lineage`, `memory trace`, `memstore access ledger`, `memstore derive`, `memstore provenance`, `kg build`, `kg build-provenance`, `provenance bind`, `model chain verify`, `dataset provenance-card`, `export-rocrate-science`
 - **Trust & evidence:** `seal approve`, `seal propose`, `verify-envelope`, `merkle-tree`, `evidence attest-replay`, `evidence bind-custody`, `evidence check-admissibility`, `evidence export-selection`, `evidence runai import`, `evidence runai verify`, `evidence sample-index`, `evidence verify-sample`, `export`, `export-blob`, `import`, `trust-path verify`, `ledger anchor`, `ledger status`, `mcp card show`, `mcp card validate`, `mcp conformance`
 - **Evaluation & assurance:** `eval card new`, `eval card register`, `eval card sign`, `eval contamination-check`, `eval cost`, `eval dataset-version verify`, `eval evidence-gate`, `eval export-inspect`, `eval import-inspect`, `eval inter-rater`, `eval offline`, `eval score add`, `eval score config add`, `eval suite-chain verify`, `experiment compare`, `experiment list`, `experiment run`, `experiment show`, `annotate confirm`, `annotate next`, `annotate queue add`, `annotate queue create`, `annotate queue list`, `annotate queue populate`, `annotate queue show`, `annotate skip`, `annotate submit`, `comment add`, `comment list`, `comment thread`, `assure-case`, `assure-coverage`, `assure-baseline pin`, `assure-baseline verify`, `assure-run check`, `assure-run record`, `assure-impact report`, `assure-alarm check`, `assure-canary record`, `drift collect`, `drift detect`, `drift fingerprint`, `drift root-cause`, `drift silent-failure`, `safety-case export`, `safety-case verify`
 - **Registry & promotion:** `promote approve`, `promote keygen`, `promote propose`, `prompt compose`, `prompt diff`, `prompt get`, `prompt history`, `prompt list`, `prompt promote`, `prompt register`, `prompt tree`, `label approve-move`, `label get`, `label history`, `label list`, `label propose-move`, `label protect`, `label set`, `label status`

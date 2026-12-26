@@ -11,6 +11,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { mockApi, gotoDashboard, tabButton } from './fixtures/dashboard';
 import { keepPictures } from './fixtures/pictures';
+import { MAIN_VIEWS, openMainView, THEMES as MAIN_THEMES } from './fixtures/main-views';
 import { capsuleRoutes, WIDE_VIEWS, WIDE_VIEW_ROUTES } from './fixtures/wide-views';
 import { DOCTOR_MISSING_EXTRA, OTLP_INSTALL, VIEWS, VIEW_ROUTES } from './fixtures/views';
 
@@ -164,7 +165,7 @@ for (const width of [390, 640] as const) {
       const badge = await boxOf(page.getByText('ADR-0054', { exact: true }).first());
       const apart = badge.y >= title.y + title.height || badge.x >= title.x + title.width;
       expect(apart, 'badge beside or below the title').toBe(true);
-      const field = await boxOf(page.getByRole('textbox', { name: 'Deployment ID' }).first());
+      const field = await boxOf(page.getByRole('combobox', { name: 'Deployment ID' }).first());
       expect(field.x + field.width).toBeLessThanOrEqual(width);
     });
 
@@ -386,6 +387,26 @@ test('forced colors: the support handoff keeps visible control borders (#312)', 
   await page.waitForLoadState('networkidle');
   expect(await seriousViolations(page)).toEqual([]);
 });
+
+// High contrast. In forced colors the browser paints the system's palette, except where the page
+// keeps its own colours (SVG paint, `forced-color-adjust`): there a text can end up unreadable.
+// A picture of each view is kept with the results, for what axe cannot measure.
+for (const theme of MAIN_THEMES) {
+  for (const view of MAIN_VIEWS.filter((v) => !v.shellOnly)) {
+    test(`forced colors, ${theme}: the text of ${view.name} keeps its contrast`, async ({ page }, info) => {
+      await page.emulateMedia({ forcedColors: 'active' });
+      for (const width of [390, 1440]) {
+        await openMainView(page, view, width, theme);
+        await page.screenshot({ path: info.outputPath(`${view.name}-${width}-${theme}.png`) });
+        const { violations, incomplete } = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+        // Text in exactly the colour of its background is listed as "incomplete", not as a violation.
+        const unseen = incomplete.flatMap((r) => r.nodes.filter((n) => n.any.some((c) => c.data?.messageKey === 'equalRatio')));
+        const failed = [...violations.flatMap((v) => v.nodes), ...unseen];
+        expect(failed.map((n) => `${n.target.join(' ')} -- ${n.failureSummary}`), `${width}px`).toEqual([]);
+      }
+    });
+  }
+}
 
 /**
  * The one sign of "selected" (global.css), as a browser draws it: a bar on every control whose ARIA

@@ -86,6 +86,7 @@ class _Case:
         self_signed: bool = False,
         payload_type: str = APPROVAL_PAYLOAD_TYPE,
         store_file: bool = True,
+        first_in_payload: str = "",
         **predicate: Any,
     ) -> Path:
         """What ``nova seal approve`` stores (or the bare envelope), signed by a new key."""
@@ -102,7 +103,8 @@ class _Case:
             "timestamp": "2026-06-10T12:00:00+00:00",
             **predicate,
         }
-        signed = sign_promote_envelope(json.dumps(body).encode(), payload_type, key, cert)
+        text = "{" + first_in_payload + json.dumps(body)[1:]
+        signed = sign_promote_envelope(text.encode(), payload_type, key, cert)
         path = self.root / name
         if store_file:
             doc = {"envelope": signed.decode(), "approval_uuid": "u-1"}
@@ -214,6 +216,44 @@ def _text(case: _Case, content: str) -> Path:
     path = case.root / "approval.json"
     path.write_text(content)
     return path
+
+
+def _first(path: Path, member: str) -> Path:
+    """The file at *path* with *member* put first in its outer object."""
+    path.write_text("{" + member + path.read_text()[1:])
+    return path
+
+
+def _first_in_the_stored_envelope(path: Path, member: str) -> Path:
+    doc = json.loads(path.read_text())
+    doc["envelope"] = "{" + member + doc["envelope"][1:]
+    path.write_text(json.dumps(doc))
+    return path
+
+
+_PAYLOAD_AGAIN = '"payload": "shown instead", '
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda c: _first(c.approval(), '"envelope": "shown instead", '),
+        lambda c: _first(c.approval(store_file=False), _PAYLOAD_AGAIN),
+        lambda c: _first_in_the_stored_envelope(c.approval(), _PAYLOAD_AGAIN),
+        lambda c: c.approval(first_in_payload='"decision": "rejected", '),
+    ],
+    ids=["store-file", "bare-envelope", "stored-envelope", "signed-text"],
+)
+def test_an_approval_that_repeats_a_key_is_refused(
+    case: _Case, monkeypatch: pytest.MonkeyPatch, make: Any
+) -> None:
+    monkeypatch.setenv(PROMOTE_CA_BUNDLE_ENV, str(case.ca_bundle))
+
+    result = case.hand_over(make(case))
+
+    assert result.exit_code == 1, result.output
+    assert "a key is repeated" in " ".join(result.output.split())
+    assert not case.out.exists()
 
 
 @pytest.mark.parametrize(

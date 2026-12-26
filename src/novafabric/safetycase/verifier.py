@@ -42,10 +42,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from dataclasses import dataclass, field
-from pathlib import Path
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path, PurePosixPath
 
-from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
+from novafabric._capped_list import CappedList
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    CapsuleFileTooLargeError,
+    open_capsule_file,
+    read_capsule_file,
+)
 from novafabric.capsule.ulid_util import is_valid_ulid
 from novafabric.safetycase.compiler import (
     _STATE_STRENGTH,
@@ -69,6 +76,13 @@ from novafabric.safetycase.templates import (
 
 _OPERATION = "nova safety-case verify"
 _CHUNK = 1 << 20
+#: The most of an id, a path or a reason that a failure message quotes. A case file can
+#: name one long text from many places, and each place makes a message.
+_MAX_QUOTED = 256
+
+
+def _shown(text: str) -> str:
+    return text if len(text) <= _MAX_QUOTED else f"{text[:_MAX_QUOTED]}…"
 
 
 @dataclass
@@ -83,6 +97,8 @@ class Verdict:
     #: Replay claims stored SUPPORTED that their attestation no longer backs (the case is
     #: intact but was compiled under an older rule; rebuild it).
     stale_failures: list[str] = field(default_factory=list)
+    #: Evidence that names nothing in the capsule, so no artifact of it was re-hashed.
+    unchecked_artifacts: int = 0
 
     @property
     def intact(self) -> bool:
@@ -99,13 +115,21 @@ class Verdict:
         return self.intact and not self.stale_failures
 
     def summary(self) -> str:
+        unchecked = (
+            f"; {self.unchecked_artifacts} artifact(s) not checked (not in the capsule)"
+            if self.unchecked_artifacts
+            else ""
+        )
         if self.ok:
+            if unchecked:
+                return f"safety case OK: case_hash matches, I1 holds{unchecked}"
             return "safety case OK: artifacts verified, case_hash matches, I1 holds"
         if self.intact:
             return (
                 "safety case STALE: it is intact, but "
                 + "; ".join(self.stale_failures)
                 + " — rebuild it with `nova safety-case build`"
+                + unchecked
             )
         parts: list[str] = []
         if not self.case_hash_ok:
@@ -121,38 +145,74 @@ class Verdict:
             parts.append("subject mismatch: " + "; ".join(self.subject_failures))
         if self.stale_failures:
             parts.append("stale replay claim(s): " + "; ".join(self.stale_failures))
-        return "safety case FAILED: " + " | ".join(parts)
+        return "safety case FAILED: " + " | ".join(parts) + unchecked
 
 
-def verify_safety_case(case: SafetyCase, capsule_dir: Path) -> Verdict:
-    """Re-verify a compiled safety case against its capsule."""
-    verdict = Verdict()
+def verify_safety_case(
+    case: SafetyCase,
+    capsule_dir: Path,
+    *,
+    check: Callable[[], None] | None = None,
+    name_errors: bool = True,
+    max_attestation_bytes: int | None = None,
+    max_failures: int | None = None,
+) -> Verdict:
+    """Re-verify a compiled safety case against its capsule.
+
+    Each artifact is hashed once, and each attestation judged once for each replay scope,
+    however many nodes name it.
+    *check* is called in every loop and may raise to stop. With ``name_errors=False`` a
+    failure says what was refused and leaves out the error's own text, which can hold a
+    path of this host. Each list of failures keeps at most *max_failures* (at least 1);
+    a message quotes at most the first 256 characters of an id or a path.
+
+    Raises:
+        CapsuleFileTooLargeError: an attestation is over *max_attestation_bytes*.
+    """
+    verdict = Verdict(
+        artifact_failures=CappedList(max_failures), i1_failures=CappedList(max_failures)
+    )
+    look = check or (lambda: None)
+
+    def why(exc: Exception) -> str:
+        return f": {exc}" if name_errors else ""
+
+    hashes: dict[str, str] = {}
 
     # 1. recompute case_hash over the canonical body
     verdict.case_hash_ok = case.case_hash == case.compute_case_hash()
 
     # 2. re-hash each in-bundle evidence artifact
     for node in case.nodes:
+        look()
         if not isinstance(node, Evidence):
             continue
         ref = node.artifact_ref
         if ref.path_in_bundle is None:
-            continue  # external artifact — not in the bundle to re-hash
+            verdict.unchecked_artifacts += 1  # external: not in the bundle to re-hash
+            continue
+        # One name for "a", "./a" and "a//", so one file is hashed once.
+        member = PurePosixPath(ref.path_in_bundle).as_posix()
         try:
-            actual = _hash_capsule_file(capsule_dir, ref.path_in_bundle)
+            actual = hashes.get(member)
+            if actual is None:
+                actual = hashes[member] = _hash_capsule_file(capsule_dir, member, look)
         except FileNotFoundError:
             verdict.artifact_failures.append(
-                f"{node.id}: missing artifact {ref.path_in_bundle}"
+                f"{_shown(node.id)}: missing artifact {_shown(ref.path_in_bundle)}"
             )
             continue
         except (ValueError, CapsuleEntryError, OSError) as exc:
+            if check is not None and isinstance(exc, TimeoutError):
+                raise  # an OSError, but the caller's deadline and not a refused path
             verdict.artifact_failures.append(
-                f"{node.id}: artifact path {ref.path_in_bundle!r} refused: {exc}"
+                f"{_shown(node.id)}: artifact path {_shown(ref.path_in_bundle)!r} "
+                f"refused{why(exc)}"
             )
             continue
         if actual != ref.sha256:
             verdict.artifact_failures.append(
-                f"{node.id}: digest mismatch for {ref.path_in_bundle}"
+                f"{_shown(node.id)}: digest mismatch for {_shown(ref.path_in_bundle)}"
             )
 
     # 3. invariant I1 — no naked claims, and every reference resolves
@@ -171,18 +231,26 @@ def verify_safety_case(case: SafetyCase, capsule_dir: Path) -> Verdict:
     try:
         specs = {c.id: c for c in iter_claims(load_template(case.template_id))}
     except TemplateError as exc:
-        verdict.i1_failures.append(f"claim tree cannot be checked: {exc}")
+        verdict.i1_failures.append(f"claim tree cannot be checked{why(exc)}")
     if case.top_claim_id not in claim_states:
-        verdict.i1_failures.append(f"top_claim_id {case.top_claim_id!r} names no claim")
+        verdict.i1_failures.append(
+            f"top_claim_id {_shown(case.top_claim_id)!r} names no claim"
+        )
     for node in case.nodes:
+        look()
         if not isinstance(node, Claim):
             continue
+        name = _shown(node.id)
         for ref_id in node.evidence_ids:
+            look()
             if ref_id not in evidence_ids:
-                verdict.i1_failures.append(f"{node.id}: evidence {ref_id!r} does not exist")
+                verdict.i1_failures.append(
+                    f"{name}: evidence {_shown(ref_id)!r} does not exist"
+                )
         for ref_id in node.children:
+            look()
             if ref_id not in structural_ids:
-                verdict.i1_failures.append(f"{node.id}: child {ref_id!r} does not exist")
+                verdict.i1_failures.append(f"{name}: child {_shown(ref_id)!r} does not exist")
         supported_states = {
             BackingState.SUPPORTED,
             BackingState.CONTESTED,
@@ -202,49 +270,65 @@ def verify_safety_case(case: SafetyCase, capsule_dir: Path) -> Verdict:
         support = listed or (argued and present)
         if argued or present:
             verdict.i1_failures.extend(
-                f"{node.id}: child claim {c!r} of the template is not in the case"
+                f"{name}: child claim {c!r} of the template is not in the case"
                 for c in expected
                 if c not in claim_states
             )
         child_states = [claim_states[c] for c in {*listed, *expected} if c in claim_states]
         if node.backing_state in supported_states and not (support or node.evidence_ids):
             verdict.i1_failures.append(
-                f"{node.id}: {node.backing_state.value} claim with no child claim "
+                f"{name}: {node.backing_state.value} claim with no child claim "
                 "and no evidence (naked claim)"
             )
         if child_states:
             weakest = min(child_states, key=lambda s: _STATE_STRENGTH[s])
             if _STATE_STRENGTH[node.backing_state] > _STATE_STRENGTH[weakest]:
                 verdict.i1_failures.append(
-                    f"{node.id}: {node.backing_state.value} is stronger than its "
+                    f"{name}: {node.backing_state.value} is stronger than its "
                     f"weakest child claim ({weakest.value})"
                 )
     verdict.i1_ok = not verdict.i1_failures
 
     # 4. the case describes this capsule
-    verdict.subject_failures = _subject_failures(case, capsule_dir)
+    verdict.subject_failures = _subject_failures(case, capsule_dir, name_errors)
 
     # 5. replay claims still backed by their attestation
-    verdict.stale_failures = _stale_replay_claims(case, capsule_dir, specs)
+    verdict.stale_failures = _stale_replay_claims(
+        case, capsule_dir, specs, look, max_attestation_bytes, max_failures
+    )
 
+    # Plain lists again: ``dataclasses.asdict`` rebuilds a list by its own type.
+    verdict.artifact_failures = list(verdict.artifact_failures)
+    verdict.i1_failures = list(verdict.i1_failures)
+    verdict.stale_failures = list(verdict.stale_failures)
     return verdict
 
 
 def _stale_replay_claims(
-    case: SafetyCase, capsule_dir: Path, specs: dict[str, ClaimSpec]
+    case: SafetyCase,
+    capsule_dir: Path,
+    specs: dict[str, ClaimSpec],
+    check: Callable[[], None],
+    max_bytes: int | None,
+    most: int | None,
 ) -> list[str]:
     """Claims stored SUPPORTED on a replay attestation that the file does not back now."""
     evidence = {n.id: n for n in case.nodes if isinstance(n, Evidence)}
     try:
         manifest = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
-    except (FileNotFoundError, ValueError, CapsuleEntryError, OSError):
+    except FileNotFoundError:
+        manifest = b""  # the subject check takes this for an empty manifest: judged below
+    except (ValueError, CapsuleEntryError, OSError):
         return []  # the subject check reports it
     current = hashlib.sha256(manifest).hexdigest()
-    stale: list[str] = []
+    stale: CappedList[str] = CappedList(most)
+    # Only the judgement is kept: a predicate can be as large as its file.
+    judged: dict[tuple[str, str], tuple[BackingState, str]] = {}
     for claim in case.nodes:
         if not isinstance(claim, Claim) or claim.backing_state is not BackingState.SUPPORTED:
             continue
         for ev_id in claim.evidence_ids:
+            check()
             ev = evidence.get(ev_id)
             if (
                 ev is None
@@ -254,47 +338,73 @@ def _stale_replay_claims(
                 continue
             spec = specs.get(claim.id)
             scope = spec.binding_spec.replay_scope if spec and spec.binding_spec else "equivalence"
-            predicate = _attestation_predicate(capsule_dir, ev.artifact_ref.path_in_bundle)
-            if predicate is None:
-                continue  # unreadable: the artifact check reports it
-            state, _, reason = judge_replay_predicate(predicate, scope, current)
+            member = PurePosixPath(ev.artifact_ref.path_in_bundle).as_posix()
+            if not manifest.strip():  # nothing for an attestation to be bound to
+                state = BackingState.UNKNOWN
+                why = "there is no capsule.yaml to judge its replay attestation against"
+            else:
+                if (member, scope) not in judged:
+                    judged[member, scope] = _judge_attestation(
+                        capsule_dir, member, scope, current, max_bytes
+                    )
+                state, why = judged[member, scope]
             if _STATE_STRENGTH[state] < _STATE_STRENGTH[claim.backing_state]:
-                why = (reason or "the replay attestation does not back it").rstrip(".")
                 stale.append(
-                    f"{claim.id} is stored SUPPORTED but {why[:1].lower()}{why[1:]} "
+                    f"{_shown(claim.id)} is stored SUPPORTED but "
+                    f"{why[:1].lower()}{why[1:]} "
                     f"(now {state.value})"
                 )
     return stale
 
 
-def _attestation_predicate(capsule_dir: Path, rel: str) -> dict[str, object] | None:
+def _judge_attestation(
+    capsule_dir: Path, rel: str, scope: str, current: str, max_bytes: int | None
+) -> tuple[BackingState, str]:
+    """What the attestation at *rel* backs for a claim of *scope*, and why not more."""
+    predicate = _attestation_predicate(capsule_dir, rel, max_bytes)
+    if predicate is None:
+        return BackingState.UNKNOWN, "its replay attestation cannot be read as an attestation"
+    state, _, reason = judge_replay_predicate(predicate, scope, current)
+    return state, _shown((reason or "the replay attestation does not back it").rstrip("."))
+
+
+def _attestation_predicate(
+    capsule_dir: Path, rel: str, max_bytes: int | None = None
+) -> dict[str, object] | None:
     """The predicate of the DSSE-wrapped re-performance statement at *rel*, unverified."""
     try:
-        envelope = json.loads(read_capsule_file(capsule_dir, rel, operation=_OPERATION))
+        envelope = json.loads(
+            read_capsule_file(capsule_dir, rel, operation=_OPERATION, max_bytes=max_bytes)
+        )
         statement = json.loads(base64.b64decode(envelope["payload"]))
         predicate = statement["predicate"]
-    except (ValueError, KeyError, TypeError, CapsuleEntryError, OSError):
+    except CapsuleFileTooLargeError:
+        raise  # skipped, the claim would pass as if its attestation still backed it
+    except (ValueError, KeyError, TypeError, RecursionError, CapsuleEntryError, OSError):
         return None
     return predicate if isinstance(predicate, dict) else None
 
 
-def _hash_capsule_file(capsule_dir: Path, rel: str) -> str:
+def _hash_capsule_file(
+    capsule_dir: Path, rel: str, check: Callable[[], None] = lambda: None
+) -> str:
     """``sha256:<hex>`` of capsule file *rel*, read no-follow and in bounded chunks."""
     digest = hashlib.sha256()
     with open_capsule_file(capsule_dir, rel, operation=_OPERATION) as handle:
         for chunk in iter(lambda: handle.read(_CHUNK), b""):
+            check()
             digest.update(chunk)
     return "sha256:" + digest.hexdigest()
 
 
-def _subject_failures(case: SafetyCase, capsule_dir: Path) -> list[str]:
+def _subject_failures(case: SafetyCase, capsule_dir: Path, name_errors: bool) -> list[str]:
     failures: list[str] = []
     try:
         manifest = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
     except FileNotFoundError:
         manifest = b""  # the compiler hashes an absent manifest as empty, too
     except (ValueError, CapsuleEntryError, OSError) as exc:
-        return [f"capsule.yaml not read: {exc}"]
+        return [f"capsule.yaml not read: {exc}" if name_errors else "capsule.yaml not read"]
     current = "sha256:" + hashlib.sha256(manifest).hexdigest()
     if case.subject.capsule_hash != current:
         failures.append(
@@ -325,6 +435,17 @@ def verify_exit_code(verdict: Verdict) -> int:
     if verdict.subject_failures:
         return 6
     return 7
+
+
+def verification_record(verdict: Verdict) -> dict[str, object]:
+    """*verdict* as ``nova safety-case verify --json`` prints it."""
+    return {
+        "ok": verdict.ok,
+        "intact": verdict.intact,
+        "exit_code": verify_exit_code(verdict),
+        "summary": verdict.summary(),
+        **asdict(verdict),
+    }
 
 
 STALE_NOTE = (

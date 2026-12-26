@@ -42,7 +42,7 @@ describe('Seal tab capsule verify', () => {
     vi.spyOn(api, 'capsuleVerify').mockResolvedValue(NO_LOG_PROOF);
     const user = userEvent.setup();
     render(<CapsuleVerifyPanel runIds={[]} />);
-    await user.type(screen.getByRole('textbox', { name: 'Run ID' }), '01KRK8');
+    await user.type(screen.getByRole('combobox', { name: 'Run ID' }), '01KRK8');
     await user.click(screen.getByRole('button', { name: 'Verify capsule' }));
     await screen.findByTestId('capsule-check-log-inclusion');
   }
@@ -87,7 +87,7 @@ describe('an unseal record that cannot be used', () => {
     vi.spyOn(api, 'capsuleVerify').mockResolvedValue(UNUSABLE);
     const user = userEvent.setup();
     render(<CapsuleVerifyPanel runIds={[]} />);
-    await user.type(screen.getByRole('textbox', { name: 'Run ID' }), '01KRK8');
+    await user.type(screen.getByRole('combobox', { name: 'Run ID' }), '01KRK8');
     await user.click(screen.getByRole('button', { name: 'Verify capsule' }));
     expect(await screen.findByText(new RegExp(NOT_CHECKED))).toHaveTextContent(UNUSABLE.message!);
     expect(document.body.textContent).not.toContain('Not sealed');
@@ -121,7 +121,7 @@ describe('a seal the log holds and the capsule no longer has', () => {
     vi.spyOn(api, 'capsuleVerify').mockResolvedValue(GONE);
     const user = userEvent.setup();
     render(<CapsuleVerifyPanel runIds={[]} />);
-    await user.type(screen.getByRole('textbox', { name: 'Run ID' }), '01KRK8');
+    await user.type(screen.getByRole('combobox', { name: 'Run ID' }), '01KRK8');
     await user.click(screen.getByRole('button', { name: 'Verify capsule' }));
     expect(await screen.findByText(new RegExp(SAID))).toHaveTextContent(GONE.message!);
     expect(document.body.textContent).not.toContain('Not sealed');

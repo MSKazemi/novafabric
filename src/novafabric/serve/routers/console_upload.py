@@ -13,14 +13,17 @@
 # limitations under the License.
 """One route for each operation of :mod:`novafabric.serve.console_upload` (experimental).
 
-The body is a JSON object with the parameters; each file is the base64 of its bytes.
+The body is a JSON object with the parameters; each file is the base64 of its bytes. A
+``run_id`` is resolved as every run route resolves one, and a refusal of the resolver is
+answered in a fixed sentence.
 Nothing else is taken: no multipart, no archive, no ``Content-Encoding``, and no
 temporary file is made. The body is read, after authentication, up to the route's cap and
 within :data:`MAX_READ_SECONDS`, before anything is held for the audit log or a check.
 
 A refusal is a fixed sentence: it names parameters, never a value of the request, and no
 exception text is answered or logged. Each call leaves one record in the dashboard audit
-log with the operation, the actor, the size and SHA-256 of each file and the outcome; a
+log with the operation, the actor, the run id if one is given, the size and SHA-256 of
+each file and the outcome; a
 log that cannot be written is answered 503 before anything is checked.
 
 :data:`MAX_UPLOADS_IN_PROGRESS` checks run at a time, apart from the console reads, and
@@ -37,6 +40,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -46,8 +50,20 @@ from starlette.requests import ClientDisconnect
 
 from novafabric.serve.authz import required_scope
 from novafabric.serve.body_limits import read_body_capped
-from novafabric.serve.console_read import MAX_RESPONSE_BYTES, ReadTooLargeError, ReadUnusableError
-from novafabric.serve.console_upload import UPLOAD_OPERATIONS, UploadOperation, strict_json
+from novafabric.serve.console_read import (
+    MAX_RESPONSE_BYTES,
+    ReadNotFoundError,
+    ReadStores,
+    ReadTooLargeError,
+    ReadUnusableError,
+    _run_directory,
+)
+from novafabric.serve.console_upload import (
+    UPLOAD_OPERATIONS,
+    BoundRun,
+    UploadOperation,
+    strict_json,
+)
 from novafabric.serve.diff_slots import DiffSlots
 from novafabric.serve.documented_refusals import documented_refusals
 from novafabric.serve.routers.console_read import ConsoleReadResponse
@@ -58,6 +74,14 @@ MAX_UPLOADS_IN_PROGRESS: Final = 2
 #: How long a request body may take to arrive, in seconds.
 MAX_READ_SECONDS: Final = 10.0
 _ACTION: Final = "console_upload_check"
+#: What is said for each refusal of the run resolver, whose own text can quote the request
+#: or name what the run holds.
+_RUN_REFUSALS: Final = {
+    400: "the run id cannot be used",
+    403: "this run holds a link or a special file and is not read",
+    404: "this server has no run with this id",
+    409: "the run changed while it was read; try again",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -142,8 +166,29 @@ def _received(
     return params, files
 
 
+def _bound_run(
+    op: UploadOperation, params: BaseModel, stores: ReadStores, deadline: float
+) -> BoundRun | None:
+    """The run *params* names, or ``None`` when it names none."""
+    run_id: str | None = getattr(params, "run_id", None)
+    if run_id is None:
+        return None
+    try:
+        directory = _run_directory(stores, run_id)
+    except ReadNotFoundError:
+        raise _refusal(404, op, "this server has no capsule directory") from None
+    except HTTPException as exc:
+        why = _RUN_REFUSALS.get(exc.status_code, "the run cannot be read")
+        raise _refusal(exc.status_code, op, why) from None
+    return BoundRun(directory, replace(stores, deadline=deadline))
+
+
 def _answer(
-    op: UploadOperation, params: BaseModel, files: Mapping[str, bytes], deadline: float
+    op: UploadOperation,
+    params: BaseModel,
+    files: Mapping[str, bytes],
+    deadline: float,
+    stores: ReadStores,
 ) -> bytes:
     """The body of the answer. Blocking."""
     others = params.model_dump_json(exclude=set(op.files))
@@ -152,7 +197,8 @@ def _answer(
     check = _deadline_check(deadline)
     try:
         check()
-        found = op.run(files, params, check)
+        bound = [_bound_run(op, params, stores, deadline)] if op.stores else []
+        found = op.run(files, params, check, *bound)
         body = json.dumps(
             {
                 "operation": op.id,
@@ -162,7 +208,7 @@ def _answer(
             },
             allow_nan=False,
         ).encode("ascii")
-    except TimeoutError:
+    except (HTTPException, TimeoutError):
         raise
     except ReadTooLargeError as exc:  # its sentence is ours
         raise _refusal(413, op, str(exc)) from None
@@ -212,7 +258,9 @@ def _body_reader(op: UploadOperation) -> Callable[[Request], Awaitable[None]]:
     return read
 
 
-def _endpoint(op: UploadOperation, slots: DiffSlots) -> Callable[..., Awaitable[Response]]:
+def _endpoint(
+    op: UploadOperation, slots: DiffSlots, stores: ReadStores
+) -> Callable[..., Awaitable[Response]]:
     async def endpoint(request: Request) -> Response:
         # Read before a place is taken: a slow sender holds none.
         body: bytes | HTTPException = request.state.upload_body
@@ -234,7 +282,9 @@ def _endpoint(op: UploadOperation, slots: DiffSlots) -> Callable[..., Awaitable[
                 name: {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
                 for name, raw in files.items()
             }
-            return await asyncio.to_thread(_answer, op, params, files, deadline)
+            if (run_id := getattr(params, "run_id", None)) is not None:
+                record["run_id"] = run_id
+            return await asyncio.to_thread(_answer, op, params, files, deadline, stores)
 
         try:
             async with asyncio.timeout(op.timeout_seconds):
@@ -270,8 +320,10 @@ def build_console_upload_router(
     verify_token: Callable[..., Any],
     *,
     record_call: Callable[..., Callable[..., Any]],
+    stores: ReadStores,
 ) -> APIRouter:
-    """The router for every upload operation; *record_call* writes its audit records.
+    """The router for every upload operation; *record_call* writes its audit records, and
+    a run that a request names is looked up in *stores*.
 
     Raises:
         RuntimeError: an operation's scope is not the one ``ROUTE_SCOPES`` enforces.
@@ -283,7 +335,7 @@ def build_console_upload_router(
             raise RuntimeError(f"ROUTE_SCOPES and upload operation {op.id!r} disagree")
         router.add_api_route(
             op.path,
-            record_call(_ACTION, _record_of(op))(_endpoint(op, slots)),
+            record_call(_ACTION, _record_of(op))(_endpoint(op, slots, stores)),
             methods=["POST"],
             operation_id="dashboardConsoleRead"
             + "".join(part.capitalize() for part in op.slug.split("-")),
@@ -298,6 +350,14 @@ def build_console_upload_router(
                 200: {"model": ConsoleReadResponse},
                 **documented_refusals(401, 403, 413, 422),
                 400: _described("The sender left before the body ended."),
+                **(
+                    {
+                        404: _described("This server has no run with this id."),
+                        409: _described("The run changed while it was read."),
+                    }
+                    if op.stores
+                    else {}
+                ),
                 408: _described("The body did not arrive in time."),
                 415: _described("The body is not plain `application/json`."),
                 429: _described("Too many upload checks are in progress."),

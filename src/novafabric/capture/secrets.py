@@ -28,6 +28,11 @@ from novafabric.capture._control_sequences import (
     strip_sequences,
     views,
 )
+from novafabric.capture._redaction_limit import (
+    StagedRedaction,
+    UnreadableFolderError,
+    checkpoint,
+)
 from novafabric.capture._shell_words import (
     BACKTICKS,
     BRACED,
@@ -973,6 +978,9 @@ _SCAN_TARGETS = [
     ("evaluator_events.jsonl", "evaluator-events"),
     ("reranker_events.jsonl", "reranker-events"),
     ("vector_retrievals.jsonl", "vector-retrievals"),
+    # A tool name, a reason or an argument summary can hold a secret. The generic
+    # kind, so the secret-redaction schema's closed enum is unchanged.
+    ("tool-permission-events.jsonl", "capsule-file"),
 ]
 
 # Public alias: the structured streams. The ADR-0135 masking pipeline walks these
@@ -1249,13 +1257,30 @@ def _redact_strings(
     return value, 0
 
 
-def iter_artifact_targets(capsule_dir: Path) -> Iterator[tuple[Path, str, str]]:
+def _is_regular_file(path: Path) -> bool:
+    """Whether *path* is a regular file; a link to one is not.
+
+    Raises OSError when that cannot be told (its folder cannot be searched):
+    ``Path.is_file`` answers False to that from Python 3.14.
+    """
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def iter_artifact_targets(
+    capsule_dir: Path, unreadable: Callable[[Path], object] | None = None
+) -> Iterator[tuple[Path, str, str]]:
     """``(path, ref, kind)`` for every ADR-0009 artifact target present in a capsule.
 
     The fixed files of :data:`ARTIFACT_SCAN_TARGETS`, then every regular file under
     :data:`ARTIFACT_SCAN_DIRS`, sorted. Symlinks are never followed or yielded. One
     enumeration shared by the built-in scanner and the ADR-0135 masking pipeline, so
     the two cannot walk different sets.
+
+    *unreadable* is told of each folder that cannot be listed or searched. Without it
+    such a folder is passed over, or its files raise.
     """
     for filename, kind in ARTIFACT_SCAN_TARGETS:
         path = capsule_dir / filename
@@ -1266,12 +1291,21 @@ def iter_artifact_targets(capsule_dir: Path) -> Iterator[tuple[Path, str, str]]:
         if not root.is_dir() or root.is_symlink():
             continue
         found: list[Path] = []
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        def _not_listed(exc: OSError, root: Path = root) -> None:
+            if unreadable is not None:
+                unreadable(Path(exc.filename or root))
+
+        for dirpath, dirnames, filenames in os.walk(root, onerror=_not_listed, followlinks=False):
             dirnames.sort()
             for name in filenames:
                 path = Path(dirpath) / name
-                if path.is_file() and not path.is_symlink():
-                    found.append(path)
+                try:
+                    if _is_regular_file(path):
+                        found.append(path)
+                except OSError:  # listed, but the folder cannot be searched
+                    if unreadable is None:
+                        raise
+                    unreadable(Path(dirpath))
         for path in sorted(found):
             yield path, path.relative_to(capsule_dir).as_posix(), kind
 
@@ -1438,6 +1472,7 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     left: set[tuple[int, int]] = set()
     for view in seen:
         for index, rule in enumerate(rules):
+            checkpoint()
             for start, end, first, last in _view_spans(rule, view):
                 where, involved = view.span(start, end), view.touches(first, last)
                 if rule.get("yields") and not involved:
@@ -1447,6 +1482,7 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     if not any(span[3] for span in spans):
         return []
     for index, rule in enumerate(rules):
+        checkpoint()
         for m in rule["pattern"].finditer(text):
             start, secret = _secret_span(rule, m)
             end = start + len(secret)
@@ -1595,6 +1631,7 @@ def _cut(text: str, lo: int, hi: int) -> Iterator[tuple[int, int, bool]]:
         return
     pos = lo
     while pos < hi:
+        checkpoint()
         stop = min(hi, pos + _SCAN_PIECE_CHARS)
         budget = sequence_limit(text, pos, stop, _SCAN_SEQUENCE_CAP)
         if budget is None and stop == hi:
@@ -1649,6 +1686,7 @@ def _piece_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     starts = [match[0] for match in out]
     ends = [match[1] for match in out]
     for rule in rules:
+        checkpoint()
         found: Iterable[re.Match[str]] = rule["pattern"].finditer(text)
         if rule.get("yields"):
             found = _left_by_others(rule["pattern"], found, out)
@@ -1704,6 +1742,7 @@ def _redact_piece(
     if pieces:
         text = "".join(pieces) + text[done:]
     for rule in rules:
+        checkpoint()
         text = _sub_rule(rule, text, strategy_for(str(rule["id"])))
     return text
 
@@ -2815,6 +2854,7 @@ def _text_segments(fh: BinaryIO, digest: Any) -> Iterator[str]:
 def _stream_hash(fh: BinaryIO) -> str:
     h = hashlib.sha256()
     for chunk in iter(lambda: fh.read(1 << 20), b""):
+        checkpoint()
         h.update(chunk)
     return "sha256:" + h.hexdigest()
 
@@ -2898,6 +2938,7 @@ def _shield_line(line: str, originals: dict[str, str]) -> str:
     record are read -- request message content and kept reply blocks -- and only a
     line written as the capsule writer writes it; any other is returned as it is.
     """
+    checkpoint()
     if '"thinking"' not in line:
         return line
     try:
@@ -2938,12 +2979,21 @@ class SecretScannerV0:
         strategy_overrides: dict[str, str] | None = None,
         *,
         all_streams: bool = False,
+        staged: StagedRedaction | None = None,
+        as_written: Mapping[str, bytes] | None = None,
     ) -> None:
         """*all_streams*: the main pass also scans every other ``*.jsonl`` at the capsule's
         root. Capture passes it, so ``capsule.yaml``, written after that pass, is never on
         disk beside a raw stream. ``nova redact`` does not: a finished capsule may hold
         signed files added after capture.
+
+        *staged*: rewrites and removals are held there instead of made, so a scan that
+        stops has changed nothing. *as_written*: ``ref -> bytes`` to scan in place of a
+        stream's own, for one the caller rewrites before it commits *staged*.
         """
+        self._staged = staged
+        self._unread: set[Path] = set()
+        self._as_written = dict(as_written or {})
         self._dir = capsule_dir
         self._run_id = run_id
         self._all_streams = all_streams
@@ -3014,14 +3064,15 @@ class SecretScannerV0:
         base: int,
         strategy: str | None,
     ) -> list[dict[str, Any]]:
-        return [
-            self._finding(
+        findings: list[dict[str, Any]] = []
+        for start, end, rule, secret in matches:
+            checkpoint()
+            findings.append(self._finding(
                 rule, kind, ref, base + start, secret,
                 strategy or self._strategy_for(str(rule["id"])),
                 _utf8_length(content, start, end),
-            )
-            for start, end, rule, secret in matches
-        ]
+            ))
+        return findings
 
     def _text_findings(self, content: str, kind: str, ref: str) -> list[dict[str, Any]]:
         # Offsets are on the original content, before any substitution.
@@ -3061,7 +3112,44 @@ class SecretScannerV0:
     # -- target enumeration ---------------------------------------------------
 
     def _artifact_targets(self) -> Iterator[tuple[Path, str, str]]:
-        return iter_artifact_targets(self._dir)
+        return iter_artifact_targets(self._dir, self._unread.add)
+
+    def _unread_folders(self) -> list[tuple[str, str]]:
+        """``(ref, kind)`` of each folder the walk could not read; the ref is safe to say."""
+        dirs = dict(ARTIFACT_SCAN_DIRS)
+        refs = sorted(path.relative_to(self._dir).as_posix() for path in self._unread)
+        return [
+            (
+                _redact(ref, _DROP_RULES, lambda _id: "mask"),
+                dirs.get(ref.split("/", 1)[0], OTHER_FILE_KIND),
+            )
+            for ref in refs
+        ]
+
+    def _skipped_folders(self, listed: set[str]) -> list[dict[str, Any]]:
+        """A skipped target for each unread folder whose ref is not in *listed*."""
+        skipped = []
+        for ref, kind in self._unread_folders():
+            if ref in listed:
+                continue
+            reason = f"the folder {ref} cannot be read, so its files were not read"
+            logger.warning("novafabric.secrets: %s", reason)
+            skipped.append(
+                self._target(
+                    kind, ref, bytes_scanned=0, findings=[],
+                    hash_before=_EMPTY_HASH, hash_after=_EMPTY_HASH,
+                    skip_reason=reason[:500],
+                )
+            )
+        return skipped
+
+    def _refuse_unread(self) -> None:
+        """A redaction (its writes are staged) must not succeed past what it did not read.
+
+        The scan at the end of a capture goes on and records the folder as skipped.
+        """
+        if self._staged is not None and (unread := self._unread_folders()):
+            raise UnreadableFolderError(unread[0][0])
 
     def _all_capsule_files(self) -> Iterator[tuple[Path, str, str, bool]]:
         """``(path, ref, kind, structured)`` for every file the residual pass rescans.
@@ -3075,14 +3163,22 @@ class SecretScannerV0:
         fixed = dict(ARTIFACT_SCAN_TARGETS)
         dirs = dict(ARTIFACT_SCAN_DIRS)
         found: list[Path] = []
-        for dirpath, dirnames, filenames in os.walk(self._dir, followlinks=False):
+        def _not_listed(exc: OSError) -> None:
+            self._unread.add(Path(exc.filename or self._dir))
+
+        for dirpath, dirnames, filenames in os.walk(
+            self._dir, onerror=_not_listed, followlinks=False
+        ):
             if Path(dirpath) == self._dir:
                 dirnames[:] = [d for d in dirnames if d not in _RESIDUAL_EXCLUDED_DIRS]
             dirnames.sort()
             for name in filenames:
                 path = Path(dirpath) / name
-                if path.is_file() and not path.is_symlink():
-                    found.append(path)
+                try:
+                    if _is_regular_file(path):
+                        found.append(path)
+                except OSError:  # listed, but the folder cannot be searched
+                    self._unread.add(Path(dirpath))
         for path in sorted(found):
             ref = path.relative_to(self._dir).as_posix()
             if ref in _RESIDUAL_EXCLUDED:
@@ -3123,7 +3219,7 @@ class SecretScannerV0:
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
         size = os.fstat(fh.fileno()).st_size
         digest = _stream_hash(fh)
-        path.unlink()
+        self._remove(path)
         logger.warning(
             "novafabric.secrets: artifact %s has a secret in its file name and was "
             "dropped from the capsule",
@@ -3152,6 +3248,20 @@ class SecretScannerV0:
         """
         return open_capsule_file(self._dir, ref, operation=_SCAN_OPERATION)
 
+    def _replace(self, ref: str, data: bytes | Iterable[bytes], file_mode: int) -> None:
+        if self._staged is None:
+            replace_capsule_file(
+                self._dir, ref, data, operation=_SCAN_OPERATION, file_mode=file_mode
+            )
+        else:
+            self._staged.replace(ref, data, file_mode=file_mode)
+
+    def _remove(self, path: Path) -> None:
+        if self._staged is None:
+            path.unlink()
+        else:
+            self._staged.remove(path.relative_to(self._dir).as_posix())
+
     def _refused(
         self, ref: str, kind: str, exc: BaseException
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
@@ -3177,7 +3287,7 @@ class SecretScannerV0:
         try:
             with self._open(ref) as fh:
                 file_mode = stat.S_IMODE(os.fstat(fh.fileno()).st_mode)
-                original = fh.read()
+                original = self._as_written[ref] if ref in self._as_written else fh.read()
         except (CapsuleEntryError, IsADirectoryError, NotADirectoryError) as exc:
             return self._refused(ref, kind, exc)
         return self._scan_text_bytes(ref, kind, original, file_mode)
@@ -3211,9 +3321,7 @@ class SecretScannerV0:
         if redacted != original:
             # An atomic rename: whatever is at *ref* now (a link swapped in
             # after the read included) is replaced, never written through.
-            replace_capsule_file(
-                self._dir, ref, redacted, operation=_SCAN_OPERATION, file_mode=file_mode
-            )
+            self._replace(ref, redacted, file_mode)
             removed = max(0, len(original) - len(redacted))
         elif not findings:
             self._clean.add((ref, hash_before))
@@ -3273,7 +3381,7 @@ class SecretScannerV0:
                 [],
                 0,
             )
-        path.unlink()
+        self._remove(path)
         logger.warning(
             "novafabric.secrets: binary artifact %s contains %d secret match(es) "
             "and was dropped from the capsule",
@@ -3338,9 +3446,7 @@ class SecretScannerV0:
                 written += len(chunk)
                 yield chunk
 
-        replace_capsule_file(
-            self._dir, ref, redacted(), operation=_SCAN_OPERATION, file_mode=file_mode
-        )
+        self._replace(ref, redacted(), file_mode)
         return (
             self._target(
                 kind, ref, bytes_scanned=size, findings=findings,
@@ -3359,6 +3465,7 @@ class SecretScannerV0:
         """
         findings: list[dict[str, Any]] = []
         for run in _BINARY_STRING_RE.finditer(data):
+            checkpoint()
             if run.start() >= safe:
                 break
             text = run.group().decode("ascii")
@@ -3403,7 +3510,7 @@ class SecretScannerV0:
                 [],
                 0,
             )
-        path.unlink()
+        self._remove(path)
         logger.warning(
             "novafabric.secrets: binary artifact %s contains %d secret match(es) "
             "and was dropped from the capsule",
@@ -3584,6 +3691,9 @@ class SecretScannerV0:
             if _fold_target(targets, by_ref, target, found):
                 reconciled_refs.append(str(target["ref"]))
 
+        # A folder this walk could not read and the main pass had not named.
+        targets.extend(self._skipped_folders(set(by_ref)))
+
         if residual_refs:
             logger.warning(
                 "novafabric.secrets: residual pass redacted %d match(es) the earlier "
@@ -3647,6 +3757,11 @@ class SecretScannerV0:
         out["bytes_scanned"] = sum(int(t["bytes_scanned"]) for t in targets)
         return recompute_chain_hash(out)
 
+    def _files_read(self) -> list[str]:
+        """The capsule files :meth:`scan_and_redact` reads, as they are listed now."""
+        refs = [name for name, _ in _SCAN_TARGETS if os.path.lexists(self._dir / name)]
+        return refs + [ref for _path, ref, _kind in self._artifact_targets()]
+
     def scan_and_redact(self) -> dict[str, Any]:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         findings: list[dict[str, Any]] = []
@@ -3654,7 +3769,12 @@ class SecretScannerV0:
         total_bytes_scanned = 0
         total_bytes_redacted = 0
 
+        if self._staged is not None:
+            self._staged.watch(self._files_read)
+            self._refuse_unread()
+
         for filename, kind in _SCAN_TARGETS:
+            checkpoint()
             path = self._dir / filename
             if not os.path.lexists(path):
                 continue
@@ -3665,6 +3785,8 @@ class SecretScannerV0:
             total_bytes_redacted += removed
 
         artifacts = list(self._artifact_targets())
+        self._refuse_unread()
+        targets.extend(self._skipped_folders(set()))
         if self._all_streams:
             listed = {name for name, _ in (*_SCAN_TARGETS, *ARTIFACT_SCAN_TARGETS)}
             artifacts += [
@@ -3673,6 +3795,7 @@ class SecretScannerV0:
                 if path.name not in listed and path.is_file() and not path.is_symlink()
             ]
         for path, ref, kind in artifacts:
+            checkpoint()
             target, file_findings, removed = self._scan_artifact(path, ref, kind)
             targets.append(target)
             findings.extend(file_findings)
@@ -3714,4 +3837,5 @@ class SecretScannerV0:
                 }
                 for rid, strat in sorted(self._overrides.items())
             ]
+        checkpoint()
         return recompute_chain_hash(proof)

@@ -152,6 +152,9 @@ export default defineConfig({
     'component-gallery-not-built.spec.ts',
     // No view of the console loads WebGL or Three.js code; only the topology page does.
     'dashboard-no-webgl.spec.ts',
+    // Eval, provenance and consent: the main task by keyboard, its actions and time through the
+    // command form and through the screen.
+    'dashboard-screen-tasks.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

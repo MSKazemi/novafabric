@@ -100,6 +100,10 @@ workload names can be personal or sensitive; handle the statement accordingly.
 | `UNKNOWN` | 3 | No trusted key, a source not supplied or unreadable, a bound statement with neither `--capsule` nor `--bundle`, an unbound statement with either, a capsule or bundle that cannot be read, unusable or duplicate records, a partial audit export (`total` above the records present), a partial workload list (`next` present), a record with the right ID but another or no tenant or cluster, a record that matches by name only, or nothing linked |
 | `INVALID` | 1 | Bad signature or another signer, a changed source, two different records with the same ID, a capsule that differs or whose seal fails, or a bundle that fails verification or does not hold the bound capsule |
 
+`nova evidence runai verify --json` *(experimental)* prints `{"check": "consistent"|"invalid"|"unknown",
+"reasons": [...]}` for `PASS`, `INVALID` and `UNKNOWN`, with the same exit codes. `nova serve` can make the same
+check of uploaded files ([console route](../api-reference.md#checks-on-uploaded-files-experimental), experimental).
+
 `import` writes the statement for all three results. Input it cannot use (an unsupported
 version, malformed or oversize JSON, a bad key, a refused capsule) exits 2 and writes nothing.
 

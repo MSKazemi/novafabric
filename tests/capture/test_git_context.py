@@ -31,8 +31,11 @@ def _git(repo: Path, *args: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    # No background maintenance: it outlives the command, and its lock file vanishes while a
+    # test copies the repository.
+    quiet = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
     return subprocess.run(
-        ["git", *identity, "-c", "protocol.file.allow=always", *args],
+        ["git", *identity, *quiet, "-c", "protocol.file.allow=always", *args],
         cwd=repo, env=env, capture_output=True, text=True, check=True, timeout=60,
     ).stdout.strip()  # fmt: skip
 

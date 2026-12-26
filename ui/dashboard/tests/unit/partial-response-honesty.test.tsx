@@ -51,7 +51,7 @@ describe('seal verdict and the run id field', () => {
     vi.spyOn(api, 'capsuleVerify').mockResolvedValue(ok);
     const user = userEvent.setup();
     render(<CapsuleVerifyPanel runIds={[]} />);
-    const field = screen.getByRole('textbox', { name: 'Run ID' });
+    const field = screen.getByRole('combobox', { name: 'Run ID' });
     await user.type(field, 'RUNA');
     await user.click(screen.getByRole('button', { name: 'Verify capsule' }));
     expect(await screen.findByTestId('capsule-check-signature')).toBeInTheDocument();

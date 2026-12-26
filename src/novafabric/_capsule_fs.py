@@ -593,13 +593,18 @@ def entry_kind(mode: int) -> str:
     return "unknown"
 
 
-def find_capsule_special_entries(root: Path) -> list[tuple[str, str]]:
+def find_capsule_special_entries(
+    root: Path, *, skip_unreadable: bool = False
+) -> list[tuple[str, str]]:
     """Every symlink, FIFO, socket or device under *root* as sorted ``(rel, kind)``.
 
     Walks with ``os.walk(followlinks=False)`` and an ``lstat`` per entry; nothing
     is followed or opened, so it never blocks on a FIFO. NovaFabric never writes
     any of these into a capsule, so each one was planted. *root* itself may be a
     link the caller named. Hard links are regular files and are not listed.
+
+    *skip_unreadable* passes over an entry of a folder that cannot be searched instead
+    of raising, as ``os.walk`` passes over a folder that cannot be listed.
     """
     found: list[tuple[str, str]] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
@@ -609,6 +614,10 @@ def find_capsule_special_entries(root: Path) -> list[tuple[str, str]]:
             try:
                 mode = path.lstat().st_mode
             except FileNotFoundError:
+                continue
+            except PermissionError:
+                if not skip_unreadable:
+                    raise
                 continue
             if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
                 continue
