@@ -171,13 +171,9 @@ export default function CoverageView({ onOpenForm }: { onOpenForm: (command: str
         <EmptyState
           message="No command matches these filters."
           action={
-            <button
-            type="button"
-            onClick={showAll}
-            className="text-[var(--color-accent)] underline underline-offset-2"
-          >
-            Show all commands
-          </button>
+            <button type="button" onClick={showAll} className="text-[var(--color-accent)] underline underline-offset-2">
+              Show all commands
+            </button>
           }
         />
       ) : (
