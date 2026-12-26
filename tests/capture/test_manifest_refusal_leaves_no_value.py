@@ -65,6 +65,7 @@ def redaction_misses_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """Redaction leaves a value that only its key names, whatever the rules of the day mask."""
     monkeypatch.setattr(secrets, "_redact_named", lambda name, value, *a, **k: value)
     monkeypatch.setattr(secrets, "_mask_password_field", lambda key, value, *a, **k: value)
+    monkeypatch.setattr(secrets, "_mask_named_lines", lambda value, *a, **k: value)
 
 
 @pytest.mark.parametrize("place", sorted(_PLACES))
@@ -151,3 +152,57 @@ def test_failure_path_never_raises_on_a_value_it_cannot_check(
     result, _ = _finalize(tmp_path, manifest)
 
     assert result.sealed is False
+
+
+# ── a value that only the line `key: value` names is masked, so the capsule seals ──
+
+_SHAPED = "x9abc" + "12345"
+_MASKED = "[REDACTED:named-secret-value]"
+
+#: Manifest entries that string-by-string redaction leaves and the gate refuses.
+_LINE_ONLY: dict[str, dict[str, Any]] = {
+    "space after a brace": {"password": _SHAPED + "} "},
+    "more words": {"password": _SHAPED + " and more"},
+    "a quote inside": {"password": _SHAPED + '"tail'},
+    "a second line": {"password": _SHAPED + "\nsecond line"},
+    "a longer name": {"MY_PASSWORD": _SHAPED + "} "},
+    "nested": {"a": {"b": [{"password": _SHAPED + "} "}]}},
+    "token": {"token": _SHAPED},
+    "api key": {"api_key": _SHAPED},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_LINE_ONLY))
+def test_a_value_only_its_line_names_is_masked(tmp_path: Path, case: str) -> None:
+    scanner = secrets.SecretScannerV0(capsule_dir=tmp_path, run_id=RUN_ID)
+
+    original = {"extensions": _LINE_ONLY[case]}
+    redacted, target, findings = scanner.redact_manifest(original)
+
+    # A person chose the value: no plain digest of the text that held it is kept.
+    plain = hashlib.sha256(_fast_yaml.dump(original).encode()).hexdigest()
+    assert target["hash_before_redaction"] != f"sha256:{plain}"
+    text = scanner.assert_manifest_clean(redacted)
+    assert _SHAPED not in text and _MASKED in text
+    assert "named-secret-value" in {f["rule_id"] for f in findings}
+
+
+def test_a_value_only_its_line_names_no_longer_refuses_the_capsule(tmp_path: Path) -> None:
+    manifest = _manifest({"extensions": {"x.example": {"password": _SHAPED + "} "}}})
+
+    result, capsule_dir = _finalize(tmp_path, manifest)
+
+    stored = yaml.safe_load((capsule_dir / "capsule.yaml").read_text())
+    assert "finalization_error" not in (stored.get("metadata") or {})
+    assert stored["extensions"]["x.example"]["password"] == _MASKED
+    assert "manifest gate" not in (result.unsealed_reason or "")
+    assert _holding(tmp_path, _SHAPED) == []
+
+
+@pytest.mark.parametrize("value", [_SHAPED + "} ", "env:MY_VALUE_1", "plain words"])
+def test_the_line_check_changes_nothing_the_gate_accepts(tmp_path: Path, value: str) -> None:
+    scanner = secrets.SecretScannerV0(capsule_dir=tmp_path, run_id=RUN_ID)
+
+    redacted, _, _ = scanner.redact_manifest({"note": value, "next_token": "abc12345x"})
+
+    assert redacted == {"note": value, "next_token": "abc12345x"}
