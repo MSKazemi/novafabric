@@ -15,6 +15,7 @@ import StateBadge, { DataStateBadge } from '../triage/StateBadge';
 import { alertTriage } from '../triage/triageModel';
 import { ALERTING_OFF_REASON, alertCounts, alertWindow, type CountValue } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
+import EmptyState from '../../ui/EmptyState';
 
 // Operational alerts feed (ADR-0192). Reads /api/alerts/recent — the
 // hash-chained audit log's alert.delivery entries merged with recent ops.*
@@ -297,11 +298,13 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
             </Button>
           )}
           empty={
-            <p className="text-[11px] font-mono text-[var(--color-text-faint)] py-4">
-              {counts?.alertingOff
-                ? 'No alerts in the logs this server reads. With no alert endpoint configured, sources record none.'
-                : 'No operational alerts recorded. Alerts appear here when a quota breach, sustained rate-limiting, policy violation, drift detection, seal-verify failure, or backup failure fires (ADR-0192).'}
-            </p>
+            <EmptyState
+              variant="inline"
+              message={counts?.alertingOff ? 'No alerts in the logs this server reads.' : 'No operational alerts recorded.'}
+              hint={counts?.alertingOff
+                ? 'With no alert endpoint configured, sources record none.'
+                : 'Alerts appear here when a quota breach, sustained rate-limiting, policy violation, drift detection, seal-verify failure, or backup failure fires (ADR-0192).'}
+            />
           }
           footer={
             <TruncationNotice

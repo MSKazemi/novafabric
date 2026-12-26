@@ -1,0 +1,371 @@
+{
+  "components/dashboard/CostToolsPanel.tsx": {
+    "nova cost attribute": "api.costAttribute(",
+    "nova cost fairness": "api.costFairness(",
+    "nova cost usage-breakdown": "api.costUsageBreakdown("
+  },
+  "components/dashboard/compliance/GenericExportPanel.tsx": {
+    "nova export-accessibility-claim": "runExport(spec.kind",
+    "nova export-citizen-explanation": "runExport(spec.kind",
+    "nova export-control-attestation": "runExport(spec.kind",
+    "nova export-election-disclosure": "runExport(spec.kind",
+    "nova export-foia": "runExport(spec.kind",
+    "nova export-model-risk": "runExport(spec.kind",
+    "nova export-part11": "runExport(spec.kind",
+    "nova export-public-annex-viii": "runExport(spec.kind",
+    "nova export-public-disclosure": "runExport(spec.kind",
+    "nova export-public-incident": "runExport(spec.kind",
+    "nova export-rai-scorecard": "runExport(spec.kind",
+    "nova export-transparency-register": "runExport(spec.kind",
+    "nova export-whistleblower": "runExport(spec.kind"
+  },
+  "components/dashboard/dashboards/DashboardEditor.tsx": {
+    "nova dashboard apply": "api.applyDashboardDocument(",
+    "nova dashboard validate": "api.validateDashboardDocument("
+  },
+  "components/dashboard/dashboards/DashboardsView.tsx": {
+    "nova dashboard export": "api.exportDashboardDocument(",
+    "nova dashboard list": "api.listDashboards(",
+    "nova dashboard show": "api.getDashboard("
+  },
+  "components/dashboard/incidents/IncidentOpenForm.tsx": {
+    "nova incident open": "submit = api.incidentOpen"
+  },
+  "components/dashboard/tabs/AnalyticsTab.tsx": {
+    "nova query": "api.runQuery("
+  },
+  "components/dashboard/tabs/AuditTab.tsx": {
+    "nova audit-log tail": "api.audit("
+  },
+  "components/dashboard/tabs/CostTab.tsx": {
+    "nova cost report": "api.costReport(",
+    "nova pricing list": "api.costPricing("
+  },
+  "components/dashboard/tabs/DiffTab.tsx": {
+    "nova diff": "api.diff("
+  },
+  "components/dashboard/tabs/EvalTab.tsx": {
+    "nova eval compare": "api.evalCompare(",
+    "nova eval list": "api.evalSuites(",
+    "nova eval run": "api.evalRun("
+  },
+  "components/dashboard/tabs/HoldsTab.tsx": {
+    "nova hold create": "api.createHold(",
+    "nova hold list": "api.listHolds(",
+    "nova hold release": "api.releaseHold("
+  },
+  "components/dashboard/tabs/IncidentsTab.tsx": {
+    "nova incident export": "api.incidentExport(",
+    "nova incident list": "api.incidentList(",
+    "nova incident status": "api.incidentGet("
+  },
+  "components/dashboard/tabs/KGTab.tsx": {
+    "nova kg status": "api.kgStatus("
+  },
+  "components/dashboard/tabs/LineageTab.tsx": {
+    "nova lineage blast-radius": "api.blastRadius(",
+    "nova lineage emit-openlineage": "api.lineageEmitOpenLineage(",
+    "nova lineage export-prov": "api.exportProvJson(",
+    "nova lineage import": "api.lineageImport(",
+    "nova lineage provenance": "api.provenance(",
+    "nova lineage replay-chain": "api.replayChain(",
+    "nova lineage time-travel": "api.timeTravelLineage("
+  },
+  "components/dashboard/tabs/OpsTab.tsx": {
+    "nova daemon status": "api.daemonStatus(",
+    "nova doctor": "api.doctor("
+  },
+  "components/dashboard/tabs/PolicyTab.tsx": {
+    "nova policy capture-level get": "api.captureLevelGet(",
+    "nova policy capture-level set": "api.captureLevelSet(",
+    "nova policy explain": "api.policyExplain(",
+    "nova policy list": "api.policyList(",
+    "nova policy sign": "api.policySign(",
+    "nova policy test": "api.policyTest("
+  },
+  "components/dashboard/tabs/RegistryTab.tsx": {
+    "nova register": "api.registerAsset(",
+    "nova suggest-register": "api.getSuggestions("
+  },
+  "components/dashboard/tabs/RiskTab.tsx": {
+    "nova assure": "api.assureRun(",
+    "nova diagnose": "api.diagnose("
+  },
+  "components/dashboard/tabs/RunsTab.tsx": {
+    "nova capsule delete": "api.deleteRun(",
+    "nova export-evidence": "api.exportEvidence(",
+    "nova forensics timeline": "api.getRunForensicsTimeline(",
+    "nova redact": "api.redact(",
+    "nova replay": "api.forensicReplay(",
+    "nova validate": "api.validateRun("
+  },
+  "components/dashboard/tabs/SchemaTab.tsx": {
+    "nova schema list": "api.schemaList("
+  },
+  "components/dashboard/tabs/SpineTab.tsx": {
+    "nova energy report": "api.getRunEnergy(",
+    "nova ledger verify": "api.getRunLedger(",
+    "nova safety-case build": "api.getRunSafetyCase("
+  },
+  "components/dashboard/tabs/StorageTab.tsx": {
+    "nova export-system-card": "api.exportSystemCard(",
+    "nova rebuild-metadata-db": "api.rebuildMetadataDb(",
+    "nova storage inspect": "api.storageInspect(",
+    "nova storage validate": "api.storageValidate("
+  },
+  "components/dashboard/tabs/admin/ApiKeysPanel.tsx": {
+    "nova server api-key list": "api.adminApiKeys("
+  },
+  "components/dashboard/tabs/admin/DatabaseOpsPanel.tsx": {
+    "nova migrate": "api.capsuleMigrate("
+  },
+  "components/dashboard/tabs/admin/IngestCapsulePanel.tsx": {
+    "nova ingest-capsule": "api.ingestCapsule("
+  },
+  "components/dashboard/tabs/admin/NewRunIdPanel.tsx": {
+    "nova new-run-id": "api.newRunId(",
+    "nova run new-run-id": "api.newRunId("
+  },
+  "components/dashboard/tabs/admin/RoleManagementPanel.tsx": {
+    "nova server assign-role": "api.assignRole(",
+    "nova server revoke-role": "api.revokeRole("
+  },
+  "components/dashboard/tabs/compliance/AIBOMExportPanel.tsx": {
+    "nova export-aibom": "api.exportAibom("
+  },
+  "components/dashboard/tabs/compliance/AIBOMStatusPanel.tsx": {
+    "nova aibom status": "api.aibomStatus("
+  },
+  "components/dashboard/tabs/compliance/AibomGeneratePanel.tsx": {
+    "nova aibom generate": "api.aibomGenerate("
+  },
+  "components/dashboard/tabs/compliance/AnnexIVPanel.tsx": {
+    "nova export-annex-iv": "api.exportAnnexIV("
+  },
+  "components/dashboard/tabs/compliance/AuditBundlePanel.tsx": {
+    "nova audit bundle": "api.auditBundle("
+  },
+  "components/dashboard/tabs/compliance/AuditCoveragePanel.tsx": {
+    "nova audit coverage": "api.auditCoverage("
+  },
+  "components/dashboard/tabs/compliance/AuditPanel.tsx": {
+    "nova audit map": "api.auditReport(",
+    "nova audit report": "api.auditReport("
+  },
+  "components/dashboard/tabs/compliance/AuditVerifyPanel.tsx": {
+    "nova audit verify": "api.auditVerify("
+  },
+  "components/dashboard/tabs/compliance/C2paExportPanel.tsx": {
+    "nova export-c2pa": "api.exportC2pa("
+  },
+  "components/dashboard/tabs/compliance/ExaminerPanel.tsx": {
+    "nova export-examiner bagit": "novaCommand('nova export-examiner bagit'",
+    "nova export-examiner iso42001": "novaCommand('nova export-examiner iso42001'",
+    "nova export-examiner pccp": "novaCommand('nova export-examiner pccp'"
+  },
+  "components/dashboard/tabs/compliance/GdprErasurePanel.tsx": {
+    "nova erasure request": "api.erasureRequest(",
+    "nova erasure status": "api.erasureStatus(",
+    "nova pii erasure-queue list": "<ErasureQueueList "
+  },
+  "components/dashboard/tabs/compliance/HIPAAProofPanel.tsx": {
+    "nova export-hipaa-proof": "api.exportHipaaProof("
+  },
+  "components/dashboard/tabs/compliance/NIS2Panel.tsx": {
+    "nova export-nis2": "api.exportNis2("
+  },
+  "components/dashboard/tabs/compliance/NISTRMFExportPanel.tsx": {
+    "nova export-nist-rmf": "api.exportNistRmf("
+  },
+  "components/dashboard/tabs/compliance/PiiErasePanel.tsx": {
+    "nova pii erase": "api.piiErase("
+  },
+  "components/dashboard/tabs/compliance/RoCrateExportPanel.tsx": {
+    "nova export-rocrate": "api.exportRoCrate("
+  },
+  "components/dashboard/tabs/compliance/RoPAExportPanel.tsx": {
+    "nova export-ropa": "api.exportRopa("
+  },
+  "components/dashboard/tabs/compliance/SubjectProofPanel.tsx": {
+    "nova subject-proof": "api.subjectProof("
+  },
+  "components/dashboard/tabs/eval/CardsPanel.tsx": {
+    "nova eval card show": "'eval-card-show'",
+    "nova eval card verify": "'eval-card-verify'"
+  },
+  "components/dashboard/tabs/eval/DefinitionsPanel.tsx": {
+    "nova eval score config get": "look('nova eval score config get'",
+    "nova eval score config list": "'eval-score-config-list'",
+    "nova eval score config show": "look('nova eval score config show'"
+  },
+  "components/dashboard/tabs/eval/ScoresPanel.tsx": {
+    "nova eval score list": "'eval-score-list'"
+  },
+  "components/dashboard/tabs/eval/SubmitScoreForm.tsx": {
+    "nova score submit": "api.submitScore("
+  },
+  "components/dashboard/tabs/governance/ClassifyPanel.tsx": {
+    "nova classify from-capsule": "api.classifyFromCapsule("
+  },
+  "components/dashboard/tabs/governance/EuAiActExportPanel.tsx": {
+    "nova euaiact export": "api.euaiactExport("
+  },
+  "components/dashboard/tabs/governance/EuAiActStatusPanel.tsx": {
+    "nova euaiact status": "api.euaiactStatus("
+  },
+  "components/dashboard/tabs/governance/ManualClassifyPanel.tsx": {
+    "nova classify run": "api.classifyManual("
+  },
+  "components/dashboard/tabs/governance/OversightRecordsPanel.tsx": {
+    "nova hitl override list": "view.overrides.records.map(",
+    "nova hitl rationale show": "view.rationales.records.map(",
+    "nova hitl thread show": "title=\"Conversation thread\""
+  },
+  "components/dashboard/tabs/governance/VocabulariesPanel.tsx": {
+    "nova classify list-vocabularies": "api.governanceVocabularies("
+  },
+  "components/dashboard/tabs/infra/LineageStoreProfilePanel.tsx": {
+    "nova lineage-store profile": "api.lineageStoreProfile("
+  },
+  "components/dashboard/tabs/infra/MCPRiskReportPanel.tsx": {
+    "nova mcp risk-report": "api.mcpRiskReport("
+  },
+  "components/dashboard/tabs/infra/MCPScanPanel.tsx": {
+    "nova mcp scan": "api.mcpScan("
+  },
+  "components/dashboard/tabs/kg/EntityQueuePanel.tsx": {
+    "nova kg entity-queue approve": "api.kgEntityQueueApprove(",
+    "nova kg entity-queue list": "api.kgEntityQueueList(",
+    "nova kg entity-queue reject": "api.kgEntityQueueReject(",
+    "nova kg entity-queue stats": "api.kgEntityQueueStats("
+  },
+  "components/dashboard/tabs/kg/KGAliasPanel.tsx": {
+    "nova kg alias list": "api.kgAliasList(",
+    "nova kg alias register": "api.kgAliasRegister("
+  },
+  "components/dashboard/tabs/kg/KGAuditPanel.tsx": {
+    "nova kg audit": "api.kgAudit("
+  },
+  "components/dashboard/tabs/kg/KGIngestPanel.tsx": {
+    "nova kg ingest": "api.kgIngest("
+  },
+  "components/dashboard/tabs/kg/KGInitPanel.tsx": {
+    "nova kg init": "api.kgInit("
+  },
+  "components/dashboard/tabs/kg/KGQueryPanel.tsx": {
+    "nova kg query": "api.kgQuery("
+  },
+  "components/dashboard/tabs/kg/LineageAnalysisPanel.tsx": {
+    "nova kg attack-path": "api.kgAttackPath(",
+    "nova kg blast-radius": "api.kgBlastRadius(",
+    "nova kg detect": "api.kgDetect("
+  },
+  "components/dashboard/tabs/registry/SpecPanels.tsx": {
+    "nova report": "api.assetReport("
+  },
+  "components/dashboard/tabs/registry/useAssetDetail.ts": {
+    "nova inspect": "api.getAsset("
+  },
+  "components/dashboard/tabs/registry/useAssetsPage.ts": {
+    "nova list": "api.listAssets("
+  },
+  "components/dashboard/tabs/registry/useRegistryActions.ts": {
+    "nova approve": "api.approveAsset(",
+    "nova asset diff": "api.getAssetDiff(",
+    "nova eval agent": "api.evalAsset(",
+    "nova promote direct": "api.promoteAsset(",
+    "nova rollback": "api.rollbackAsset(",
+    "nova unregister": "api.unregisterAsset("
+  },
+  "components/dashboard/tabs/runs/ContentSearchPanel.tsx": {
+    "nova search": "api.searchRunContent("
+  },
+  "components/dashboard/tabs/runs/ParityPanels.tsx": {
+    "nova run lineage": "api.runSpoolLineage(",
+    "nova scan-secrets": "api.scanSecrets("
+  },
+  "components/dashboard/tabs/runs/RunInspector.tsx": {
+    "nova run validate-distributed": "api.validateDistributed("
+  },
+  "components/dashboard/tabs/runs/RunsSavedViewsBar.tsx": {
+    "nova view list": "api.listSavedViews(",
+    "nova view rm": "api.deleteView(",
+    "nova view save": "api.saveView(",
+    "nova view show": "<SavedViewDetails "
+  },
+  "components/dashboard/tabs/runs/SessionsView.tsx": {
+    "nova session list": "api.consoleRead('session-list'",
+    "nova session show": "api.consoleRead('session-show'"
+  },
+  "components/dashboard/tabs/runs/useRunDetail.ts": {
+    "nova run show": "api.getRun("
+  },
+  "components/dashboard/tabs/seal/BypassSodPanel.tsx": {
+    "nova seal bypass": "api.sealBypass("
+  },
+  "components/dashboard/tabs/seal/CapsuleVerifyPanel.tsx": {
+    "nova verify": "api.capsuleVerify("
+  },
+  "components/dashboard/tabs/seal/MerkleLogVerifyPanel.tsx": {
+    "nova seal log verify": "api.sealLogVerify("
+  },
+  "components/dashboard/tabs/seal/ProposalsPanel.tsx": {
+    "nova seal verify": "api.sealVerify("
+  },
+  "components/dashboard/tabs/seal/RatchetPanel.tsx": {
+    "nova seal ratchet init": "api.ratchetInit(",
+    "nova seal ratchet rotate": "api.ratchetRotate(",
+    "nova seal ratchet status": "api.ratchetStatus("
+  },
+  "components/dashboard/tabs/seal/RedactionXrayPanel.tsx": {
+    "nova redaction-xray": "(api.getRunRedactionXray,"
+  },
+  "components/dashboard/tabs/seal/SigstoreSignPanel.tsx": {
+    "nova seal sign": "api.sigstoreSign("
+  },
+  "components/dashboard/tabs/seal/TrustRadarPanel.tsx": {
+    "nova trust-radar": "(api.getRunTrustRadar,"
+  },
+  "components/dashboard/tabs/storage/RetentionSection.tsx": {
+    "nova retention explain": "runConsoleRead('retention-explain'",
+    "nova retention plan": "runConsoleRead('retention-plan'",
+    "nova retention status": "runConsoleRead('retention-status'"
+  },
+  "components/evidence/ConsentCheck.tsx": {
+    "nova consent verify": "runConsoleRead('consent-verify'"
+  },
+  "components/evidence/ConversationSection.tsx": {
+    "nova consent show": "<Consents ",
+    "nova hitl context show": "<Decisions ",
+    "nova hitl handoff list": "<Handoffs "
+  },
+  "components/evidence/EmbodiedSection.tsx": {
+    "nova embodied odd show": "<OddRecord ",
+    "nova embodied sim2real show": "<Binding ",
+    "nova embodied teleop list": "<Teleop ",
+    "nova embodied timing show": "<Timing "
+  },
+  "components/evidence/FrontierSafetySection.tsx": {
+    "nova safety control show": "<Control ",
+    "nova safety signal list": "<Signals ",
+    "nova safety tripwire list": "<Tripwires "
+  },
+  "components/evidence/ProvenanceRecordPanel.tsx": {
+    "nova provenance output": "rows={block.outputs.map(receiptRow)}",
+    "nova provenance show": "<Manifests ",
+    "nova provenance watermark show": "<Watermarks "
+  },
+  "components/evidence/RunEvidence.tsx": {
+    "nova evidence bind": "api.evidenceBind(",
+    "nova evidence completeness": "api.evidenceCompleteness("
+  },
+  "components/evidence/ScienceSection.tsx": {
+    "nova science instrument show": "<Instruments ",
+    "nova science lab show": "<LabExperiment "
+  },
+  "components/evidence/TrustSection.tsx": {
+    "nova insurance liability show": "<Liability ",
+    "nova model chain show": "<Chain ",
+    "nova trust-path show": "<TrustPath "
+  }
+}

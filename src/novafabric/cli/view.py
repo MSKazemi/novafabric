@@ -330,7 +330,7 @@ def run_cmd(
 
     base = (capsule_dir or default_capsule_dir()).resolve()
     try:
-        result = run_query(plan, base)
+        result = run_query(plan, base, note_scores=True)
     except QueryError as exc:
         typer.echo(f"Query error: {exc}", err=True)
         raise SystemExit(1) from exc
@@ -354,6 +354,8 @@ def run_cmd(
     # CSV on stdout stays machine-readable.
     for note in _partial_result_notes(result):
         typer.echo(f"Warning: {note}", err=True)
+    for caveat in result.get("score_caveats", ()):
+        typer.echo(f"Note: {caveat}", err=True)
     rendered_columns = _display_columns(view, result["columns"])
     rendered_rows = _display_sorted(view, result["rows"])
     if fmt == "csv":

@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
+from novafabric.evidence import k8s_audit
 from novafabric.evidence.k8s_audit import derive_k8s_audit_evidence
 from novafabric.evidence.k8s_tool_binding import BindingReport, bind_tool_calls_to_k8s_audit
 from novafabric.evidence.signing import LocalSigner, generate_keypair
@@ -469,3 +471,114 @@ def test_no_secret_of_the_sources_reaches_the_report(tmp_path: Path, signer: Loc
     report = _bind(tmp_path, signer, calls=[call], events=[event])
     assert report.calls[0].authorization == "allowed"
     assert secret not in report.model_dump_json()
+
+
+def test_the_report_states_its_maturity(tmp_path: Path, signer: LocalSigner) -> None:
+    assert _bind(tmp_path, signer).maturity == "experimental"
+
+
+def test_a_report_saved_without_a_maturity_is_still_read(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    saved = _bind(tmp_path, signer).model_dump()
+    del saved["maturity"]
+    # Not filled in afterwards: that report did not state one.
+    assert BindingReport.model_validate(saved).maturity is None
+
+
+def test_the_maturity_is_one_of_the_documented_words(tmp_path: Path, signer: LocalSigner) -> None:
+    saved = _bind(tmp_path, signer).model_dump()
+    for word in ("works today", "experimental", "planned"):
+        assert BindingReport.model_validate({**saved, "maturity": word}).maturity == word
+    with pytest.raises(ValidationError):
+        BindingReport.model_validate({**saved, "maturity": "stable"})
+
+
+# -- audit coverage and source digests
+
+_COVERAGE_FIELDS = ("audit_coverage", "audit_log_sha256", "otlp_trace_sha256")
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _counts(report: BindingReport) -> tuple[int, int, int, int]:
+    coverage = report.audit_coverage
+    assert coverage is not None
+    return coverage.read, coverage.matched, coverage.unmatched, coverage.unusable
+
+
+def test_the_report_gives_audit_coverage_and_source_digests(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    events = [
+        _event(stage="RequestReceived"),
+        _event(),
+        _event(),  # repeated line: still an event of the linked request
+        _event(auditID=AUDIT_ID_B),  # in scope, no span
+        _event(auditID="3" * 36, objectRef={"resource": "pods", "namespace": "tenant-b"}),
+        _event(stage="NoSuchStage"),
+    ]
+    report = _bind(tmp_path, signer, events=events)
+    assert report.calls[0].correlation == "linked"
+    assert _counts(report) == (6, 3, 2, 1)
+    assert report.audit_log_sha256 == _file_sha256(tmp_path / "audit.jsonl")
+    assert report.otlp_trace_sha256 == _file_sha256(tmp_path / "otlp.json")
+
+
+def test_events_of_a_call_that_is_not_linked_are_unmatched(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    report = _bind(tmp_path, signer, calls=[_call(span=None)])
+    assert _counts(report) == (1, 0, 1, 0)
+
+
+def test_without_a_trace_source_no_event_is_matched(tmp_path: Path, signer: LocalSigner) -> None:
+    _bind(tmp_path, signer)
+    audit = tmp_path / "audit.jsonl"
+    envelope = derive_k8s_audit_evidence(audit, namespaces=["agents"], signer=signer)
+    report = bind_tool_calls_to_k8s_audit(
+        tmp_path / "capsule",
+        envelope,
+        trusted_public_key_pem=signer.public_pem,
+        audit_log=audit,
+    )
+    assert report.calls[0].reasons == ["no_trace_source"]
+    assert _counts(report) == (1, 0, 1, 0)
+    assert report.audit_log_sha256 == _file_sha256(audit)
+    assert report.otlp_trace_sha256 is None
+
+
+@pytest.mark.parametrize("override", [{"trusted_public_key_pem": None}, {"audit_log": None}])
+def test_unverified_evidence_is_not_counted(
+    tmp_path: Path, signer: LocalSigner, override: dict[str, Any]
+) -> None:
+    report = _bind(tmp_path, signer, **override)
+    assert [getattr(report, name) for name in _COVERAGE_FIELDS] == [None, None, None]
+
+
+@pytest.mark.parametrize("source", ["audit.jsonl", "otlp.json"])
+def test_a_source_changed_after_verification_binds_nothing(
+    tmp_path: Path, signer: LocalSigner, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    verify = k8s_audit.verify_k8s_audit_evidence
+
+    def verify_then_change(*args: Any, **kwargs: Any) -> k8s_audit.Verification:
+        result = verify(*args, **kwargs)
+        path = tmp_path / source
+        path.write_bytes(path.read_bytes() + b"\n")
+        return result
+
+    monkeypatch.setattr(k8s_audit, "verify_k8s_audit_evidence", verify_then_change)
+    report = _bind(tmp_path, signer)
+    assert report.calls[0].reasons == ["audit_evidence_not_verified"]
+    assert [getattr(report, name) for name in _COVERAGE_FIELDS] == [None, None, None]
+
+
+def test_a_report_saved_without_coverage_is_still_read(tmp_path: Path, signer: LocalSigner) -> None:
+    saved = _bind(tmp_path, signer).model_dump()
+    for name in _COVERAGE_FIELDS:
+        del saved[name]
+    old = BindingReport.model_validate(saved)
+    assert [getattr(old, name) for name in _COVERAGE_FIELDS] == [None, None, None]

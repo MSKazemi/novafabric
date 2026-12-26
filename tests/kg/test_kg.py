@@ -1249,3 +1249,47 @@ def test_merge_without_a_name_keeps_the_existing_name(
 
     getattr(kg_store, merge)("node-1", name="Renamed")
     assert _name() == "Renamed"
+
+
+@pytest.mark.parametrize(
+    ("rel", "upsert", "dst_arg"),
+    [
+        ("USES_SERVER", "upsert_uses_server_edge", "server_id"),
+        ("ATTRIBUTED_TOOL", "upsert_attributed_tool_edge", "tool_id"),
+    ],
+)
+def test_get_audit_counts_and_checks_the_agent_attribution_edges(
+    tmp_path: Path, rel: str, upsert: str, dst_arg: str
+) -> None:
+    pytest.importorskip("kuzu")
+    from novafabric.kg.store import KGStore
+
+    store = KGStore(tmp_path / "audit_attribution.kuzu")
+    store.init_schema()
+    getattr(store, upsert)(
+        agent_id="agent-a", call_count=0, verified_count=0, capsule_id="c1", **{dst_arg: "x"}
+    )
+
+    audit = store.get_audit()
+
+    assert audit[f"edge_{rel.lower()}_count"] == 1
+    assert audit["zero_call_count_edges"][rel] == 1
+    assert audit["issues"] == [f"{rel}: 1 zero-call-count edges"]
+
+
+def test_get_audit_reads_a_store_older_than_the_attribution_edges(tmp_path: Path) -> None:
+    """A read-only open adds no table, so such a store has none of those edges."""
+    pytest.importorskip("kuzu")
+    from novafabric.kg.store import KGStore
+
+    store = KGStore(tmp_path / "audit_older.kuzu")
+    store.init_schema()
+    for rel in ("USES_SERVER", "ATTRIBUTED_TOOL"):
+        store._conn.execute(f"DROP TABLE {rel}")
+
+    audit = store.get_audit()
+
+    assert audit["store_health"] == "ok"
+    assert audit["edge_uses_server_count"] == 0
+    assert audit["edge_attributed_tool_count"] == 0
+    assert audit["issues"] == []

@@ -530,11 +530,14 @@ def _extract_identity(bundle_dict: dict[str, Any]) -> str | None:
             if emails:
                 return emails[0]
         except Exception:
+            # No readable SAN: the subject is tried next. A Sigstore (Fulcio) leaf's
+            # subject is empty, so for one of those no signer is named.
             pass
 
         return cert.subject.rfc4514_string() or None
 
     except Exception:
+        # The identity is informational; a bundle it cannot be read from has none.
         return None
 
 
@@ -550,5 +553,6 @@ def _extract_rekor_log_index(bundle_dict: dict[str, Any]) -> int | None:
             if log_index is not None:
                 return int(log_index)
     except Exception:
+        # The log index is informational; a bundle it cannot be read from has none.
         pass
     return None

@@ -6,7 +6,9 @@ throwaway machine with Docker: it starts Langfuse's own compose file, pinned by
 commit and digest, with made-up credentials, on loopback only. It captures
 synthetic runs, exports them and reads them back through Langfuse's public API.
 Two checks go the other way: they import what Langfuse's own SDK sends, and scores
-made in Langfuse. The last one adds a second project and tries to mix the two.
+made in Langfuse. ``coexist`` captures an agent that Langfuse's SDK traces, so that one
+run has a trace and a capsule. ``two-projects`` adds a second project and tries to mix the
+two. The last three export many runs at once, one run of many calls, and delete a trace.
 
 The containers and their volumes are removed at the end. Standard library only.
 """
@@ -22,6 +24,7 @@ import http.client
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -32,6 +35,7 @@ import traceback
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -73,6 +77,10 @@ PRICES = (0.001, 0.002)  # USD per input and output token, made up
 MIN_MEMORY_GIB = 14  # a "16 GiB" machine reports a little less
 START_TIMEOUT_S = 900
 ARRIVAL_TIMEOUT_S = 180
+DELETION_TIMEOUT_S = 900  # Langfuse deletes in a background job: usually within 15 minutes
+PARALLEL_RUNS = 6
+RESENDS = 3  # of the first of them, at the same time
+FAN_OUT_CALLS = 1000
 
 # Made up, and in two pieces so that no secret scanner reports this file.
 FAKE_TOKEN = "sk-" + "ant-" + "A1b2C3d4" * 5
@@ -120,9 +128,11 @@ class _Quiet(BaseHTTPRequestHandler):
 class ModelStandIn(_Quiet):
     """An OpenAI-style chat endpoint; the model ``nova-live-broken`` answers 500."""
 
+    delay = 0.2  # so that a latency of zero cannot pass for the real one
+
     def do_POST(self) -> None:  # noqa: N802 -- http.server's name
         model = json.loads(self.read_body())["model"]
-        time.sleep(0.2)  # so that a latency of zero cannot pass for the real one
+        time.sleep(self.delay)
         if model == "nova-live-broken":
             self.answer(500, json.dumps({"error": {"message": COMPLETION}}).encode())
             return
@@ -133,6 +143,12 @@ class ModelStandIn(_Quiet):
             "usage": {"prompt_tokens": TOKENS[0], "completion_tokens": TOKENS[1],
                       "total_tokens": sum(TOKENS)},
         }).encode())
+
+
+class InstantStandIn(ModelStandIn):
+    """For runs whose time is not looked at."""
+
+    delay = 0
 
 
 class LostAnswer(_Quiet):
@@ -201,6 +217,9 @@ class Live:
         self.python = str(work / "nova-venv" / "bin" / "python")
         self.nova = str(work / "nova-venv" / "bin" / "nova")
         self.sdk_python = str(work / "sdk-venv" / "bin" / "python")
+        # NovaFabric and Langfuse's SDK together, as in an agent that uses both.
+        self.both_python = str(work / "both-venv" / "bin" / "python")
+        self.both_nova = str(work / "both-venv" / "bin" / "nova")
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.secret_key = "sk-" + "lf-" + secrets.token_hex(16)
@@ -237,6 +256,9 @@ class Live:
         _run([sys.executable, "-m", "venv", str(self.work / "sdk-venv")])
         _run([self.sdk_python, "-m", "pip", "install", "--quiet",
               f"langfuse=={SDK_VERSION}", f"openai=={OPENAI_VERSION}"])
+        _run([sys.executable, "-m", "venv", str(self.work / "both-venv")])
+        _run([self.both_python, "-m", "pip", "install", "--quiet",
+              nova_wheel, f"langfuse=={SDK_VERSION}", f"openai=={OPENAI_VERSION}"])
 
     def configure(self) -> None:
         """Write the pinned compose file, the pins on top of it and the credentials."""
@@ -401,14 +423,20 @@ class Live:
 
     # -- capsules and exports ----------------------------------------------------
 
-    def capture(self, name: str, mode: str, level: str | None, model_url: str) -> None:
+    def capture(
+        self, name: str, mode: str, level: str | None, model_url: str,
+        program: tuple[str, ...] | None = None,
+    ) -> None:
+        """Capture ``agent.py``, or *program*: a script of this folder and its arguments."""
+        argv = [str(HERE / "agent.py"), mode] if program is None else [
+            str(HERE / program[0]), *program[1:]]
         env = {**self.env, **CONTENT, "NOVA_LIVE_MODEL_URL": model_url}
         if level:
             env["NOVA_CAPTURE_LEVEL"] = level
         root = self.work / "capsules" / name
         done = subprocess.run(
             [self.nova, "capture", "--output-dir", str(root), "--",
-             self.python, str(HERE / "agent.py"), mode],
+             self.python, *argv],
             env=env, cwd=self.work, capture_output=True, text=True, check=False, timeout=120)
         wanted = 0 if mode == "ok" else 3
         if done.returncode != wanted:
@@ -417,6 +445,28 @@ class Live:
         (manifest,) = root.glob("*/capsule.yaml")
         self.capsules[name] = manifest.parent
         self.requests[name] = self.sender("describe", str(manifest.parent))
+
+    def capture_coexist(
+        self, name: str, mode: str, langfuse_url: str, model_url: str
+    ) -> tuple[Path, str]:
+        """Run ``coexist.py`` under ``nova capture``; the capsule and Langfuse's trace id."""
+        trace_file = self.work / f"trace-id-of-{name}"
+        env = {**self.env, **CONTENT, "NOVA_LIVE_MODEL_URL": model_url,
+               "NOVA_LIVE_TRACE_FILE": str(trace_file), "LANGFUSE_BASE_URL": langfuse_url,
+               "LANGFUSE_PUBLIC_KEY": self.public_key, "LANGFUSE_SECRET_KEY": self.secret_key}
+        root = self.work / "capsules" / name
+        done = subprocess.run(
+            [self.both_nova, "capture", "--output-dir", str(root), "--",
+             self.both_python, str(HERE / "coexist.py"), mode],
+            env=env, cwd=self.work, capture_output=True, text=True, check=False, timeout=180)
+        wanted = 0 if mode == "ok" else 3
+        if done.returncode != wanted:
+            raise RuntimeError(f"nova capture of {name} exited {done.returncode}, not {wanted}:\n"
+                               f"{done.stdout[-2000:]}{done.stderr[-2000:]}")
+        (manifest,) = root.glob("*/capsule.yaml")
+        trace_id = trace_file.read_text(encoding="utf-8")
+        expect(len(trace_id), 32, "length of Langfuse's trace id")
+        return manifest.parent, trace_id
 
     def sender(
         self, *arguments: str, secret_key: str | None = None, basic: bool = False
@@ -455,6 +505,11 @@ class Live:
         if name not in self.read:
             raise AssertionError(f"the run {name!r} was not read back; see the set-up failure")
         return self.read[name]
+
+    def merge(self) -> None:
+        """Make ClickHouse merge the copies that a resend leaves."""
+        for table in ("events_full", "events_core"):
+            self.clickhouse(f"OPTIMIZE TABLE {table} FINAL")
 
     def read_back(self, name: str) -> None:
         """Wait for every span of the run, then keep what the API says."""
@@ -502,6 +557,52 @@ def _files(folder: Path) -> dict[str, str]:
     """The SHA-256 of every file below *folder*."""
     return {str(path.relative_to(folder)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def compare_coexistence(
+    capsule: Path, rows: list[dict[str, Any]], trace_id: str, calls: tuple[int, int]
+) -> None:
+    """Langfuse's *rows* and the *capsule* tell of the same calls, and not of each other."""
+
+    def records(stream: str) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in (capsule / stream).read_text("utf-8").splitlines()]
+
+    models, tools = records("model-calls.jsonl"), records("tool-calls.jsonl")
+    expect((len(models), len(tools)), calls, "number of calls in the capsule (model, tool)")
+    expect({row["traceId"] for row in rows}, {trace_id}, "traces of the rows")
+
+    def of_type(kind: str) -> list[dict[str, Any]]:
+        return [row for row in rows if row["type"] == kind]
+
+    expect(
+        sorted((row["model"], row["level"] == "ERROR",
+                (row.get("usageDetails") or {}).get("input", 0),
+                (row.get("usageDetails") or {}).get("output", 0))
+               for row in of_type("GENERATION")),
+        sorted((call["gen_ai.response.model"], call["status"] == "error",
+                call["gen_ai.usage.input_tokens"], call["gen_ai.usage.output_tokens"])
+               for call in models),
+        "model calls in Langfuse, against the capsule")
+    expect(
+        sorted((row["name"], row["level"] == "ERROR") for row in of_type("TOOL")),
+        sorted((call["tool_name"], call["status"] == "error") for call in tools),
+        "tool calls in Langfuse, against the capsule")
+    # Nothing links the two records: finding one from the other is for the user to note.
+    expect([path.name for path in capsule.rglob("*")
+            if path.is_file() and trace_id.encode() in path.read_bytes()], [],
+           "Langfuse's trace id in the capsule")
+    expect(capsule.name in json.dumps(rows), False, "the capsule's run id in Langfuse")
+
+
+def compare_arrival(rows: list[dict[str, Any]], spans: list[dict[str, Any]]) -> None:
+    """Each span of one run is there once, under its own parent, and nothing else is."""
+    sent = sorted((s["spanId"], s["traceId"], s.get("parentSpanId", "")) for s in spans)
+    found = sorted(
+        (row["id"], row["traceId"], row["parentObservationId"] or "") for row in rows)
+    if found != sent:
+        raise AssertionError(
+            f"{len(found)} observations for {len(sent)} spans; missing "
+            f"{sorted(set(sent) - set(found))[:3]}, not sent {sorted(set(found) - set(sent))[:3]}")
 
 
 def _milliseconds(iso: str) -> int:
@@ -887,10 +988,50 @@ def _(live: Live) -> None:
             expect(SCORE_COMMENT.encode() in path.read_bytes(), False, f"a comment in {path.name}")
 
 
+# -- check: both tools on one run ----------------------------------------------------
+
+
+@check("coexist", "an agent traced by Langfuse's SDK under nova capture: a trace and a capsule")
+def _(live: Live) -> None:
+    model_url = _serve(ModelStandIn)
+
+    def verified(capsule: Path) -> None:
+        for command in (["verify"], ["validate"], ["replay", "--mode", "forensic",
+                        "--output-dir", str(live.work / "replays" / capsule.name)]):
+            _run([live.both_nova, *command, str(capsule)], env=live.env)
+        keys = (live.secret_key.encode(), live.public_key.encode())
+        expect([path.name for path in capsule.rglob("*")
+                if path.is_file() and any(key in path.read_bytes() for key in keys)], [],
+               "files of the capsule with a Langfuse key")
+
+    for mode, calls in (("ok", (1, 1)), ("fail", (2, 2))):
+        capsule, trace_id = live.capture_coexist(f"coexist-{mode}", mode, live.url, model_url)
+        wanted = sum(calls) + 1  # and the agent's own observation
+
+        def arrived(trace_id: str = trace_id, wanted: int = wanted) -> bool:
+            return len(live.observations(trace_id)) >= wanted
+
+        _until(arrived, ARRIVAL_TIMEOUT_S, f"the trace of the {mode} run")
+        rows = live.observations(trace_id)
+        compare_coexistence(capsule, rows, trace_id, calls)
+        verified(capsule)
+        print(f"NOTE  coexist: {mode}: trace {trace_id} has {len(rows)} observations; "
+              f"capsule {capsule.name} verifies; view {live.url}/project/{live.project_id}"
+              f"/traces/{trace_id}", flush=True)
+
+    # Langfuse cannot be reached: the capsule is made and verifies all the same.
+    nowhere = f"http://127.0.0.1:{_free_port()}"
+    capsule, _ = live.capture_coexist("coexist-offline", "fail", nowhere, model_url)
+    expect(len((capsule / "model-calls.jsonl").read_text("utf-8").splitlines()), 2,
+           "model calls captured without Langfuse")
+    verified(capsule)
+
+
 # -- check: two projects -------------------------------------------------------------
 
 
-# Last, because it starts Langfuse's web container again and adds a project.
+# After the checks that look at the whole project: it restarts Langfuse's web container and
+# adds a project.
 @check("two-projects", "a key of another project is refused, and the scores of two are not mixed")
 def _(live: Live) -> None:
     trace_id = live.spans("ok")[0]["traceId"]
@@ -960,6 +1101,76 @@ def _(live: Live) -> None:
         text = file.read_text(encoding="utf-8")
         expect([key for key in (live.secret_key, other.secret_key) if key in text], [],
                f"keys in {file.name}")
+
+
+# -- checks: many at once, many calls, deletion ------------------------------------
+
+# Last: they add traces to the project, and the checks above count them.
+
+
+@check("concurrent-export", "runs sent at once, one of them more than once, arrive whole and apart")
+def _(live: Live) -> None:
+    model_url = _serve(InstantStandIn)
+    names = [f"parallel-{number}" for number in range(PARALLEL_RUNS)]
+    for name in names:
+        live.capture(name, "ok", None, model_url)
+    sends = {name: name for name in names}
+    sends |= {f"{names[0]}-again-{number}": names[0] for number in range(RESENDS)}
+    with ThreadPoolExecutor(len(sends)) as pool:
+        list(pool.map(lambda item: live.send(item[0], item[1], live.url), sends.items()))
+    for result, name in sends.items():
+        receipt = live.receipt(result)
+        expect(
+            (receipt["outcome"], receipt["run_id"], receipt["request_sha256"]),
+            ("accepted", live.capsules[name].name, live.requests[name]["sha256"]),
+            f"receipt of {result}")
+    expect(len({live.spans(name)[0]["traceId"] for name in names}), PARALLEL_RUNS, "traces")
+    for name in names:
+        live.read_back(name)
+    time.sleep(15)  # Langfuse's worker writes in batches: let the last copies arrive
+    live.merge()
+    for name in names:
+        compare_arrival(live.observations(live.spans(name)[0]["traceId"]), live.spans(name))
+    print(f"NOTE  concurrent-export: {len(sends)} exports of {len(names)} runs at once", flush=True)
+
+
+@check("fan-out", f"a run of {FAN_OUT_CALLS:,} model calls arrives whole, each under the one root")
+def _(live: Live) -> None:
+    live.capture("fan-out", "ok", None, _serve(InstantStandIn), program=(
+        "workload.py", str(FAN_OUT_CALLS), "plain", str(live.work / "times.json")))
+    spans = live.spans("fan-out")
+    expect(len(spans), FAN_OUT_CALLS + 1, "spans of the run")
+    expect(sum("parentSpanId" not in span for span in spans), 1, "roots of the run")
+    live.send("fan-out", "fan-out", live.url)
+    expect(live.receipt("fan-out")["outcome"], "accepted", "outcome")
+    live.read_back("fan-out")
+    compare_arrival(live.rows("fan-out"), spans)
+
+
+@check("deletion", "a trace deleted in Langfuse leaves the capsule whole; sent again it is back")
+def _(live: Live) -> None:
+    live.capture("deleted", "ok", None, _serve(InstantStandIn))
+    capsule, spans = live.capsules["deleted"], live.spans("deleted")
+    trace_id = spans[0]["traceId"]
+    live.send("deleted", "deleted", live.url)
+    live.read_back("deleted")
+    before = _files(capsule)
+    began = time.monotonic()
+    live.raw("DELETE", f"/api/public/traces/{trace_id}", key_pair=True)
+    _until(lambda: not live.observations(trace_id), DELETION_TIMEOUT_S, "the deletion of the trace")
+    print(f"NOTE  deletion: gone from the API after {time.monotonic() - began:.0f} s", flush=True)
+    expect(_files(capsule), before, "the files of the capsule")
+    _run([live.nova, "verify", str(capsule)], env=live.env)
+    expect(live.receipt("deleted")["outcome"], "accepted", "the receipt, which is not changed")
+
+    live.send("deleted-again", "deleted", live.url)
+    expect(live.receipt("deleted-again")["outcome"], "accepted", "outcome of the second export")
+    live.read_back("deleted")
+    # Nothing that NovaFabric removes here is removed there.
+    shutil.rmtree(capsule)
+    time.sleep(15)
+    live.merge()
+    compare_arrival(live.observations(trace_id), spans)
 
 
 # ------------------------------------------------------------------------------

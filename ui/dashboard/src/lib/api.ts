@@ -1306,6 +1306,12 @@ export interface CapsuleVerifyResult {
   tampered?: boolean;
   /** A removed seal that unseal-record.json does not explain. */
   inconsistent?: boolean;
+  /** Why `sealed_manifest_digest` is or is not there, as `nova verify --json` names it. */
+  sealed_manifest_digest_status?: string;
+  /** The log holds this run's seal and no record explains why it is gone. */
+  seal_logged_and_gone?: boolean;
+  /** No seal, and unseal-record.json cannot be used: not known to be never sealed. */
+  unseal_record_unusable?: boolean;
   unseal?: UnsealEvent | null;
   kept_seals?: string[];
   configured: boolean | null;

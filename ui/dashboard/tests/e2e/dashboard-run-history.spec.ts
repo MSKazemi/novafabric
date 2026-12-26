@@ -248,6 +248,38 @@ for (const width of [390, 320]) {
 }
 
 for (const width of [390, 1440]) {
+  test(`an open run leads to its evidence and to a comparison, and Back keeps run and event: ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoDashboard(page, 'tab=runs&run=run-002&view=events&event=tool%3AT2');
+    await expect(selected(page)).toContainText('parse_table');
+
+    const back = async () => {
+      await page.goBack();
+      await expect(opened(page, 'run-002')).toBeVisible();
+      await expect(selected(page)).toContainText('parse_table');
+      expect(urlParam(page, 'event')).toBe('tool:T2');
+    };
+
+    await page.getByRole('link', { name: 'Evidence of this run' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('textbox', { name: 'Run ID' })).toHaveValue('run-002');
+    await expect(page.getByRole('main')).toBeFocused();
+    expect(urlParam(page, 'tab')).toBe('evidence');
+    expect(urlParam(page, 'run')).toBe('run-002');
+    await back();
+
+    await page.getByRole('link', { name: 'Compare with another run' }).click();
+    await expect.poll(() => urlParam(page, 'tab')).toBe('diff');
+    await expect(page.getByRole('main')).toBeFocused();
+    expect(urlParam(page, 'run_a')).toBe('run-002');
+    expect(urlParam(page, 'run_b')).toBeNull();
+    await expect(page.getByLabel('Run A', { exact: true })).toHaveValue('run-002');
+    await expect(page.getByLabel('Run B', { exact: true })).toHaveValue('');
+    await back();
+  });
+}
+
+for (const width of [390, 1440]) {
   test(`Home opens the chosen run, and Back returns the focus to its button: ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await gotoDashboard(page);

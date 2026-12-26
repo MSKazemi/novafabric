@@ -35,6 +35,25 @@ def test_kg_audit_text_output(tmp_path: Path) -> None:
     assert "ok" in result.output.lower()
 
 
+def test_kg_audit_help_does_not_claim_an_orphan_check() -> None:
+    """get_audit() counts no orphaned edges, so the help must not say it does."""
+    from novafabric.cli.kg import kg_audit_cmd
+
+    assert "orphan" not in (kg_audit_cmd.__doc__ or "").lower()
+
+
+def test_a_kg_edge_cannot_outlive_its_node(tmp_path: Path) -> None:
+    """Why there is nothing to count: Kuzu keeps a node that an edge still uses."""
+    pytest.importorskip("kuzu")
+    from novafabric.kg.store import KGStore
+
+    store = KGStore(str(tmp_path / "edges.kuzu"))
+    store.init_schema()
+    store.upsert_attributed_tool_edge("agent-a", "tool-a", 1, 1, "capsule-a")
+    with pytest.raises(RuntimeError):
+        store._conn.execute("MATCH (n:Tool {id: 'tool-a'}) DELETE n")
+
+
 def test_kg_audit_json_output(tmp_path: Path) -> None:
     """nova kg audit --output json produces valid JSON."""
     pytest.importorskip("kuzu")

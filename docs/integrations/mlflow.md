@@ -46,6 +46,9 @@ nothing and always returns `None`.
 Limits of the run comparison and of the store address:
 
 - Spans without a type are only counted in `mlflow_untyped_spans`; they do not make a side `not_readable`.
+- A call count is `inconclusive`, not `same` or `different`, when the capsule shows that calls may be missing
+  ([reasons](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087)). Nothing on the MLflow side
+  makes a count `inconclusive`: a trace MLflow sampled out, dropped or deleted is not looked for.
 - Traces in an experiment you may not see are not counted, and nothing says so.
 - A missing SQLite file is refused, but a missing file store (`./mlruns`) is not: MLflow creates the folder.
 
@@ -290,14 +293,23 @@ outcome of the job**: the outcome stays in the capsule.
 | `dry_run` | No run exists for this capsule; one would be created. |
 | `published` | Run created and its tags read back. |
 | `already_published` | The experiment already has a run for this capsule, including one tagged by `link_run`. `matching_runs` (since v0.124.0) says how many; with more than one, `mlflow_run_id` is only one of them. |
-| `conflict` | A run has this capsule run id and a different digest. Nothing is written. |
+| `conflict` | A run has this capsule run id and a different digest. Nothing is written. Sealing a capsule after publishing it causes this, see below. |
 | `run_deleted` | The run for this capsule was deleted. It is not created again. |
 | `run_unavailable` | The experiment could not be searched, so nothing was created. |
 | `publish_in_progress` | Another publisher holds the lock for this capsule run id. Nothing was looked up or written. Publish again later. |
 | `lock_unavailable` | The lock could not be taken, so nothing was looked up or written. See below. |
-| `write_failed` | The run could not be created, or the answer was lost. Publishing again is safe. |
-| `terminate_failed` | Created but not closed. Publishing again closes it. |
-| `readback_failed`, `readback_mismatch` | Created, but not confirmed. |
+| `write_failed` | The run could not be created, or the answer was lost. Publishing again is safe if the server keeps tags, see below. |
+| `terminate_failed` | Created but not closed. Publishing again closes it. Look at the run first, see below. |
+| `readback_failed`, `readback_mismatch` | Created, but not confirmed. Look at the run before publishing again, see below. |
+
+**Seal before you publish.** The digest covers every file in the capsule except `scores.jsonl`
+and `comments.jsonl`, the seal included. Sealing a published capsule changes its digest, so the
+next publish answers `conflict` and the run keeps the earlier digest.
+
+**Check the run first** after `terminate_failed`, `readback_failed` or `readback_mismatch`. A
+published run is found again by its tags only. If the server did not keep them, publishing again
+creates a second run. The first two statuses are returned before the tags are read back, and so is
+`write_failed` when the answer to the create was lost.
 
 `publish_run` refuses, by raising `MlflowLinkError`, a capsule that is still `RUNNING` or whose
 seal does not verify.
@@ -391,16 +403,18 @@ reviewers that differs is kept as several scores: the import averages and choose
 Commands that compare runs do average. `nova drift collect` takes the mean of all scores of one name in
 a run, and `nova trend --metric score:<name>` the mean over a time bucket.
 
-**Status: experimental.** Both now say what the mean hides, and so do `nova diff --significance` and the
-`nova promote` significance gate, which count each score as one trial:
+**Status: experimental.** Both now say what the mean hides. So do `nova query` and `nova view run` when
+they aggregate `score[<name>]`, and `nova diff --significance` and the `nova promote` significance gate,
+which count each score as one trial:
 
 - scores of one name that **differ on the same subject**, with the number of cases;
 - the number of **imported human scores**, because nothing shows that a person gave them.
 
-The note goes to stderr; a trend report carries it in `warnings`. It names the metric and counts, never
+The note goes to stderr; a trend report carries it in `warnings`, and the query JSON in
+`score_caveats`. It names the metric and counts, never
 a reviewer or a value. No number, exit code or JSON field of `drift collect` changes, so **the
-document you pass to a drift detector does not carry the note**. `nova query` and the console's other
-score views do not say either. `nova eval score list` shows each score. This was tried with a
+document you pass to a drift detector does not carry the note**. The console's query panel, dashboard
+widgets and other score views do not say either. `nova eval score list` shows each score. This was tried with a
 stand-in MLflow client and synthetic feedback only.
 
 ### Reviewer role
@@ -624,11 +638,18 @@ has the score, and every such score is `true` at your `scorer_version`. A `false
 fails the run. Anything else is **unknown**, with the first reason found: `capsule_unusable`,
 `replay_mode_unsupported` (the capsule of a replay in another mode than `mocked`),
 `no_receipt`, `capsule_changed`, `old_receipt` (older than `not_before`), `trace_reused`, `no_score`,
-`scorer_version_mismatch`, `scorer_error` or `not_boolean`.
+`scorer_version_mismatch`, `scorer_error` or `not_boolean`. A run that would pass can still be
+`recording_reused`.
 
 One trace stands for one run. If the receipts you pass put a trace under two capsule runs, listed or
 not, neither run can pass (`trace_reused`); a failure on it still counts for each. A receipt you do not
 pass cannot be seen.
+
+One recording stands for one pass. A mocked replay serves the recorded model responses again, so
+twenty replays of one run are not twenty observations. If you list a run together with its replay, or
+several replays of one run, none of them can pass (`recording_reused`); a failure still counts. List one
+run per recorded run. This follows `replay_of_run_id` through the capsules you list, so a chain through
+a replay you did not list is not seen.
 
 Unknown runs are left out of the outcomes. Observed failures can still fire the alarm, but with any
 unknown run the verdict is never `no-regression`, and with no outcome it is `inconclusive`.
@@ -672,10 +693,16 @@ MLflow 3.19.0 sent nothing and printed no error. Then set:
 | `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT` | `true` to keep the trace in MLflow as well |
 
 Without the first variable there is no `gen_ai.*` attribute, so no capsule is written and the
-response says `no OTel GenAI spans in payload`. NovaFabric does not turn `mlflow.*` attributes
-into model calls. With it, chain, retriever and untyped spans are counted as skipped: they
+response says `no OTel GenAI spans in payload`. The answer is still a `200`, and it carries the OTLP
+field `partialSuccess`, but the OpenTelemetry Python exporter that MLflow uses does not read it. Look
+for the server's `0 of N spans imported` log line (experimental). NovaFabric does not turn
+`mlflow.*` attributes into model calls. With it, chain, retriever and untyped spans are counted as skipped: they
 carry an operation name but are neither a model call nor a tool call. A capsule imported this
 way is what MLflow reported, not a capture of the run.
+
+The model and tool records of such an import are **partial** and do not pass the full record
+schemas, because MLflow's spans do not give every required field; see
+[imported records](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
 
 Also set `OTEL_EXPORTER_OTLP_TRACES_HEADERS` to `Authorization=Bearer%20<nova-serve-token>`. MLflow documents
 [exporting its traces over OTLP](https://mlflow.org/docs/latest/genai/tracing/opentelemetry/export/).

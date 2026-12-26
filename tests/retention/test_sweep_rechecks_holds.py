@@ -15,6 +15,7 @@ evidenced shred), and a failing re-check fails closed.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -109,6 +110,29 @@ def test_a_failing_recheck_fails_closed(home: Path) -> None:
     assert records[0].outcome is SweepOutcome.SKIPPED
     assert "hold_check_failed" in str(records[0].reason)
     assert cap.is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+def test_a_held_folder_that_cannot_be_read_does_not_end_the_sweep(home: Path) -> None:
+    closed, other = _capsule(home, "cap-a"), _capsule(home, "cap-b")
+    plan = [
+        _due(SweepItem(item_id=c.name, created_at=OLD, path=c), RetentionAction.PURGE)
+        for c in (closed, other)
+    ]
+
+    def holds_the_first(decision: PlannedDecision) -> str | None:
+        return "legal_hold_active: litigation" if decision.item.item_id == "cap-a" else None
+
+    closed.chmod(0o111)  # its files open by name, the folder itself cannot be listed
+    try:
+        records = SweepExecutor(
+            registry=REGISTRY, principal="t", audit_log=None, hold_check=holds_the_first
+        ).execute(plan, dry_run=False)
+    finally:
+        closed.chmod(0o700)
+    assert [r.outcome for r in records] == [SweepOutcome.ERROR, SweepOutcome.APPLIED]
+    assert (records[0].reason or "").startswith("delete_check_failed"), records[0].reason
+    assert closed.is_dir() and not other.exists()
 
 
 def test_a_held_crypto_shred_is_skipped_not_applied(home: Path) -> None:
@@ -253,6 +277,55 @@ def test_a_capsule_that_a_hold_binding_covers_after_the_prompt_is_kept(
         manifest.write_text(json.dumps(data))
 
     outcomes = _apply(monkeypatch, retag)
+    assert cap.is_dir()
+    outcome, reason = outcomes["cap-old"]
+    assert outcome == "skipped"
+    assert (reason or "").startswith("no_longer_due"), reason
+
+
+_MATCH_CASES = {
+    "tag": ("tag: trade", {"metadata": {"tags": "keep"}}),
+    "environment": ("deployment_environment: prod", {"metadata": {"deployment_environment": "dev"}}),
+    "asset": ("asset: model-a", {"alias": "model-b"}),
+}
+_MATCHED = {
+    "alias": "model-a",
+    "metadata": {"tags": "trade", "deployment_environment": "prod"},
+}
+
+
+@pytest.mark.parametrize("action", ["purge", "expire-metadata"])
+@pytest.mark.parametrize("criterion", sorted(_MATCH_CASES))
+def test_a_capsule_that_leaves_the_selection_after_the_prompt_is_kept(
+    home: Path, monkeypatch: pytest.MonkeyPatch, criterion: str, action: str
+) -> None:
+    match, change = _MATCH_CASES[criterion]
+    cap = _capsule(home)
+    manifest = cap / "capsule.json"
+    data = {**json.loads(manifest.read_text()), **_MATCHED}
+    manifest.write_text(json.dumps(data))
+    _policy(home, _POLICY.replace("tag: trade", match).replace("action: purge", f"action: {action}"))
+    outcomes = _apply(monkeypatch, lambda: manifest.write_text(json.dumps({**data, **change})))
+    assert cap.is_dir() and not (cap / "retention-expired.json").exists()
+    outcome, reason = outcomes["cap-old"]
+    assert outcome == "skipped"
+    assert (reason or "").startswith("no_longer_due"), reason
+
+
+def test_a_directory_replaced_after_the_prompt_by_an_unselected_capsule_is_kept(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cap = _capsule(home)
+    _policy(home)
+
+    def replace_directory() -> None:
+        cap.rename(home / "moved-away")
+        manifest = _capsule(home) / "capsule.json"
+        data = json.loads(manifest.read_text())
+        data["metadata"]["tags"] = "keep"
+        manifest.write_text(json.dumps(data))
+
+    outcomes = _apply(monkeypatch, replace_directory)
     assert cap.is_dir()
     outcome, reason = outcomes["cap-old"]
     assert outcome == "skipped"

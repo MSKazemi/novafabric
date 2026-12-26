@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
+from contextlib import nullcontext
 from pathlib import Path
 from typing import NoReturn, Optional
 
@@ -19,6 +21,7 @@ import typer
 from rich.console import Console
 
 from novafabric import _paths as _nf_paths
+from novafabric._capsule_fs import CapsuleRootChangedError
 from novafabric._sqlite_util import DatabaseUnusableError, naming_database
 from novafabric._storage_full import DELETE_ADVICE, caused_by_full_volume
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
@@ -142,100 +145,130 @@ def capsule_delete(
 
     # A delete that was killed left the capsule aside; it is back for the checks
     # below, so that they apply to it, and moved aside again if one refuses.
+    place = store / capsule_id
     try:
         with core.interrupted_delete_restored(store, capsule_id):
-            # Holds always win — every registry, --force included (ADR-0206 D2) — then WORM,
-            # deletion_mode: prohibited in ANY registry, and seals. Checked before existence
-            # so a held id is reported as held. Registry-global like the server routes: a
-            # capsule has no registry and --registry is a free string, so a per-registry
-            # check alone could be sidestepped by naming another registry. The retention
-            # window below is registry-global for the same reason.
+            # Only a real directory is held, checked and deleted; anything else at the name is
+            # refused below.
             try:
-                core.check_deletable(store, capsule_id, retention_window=False)
-            except core.DeleteBlockedError as exc:
-                what = "active legal hold(s)" if exc.code == "legal_hold_active" else exc.code
-                # The worm_state_unavailable message already names the file and the reason.
-                extra = "" if exc.code == "worm_state_unavailable" else f" {exc.details}"
-                reason = str(exc).removeprefix("Deletion blocked").removeprefix(": ").strip()
-                console.print(
-                    f"[red]Deletion blocked ({escape(what)}):[/red] "
-                    f"{escape(reason)}{escape(extra)}",
-                    soft_wrap=True,
-                )
-                core.audit_index_event(
-                    True,
-                    _ACTOR,
-                    capsule_id,
-                    {"code": exc.code, "registry": registry, "via": "nova capsule delete"},
-                )
-                raise typer.Exit(code=1) from None
-
-            if not core.capsule_exists(store, capsule_id):
-                if os.path.lexists(store / capsule_id):
-                    # The retention sweep counts it as a capsule that cannot be read.
+                real_dir = stat.S_ISDIR(os.lstat(place).st_mode)
+            except OSError:  # nothing unheld is deleted, and the checks below say why
+                real_dir = False
+            with core.held_for_delete(place) if real_dir else nullcontext(None) as identity:
+                # Holds always win — every registry, --force included (ADR-0206 D2) — then WORM,
+                # deletion_mode: prohibited in ANY registry, and seals. Checked before existence
+                # so a held id is reported as held. Registry-global like the server routes: a
+                # capsule has no registry and --registry is a free string, so a per-registry
+                # check alone could be sidestepped by naming another registry. The retention
+                # window below is registry-global for the same reason.
+                try:
+                    core.check_deletable(store, capsule_id, retention_window=False)
+                except core.DeleteBlockedError as exc:
+                    what = "active legal hold(s)" if exc.code == "legal_hold_active" else exc.code
+                    # The worm_state_unavailable message already names the file and the reason.
+                    extra = "" if exc.code == "worm_state_unavailable" else f" {exc.details}"
+                    reason = str(exc).removeprefix("Deletion blocked").removeprefix(": ").strip()
                     console.print(
-                        f"[red]Capsule not readable:[/red] {escape(store / capsule_id)} is there, "
-                        "but has no capsule.yaml that can be read — nothing deleted.",
+                        f"[red]Deletion blocked ({escape(what)}):[/red] "
+                        f"{escape(reason)}{escape(extra)}",
+                        soft_wrap=True,
+                    )
+                    core.audit_index_event(
+                        True,
+                        _ACTOR,
+                        capsule_id,
+                        {"code": exc.code, "registry": registry, "via": "nova capsule delete"},
+                    )
+                    raise typer.Exit(code=1) from None
+
+                if identity is None or not core.capsule_exists(store, capsule_id):
+                    if os.path.islink(place) and core.capsule_exists(store, capsule_id):
+                        console.print(
+                            f"[red]Not deleted:[/red] {escape(place)} is a symbolic link; "
+                            "it is not followed.",
+                            soft_wrap=True,
+                        )
+                        raise typer.Exit(code=1)
+                    if os.path.lexists(store / capsule_id):
+                        # The retention sweep counts it as a capsule that cannot be read.
+                        console.print(
+                            f"[red]Capsule not readable:[/red] {escape(store / capsule_id)} "
+                            "is there, but has no capsule.yaml that can be read — nothing deleted.",
+                            soft_wrap=True,
+                        )
+                        raise typer.Exit(code=1)
+                    console.print(
+                        f"[red]Capsule not found:[/red] {escape(capsule_id)} in {escape(store)} "
+                        "— nothing deleted.",
                         soft_wrap=True,
                     )
                     raise typer.Exit(code=1)
-                console.print(
-                    f"[red]Capsule not found:[/red] {escape(capsule_id)} in {escape(store)} "
-                    "— nothing deleted.",
-                    soft_wrap=True,
-                )
-                raise typer.Exit(code=1)
 
-            # The retention check uses the smaller of the typed age (0 when omitted) and
-            # the age the manifest's created_at measures, so a typed number can only
-            # tighten it; an unmeasurable age counts as 0. The audit records both.
-            age_source = "user" if age_days is not None else "default"
-            asserted_age = age_days if age_days is not None else 0
-            computed_age = _computed_age_days(store / capsule_id)
-            try:
-                found = core.registry_policies(store)
-                if not force:
-                    core.check_retention_window(
-                        store,
+                # The retention check uses the smaller of the typed age (0 when omitted) and
+                # the age the manifest's created_at measures, so a typed number can only
+                # tighten it; an unmeasurable age counts as 0. The audit records both.
+                age_source = "user" if age_days is not None else "default"
+                asserted_age = age_days if age_days is not None else 0
+                computed_age = _computed_age_days(store / capsule_id)
+                try:
+                    found = core.registry_policies(store)
+                    if not force:
+                        core.check_retention_window(
+                            store,
+                            capsule_id,
+                            found,
+                            # None: unmeasurable, which the check reports and counts as 0.
+                            age_days=(
+                                None if computed_age is None else min(asserted_age, computed_age)
+                            ),
+                        )
+                except core.DeleteBlockedError as exc:
+                    hint = ""
+                    if exc.code == "retention_window_active":
+                        # The message's "days elapsed" is this smaller age, not the capsule's own.
+                        hint = (
+                            " The age used is the smaller of --age-days (not given = 0) and the "
+                            "manifest age. --force skips this check."
+                        )
+                    console.print(
+                        "[red]Deletion blocked:[/red] "
+                        f"{escape(str(exc).removeprefix('Deletion blocked: '))}{hint}",
+                        soft_wrap=True,
+                    )
+                    core.audit_index_event(
+                        True,
+                        _ACTOR,
                         capsule_id,
-                        found,
-                        # None: unmeasurable, which the check reports and counts as 0.
-                        age_days=None if computed_age is None else min(asserted_age, computed_age),
+                        {
+                            "code": exc.code,
+                            "registry": registry,
+                            "via": "nova capsule delete",
+                            "age_days": asserted_age,
+                            "age_source": age_source,
+                            "computed_age_days": computed_age,
+                        },
                     )
-            except core.DeleteBlockedError as exc:
-                hint = ""
-                if exc.code == "retention_window_active":
-                    # The message's "days elapsed" is this smaller age, not the capsule's own.
-                    hint = (
-                        " The age used is the smaller of --age-days (not given = 0) and the "
-                        "manifest age. --force skips this check."
-                    )
-                console.print(
-                    "[red]Deletion blocked:[/red] "
-                    f"{escape(str(exc).removeprefix('Deletion blocked: '))}{hint}",
-                    soft_wrap=True,
-                )
-                core.audit_index_event(
-                    True,
-                    _ACTOR,
-                    capsule_id,
-                    {
-                        "code": exc.code,
-                        "registry": registry,
-                        "via": "nova capsule delete",
-                        "age_days": asserted_age,
-                        "age_source": age_source,
-                        "computed_age_days": computed_age,
-                    },
-                )
-                raise typer.Exit(code=1) from None
-            policies = [str(path) for path, _ in found]
+                    raise typer.Exit(code=1) from None
+                policies = [str(path) for path, _ in found]
+                graph = graph_entry(place)  # before the delete moves it
 
+    except CapsuleRootChangedError:
+        console.print(
+            f"[red]Not deleted:[/red] {escape(capsule_id)} changed while it was checked. "
+            "Run the command again.",
+            soft_wrap=True,
+        )
+        core.audit_index_event(
+            True,
+            _ACTOR,
+            capsule_id,
+            {"code": "run_changed", "registry": registry, "via": "nova capsule delete"},
+        )
+        raise typer.Exit(code=1) from None
     except OSError as exc:
         _delete_failed(exc)
 
     audit_path = resolve_audit_log_path()
-    graph = graph_entry(store / capsule_id)  # before the delete moves it
     kept: list[str] = []  # local stores that keep rows of the run
     external = ExternalStores(actor=_ACTOR)
     try:
@@ -258,6 +291,7 @@ def capsule_delete(
                 capsule_id, store / capsule_id, graph=graph, left=kept, external=external
             ),
             audit_path=audit_path,
+            identity=identity,
         )
     except core.DeleteFailedError as exc:
         _delete_failed(exc, code=exc.code)

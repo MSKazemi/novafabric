@@ -92,8 +92,10 @@ def import_inspect_cmd(
     )
     from novafabric.eval.score_store import (
         ScoreStoreError,
+        ScoreTurnBusyError,
         append_capsule_score,
         score_target,
+        score_turn,
     )
     from novafabric.eval.scores import SCORES_FILENAME
 
@@ -111,12 +113,15 @@ def import_inspect_cmd(
 
     # The record is one file: a second import replaced the first one's ledger.
     # A link is not a record: refused above, and replaced, not followed, below.
-    earlier = capsule / IMPORT_RECORD_PATH
-    if not sealed and earlier.is_file() and not earlier.is_symlink():
-        raise typer.BadParameter(
-            f"{capsule} already holds an Inspect import ({IMPORT_RECORD_PATH}); "
-            "import into another capsule directory. Nothing was written."
-        )
+    def refuse_second_import() -> None:
+        earlier = capsule / IMPORT_RECORD_PATH
+        if not sealed and earlier.is_file() and not earlier.is_symlink():
+            raise typer.BadParameter(
+                f"{capsule} already holds an Inspect import ({IMPORT_RECORD_PATH}); "
+                "import into another capsule directory. Nothing was written."
+            )
+
+    refuse_second_import()
 
     try:
         result = import_inspect_log(log)
@@ -142,23 +147,30 @@ def import_inspect_cmd(
             raise typer.BadParameter(reason, param_hint="'--capsule'")
 
     record_path = capsule / IMPORT_RECORD_PATH
+    record_rel = PurePosixPath(IMPORT_RECORD_PATH)
     log_path = str(capsule if sealed else capsule / SCORES_FILENAME)
     if not sealed:
-        record_rel = PurePosixPath(IMPORT_RECORD_PATH)
-        capsule.mkdir(parents=True, exist_ok=True)
-        for parent in reversed(record_rel.parents[:-1]):
-            make_capsule_dir(capsule, parent, operation="import-inspect")
-    for score in result.scores:
-        log_path = append_capsule_score(capsule, score)
+        capsule.mkdir(parents=True, exist_ok=True)  # the turn is on the directory
+    try:
+        with score_turn(capsule):
+            # Again: another import may have finished since the first look.
+            refuse_second_import()
+            if not sealed:
+                for parent in reversed(record_rel.parents[:-1]):
+                    make_capsule_dir(capsule, parent, operation="import-inspect")
+            for score in result.scores:
+                log_path = append_capsule_score(capsule, score)
 
-    if not sealed:
-        # Preserve the honesty ledger under the org.inspect extension namespace.
-        record = json.dumps(result.model_dump(exclude={"scores"}), indent=2, default=str)
-        replace_capsule_file(
-            capsule, record_rel, record.encode("utf-8"), operation="import-inspect"
-        )
-        if facet:
-            write_facet(capsule, facet)
+            if not sealed:
+                # Preserve the honesty ledger under the org.inspect extension namespace.
+                record = json.dumps(result.model_dump(exclude={"scores"}), indent=2, default=str)
+                replace_capsule_file(
+                    capsule, record_rel, record.encode("utf-8"), operation="import-inspect"
+                )
+                if facet:
+                    write_facet(capsule, facet)
+    except ScoreTurnBusyError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
     prov = result.provenance
     console.print(

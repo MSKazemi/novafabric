@@ -8,6 +8,10 @@ import '../../../styles/reports-print.css';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice, { type SealCounts } from '../../ui/SealCountNotice';
 import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
+import { Loading } from '../helpers';
+import LoadError from '../../ui/LoadError';
+import EmptyState from '../../ui/EmptyState';
+import { readFailureText } from '../../../lib/capabilityState';
 
 interface ReportDef {
   id: string;
@@ -191,7 +195,7 @@ export default function ReportsTab() {
   const failed = useCallback((e: unknown) => {
     // A refusal (401, 403): the rows of an earlier run may no longer be read, so they go.
     if (isRefusal(e)) clearPreview();
-    setError(String(e));
+    setError(readFailureText(e));
   }, [clearPreview]);
 
   const selectReport = useCallback((def: ReportDef) => {
@@ -387,13 +391,13 @@ export default function ReportsTab() {
         {/* Preview table */}
         <div className="flex-1 overflow-auto p-4">
           {error && (
-            <p className="text-sm text-[var(--color-status-failure)]">{error}</p>
+            <LoadError what="the report" error={error} />
           )}
           {!error && rows === null && !loading && (
             <p className="text-xs text-[var(--color-text-faint)]">Select filters and run the report.</p>
           )}
           {loading && (
-            <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
+            <Loading />
           )}
           {!loading && notes.length > 0 && (
             <div
@@ -409,9 +413,7 @@ export default function ReportsTab() {
             <AggregateRefusal verdict={verdict} testId="report-refusal" />
           )}
           {!loading && rows !== null && rows.length === 0 && !(verdict && !verdict.computable) && (
-            <p className="text-xs text-[var(--color-text-faint)]">
-              {notes.length > 0 ? 'No rows.' : 'No data matches the current filters.'}
-            </p>
+            <EmptyState variant="inline" message={notes.length > 0 ? 'No rows.' : 'No data matches the current filters.'} />
           )}
           {!loading && rows !== null && rows.length > 0 && (
             <>

@@ -23,7 +23,10 @@ from pathlib import Path
 import yaml
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_manifest_text
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    read_capsule_manifest_member,
+)
 from novafabric.capture.deployment_env import ENVIRONMENT_VALUE_PATTERN
 
 logger = logging.getLogger(__name__)
@@ -41,11 +44,20 @@ def deployment_environment_from_capsule(capsule_dir: str | Path) -> str | None:
     """
     manifest_path = Path(capsule_dir) / CAPSULE_MANIFEST_FILE
     try:
-        manifest = _bounded_yaml.safe_load(read_manifest_text(manifest_path))
+        manifest = _bounded_yaml.safe_load(
+            read_capsule_manifest_member(manifest_path, operation="reading the environment")
+        )
     # PyYAML raises more than YAMLError on a malformed document: an impossible
     # date (``2026-02-30``) escapes its timestamp constructor as ValueError, and
     # deeply nested flow collections exhaust the recursive composer.
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError, RecursionError) as exc:
+    except (
+        OSError,
+        UnicodeDecodeError,
+        yaml.YAMLError,
+        ValueError,
+        RecursionError,
+        CapsuleEntryError,
+    ) as exc:
         logger.debug("no readable capsule manifest at %s: %s", manifest_path, exc)
         return None
     if not isinstance(manifest, dict):

@@ -6,6 +6,7 @@ local stub; the same claims against a real server are in ``integrations/langfuse
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import logging
@@ -370,3 +371,25 @@ def test_a_receiver_that_answers_a_byte_at_a_time_does_not_hold_the_export(
 
     assert cut_by_us, f"still waiting after {time.monotonic() - began:.0f} s"
     assert (result.status, result.http_status) == ("unconfirmed", None)
+
+
+# -- nothing sends by itself ---------------------------------------------------------
+
+PACKAGE = Path(__file__).parents[2] / "src" / "novafabric"
+EXPORTERS = ("otlp_export", "otlp_delivery", "mlflow_otlp")
+
+
+def test_no_other_part_of_novafabric_calls_the_exporter() -> None:
+    """So capture never waits for Langfuse, and nothing is sent or deleted there by itself."""
+    importers = set()
+    for path in PACKAGE.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or "", *(alias.name for alias in node.names)]
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            else:
+                continue
+            if any(name.split(".")[-1] in EXPORTERS for name in names):
+                importers.add(path.relative_to(PACKAGE).as_posix())
+    assert importers == {"interop/otlp_delivery.py", "interop/mlflow_otlp.py"}

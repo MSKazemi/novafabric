@@ -64,6 +64,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import UUID
 
+from novafabric._capsule_fs import (
+    CapsuleRootChangedError,
+    capsule_roots_held,
+    check_capsule_root_pins,
+)
 from novafabric._safe_path import (
     STORE_STATE_DIRNAME,
     STORE_TOMBSTONE_PARTS,
@@ -854,14 +859,23 @@ def interrupted_delete_restored(
     tomb, fd = claimed
 
     def _move_aside() -> None:
+        # Only the folder that was put back: another may have its name by now.
         try:
             os.rename(src, tomb)
+            moved = os.lstat(tomb)  # asked of the moved entry, as in _require_moved
+            if (moved.st_dev, moved.st_ino) != (restored.st_dev, restored.st_ino):
+                os.rename(tomb, src)
+                _unfinished_marker(tomb).unlink(missing_ok=True)
+                logger.error(
+                    "capsule %s is not the folder that was put back; it stays at %s", run_id, src
+                )
             fsync_dir(capsule_dir)
             fsync_dir(tomb.parent)
         except OSError:
             logger.error("capsule %s could not be moved back to %s", run_id, tomb)
 
     try:
+        restored = os.lstat(tomb)  # the rename keeps its identity
         os.rename(tomb, src)
         fsync_dir(capsule_dir)
         fsync_dir(tomb.parent)
@@ -1120,6 +1134,26 @@ def _move_to_tombstone(capsule_dir: Path, run_id: str) -> tuple[Path, int]:
             fsync_dir(tomb_dir)
         return tomb, lock_fd
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+@contextmanager
+def held_for_delete(run_dir: Path) -> Iterator[tuple[int, int]]:
+    """Hold *run_dir* while a delete checks it; yield the identity the delete must move.
+
+    Every check runs inside the block and :func:`execute_delete` after it, with the
+    identity: a deleted capsule is gone by design. What is refused here stays here, so
+    that a bulk delete reports it for this run alone.
+
+    Raises:
+        CapsuleRootChangedError: *run_dir* is not, or did not stay, one real directory.
+    """
+    with capsule_roots_held(run_dir, tell_outer=False):
+        try:
+            found = os.lstat(run_dir)
+        except FileNotFoundError as exc:
+            raise CapsuleRootChangedError(f"capsule directory {run_dir} was removed") from exc
+        yield found.st_dev, found.st_ino
+        check_capsule_root_pins(operation="capsule delete")
 
 
 def _require_moved(

@@ -167,8 +167,8 @@ is checked. Files over 1 GiB are refused.
 `replay_support` answers "what would `nova replay` refuse up front?" for each mode, with default
 flags. It runs no command and writes no replay result. It calls the checks the replay engine
 calls, on `capsule.yaml`, `replay.yaml`, `env.lock` and the two call streams (16 MiB and 50,000
-records at most; past that every mode is `unknown`), and returns codes and counts, never the
-engine's messages, which quote the command line and tool names. `no_known_blocker` does not mean a
+records at most, with 1 MiB for `replay.yaml` and `env.lock` and 512 KiB for `capsule.yaml`; past
+that every mode is `unknown`), and returns codes and counts, never the engine's messages, which quote the command line and tool names. `no_known_blocker` does not mean a
 replay would succeed or match: the policy gate, `--environment`, `--hermetic`,
 `--refuse-undeclared`, the program and its dependencies are not checked. For an adapter capsule
 whose entry file would have to be compared with its recorded digest, `mocked` and `exact` are
@@ -183,6 +183,11 @@ the lost call would have caused cannot be seen. `exact` also carries it as a blo
 `nova replay --mode exact` finds such a capsule not eligible. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
+
+A `capsule.yaml` over 512 KiB (the manifest of some thousands of captured files) is not parsed at
+all by `replay_support`, so its seal is not checked either: `seal.state` is `not_checked`, a
+removed seal is not looked for, and `capture_incomplete` and `capture_tampered` are left out. Use
+`verify_capsule` for the seal. The other tools read a manifest of up to 16 MiB.
 
 `replay_support` also answers `unknown` (`input_too_large`) when replay would have to compare
 more than 1,000,000 record pairs: proxy records with the in-process records of the same tool and

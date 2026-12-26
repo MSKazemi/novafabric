@@ -20,10 +20,8 @@ Exit codes
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import shutil
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,7 +32,14 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
-from novafabric._capsule_fs import find_capsule_links, read_manifest_text
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    find_capsule_links,
+    open_capsule_file,
+    read_capsule_manifest_member,
+    replace_capsule_file,
+    sha256_required_capsule_file,
+)
 from novafabric._command_line import gap, nova_command
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, is_reserved_store_name
 from novafabric.audit._rewrite import (
@@ -122,6 +127,21 @@ def _kept_as_it_is(capsule_dir: Path, locations: HoldLocations | None) -> str | 
     return None
 
 
+def _back_up(capsule_dir: Path, name: str, backup_name: str) -> None:
+    """Copy capsule file *name* to *backup_name*, keeping its mode and times."""
+    with open_capsule_file(capsule_dir, name, operation="nova migrate-schema") as source:
+        st = os.fstat(source.fileno())
+        replace_capsule_file(
+            capsule_dir,
+            backup_name,
+            iter(lambda: source.read(1 << 20), b""),
+            operation="nova migrate-schema",
+            file_mode=stat.S_IMODE(st.st_mode),
+        )
+    times = (st.st_atime_ns, st.st_mtime_ns)
+    os.utime(capsule_dir / backup_name, ns=times, follow_symlinks=False)
+
+
 def migrate_capsule(
     capsule_dir: Path,
     *,
@@ -164,8 +184,10 @@ def migrate_capsule(
         )
 
     try:
-        manifest = json.loads(read_manifest_text(manifest_path))
-    except (OSError, ValueError, RecursionError) as exc:
+        manifest = json.loads(
+            read_capsule_manifest_member(manifest_path, operation="nova migrate-schema")
+        )
+    except (OSError, ValueError, RecursionError, CapsuleEntryError) as exc:
         # ValueError covers bad JSON and non-UTF-8 bytes.
         return _CapsuleResult(
             capsule_id=capsule_id,
@@ -286,18 +308,25 @@ def migrate_capsule(
         ) as entry:
             entry["changes"] = actions_taken
             entry["backup"] = backup
-            entry["replaced_manifest_sha256"] = hashlib.sha256(
-                manifest_path.read_bytes()
-            ).hexdigest()
+            entry["replaced_manifest_sha256"] = sha256_required_capsule_file(
+                capsule_dir,
+                manifest_path.name,
+                operation="nova migrate-schema",
+            )
             if rename_event_log:
                 if backup:
-                    shutil.copy2(legacy_path, legacy_path.with_suffix(".jsonl.v0.bak"))
+                    backup_name = legacy_path.with_suffix(".jsonl.v0.bak").name
+                    _back_up(capsule_dir, legacy_path.name, backup_name)
                 legacy_path.rename(model_calls_path)
                 fsync_dir(capsule_dir)
 
             if manifest_changed:
                 if backup:
-                    shutil.copy2(manifest_path, manifest_path.with_suffix(".json.v0.bak"))
+                    _back_up(
+                        capsule_dir,
+                        manifest_path.name,
+                        manifest_path.with_suffix(".json.v0.bak").name,
+                    )
                 # Atomic and durable: an in-place write_text could leave a torn manifest.
                 atomic_write_bytes(
                     manifest_path,
@@ -305,7 +334,12 @@ def migrate_capsule(
                     mode=stat.S_IMODE(os.lstat(manifest_path).st_mode),
                 )
 
-    except (OSError, RewriteNotRecordableError, RewriteUnrecordedError) as exc:
+    except (
+        OSError,
+        CapsuleEntryError,
+        RewriteNotRecordableError,
+        RewriteUnrecordedError,
+    ) as exc:
         return _CapsuleResult(
             capsule_id=capsule_id,
             old_version=old_version,

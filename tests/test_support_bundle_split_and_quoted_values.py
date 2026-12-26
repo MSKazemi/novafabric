@@ -286,6 +286,61 @@ def test_the_manifest_and_the_reference_state_the_limits() -> None:
         assert phrase in reference
 
 
+#: A word with no digit and no sign, as a sentence holds.
+_WORD = "Zqplace" + "holder"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'password="; {_WORD}"',
+        f"token=';\t{_WORD}'",
+        f'secret_sep = "; {_WORD}"',
+        f'--token="; {_WORD}"',
+        f'password="; it\'s {_X}"',
+        f'password="; {_WORD} {_X}',
+        f'password=", {_X}"',
+        f'password=";{_X}".',
+    ],
+)
+def test_the_delimiter_first_forms_the_rules_do_not_cover(line: str) -> None:
+    """Pinned so the documented limit stays true: ``"; word"`` is also ordinary code."""
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'"password": "; {_WORD}"',
+        f"'password' => '; {_WORD}'",
+        f'password=\\"; {_WORD}\\"',
+        f'cookie="; {_WORD}"',
+        f'Authorization="; {_WORD}"',
+        f'--token "; {_WORD}"',
+        f"token='; ab'{_WORD}'",
+    ],
+)
+def test_the_places_where_a_value_without_a_digit_is_masked(line: str) -> None:
+    assert _WORD not in redact_line(line)
+    assert _WORD not in mask_record_text(line)
+
+
+def test_a_record_key_masks_a_value_without_a_digit() -> None:
+    assert redact_value({"password": f"; {_WORD}"}) == {"password": REDACTED}
+
+
+def test_the_manifest_and_the_reference_state_the_delimiter_limit() -> None:
+    text = " ".join(MASKING_LIMIT_LINES)
+    reference = " ".join((_ROOT / "docs" / "cli-reference.md").read_text("utf-8").split())
+    assert "starts with ; and then a space" in text
+    assert "unless it holds a digit" in text
+    for phrase in (
+        "replaced only when a digit stands in it before the next quote character",
+        '`password="; hunter"` stays readable',
+    ):
+        assert phrase in reference
+
+
 def test_the_ruleset_version_says_so() -> None:
     assert REDACTION_RULESET_VERSION == "v26"
 

@@ -71,8 +71,67 @@ def test_attestation_binds_version_to_capsule_digest_and_verifies(tmp_path: Path
         "versionCreatedAt": "2023-11-14T22:13:20.123+00:00",
     }
     assert predicate["weightsDigestVerified"] is False
+    assert predicate["provenanceCompleteness"] == {
+        "grade": "source_linked",
+        "missing": ["logged_model_id", "weights_digest", "execution_evidence"],
+    }
     assert predicate["limitations"] == list(LIMITATIONS)
     assert [p.name for p in capsule.iterdir()] == ["capsule.yaml"]
+
+
+def test_a_version_without_a_source_is_signed_as_version_only(tmp_path: Path) -> None:
+    capsule, signer = _capsule(tmp_path), _signer(tmp_path)
+    envelope = attest_model_version(
+        capsule, "fraud model", "3", signer=signer, client=FakeRegistry(run_id=None)
+    )
+    predicate = verify_model_version_attestation(envelope, capsule, signer.public_pem)
+    assert predicate["provenanceCompleteness"]["grade"] == "version_only"
+    assert "source_run_id" in predicate["provenanceCompleteness"]["missing"]
+
+
+def _signed_again(capsule: Path, signer: LocalSigner, change: Any) -> dict[str, Any]:
+    """A statement that *signer* signed after *change* was made to what attest would sign."""
+    envelope = attest_model_version(
+        capsule, "fraud model", "3", signer=signer, client=FakeRegistry()
+    )
+    statement = json.loads(base64.b64decode(envelope["payload"]))
+    change(statement["predicate"])
+    return dsse_sign(statement, signer)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"grade": "weights_verified"}, id="made-up-grade"),
+        pytest.param({"missing": ["execution_evidence"]}, id="weights-not-missing"),
+        pytest.param({"missing": ["weights_digest"]}, id="execution-not-missing"),
+        pytest.param({"missing": "weights_digest execution_evidence"}, id="missing-not-a-list"),
+        pytest.param({"grade": None}, id="no-grade"),
+        pytest.param({"missing": None}, id="no-missing"),
+    ],
+)
+def test_a_completeness_grade_that_attest_would_not_sign_is_refused(
+    tmp_path: Path, change: dict[str, Any]
+) -> None:
+    capsule, signer = _capsule(tmp_path), _signer(tmp_path)
+    envelope = _signed_again(capsule, signer, lambda p: p["provenanceCompleteness"].update(change))
+    with pytest.raises(MlflowLinkError, match="not valid"):
+        verify_model_version_attestation(envelope, capsule, signer.public_pem)
+
+
+@pytest.mark.parametrize("value", [None, "source_linked", [], {}])
+def test_a_completeness_field_of_another_shape_is_refused(tmp_path: Path, value: Any) -> None:
+    capsule, signer = _capsule(tmp_path), _signer(tmp_path)
+    envelope = _signed_again(capsule, signer, lambda p: p.update(provenanceCompleteness=value))
+    with pytest.raises(MlflowLinkError, match="not valid"):
+        verify_model_version_attestation(envelope, capsule, signer.public_pem)
+
+
+def test_a_statement_signed_before_the_completeness_grade_still_verifies(tmp_path: Path) -> None:
+    capsule, signer = _capsule(tmp_path), _signer(tmp_path)
+    envelope = _signed_again(capsule, signer, lambda p: p.pop("provenanceCompleteness"))
+    predicate = verify_model_version_attestation(envelope, capsule, signer.public_pem)
+    assert "provenanceCompleteness" not in predicate
 
 
 def test_source_uri_and_description_are_not_exported(tmp_path: Path) -> None:

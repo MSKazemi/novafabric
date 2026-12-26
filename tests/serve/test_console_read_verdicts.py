@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -553,21 +553,24 @@ def test_a_reader_gets_the_verdict_when_the_texts_cannot_all_be_cleaned_in_time(
 def test_a_text_not_cleaned_in_time_is_withheld_and_the_verdict_stays(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A clock that only cleaning moves, so the runner's speed plays no part.
+    clock = [1000.0]
+
     def slow(text: str) -> str:
-        time.sleep(0.1)
+        clock[0] += 0.1
         return text
 
     monkeypatch.setattr(console_read, "clean_text", slow)
-    stores = replace(
-        console_read.ReadStores.of_this_server(), deadline=time.monotonic() + 1.0
-    )
+    monkeypatch.setattr(console_read, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    stores = replace(console_read.ReadStores.of_this_server(), deadline=1001.0)
     failure = {"receipt_id": "one", "errors": ["two"]}
 
     cleaned = console_read._verdict_for_reader(
         stores, {"verdict": "failed", "failures": [failure] * 20}
     )
 
-    assert time.monotonic() < stores.deadline
+    # Cleaning stopped at half of the time, with the rest left to answer in.
+    assert clock[0] < 1000.7
     assert cleaned["verdict"] == "failed"
     assert cleaned["failures"][0] == failure
     assert cleaned["failures"][-1]["receipt_id"].startswith("[withheld")

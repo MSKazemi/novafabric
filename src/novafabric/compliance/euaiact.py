@@ -465,11 +465,13 @@ class EuAiActExporter:
                 )
                 pii_manifest = _presence(view, "redaction_manifest.json")
 
+            # Anything else odd stays as it is, for _writable to report.
+            run_id = meta.get("run_id")
             record = {
                 **_seal_labels(seal),
                 **incomplete,
                 **({"not_examined": not_examined} if not_examined else {}),
-                "run_id": meta.get("run_id", capsule_dir.name),
+                "run_id": capsule_dir.name if run_id in (None, "") else run_id,
                 "created_at": meta.get("created_at"),
                 "status": meta.get("status"),
                 "logging_event_type": logging_event_types,

@@ -52,7 +52,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,6 +61,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from novafabric._bounded_yaml import YamlLimitError
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    CapsuleLinkError,
+    CapsuleSpecialFileError,
+    capsule_roots_held,
+    check_capsule_root_pins,
+    open_capsule_file,
+    pin_capsule_root,
+)
 from novafabric.serve.capsule_loader import load_capsule_manifest
 from novafabric.serve.safe_errors import client_error_text
 
@@ -307,9 +315,12 @@ def _comparison(
     replay_dir: Path, doc: dict[str, Any], opens: Callable[[str], Path]
 ) -> ReplayComparison:
     """Whether *opens*, the lookup ``GET /api/diff`` uses, finds this replay's capsule."""
-    capsule = replay_dir / _REPLAY_CAPSULE_FILE
-    if not (capsule.is_file() or capsule.is_symlink()):
+    try:
+        _member_size(replay_dir / _REPLAY_CAPSULE_FILE)  # in the held directory
+    except (FileNotFoundError, NotADirectoryError):
         return ReplayComparison(state="no_capsule", reason=_no_capsule_reason(doc))
+    except OSError:
+        pass  # something is there: the lookup says what
     try:
         # The same directory, not another capsule with that id.
         if opens(replay_dir.name).samefile(replay_dir):
@@ -356,47 +367,58 @@ def _read_result_text(path: Path, run_id: str) -> str | None:
     """The text of the result at *path* unless it is plainly not a replay of *run_id*.
 
     ``None`` when absent, not a regular file, over :data:`MAX_RESULT_BYTES`, or when a
-    bounded tail read already names another run. Opened without following a link.
+    bounded tail read already names another run. Opened without following a link, and
+    only in the directory that is held.
     """
     try:
-        st = os.lstat(path)
-    except OSError:
+        handle = open_capsule_file(path.parent, path.name, operation=_OPERATION)
+    except (OSError, CapsuleEntryError):
         return None
-    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_RESULT_BYTES:
-        return None
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        return None
-    try:
-        fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode) or fst.st_size > MAX_RESULT_BYTES:
-            return None
-        # Only a plain id is compared on the raw line; any other is settled by YAML.
-        if fst.st_size > RESULT_TAIL_BYTES and _PLAIN_ID.fullmatch(run_id):
-            os.lseek(fd, fst.st_size - RESULT_TAIL_BYTES, os.SEEK_SET)
-            tail = os.read(fd, RESULT_TAIL_BYTES).decode("utf-8", errors="replace")
-            named = _RUN_ID_LINE.search(tail)
-            if named is not None and named.group(1) != run_id:
+    with handle:
+        fd = handle.fileno()
+        try:
+            size = os.fstat(fd).st_size
+            if size > MAX_RESULT_BYTES:
                 return None
-            os.lseek(fd, 0, os.SEEK_SET)
-        chunks: list[bytes] = []
-        remaining = MAX_RESULT_BYTES + 1
-        while remaining > 0:
-            chunk = os.read(fd, min(remaining, 1024 * 1024))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        data = b"".join(chunks)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
+            # Only a plain id is compared on the raw line; any other is settled by YAML.
+            if size > RESULT_TAIL_BYTES and _PLAIN_ID.fullmatch(run_id):
+                os.lseek(fd, size - RESULT_TAIL_BYTES, os.SEEK_SET)
+                tail = os.read(fd, RESULT_TAIL_BYTES).decode("utf-8", errors="replace")
+                named = _RUN_ID_LINE.search(tail)
+                if named is not None and named.group(1) != run_id:
+                    return None
+                os.lseek(fd, 0, os.SEEK_SET)
+            chunks: list[bytes] = []
+            remaining = MAX_RESULT_BYTES + 1
+            while remaining > 0:
+                chunk = os.read(fd, min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            data = b"".join(chunks)
+        except OSError:
+            return None
     if len(data) > MAX_RESULT_BYTES:  # grew while being read
         return None
     return data.decode("utf-8", errors="replace")
+
+
+def _member_size(path: Path) -> int | None:
+    """The size of the file at *path*, opened in the directory that is held.
+
+    ``None`` for a link or what is not a regular file. Never by name alone: a
+    directory swapped in would be measured, or show the file as absent.
+
+    Raises:
+        CapsuleRootChangedError: the held directory is not the one there.
+        FileNotFoundError: there is no such file.
+    """
+    try:
+        with open_capsule_file(path.parent, path.name, operation=_OPERATION) as handle:
+            return os.fstat(handle.fileno()).st_size
+    except (CapsuleLinkError, CapsuleSpecialFileError):
+        return None
 
 
 def _read_bounded(path: Path, limit: int) -> str | None:
@@ -404,13 +426,13 @@ def _read_bounded(path: Path, limit: int) -> str | None:
     from novafabric._capsule_fs import read_required_capsule_member  # noqa: PLC0415
 
     try:
-        st = os.lstat(path)
-    except OSError:
+        size = _member_size(path)
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    if not stat.S_ISREG(st.st_mode):
+    if size is None:
         return None
-    if st.st_size > limit:
-        raise _OverLimitError(OverLimit(member=path.name, size_bytes=st.st_size, max_bytes=limit))
+    if size > limit:
+        raise _OverLimitError(OverLimit(member=path.name, size_bytes=size, max_bytes=limit))
     return read_required_capsule_member(path, operation=_OPERATION, max_bytes=limit)
 
 
@@ -601,7 +623,7 @@ def recorded_replays(
     """
     try:
         seen: set[Path] = set()
-        found: list[tuple[str, Path, dict[str, Any]]] = []
+        found: list[tuple[str, Path, tuple[int, int], dict[str, Any]]] = []
         not_scanned = 0
         for root in roots:
             try:
@@ -614,14 +636,33 @@ def recorded_replays(
             dirs, skipped = _candidate_dirs(root)
             not_scanned += skipped
             for child in dirs:
-                doc = _parse_result(child / _RESULT_FILE, run_id)
+                try:
+                    # A directory swapped after the scan is refused, not followed.
+                    there = os.lstat(child)
+                    identity = (there.st_dev, there.st_ino)
+                    with capsule_roots_held(child, tell_outer=False):
+                        pin_capsule_root(child, identity)
+                        doc = _parse_result(child / _RESULT_FILE, run_id)
+                except (OSError, CapsuleEntryError):
+                    continue
                 if doc is not None:
-                    found.append((str(doc.get("start_time") or ""), child, doc))
+                    found.append((str(doc.get("start_time") or ""), child, identity, doc))
         found.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+        listed: list[RecordedReplay] = []
+        for _, d, identity, doc in found[:MAX_LISTED_REPLAYS]:
+            try:
+                with capsule_roots_held(d, tell_outer=False):
+                    # The directory whose result was read, not what the name means now.
+                    pin_capsule_root(d, identity)
+                    replay = _recorded_replay(d, doc, opens)
+                    # The lookup inside holds what the name means then: pin it back.
+                    pin_capsule_root(d, identity)
+                    check_capsule_root_pins(operation=_OPERATION)
+            except CapsuleEntryError:
+                continue  # replaced since its result was read
+            listed.append(replay)
         return RecordedReplays(
-            listed=[
-                _recorded_replay(d, doc, opens) for _, d, doc in found[:MAX_LISTED_REPLAYS]
-            ],
+            listed=listed,
             not_listed=max(0, len(found) - MAX_LISTED_REPLAYS),
             dirs_not_scanned=not_scanned,
         )
@@ -678,12 +719,12 @@ def _read_member(cdir: Path, name: str) -> str | None:
     from novafabric._capsule_fs import read_required_capsule_member  # noqa: PLC0415
 
     try:
-        st = os.lstat(cdir / name)
+        size = _member_size(cdir / name)
     except FileNotFoundError:
         return None
-    if stat.S_ISREG(st.st_mode) and st.st_size > MAX_MEMBER_BYTES:
+    if size is not None and size > MAX_MEMBER_BYTES:
         raise _OverLimitError(
-            OverLimit(member=name, size_bytes=st.st_size, max_bytes=MAX_MEMBER_BYTES)
+            OverLimit(member=name, size_bytes=size, max_bytes=MAX_MEMBER_BYTES)
         )
     return read_required_capsule_member(
         cdir / name, operation=_OPERATION, max_bytes=MAX_MEMBER_BYTES

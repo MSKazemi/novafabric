@@ -6,6 +6,8 @@
  * (ADR-0232 D2: the URL is the whole view state) — so the Run Explorer, its Integrity view
  * (the per-check verification list) and the Lineage explorer open on the same run, a link
  * reproduces the investigation, and moving between those views never drops the run.
+ * The Evidence screen opens on the run alone, and the Diff tab takes it as `?run_a=`: neither
+ * shows one event, so the event stays with the history entry that Back returns to.
  *
  * Rules this module enforces:
  * - The URL carries stable identifiers only. A link built here never contains a token, a
@@ -80,15 +82,17 @@ export function readInvestigationContext(search: string): InvestigationContext {
   return { run, eventKey: run.state === 'valid' ? parseEventParam(params.get('event')) : null };
 }
 
-/** Where an investigation link lands. All of them read the same `?run=`. */
-export type InvestigationTarget = 'run' | 'events' | 'evidence' | 'lineage';
+/** Where an investigation link lands. */
+export type InvestigationTarget = 'run' | 'events' | 'evidence' | 'lineage' | 'run-evidence' | 'compare';
 
 /** The (frozen) dashboard tab id each target opens. */
-export const INVESTIGATION_TARGET_TAB: Record<InvestigationTarget, 'runs' | 'lineage'> = {
+export const INVESTIGATION_TARGET_TAB: Record<InvestigationTarget, 'runs' | 'lineage' | 'evidence' | 'diff'> = {
   run: 'runs',
   events: 'runs',
   evidence: 'runs',
   lineage: 'lineage',
+  'run-evidence': 'evidence',
+  compare: 'diff',
 };
 
 export const INVESTIGATION_TARGET_LABEL: Record<InvestigationTarget, string> = {
@@ -96,10 +100,12 @@ export const INVESTIGATION_TARGET_LABEL: Record<InvestigationTarget, string> = {
   events: 'Events',
   evidence: 'Evidence (verification)',
   lineage: 'Lineage graph',
+  'run-evidence': 'Evidence of this run',
+  compare: 'Compare with another run',
 };
 
 /** The Runs inspector view each Runs-tab target opens (`?view=`); '' = the default Inspect view. */
-const TARGET_VIEW: Record<Exclude<InvestigationTarget, 'lineage'>, string> = {
+const TARGET_VIEW: Record<'run' | 'events' | 'evidence', string> = {
   run: '',
   events: 'events',
   evidence: 'integrity',
@@ -139,6 +145,14 @@ export function applyInvestigation(
   const eventKey = parseEventParam(ctx.eventKey ?? null);
   for (const key of ALWAYS_DROP) params.delete(key);
   params.set('tab', INVESTIGATION_TARGET_TAB[target]);
+  if (target === 'run-evidence' || target === 'compare') {
+    // Another run can be chosen on these screens, so no view or event of this one rides along.
+    for (const key of [...params.keys()]) {
+      if (key === 'run' || key === 'event' || key === 'view' || key.startsWith('lineage_')) params.delete(key);
+    }
+    params.set(target === 'compare' ? 'run_a' : 'run', run.runId);
+    return params;
+  }
   params.set('run', run.runId);
   // An event key names a record of one run; `run` (a fresh start) does not keep it.
   if (eventKey && target !== 'run') params.set('event', eventKey);

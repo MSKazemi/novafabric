@@ -563,10 +563,11 @@ def serve_cmd(
 
     # Mount static files LAST — the "/" catch-all must not shadow any route above.
     if static_arg is not None and static_arg.exists():
-        from fastapi.staticfiles import StaticFiles as _StaticFiles
+        from novafabric.serve.static_assets import DashboardStaticFiles  # noqa: PLC0415
+
         app.mount(
             "/",
-            _StaticFiles(directory=str(static_arg), html=True, check_dir=False),
+            DashboardStaticFiles(directory=str(static_arg)),
             name="site",
         )
 

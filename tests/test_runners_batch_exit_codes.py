@@ -60,7 +60,10 @@ def test_kubernetes_out_of_memory_kill_is_reported_as_killed(tmp_path: Path) -> 
 
 
 def test_kubernetes_without_a_pod_still_fails_with_1(tmp_path: Path) -> None:
-    assert _run_kubernetes(tmp_path, None).exit_code == 1
+    result = _run_kubernetes(tmp_path, None)
+
+    assert result.exit_code == 1
+    assert result.runner_status == "unknown"  # the 1 is a placeholder, and says so
 
 
 @pytest.mark.parametrize(("answer", "expected"), [("7\n", 7), ("-\n", 1), ("", 1)])

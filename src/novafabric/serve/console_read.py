@@ -2918,9 +2918,15 @@ def _energy_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
     return answer
 
 
-def _occurrences(path: Path, marks: tuple[bytes, ...], stores: ReadStores) -> int:
+def _occurrences(
+    directory: Path, path: Path, marks: tuple[bytes, ...], stores: ReadStores
+) -> int:
+    """How often *marks* occur in *path*, a file of the capsule *directory*."""
+    from novafabric._capsule_fs import open_capsule_file  # noqa: PLC0415
+
+    rel = path.relative_to(directory).as_posix()
     total = 0
-    with path.open("rb") as handle:
+    with open_capsule_file(directory, rel, operation="ledger verify") as handle:
         while block := handle.read(1024 * 1024):
             _check_time(stores)
             total += sum(block.count(mark) for mark in marks)
@@ -2935,6 +2941,7 @@ class _LedgerBudget:
         self.heads = self.size = self.records = 0
 
     def take(self, stream: str) -> None:
+        from novafabric._capsule_fs import CapsuleEntryError  # noqa: PLC0415
         from novafabric.trust.ledger._chain import (  # noqa: PLC0415
             chain_path_for,
             jsonl_path_for,
@@ -2959,12 +2966,12 @@ class _LedgerBudget:
             if self.size > _MAX_LEDGER_BYTES:
                 raise StreamsLimitError
             try:
-                entries = max(entries, _occurrences(path, marks, self.stores))
+                entries = max(entries, _occurrences(self.directory, path, marks, self.stores))
                 if marks == (b"{",) and (
-                    _occurrences(path, (b",",), self.stores) > _MAX_CHAIN_COMMAS
+                    _occurrences(self.directory, path, (b",",), self.stores) > _MAX_CHAIN_COMMAS
                 ):
                     raise StreamsLimitError
-            except PermissionError:
+            except (PermissionError, CapsuleEntryError):
                 continue  # the verifier says that it cannot be read
         self.records += entries
         if self.records > _MAX_LEDGER_RECORDS:
@@ -2973,6 +2980,7 @@ class _LedgerBudget:
 
 def _hold_attestations(stores: ReadStores, directory: Path) -> None:
     """Bound ``attestations.jsonl``, of which a root key makes every line be verified."""
+    from novafabric._capsule_fs import CapsuleEntryError  # noqa: PLC0415
     from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
     from novafabric.trust.ledger._anchor import ATTESTATION_STREAM  # noqa: PLC0415
 
@@ -2986,8 +2994,8 @@ def _hold_attestations(stores: ReadStores, directory: Path) -> None:
     if found.st_size > _MAX_ATTESTATION_BYTES:
         raise StreamsLimitError
     try:
-        lines = _occurrences(path, (b"\n", b"\r"), stores)
-    except PermissionError:
+        lines = _occurrences(directory, path, (b"\n", b"\r"), stores)
+    except (PermissionError, CapsuleEntryError):
         return  # the verifier says that it cannot be read
     if lines > _MAX_ATTESTATION_LINES:
         raise StreamsLimitError

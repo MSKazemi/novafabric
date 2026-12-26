@@ -371,7 +371,7 @@ async def list_capsules(
             for m in store.scan_manifests():
                 if parsed.offset <= seen < parsed.offset + limit:
                     kept.append(
-                        _capsule_summary(m)
+                        _capsule_summary(_named(m, getattr(m, "capsule_dir", Path()).name))
                         | {"capsule_path": str(getattr(m, "capsule_dir", ""))}
                     )
                 seen += 1
@@ -704,7 +704,7 @@ async def get_capsule(
 
 async def _capsule_detail(cdir: Path) -> dict[str, Any]:
     manifest = _load_manifest(cdir)
-    detail = _capsule_summary(manifest)
+    detail = _capsule_summary(_named(manifest, cdir.name))
     for name in ("schema_version", "novafabric_version", "capture_mode"):
         detail[name] = encodable(manifest.get(name))
     for name in ("model_call_count", "tool_call_count", "mutating_tool_count"):
@@ -1412,6 +1412,7 @@ async def submit_score(
     from novafabric.eval.score_config import ScoreConfigViolation
     from novafabric.eval.score_store import stored_score_files
     from novafabric.eval.score_submission import (
+        HTTP_TURN_WAIT_S,
         RETRY_AFTER_S,
         CapsuleNotFoundError,
         CapsuleSealBrokenError,
@@ -1467,7 +1468,13 @@ async def submit_score(
         raise
     try:
         # Off the event loop: the append may wait (bounded) for the stream lock.
-        result = await asyncio.to_thread(submit_request, cdir, request, db_path=db_path)
+        result = await asyncio.to_thread(
+            submit_request,
+            cdir,
+            request,
+            db_path=db_path,
+            turn_wait_s=HTTP_TURN_WAIT_S,
+        )
     except SubmissionInvalidError as exc:
         _audit("error", type(exc).__name__)
         raise BadRequestError(str(exc))
@@ -1589,6 +1596,13 @@ def _load_manifest(cdir: Path) -> dict[str, Any]:
         answer = client_error_text(exc, where="reading capsule.yaml", message=unusable)
         raise ConflictError(answer, code="capsule_file_unusable") from exc
     return dict(raw)
+
+
+def _named(manifest: dict[str, Any], directory_name: str) -> dict[str, Any]:
+    """*manifest*, with *directory_name* for a null or empty ``run_id``, as the runs index has."""
+    if manifest.get("run_id") not in (None, ""):
+        return manifest
+    return {**manifest, "run_id": directory_name}
 
 
 def _capsule_summary(manifest: dict[str, Any]) -> dict[str, Any]:

@@ -100,6 +100,22 @@ and holds the entry: keep it.
 (`sqlite:`), `databricks` or a local path only the kind of registry is recorded, so a copy could not
 be told from the original: `same` is never answered there. A difference is still reported.
 
+## Completeness grade
+
+`grade_registered_model(model)` says how much of the version's origin a reference holds. It reads
+only the reference, so it works offline, also on one loaded from a capsule with
+`novafabric.provenance.facet_from_capsule`.
+
+| `grade` | The reference holds |
+|---|---|
+| `source_linked` | The registry, the version's creation time, and a source run or a logged model |
+| `version_only` | Less than that |
+
+`missing` lists what is absent: any of `registry_source`, `version_created_at`, `source_run_id` and
+`logged_model_id`, and always `weights_digest` and `execution_evidence`, which MLflow does not give.
+No grade means that the model was verified or that the run used it. A weight fingerprint pinned in
+the capsule is not tied to one registered model and does not change the grade.
+
 ## Signing a statement
 
 `attest_model_version` reads one numbered version from the registry and signs, with your ed25519
@@ -133,12 +149,15 @@ predicate = verify_model_version_attestation(
 ```
 
 The statement holds the same registry fields as above, the capsule run id and seal status, the time
-of the read, `weightsDigestVerified: false` and its own list of limits. Verification fails if the
-signature does not match your key, the capsule digest has changed, or the statement is not one that
-`attest_model_version` would make, for example one that calls the weights verified. It does not check
-*which* registry was read: compare `predicate["registry"]` with the one you expect. Nothing is signed
-for a version whose state is not `READY`, or for a `client` that does not say which registry it reads.
-As for the
+of the read, `weightsDigestVerified: false`, the [completeness grade](#completeness-grade) as
+`provenanceCompleteness` (statements signed before it was added have none) and its own list of
+limits. Verification fails if the signature does not match your key, the capsule digest has changed,
+or the statement is not one that `attest_model_version` would make, for example one that calls the
+weights verified, has a grade other than the two above, or has a `missing` list that leaves out
+`weights_digest` or `execution_evidence`. It does not compute the grade again from the registry
+fields, and it does not check *which* registry was read: compare `predicate["registry"]` with the one
+you expect. Nothing is signed for a version whose state is not `READY`, or for a `client` that does
+not say which registry it reads. As for the
 [back-link](mlflow.md#linking-a-run), `scores.jsonl` and `comments.jsonl` are not part of the digest.
 
 ## Limits

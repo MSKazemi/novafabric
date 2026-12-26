@@ -23,7 +23,9 @@ anything, and ``mlflow`` is not imported.
 The caller names every run that should have a score. A run for which a pass or a
 fail cannot be shown is *unknown*: it is counted, left out of the outcomes, and
 stops a ``no-regression`` verdict. A trace that the receipts put under two
-capsule runs cannot show a pass for either.
+capsule runs cannot show a pass for either. Two listed runs that hold the same
+recorded responses (a run and its replay, or two replays of one run) cannot
+either: scoring one recording again is not another observation.
 
 How the caller chose those runs is stated by the caller (:class:`WindowSelection`)
 and is not checked. What can be seen is counted: runs that have a receipt but were
@@ -33,6 +35,7 @@ outputs that earlier scores selected, and stale context in a scored run.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +56,7 @@ UnknownReason = Literal[
     "capsule_changed",
     "old_receipt",
     "trace_reused",
+    "recording_reused",
     "no_score",
     "scorer_version_mismatch",
     "scorer_error",
@@ -185,6 +189,28 @@ def _ran_again(manifest: Mapping[str, Any]) -> bool:
     return isinstance(mode, str) and mode in SUPPORTED_REPLAY_MODES
 
 
+def _recording(run_id: str, replay_of: Mapping[str, str]) -> str:
+    """The run whose responses *run_id* holds, as far as the listed replays show."""
+    seen = {run_id}
+    while (source := replay_of.get(run_id)) is not None and source not in seen:
+        seen.add(source)
+        run_id = source
+    return run_id
+
+
+def _one_pass_per_recording(
+    runs: Sequence[RunOutcome], ran: Sequence[str], replay_of: Mapping[str, str]
+) -> list[RunOutcome]:
+    """Withdraw the passes of a recording that more than one of the *ran* runs holds."""
+    held = Counter(_recording(run_id, replay_of) for run_id in ran)
+    return [
+        run.model_copy(update={"outcome": None, "reason": "recording_reused"})
+        if run.outcome and run.run_id and held[_recording(run.run_id, replay_of)] > 1
+        else run
+        for run in runs
+    ]
+
+
 def _population(window: ScoreWindow) -> dict[str, Any]:
     selection = window.selection
     return {
@@ -217,6 +243,8 @@ def score_window(
     but not pass.
 
     A capsule of a replay that did not run the program again as it was is unknown.
+    A mocked replay serves recorded responses, so listed runs that replay one
+    another, or one and the same run, can fail but not pass.
 
     Raises:
         ValueError: no capsules, the same run twice, no scorer version, a
@@ -245,6 +273,8 @@ def score_window(
     runs: list[RunOutcome] = []
     seen: set[str] = set()
     unreadable: set[str] = set()
+    replay_of: dict[str, str] = {}
+    ran: list[str] = []
     for raw in capsule_dirs:
         directory = Path(raw)
         try:
@@ -262,6 +292,8 @@ def score_window(
         if run_id in seen:
             raise ValueError(f"run {run_id} is listed twice")
         seen.add(run_id)
+        if isinstance(source := manifest.get("replay_of_run_id"), str):
+            replay_of[run_id] = source
         outcome: bool | None = None
         reason: UnknownReason | None
         if not usable:
@@ -269,6 +301,7 @@ def score_window(
         elif not _ran_again(manifest):
             reason = "replay_mode_unsupported"
         else:
+            ran.append(run_id)
             outcome, reason = _outcome(
                 by_run.get(run_id, []), digest, name, scorer_version, not_before, shared
             )
@@ -279,7 +312,7 @@ def score_window(
     return ScoreWindow(
         name=name,
         scorer_version=scorer_version,
-        runs=tuple(runs),
+        runs=tuple(_one_pass_per_recording(runs, ran, replay_of)),
         selection=selection,
         scored_not_listed=len(scored - seen - unreadable),
     )

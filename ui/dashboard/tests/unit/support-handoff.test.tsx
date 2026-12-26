@@ -41,7 +41,7 @@ describe('local support handoff', () => {
   it('provides a manual-copy fallback when the Clipboard API is unavailable', async () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
     render(<SupportHandoff context="health" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Copy nova doctor' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy nova doctor --troubleshoot' }));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Select the command text'));
   });
 
@@ -49,19 +49,19 @@ describe('local support handoff', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } });
     render(<SupportHandoff context="disconnected" />);
     const status = screen.getByRole('status');
-    fireEvent.click(screen.getByRole('button', { name: 'Copy nova doctor' }));
-    await waitFor(() => expect(status).toHaveTextContent('nova doctor copied.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy nova doctor --troubleshoot' }));
+    await waitFor(() => expect(status).toHaveTextContent('nova doctor --troubleshoot copied.'));
     const first = status.textContent;
-    fireEvent.click(screen.getByRole('button', { name: 'Copy nova doctor' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy nova doctor --troubleshoot' }));
     await waitFor(() => expect(status.textContent).not.toBe(first));
-    expect(status).toHaveTextContent('nova doctor copied.');
+    expect(status).toHaveTextContent('nova doctor --troubleshoot copied.');
   });
 
   it('shows offline guidance when the connection panel has an error', () => {
     render(<ConnectPanel bootError={{ message: 'Server is unreachable', kind: null }} setBootError={vi.fn()} onConnected={vi.fn()} />);
     expect(screen.getByRole('region', { name: 'Local troubleshooting' })).toBeInTheDocument();
     expect(screen.getByText(/Server is unreachable/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Copy nova doctor' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy nova doctor --troubleshoot' })).toBeInTheDocument();
   });
 
   it('shows a support handoff after a real failed doctor result', async () => {
@@ -150,7 +150,7 @@ describe('distinct support-handoff variants', () => {
         // Pasting the *commands* into a terminal is the intended flow; asking for a token is not.
         expect(region.textContent).not.toMatch(/\b(paste|enter|type)\b[^.]*\btoken\b/i);
         expect(document.body.innerHTML).not.toContain('tok-SECRET-123');
-        expect(screen.getByRole('button', { name: 'Copy nova doctor' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Copy nova doctor --troubleshoot' })).toBeInTheDocument();
       } finally {
         localStorage.removeItem('novafabric.serve-token');
       }
@@ -247,7 +247,7 @@ describe('support handoff focus (#312)', () => {
     const heading = await screen.findByRole('heading', { name: 'Troubleshoot locally' });
     await waitFor(() => expect(heading).toHaveFocus());
 
-    const copy = screen.getByRole('button', { name: 'Copy nova doctor' });
+    const copy = screen.getByRole('button', { name: 'Copy nova doctor --troubleshoot' });
     copy.focus();
     fireEvent.keyDown(copy, { key: 'Escape' });
     expect(screen.getByRole('button', { name: 'nova doctor' })).toHaveFocus();

@@ -56,7 +56,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_manifest_text
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_manifest_member
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._markup import safe as escape
 from novafabric.frontier_safety import (
@@ -142,8 +142,12 @@ def _load_facet(capsule: str) -> tuple[Path, FrontierSafetyFacet | None]:
     except CapsuleRefError as exc:
         raise _fail(str(exc)) from exc
     try:
-        manifest = _bounded_yaml.safe_load(read_manifest_text(capsule_dir / _MANIFEST_NAME))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        manifest = _bounded_yaml.safe_load(
+            read_capsule_manifest_member(
+                capsule_dir / _MANIFEST_NAME, operation="nova frontier-safety"
+            )
+        )
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, CapsuleEntryError) as exc:
         raise _fail(f"Could not read {_MANIFEST_NAME}: {exc}") from exc
     if not isinstance(manifest, dict):
         raise _fail(f"{_MANIFEST_NAME} is not a mapping.")

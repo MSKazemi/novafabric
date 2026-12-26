@@ -423,14 +423,14 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
 def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     from novafabric.registry.runs_cache import manifest_run_id  # noqa: PLC0415
 
-    run_id = m.get("run_id", capsule_dir.name)
+    run_id = m.get("run_id")
     created_at = stored_time(m.get("created_at"))
     named = manifest_run_id(m, capsule_dir.name)
     if named is None:  # a surrogate is replaced below; anything else gives way to the name
         named = run_id if isinstance(run_id, str) else capsule_dir.name
     fields = {
         # Text, as the index stores it: a bare number here broke the text search.
-        "run_id": None if run_id is None else named,
+        "run_id": named,
         "status": m.get("status"),
         # A list or mapping is no time: one such capsule broke the sort of every list.
         "created_at": created_at if isinstance(created_at, str) else None,
@@ -653,8 +653,10 @@ def load_full_capsule(
         model_calls, transport, skipped = read_model_calls(capsule_dir)
         if skipped:
             unparsed["model-calls.jsonl"] = skipped
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
     detail: dict[str, Any] = {
-        "run_id": manifest.get("run_id", capsule_dir.name),
+        "run_id": run_id_of(manifest, capsule_dir.name),
         "capsule_path": str(capsule_dir.resolve()),
         "manifest": manifest,
         "trace": _load("trace.jsonl"),

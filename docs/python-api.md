@@ -1487,6 +1487,13 @@ result.idempotent_replay  # True → score_id already existed; no second line ap
 result.config_bound       # True → an ADR-0117 ScoreConfig validated the value
 ```
 
+Writers of one capsule's scores take turns, so one `score_id` submitted twice at once is appended
+once. The turn is `flock` on the capsule directory. There is **no turn** on Windows, on NFS or
+another filesystem that refuses the lock on a directory, or between two copies of a sealed capsule
+(they share their stored scores): there, two submissions at once can both be appended, so send one
+`score_id` from one place at a time. A writer that waits more than 60 s is refused as busy and
+writes nothing; the HTTP score routes wait 3 s and then answer `503` with `Retry-After`.
+
 Every parameter after `capsule_dir` is keyword-only. `value_type` is a
 `ScoreValueType` or its string (`boolean`, `categorical`, `numeric`). Remaining
 parameters: `source` (a `ScoreSource` or its string; `"code"` default, or `human` /

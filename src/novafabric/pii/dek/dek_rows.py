@@ -55,7 +55,7 @@ from novafabric.pii.dek.store import (
     dek_fingerprint,
     drop_old_key_copies,
 )
-from novafabric.pii.erasure_audit import subject_audit_ref
+from novafabric.pii.erasure_audit import named_fingerprints, subject_audit_ref
 
 logger = logging.getLogger(__name__)
 
@@ -281,8 +281,7 @@ class _Erasures:
                     self._read_shred(details.get("erasure_receipt_ref"), receipts)
                 else:
                     continue
-                if isinstance(fingerprint := details.get("dek_fingerprint"), str):
-                    self.fingerprints.add(fingerprint)
+                self.fingerprints.update(named_fingerprints(details))
         except Exception as exc:  # noqa: BLE001 - unknown is not "never erased"
             logger.warning("the audit log cannot be read: %s", type(exc).__name__)
             self.complete = False
@@ -327,8 +326,7 @@ class _Erasures:
         if not isinstance(data, dict) or data.get("kind") != "already_erased":
             return False
         # A repeated request: it names the key that was destroyed the first time.
-        if isinstance(fingerprint := data.get("dek_fingerprint"), str):
-            self.fingerprints.add(fingerprint)
+        self.fingerprints.update(named_fingerprints(data))
         return True
 
     def _read_shred(self, ref: object, receipts: Path) -> None:
@@ -345,8 +343,7 @@ class _Erasures:
             receipt = ErasureReceipt.model_validate_json(text)
         except ValueError:  # a held or deferred receipt destroyed nothing
             return False
-        if receipt.dek_fingerprint is not None:
-            self.fingerprints.add(receipt.dek_fingerprint)
+        self.fingerprints.update(named_fingerprints(receipt.model_dump()))
         _latest(self.by_id, receipt.subject_id, receipt.erased_at)
         return True
 

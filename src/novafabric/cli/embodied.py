@@ -54,7 +54,12 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import MAX_CAPSULE_MANIFEST_BYTES
+from novafabric._capsule_fs import (
+    MAX_CAPSULE_MANIFEST_BYTES,
+    CapsuleEntryError,
+    CapsuleFileTooLargeError,
+    read_capsule_file,
+)
 from novafabric.cli._markup import safe as escape
 
 embodied_app = typer.Typer(
@@ -124,15 +129,17 @@ def _load_manifest(capsule: str, json_out: bool = False) -> dict[str, Any]:
     except CapsuleRefError as exc:
         err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(2) from exc
-    path = capsule_dir / _MANIFEST_NAME
     try:
-        if path.stat().st_size > _MAX_MANIFEST_BYTES:
-            err_console.print(
-                f"[red]{_MANIFEST_NAME} exceeds the {_MAX_MANIFEST_BYTES}-byte cap.[/red]"
-            )
-            raise typer.Exit(2)
-        manifest = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raw = read_capsule_file(capsule_dir, _MANIFEST_NAME, operation="nova embodied")
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            raise CapsuleFileTooLargeError(_MANIFEST_NAME)
+        manifest = _bounded_yaml.safe_load(raw.decode("utf-8"))
+    except CapsuleFileTooLargeError as exc:
+        err_console.print(
+            f"[red]{_MANIFEST_NAME} exceeds the {_MAX_MANIFEST_BYTES}-byte cap.[/red]"
+        )
+        raise typer.Exit(2) from exc
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, CapsuleEntryError) as exc:
         if json_out and isinstance(exc, _bounded_yaml.YamlLimitError):
             _emit_json(
                 {

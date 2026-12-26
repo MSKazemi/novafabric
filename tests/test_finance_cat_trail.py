@@ -387,14 +387,16 @@ def test_stream_swapped_between_lstat_and_open_is_corrupt(
     target = cap / "tool-calls.jsonl"
     real_open = os.open
 
-    def swap(path: Any, flags: int, *args: Any) -> int:
-        if Path(path) == target:
+    def swap(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if Path(path).name == target.name:
             staged = target.with_suffix(".swap")
             staged.write_bytes(target.read_bytes())  # same bytes, new inode
             os.replace(staged, target)
-        return real_open(path, flags, *args)
+        return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(_sealed_read.os, "open", swap)
+    # Or the reader sees an os.open without dir_fd and takes the non-POSIX fallback.
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {swap})
     with pytest.raises(CorruptCapsuleError, match="changed while being opened"):
         collect_trail_facts(cap)
 
@@ -403,12 +405,14 @@ def test_unopenable_stream_is_corrupt(tmp_path: Path, monkeypatch: pytest.Monkey
     cap = make_capsule(tmp_path)
     real_open = os.open
 
-    def boom(path: Any, flags: int, *args: Any) -> int:
+    def boom(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
         if Path(path).name == "tool-calls.jsonl":
             raise PermissionError("denied")
-        return real_open(path, flags, *args)
+        return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(_sealed_read.os, "open", boom)
+    # Or the reader sees an os.open without dir_fd and takes the non-POSIX fallback.
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {boom})
     with pytest.raises(CorruptCapsuleError, match="cannot read event stream"):
         collect_trail_facts(cap)
 

@@ -17,6 +17,14 @@ export function openSessionsView(open: (tab: Tab) => void): void {
   document.getElementById('main-content')?.focus({ preventScroll: true });
 }
 
+/** The drift view of the Diff tab, which has no tab id of its own. */
+export function openDriftView(open: (tab: Tab) => void): void {
+  open('diff');
+  writeUrlParams({ sub: 'drift' }, 'replace');
+  notifyUrlStateChanged();
+  document.getElementById('main-content')?.focus({ preventScroll: true });
+}
+
 export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab) => void): Command[] {
   const views = groups.flatMap((g) =>
     g.items.map((i): Command => {
@@ -31,15 +39,29 @@ export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab)
       };
     }),
   );
-  // After the views, which keep their order: a view inside the Runs tab.
+  // After the views, which keep their order: the views inside a tab.
+  const inside: Command[] = [];
   const runs = views.find((c) => c.id === 'tab:runs');
-  if (!runs) return views;
-  return [...views, {
-    id: 'runs:sessions',
-    label: `${runs.label} › Sessions`,
-    group: runs.group,
-    keywords: 'sessions turns conversation nova session list show',
-    cli: 'nova session list',
-    run: () => openSessionsView(open),
-  }];
+  if (runs) {
+    inside.push({
+      id: 'runs:sessions',
+      label: `${runs.label} › Sessions`,
+      group: runs.group,
+      keywords: 'sessions turns conversation nova session list show',
+      cli: 'nova session list',
+      run: () => openSessionsView(open),
+    });
+  }
+  const diff = views.find((c) => c.id === 'tab:diff');
+  if (diff) {
+    inside.push({
+      id: 'diff:drift',
+      label: `${diff.label} › Drift`,
+      group: diff.group,
+      keywords: 'drift behaviour changed nova drift detect fingerprint root-cause silent-failure',
+      cli: 'nova drift collect',
+      run: () => openDriftView(open),
+    });
+  }
+  return [...views, ...inside];
 }

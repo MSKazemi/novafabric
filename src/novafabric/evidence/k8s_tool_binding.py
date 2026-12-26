@@ -64,6 +64,7 @@ _TRACEPARENT = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}\Z")
 
 Observation = Literal["observed", "unknown"]
 Authorization = Literal["allowed", "denied", "unknown"]
+Maturity = Literal["works today", "experimental", "planned"]
 SpanKey = tuple[str, str]
 
 
@@ -101,6 +102,18 @@ class ToolCallBinding(k8s_audit._Strict):
     requests: list[ObservedRequest]
 
 
+class AuditCoverage(k8s_audit._Strict):
+    """Non-blank lines of the audit log; ``read`` is the sum of the other three."""
+
+    read: int
+    #: Events whose audit ID is among the ``requests`` of a call.
+    matched: int
+    #: Usable events that are not. This does not show that no tool call caused them.
+    unmatched: int
+    #: Lines that could not be used as an audit event.
+    unusable: int
+
+
 class BindingReport(k8s_audit._Strict):
     """Unsigned and reproducible from its inputs; not a stored format."""
 
@@ -111,6 +124,36 @@ class BindingReport(k8s_audit._Strict):
     unreadable_tool_call_lines: int
     calls: list[ToolCallBinding]
     caveats: list[str]
+    #: How mature this binding is, not how good the evidence is. ``None`` in a report
+    #: saved before the field existed.
+    maturity: Maturity | None = None
+    #: These three are ``None`` if the evidence was not verified, or in a report saved
+    #: before they existed. The trace digest is also ``None`` without a trace source.
+    audit_coverage: AuditCoverage | None = None
+    audit_log_sha256: str | None = None
+    otlp_trace_sha256: str | None = None
+
+
+def _count_events(audit: bytes, matched_ids: set[str]) -> AuditCoverage:
+    matched = unmatched = unusable = 0
+    for line in audit.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            audit_id = k8s_audit._project(line)["audit_id"]
+        except (ValueError, RecursionError):
+            unusable += 1
+            continue
+        if audit_id in matched_ids:
+            matched += 1
+        else:
+            unmatched += 1
+    return AuditCoverage(
+        read=matched + unmatched + unusable,
+        matched=matched,
+        unmatched=unmatched,
+        unusable=unusable,
+    )
 
 
 def _string(value: Any) -> str | None:
@@ -325,24 +368,36 @@ def bind_tool_calls_to_k8s_audit(
     not_placed: set[SpanKey] = set()
     blockers: list[str] = []
     unusable: str | None = None
+    audit: bytes | None = None
+    audit_sha256: str | None = None
+    otlp_sha256: str | None = None
     if (
         verification.status == "INVALID"
         or _UNTRUSTED.intersection(verification.reasons)
         or trusted_public_key_pem is None
+        or audit_log is None
     ):
         unusable = "audit_evidence_not_verified"
     else:
         derivation, _ = k8s_audit._open_envelope(envelope, trusted_public_key_pem)
         namespaces = derivation.namespaces
         audit_records = {r.audit_id: r for r in derivation.records}
-        if derivation.otlp_source is None or otlp_trace is None:
+        # The sources are read a second time here, so check they are still the verified bytes.
+        audit = k8s_audit._read_source(audit_log, k8s_audit.MAX_AUDIT_BYTES)
+        if k8s_audit._digest(audit) != derivation.audit_source:
+            audit = None
+            unusable = "audit_evidence_not_verified"
+        elif derivation.otlp_source is None or otlp_trace is None:
+            audit_sha256 = derivation.audit_source.sha256
             unusable = "no_trace_source"
         else:
             otlp = k8s_audit._read_source(otlp_trace, k8s_audit.MAX_OTLP_BYTES)
-            # Read a second time here, so check it is still the verified bytes.
             if k8s_audit._digest(otlp) != derivation.otlp_source:
+                audit = None
                 unusable = "audit_evidence_not_verified"
             else:
+                audit_sha256 = derivation.audit_source.sha256
+                otlp_sha256 = derivation.otlp_source.sha256
                 below, outside, ambiguous, without_id, not_placed = _attribute_spans(
                     otlp, {k for k in keys if k}
                 )
@@ -421,6 +476,7 @@ def bind_tool_calls_to_k8s_audit(
             )
         )
 
+    matched_ids = {r.audit_id for call in calls for r in call.requests}
     return BindingReport(
         run_id=_run_id(capsule_dir),
         tool_calls_sha256=hashlib.sha256(data).hexdigest(),
@@ -429,4 +485,8 @@ def bind_tool_calls_to_k8s_audit(
         unreadable_tool_call_lines=unreadable,
         calls=calls,
         caveats=list(CAVEATS),
+        maturity="experimental",
+        audit_coverage=None if audit is None else _count_events(audit, matched_ids),
+        audit_log_sha256=audit_sha256,
+        otlp_trace_sha256=otlp_sha256,
     )

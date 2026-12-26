@@ -29,6 +29,9 @@ from novafabric.cli.main import app
 pytest.importorskip("mcp")
 pytest.importorskip("openai")
 
+# One xdist worker, so the module-scoped demo run happens once and not once per worker.
+pytestmark = pytest.mark.xdist_group("example-k8s-in-pod-capture")
+
 REPO = Path(__file__).resolve().parents[1]
 EXAMPLE = REPO / "examples" / "k8s-in-pod-capture"
 SCRIPT = REPO / "scripts" / "k8s_in_pod_kind_smoke.sh"
@@ -330,3 +333,16 @@ def test_the_script_parses_and_names_its_files_and_versions() -> None:
     node = re.search(r'^KIND_NODE_IMAGE="(.+)"$', script, flags=re.MULTILINE)
     assert kind and f"version: {kind[1]}" in workflow
     assert node and node[1] in workflow
+
+
+def test_the_image_installs_only_hashed_dependencies_and_the_local_wheel() -> None:
+    """What is downloaded is checked against uv.lock; only the wheel built here has no hash."""
+    dockerfile = (EXAMPLE / "Dockerfile").read_text().replace("\\\n", " ")
+    installs = re.findall(r"pip install ([^&\n]+)", dockerfile)
+    assert installs
+    for install in installs:
+        local_wheel = "--no-deps" in install and install.rstrip().endswith(".whl")
+        assert "--require-hashes" in install or local_wheel, install
+    assert "pip check" in dockerfile  # --no-deps must not leave a dependency out
+    export = re.search(r"uv export (.+)", SCRIPT.read_text().replace("\\\n", " "))
+    assert export and "--locked" in export[1] and "--no-hashes" not in export[1]

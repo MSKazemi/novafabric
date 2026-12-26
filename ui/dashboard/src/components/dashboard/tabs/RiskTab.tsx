@@ -19,6 +19,8 @@ import LoadError from '../../ui/LoadError';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
 import { readFailureText } from '../../../lib/capabilityState';
+import { ErrorBox } from '../helpers';
+import EmptyState from '../../ui/EmptyState';
 
 function StatusChip({ status }: { status: string }) {
   const s = status.toLowerCase();
@@ -183,7 +185,7 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
           <ResultCard title="Failure attribution" runId={ranFor.diagnose}>
             {diagnose.result.ok
               ? <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] max-h-60 overflow-auto">{JSON.stringify(diagnose.result.attribution, null, 2)}</pre>
-              : <p className="text-[var(--color-status-failure)]">{diagnose.result.error}</p>}
+              : <ErrorBox message={diagnose.result.error ?? 'the server reported a failure (ok: false)'} />}
           </ResultCard>
         )}
 
@@ -201,7 +203,7 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         {vocabError ? (
           <LoadError what="the vocabularies" error={vocabError} />
         ) : vocabularies.length === 0 ? (
-          <p className="text-xs text-[var(--color-text-faint)]">No vocabularies loaded.</p>
+          <EmptyState variant="inline" message="No vocabularies loaded." />
         ) : (
           <div className="flex flex-wrap gap-2">
             {vocabularies.map((v) => (

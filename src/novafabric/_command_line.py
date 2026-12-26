@@ -12,7 +12,7 @@ the quotes around it, so such a character is written as an escape. A gap the rea
 not fill is quoted when more follows it, where the shell would take its ``>`` for a
 redirection to the next word.
 
-``tests/test_command_line.py`` refuses a line with a value that is not built here.
+``tests/test_command_line_guard.py`` refuses a line with a value that is not built here.
 """
 
 from __future__ import annotations

@@ -76,9 +76,13 @@ _MAX_DIGESTED_CHARS: Final[int] = 8 * MAX_FIELD_CHARS
 #: reference beside it still tells who.
 _SUBJECT_ARGS: Final[tuple[str, ...]] = ("subject", "principal")
 #: A key that names a secret, so that its value is one. ``key_path`` and ``token_id`` do not.
+#: The name is a word of its own: after ``_``, ``.`` or ``-``, or a part of a camel-case key.
 _SECRET_KEY: Final[re.Pattern[str]] = re.compile(
-    r"(?:\A|[_.-])(?:password|passwd|passphrase|pwd|pepper|secret|token|api[_-]?key"
-    r"|authorization|cookie|credentials?|private[_-]?key)\Z",
+    r"(?:\A|[_.-]|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])))"
+    r"(?:password|passwd|passphrase|pwd|pepper|secret|token|api[_-]?key"
+    r"|authorization|cookie|credentials?|private[_-]?key|(?:secret[_-]?)?access[_-]?key"
+    r"|(?:basic|proxy)[_-]?auth"
+    r"|(?:pg|db|smtp|mysql|redis|ldap|ftp|proxy|admin|root|user|mail|sql)pass)\Z",
     re.IGNORECASE,
 )
 #: The end of a text that says that a secret follows, and how much of a text is read for it.

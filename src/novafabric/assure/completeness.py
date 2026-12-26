@@ -9,7 +9,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    list_capsule_dir_names,
+    open_capsule_file,
+)
 from novafabric._capsule_incomplete import incomplete_capsule_kind, incomplete_capsule_message
 from novafabric._oneline import PATH_LIMIT, one_line
 from novafabric.assure.models import AssuranceResult, CheckStatus
@@ -24,8 +28,8 @@ def completeness_gaps(capsule_dir: Path, results: list[AssuranceResult]) -> list
     kind = incomplete_capsule_kind(capsule_dir)
     if kind is not None:
         gaps.append(incomplete_capsule_message(kind, capsule_dir))
-    for path in sorted(capsule_dir.glob("*.jsonl")):
-        gap = _stream_gap(capsule_dir, path.name)
+    for name in _stream_names(capsule_dir):
+        gap = _stream_gap(capsule_dir, name)
         if gap is not None:
             gaps.append(gap)
     # A check that found fewer records than the manifest counts found a gap too.
@@ -37,6 +41,15 @@ def completeness_gaps(capsule_dir: Path, results: list[AssuranceResult]) -> list
     if len(gaps) > _MAX_GAPS:
         gaps[_MAX_GAPS:] = [f"and {len(gaps) - _MAX_GAPS} more"]
     return gaps
+
+
+def _stream_names(capsule_dir: Path) -> list[str]:
+    """Every ``*.jsonl`` entry of the capsule, of any kind: a link there is a gap too."""
+    try:
+        names = list_capsule_dir_names(capsule_dir, ".", operation="nova assure")
+    except OSError:
+        return []
+    return [n for n in names if n.endswith(".jsonl")]
 
 
 def _stream_gap(capsule_dir: Path, name: str) -> str | None:

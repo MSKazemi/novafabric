@@ -33,6 +33,7 @@ from novafabric.eval.score_submission import (
     IdempotencyConflictError,
     SeenScores,
     SubjectNotFoundError,
+    submission_turn,
     submit_request,
 )
 from novafabric.eval.scores import Score, ScoreSource, ScoreValueType
@@ -132,6 +133,15 @@ def read_langfuse_scores(
     max_bytes: int = MAX_BYTES,
 ) -> LangfuseScoreResult:
     """:func:`map_langfuse_scores` over a regular file of at most *max_bytes*."""
+    return map_langfuse_scores(
+        _read_file(path, max_bytes),
+        subjects=subjects,
+        evaluators=evaluators,
+        project_id=project_id,
+    )
+
+
+def _read_file(path: str | Path, max_bytes: int) -> bytes:
     try:
         # O_NONBLOCK so that a FIFO is refused below instead of blocking here.
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
@@ -143,9 +153,7 @@ def read_langfuse_scores(
         raise LangfuseScoreImportError(f"cannot read score file: {exc.strerror}") from exc
     if len(data) > max_bytes:
         raise LangfuseScoreImportError(f"score file is larger than {max_bytes} bytes")
-    return map_langfuse_scores(
-        data, subjects=subjects, evaluators=evaluators, project_id=project_id
-    )
+    return data
 
 
 def map_langfuse_scores(
@@ -227,28 +235,32 @@ def import_langfuse_scores(
     scores of many. *db_path* is the registry with the score configs; a value they
     do not allow is ``rejected``. A score missing from the file changes nothing.
 
+    Writers of one capsule's scores take turns, so that two imports of the same file do not
+    add a score twice; see :func:`~novafabric.eval.score_store.score_turn` for where not.
+
     Raises ``novafabric.scores.ScoreSubmissionError`` when the capsule cannot take
     a score. Records before it are kept, and importing again skips them.
     """
     items: list[ImportedScore] = []
-    seen = SeenScores(capsule_dir)
-    for item in result.mapped:
-        request = _ImportedScore(**item.score.model_dump())
-        status: ImportStatus
-        try:
-            submitted = submit_request(capsule_dir, request, db_path=db_path, seen=seen)
-        except IdempotencyConflictError:
-            status = "conflict"
-        except ScoreConfigViolation:
-            status = "rejected"
-        except SubjectNotFoundError:
-            status = "subject_not_in_capsule"
-        else:
-            status = "already_imported" if submitted.idempotent_replay else "imported"
-        written = status in ("imported", "already_imported")
-        items.append(
-            ImportedScore(item.langfuse_id, status, item.score.score_id if written else None)
-        )
+    with submission_turn(capsule_dir):
+        seen = SeenScores(capsule_dir)
+        for item in result.mapped:
+            request = _ImportedScore(**item.score.model_dump())
+            status: ImportStatus
+            try:
+                submitted = submit_request(capsule_dir, request, db_path=db_path, seen=seen)
+            except IdempotencyConflictError:
+                status = "conflict"
+            except ScoreConfigViolation:
+                status = "rejected"
+            except SubjectNotFoundError:
+                status = "subject_not_in_capsule"
+            else:
+                status = "already_imported" if submitted.idempotent_replay else "imported"
+            written = status in ("imported", "already_imported")
+            items.append(
+                ImportedScore(item.langfuse_id, status, item.score.score_id if written else None)
+            )
     return tuple(items)
 
 

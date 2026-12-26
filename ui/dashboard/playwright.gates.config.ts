@@ -145,6 +145,9 @@ export default defineConfig({
     // Runs → Sessions: palette to the run of a session's first failure and back with the keyboard
     // only, the actions and time of that task, no write, axe at 1440 and 390 px in both themes.
     'dashboard-sessions.spec.ts',
+    // Diff → Drift: palette to the copied line that measures two runs, keyboard only, the actions
+    // and time of that task, no write, axe at 1440 and 390 px in both themes.
+    'dashboard-drift.spec.ts',
     // The component gallery of the dev server is in no built page and in no file that ships.
     'component-gallery-not-built.spec.ts',
     // No view of the console loads WebGL or Three.js code; only the topology page does.

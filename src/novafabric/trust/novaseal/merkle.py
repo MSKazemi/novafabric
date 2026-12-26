@@ -1923,6 +1923,7 @@ class PostgresMerkleLog:
             try:
                 self._conn.close()
             except Exception:  # noqa: BLE001
+                # A failed close loses nothing that was already committed.
                 pass
             self._conn = None
 

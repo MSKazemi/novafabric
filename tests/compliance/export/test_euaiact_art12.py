@@ -209,7 +209,31 @@ class TestArt12Labels:
         basis = {r.field_name: r.basis for r in report.requirements}
         assert basis.pop("tamper_evidence") == "standards"
         assert basis.pop("input_output_records") == "novafabric_evidence"
+        assert basis.pop("period_of_use") == "not_stated"
         assert set(basis.values()) == {"ai_act"}
+
+    @pytest.mark.parametrize(("declared", "basis"), [(False, "not_stated"), (True, "ai_act")])
+    def test_period_of_use_is_an_act_duty_only_for_remote_biometric_identification(
+        self, minimal_capsule_dir: Path, declared: bool, basis: str
+    ) -> None:
+        report = build_art12_report(
+            minimal_capsule_dir,
+            deployment_id="dep-1",
+            remote_biometric_identification=declared,
+        )
+        assert {r.field_name: r.basis for r in report.requirements}["period_of_use"] == basis
+        # Only the basis depends on the declaration: the period is recorded either way.
+        assert _row(report, "period_of_use").status == "complete"
+
+    def test_a_report_written_before_not_stated_still_reads(
+        self, minimal_capsule_dir: Path
+    ) -> None:
+        old = build_art12_report(minimal_capsule_dir, deployment_id="dep-1").model_dump()
+        for requirement in old["requirements"]:
+            if requirement["field_name"] == "period_of_use":
+                requirement["basis"] = "ai_act"
+        read = Art12ConformanceReport.model_validate(old)
+        assert {r.field_name: r.basis for r in read.requirements}["period_of_use"] == "ai_act"
 
     def test_requirements_mirror_the_summary_rows(self, minimal_capsule_dir: Path) -> None:
         report = build_art12_report(minimal_capsule_dir, deployment_id="dep-1")

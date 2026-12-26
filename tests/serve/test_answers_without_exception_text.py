@@ -24,11 +24,12 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric._capsule_fs import CapsuleRequiredFileError  # noqa: E402
 from novafabric.compliance.incident.store import IncidentStore  # noqa: E402
 from novafabric.dashboards import DashboardError, _models  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.routers import dashboards, query_panel  # noqa: E402
-from novafabric.server import ingest  # noqa: E402
+from novafabric.server import capsule_delete, deps, ingest  # noqa: E402
 from novafabric.server.app import create_app as create_server_app  # noqa: E402
 from novafabric.server.config import ServerConfig  # noqa: E402
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError  # noqa: E402
@@ -149,6 +150,7 @@ def test_an_incident_store_error_is_not_repeated(
 
     r = client.post("/api/incidents", headers=HEADERS, json=INCIDENT)
 
+    assert r.status_code == 200, r.text
     assert r.json()["ok"] is False
     _assert_withheld(r.text, tmp_path, caplog)
 
@@ -403,3 +405,83 @@ def test_an_unknown_saved_view_is_refused_without_the_views_directory(
     assert r.status_code == 404, r.text
     assert str(views) not in r.text
     assert "no saved view named 'nope'" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("code", ["retention_policy_unavailable", "worm_state_unavailable"])
+def test_a_blocked_redaction_repeats_nothing_that_was_raised(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: str,
+) -> None:
+    capsule = tmp_path / "runs" / "run-1"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: run-1\n")
+    error = capsule_delete.DeleteBlockedError(
+        f"{tmp_path}/registry: {SENTINEL}", code=code, details={}
+    )
+    monkeypatch.setattr(capsule_delete, "check_rewritable", _raiser(error))
+
+    r = client.post("/api/runs/run-1/redact", headers=HEADERS, json={"confirmed": True})
+
+    assert r.status_code == 409, r.text
+    _assert_withheld(r.text, tmp_path, caplog)
+
+
+def test_an_unusable_manifest_repeats_nothing_that_was_raised(
+    server: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = tmp_path / "store"
+    (store / "run-1").mkdir(parents=True)
+    (store / "run-1" / "capsule.yaml").write_text("run_id: run-1\n")
+    server.app.dependency_overrides[deps.get_capsule_dir] = lambda: store
+
+    def _unreadable(path: Path, **_kwargs: object) -> str:
+        reason = f"[Errno 13] {SENTINEL}: '{path}'"
+        raise CapsuleRequiredFileError(
+            f"{path}: {reason}", rel="capsule.yaml", reason=reason
+        ) from OSError(13, SENTINEL, str(path))
+
+    monkeypatch.setattr(capsules, "read_required_capsule_member", _unreadable)
+
+    r = server.get("/v0/capsules/run-1")
+
+    assert r.status_code == 409, r.text
+    _assert_withheld(r.text, tmp_path, caplog)
+
+
+#: The routes that answer what ``_file_error`` says of a dashboard or widget file.
+FILE_ERROR_ROUTES = [
+    ("/api/dashboards", 200),
+    ("/api/dashboards/d1", 422),
+    ("/api/dashboard-widgets/calls/data", 422),
+]
+
+
+@pytest.mark.parametrize(("url", "status"), FILE_ERROR_ROUTES)
+def test_a_dashboard_file_refusal_names_no_directory_on_any_route(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str,
+    status: int,
+) -> None:
+    # The sentence is kept and only the directory is taken out, so the marker is in its name.
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / SENTINEL))
+    root = tmp_path / SENTINEL / "dashboards"
+    root.mkdir(parents=True)
+    for name in ("calls.widget.json", "d1.dashboard.json"):
+        (root / name).write_text("{}", encoding="utf-8")
+    error = DashboardError(f"nothing usable in {root}")
+    monkeypatch.setattr(dashboards, "load_widget", _raiser(error))
+    monkeypatch.setattr(dashboards, "load_dashboard", _raiser(error))
+
+    r = client.get(url, headers=HEADERS)
+
+    assert r.status_code == status, r.text
+    assert "nothing usable in the dashboards directory" in r.text
+    assert SENTINEL not in r.text

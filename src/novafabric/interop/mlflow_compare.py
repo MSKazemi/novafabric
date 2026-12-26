@@ -21,7 +21,9 @@ kept apart:
 - ``same`` / ``different`` — both sides hold a value;
 - ``missing`` — a side was read and holds nothing. That is not proof that nothing happened;
 - ``not_readable`` — a side could not be read in full, so nothing is said about it;
-- ``not_comparable`` — both were read, but the two values do not mean the same thing.
+- ``not_comparable`` — both were read, but the two values do not mean the same thing;
+- ``inconclusive`` — the capsule shows that calls may be missing from its count, so the two
+  counts give no verdict.
 
 There is no score and no "complete" state: neither side shows what neither observed. That
 the run and the capsule describe one execution is the caller's statement, except where the
@@ -52,7 +54,12 @@ from pydantic import BaseModel, ConfigDict
 from novafabric._capsule_fs import CapsuleRequiredFileError
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.secrets import redact_secrets_in_text
-from novafabric.evidence.completeness import compute_coverage
+from novafabric.evidence.completeness import (
+    _NO_ACTIVE_HOOKS,
+    CoverageReport,
+    _emitters_and_uncertain,
+    compute_coverage,
+)
 from novafabric.interop.mlflow_link import (
     _ID_RE,
     TAG_CAPSULE_DIGEST,
@@ -65,7 +72,8 @@ from novafabric.interop.mlflow_link import (
 from novafabric.interop.mlflow_registry import _failure
 from novafabric.interop.mlflow_sync import _VIEW_ALL, TAG_SYNC_RECORD_ID, _quiet_mlflow
 
-SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
+#: 0.2.0 added the item state ``inconclusive``.
+SCHEMA_VERSION: Literal["0.2.0"] = "0.2.0"
 _TAG_GIT_COMMIT = "mlflow.source.git.commit"
 _SPAN_STATS = "mlflow.trace.sizeStats"
 _PAGE = 100
@@ -85,7 +93,9 @@ _CAPSULE_OUTCOMES = {
 _MLFLOW_OUTCOMES = {"FINISHED": True, "FAILED": False, "KILLED": False}
 
 Side = Literal["capsule", "mlflow"]
-ItemState = Literal["same", "different", "missing", "not_readable", "not_comparable"]
+ItemState = Literal[
+    "same", "different", "missing", "not_readable", "not_comparable", "inconclusive"
+]
 
 
 class CompareClient(Protocol):
@@ -105,7 +115,8 @@ class ComparedItem(BaseModel):
 
     item: str
     state: ItemState
-    #: The sides that hold nothing (``missing``) or were not read (``not_readable``).
+    #: The sides that hold nothing (``missing``), were not read (``not_readable``) or may
+    #: be short (``inconclusive``).
     sides: tuple[Side, ...] = ()
     reason: str | None = None
     capsule: str | int | None = None
@@ -117,7 +128,7 @@ class RunComparison(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["0.1.0"] = SCHEMA_VERSION
+    schema_version: Literal["0.1.0", "0.2.0"] = SCHEMA_VERSION
     mlflow_run_id: str
     mlflow_source: str | None = None
     #: ``found``, ``deleted`` (still readable), ``not_found`` or why it was not read.
@@ -186,10 +197,45 @@ def _git(capsule: object, mlflow: object) -> ComparedItem:
     return _item("git_commit", capsule, mlflow, same=same)
 
 
-def _capsule_calls(directory: Path, run_id: str) -> tuple[object, object]:
-    """``(model calls, tool calls)`` of the capsule; a known loss makes one unreadable."""
+def _possible_loss(
+    report: CoverageReport, metadata: object, uncertain: Mapping[str, int], stream: str
+) -> str | None:
+    """Why calls may be missing from *stream*, as fixed codes; ``None``: no sign of it."""
+    state = metadata.get("wire_capture") if isinstance(metadata, dict) else None
+    reasons = []
+    # "unknown": the capture could not tell which hook state it had.
+    if isinstance(state, str) and state in _NO_ACTIVE_HOOKS | {"unknown"}:
+        reasons.append("no_capture_hook")
+    elif state == "scoped-truncated":
+        reasons.append("capture_truncated")
+    if stream in uncertain:
+        reasons.append("drops_uncertain")
+    # The count does not say whether a skipped span was a model or tool call.
+    if report.import_spans and report.import_spans.skipped:
+        reasons.append("import_spans_skipped")
+    return ", ".join(reasons) or None
+
+
+def _calls(name: str, capsule: object, mlflow: object, loss: str | None) -> ComparedItem:
+    """A call count. A capsule count that may be short gets no verdict."""
+    compared = _item(name, capsule, mlflow)
+    if loss is None or compared.state == "not_readable":
+        return compared
+    return compared.model_copy(
+        update={"state": "inconclusive", "sides": ("capsule",), "reason": loss}
+    )
+
+
+def _capsule_calls(
+    directory: Path, run_id: str, metadata: object
+) -> tuple[tuple[object, str | None], tuple[object, str | None]]:
+    """``(count, possible loss)`` for model calls and for tool calls of the capsule.
+
+    A known loss makes a count unreadable; a possible one is named beside it.
+    """
     try:
         report = compute_coverage(directory, run_id)
+        uncertain = _emitters_and_uncertain(directory)[1]
         streams = {stream.stream: stream for stream in report.streams}
         counts: dict[str, object] = {
             "model-calls.jsonl": count_logical_model_calls_in_file(
@@ -198,12 +244,17 @@ def _capsule_calls(directory: Path, run_id: str) -> tuple[object, object]:
             "tool-calls.jsonl": streams["tool-calls.jsonl"].observed,
         }
     except CapsuleRequiredFileError:
-        return _Unreadable("unusable_file"), _Unreadable("unusable_file")
+        unusable = _Unreadable("unusable_file"), None
+        return unusable, unusable
     for name in counts:
         if streams[name].state == "missing" or report.capture_incomplete:
             # The count is a lower bound, so neither "same" nor "different" would be sound.
             counts[name] = _Unreadable("records_lost")
-    return counts["model-calls.jsonl"], counts["tool-calls.jsonl"]
+    models, tools = (
+        (counts[name], _possible_loss(report, metadata, uncertain, name))
+        for name in ("model-calls.jsonl", "tool-calls.jsonl")
+    )
+    return models, tools
 
 
 def _every(search: Callable[..., Any], limit: int, page_size: int, reason: str) -> list[Any]:
@@ -371,7 +422,9 @@ def compare_run(
             models, tools, traces, untyped = _mlflow_calls(client, experiment, mlflow_run_id)
 
     git = manifest.get("git")
-    our_models, our_tools = _capsule_calls(directory, capsule_run_id)
+    (our_models, models_loss), (our_tools, tools_loss) = _capsule_calls(
+        directory, capsule_run_id, manifest.get("metadata")
+    )
     return RunComparison(
         mlflow_run_id=mlflow_run_id,
         mlflow_source=_describe_source(tracking_uri),
@@ -383,7 +436,7 @@ def compare_run(
             _item("capsule_digest", digest, tag_digest),
             _outcome(manifest.get("status"), status, tags),
             _git(git.get("commit_sha") if isinstance(git, dict) else None, commit),
-            _item("model_calls", our_models, models),
-            _item("tool_calls", our_tools, tools),
+            _calls("model_calls", our_models, models, models_loss),
+            _calls("tool_calls", our_tools, tools, tools_loss),
         ),
     )

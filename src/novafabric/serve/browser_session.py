@@ -13,8 +13,9 @@ therefore also returns a random **page key** in the response body, which the pag
 keeps in its own origin's storage (which another port cannot read) and sends as
 ``X-Nova-Session``. A cookie counts only with its session's key, and only on a
 request from a page of this server: ``Sec-Fetch-Site: same-origin`` or, without
-fetch metadata, an ``Origin`` that matches ``Host``. A request with an
-``Authorization`` header ignores the cookie.
+fetch metadata, an ``Origin`` that matches ``Host``. A request with neither header
+(a client that is not a browser, or a page's plain-HTTP ``GET``) rests on the page
+key alone. A request with an ``Authorization`` header ignores the cookie.
 
 Sessions live in the server process, bounded. One ends after :data:`SESSION_IDLE_TTL_S`
 without a request, after :data:`SESSION_TTL_S` in any case, when the server restarts,
@@ -28,6 +29,11 @@ every such token). The time limits do neither: an open stream is not a request, 
 left on screen would lose it. Signing in again with the page key goes on with what the old
 sign-in left open, or, with another token, ends it. Without the key the server cannot tell
 that it is the same browser, and leaves it.
+
+The dashboard audit log takes ``session.sign_in``, ``session.sign_out`` and
+``session.refused``, without anything that was presented. Refused sign-ins are limited
+per source address (:mod:`novafabric.serve.sign_in_limit`). A record that cannot be
+written stops neither: the server's log says it was lost.
 """
 
 from __future__ import annotations
@@ -52,6 +58,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from novafabric.serve import audit, token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
+from novafabric.serve.authz import ANONYMOUS_SUBJECT
 from novafabric.serve.body_limits import BodyLimitMiddleware
 from novafabric.serve.download_tickets import DownloadTicketError, DownloadTicketStore
 from novafabric.serve.link_files import (
@@ -60,6 +67,8 @@ from novafabric.serve.link_files import (
     scoped_token,
     take_link,
 )
+from novafabric.serve.mutation_audit import write_record
+from novafabric.serve.sign_in_limit import SignInGuard
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +197,8 @@ class BrowserSessions:
         self._link_dir = link_dir
         self.max_sessions = max_sessions
         self.clock = clock
+        #: The limit on refused sign-ins, on the same clock.
+        self.sign_in_guard = SignInGuard(lambda: self.clock())
         #: Called when a sign-in was ended here, for the open streams to re-check at once.
         self.on_sign_out: Callable[[], None] = lambda: None
         self._links = self._new_links()
@@ -259,14 +270,15 @@ class BrowserSessions:
 
     # ---------- sessions ----------
 
-    def open(self, token: str, *, page_key: str = "") -> tuple[str, str]:
+    def open(self, token: str, *, page_key: str = "", method: str = "token") -> tuple[str, str]:
         """A new session standing for *token*: ``(cookie value, page key)``.
 
         *page_key* names the sign-in the page already had, whose session may have timed
         out. With the same token that one goes on under its key, so that other tabs of
         that browser stay signed in; with another token it is ended as by :meth:`end`.
         Its cookie alone does neither, so a replayed one cannot end it. Call it on the
-        event loop of the streams.
+        event loop of the streams. *method* says for the audit record what was
+        presented: ``link`` or ``token``.
 
         Raises:
             SessionRefusedError: neither the server token nor an active issued one.
@@ -307,6 +319,12 @@ class BrowserSessions:
             )
         if old is not None:
             self._close(old)
+        write_record(
+            action="session.sign_in",
+            args={"method": method},
+            cli_equivalent="",
+            actor_token_fp=subject,
+        )
         return session_id, page_key
 
     def token_for(self, session_id: str, page_key: str) -> str | None:
@@ -404,9 +422,15 @@ class BrowserSessions:
             del self._sessions[key]
 
     def _close(self, sign_in: _SignIn) -> None:
-        """End what an ended *sign_in* left open; call without the lock."""
+        """End what an ended *sign_in* left open, and record the sign-out; no lock held."""
         _revoke_viewer_tokens(sign_in)
         self.on_sign_out()
+        write_record(
+            action="session.sign_out",
+            args={},
+            cli_equivalent="",
+            actor_token_fp=sign_in.subject,
+        )
 
     def _sweep(self, now: float) -> None:
         ended = [
@@ -421,6 +445,18 @@ class BrowserSessions:
             for sign_in in self._holding_tokens
             if not sign_in.ended and any(ends > now for ends in sign_in.viewer_tokens.values())
         }
+
+
+def record_refused_sign_in(method: str, reason: str) -> None:
+    """Record one refusal. *reason* is a fixed text, never what was presented."""
+    write_record(
+        action="session.refused",
+        args={"method": method},
+        cli_equivalent="",
+        actor_token_fp=ANONYMOUS_SUBJECT,
+        result="denied",
+        error=reason,
+    )
 
 
 def _revoke_viewer_tokens(sign_in: _SignIn) -> None:

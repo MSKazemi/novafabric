@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useCapabilityState } from '../../lib/featureGate';
 import { HIDDEN_ADDRESS, holdsAddress, shownRef, shownText } from '../../lib/shownText';
 import { FAILURE_TEXT, runConsoleRead, type ReadOutcome } from '../dashboard/commands/consoleRead';
-import ActionButton from '../ui/ActionButton';
+import Button from '../ui/primitives/Button';
 
 export const INTACT_MEANS = '“Intact” means a receipt re-checks offline. It does not mean the consent was valid in law.';
 
@@ -115,7 +115,7 @@ export default function ConsentCheck({ runId }: { runId: string }) {
   }
 
   const run = async () => {
-    request.current?.abort();
+    if (running) return;
     const controller = new AbortController();
     request.current = controller;
     setRunning(true);
@@ -135,9 +135,10 @@ export default function ConsentCheck({ runId }: { runId: string }) {
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
-        <ActionButton onClick={run} pending={running} disabled={running} size="sm">
-          {outcome ? 'Verify again' : 'Verify receipts'}
-        </ActionButton>
+        {/* Not disabled while it runs: a disabled button would drop the keyboard focus. */}
+        <Button size="sm" onClick={run} aria-disabled={running || undefined} className="aria-disabled:opacity-50">
+          {running ? 'Verifying…' : outcome ? 'Verify again' : 'Verify receipts'}
+        </Button>
         <span className="text-2xs px-1.5 py-px rounded border border-[var(--color-border)] text-[var(--color-text-faint)]">
           experimental
         </span>

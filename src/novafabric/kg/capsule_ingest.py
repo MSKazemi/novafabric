@@ -29,6 +29,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
+    check_capsule_root_pins,
     is_capsule_regular_file,
     read_capsule_member_or_none,
     read_capsule_text_or_none,
@@ -204,6 +205,8 @@ def ingest_capsule_dir(
                 ingested += 1
             else:
                 skipped += 1
+    # Nothing is stored of a held directory that changed while it was read.
+    check_capsule_root_pins(operation=operation)
     written = pipeline.flush_to_store(contribution_key=capsule_id)
     return CapsuleIngestResult(
         capsule_id=capsule_id,

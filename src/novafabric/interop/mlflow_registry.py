@@ -81,6 +81,10 @@ _VERSION_RE = re.compile(r"[1-9][0-9]{0,17}")
 
 VersionState = Literal["same", "changed", "not_found", "unreadable"]
 AliasState = Literal["not_used", "same", "moved", "unreadable"]
+CompletenessGrade = Literal["version_only", "source_linked"]
+
+#: MLflow states neither, so both are missing from every reference read from it.
+_NEVER_STATED = ("weights_digest", "execution_evidence")
 
 
 class RegistryClient(Protocol):
@@ -102,6 +106,18 @@ class RegisteredModelCheck(BaseModel):
     alias_state: AliasState
     #: The version the alias names now; only with ``same`` and ``moved``.
     alias_version: str | None = None
+
+
+class ProvenanceCompleteness(BaseModel):
+    """How much of a model version's origin a reference holds; see the grade function."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: ``source_linked``: the registry is named, and it gave the creation time and a source
+    #: run or logged model. ``version_only``: less than that. Neither is a verified model.
+    grade: CompletenessGrade
+    #: What the reference does not hold.
+    missing: tuple[str, ...]
 
 
 def _client(
@@ -264,6 +280,25 @@ def _aware(value: object) -> datetime | None:
         except ValueError:
             return None
     return value if isinstance(value, datetime) and value.tzinfo is not None else None
+
+
+def grade_registered_model(ref: RegisteredModelRef) -> ProvenanceCompleteness:
+    """Grade what *ref* holds. Offline; it verifies nothing the registry said.
+
+    A weight fingerprint pinned in the same capsule is not tied to one registered model,
+    so it does not count here.
+    """
+    fields = ("registry_source", "version_created_at", "source_run_id", "logged_model_id")
+    absent = tuple(field for field in fields if not getattr(ref, field))
+    linked = bool(
+        ref.registry_source
+        and ref.version_created_at
+        and (ref.source_run_id or ref.logged_model_id)
+    )
+    return ProvenanceCompleteness(
+        grade="source_linked" if linked else "version_only",
+        missing=absent + _NEVER_STATED,
+    )
 
 
 def record_registered_model(capsule_dir: str | Path, ref: RegisteredModelRef) -> bool:

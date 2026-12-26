@@ -386,6 +386,17 @@ observe the run, and an exporter can omit, sample or invent spans before ingest.
 re-seal it with another key; pin the signer you expect. Without an anchored RFC 3161
 timestamp the ingest time is only the importing machine's clock.
 
+**Imported model and tool records are partial.** They do not pass the full record schemas
+([`model-call.schema.json`](../src/novafabric/schemas/model-call.schema.json),
+[`tool-call.schema.json`](../src/novafabric/schemas/tool-call.schema.json)), because the source span
+does not give every required field and ingest does not invent one. A model record can lack its times,
+provider, request or response model, token counts, and its messages and choices (withheld by default).
+A tool record lacks `arguments`, `result`, `transport` and `mutates`, also at `forensic`, and can lack
+its times. An operation name that the schema does not list, such as `general` or `self_check_input`
+from NeMo Guardrails, is kept as sent. This holds for every trace sent this way, from MLflow, Langfuse,
+NeMo Guardrails or another producer. A tool that validates each record against these schemas rejects
+such records.
+
 **Which attributes are mapped.**
 
 | Capsule field | OTel GenAI | OpenInference |
@@ -597,7 +608,27 @@ OpenTelemetry's `generate_content`; releases before this change reject that name
   `metadata.capture_level: ingested-otlp` and the span counts
 - the per-file `evidence_digests` (SHA-256), the seal, and `redaction-proof.json`
 - `host` and `env.lock`: these describe the **importing** machine, not the one that ran
-  the agent
+  the agent. `metadata.otlp.environment_scope: importer` says so in the capsule
+  (experimental)
+
+**What the capsule says was filled in** (experimental). `metadata.otlp.filled_fields` is a
+JSON list of the fields that hold a value NovaFabric wrote and the export did not give. A
+capsule imported by an earlier release has no list, which means unknown, not nothing. The
+names are:
+
+| Name | Listed when |
+|---|---|
+| `manifest.working_directory`, `manifest.mutating_tool_count` | every import |
+| `manifest.created_at`, `manifest.finished_at` | no call states a start time, or an end time |
+| `manifest.duration_ms` | it is `0` because the times are missing or end before they start |
+| `model_call.semconv_version` | there is a model call: the version is that of NovaFabric's names |
+| `model_call.gen_ai.operation.name` | a span states no operation, so `chat` is written |
+| `tool_call.tool_name` | a span states no tool name, so its span name, or `unknown`, is used |
+| `tool_call.tool_version`, `tool_call.tool_provider`, `tool_call.mutation_class` | there is a tool call: each is `unknown` |
+| `guardrail_event.timestamp_utc` | a guardrail span has no time, so the ingest time is used |
+
+It does not list what NovaFabric adds for itself (ids, digests, the trace spans, null
+references), nor a sender's value that is only copied under another name.
 
 **Manifest fields that look like observations but are not** *(works today)*:
 
@@ -688,6 +719,12 @@ The HTTP response of `nova serve` repeats both for the whole request, as `schema
 (a list) and `schema_url_missing_spans` (a number); each is absent when there is nothing to say.
 With one capsule per trace (below), the response names a shared URL once and keeps the same 16
 entries; a URL that several capsules left unlisted is counted once for each in "and N more".
+
+**An export with no GenAI span** (experimental) writes no capsule. The answer is still `200`,
+with `"spans_ingested": 0` and the OTLP field `partialSuccess`: `rejectedSpans` is the number of
+spans in the request and `errorMessage` says that none was imported. The server logs one warning
+with the counts, without span names. A collector that also sends ordinary spans to this endpoint
+will therefore report them as rejected. An export with no span at all has no `partialSuccess`.
 
 **One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
 collector may put unrelated traces into one. Start the server with
@@ -974,6 +1011,11 @@ nova capture --runner slurm \
 > `--runner-option secret_env=NAME=SECRET:KEY`, which references a `Secret` in the
 > Job's namespace instead of carrying the value. See [`operator-guide.md`](operator-guide.md) §3.3–3.4,
 > ADR-0270 and ADR-0311.
+
+> **`--runner kubernetes` records no model or tool calls** (experimental): it puts no capture
+> hooks into the pod. The capsule says `metadata.wire_capture: unavailable`, so a call count of
+> `0` does not mean that no call was made. To record the calls, run
+> [`nova capture` inside your own Job](operator-guide.md#nova-capture-inside-the-pod-experimental).
 
 Pass runner-specific options with `--runner-option key=value` (repeatable). All
 runners are non-privileged by design — see the enforcement notes per runner.

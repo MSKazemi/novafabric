@@ -101,6 +101,10 @@ nova --version           # installed version and its build: "novafabric X.Y.Z (b
 nova --install-completion  # shell tab-completion for commands, flags, and enums
 ```
 
+`nova --version` answers for the release and the build only. The dashboard API contract and the served
+capabilities have no `nova` command: read `GET /api/version` from `nova serve`, or **About this console**
+in the dashboard ([version diagnostics](dashboard.md#version-diagnostics-and-about-this-console-experimental--issues-263-283-first-slice), experimental).
+
 ### How `nova --help` groups the commands
 
 `nova --help` sorts the top-level commands into the panels below, top to
@@ -515,6 +519,9 @@ Options:
   anything. Releases up to v0.107.0 abandoned the job on any interrupt — it ran on, on the
   allocation, with no capsule finalised.
 - `--runner {local,docker,kubernetes,slurm,lsf,pbs}` — execution backend (default: `local`). Tab-completion available via `nova --install-completion`.
+  - `kubernetes` (experimental) records no model or tool calls: it puts no capture hooks into the
+    pod, and `capsule.yaml` says `metadata.wire_capture: unavailable`. See the
+    [operator guide](operator-guide.md#34-kubernetes-kubernetesrunner).
   - Every runner except `local` forwards **only** `NOVAFABRIC_*` environment
     variables into the workload, plus `PATH` for `slurm` and whatever you name in
     `extra_env` for `docker`/`kubernetes`/`slurm`/`lsf`/`pbs` (ADR-0270, ADR-0311), e.g.
@@ -2765,6 +2772,12 @@ A sum of `prompt_tokens`, `completion_tokens` or `total_tokens` leaves out the m
 that did not report that count: the table warns on stderr and the JSON adds
 `partial_token_aggregates` (`alias`, `group`, `calls_without_tokens`). A call with only one
 of its two counts has no `total_tokens` (works today).
+
+When a query aggregates `score[<name>]`, it also says what the figure hides: scores of that name
+that differ on the same subject of one run, and human scores imported from another tool. The table
+notes it on stderr and the JSON adds `score_caveats` (a list of sentences with metric names and
+counts, never an evaluator or a value). Only the scores behind the answer are counted, and no
+figure or exit code changes (experimental).
 - `--since 7d|24h|P30D|<RFC 3339>` / `--until <RFC 3339>` — time window over the
   capsule `created_at` (since inclusive, until exclusive; default: all history → now).
   A window whose `since` is not before its `until` is refused (exit 1, "empty time
@@ -5286,8 +5299,8 @@ an import cannot show however many spans arrived: calls the agent did not export
 its process, its machine and environment (`env.lock` describes the importing
 machine), files and network connections. For any other capture it names model and tool calls
 when `metadata.wire_capture` says that no capture hook was active (`unavailable`,
-`not-reported`, `none-active` or `skipped-concurrent`), and says whether calls were recorded all
-the same. Otherwise it is empty,
+`not-reported`, `none-active` or `skipped-concurrent`) or that the capture may have a gap
+(`scoped-truncated`), and says whether calls were recorded all the same. Otherwise it is empty,
 which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it queries no other platform unless you
 add `--mlflow-run`.
@@ -5315,6 +5328,18 @@ nova evidence completeness <capsule> --coverage \
 | `missing` | The sides in `sides` were read and hold nothing. It does not show that nothing happened |
 | `not_readable` | The sides in `sides` could not be read in full; `reason` says why, for example `unauthorized`, `redirected`, `trace_spans_unavailable`, `trace_span_count_unknown` (MLflow recorded no span count), or `records_lost` in the capsule |
 | `not_comparable` | Both were read, but do not mean the same thing; see `reason` |
+| `inconclusive` | `model_calls` and `tool_calls` only: the capsule shows that calls may be missing from its count, so there is no `same` or `different`. Both counts are still shown, `sides` is `["capsule"]`, and `reason` lists why (below) |
+
+| `reason` of `inconclusive` | What the capsule shows |
+|---|---|
+| `no_capture_hook` | No capture hook is known to have been active (`metadata.wire_capture` is `unavailable`, `not-reported`, `none-active`, `skipped-concurrent` or `unknown`) |
+| `capture_truncated` | The stream may have a gap (`metadata.wire_capture` is `scoped-truncated`) |
+| `drops_uncertain` | `capture-health.json` counts a drop on that stream of which capture does not know whether the record was lost (`uncertain_events`) |
+| `import_spans_skipped` | An OTLP import skipped spans (`otlp.spans_skipped` above 0). The count does not say whether any of them was a model or tool call |
+
+An import of an agent trace often skips spans that are not calls, such as chain or agent spans, so
+expect `inconclusive` for many imported capsules. Only the signs above are looked at: `same` or
+`different` does not show that no call was lost.
 
 `mlflow_run` says whether the run was `found`, `deleted`, `not_found` or why it was not read. Spans
 without a type are counted in `mlflow_untyped_spans` only. The exit code is 0 whatever the
@@ -5854,9 +5879,28 @@ The title and history of the record are left out, and none of a bundle's records
 Before signing, the secret scanner reads the incident id, the classification, the run ids, the
 bundles' file names, run ids and seal notes, the approval files' names, the links and the cause.
 A match exits 1 and writes nothing; the error names the field and the rule, never the value. An
-e-mail address in any of them is refused the same way. Names of people, telephone numbers and
-text from private code are **not** recognised. The scanner does not catch every
-secret, so read what you sign. It can also refuse a value that is no secret: a run id or
+e-mail address or a telephone number in any of them is refused the same way.
+
+A telephone number is recognised only by how it is written:
+
+| Written as | Example |
+|---|---|
+| `+` and a country code, 7 to 15 digits, grouped or not | `+15550104477`, `+44 20 7946 0958` |
+| 3-3-4 digits with `-` or `.` twice; spaces too after `(…)` or a leading `1` | `555.010.4477`, `(555) 010 4477`, `1 555 010 4477` |
+| An Italian mobile: `32x` to `39x`, a space or hyphen, 7 digits | `333 1234567` |
+| `00` and a country code, then at least 8 digits, separated by spaces or hyphens | `0039 333 123 4567` |
+| A leading `0`, 9 to 11 digits separated by spaces or hyphens | `020 7946 0958`, `0333-1234567` |
+
+Non-breaking and thin spaces count as spaces, and a dash of any kind between two digits counts as
+a hyphen; elsewhere a long dash is punctuation. An index before a date (`run 01 2026-12-26`,
+`evidence_01-20261226.zip`) passes. A bare run of digits without `+` (`5550104477`,
+`02079460958`) **passes**, because it cannot be told from a time or an id; so do `555 010 4477`
+with spaces alone (the shape of `HTTP 200 404 5000`), a number written with `/` or other
+separators, and one joined to a letter. A value that is no telephone number but is written like
+one is refused, for example `+1 000 000 rows` or `nodes 01 02 03 04 05`; write it another way.
+
+Names of people and text from private code are **not** recognised, so read what you sign. The
+scanner does not catch every secret. It can also refuse a value that is no secret: a run id or
 classification of exactly 64 hex digits matches the `together-api-key` rule (`sha256:` in front of
 them does not).
 
@@ -7772,7 +7816,15 @@ all of a subject's capsules and holds are registry-global today, so nothing is e
 hold is active — repeat the request after release. There is no override flag. The
 [`legal_hold` of a retention binding](#binding-legal-hold) keeps the key too, while a capsule it
 matches carries the subject, or may. Every outcome (completed, deferred, held) is appended to the audit log as an
-`erasure.request` event carrying the subject's SHA-256 only.
+`erasure.request` event, which never carries the subject: `subject_ref` is its HMAC under
+`NOVA_PII_PEPPER`, and is absent without the pepper.
+
+The key is destroyed before that event is written. So that no key goes without a record
+(experimental), the transaction that destroys it also writes a note into `dek.db`, with the
+receipt, which names the subject. The note is dropped when the event is written. If the command is
+cut off, or the audit log takes no entry, the next erasure (by command, REST route or queue) or the
+next `nova retention apply` writes the event and drops the note; `nova restore` reads the note
+until then.
 
 ```bash
 nova pii erase "user@example.com"
@@ -7798,7 +7850,8 @@ is configured or present, the receipt carries `not_erased` and a warning names e
 
 The outcome cannot be undone, so its two records never depend on each other. If `--output`
 cannot be written (an existing directory, a read-only location), the receipt goes to stdout
-instead; if the `erasure.request` audit event cannot be appended, an error says so. Either
+instead; if the `erasure.request` audit event cannot be appended, an error says so (the note in
+`dek.db` stays, as above). Either
 failure exits `1` after the outcome is reported, never with a traceback — read the receipt on
 stdout for what happened to the DEK. Before this fix, an unwritable `--output` crashed after the
 DEK was destroyed and left neither a receipt nor an audit event.
@@ -7811,7 +7864,9 @@ other subjects' included.
 
 A completed erasure's receipt and its `erasure.request` audit entry carry `dek_fingerprint`:
 a domain-separated SHA-256 of the destroyed key, never of the subject. `nova restore` uses it
-to destroy the same key again if a backup taken before the erasure brings it back.
+to destroy the same key again if a backup taken before the erasure brings it back. When the
+erasure destroyed further keys of the subject, from copies in `dek-row-backups/`, they are in
+`other_dek_fingerprints` (experimental); the field is left out when there are none.
 
 When `dek.db` also holds keys whose subject cannot be read, the readable key is destroyed all the same (exit 0), and stderr
 says how many of them stay: each may be a further key of this subject, for PII captured with `--pii-subject` that can then still be
@@ -8125,7 +8180,9 @@ Export a W3C PROV provenance graph from a capsule's `lineage.jsonl`, as PROV-JSO
 `consumed` edges are `used` and `produced_by` edges are `wasGeneratedBy`; `replayed_from`,
 `derived_from` and `depends_on` are `wasDerivedFrom`, the source derived from the target.
 
-**works today** — PROV-JSON since v0.32.0; PROV-N added (ADR-0176).
+PROV-JSON **works today** (since v0.32.0). PROV-N (ADR-0176) is **experimental**: its `wasGeneratedBy`
+and `used` lines lack the time or `-` marker that the W3C grammar requires, so a strict parser can refuse
+the document ([standards evidence matrix](standards-evidence-matrix.md#matrix)).
 
 ```bash
 nova lineage export-prov ~/.novafabric/capsules/01HX.../
@@ -8717,12 +8774,18 @@ remote_biometric_identification=False)` maps one capsule's evidence to each row 
 marks it `complete` / `partial` / `missing` with an `evidence_source`. It renders evidence
 for an assessment and never certifies conformity. Each row's `requirements[].basis` says
 whether it is an AI Act duty (`ai_act`), a standards item that goes beyond the Act
-(`standards`) or NovaFabric evidence supporting Act duties (`novafabric_evidence`).
+(`standards`), NovaFabric evidence supporting Act duties (`novafabric_evidence`) or not
+stated (`not_stated`). `not_stated` is used for `period_of_use` unless
+`remote_biometric_identification=True`: the provision the row cites is a duty for those
+systems, and the report does not claim it for others. The row is still reported, with the
+same status. `False` is the default, so declare a remote biometric identification system
+to have the basis read `ai_act`. Reports written by earlier versions carry `ai_act` there
+for every system and still load.
 
 | Row (`field_name`) | Provision | Basis |
 |---|---|---|
 | `automatic_event_recording` | Art. 12(1): automatic recording of events over the system's lifetime; at most `partial` from one capsule, which shows events recorded in that run, not over the lifetime | ai_act |
-| `period_of_use` | Art. 12(3)(a): start and end of each use; required for remote biometric identification (Annex III point 1(a)), reported for every run; `complete` only when both are ISO 8601 timestamps | ai_act |
+| `period_of_use` | Art. 12(3)(a): start and end of each use; required for remote biometric identification (Annex III point 1(a)), reported for every run; `complete` only when both are ISO 8601 timestamps | ai_act with `remote_biometric_identification=True`, otherwise not_stated |
 | `traceability` | Art. 12(2) chapeau: traceability appropriate to the intended purpose | ai_act |
 | `input_output_records` | Recorded model inputs/outputs supporting the Art. 12(2)(a)-(c) purposes; not a separate Act duty | novafabric_evidence |
 | `tamper_evidence` | Log integrity protection (prEN 18229-1; ISO/IEC 24970); the Act does not expressly require it | standards |
@@ -9631,6 +9694,11 @@ verdict it could work out**, so a CI step that runs it never fails on the result
 a command line it cannot parse, and, after printing the report, when a baseline or candidate cannot
 be loaded or evaluated (works today).
 
+**It is not a comparison of pass rates.** The verdict judges the candidate's outcomes against `--p0` and
+`--p1`. The baseline is checked as evidence (seals, scores, the same items, the score config), and its pass
+rate is not used: a candidate at 92 % against a baseline at 100 % is a `PASS_CANDIDATE` with `--p0 0.9`,
+given enough items. "Regression" here means below the stated pass rate.
+
 ```bash
 nova eval evidence-gate <baseline_id> <candidate_id> \
     --metric exact_match --direction higher-better [--json]
@@ -9639,7 +9707,7 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 | Verdict | When |
 |---|---|
 | `FAIL` | A capsule was altered (for example `evidence_modified`, `signature_invalid`, `seal_removed`), or the ADR-0080 gate finds a significant regression |
-| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a scored item, the same items on both sides, a comparable score config, the calibration of a judge that made a score, the metric on every item on both sides, or enough items to decide; or the evidence is ambiguous (see "One score, one result") |
+| `UNKNOWN` | Anything is missing or cannot be checked: an experiment or capsule, a seal, a finished capture, a captured (not imported) run, a scored item, the same items on both sides, the same score config where either side pins one, the calibration of a judge that made a score, the metric on every item on both sides, or enough items to decide; or the evidence is ambiguous (see "One score, one result") |
 | `PASS_CANDIDATE` | None of the above, the gate answers `accept_h0`, and the observed pass rate is at least `--p0` |
 
 `PASS_CANDIDATE` is not an approval: a person decides whether to promote.
@@ -9650,7 +9718,22 @@ for the answers. Run the gate once for each metric that matters, and read every 
 
 Options: `--metric` and `--direction higher-better|lower-better` (both required), `--p0`, `--p1`,
 `--alpha`, `--beta` (as for `experiment compare`), `--experiments-dir`,
-`--accept-unsigned-scores`, `--accept-imported-scores`, `--json`.
+`--accept-unsigned-scores`, `--accept-imported-scores`, `--accept-imported-capsules`, `--json`.
+
+**Imported capsules.** A capsule that NovaFabric did not capture (OTLP import, a Temporal history, a test
+report: `capture_mode` `otel-import` or `manual`, or a `capture_level` starting `ingested-` or `imported-`)
+can be sealed, but the seal shows only that the stored bytes did not change. A scored item with such a
+capsule gives `UNKNOWN` (`capture_imported`) unless you pass `--accept-imported-capsules`. A significant
+regression is still a `FAIL`. The report counts them (`imported_capsules`), accepted or not. This option and
+`--accept-imported-scores` are independent.
+
+**Score configs.** Pinning one (`nova experiment run --score-config`) is optional. Two different pins give
+`UNKNOWN` (`score_config_differs`), and a pin on one side only gives `UNKNOWN` (`score_config_not_pinned`).
+When neither side pins one, the gate does not check that the two sides used the same definition.
+
+**What the report was made from.** The JSON report carries `report_version`, `generated_at` and
+`experiment_digests` (the `content_hash` of each finalized experiment record read). It holds no capsule
+digests and it is not signed.
 
 **Unsigned scores.** A score added after a capsule was sealed, which includes what
 `nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
@@ -9690,7 +9773,10 @@ names is in the local registry; a judge card cannot be registered without a cali
 does not say whether the calibration is good enough, and it does not check the card's signature
 (`nova eval card verify` does).
 
-**Not covered:** only boolean, higher-is-better metrics are judged (anything else is `UNKNOWN`);
+**Not covered:** the gate does not know how much a score exercised: `nova eval offline` refuses a check over
+zero records or pairs, but the Python functions in `novafabric.eval.offline`, called without
+`require_evidence=True`, can return a true score over none, and the gate counts it like any other. Only
+boolean, higher-is-better metrics are judged (anything else is `UNKNOWN`);
 experiment records are not signed; a seal is checked as `nova verify` checks it, so without a
 pinned CA it does not say who signed (from Python, `evaluate_evidence_gate(..., verified=…)` takes your
 own check of each capsule: one it refuses gives `capsule_not_verified`); the score's subject is not checked;
@@ -12740,8 +12826,8 @@ apostrophe inside an unquoted value does not end it. A quoted parameter after an
 line and holds a secret on the next is not recognised.
 From `v22` (experimental) an `Authorization` or cookie header, a secret flag and `-u user:password` are also seen right
 after an escape written out (`\n--token x`), a `Bearer` credential that holds an apostrophe is replaced whole, so is an
-`sk-` key split by one (`sk-ab'…`) and a quoted value that starts with `;` or `,` (`password=";x"`), and `clientAssertion`
-is read as `client_assertion`.
+`sk-` key split by one (`sk-ab'…`) and a quoted value that starts with `;` or `,` (`password=";x"`; limits below), and
+`clientAssertion` is read as `client_assertion`.
 From `v23` (experimental) a `Bearer` credential is replaced with its parts after a `:`, and after a password or secret
 name a first word shorter than four characters takes the next word with it if that word holds a digit or a sign
 (`password=ab x9y8z7`).
@@ -12753,12 +12839,28 @@ character) does not hide a secret, a secret-like key name or a key block; a word
 From `v26` (experimental) `salt`, names ending in `_pass` (also `dbpass`, `smtppass`, `pgpass` and the like) and
 `basic_auth` (also `proxy_auth`, `smtp_auth`) are secret-like names, a bare `pass` or `auth` counts before `=` or a
 closing quote (so `PASS: test_x` and `auth: ok` stay), and the secret part of a Microsoft Teams webhook URL is replaced.
+`v26` also replaces the rest of an `sk-` key split by apostrophes when `:`, `=` or an arrow follows it or when more
+apostrophes stand in it (`sk-ab'cd'…`), and a quoted value that starts with the other quote (`?token="'x9y8…"`).
+That last rule needs four characters after the other quote with no space, quote or one of `()[]{}<>;,+` among
+them, so `token="'a,b9x8y7"` stays readable.
+In audit records a value is also replaced under a camel-case key such as `accessToken`, `clientSecret` or `dbPass`.
 A line with `\/`, as JSON and PHP write a slash, is also read with `/`; when that reading finds a secret, the line
 is shown that way.
-Two forms are not covered: a value that holds a space and is written without quotes is replaced only up to the space
-(`password=abcd efgh` keeps `efgh`, and so does `password=ab efgh`), and a value written right after its name with nothing between them (`passwordX`, `-pX`)
-is not recognised. After a flag, a first word shorter than four characters is not replaced either
-(`--password ab cd` stays as written).
+Three forms are not covered: a value that holds a space and is written without quotes is replaced only up to the space
+(`password=abcd efgh` keeps `efgh`, and so does `password=ab efgh`), and a value written right after its name with
+nothing between them (`passwordX`, `-pX`) is not recognised. After a flag, a first word shorter than four characters
+is not replaced either (`--password ab cd` stays as written).
+The third form is a value in plain quotes that starts with `;` or `,`, after a name in a line of text. When a space or
+a tab follows the `;`, it is replaced only when a digit stands in it before the next quote character of either kind,
+so `password="; hunter"` stays readable, as do `password="; it's9"` and every such value that starts with `,` and a
+space. The same shape is ordinary text and code (`sep_token = "; and "`), which is why no digit-free value is taken. A
+value that starts with `;` or `,` also needs a closing quote followed by a space, one of `,;)]}&` or the end of the
+line (`password=";x9y8".` stays readable), and stays readable when a quote follows that first character. A line cut
+off before the closing quote is covered only for a value that starts with `;` and goes on, after any spaces, as one
+run of 8 or more characters with a digit and with no space, quote or one of `()[]{}<>;,`. These are replaced with or
+without a digit: a value after a quoted name and `:` or an arrow (`"password": "; hunter"`), one in escaped quotes,
+one after an `Authorization` or cookie name, one after a secret flag and a space, a single-quoted one that goes on
+after an apostrophe (`token='; ab'cd'`), and one under a secret-like key of a structured record.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v2`, which also sees through
 those characters) replaces your home directory with `~`;
@@ -13404,6 +13506,11 @@ of a finished delete are never brought back. If a hold, seal, WORM lock or reten
 refuses the retry, the capsule is moved aside again and nothing changes. On Windows, or on a
 filesystem without `flock`, a capsule left by a killed delete is not put back automatically.
 
+The command deletes only the directory it checked (works today). If that directory is replaced or
+made a link while the checks run, nothing is deleted and the command exits 1. An entry in the
+capsule store that is a symbolic link is refused. The dashboard delete route and the
+`nova retention apply` purge keep to the checked directory the same way.
+
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
 runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.
 
@@ -13993,8 +14100,8 @@ A refusal names the hold as `binding:<registry>/<binding id>`. You can see it be
 
 - [`nova retention explain`](#nova-retention-explain-capsule-id) names the bindings that hold one capsule;
 - [`nova hold list`](#nova-hold-list-registry) lists the registry's holding bindings in their own section;
-- `GET /api/holds` lists those of every registry in `binding_holds`. The Holds tab of the dashboard
-  does not show them yet.
+- `GET /api/holds` lists those of every registry in `binding_holds`, and the Holds tab of the
+  dashboard shows them.
 
 All three report a policy that cannot be read as unknown. `nova hold release` does not release a
 binding's hold. To release it, set `enabled: false` on
@@ -14417,7 +14524,7 @@ make serve-topology-only
 | Flag | Default | Purpose |
 |---|---|---|
 | `--topology` | off | Enable topology endpoints + SPA. Automatically implies `--tv5`. Requires `--experimental`. |
-| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): sixty-six commands that only read, such as `nova label list` and `nova prompt history`. See [the API reference](api-reference.md#console-read-operations-experimental). |
+| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): sixty-six commands that only read, such as `nova label list` and `nova prompt history`, and [ten checks of a file you upload](api-reference.md#checks-on-uploaded-files-experimental). See [the API reference](api-reference.md#console-read-operations-experimental). |
 | `--topology-louvain-resolution FLOAT` | `1.0` (env `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution for the topology view: lower merges into fewer, larger clusters; higher splits further. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — material that is missing, unreadable, not PEM, encrypted or not a pair refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
 
@@ -16188,8 +16295,13 @@ what they recorded.
 
 ### nova kg audit
 
-Check KG store health: node/edge counts, orphaned edges, and zero-call-count
-anomalies.
+Check KG store health: the number of nodes of each type, the number of edges of
+each type, and the edges that have a call count of zero. The edge types are
+`CALLS`, `USES_TOOL`, `ROUTES_TO`, `SERVED_BY`, `USES_SERVER` (agent to MCP
+server) and `ATTRIBUTED_TOOL` (agent to tool: the calls recorded together with
+their server, a second edge beside `USES_TOOL`). A graph built before the last
+two types existed reports 0 of them. There is no orphaned-edge check: the graph
+store does not let an edge exist without both of its nodes.
 
 ```
 nova kg audit [--path PATH] [--output json|text]

@@ -50,6 +50,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_manifest import MANIFEST_NAMES
 from novafabric._hashutil import sha256_file_hex, sha256_hex
+from novafabric.registry.runs_cache import run_id_of
 
 from ._seal_guard import (
     all_seals_valid_or_refuse,
@@ -893,7 +894,7 @@ class ISO42001Exporter:
     def _evidence_refs(in_period: list[tuple[Path, dict[str, Any], datetime]]) -> list[str]:
         """The evidence references, the same for every clause."""
         return [
-            f"capsule:{data.get('run_id', child.name)}" for child, data, _created_at in in_period
+            f"capsule:{run_id_of(data, child.name)}" for child, data, _created_at in in_period
         ]
 
     def _build_capsule_index(self) -> list[dict[str, Any]]:
@@ -904,7 +905,7 @@ class ISO42001Exporter:
     def _index(in_period: list[tuple[Path, dict[str, Any], datetime]]) -> list[dict[str, Any]]:
         return [
             {
-                "run_id": data.get("run_id", child.name),
+                "run_id": run_id_of(data, child.name),
                 "asset_name": data.get("asset_name"),
                 "created_at": created_at.isoformat(),
             }

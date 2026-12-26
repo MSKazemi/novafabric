@@ -1,7 +1,9 @@
 /**
  * Triage panel (issue #276, experimental): from one alert or incident, the
  * exact run(s) it links to, its verification state, a timeline in words, and
- * the next safe actions as copyable CLI commands.
+ * the next safe actions as copyable CLI commands. An incident's loaded runs
+ * also link their Integrity checks, and following a link from it keeps the
+ * incident in the history entry Back returns to.
  *
  * Read-only apart from one explicit action: the requests are `GET /api/runs/{id}` for
  * the runs the record itself names (so the server's own authorization decides
@@ -12,7 +14,7 @@
  * "Open incident from this alert" (OpenIncidentFromAlert), which opens the
  * incident form in a dialog and changes nothing until the operator submits it.
  */
-import { Fragment, useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useState, type MouseEvent } from 'react';
 import { api, ServeApiError, type FullCapsule } from '../../../lib/api';
 import Drawer from '../../ui/primitives/Drawer';
 import Badge from '../../ui/primitives/Badge';
@@ -20,8 +22,12 @@ import StatusMark from '../../ui/primitives/StatusMark';
 import CopyButton from '../../ui/CopyButton';
 import { DEADLINE_NOTE, renderCommand, type TriageModel } from './triageModel';
 import EvidenceLinks from './EvidenceLinks';
+import { RUN_VIEW_GATE } from './evidenceRefs';
+import { isPlainLeftClick } from '../InvestigationLinks';
+import { isUnavailable, unavailableProps, useCapabilityState, type CapabilityState } from '../../../lib/featureGate';
+import { writeUrlParams } from '../../../lib/useUrlState';
 import OpenIncidentFromAlert from './OpenIncidentFromAlert';
-import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
+import { investigationHref, type InvestigationLinkContext, type InvestigationTarget } from '../../../lib/investigationContext';
 
 /** At most this many linked runs are loaded; the rest are listed by id only. */
 export const MAX_LOADED_RUNS = 5;
@@ -40,6 +46,8 @@ type RunState =
 export interface TriagePanelProps {
   model: TriageModel;
   onClose: () => void;
+  /** Test seam: capability states by name, used instead of the shared store's answer. */
+  capabilities?: Readonly<Record<string, CapabilityState>>;
   /** Injected for tests; defaults to the dashboard API client. */
   loadRun?: (runId: string) => Promise<FullCapsule>;
   /** In-app navigation for the evidence links; without it they navigate as normal page loads. */
@@ -116,7 +124,48 @@ export function loadSummary(ids: readonly string[], runs: Record<string, RunStat
 const sectionTitle = 'text-2xs font-mono uppercase tracking-wider text-[var(--color-text-faint)] mb-2';
 const linkClass = 'text-[var(--color-accent)] underline underline-offset-2 hover:no-underline focus-visible:outline focus-visible:outline-2';
 
-export default function TriagePanel({ model, onClose, loadRun = api.getRun, onInvestigate }: TriagePanelProps) {
+/**
+ * The Integrity checks of a run the server returned. Offered only when its capsule is on disk:
+ * without it there is nothing for the view to check.
+ */
+function RunEvidence({ runId, capsuleAvailable, capability, onFollow }: {
+  runId: string;
+  capsuleAvailable: boolean;
+  capability?: CapabilityState;
+  onFollow?: (e: MouseEvent) => void;
+}) {
+  const live = useCapabilityState(RUN_VIEW_GATE.capability);
+  const state = capability ?? live;
+  if (!capsuleAvailable) {
+    return <p className="text-[var(--color-text-muted)]">No Integrity checks to open: the capsule is not on disk.</p>;
+  }
+  if (isUnavailable(state)) {
+    const p = unavailableProps(RUN_VIEW_GATE, state);
+    return (
+      <p role="note" className="text-[var(--color-status-pending)]">
+        Not available here: {p.feature} — {p.reason} To enable:{' '}
+        <code className="font-mono">{p.enable}</code> ({p.enableNote}).
+      </p>
+    );
+  }
+  return (
+    <p className="text-[var(--color-text-muted)]">
+      <a
+        href={investigationHref('evidence', { runId })}
+        className={linkClass}
+        onClick={onFollow}
+        aria-label={`Open Integrity checks of run ${runId}`}
+      >
+        Open Integrity checks
+      </a>
+      . Nothing is verified until you press Verify there.
+    </p>
+  );
+}
+
+export default function TriagePanel({
+  model, onClose, loadRun = api.getRun, onInvestigate, capabilities,
+}: TriagePanelProps) {
   const ids = {
     record: useId(),
     runs: useId(),
@@ -148,6 +197,14 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
     // runKey captures `loaded`; loadRun is stable for a given caller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runKey]);
+
+  // IncidentsTab reopens `?incident=<id>`, so the entry being left names this incident.
+  // Alerts have no such address yet.
+  const keepPlace = model.kind === 'incident'
+    ? (e: MouseEvent) => {
+      if (isPlainLeftClick(e)) writeUrlParams({ tab: 'incidents', incident: model.recordId }, 'replace');
+    }
+    : undefined;
 
   const capsuleDirFor = (runId: string | undefined): string | null => {
     if (!runId) return null;
@@ -271,7 +328,7 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
                   <li key={id} className="rounded border border-[var(--color-border)] px-3 py-2 space-y-1" aria-busy={s.state === 'loading'}>
                     <div className="flex items-center justify-between gap-2">
                       <code className="font-mono text-[var(--color-text)] truncate">{id}</code>
-                      <a href={runHref(id)} className={linkClass} aria-label={`Open run ${id} in the Runs tab`}>
+                      <a href={runHref(id)} className={linkClass} onClick={keepPlace} aria-label={`Open run ${id} in the Runs tab`}>
                         Open run
                       </a>
                     </div>
@@ -299,6 +356,14 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
                         </dd>
                       </dl>
                     )}
+                    {s.state === 'ok' && (
+                      <RunEvidence
+                        runId={id}
+                        capsuleAvailable={s.capsuleAvailable}
+                        capability={capabilities?.[RUN_VIEW_GATE.capability]}
+                        onFollow={keepPlace}
+                      />
+                    )}
                   </li>
                 );
               })}
@@ -308,7 +373,7 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
                   {notLoaded.map((id, i) => (
                     <span key={id}>
                       {i > 0 && ', '}
-                      <a href={runHref(id)} className={linkClass}>{id}</a>
+                      <a href={runHref(id)} className={linkClass} onClick={keepPlace}>{id}</a>
                     </span>
                   ))}
                 </li>
@@ -317,14 +382,14 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
           )}
           {model.runIds.length >= 2 && (
             <p className="mt-2">
-              <a href={diffHref(model.runIds.slice(0, 2))} className={linkClass}>
+              <a href={diffHref(model.runIds.slice(0, 2))} className={linkClass} onClick={keepPlace}>
                 Compare {model.runIds[0]} and {model.runIds[1]} in Diff
               </a>
             </p>
           )}
         </section>
 
-        <EvidenceLinks refs={model.evidenceRefs} onOpen={onInvestigate} />
+        <EvidenceLinks refs={model.evidenceRefs} capabilities={capabilities} onOpen={onInvestigate} />
 
         <section aria-labelledby={ids.verify}>
           <h4 id={ids.verify} className={sectionTitle}>Verification</h4>

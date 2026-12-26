@@ -19,16 +19,19 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CAPSULE_MANIFEST_NAMES,
+    CapsuleEntryError,
     CapsuleLinkError,
     copy_capsule_tree,
     open_capsule_member_for_write,
+    read_capsule_manifest_member,
+    read_capsule_text,
     read_manifest_text,
     refuse_capsule_links,
+    sha256_required_capsule_file,
 )
 from novafabric._capsule_incomplete import STRICT_STREAM_FILES, strict_append_refused
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._decode_error import without_document
-from novafabric._hashutil import sha256_file_prefixed
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
@@ -146,11 +149,11 @@ def _read_mapping(path: Path, loader: Callable[[str], Any]) -> dict[str, Any]:
     """Parse a capsule YAML or JSON file that must hold a mapping."""
     try:
         data = loader(
-            read_manifest_text(path)
+            read_capsule_manifest_member(path, operation=_OPERATION)
             if path.name in CAPSULE_MANIFEST_NAMES
-            else path.read_text(encoding="utf-8")
+            else read_capsule_text(path.parent, path.name, operation=_OPERATION)
         )
-    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, RecursionError, yaml.YAMLError, CapsuleEntryError) as exc:
         # ValueError covers bad JSON, non-UTF-8 bytes and over-long numbers.
         raise CapsuleMigrationError(
             f"{path.name} cannot be read: {exc}",
@@ -380,6 +383,9 @@ class CapsuleMigrator:
         # is identified by run id plus a digest of its capsule.yaml, never by a
         # filesystem path: a path is operator layout, not evidence. The edge is
         # written after the JSONL bump, so it carries the target version itself.
+        source_digest = "sha256:" + str(
+            sha256_required_capsule_file(source, "capsule.yaml", operation=_OPERATION)
+        )
         edge = LineageEdge(
             edge_type="migration_source",
             source={"kind": "run", "run_id": run_id, "schema_version": SOURCE_VERSION},
@@ -389,7 +395,7 @@ class CapsuleMigrator:
             schema_version=TARGET_VERSION,
             facets={
                 "from_schema_version": SOURCE_VERSION,
-                "source_capsule_sha256": sha256_file_prefixed(source / "capsule.yaml"),
+                "source_capsule_sha256": source_digest,
             },
         )
 

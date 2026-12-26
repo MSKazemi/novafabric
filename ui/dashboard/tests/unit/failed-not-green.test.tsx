@@ -53,8 +53,8 @@ describe('the KG audit panel', () => {
     const result = await audit({ ...AUDIT, issues: ['CALLS: 2 zero-call-count edges'] });
     expect(result).toHaveTextContent('Nodes: 5 | Edges: 5');
     expect(result).toHaveTextContent('Zero-call: 3');
-    // The server does not count orphaned edges, so no number is shown for them.
-    expect(result).toHaveTextContent('Orphaned: not checked');
+    // The graph store cannot hold an edge without its nodes: no such check is listed.
+    expect(result).not.toHaveTextContent('Orphaned');
     expect(result).not.toHaveTextContent('No issues found');
   });
 

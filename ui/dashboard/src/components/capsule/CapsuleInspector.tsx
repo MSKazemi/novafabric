@@ -69,6 +69,8 @@ interface IOFileMeta {
 
 interface CapsuleData {
   capsule: Record<string, unknown>;
+  /** The id the run is listed by, where the manifest's own `run_id` is null or empty. */
+  runId?: string;
   capsuleYaml: string;
   modelCalls: unknown[];
   toolCalls: unknown[];
@@ -160,7 +162,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
   const inputFiles = data.inputs ?? [];
   const outputFiles = data.outputs ?? [];
 
-  const runId = (data.capsule as { run_id?: string }).run_id ?? '';
+  const runId = data.runId ?? (data.capsule as { run_id?: string }).run_id ?? '';
   /** A real run (RunInspector) rather than the showcase fixture. */
   const isLive = capsuleData !== undefined;
 
@@ -212,28 +214,27 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
     setIoFile(filepath);
     setIoContent(null);
     setIoLoading(true);
-    const run_id = (data.capsule as { run_id?: string }).run_id;
-    if (!run_id) {
+    if (!runId) {
       setIoContent('(run_id not available)');
       setIoLoading(false);
       return;
     }
     try {
-      const result = await api.getRunFile(run_id, filepath);
+      const result = await api.getRunFile(runId, filepath);
       if (ticket === latestIoRead.current) setIoContent(result.content);
     } catch {
       if (ticket === latestIoRead.current) setIoContent('(error loading file)');
     } finally {
       if (ticket === latestIoRead.current) setIoLoading(false);
     }
-  }, [data.capsule]);
+  }, [runId]);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4">
       {/* Left — file tree */}
       <aside className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3">
         <div className="px-2 py-1.5 mb-2 text-[10px] text-[var(--color-text-faint)] font-mono break-all">
-          Files of {(data.capsule as { run_id: string }).run_id}
+          Files of {runId}
         </div>
         <ul className="space-y-0.5">
           {FILES.map((f) => (

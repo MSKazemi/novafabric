@@ -101,13 +101,15 @@ preflight() {
 build_image() {
   local context="$WORK/image"
   log "building the wheel of this tree"
-  # The extra is only for constraints.txt: it brings the locked versions of openai and mcp.
+  # The openai-agents extra brings openai and mcp, which the example agent imports.
   docker build --quiet --target builder --build-arg NOVA_IMAGE_EXTRAS=openai-agents \
     -t "$WHEEL_IMAGE" -f "$REPO/deploy/docker/Dockerfile" "$REPO" >/dev/null
   docker create --name "$WHEEL_CONTAINER" "$WHEEL_IMAGE" >/dev/null
   mkdir "$context"
   docker cp "$WHEEL_CONTAINER:/build/dist/." "$WORK/dist" >/dev/null
-  cp "$WORK"/dist/novafabric-*.whl "$WORK/dist/constraints.txt" \
+  docker run --rm "$WHEEL_IMAGE" uv export --locked --no-emit-project --no-dev \
+    --extra openai-agents >"$WORK/dist/requirements.txt"
+  cp "$WORK"/dist/novafabric-*.whl "$WORK/dist/requirements.txt" \
     "$EXAMPLE"/{Dockerfile,agent.py,call_model.sh,stand_ins.py,check_export.py,novaseal.yaml} "$context/"
   chmod -R a+rX "$context"  # the image's user is not you
   log "building the image"

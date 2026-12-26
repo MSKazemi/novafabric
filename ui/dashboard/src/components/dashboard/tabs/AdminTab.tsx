@@ -25,6 +25,7 @@ import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
+import EmptyState from '../../ui/EmptyState';
 
 export default function AdminTab() {
   const [tokensData, setTokensData] = useState<TokensListResult | null>(null);
@@ -132,9 +133,7 @@ export default function AdminTab() {
         <ActionGateNote availability={issueGate} />
 
         {tokensData.tokens.length === 0 ? (
-          <p className="text-xs text-[var(--color-text-faint)] py-2">
-            No tokens issued yet. Use the button above to issue a new local session token.
-          </p>
+          <EmptyState variant="inline" message="No tokens issued yet." hint="Use the button above to issue a new local session token." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-xs">

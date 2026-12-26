@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import logging
 import os
 import platform
 import re
@@ -14,6 +15,8 @@ from typing import Any
 from novafabric import __version__
 from novafabric._hashutil import sha256_file_prefixed
 from novafabric._paths import abbreviate_home
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_DENY_PATTERNS = [
     r"(?i).*api[_-]?key.*",
@@ -105,17 +108,31 @@ _installed_packages.cache_clear = _clear_packages_cache  # type: ignore[attr-def
 
 def _read_installed_packages() -> list[dict[str, Any]]:
     pkgs: list[dict[str, Any]] = []
+    unread: list[str] = []  # exception type names: a message may quote file content
     try:
         for dist in importlib.metadata.distributions():
-            metadata = dist.metadata  # each read of it parses the whole file
-            name = metadata.get("Name", "")
-            version = metadata.get("Version", "")
+            # One damaged distribution must not take the ones after it out of the lock.
+            try:
+                metadata = dist.metadata  # each read of it parses the whole file
+                name = metadata.get("Name", "")
+                version = metadata.get("Version", "")
+            except Exception as exc:  # noqa: BLE001 -- capture never blocks the workload
+                unread.append(type(exc).__name__)
+                continue
             if name:
                 pkgs.append({
                     "name": name, "version": version or "unknown", "source": "pypi",
                 })
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 -- capture never blocks the workload
+        _log.warning(
+            "capture: listing the installed packages failed (%s); the list in env.lock "
+            "is incomplete", type(exc).__name__,
+        )
+    if unread:
+        _log.warning(
+            "capture: %d installed distribution(s) could not be read (%s) and are not "
+            "listed in env.lock", len(unread), ", ".join(sorted(set(unread))),
+        )
     # Every distribution, in a stable order: a silent cut to the first 200 (in
     # arbitrary order) once hid packages from a lock that claimed to be complete
     # (review capture-runners-11).
@@ -184,6 +201,7 @@ def _linux_memory_bytes() -> int:
                 if line.startswith("MemTotal:"):
                     return int(line.split()[1]) * 1024
     except Exception:
+        # 0 is how the lock says the memory size is not known.
         pass
     return 0
 
@@ -198,6 +216,7 @@ def _darwin_memory_bytes() -> int:
             return 0
         value = int(proc.stdout.strip())
     except Exception:
+        # 0 is how the lock says the memory size is not known.
         return 0
     return value if value > 0 else 0
 
@@ -227,6 +246,7 @@ def _windows_memory_bytes() -> int:
             return 0
         return int(stat.ullTotalPhys)
     except Exception:
+        # 0 is how the lock says the memory size is not known.
         return 0
 
 
@@ -282,6 +302,7 @@ def host_info(*, scheduler_context: bool = True) -> dict[str, Any]:
     try:
         cpu_count = os.cpu_count() or 1
     except Exception:
+        # The lock needs a number, and a running process has at least one CPU.
         cpu_count = 1
     host: dict[str, Any] = {
         "os": _os_name(),
@@ -542,6 +563,7 @@ def capture_environment(
     try:
         cpu_count = os.cpu_count() or 1
     except Exception:
+        # The lock needs a number, and a running process has at least one CPU.
         cpu_count = 1
 
     py_ver = platform.python_version()

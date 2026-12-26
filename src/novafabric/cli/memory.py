@@ -12,6 +12,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_text
 from novafabric._lines import split_lines
 from novafabric.capture.events import MemoryOperationEvent
 from novafabric.cli._capsule_check import require_readable_capsule
@@ -84,10 +85,14 @@ def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
     query: a partially-written tail is the normal state of a capsule from a
     crashed run, which is exactly when a back-trace is most wanted.
     """
-    path = capsule / MEMORY_EVENTS_FILE
-    if not path.is_file():
+    try:
+        text = read_required_capsule_text(capsule, MEMORY_EVENTS_FILE, operation="nova memory")
+    except CapsuleRequiredFileError as exc:
+        err_console.print(f"[red]error:[/red] {safe(exc)}")
+        raise typer.Exit(code=2) from exc
+    if text is None:
         return []
-    events, skipped = events_of_text(path.read_text())
+    events, skipped = events_of_text(text)
     if skipped:
         # stderr, not stdout: a warning interleaved into `-o json` output
         # makes the payload unparseable for the caller piping it.

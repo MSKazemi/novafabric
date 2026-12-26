@@ -576,6 +576,7 @@ def _extract_signing_cert_from_tsr(token_der: bytes) -> "object | None":
                             cert = load_der_x509_certificate(candidate)
                             return cert
                         except Exception:
+                            # Not a certificate at this offset: the scan goes on to the next one.
                             pass
                 except (IndexError, ValueError):
                     pass
@@ -603,6 +604,7 @@ def _get_ocsp_url(cert: "object") -> "str | None":
             return None
         return None
     except (ImportError, Exception):
+        # No readable responder URL: the revocation status is then reported as unknown.
         return None
 
 
@@ -624,6 +626,7 @@ def _get_crl_urls(cert: "object") -> "list[str]":
             pass
         return urls
     except (ImportError, Exception):
+        # No readable distribution point: the revocation status is then reported as unknown.
         return []
 
 

@@ -79,7 +79,7 @@ from novafabric.eval.inspect_interop import (
     import_inspect_data,
     read_log_bytes,
 )
-from novafabric.eval.score_store import capsule_scores
+from novafabric.eval.score_store import ScoreTurnBusyError, capsule_scores, score_turn
 from novafabric.eval.scores import SCORES_FILENAME, append_score, read_scores
 from novafabric.evidence.bundle_verify import (
     ARCHIVE_OPEN_ERRORS,
@@ -293,8 +293,7 @@ def _import_archive(
     if capsule_dir.is_dir():
         # Before the first write, not at whichever write meets the link.
         refuse_capsule_links(capsule_dir, operation="eval import")
-    if os.path.lexists(capsule_dir / EVAL_LEDGER_PATH):
-        raise InspectLogError(f"{capsule_dir} already holds an .eval import")
+    _refuse_second_import(capsule_dir)
     blob = read_log_bytes(src, limits.max_archive_bytes)
     stream = io.BytesIO(blob)
     try:
@@ -420,37 +419,42 @@ def _import_archive(
         meta["uuid"] = redact_json_strings(meta["uuid"])
     for entry in members:
         entry["name"] = redact_identifiers(entry["name"])
-    had_scores = os.path.lexists(capsule_dir / SCORES_FILENAME)
-
-    capsule_dir.mkdir(parents=True, exist_ok=True)
-    make_capsule_dir(capsule_dir, "extensions", operation="eval import")
-    make_capsule_dir(capsule_dir, _EXT_DIR, operation="eval import")
-    for score in result.scores:
-        append_score(capsule_dir / SCORES_FILENAME, score)
-    if include_content:
-        replace_capsule_file(capsule_dir, EVAL_SOURCE_PATH, blob, operation="eval import")
-    ledger = {
-        "mapping_version": EVAL_ARCHIVE_MAPPING_VERSION,
-        "source_sha256": _sha256(blob),
-        "source_size": len(blob),
-        "status": redact_json_strings(head.get("status")),
-        "complete": header is not None,
-        "content_preserved": include_content,
-        # Scores that were there before the import are not in the source archive.
-        "scores_sha256": "mixed" if had_scores else _scores_digest(capsule_dir),
-        "provenance": result.provenance.model_dump(),
-        "results": redact_json_strings(head.get("results")),
-        "unmapped": result.unmapped,
-        "omitted": result.omitted,
-        "samples": sample_meta,
-        "members": members,
-    }
-    replace_capsule_file(
-        capsule_dir,
-        EVAL_LEDGER_PATH,
-        json.dumps(ledger, indent=2, default=str).encode("utf-8"),
-        operation="eval import",
-    )
+    capsule_dir.mkdir(parents=True, exist_ok=True)  # the turn is on the directory
+    try:
+        with score_turn(capsule_dir):
+            # Again: another import may have finished since the first look.
+            _refuse_second_import(capsule_dir)
+            had_scores = os.path.lexists(capsule_dir / SCORES_FILENAME)
+            make_capsule_dir(capsule_dir, "extensions", operation="eval import")
+            make_capsule_dir(capsule_dir, _EXT_DIR, operation="eval import")
+            for score in result.scores:
+                append_score(capsule_dir / SCORES_FILENAME, score)
+            if include_content:
+                replace_capsule_file(capsule_dir, EVAL_SOURCE_PATH, blob, operation="eval import")
+            ledger = {
+                "mapping_version": EVAL_ARCHIVE_MAPPING_VERSION,
+                "source_sha256": _sha256(blob),
+                "source_size": len(blob),
+                "status": redact_json_strings(head.get("status")),
+                "complete": header is not None,
+                "content_preserved": include_content,
+                # Scores that were there before the import are not in the source archive.
+                "scores_sha256": "mixed" if had_scores else _scores_digest(capsule_dir),
+                "provenance": result.provenance.model_dump(),
+                "results": redact_json_strings(head.get("results")),
+                "unmapped": result.unmapped,
+                "omitted": result.omitted,
+                "samples": sample_meta,
+                "members": members,
+            }
+            replace_capsule_file(
+                capsule_dir,
+                EVAL_LEDGER_PATH,
+                json.dumps(ledger, indent=2, default=str).encode("utf-8"),
+                operation="eval import",
+            )
+    except ScoreTurnBusyError as exc:
+        raise InspectLogError(str(exc)) from exc
     return EvalImportReport(
         result=result,
         source_sha256=ledger["source_sha256"],
@@ -459,6 +463,11 @@ def _import_archive(
         content_preserved=include_content,
         ledger_path=capsule_dir / EVAL_LEDGER_PATH,
     )
+
+
+def _refuse_second_import(capsule_dir: Path) -> None:
+    if os.path.lexists(capsule_dir / EVAL_LEDGER_PATH):
+        raise InspectLogError(f"{capsule_dir} already holds an .eval import")
 
 
 def _scores_digest(capsule_dir: Path) -> str | None:

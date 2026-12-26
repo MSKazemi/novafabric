@@ -136,6 +136,15 @@ class ErasureReceipt(BaseModel):
             "the subject; None on receipts written before it existed."
         ),
     )
+    other_dek_fingerprints: list[str] | None = Field(
+        default=None,
+        description=(
+            "dek_fingerprint() of each further key of the subject that the erasure destroys: "
+            "those of the copies in dek-row-backups/ of an earlier row. A copy that could not "
+            "be deleted is counted in key_copies_may_remain. Left out of the JSON when there "
+            "is none."
+        ),
+    )
     unreadable_keys: int | None = Field(
         default=None,
         description=(
@@ -166,7 +175,12 @@ class ErasureReceipt(BaseModel):
     def _without_empty_warnings(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # The audit log holds the hash of this JSON: a receipt without the field stays as it was.
         data: dict[str, Any] = handler(self)
-        for name in ("unreadable_keys", "key_text_may_remain", "key_copies_may_remain"):
+        for name in (
+            "other_dek_fingerprints",
+            "unreadable_keys",
+            "key_text_may_remain",
+            "key_copies_may_remain",
+        ):
             if getattr(self, name) is None:
                 data.pop(name, None)
         return data
@@ -666,9 +680,13 @@ class DEKStore:
         The copies that ``nova pii dek-rows`` made of the subject's key are deleted with it
         (:mod:`novafabric.pii.dek.row_copies`); ``key_copies_may_remain`` counts the files that
         may still hold it. A subject with no row but such a copy is erased from the copy, under
-        the same holds and retention window. A copy of the key of the row goes before the
-        commit; a copy that is the only one of its key goes after the commit that keeps the
-        note of *before_destroy*, so no key is gone without it.
+        the same holds and retention window. The receipt names the key of the row, or of one
+        copy, in ``dek_fingerprint``, and every further key in ``other_dek_fingerprints``; a
+        key that another subject's row holds is not named. A copy of the key of the row goes
+        before the commit; a copy that is the only one of its key goes after it. That commit
+        keeps the note of *before_destroy*, if one is given, so such a key does not go before
+        the note is kept. Without *before_destroy* the store keeps no record: the receipt
+        that is returned is the only one.
 
         Args:
             subject_id: Data subject identifier.
@@ -679,7 +697,8 @@ class DEKStore:
                               ``nova pii erase``.
             before_destroy: Called right before the DEK is destroyed, with the receipt
                             that is returned after it (which can have
-                            ``key_text_may_remain`` too), and only then: not for a DEK that
+                            ``other_dek_fingerprints`` and ``key_text_may_remain`` too),
+                            and only then: not for a DEK that
                             is held or deferred. What it raises keeps the DEK. The
                             ``(record_id, record_json)`` it returns is kept with the
                             receipt, in the transaction that deletes the DEK, until
@@ -744,8 +763,14 @@ class DEKStore:
                         raise UncheckedKeyCopiesError(f"{message} But {notice}", copies.unchecked)
                     raise KeyError(message)
                 known.append(subject_id)
+            # A key that another subject's row holds stays, so it is never named as destroyed.
+            kept = {key.lower() for key in others if isinstance(key, str)}
             dek_hex = row[2] if row is not None else next(
-                (c.dek_hex for c in reversed(removed) if c.dek_hex is not None), None
+                (
+                    c.dek_hex for c in reversed(removed)
+                    if c.dek_hex is not None and c.dek_hex.lower() not in kept
+                ),
+                None,
             )
 
             # Read immediately before the destructive step, under the store lock:
@@ -850,9 +875,17 @@ class DEKStore:
                 home, subject_id, dek_hex, other_keys=others
             ).split(None if row is None else row[2])
             left = duplicates.delete()
+            further = dict.fromkeys(
+                dek_fingerprint(c.dek_hex) for c in only.matched
+                if c.dek_hex is not None and c.dek_hex.lower() not in kept
+            )
+            further.pop(fingerprint or "", None)
             # Until they are deleted, the note counts those that go after the commit.
             receipt = receipt.model_copy(
-                update={"key_copies_may_remain": left + len(only.matched) or None}
+                update={
+                    "other_dek_fingerprints": list(further) or None,
+                    "key_copies_may_remain": left + len(only.matched) or None,
+                }
             )
             if note is not None:
                 self._conn.execute(
@@ -882,6 +915,21 @@ class DEKStore:
             busy = 1
         if busy:
             receipt = receipt.model_copy(update={"key_text_may_remain": True})
+            if note is not None:  # the entry written from it must say so too
+                try:
+                    with self._lock, self._conn:
+                        self._conn.execute(
+                            "UPDATE unrecorded_erasures SET receipt_json = ? WHERE record_id = ?",
+                            (receipt.model_dump_json(), note[0]),
+                        )
+                except sqlite3.Error as exc:
+                    logger.warning(
+                        "dek_erasure_note_not_updated",
+                        extra={
+                            "event": "dek_erasure_note_not_updated",
+                            "error": type(exc).__name__,
+                        },
+                    )
             logger.warning(
                 "dek_erasure_wal_checkpoint_deferred",
                 extra={

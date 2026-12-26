@@ -101,3 +101,16 @@ def test_the_time_for_a_long_line_is_bounded(unit: str) -> None:
     line = unit * (200_000 // len(unit))
     small = min(seconds(line[: len(line) // 8]) for _ in range(3))
     assert seconds(line) < 24 * small + 1
+
+
+#: No four letters or digits stand in a row in it.
+_BROKEN_UP = "Zq7-kPm.9x" + "_Rt2+Lw8"
+
+
+def test_the_guide_says_a_rest_without_four_characters_in_a_row_is_kept() -> None:
+    """Such a rest reads as an ending like ``-v2``, which has to stay."""
+    for line in (f"password_{_HEX * 4}-{_BROKEN_UP}", f"api_key={_HEX * 4}:{_BROKEN_UP}"):
+        assert _BROKEN_UP in redact_secrets_in_text(line)
+    faq = Path(__file__).resolve().parents[2] / "docs" / "faq.md"
+    text = " ".join(faq.read_text(encoding="utf-8").split())
+    assert "no four letters or digits stand in a row" in text

@@ -66,8 +66,7 @@ export default function KGAuditPanel() {
             <>
               <div>Health: <span className="text-[var(--color-status-success)]">{result.store_health}</span></div>
               <div>Nodes: {tableCounts(result, 'node_') ?? '—'} | Edges: {tableCounts(result, 'edge_') ?? '—'}</div>
-              {/* The server does not count orphaned edges. */}
-              <div>Orphaned: not checked | Zero-call: {zeroCall ?? '—'}</div>
+              <div>Zero-call: {zeroCall ?? '—'}</div>
               {clean
                 ? <div className="text-[var(--color-status-success)]">✓ No issues found</div>
                 : <div className="text-[var(--color-status-pending)]">Issues: {result.issues?.join('; ') ?? 'unknown'}</div>

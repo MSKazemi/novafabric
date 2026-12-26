@@ -38,7 +38,10 @@ TOKEN_USER = (
 STORES: dict[str, Any] = {
     "capsule_root": str(ROOT / "capsules"), "receipt_root": str(ROOT / "receipts"),
 }
-CAPTURE: dict[str, Any] = {**STORES, "nova_executable": NOVA, "retries": 0}
+# check.py wants its work folder on a disk, which is as durable as this check needs.
+CAPTURE: dict[str, Any] = {
+    **STORES, "nova_executable": NOVA, "retries": 0, "durable_capsule_root": True,
+}
 VERIFY: dict[str, Any] = {
     "capsule_root": STORES["capsule_root"], "nova_executable": NOVA, "retries": 0,
 }

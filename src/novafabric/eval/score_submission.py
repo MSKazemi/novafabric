@@ -44,6 +44,9 @@ fail-closed — on any rejection **nothing is written**):
    (``created_at`` excluded — it defaults to submission time) is a no-op returning
    the stored record; a differing body is an idempotency-key collision
    (:class:`IdempotencyConflictError`).
+
+Submissions into one capsule take turns (:func:`~novafabric.eval.score_store.score_turn`,
+which says where there is none), so rules 5 and 6 hold for two at once.
 """
 
 from __future__ import annotations
@@ -52,6 +55,8 @@ import hashlib
 import math
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -74,9 +79,11 @@ from novafabric.eval.score_store import (
     ScoreSealBrokenError,
     ScoreStoreError,
     ScoreTarget,
+    ScoreTurnBusyError,
     capsule_scores,
     score_store,
     score_target,
+    score_turn,
     stored_score_files,
     stored_score_keys,
 )
@@ -104,6 +111,7 @@ __all__ = [
     "capsule_known_digests",
     "submit",
     "submit_request",
+    "submission_turn",
 ]
 
 _SHA256_HEX_RE = re.compile(r"sha256:[0-9a-f]{64}")
@@ -149,9 +157,13 @@ class CapsuleUnusableError(ScoreSubmissionError):
 #: Seconds a caller is told to wait (``Retry-After``) after :class:`ScoresStreamBusyError`.
 RETRY_AFTER_S = max(1, math.ceil(LOCK_WAIT_S))
 
+#: Longest wait for another writer's turn over HTTP: the wait holds a worker thread, and
+#: the caller is told to come back. The CLI and the SDK wait ``score_store.TURN_WAIT_S``.
+HTTP_TURN_WAIT_S = 3.0
+
 
 class ScoresStreamBusyError(CapsuleUnusableError):
-    """Another writer held ``scores.jsonl``'s lock past the bounded wait (temporary).
+    """Another writer held ``scores.jsonl``'s lock or turn past the bounded wait (temporary).
 
     Nothing was written; the same submission can be retried
     (:data:`RETRY_AFTER_S`). The HTTP routes answer 503 with ``Retry-After``; as
@@ -355,19 +367,39 @@ class SeenScores:
                 self._state = now
 
 
+@contextmanager
+def submission_turn(capsule_dir: str | Path, *, wait_s: float | None = None) -> Iterator[None]:
+    """:func:`~novafabric.eval.score_store.score_turn`, refused as a submission is.
+
+    For an import that decides what to submit from the scores it read.
+
+    Raises:
+        ScoresStreamBusyError: another writer did not finish in time.
+    """
+    try:
+        with score_turn(capsule_dir, wait_s=wait_s):
+            yield
+    except ScoreTurnBusyError as exc:
+        raise ScoresStreamBusyError(
+            str(exc), public_message=f"{SCORES_FILENAME} is busy; retry the submission"
+        ) from exc
+
+
 def submit_request(
     capsule_dir: str | Path,
     request: ScoreSubmissionRequest,
     *,
     db_path: Path | None = None,
     seen: SeenScores | None = None,
+    turn_wait_s: float | None = None,
 ) -> SubmitResult:
     """Validate *request* against *capsule_dir* and append it (the shared core).
 
     Runs the spec's six validation rules in order; on any rejection **nothing is
     written**. ``db_path`` targets the registry SQLite DB holding ADR-0117 score
     configs (``None`` = the default registry). *seen* saves reading the scores again for
-    each request of an import.
+    each request of an import. *turn_wait_s* bounds the wait for another writer of the
+    same capsule (``None``: as :func:`~novafabric.eval.score_store.score_turn` waits).
     """
     root = Path(capsule_dir)
     seen = SeenScores(root) if seen is None else seen
@@ -385,6 +417,15 @@ def submit_request(
     except (ValidationError, ValueError) as exc:
         raise SubmissionInvalidError(f"invalid score: {exc}") from exc
 
+    # Looked up and appended in one turn: two at once would both find nothing.
+    with submission_turn(root, wait_s=turn_wait_s):
+        return _append_once(root, score, db_path, seen)
+
+
+def _append_once(
+    root: Path, score: Score, db_path: Path | None, seen: SeenScores
+) -> SubmitResult:
+    """Rules 2 to 6 and the append, in the caller's turn."""
     # A sealed capsule's score goes to the score store; unknown when its seal
     # cannot be read, which refuses below, after the replay check.
     try:

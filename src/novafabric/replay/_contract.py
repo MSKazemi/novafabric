@@ -907,14 +907,21 @@ def record_raw_arguments_digest(record: dict[str, Any]) -> str | None:
     return normalized_arg_hash(_record_arguments(record))
 
 
-def _nests(outer: dict[str, Any], inner: dict[str, Any]) -> bool:
+def _span_text(record: dict[str, Any]) -> tuple[str, str] | None:
+    """The start and finish of *record* as text, or ``None`` when one is missing.
+
+    Made once per record: a timestamp is capsule data of any type and length, and
+    a record is compared with many others."""
     try:
-        return bool(
-            str(outer["started_at"]) <= str(inner["started_at"])
-            and str(inner["finished_at"]) <= str(outer["finished_at"])
-        )
+        return str(record["started_at"]), str(record["finished_at"])
     except KeyError:
+        return None
+
+
+def _nests(outer: tuple[str, str] | None, inner: tuple[str, str] | None) -> bool:
+    if outer is None or inner is None:
         return False
+    return outer[0] <= inner[0] and inner[1] <= outer[1]
 
 
 def not_interceptable_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -934,20 +941,22 @@ def interceptable_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str,
     call is never expected to consume two records.
     """
     candidates = [r for r in tool_calls if is_interceptable_tool_call(r)]
-    # Hook records by signature, so that each record's arguments are hashed once
-    # and a proxy record is compared only with the calls it could be a twin of.
-    hooks: dict[tuple[Any, str], list[dict[str, Any]]] = {}
+    # Hook records' time spans by signature, so that each record's arguments are
+    # hashed once and a proxy record is compared only with the calls it could be a
+    # twin of.
+    hooks: dict[tuple[Any, str], list[tuple[str, str] | None]] = {}
     if any(_is_proxy_record(r) for r in candidates):
         for record in candidates:
             if not _is_proxy_record(record):
-                hooks.setdefault(_signature(record), []).append(record)
+                hooks.setdefault(_signature(record), []).append(_span_text(record))
     dropped: set[int] = set()
     for idx, rec in enumerate(candidates):
         if not _is_proxy_record(rec):
             continue
         twins = hooks.get(_signature(rec), [])
+        span = _span_text(rec) if twins else None
         for position, hook in enumerate(twins):
-            if _nests(hook, rec):
+            if _nests(hook, span):
                 del twins[position]  # one hook record absorbs one twin
                 dropped.add(idx)
                 break

@@ -80,6 +80,21 @@ describe('consent check on a server that can run it', () => {
     await waitFor(() => expect(outcome().textContent).toContain('All 1 receipt intact'));
   });
 
+  it('keeps the keyboard focus while it runs, and runs once', async () => {
+    consoleRead.mockImplementation(() => new Promise<never>(() => {}));
+    show();
+    const pressed = button()!;
+    await userEvent.tab();
+    await userEvent.keyboard('{Enter}');
+    // Disabled would drop the focus to the page in a browser.
+    expect((pressed as HTMLButtonElement).disabled).toBe(false);
+    expect(pressed.getAttribute('aria-disabled')).toBe('true');
+    expect(pressed.textContent).toContain('Verifying…');
+    expect(document.activeElement).toBe(pressed);
+    await userEvent.keyboard('{Enter}');
+    expect(consoleRead).toHaveBeenCalledTimes(1);
+  });
+
   it('names each receipt that is not intact and why, and never says all are', async () => {
     consoleRead.mockResolvedValue(answer(result(
       'defective',

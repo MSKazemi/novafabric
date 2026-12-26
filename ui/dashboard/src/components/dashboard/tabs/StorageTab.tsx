@@ -26,6 +26,8 @@ import { collectorFreshnessText } from '../../../lib/collectorFreshness';
 import { COLLECTOR_LIMIT, OBJECT_STORE_LIMIT } from '../../../lib/metricLimits';
 import { CHAIN_WRITER, chainWarnings, emptyChainText, type ChainEntry, type ManifestChain } from '../../../lib/manifestChain';
 import { novaCommand, orPlaceholder } from '../../../lib/shell';
+import { Loading } from '../helpers';
+import EmptyState from '../../ui/EmptyState';
 
 function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -184,7 +186,7 @@ export default function StorageTab() {
         {statsError ? (
           <LoadError what="object store statistics" error={statsError} cli="nova storage inspect" />
         ) : !stats ? (
-          <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
+          <Loading />
         ) : stats.configured !== false ? (
           <>
             <h4 className="text-[11px] text-[var(--color-text-muted)]">Local folder store</h4>
@@ -216,7 +218,7 @@ export default function StorageTab() {
         {collectorError ? (
           <LoadError what="collector status" error={collectorError} />
         ) : !collector ? (
-          <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
+          <Loading />
         ) : collector.detected ? (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             {freshness && (
@@ -229,10 +231,11 @@ export default function StorageTab() {
             <p className="col-span-full text-[11px] text-[var(--color-text-faint)]">{COLLECTOR_LIMIT}</p>
           </div>
         ) : (
-          <p className="text-xs text-[var(--color-text-faint)]">
-            No collector detected (local mode). Nothing in NovaFabric writes the health file;
-            a status appears only when an external writer keeps it up to date.
-          </p>
+          <EmptyState
+            variant="inline"
+            message="No collector detected (local mode)."
+            hint="Nothing in NovaFabric writes the health file; a status appears only when an external writer keeps it up to date."
+          />
         )}
       </section>
 

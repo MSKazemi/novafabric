@@ -307,13 +307,15 @@ def test_one_cycle_id_for_both_cycles_is_an_uncertainty(world: _World) -> None:
     assert not world.diff(world.q1(), world.q2()).uncertainties
 
 
-def _bytes_without_content(raw: bytes) -> tuple[set[int], list[int]]:
-    """Offsets no signature covers and that hold no content, and those of one entry.
+def _bytes_without_content(raw: bytes) -> tuple[set[int], set[int], list[int]]:
+    """Offsets no signature covers and that hold no content, those of the compressed
+    streams, and those of one entry.
 
     In a central directory record: version made by, disk number, internal and external
     attributes. In a deflated member: the last byte, whose unused high bits are padding.
     """
     free: set[int] = set()
+    streams: set[int] = set()
     one_entry: list[int] = []
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         at = zf.start_dir
@@ -324,22 +326,23 @@ def _bytes_without_content(raw: bytes) -> tuple[set[int], list[int]]:
             data = local + 30 + sum(struct.unpack_from("<HH", raw, local + 26))
             if info.compress_type == zipfile.ZIP_DEFLATED:
                 free.add(data + info.compress_size - 1)
+                streams.update(range(data, data + info.compress_size))
             one_entry = [*range(at, at + 46 + name), *range(local, data)]
             one_entry += [data + info.compress_size - 1] * 8
             at += 46 + name + extra + comment
-    return free, one_entry
+    return free, streams, one_entry
 
 
 def _contents(raw: bytes) -> list[tuple[str, bytes]]:
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-        return [(info.filename, zf.read(info)) for info in zf.infolist()]
+        return [(info.orig_filename, zf.read(info)) for info in zf.infolist()]
 
 
 def test_a_changed_bundle_verifies_only_if_no_content_changed(tmp_path: Path) -> None:
     key, _ = generate_keypair(tmp_path / "key")
     signer = LocalSigner(key)
     raw = _bundle(tmp_path, "one", signer)[0].read_bytes()
-    free, one_entry = _bytes_without_content(raw)
+    free, streams, one_entry = _bytes_without_content(raw)
     pick = random.Random(110)
     offsets = one_entry + [pick.randrange(len(raw)) for _ in range(60)]
     refused = 0
@@ -354,7 +357,11 @@ def test_a_changed_bundle_verifies_only_if_no_content_changed(tmp_path: Path) ->
         except (*ARCHIVE_OPEN_ERRORS, BundleArchiveError):
             accepted = False
         if accepted:
-            assert offset in free, offset
+            # What is signed is what each member unpacks to, and deflate can write the
+            # same bytes in more than one way, so a byte of a compressed stream may
+            # verify. Which ones do differs with each build's key and times. A header,
+            # name or directory byte may only if it is one of the free ones.
+            assert offset in free | streams, offset
             assert _contents(bytes(changed)) == _contents(raw), offset
         refused += not accepted
     assert refused > len(offsets) // 2

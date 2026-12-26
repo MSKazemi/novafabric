@@ -85,9 +85,9 @@ _ATTRIBUTION_TEXT_FIELDS = ("method", "producer", "model_call_id")
 _INPUTS_PREFIX = "inputs/"
 
 
-def _sha256_file(path: Path) -> tuple[str, int]:
+def _sha256_file(capsule_dir: Path, rel: str) -> tuple[str, int]:
     """Stream-hash one input file (no symlinks; ``CorruptCapsuleError`` when unreadable)."""
-    return hash_regular_file(path, "input file")
+    return hash_regular_file(capsule_dir, rel, "input file")
 
 
 def _canonical_digest(value: Any) -> str:
@@ -274,7 +274,7 @@ def _read_inputs(capsule_dir: Path, digests: dict[str, str]) -> tuple[list[Input
         if len(facts) >= MAX_INPUT_FILES:
             continue
         try:
-            digest, size = _sha256_file(path)
+            digest, size = _sha256_file(capsule_dir, rel)
         except OSError as exc:
             raise CorruptCapsuleError(f"cannot read input file {rel}: {exc}") from exc
         recorded = digests.get(rel)

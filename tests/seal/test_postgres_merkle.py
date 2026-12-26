@@ -393,11 +393,13 @@ class TestPostgresMerkleLogBenchmark:
 
         - **newest root**: everything but the pass below, that is the sampled
           entries, reading the leaves and recomputing the newest root. The 5 s
-          ceiling has always been for this work, and applies to it alone.
+          ceiling has always been for this work, and applies to it alone. In the
+          nightly job on a GitHub-hosted runner (2026-12-25) it took 2.5 to 2.9 s.
         - **every head**: reading the stored heads and comparing the one of
           every earlier size, O(N log N). Measured on 2026-12-24 (32-CPU VM,
-          Postgres 16): at most 7.94 s for v1 and 4.60 s for v2. Its own ceiling
-          is about 2.5 times that, as a GitHub-hosted runner is slower.
+          Postgres 16): at most 7.94 s for v1 and 4.60 s for v2. The same nightly
+          job took up to 13.5 s for v1 and 8.0 s for v2. Its own ceiling is about
+          2.5 times the VM figure, which is about 1.5 times the runner's.
         """
         from novafabric.trust.novaseal.merkle import PostgresMerkleLog, _leaf_hash, _prefix_roots
 
@@ -431,7 +433,8 @@ class TestPostgresMerkleLogBenchmark:
         monkeypatch.setattr(PostgresMerkleLog, "_every_head_errors", timed)
 
         # Worst of N runs, reported as exactly that. The ceiling is a regression
-        # bound on the newest-root work only (~1.9 s on a GitHub-hosted runner).
+        # bound on the newest-root work only (up to 2.9 s in the nightly job on a
+        # GitHub-hosted runner, 2026-12-25).
         # It is NOT an acceptance target, and tightening it toward 200 ms is a
         # code change, not a number change.
         ROUNDS = 5

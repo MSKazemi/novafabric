@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://novafabric.ai/schemas/langfuse-eval-receipt-v0.schema.json",
+  "$comment": "schema_version 0.1.0. Experimental, not a frozen format. Describes the model_dump_json() of novafabric.interop.langfuse_receipt.LangfuseEvalReceipt. $defs/score is a copy of score-v1.schema.json: a packaged schema may not reference another file.",
+  "title": "LangfuseEvalReceipt",
+  "description": "An unsigned, detached record of the Langfuse scores of one Run Capsule: each mapped score, how the capsule's score log holds it, and digests of the record, the capsule and the score file. It can be checked without Langfuse. It does not show that an evaluation ran or was right.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "grade",
+    "capsule_run_id",
+    "capsule_digest",
+    "source_digest",
+    "project_id",
+    "more_pages",
+    "scores",
+    "unmapped"
+  ],
+  "properties": {
+    "schema_version": {"const": "0.1.0"},
+    "grade": {"const": "imported_unverified"},
+    "capsule_run_id": {"type": "string"},
+    "capsule_digest": {
+      "description": "Merkle root (content leaves) over the capsule files, without scores.jsonl and comments.jsonl.",
+      "$ref": "#/$defs/digest"
+    },
+    "source_digest": {
+      "description": "SHA-256 of the bytes of the score file.",
+      "$ref": "#/$defs/digest"
+    },
+    "project_id": {"type": ["string", "null"]},
+    "more_pages": {
+      "description": "The file is one page of a listing that says more pages exist.",
+      "type": "boolean"
+    },
+    "scores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "score_digest", "score"],
+        "properties": {
+          "status": {
+            "description": "recorded: the log holds this record and nothing corrects it. differs: the log holds another record under this id. missing: the log has no record of it. superseded: a later record corrects or withdraws it. ambiguous: the log holds different records under this id.",
+            "enum": ["recorded", "differs", "missing", "superseded", "ambiguous"]
+          },
+          "score_digest": {
+            "description": "SHA-256 of `score` as JSON with sorted keys, no spaces and no null fields.",
+            "$ref": "#/$defs/digest"
+          },
+          "score": {"$ref": "#/$defs/score"}
+        }
+      }
+    },
+    "unmapped": {
+      "description": "Records of the file that are no score here, for example about a session or a dataset run.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "langfuse_id", "reason"],
+        "properties": {
+          "index": {"type": "integer", "minimum": 0},
+          "langfuse_id": {"type": ["string", "null"]},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "score": {
+      "title": "Score",
+      "description": "An evidence-grade evaluation score: a signed, replayable record binding (value, evaluator identity, subject-span digest, verdict) into a Run Capsule. Not a dashboard row.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "score_id",
+        "subject",
+        "subject_kind",
+        "name",
+        "value",
+        "value_type",
+        "source",
+        "evaluator_id",
+        "eval_card_digest",
+        "created_at"
+      ],
+      "dependentRequired": {"withdrawn": ["supersedes"]},
+      "properties": {
+        "score_id": {
+          "type": "string",
+          "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "description": "ULID; time-sortable unique id for this score record."
+        },
+        "subject": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "Content hash of the scored span or capsule (identity, not filename)."
+        },
+        "subject_kind": {
+          "type": "string",
+          "enum": ["span", "capsule"],
+          "description": "Whether `subject` addresses a single span or a whole capsule."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable metric name, e.g. answer_faithfulness."
+        },
+        "value": {
+          "type": ["boolean", "number", "string"],
+          "description": "The score value; its Python/JSON type MUST agree with value_type."
+        },
+        "value_type": {
+          "type": "string",
+          "enum": ["boolean", "categorical", "numeric"],
+          "description": "boolean→value is bool; categorical→value is string; numeric→value is number."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["human", "heuristic", "code", "judge"],
+          "description": "Provenance of the score. heuristic/code run zero-token on stored capsules; judge may spend tokens on sampled subjects."
+        },
+        "evaluator_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable id of the evaluator that produced this score (the eval card's card_id)."
+        },
+        "eval_card_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "Digest of the signed eval card that produced this score (reproducibility key)."
+        },
+        "significance": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional ADR-0080 significance context for boolean/numeric scores.",
+          "required": ["method", "ci_low", "ci_high", "confidence"],
+          "properties": {
+            "method": {"type": "string", "enum": ["wilson", "sprt"]},
+            "ci_low": {"type": "number"},
+            "ci_high": {"type": "number"},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+          }
+        },
+        "created_at": {
+          "type": "string",
+          "description": "RFC 3339 timestamp of when the score was recorded."
+        },
+        "run_id": {
+          "type": ["string", "null"],
+          "description": "Optional ULID of the run/capsule this score belongs to."
+        },
+        "supersedes": {
+          "type": ["string", "null"],
+          "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "description": "ADR-0119 (additive, optional): score_id of a prior record this score corrects. The prior record stays in the log unchanged; a correction is a new appended record."
+        },
+        "reviewer_role": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Additive, optional: the reviewer's role as the producer stated it; a keyed digest unless content is kept."
+        },
+        "external_ref": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Additive, optional: where the record came from, e.g. mlflow:<trace id>/<assessment id>."
+        },
+        "withdrawn": {
+          "type": ["boolean", "null"],
+          "enum": [true, null],
+          "description": "Additive, optional: this record withdraws the one named by supersedes. Neither counts; the value is a copy of the withdrawn one."
+        }
+      }
+    }
+  }
+}

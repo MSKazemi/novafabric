@@ -11,6 +11,9 @@ its failure cases, the prompt link and the score import checked in one command, 
 installed package, run the [offline demo](../../examples/langfuse-demo/README.md); its receiver is a
 stand-in, not Langfuse.
 
+What was tested about privacy, separate projects, reliability and performance, and what was not, is
+in [the test matrix](langfuse-test-matrix.md).
+
 Send the call metadata of one Run Capsule to an OTLP/HTTP JSON traces endpoint, so a run captured
 by NovaFabric can also be seen in Langfuse. Nothing is sent unless you call it: there is no
 setting or environment variable that turns it on.
@@ -203,8 +206,9 @@ answers, such as 502 or 504. NovaFabric keeps the number of an answer, never its
 reason of a 400 look in Langfuse's own log, which has most of them.
 
 The table is read from Langfuse's source at that version, and our offline tests use answers written from
-it. From a running Langfuse we have seen the 200, the 401 and the 403 for another project only. Langfuse
-does not use `partial` here: one bad span refuses the whole request.
+it. The [live check](../../integrations/langfuse/README.md) compared these with a running 4.104.0 on
+2026-12-26: the 200, the 400s, the 401, the 403 for another project and the 405. The others were not
+tried. Langfuse does not use `partial` here: one bad span refuses the whole request.
 
 ## How a capsule and a Langfuse trace relate
 
@@ -213,6 +217,10 @@ does not use `partial` here: one bad span refuses the whole request.
 - **Exported to Langfuse:** the trace and span ids are computed from the run id, so sending the same
   capsule again gives the same ids. To find the capsule of a trace, read `gen_ai.agent.id` in the
   metadata of its root observation: it is the run id.
+- **Captured while Langfuse's SDK traces the same run:** two separate records. Neither holds the
+  other's id, so note both yourself. The check
+  [`coexist`](../../integrations/langfuse/README.md#one-run-both-tools) runs such an agent under
+  `nova capture`.
 - **Imported from Langfuse's SDK:** the capsule does not keep the Langfuse trace, span or session
   id. Exported again, it is a new trace with ids of its own.
 - **One trace in several requests** is one capsule per request. A later one never changes an earlier
@@ -259,6 +267,11 @@ Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
 - A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
 - A name over 256 characters is withheld like message content. A credential in the name is
   redacted by the [usual scan](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
+
+The model and tool records of an import of Langfuse spans are **partial** and do not pass the full
+record schemas: the spans do not give every required field (for example the response model), content
+is withheld by default, and a tool record has no `arguments`, `result`, `transport` or `mutates`. See
+[imported records](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
 
 ## Read an exported score file
 
@@ -355,7 +368,9 @@ apart by subject.
 - The file is limited to 8 MiB and 10,000 records.
 - The `score_id` depends only on the subject, the Langfuse score id and the project the record
   names, and `external_ref` is `langfuse:<score id>`. Importing the same file again adds nothing: each status is
-  `already_imported`.
+  `already_imported`. Writers of one capsule's scores take turns, so two imports at the same time
+  add each score once; where there is no turn is listed under
+  [score submission](../python-api.md#score-submission).
 - A score that has another value or evaluator than at its first import is a `conflict` and is not
   written, because a file does not say which one is newer. To record the change, submit a
   [correction](../python-api.md#score-submission) with `supersedes`. A score deleted in Langfuse is only missing
@@ -374,3 +389,54 @@ An imported annotation is not a recorded human review. The
 here. `nova eval inter-rater`, `nova eval suite-chain verify` and `nova eval score list` name
 imported scores too.
 
+### Keep a receipt of the imported scores
+
+**Status: experimental.** Python API only. Not yet run by the live check: tested offline, also with
+the score file of Langfuse 4.104.0 named above.
+
+`build_langfuse_receipt` takes the capsule, the score file and the same bindings, and returns a
+detached record: each mapped score with its digest and how the capsule's score log holds it, the
+capsule digest and the digest of the file. It writes nothing; save the text where you keep evidence.
+`check_langfuse_receipt` compares it with the capsule again, with no Langfuse. Import first.
+
+```python
+from pathlib import Path
+
+from novafabric.interop.langfuse_receipt import (
+    LangfuseEvalReceipt,
+    build_langfuse_receipt,
+    check_langfuse_receipt,
+)
+
+receipt = build_langfuse_receipt(
+    "path/to/capsule", "scores.json", subjects=subjects, evaluators=evaluators
+)
+Path("receipt.json").write_text(receipt.model_dump_json(indent=2), encoding="utf-8")
+
+saved = LangfuseEvalReceipt.model_validate_json(Path("receipt.json").read_bytes())
+check = check_langfuse_receipt(saved, "path/to/capsule", "scores.json")
+print(check.ok, check.capsule_matches, check.source_matches, check.changed, check.all_recorded)
+```
+
+`subjects` and `evaluators` are the two mappings shown above.
+
+| Status | The capsule's score log |
+|---|---|
+| `recorded` | holds this record, and nothing corrects it |
+| `differs` | holds another record under this id |
+| `missing` | has no record of it: not imported, or about another capsule |
+| `superseded` | holds a later record that corrects or withdraws it |
+| `ambiguous` | holds different records under this id |
+
+- `check.ok` is true only if the capsule matches, the file matches (when you give it), nothing
+  changed, and `check.all_recorded` is true: the receipt states at least one score and every one is
+  `recorded`. A receipt made before the import, or one with no score, is not ok. Records listed
+  under `unmapped` do not count.
+- `check.changed` lists the score ids whose record or status is no longer what the receipt states.
+- Records that are not mapped, for example a dataset-run score, are listed under `unmapped` with
+  their reason. Langfuse datasets and experiments themselves are not read, so the receipt names no
+  dataset or experiment version.
+- The receipt is unsigned, so it is as trustworthy as the place you keep it; a score removed from
+  the receipt itself is not noticed. It does not show that an evaluation ran or was right.
+- A capsule whose seal does not verify is refused. The format is
+  [`schemas/langfuse-eval-receipt-v0.schema.json`](../../schemas/langfuse-eval-receipt-v0.schema.json).

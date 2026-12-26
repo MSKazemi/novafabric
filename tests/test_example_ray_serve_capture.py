@@ -5,11 +5,13 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -305,3 +307,49 @@ def test_server_skips_cleanly_without_ray(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Skipping cleanly" in result.stdout
+
+
+def test_the_server_does_not_let_ray_start_its_workers_with_uv_run(tmp_path: Path) -> None:
+    """Under ``uv run``, Ray 2.61.0 starts each worker with ``uv run`` too: where ``uv`` is not
+    on the path, no replica starts (seen 2026-12-26). Ray reads the switch when it is imported.
+    """
+    (tmp_path / "ray").mkdir()
+    (tmp_path / "ray" / "__init__.py").write_text(
+        "import os\nprint(os.environ.get('RAY_ENABLE_UV_RUN_RUNTIME_ENV'))\nraise ImportError\n",
+        encoding="utf-8",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RAY_")}
+    result = subprocess.run(
+        [sys.executable, str(EXAMPLE / "server.py")],
+        capture_output=True, text=True, env=env | {"PYTHONPATH": str(tmp_path)},
+        cwd=tmp_path, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[0] == "0"
+
+
+def test_ray_is_a_requirement_of_the_example_only() -> None:
+    lines = (EXAMPLE / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line and not line.startswith("#")] == ["ray[serve]==2.61.0"]
+    assert '-r "$here/requirements.txt"' in (EXAMPLE / "clean-install.sh").read_text("utf-8")
+    project = tomllib.loads((EXAMPLE.parents[1] / "pyproject.toml").read_text("utf-8"))["project"]
+    declared = [*project["dependencies"]]
+    for extra in project["optional-dependencies"].values():
+        declared += extra
+    assert not [name for name in declared if re.match(r"ray(?![\w-])", name)]
+
+
+@pytest.mark.ray_e2e
+def test_the_demo_passes_on_a_real_ray_serve_from_a_built_wheel(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """Not a stand-in: a wheel of this checkout, Ray Serve from PyPI, only a loopback device."""
+    if request.config.getoption("markexpr") != "ray_e2e":
+        pytest.skip("runs a real Ray Serve and downloads it: select it with -m ray_e2e")
+    result = subprocess.run(
+        ["bash", str(EXAMPLE / "clean-install.sh"), str(tmp_path / "out")],
+        capture_output=True, text=True, timeout=850,
+    )
+    print(result.stdout, result.stderr[-5000:], sep="\n")
+    assert result.returncode == 0
+    assert "all checks passed" in result.stdout

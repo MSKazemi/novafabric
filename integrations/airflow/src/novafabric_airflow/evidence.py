@@ -265,9 +265,13 @@ def capture(
     except OSError as exc:
         return _uncaptured(command, f"cannot create the capsule directory: {exc.strerror}", stopper)
 
-    exit_code = stopper.run(
-        [executable, "capture", "--output-dir", str(out), "--", *command]
-    )
+    try:
+        exit_code = stopper.run(
+            [executable, "capture", "--output-dir", str(out), "--", *command]
+        )
+    except OSError as exc:
+        # Only starting nova raises this, so neither it nor the command has run.
+        return _uncaptured(command, f"the nova command cannot be started: {exc.strerror}", stopper)
     capsules = [d for d in out.iterdir() if (d / "capsule.yaml").is_file()]
     if len(capsules) != 1:
         return Outcome(exit_code, UNAVAILABLE, None, "nova capture wrote no capsule")

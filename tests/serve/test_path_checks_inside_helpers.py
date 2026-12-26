@@ -125,6 +125,7 @@ def test_verify_answers_an_unusable_unseal_record_with_a_fixed_message(
     assert response.status_code == 200, response.text
     assert response.json() == {
         "sealed": False,
+        "unseal_record_unusable": True,
         "configured": None,
         "message": (
             "unseal-record.json cannot be used; this capsule is not verified. "

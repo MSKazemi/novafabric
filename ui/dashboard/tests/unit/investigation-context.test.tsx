@@ -128,6 +128,24 @@ describe('applyInvestigation / investigationHref', () => {
     expect(p.get('lineage_focus')).toBe('run:R1');
   });
 
+  it('opens the Evidence screen on the run alone: an event of it is not carried along', () => {
+    const p = applyInvestigation(
+      new URLSearchParams('tab=evidence&view=events&event=trace%3A%231&lineage_focus=run%3AR1&token=SECRET'),
+      'run-evidence',
+      { runId: 'R1', eventKey: 'trace:#1' },
+    );
+    expect(p.toString()).toBe('tab=evidence&run=R1');
+  });
+
+  it('opens a comparison with the run as A, and B left to choose', () => {
+    const p = applyInvestigation(
+      new URLSearchParams('tab=diff&run=R1&view=events&event=trace%3A%231&run_b=OTHER&run_ids=A,B'),
+      'compare',
+      { runId: 'R1', eventKey: 'trace:#1' },
+    );
+    expect(p.toString()).toBe('tab=diff&run_a=R1');
+  });
+
   it('starts a plain run investigation at Inspect with no stale view or event', () => {
     const p = applyInvestigation(new URLSearchParams('tab=runs&run=OLD&view=replay-modes&event=trace%3A%231&status=failure'), 'run', { runId: 'NEW' });
     expect(p.get('run')).toBe('NEW');
@@ -267,6 +285,22 @@ async function inspectorAlert(text: RegExp): Promise<HTMLElement> {
 
 describe('RunsTab with a shared ?run=', () => {
   beforeEach(() => { vi.clearAllMocks(); });
+
+  it('offers the Evidence screen and a comparison of the open run', async () => {
+    window.history.replaceState({}, '', '/dashboard/?tab=runs&run=DEEP');
+    const onInvestigate = vi.fn();
+    render(<RunsTab onFlash={() => {}} refreshTick={0} onInvestigate={onInvestigate} />);
+    const evidence = await screen.findByRole('link', { name: 'Evidence of this run' });
+    expect(evidence.getAttribute('href')).toMatch(/\?tab=evidence&run=DEEP$/);
+    const compare = screen.getByRole('link', { name: 'Compare with another run' });
+    expect(compare.getAttribute('href')).toMatch(/\?tab=diff&run_a=DEEP$/);
+    fireEvent.click(evidence);
+    fireEvent.click(compare);
+    expect(onInvestigate.mock.calls).toEqual([
+      ['run-evidence', { runId: 'DEEP', eventKey: null }],
+      ['compare', { runId: 'DEEP', eventKey: null }],
+    ]);
+  });
 
   it('opens the run and offers the Lineage view on the same run', async () => {
     window.history.replaceState({}, '', '/dashboard/?tab=runs&run=DEEP&view=integrity');

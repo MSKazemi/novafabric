@@ -145,8 +145,14 @@ class TestKubernetesRunnerSuccessPath:
         cp = subprocess.CompletedProcess([], 0, b"", b"")
         delete = subprocess.CompletedProcess([], 0, b"", b"")
 
+        ended = subprocess.CompletedProcess([], 0, json.dumps({"items": [{"status": {
+            "containerStatuses": [
+                {"name": "workload", "state": {"terminated": {"exitCode": 1}}},
+            ],
+        }}]}).encode(), b"")
+
         with patch("subprocess.run", side_effect=[
-            apply_ok, job_status, pods, logs, cp, delete,
+            apply_ok, job_status, pods, logs, cp, ended, delete,
         ]):
             result = KubernetesRunner().run(_spec(
                 tmp_path, ["python", "x"],
@@ -248,6 +254,15 @@ class TestJobManifest:
         assert pod_spec["hostNetwork"] is False
         assert pod_spec["hostPID"] is False
         assert pod_spec["hostIPC"] is False
+
+    def test_a_pod_is_never_restarted(self) -> None:
+        """A restarted container would leave a log and exit code of the last attempt only."""
+        manifest = _build_job_manifest(
+            job_name="j", namespace="n", image="i", command=["true"], env={},
+            in_pod_capsule_dir="/c", service_account=None, node_selector=None,
+            resources=None,
+        )
+        assert manifest["spec"]["template"]["spec"]["restartPolicy"] == "Never"
 
     def test_backoff_limit_zero(self) -> None:
         """Capsule semantics require one shot — no retries (otherwise we'd

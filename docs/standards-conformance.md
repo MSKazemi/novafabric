@@ -54,9 +54,9 @@ data can leave the system.
 
 | Specification | Version / profile | What NovaFabric does | Verify it yourself | Maturity |
 |---|---|---|---|---|
-| **OpenTelemetry** | traces, GenAI semantic conventions | Model calls and spans are recorded against the GenAI semconv; `trace.jsonl` is OTel-shaped | inspect `model-calls.jsonl` / `trace.jsonl` in any capsule | works today |
+| **OpenTelemetry** | traces; GenAI semantic conventions v1.30.0, experimental upstream and since replaced | Model calls and spans are recorded against the GenAI semconv; `trace.jsonl` is OTel-shaped | inspect `model-calls.jsonl` / `trace.jsonl` in any capsule | works today |
 | **OpenLineage** | run events, with the job and datasets inside them | Emits lineage as OpenLineage events for ingestion by Marquez and others | `nova lineage emit-openlineage` | works today |
-| **W3C PROV** | PROV-JSON and PROV-N | Exports a run's provenance — the run as a PROV `activity`, each evidence file as an `entity` `wasGeneratedBy` it, plus cross-capsule lineage edges | `nova lineage export-prov` · `--format prov-n` | works today |
+| **W3C PROV** | PROV-JSON and PROV-N | Exports a run's provenance — the run as a PROV `activity`, each evidence file as an `entity` `wasGeneratedBy` it, plus cross-capsule lineage edges | `nova lineage export-prov` · `--format prov-n` | works today (PROV-JSON); experimental (PROV-N: its `wasGeneratedBy` and `used` lines do not follow the W3C grammar, see the [matrix](standards-evidence-matrix.md#matrix)) |
 | **W3C PROV** | PROV-O (RDF) | Maps capsule provenance to PROV-O for the semantic knowledge graph — a *different* surface from `export-prov` above | `nova kg build-provenance --format turtle` with the `novafabric[spkg]` extra | experimental |
 | **SHACL** | shape validation | Validates provenance triples on ingest into the knowledge graph | `novafabric[spkg]` extra | experimental |
 | **openCypher** | query | Fixed agent → model/tool queries over the embedded KùzuDB (openCypher) store (`nova kg query <agent-id>` — no user-written Cypher); Neo4j-ready Cypher export via `nova lineage export-graph --format cypher` | `nova kg query`, `nova lineage export-graph` | experimental |
@@ -69,6 +69,15 @@ receipt derived from captured run facts*. It is an input to a compliance process
 output of one. NovaFabric cannot and does not determine whether you comply with any of
 these instruments.
 
+The rows are different kinds of document. NovaFabric certifies compliance with none of them:
+
+- **Law and binding rules:** EU AI Act (Regulation (EU) 2024/1689), GDPR (Regulation (EU) 2016/679),
+  NIS2 (Directive (EU) 2022/2555), HIPAA, ECOA / Regulation B, SEC 17a-4, MiFID II (Directive
+  2014/65/EU) and SEC Rule 613.
+- **International standards:** ISO/IEC 42001 and 42005 (paid text; NovaFabric ships none of it).
+- **Guidance and policy, not law or standard:** NIST AI RMF 1.0 (voluntary), FDA PCCP guidance,
+  SR 26-2 / SR 11-7 (supervisory guidance) and OMB memoranda (instructions to US federal agencies).
+
 | Framework | What NovaFabric produces | Command | Maturity |
 |---|---|---|---|
 | **EU AI Act** | Annex IV technical-documentation export; risk-tier classification; per-run log records for an authority's request for access to logs (Art. 21(2)); Art. 53 GPAI documentation form; Art. 72 post-market-monitoring report. The per-capsule Art. 12 record-keeping report (one row per Art. 12 paragraph, plus Arts. 13(3)(f), 19(1), 21(2) and 26(6), each `complete` / `partial` / `missing`) is **Python API only**: `novafabric.compliance.export.euaiact_art12.build_art12_report` | `nova export-annex-iv` · `nova classify run` · `nova euaiact export` · `nova export-compliance gpai53` · `nova export-compliance pmm` | experimental |
@@ -78,7 +87,7 @@ these instruments.
 | **FDA PCCP** | Predetermined Change Control Plan document comparing a baseline and a proposed capsule | `nova export-examiner pccp` | experimental |
 | **NIS2** | Incident report export | `nova export-nis2` | experimental |
 | **HIPAA** | Safe Harbor de-identification proof | `nova export-hipaa-proof` | experimental |
-| **OMB M-24-10** | Risk-tier vocabulary in classification | `nova classify list-vocabularies` | experimental |
+| **OMB M-24-10** (rescinded in April 2025 and replaced by M-25-21) | Risk-tier vocabulary in classification, under the older memorandum's name | `nova classify list-vocabularies` | experimental |
 | **SR 26-2 / SR 11-7** | Model-risk evidence file; validation-independence evidence read from the maker-checker record (records independence, never assesses the validation) | `nova export-model-risk` · `nova export-model-independence` | experimental |
 | **SEC 17a-4 / MiFID II** | Retention-posture attestation over Evidence Bundles: retention policy, legal hold, WORM lock, per-bundle RFC 3161 timestamp, audit trail (attests posture, never compliance) | `nova export-retention` | experimental |
 | **ECOA / Reg B (12 CFR 1002.9)** | Credit-decision specific-reasons evidence pack from a sealed capsule: model call digests, digest-bound inputs, recorded feature-attribution reasons in recorded order (`missing` when no attribution facet — always, today, since `feature_attribution` is not yet a registered run-capsule facet; not a notice, no credit decision, no legal verdict) | `nova export-adverse-action` | experimental |

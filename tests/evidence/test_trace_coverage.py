@@ -92,6 +92,25 @@ def test_other_capsules_state_no_import_limits(tmp_path: Path, manifest: str) ->
     assert compute_coverage(capsule, run_id="run-cov-1").not_captured == []
 
 
+@pytest.mark.parametrize(
+    ("files", "consequence"),
+    [
+        ({}, "so an empty stream does not mean that no call was made"),
+        ({"model__calls_jsonl": "{}\n"}, "so others may be missing"),
+        ({"tool__calls_jsonl": "{}\n"}, "so others may be missing"),
+    ],
+)
+def test_a_truncated_capture_states_that_calls_may_be_missing(
+    tmp_path: Path, files: dict[str, str], consequence: str
+) -> None:
+    manifest = "run_id: run-cov-1\nmetadata:\n  wire_capture: scoped-truncated\n"
+    capsule = _capsule(tmp_path, manifest, **files)
+    [stated] = compute_coverage(capsule, run_id="run-cov-1").not_captured
+    assert stated.startswith("model and tool calls:")
+    assert "metadata.wire_capture: scoped-truncated" in stated
+    assert stated.endswith(consequence)
+
+
 def test_the_signed_assertion_has_no_new_field(tmp_path: Path) -> None:
     """The limits belong to the unsigned report; the signed predicate is unchanged."""
     capsule = _capsule(tmp_path, "run_id: run-cov-1\ncapture_mode: otel-import\n")

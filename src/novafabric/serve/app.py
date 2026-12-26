@@ -46,7 +46,6 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, FailFast, Field, field_validator
 
 from novafabric import _paths as _nf_paths
@@ -62,15 +61,21 @@ from novafabric._capsule_fs import (
     is_capsule_regular_file,
     iter_capsule_dirs,
     list_capsule_dir_files,
+    list_capsule_dir_names,
     open_capsule_file,
     read_capsule_text,
     read_required_capsule_text,
 )
-from novafabric._command_line import gap, nova_argv, nova_command, or_gap
+from novafabric._command_line import gap, nova_argv, nova_command, or_gap, quote
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._names import checked_name
-from novafabric._safe_path import is_safe_path_segment
+from novafabric._safe_path import (
+    PathEscapeError,
+    UnsafePathSegmentError,
+    is_safe_path_segment,
+    safe_child,
+)
 from novafabric._skipped_lines import count_skipped_lines
 from novafabric._sqlite_util import read_database
 from novafabric._stored_record import (
@@ -126,6 +131,7 @@ from novafabric.serve.browser_session import (
 from novafabric.serve.capsule_access import (
     RUN_CHANGED,
     ContextThreadPoolExecutor,
+    held_identity,
     held_while_written,
     hold_capsule,
     holding_capsules,
@@ -240,6 +246,7 @@ from novafabric.serve.query_reads import (
 from novafabric.serve.refusal_text import (
     change_refusal,
     delete_refusal,
+    path_refusal,
     score_refusal,
     spec_refusal,
 )
@@ -292,6 +299,7 @@ from novafabric.serve.shown_paths import (
     shown_record,
     shown_text,
 )
+from novafabric.serve.static_assets import DashboardStaticFiles
 from novafabric.serve.stream_auth import (
     StreamAuth,
     StreamCredential,
@@ -3495,21 +3503,24 @@ def create_app(
         from novafabric.safetycase.templates import TemplateError
 
         cdir = _resolve_capsule(run_id, capsule_dir)
-        await _hold_files_to_limits(
-            cdir,
-            request,
-            lambda: [
+
+        def _case_files() -> list[str]:
+            try:
+                results = list_capsule_dir_names(
+                    cdir, "eval-results", operation="nova serve"
+                )
+            except PermissionError:
+                results = []  # nothing there can be read: the case says so
+            return [
                 "capsule.yaml",
                 "completeness.json",
                 "criterion-bindings.json",
                 "attestations/reperformance.json",
                 ".seal/manifest.dsse",
-                *sorted(
-                    path.relative_to(cdir).as_posix()
-                    for path in cdir.glob("eval-results/*.json")
-                ),
-            ],
-        )
+                *(f"eval-results/{n}" for n in results if n.endswith(".json")),
+            ]
+
+        await _hold_files_to_limits(cdir, request, _case_files)
         try:
             case = SafetyCaseCompiler().build(cdir, template)
         except TemplateError as exc:
@@ -3535,6 +3546,10 @@ def create_app(
 
         Returns:
           sealed=False  — capsule has no .seal/ directory (was not sealed)
+          unseal_record_unusable=True — only with sealed=False: unseal-record.json cannot
+            be used, so whether a seal was removed on purpose is not known
+          seal_logged_and_gone=True — only with sealed=False: the NovaSeal log holds this
+            run's seal and no record explains why .seal/ is gone (tampered is true too)
           configured — whether a novaseal.yaml was found on this host. False no
             longer means "not verified": like `nova verify` and the trust radar,
             the capsule is then verified from its own files (no local log, no
@@ -3581,6 +3596,7 @@ def create_app(
                 )
                 return {
                     "sealed": False,
+                    "unseal_record_unusable": True,
                     **digest,
                     # The log's finding holds whatever the record says or fails to say.
                     **({} if removed is None else {"tampered": True}),
@@ -3589,13 +3605,20 @@ def create_app(
                     "not_covered_by_seal": None,
                 }
             if state is None:
-                from novafabric.trust.novaseal.removed_seal import removed_seal_not_checked
+                from novafabric.trust.novaseal.removed_seal import (
+                    CANNOT_TELL_SEALED,
+                    removed_seal_not_checked,
+                )
 
                 if removed is not None:
+                    # With no kept seal the finding is the log's, and one kind of it
+                    # cannot tell whether this run was ever sealed: claim nothing then.
+                    logged = removed != CANNOT_TELL_SEALED
                     return {
                         "sealed": False,
                         **digest,
                         "tampered": True,
+                        **({"seal_logged_and_gone": True} if logged else {}),
                         "configured": None,
                         "message": removed,
                         "not_covered_by_seal": None,
@@ -4908,6 +4931,10 @@ def create_app(
         unsealed and is reported in ``finalization_error`` (still a 200: the data
         was written).
 
+        An export with no GenAI span writes no capsule. It is still a 200, logged as
+        a warning (counts only), and ``partialSuccess.rejectedSpans`` says how many
+        spans were not imported.
+
         A request is one capsule. With the server's ``NOVA_OTLP_SPLIT_TRACES=1``
         (experimental; a request cannot change this) each trace with GenAI spans
         gets its own, up to 32 traces; above that the request stays one capsule.
@@ -4984,13 +5011,24 @@ def create_app(
         skipped = sum(r.skipped_spans + r.unclassified_spans for r in results)
         writable = [r for r in results if r.genai_spans]
         if not writable:
-            return {
+            seen = sum(r.spans_seen for r in results)
+            # An exporter takes a 200 for success: say here and to it that nothing was
+            # imported. Counts only, since span names are the sender's text.
+            summary = (
+                f"0 of {seen} spans imported: no OTel GenAI spans in payload; "
+                "no capsule written"
+            )
+            logger.warning("OTLP trace ingest: %s", summary)
+            nothing: dict[str, Any] = {
                 "capsule_id": None,
                 "spans_ingested": 0,
                 "spans_skipped": skipped,
                 "capture_level": CAPTURE_LEVEL,
                 "note": "no OTel GenAI spans in payload; no capsule written",
             }
+            if seen:
+                nothing["partialSuccess"] = {"rejectedSpans": seen, "errorMessage": summary}
+            return nothing
 
         async def store(attempt: otlp_resend.Attempt | None) -> dict[str, Any]:
             capsules: list[dict[str, Any]] = []
@@ -6989,6 +7027,7 @@ def create_app(
         from novafabric.eval.score_config import ScoreConfigViolation  # noqa: PLC0415
         from novafabric.eval.score_store import stored_score_files  # noqa: PLC0415
         from novafabric.eval.score_submission import (  # noqa: PLC0415
+            HTTP_TURN_WAIT_S,
             RETRY_AFTER_S,
             CapsuleNotFoundError,
             CapsuleSealBrokenError,
@@ -7041,7 +7080,13 @@ def create_app(
             raise
         try:
             # Off the event loop: the append may wait (bounded) for the stream lock.
-            result = await asyncio.to_thread(submit_request, cdir, request, db_path=db_path)
+            result = await asyncio.to_thread(
+                submit_request,
+                cdir,
+                request,
+                db_path=db_path,
+                turn_wait_s=HTTP_TURN_WAIT_S,
+            )
         except SubmissionInvalidError as exc:
             # The text quotes the submitted values, which stay out of the audit log.
             _audit("error", error=type(exc).__name__)
@@ -9066,9 +9111,10 @@ def create_app(
         tracker.leave_out(str(cdir.resolve()), reason)
         logger.warning(
             "KG ingest: %s is left out of the graph: %s while ingesting it. The other "
-            "capsules are not affected. To try it again, run `nova kg ingest %s --path %s`, "
+            "capsules are not affected. To try it again, run `%s`, "
             "which has no memory or time limit.",
-            cdir.name, reason, cdir, _kg_db_path(),
+            cdir.name, reason,
+            nova_command("nova kg ingest", cdir, options=[("--path", _kg_db_path())]),
         )
 
     def _kg_left_out_fields() -> dict[str, Any]:
@@ -9102,13 +9148,16 @@ def create_app(
         pending = dirs
         while True:
             batch = {str(d): d for d in pending[:_KG_INGEST_BATCH]}
-            reply = await _kg_call("ingest", {"dirs": list(batch)})
+            # The worker opens each by name: it is told which directory was meant.
+            pins = {key: held_identity(d) for key, d in batch.items()}
+            keys = {key: str(d.resolve()) for key, d in batch.items()}
+            reply = await _kg_call("ingest", {"dirs": list(batch), "pins": pins})
             for item in reply["items"]:
                 cdir = batch[item["dir"]]
                 if item.get("left_out"):
                     _kg_leave_out(tracker, cdir, item["error"])
                 elif "error" not in item:
-                    tracker.mark(str(cdir.resolve()))
+                    tracker.mark(keys[item["dir"]])
                     if item["result"]["tampered"]:
                         # Ingested as unverified (like an unsealed capsule) but not
                         # silently: the seal exists and fails, which is evidence the
@@ -9448,11 +9497,22 @@ def create_app(
                     reason=body.reason,
                     requested_by=actor_fp,
                 )
+            from novafabric.pii.erasure_audit import (  # noqa: PLC0415
+                NoteErasure,
+                drop_erasure_note,
+                settle_erasure_notes,
+            )
+
+            settle_erasure_notes(home)  # those that an earlier erasure left
+            noted = NoteErasure(
+                actor=f"dashboard:{actor_fp}", via="POST /api/compliance/erasure/request"
+            )
             record = eq.execute_request(
                 queue,
                 record,
                 home=home,
                 hold_roots=hold_locations,
+                noted=noted,  # until the entry below is written, the note in dek.db stays
             )
         finally:
             queue.close()
@@ -9494,18 +9554,30 @@ def create_app(
                     # The destroyed key's fingerprint, never the subject: a restore
                     # re-destroys a key a backup brings back (ADR-0181 D4).
                     **(
-                        {"dek_fingerprint": record.receipt["dek_fingerprint"]}
+                        {
+                            name: record.receipt[name]
+                            for name in ("dek_fingerprint", "other_dek_fingerprints")
+                            if record.receipt.get(name)
+                        }
                         if record.state == eq.STATE_COMPLETED
                         and isinstance(record.receipt, dict)
-                        and isinstance(record.receipt.get("dek_fingerprint"), str)
+                        else {}
+                    ),
+                    # Which note this entry settles.
+                    **(
+                        {"record_id": noted.record_id}
+                        if record.state == eq.STATE_COMPLETED and noted.record_id
                         else {}
                     ),
                     **more,
                 },
             )
         except Exception as exc:  # noqa: BLE001 — the erasure already happened;
-            # the queue row is the durable record. Never 500 after a real erase.
+            # the queue row and the note in dek.db are the record. Never 500 after a real erase.
             logger.warning("erasure audit-log append failed (non-fatal): %s", exc)
+        else:
+            if record.state == eq.STATE_COMPLETED:
+                drop_erasure_note(home, noted.record_id)
         view = record.api_view()
         if record.state == eq.STATE_HELD:
             # GDPR Art.17(3)(e): a legal hold keeps the DEK. Not a success and not
@@ -10282,9 +10354,14 @@ def create_app(
         try:
             result = await _kg_call("ingest_capsule", {
                 "dir": str(target),
+                "pin": held_identity(target),
                 "novaseal_valid": novaseal_verified,
                 "seal_status": seal_status,
             })
+            if result.get("changed"):
+                raise CapsuleRootChangedError(
+                    f"capsule directory {target} changed while the graph worker read it"
+                )
             if result["no_events"]:
                 return {
                     "ok": False, "ingested": 0, "written": 0,
@@ -10330,7 +10407,7 @@ def create_app(
                 "ok": False, "error": client_error_text(exc, where="KG ingest"),
                 "note": "Install novafabric[scale-kg] to enable KG.",
             }
-        except (KGUnavailableError, KGBusyError):
+        except (KGUnavailableError, KGBusyError, CapsuleRootChangedError):
             raise
         except KGCapsuleError as exc:
             _kg_leave_out(_get_kg_ingest_tracker(), target, str(exc))
@@ -10998,7 +11075,7 @@ def create_app(
         return {
             "run_id": run_id,
             "env_var": "NOVAFABRIC_GLOBAL_RUN_ID",
-            "cli_cmd": f"NOVAFABRIC_GLOBAL_RUN_ID={run_id} nova capture --emit-spool ...",
+            "cli_cmd": f"NOVAFABRIC_GLOBAL_RUN_ID={quote(run_id)} nova capture --emit-spool ...",
             "note": (
                 "nova capture puts this ID on its --emit-spool events."
                 " It does not record it in the capsule."
@@ -11192,6 +11269,10 @@ def create_app(
         # character, so the id can only name a direct child of the capsule dir.
         if not capsule_delete.is_valid_run_id(run_id):
             raise HTTPException(status_code=400, detail="invalid run_id")
+        try:
+            safe_child(capsule_dir, run_id, field="run_id")  # as nova server: no linked entry
+        except (UnsafePathSegmentError, PathEscapeError) as exc:
+            raise HTTPException(status_code=400, detail=path_refusal(exc, field="run_id")) from exc
         with _nothing_deleted_yet(run_id):
             try:
                 audit.check_openable()
@@ -11232,12 +11313,29 @@ def create_app(
                 raise HTTPException(status_code=404, detail=f"Capsule not found: {run_id}")
 
             try:
-                capsule_delete.check_deletable(
-                    capsule_dir,
-                    run_id,
-                    retention_window=not force,
-                    locations=hold_locations,
+                with capsule_delete.held_for_delete(cap_dir) as identity:
+                    capsule_delete.check_deletable(
+                        capsule_dir,
+                        run_id,
+                        retention_window=not force,
+                        locations=hold_locations,
+                    )
+                    graph = graph_entry(cap_dir)  # before the delete moves it
+            except CapsuleRootChangedError as exc:
+                logger.warning("delete of %r refused: %s", run_id, exc)
+                audit.append(
+                    action="capsule_delete_refused",
+                    args={"run_id": run_id, "code": "run_changed", "force": force},
+                    cli_equivalent=nova_command(
+                        "nova capsule delete", run_id, options=[("--registry", "default")]
+                    ),
+                    actor_token_fp=actor_fp,
+                    result="refused",
+                    error=str(exc),
                 )
+                raise HTTPException(
+                    status_code=409, detail=f"run_changed: {RUN_CHANGED}"
+                ) from exc
             except capsule_delete.DeleteBlockedError as exc:
                 audit.append(
                     action="capsule_delete_refused",
@@ -11266,7 +11364,6 @@ def create_app(
                     detail = f"{detail} {hold_ids}"
                 raise HTTPException(status_code=409, detail=detail) from exc
 
-        graph = graph_entry(cap_dir)  # before the delete moves it
         kept: list[str] = []  # local stores that keep rows of the run
         external = ExternalStores(actor=actor_fp, locations=hold_locations)
         with _nothing_deleted_yet(run_id):
@@ -11282,6 +11379,7 @@ def create_app(
                     external=external,
                 ),
                 audit_path=dashboard_audit_path(),
+                identity=identity,
             )
         except capsule_delete.DeleteFailedError as exc:
             try:
@@ -11297,6 +11395,10 @@ def create_app(
                 )
             except OSError as lost:  # often what made the delete fail: a full volume
                 logger.error("delete of %r failed and is not in the audit log: %s", run_id, lost)
+            if exc.code == "run_changed":
+                raise HTTPException(
+                    status_code=409, detail=f"run_changed: {RUN_CHANGED}"
+                ) from exc
             refused = StorageWriteError.of_delete(exc)
             if refused is not None:
                 raise HTTPException(
@@ -12795,13 +12897,23 @@ def create_app(
             ) from exc
         receipt = None
         try:
+            from novafabric._paths import nova_home  # noqa: PLC0415
             from novafabric.pii.dek.store import ErasureHeldReceipt  # noqa: PLC0415
+            from novafabric.pii.erasure_audit import (  # noqa: PLC0415
+                NoteErasure,
+                drop_erasure_note,
+                settle_erasure_notes,
+            )
 
-            receipt = open_dek_store().erase_subject(
+            home = nova_home()
+            settle_erasure_notes(home)  # those that an earlier erasure left
+            noted = NoteErasure(actor=actor_fp, via="POST /api/compliance/pii/erase")
+            receipt = open_dek_store(home).erase_subject(
                 subject_id,
                 capsule_ids,
                 retention_months,
                 hold_roots=hold_locations,
+                before_destroy=noted,
             )
             # Every outcome is recorded, as `nova pii erase` does (review serve-04).
             # The DEK may already be gone, so a failed append is reported, not raised.
@@ -12814,10 +12926,13 @@ def create_app(
                     receipt,
                     actor=actor_fp,
                     via="POST /api/compliance/pii/erase",
+                    record_id=noted.record_id,
                 )
             except Exception:  # noqa: BLE001 — the erasure itself cannot be undone
                 logger.error("erasure.request audit append failed", exc_info=True)
                 audit_recorded = False
+            else:
+                drop_erasure_note(home, noted.record_id)
             if isinstance(receipt, ErasureHeldReceipt):
                 return JSONResponse(
                     status_code=409,
@@ -14346,6 +14461,8 @@ def create_app(
         output_path = _confine_write(output, directory=True)
         if not source_path.exists():
             raise HTTPException(status_code=404, detail=f"Source not found: {source}")
+        if source_path.is_dir():
+            source_path = hold_capsule(source_path)
         try:
             from novafabric.capsule_migration._converter import CapsuleMigrator  # noqa: PLC0415
 
@@ -14610,7 +14727,8 @@ def create_app(
     )
     @record_refusal(
         "incident_transition",
-        about_refusal.on("nova incident transition {incident_id}", "incident_id"),
+        # No command moves an incident, so there is no line to copy.
+        about_refusal.on("", "incident_id"),
     )
     async def api_incidents_transition(
         incident_id: str,
@@ -15119,7 +15237,7 @@ def create_app(
         # resolve when requested as /dashboard, and serves the bundle's 404.html.
         app.mount(
             "/",
-            StaticFiles(directory=str(static_dir), html=True, check_dir=False),
+            DashboardStaticFiles(directory=str(static_dir)),
             name="site",
         )
     elif not static_mounted_by_caller:

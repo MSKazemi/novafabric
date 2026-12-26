@@ -484,6 +484,68 @@ def test_task_states_come_from_the_rest_pages(tmp_path: Path) -> None:
     assert run.evaluate(states).verdict == completeness.PASS
 
 
+@pytest.mark.parametrize(
+    ("state", "number", "reason"),
+    [
+        # Airflow has no "canceled": a person stops a task by marking it. While it runs:
+        ("failed", 1, "missing_capsule"),
+        ("success", 1, "missing_capsule"),
+        ("skipped", 1, "skipped_not_allowed"),
+        # Before it ran:
+        ("failed", 0, "no_attempt"),
+        ("success", 0, "no_attempt"),
+    ],
+)
+def test_a_mapped_task_stopped_by_hand_is_not_a_pass_without_its_capsule(
+    tmp_path: Path, state: str, number: int, reason: str
+) -> None:
+    run = _Run(tmp_path)
+    shutil.rmtree(run.store / evidence.Attempt("d", "r", "work", 1, 1).directory_name())
+    shutil.rmtree(run.capsule("work", 1, 1))
+    run.states[2] = completeness.TaskState("work", 1, number, state)
+    states = completeness.task_states([_page(run, 0, 3)], **RUN)
+    report = run.evaluate(states)
+    assert report.verdict == completeness.FAIL
+    assert _reasons(report) == {("work", 1, reason)}
+    with pytest.raises(completeness.EvidenceIncompleteError, match=reason):
+        completeness.require_pass(report)
+
+
+def test_a_mapped_task_stopped_by_hand_with_its_capsule_is_complete_evidence(
+    tmp_path: Path,
+) -> None:
+    """``PASS`` is about evidence: ``work`` 1 is ``failed``, and its try left a capsule."""
+    run = _Run(tmp_path)
+    states = completeness.task_states([_page(run, 0, 3)], **RUN)
+    assert run.evaluate(states).verdict == completeness.PASS
+
+
+@pytest.mark.parametrize("number", [0, 1])  # skipped before it ran, or while it ran
+def test_may_skip_passes_a_skipped_mapped_task_without_a_receipt(
+    tmp_path: Path, number: int
+) -> None:
+    run = _Run(tmp_path)
+    shutil.rmtree(run.store / evidence.Attempt("d", "r", "work", 1, 1).directory_name())
+    shutil.rmtree(run.capsule("work", 1, 1))
+    run.states[2] = completeness.TaskState("work", 1, number, "skipped")
+    states = completeness.task_states([_page(run, 0, 3)], **RUN)
+    report = run.evaluate(states, may_skip=frozenset({"work"}))
+    assert (report.verdict, report.findings) == (completeness.PASS, ())
+
+
+def test_a_skipped_mapped_task_needs_may_skip_even_with_its_capsule(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    run.states[2] = completeness.TaskState("work", 1, 1, "skipped")
+    states = completeness.task_states([_page(run, 0, 3)], **RUN)
+    assert _reasons(run.evaluate(states)) == {("work", 1, "skipped_not_allowed")}
+    may_skip = frozenset({"work"})
+    assert run.evaluate(states, may_skip=may_skip).verdict == completeness.PASS
+    # A receipt that is there is still checked.
+    shutil.rmtree(run.capsule("work", 1, 1))
+    assert _reasons(run.evaluate(states, may_skip=may_skip)) == {
+        ("work", 1, "capsule_unavailable")}
+
+
 def test_an_incomplete_or_foreign_listing_is_unknown(tmp_path: Path) -> None:
     run = _Run(tmp_path)
     whole = _page(run, 0, 3)

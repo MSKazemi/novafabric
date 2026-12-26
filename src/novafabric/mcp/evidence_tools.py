@@ -219,6 +219,15 @@ REPLAY_SUPPORT_BASIS: Final[str] = (
 #: Past either the answer is ``unknown``, never a guess from part of the file.
 MAX_REPLAY_FILE_BYTES: Final[int] = 16 * 1024 * 1024
 MAX_REPLAY_RECORDS: Final[int] = 50_000
+#: Largest ``replay.yaml`` or ``env.lock`` it reads. Parsing YAML is far slower than
+#: parsing JSON (a dense document takes about ten seconds per MiB), and these files are
+#: capsule data.
+MAX_REPLAY_YAML_BYTES: Final[int] = 1024 * 1024
+#: Largest ``capsule.yaml`` it reads (the other tools keep their own limit). Smaller
+#: than the above because one call can parse the manifest several times: once for its
+#: flags and, where the host has a NovaSeal log, again for each look at the seal. It
+#: holds one ``evidence_digests`` entry, about 150 bytes, per captured file.
+MAX_REPLAY_MANIFEST_BYTES: Final[int] = 512 * 1024
 #: Most record pairs replay's two matching steps may compare (proxy twins of tool
 #: calls, wire copies of model calls); past it the answer is ``unknown``. A crafted
 #: capsule inside the two caps above could otherwise hold the server for minutes.
@@ -752,16 +761,26 @@ def _unsigned_seal(directory: Path) -> bool:
         return True
 
 
-def _tampered_flag(directory: Path) -> dict[str, Any]:
+def _manifest_too_large(directory: Path) -> bool:
+    """True when ``capsule.yaml`` is over :data:`MAX_REPLAY_MANIFEST_BYTES`."""
+    try:
+        status = (directory / "capsule.yaml").lstat()
+    except OSError:
+        return False  # the reader says what is wrong with it
+    return stat.S_ISREG(status.st_mode) and status.st_size > MAX_REPLAY_MANIFEST_BYTES
+
+
+def _tampered_flag(directory: Path, *, find_removal: bool = True) -> dict[str, Any]:
     """What the directory itself says against it; a key is absent when there is nothing.
 
     ``tampered: true`` for a removed seal or one with no signed manifest.
     ``torn_streams`` names the record streams that end in a partial record: a
     write was cut short and that record is lost, as ``nova validate``, ``replay``
-    and ``diff`` report.
+    and ``diff`` report. Without *find_removal* a removed seal is not looked for:
+    that parses the manifest.
     """
     flags: dict[str, Any] = {}
-    if _unsigned_seal(directory) or _removed_seal(directory) is not None:
+    if _unsigned_seal(directory) or (find_removal and _removed_seal(directory) is not None):
         flags["tampered"] = True
     torn = torn_jsonl_streams(directory)
     if torn:
@@ -842,11 +861,16 @@ class _ReplayInput(Exception):
         self.name = name
 
 
-def _replay_file(directory: Path, name: str) -> str | None:
+def _replay_file(
+    directory: Path, name: str, max_bytes: int | None = None
+) -> str | None:
     """The text of one capsule file replay reads, bounded; None when absent."""
     try:
         data = read_capsule_file(
-            directory, name, max_bytes=MAX_REPLAY_FILE_BYTES, operation=_OPERATION
+            directory,
+            name,
+            max_bytes=MAX_REPLAY_FILE_BYTES if max_bytes is None else max_bytes,
+            operation=_OPERATION,
         )
         return decode_utf8(data)
     except FileNotFoundError:
@@ -866,8 +890,10 @@ def _replay_yaml(name: str, text: str) -> Any:
         raise _ReplayInput("required_file_unusable", name) from None
 
 
-def _replay_mapping(directory: Path, name: str) -> dict[str, Any] | None:
-    text = _replay_file(directory, name)
+def _replay_mapping(
+    directory: Path, name: str, max_bytes: int | None = None
+) -> dict[str, Any] | None:
+    text = _replay_file(directory, name, max_bytes)
     if text is None:
         return None
     value = _replay_yaml(name, text) or {}
@@ -951,8 +977,8 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     manifest = _replay_mapping(directory, "capsule.yaml")
     if manifest is None:
         raise _ReplayInput("required_file_missing", "capsule.yaml")
-    policy = _replay_mapping(directory, "replay.yaml") or {}
-    lock_text = _replay_file(directory, "env.lock")
+    policy = _replay_mapping(directory, "replay.yaml", MAX_REPLAY_YAML_BYTES) or {}
+    lock_text = _replay_file(directory, "env.lock", MAX_REPLAY_YAML_BYTES)
     env_lock = None if lock_text is None else _replay_yaml("env.lock", lock_text)
     recorded, lost_models = _replay_records(directory, "model-calls.jsonl")
     if legacy_link_pairs(recorded) > MAX_REPLAY_RECORD_PAIRS:
@@ -1639,17 +1665,23 @@ class EvidenceScope:
         from novafabric.replay._capsule_seal import read_capsule_seal  # noqa: PLC0415
 
         index, directory = self.resolve(capsule, root)
+        oversized = _manifest_too_large(directory)
         if not is_capsule_regular_file(directory, ".seal/manifest.dsse") and os.path.lexists(
             directory / ".seal"
         ):
             seal = {"state": "invalid"}  # emptied or linked: nothing is opened through it
             refused = True
+        elif oversized:
+            seal = {"state": "not_checked"}  # every seal check parses the manifest
+            refused = False
         else:
             seal = read_capsule_seal(directory).as_dict()
             refused = read_capsule_seal(directory, serving=True).state == "invalid"
         flags: dict[str, bool] = {}
         skipped: dict[str, int] = {}
         try:
+            if oversized:
+                raise _ReplayInput("input_too_large", "capsule.yaml")
             # Read first: another file being unusable must not drop these flags.
             manifest = _replay_mapping(directory, "capsule.yaml")
             if manifest is not None:
@@ -1669,7 +1701,7 @@ class EvidenceScope:
                 "executed": False,
                 "seal": seal,
                 **flags,
-                **_tampered_flag(directory),
+                **_tampered_flag(directory, find_removal=not oversized),
                 **({"skipped_lines": skipped} if skipped else {}),
                 "modes": modes,
             }

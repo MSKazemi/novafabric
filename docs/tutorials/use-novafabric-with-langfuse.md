@@ -231,6 +231,18 @@ to import and seal in one step.
 
 The [incident tutorial](incident-to-evidence.md#4-replay) shows both kinds of replay.
 
+## If your agent already uses Langfuse's SDK
+
+Run it under `nova capture` as it is. You get the Langfuse trace you had, and a Run Capsule on
+your disk with the model calls of the same run. The capsule is sealed only if you have turned
+sealing on with `nova seal init` ([step 1](#1-set-up-a-throwaway-home)). No connector and no change
+to the Langfuse code is needed. The two records do not point at each other, and Langfuse's SDK goes
+on sending content to Langfuse as before.
+
+This needs a Langfuse to show anything, so it is not one of the steps above. The
+[live check](../../integrations/langfuse/README.md#one-run-both-tools) starts one in Docker, runs a
+[tiny agent](../../integrations/langfuse/live/coexist.py) both ways and compares the two records.
+
 ## What each side holds
 
 | | Run Capsule (your disk) | What the export sends |

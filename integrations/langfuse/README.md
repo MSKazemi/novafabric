@@ -1,15 +1,15 @@
 # Check the trace export on a real Langfuse
 
-**Status: experimental.** Tested on 2026-12-24: the 18 checks it had then all passed
-against a self-hosted Langfuse 4.104.0 on one Linux machine. The check `answers` was added after
-that run and has not been run against a real Langfuse yet.
+**Status: experimental.** Tested on 2026-12-26: all 23 checks passed against a self-hosted
+Langfuse 4.104.0 on one Linux machine, with NovaFabric built from source. Langfuse Cloud was not
+tried.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To send your own runs, read the [Langfuse export guide](../../docs/integrations/langfuse.md).
 
-`live/check.py` starts a self-hosted Langfuse, captures three synthetic runs (no key, no
-paid model), exports them with NovaFabric's exporter and reads them back through Langfuse's
-public API. It prints `PASS` or `FAIL` per check and exits 0 only if every check passes:
+`live/check.py` starts a self-hosted Langfuse, captures synthetic runs (no key, no
+paid model), exports three of them with NovaFabric's exporter and reads them back through
+Langfuse's public API. It prints `PASS` or `FAIL` per check and exits 0 only if every check passes:
 
 - the run and its model and tool calls, with their nesting, times, status, model names,
   token counts and metadata
@@ -28,9 +28,19 @@ public API. It prints `PASS` or `FAIL` per check and exits 0 only if every check
   API, on a trace and on an observation, with and without a comment. One is changed and one
   deleted. The export is imported twice: every value and target is compared, no comment is kept,
   the second import adds nothing, and the sealed capsule does not change
+- both tools on one run (`coexist`): see [below](#one-run-both-tools)
 - two projects (`two-projects`): a key of another project is refused and not retried when the project
   id is the user name; the same run in both projects stays apart; a score file with the scores of
   both is refused until one project is named
+- at once (`concurrent-export`): six runs sent at the same time, the first of them four times, arrive
+  whole, once and apart
+- fan-out (`fan-out`): a run of 1,000 model calls arrives whole, each call under the one root
+- deletion (`deletion`): a trace deleted through Langfuse's API leaves the capsule as it was; sent
+  again it is back, and removing the capsule does not remove it. Langfuse deletes in the background,
+  so this check can take a quarter of an hour
+
+What these and the offline tests cover, and what nothing covers, is listed in
+[the test matrix](../../docs/integrations/langfuse-test-matrix.md).
 
 The `scores` check leaves the export, unchanged, as `langfuse-scores.json` in the work folder. It
 holds made-up content only; the check fails if a key, an address or a path is in it.
@@ -50,6 +60,43 @@ needed for the Python packages, the compose file and about 1 GB of images.
 
 If Langfuse does not start, the script stops and runs no check. The container logs are in
 `langfuse.log` in the work folder.
+
+## One run, both tools
+
+[`live/coexist.py`](live/coexist.py) is a tiny agent traced by Langfuse's own Python SDK
+(`@observe` and `langfuse.openai`). The check `coexist` runs it under `nova capture`, once as a
+run that works and once as one with a failed model call and a failed tool call. NovaFabric and the
+SDK are installed in one environment, and no connector is involved. For each run it asks that:
+
+- Langfuse lists the model and tool calls that the capsule records, with the same model names,
+  token counts and failures
+- `nova verify`, `nova validate` and `nova replay --mode forensic` pass for the capsule
+- neither Langfuse key is in the capsule
+- **the two records do not point at each other**: Langfuse's trace id is nowhere in the capsule,
+  and the capsule's run id is nowhere in Langfuse. To find one from the other, note both yourself
+
+Then it runs the failing case once more with an address where no Langfuse answers: the run ends
+with the same exit code, and the capsule holds the calls and verifies.
+Langfuse's SDK retries before it gives up, so such a run ends a few seconds later.
+
+What to know before you do this with real data:
+
+- Langfuse's SDK sends the prompts, answers and arguments of what it observes to your Langfuse.
+  NovaFabric does not change or stop that; its own rule that the *export* sends no content does not
+  apply to another SDK.
+- The one NovaFabric line in the agent is `record.tool`. Without it the capsule has the model
+  calls and no record of a tool that is a plain Python function.
+- Do not also export such a run to the same project: each call would appear twice.
+
+Each passing run prints a `NOTE` line with the trace id, the run id and the address of the trace in
+Langfuse's web page. The web page is there while the script runs; it is not opened or checked.
+On 2026-12-26 the check printed this (the ids differ on every run):
+
+```text
+NOTE  coexist: ok: trace 8543904d2ac3b04723ec8c865182d699 has 3 observations; capsule 01MARC3KDJCRT9CZXGSWX2MPBX verifies; view http://127.0.0.1:57243/project/nova-live-project/traces/8543904d2ac3b04723ec8c865182d699
+NOTE  coexist: fail: trace afee1c41cf979ba17edcf31782966110 has 5 observations; capsule 01MARC3PGVEGX1MCS4DN8X2K62 verifies; view http://127.0.0.1:57243/project/nova-live-project/traces/afee1c41cf979ba17edcf31782966110
+PASS  coexist: an agent traced by Langfuse's SDK under nova capture: a trace and a capsule
+```
 
 ## Measure the overhead
 

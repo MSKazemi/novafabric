@@ -821,6 +821,7 @@ class RecordingStream:
         try:
             self._nf_state.finish(complete=False)
         except Exception:  # noqa: BLE001
+            # A finaliser must not raise, and a collected stream has no caller to report to.
             pass
 
 
@@ -886,6 +887,7 @@ class AsyncRecordingStream:
         try:
             self._nf_state.finish(complete=False)
         except Exception:  # noqa: BLE001
+            # A finaliser must not raise, and a collected stream has no caller to report to.
             pass
 
 

@@ -69,6 +69,41 @@ export const BUNDLE_PLACEHOLDER = '<bundle>.zip';
 
 const NOT_REPORTED = 'The server did not report this check, so it is not established here.';
 const NOT_SEALED = 'The capsule has no .seal/ directory, so there is nothing to check.';
+/** The states of a capsule with no seal, as the verify route answers them. */
+export type MissingSeal =
+  | 'never-sealed'
+  | 'removed-on-purpose'
+  | 'kept-seal-unexplained'
+  | 'logged-and-gone'
+  | 'cannot-tell'
+  | 'record-unusable';
+
+/**
+ * What every screen says of each; only the first may read "Not sealed". The answers and the
+ * words per screen are listed in tests/fixtures/dashboard/seal-states.json.
+ */
+export const MISSING_SEAL_WORDS: Record<MissingSeal, string> = {
+  'never-sealed': 'Not sealed',
+  'removed-on-purpose': 'Unsealed',
+  'kept-seal-unexplained': 'A seal was removed and no record explains it',
+  'logged-and-gone': 'A seal was logged for this run and is gone',
+  'cannot-tell': 'Cannot tell whether this run was sealed',
+  'record-unusable': 'Not checked: the unseal record cannot be used',
+};
+
+/** Which state a `sealed: false` answer is. */
+export function missingSeal(r: CapsuleVerifyResult): MissingSeal {
+  if (r.unseal_record_unusable) return 'record-unusable';
+  if (r.inconsistent) return 'kept-seal-unexplained';
+  if (r.unsealed) return 'removed-on-purpose';
+  if (r.seal_logged_and_gone) return 'logged-and-gone';
+  // Any other finding: whatever it is, "Not sealed" would be untrue.
+  return r.tampered ? 'cannot-tell' : 'never-sealed';
+}
+
+/** The states where nothing is wrong or unknown: there is no `.seal/`, and that is all. */
+const PLAIN_STATES: readonly MissingSeal[] = ['never-sealed', 'removed-on-purpose'];
+
 /** The binding compares files with the envelope's payload, which only a verified signature makes "the signed" one. */
 const UNSIGNED_PAYLOAD =
   'The files match the payload in the envelope, but the signature did not verify, so that payload is not shown to be the one that was signed.';
@@ -633,7 +668,9 @@ export function buildTrustChecks(r: CapsuleVerifyResult, capsulePath?: string | 
     redaction, recordedInputs, captureCompleteness,
   ].map(fn => fn(r));
   return rows.map(row => {
-    const sealed: Check = r.sealed === false ? { ...row, status: 'not_established', reason: NOT_SEALED } : row;
+    const state = missingSeal(r);
+    const reason = PLAIN_STATES.includes(state) ? NOT_SEALED : `${MISSING_SEAL_WORDS[state]}.`;
+    const sealed: Check = r.sealed === false ? { ...row, status: 'not_established', reason } : row;
     return { ...sealed, ...ABOUT[row.id], ...cliProofFor(row.id, capsulePath), jsonFields: own(VERIFY_JSON_FIELDS, row.id) ? VERIFY_JSON_FIELDS[row.id] : [] };
   });
 }
@@ -704,17 +741,21 @@ function sealVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): TrustVerdict
   const count = (s: TrustStatus) => checks.filter(c => c.status === s).length;
   const failed = count('failed');
   const open = count('not_established');
-  if (r.sealed === false && r.unsealed) {
-    return { tone: 'neutral', headline: 'Unsealed: nothing about this capsule is verified.', detail: r.message ?? NOT_SEALED };
+  if (r.sealed === false) {
+    const state = missingSeal(r);
+    const words = MISSING_SEAL_WORDS[state];
+    return {
+      // A removed seal with no record is a finding, not merely the absence of a check.
+      tone: r.tampered || r.inconsistent ? 'failed' : 'neutral',
+      headline: PLAIN_STATES.includes(state) ? `${words}: nothing about this capsule is verified.` : `${words}.`,
+      detail: r.message ?? NOT_SEALED,
+    };
   }
   const statusOfRow = (id: string) => checks.find(c => c.id === id)?.status;
   // Said in the verdict itself: a good signature does not make the signer trusted.
   const signer = statusOfRow('signature') === 'passed' && statusOfRow('signer-identity') !== 'passed'
     ? 'the signature is valid, but the signer is not trusted; '
     : '';
-  if (r.sealed === false) {
-    return { tone: 'neutral', headline: 'Not sealed: nothing about this capsule is verified.', detail: r.message ?? NOT_SEALED };
-  }
   if (r.valid === false || failed > 0) {
     return {
       tone: 'failed',

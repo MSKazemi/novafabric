@@ -39,7 +39,7 @@ import yaml
 from rich.console import Console
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_manifest_text
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_manifest_member
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
 from novafabric.cli._markup import safe as escape
 
@@ -107,8 +107,10 @@ def _write_manifest(capsule_dir: Path, updated: dict[str, Any], *, force_unseal:
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     path = capsule_dir / _MANIFEST_NAME
     try:
-        data = _bounded_yaml.safe_load(read_manifest_text(path))
-    except (OSError, yaml.YAMLError) as exc:
+        data = _bounded_yaml.safe_load(
+            read_capsule_manifest_member(path, operation="nova science")
+        )
+    except (OSError, yaml.YAMLError, CapsuleEntryError) as exc:
         err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(data, dict):

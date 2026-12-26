@@ -7,7 +7,7 @@ import type { LineageNode } from '../../../lib/lineage';
 import LineageExplorer from './lineage/LineageExplorer';
 import LineageInvestigationBar from './lineage/LineageInvestigationBar';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
-import { Loading } from '../helpers';
+import { Loading, ErrorBox } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
@@ -92,7 +92,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
         });
       }
     } catch (e) {
-      setError((e as Error).message);
+      setError(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -214,9 +214,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
 
       {/* Error */}
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <LoadError what="the lineage query result" error={error} />
       )}
 
       {/* Results */}
@@ -290,7 +288,7 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
       const res = await api.lineageImport(path);
       setResult(res);
     } catch (e) {
-      setError((e as Error).message);
+      setError(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -341,9 +339,7 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
       <ActionGateNote availability={gate} />
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox message={error} />
       )}
 
       {result && (
@@ -416,7 +412,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
       const r = await api.lineageEmitOpenLineage(id);
       setResult(r);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(readFailureText(e));
     } finally {
       setLoading(false);
     }
@@ -481,9 +477,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <LoadError what="the OpenLineage events" error={error} />
       )}
 
       <SealStatusNotice source={result} />
@@ -540,7 +534,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
     setResult(null);
     api.exportProvJson(id)
       .then(r => setResult(r))
-      .catch(e => setError(e.message ?? String(e)))
+      .catch(e => setError(readFailureText(e)))
       .finally(() => setLoading(false));
   }
 
@@ -581,9 +575,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
       </p>
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <LoadError what="the PROV-JSON document" error={error} />
       )}
 
       {result && (

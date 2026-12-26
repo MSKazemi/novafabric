@@ -23,7 +23,7 @@ import EmptyState from '../../../ui/EmptyState';
 import { ErrorBox, Loading } from '../../helpers';
 import type { RunAction } from './types';
 import TrustChecks from '../../trust/TrustChecks';
-import { CAPTURE_INCOMPLETE_VERDICT, buildTrustChecks, logInclusionOk, trustVerdict } from '../../trust/checks';
+import { CAPTURE_INCOMPLETE_VERDICT, MISSING_SEAL_WORDS, buildTrustChecks, logInclusionOk, missingSeal, trustVerdict } from '../../trust/checks';
 import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
 import SkippedLineageNote from './SkippedLineageNote';
 import { totalOf } from './runPages';
@@ -292,8 +292,11 @@ export function IntegrityPanel({
           <p className="text-xs text-[var(--color-text-muted)]">Not verified in this session.</p>
         )}
         {r && !r.sealed && (
-          <p className="text-xs text-[var(--color-text-muted)]" data-testid="integrity-verdict">
-            <strong>Not sealed.</strong> {r.message ?? 'This capsule carries no seal, so there is nothing to verify.'}
+          <p
+            className={clsx('text-xs', r.tampered || r.inconsistent ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-text-muted)]')}
+            data-testid="integrity-verdict"
+          >
+            <strong>{`${MISSING_SEAL_WORDS[missingSeal(r)]}.`}</strong> {r.message ?? 'This capsule carries no seal, so there is nothing to verify.'}
           </p>
         )}
         {r && r.sealed && !verified && r.configured === false && (

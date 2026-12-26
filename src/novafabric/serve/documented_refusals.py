@@ -35,6 +35,7 @@ _REFUSALS: Final[dict[int, tuple[str, dict[str, Any]]]] = {
         "record that the route reads cannot be used (`detail` is a text).",
         {"anyOf": [_FRAMEWORK_422, _TEXT]},
     ),
+    429: ("Too many refused sign-ins; `Retry-After` says when to try again.", _TEXT),
 }
 
 

@@ -23,6 +23,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 
 SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src"
 sys.path.insert(0, str(SRC))
@@ -468,3 +469,123 @@ def test_replay_of_a_shell_command_attempt_is_never_called_faithful(tmp_path: Pa
                       "--output-dir", str(tmp_path / "replays"))
     assert code == 4, said
     assert "not_compared" in said, said
+
+
+# -- outage: nova itself -------------------------------------------------------
+
+
+def _script(path: Path, body: str) -> str:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _marking(marker: Path) -> list[str]:
+    """A command that adds a line to *marker* each time it runs, and exits 4."""
+    program = "import sys; open(sys.argv[1], 'a').write('ran\\n'); raise SystemExit(4)"
+    return [sys.executable, "-c", program, str(marker)]
+
+
+def test_a_nova_that_cannot_be_started_runs_the_command_uncaptured(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    capsules, _ = _roots(tmp_path)
+    # As after an upgrade that removed the Python of NovaFabric's environment.
+    nova = _script(tmp_path / "nova", f"#!{tmp_path}/no-such-python\n")
+    marker = tmp_path / "runs"
+    with caplog.at_level(logging.WARNING):
+        outcome = evidence.capture(_marking(marker), str(capsules), ATTEMPT, nova=nova)
+    assert (outcome.exit_code, outcome.evidence) == (4, evidence.UNAVAILABLE)
+    assert outcome.capsule_dir is None
+    assert marker.read_text(encoding="utf-8") == "ran\n"
+    assert "running uncaptured" in caplog.text
+
+
+def test_limit_a_nova_that_fails_before_the_command_fails_the_attempt(tmp_path: Path) -> None:
+    capsules, _ = _roots(tmp_path)
+    nova = _script(tmp_path / "nova", f"#!{sys.executable}\nraise SystemExit(9)\n")
+    marker = tmp_path / "runs"
+    outcome = evidence.capture(_marking(marker), str(capsules), ATTEMPT, nova=nova)
+    # It cannot be told whether the command ran, so it is not started a second time.
+    assert (outcome.exit_code, outcome.evidence) == (9, evidence.UNAVAILABLE)
+    assert not marker.exists()
+
+
+def test_a_check_that_hangs_is_unavailable_and_not_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsules, _ = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    nova = _script(tmp_path / "nova", f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+    monkeypatch.setattr(evidence, "_CHECK_TIMEOUT_S", 0.5)
+    reference = {**ATTEMPT.identity(), "capsule_dir": str(capsule)}
+    assert evidence.check(reference, str(capsules), **TASK, nova=nova) == evidence.UNAVAILABLE
+
+
+# -- invalid type and schema ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [None, [], "text", 3, {}, {"capsule_dir": 3}, {"try_number": "1"}, {"try_number": None},
+     {"map_index": "-1"}, {"loop": 1}],
+    ids=repr,
+)
+def test_a_reference_of_the_wrong_type_never_passes(tmp_path: Path, reference: object) -> None:
+    capsules, _ = _roots(tmp_path)
+    nova, calls = _stand_in(tmp_path)
+    if isinstance(reference, dict) and reference and "capsule_dir" not in reference:
+        good = {**ATTEMPT.identity(), "capsule_dir": str(_capsule(capsules))}
+        reference = {**good, **reference}
+    state = evidence.check(reference, str(capsules), **TASK, nova=nova)  # type: ignore[arg-type]
+    assert state in (evidence.MISSING, evidence.MISMATCH, evidence.INVALID, evidence.UNKNOWN)
+    assert not calls.exists()
+
+
+def test_a_capsule_with_a_field_of_the_wrong_type_is_refused_by_nova(tmp_path: Path) -> None:
+    nova = _real_nova()
+    capsules, capsule = _captured(tmp_path, nova, [sys.executable, "-c", "pass"])
+    manifest = capsule / "capsule.yaml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    manifest.chmod(0o600)
+    manifest.write_text(yaml.safe_dump({**data, "run_id": ["not", "a", "text"]}), encoding="utf-8")
+    reference = {**ATTEMPT.identity(), "capsule_dir": str(capsule)}
+    assert evidence.check(reference, str(capsules), **TASK, nova=nova) == evidence.INVALID
+
+
+def test_limit_an_edited_unsealed_capsule_passes_the_structural_check(tmp_path: Path) -> None:
+    nova = _real_nova()
+    capsules, capsule = _captured(tmp_path, nova, [sys.executable, "-c", "print('kept')"])
+    reference = {**ATTEMPT.identity(), "capsule_dir": str(capsule)}
+    output = capsule / "outputs" / "stdout.txt"
+    output.chmod(0o600)
+    output.write_text("made\n", encoding="utf-8")
+    assert evidence.check(reference, str(capsules), **TASK, nova=nova) == evidence.VALID
+
+
+# -- optional packages and static scan -----------------------------------------
+
+
+def test_the_readers_need_nothing_but_the_standard_library() -> None:
+    # -S leaves out site-packages: no Airflow, MLflow, OpenLineage or NovaFabric.
+    program = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(SRC)!r})\n"
+        "from novafabric_airflow import archive, completeness, evidence, lineage\n"
+        "from novafabric_airflow import mlflow_join, receipts, versions\n")
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", program],
+        capture_output=True, text=True, check=False, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_static_security_rules_find_nothing_but_the_reviewed_kinds() -> None:
+    # Reviewed: S101 one assert that states an invariant, S105 the verdict "PASS" read
+    # as a password, S603 starting nova and the command from a list, without a shell.
+    repo = SRC.parents[2]
+    done = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", "S",
+         "--ignore", "S101,S105,S603", "--target-version", "py312", str(SRC),
+         str(repo / "examples" / "airflow-dag")],
+        capture_output=True, text=True, check=False, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr

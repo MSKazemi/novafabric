@@ -45,7 +45,7 @@ from novafabric._capsule_fs import (
     CapsuleLinkError,
     CapsuleSpecialFileError,
     make_capsule_dir,
-    read_file_held_to_pin,
+    read_capsule_file,
     replace_capsule_file,
 )
 
@@ -124,7 +124,7 @@ def _read_record_lines(capsule_dir: Path, stream_name: str) -> list[bytes]:
     Each returned element includes its trailing newline so the hash binds the
     exact on-disk bytes. A trailing empty final line (no content) is ignored.
     """
-    raw = read_file_held_to_pin(capsule_dir, f"{stream_name}.jsonl", operation=_READING)
+    raw = read_capsule_file(capsule_dir, f"{stream_name}.jsonl", operation=_READING)
     if not raw:
         return []
     lines: list[bytes] = []
@@ -216,7 +216,7 @@ def write_chain(capsule_dir: Path, stream_name: str) -> Path:
 def _load_chain(capsule_dir: Path, stream_name: str) -> list[ChainLink]:
     """Parse a sidecar chain; :class:`ValueError` when it is not one."""
     rel = f"{LEDGER_DIRNAME}/{stream_name}.chain.json"
-    data = json.loads(read_file_held_to_pin(capsule_dir, rel, operation=_READING))
+    data = json.loads(read_capsule_file(capsule_dir, rel, operation=_READING))
     if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
         raise ValueError("not a list of chain entries")
     try:
@@ -230,7 +230,8 @@ def verify_chain(capsule_dir: Path, stream_name: str) -> ChainVerdict:
 
     Raises :class:`FileNotFoundError` if either the stream or the sidecar chain
     is absent (a missing chain is "not enrolled", handled one level up by the
-    checkpoint verifier).
+    checkpoint verifier). Raises :class:`~novafabric._capsule_fs.CapsuleEntryError`
+    if either is a link or a special file.
     """
     current = build_chain(capsule_dir, stream_name)  # FileNotFoundError without the stream
     try:

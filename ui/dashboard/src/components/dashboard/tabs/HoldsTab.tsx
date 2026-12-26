@@ -3,7 +3,7 @@ import { clsx } from 'clsx';
 import { api, type HoldRecord, type HoldsListResult } from '../../../lib/api';
 import { holdBadgeCount } from '../../../lib/holdSummary';
 import BindingHolds from './BindingHolds';
-import { Loading } from '../helpers';
+import { Loading, ErrorBox } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import EmptyState from '../../ui/EmptyState';
 import ConfirmDialog from '../../ui/ConfirmDialog';
@@ -38,7 +38,7 @@ function HoldRow({
       await api.releaseHold(hold.hold_id);
       onRelease(hold.hold_id);
     } catch (e) {
-      setError((e as Error).message);
+      setError(readFailureText(e));
     } finally {
       setReleasing(false);
     }
@@ -60,7 +60,7 @@ function HoldRow({
         </div>
         <p className="text-xs text-[var(--color-text-muted)] mt-0.5">{hold.reason}</p>
         {error && (
-          <p className="text-xs text-[var(--color-status-failure)] mt-1 font-mono">{error}</p>
+          <ErrorBox message={error} />
         )}
       </div>
       <button
@@ -116,7 +116,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
       setDays('');
       onCreated();
     } catch (e) {
-      setError((e as Error).message);
+      setError(readFailureText(e));
     } finally {
       setSubmitting(false);
     }
@@ -188,7 +188,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
       </div>
       <ActionGateNote availability={gate} />
       {error && (
-        <p className="text-xs text-[var(--color-status-failure)] font-mono">{error}</p>
+        <ErrorBox message={error} />
       )}
     </form>
   );

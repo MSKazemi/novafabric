@@ -22,11 +22,18 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import IO, Any
 
+from novafabric._capsule_fs import (
+    CapsuleRootChangedError,
+    capsule_root_pin_scope,
+    check_capsule_root_pins,
+    pin_capsule_root,
+)
 from novafabric.compliance.export._seal_guard import seal_verdict_for_reading
 from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
@@ -52,6 +59,23 @@ _NEVER_WRITE_OPS = frozenset({"agent_report", "audit_report"})
 #: commit and replays it on the next open, and running one again changes nothing.
 #: Not ``forget_run``: an erasure is reported done only after a clean close.
 _KEPT_IF_CLOSE_CRASHES = frozenset({"init", "ingest", "ingest_capsule", "check_writable"})
+
+
+#: The answer for a capsule that is not the directory the server named any more.
+_CHANGED = "the capsule directory changed while it was read; nothing of it was ingested"
+
+
+@contextmanager
+def _held(target: Path, identity: list[int] | None) -> Iterator[None]:
+    """Read *target* only as the directory with *identity*, ``[st_dev, st_ino]``.
+
+    The server names the directory it resolved: this process opens it by name, and by
+    then the name can mean another one.
+    """
+    with capsule_root_pin_scope():
+        if identity is not None:
+            pin_capsule_root(target, (identity[0], identity[1]))
+        yield
 
 
 def _ingest_dir(pipeline: KGIngestionPipeline, target: Path) -> dict[str, Any]:
@@ -118,6 +142,7 @@ def run_op(
         store.init_schema()
         pipeline = KGIngestionPipeline(store)
         items: list[dict[str, Any]] = []
+        pins = args.get("pins", {})
         for target in args["dirs"]:
             if should_stop():
                 return {"items": items, "stopped": True}
@@ -125,7 +150,13 @@ def run_op(
                 break
             progress(target)
             try:
-                items.append({"dir": target, "result": _ingest_dir(pipeline, Path(target))})
+                with _held(Path(target), pins.get(target)):
+                    items.append(
+                        {"dir": target, "result": _ingest_dir(pipeline, Path(target))}
+                    )
+            except CapsuleRootChangedError:
+                pipeline = KGIngestionPipeline(store)  # drops the events it had read
+                items.append({"dir": target, "error": _CHANGED})
             except Exception as exc:  # noqa: BLE001 — one bad capsule, not the batch
                 items.append({"dir": target, "error": str(exc)})
             done(items[-1])
@@ -134,15 +165,20 @@ def run_op(
         store.init_schema()
         pipeline = KGIngestionPipeline(store)
         target_dir = Path(args["dir"])
-        if not capsule_event_files(target_dir):
-            return {"no_events": True}
-        progress(args["dir"])
-        result = ingest_capsule_dir(
-            pipeline, target_dir,
-            novaseal_valid=args["novaseal_valid"],
-            seal_status=args["seal_status"],
-            operation="nova serve",
-        )
+        try:
+            with _held(target_dir, args.get("pin")):
+                if not capsule_event_files(target_dir):
+                    check_capsule_root_pins(operation="nova serve")
+                    return {"no_events": True}
+                progress(args["dir"])
+                result = ingest_capsule_dir(
+                    pipeline, target_dir,
+                    novaseal_valid=args["novaseal_valid"],
+                    seal_status=args["seal_status"],
+                    operation="nova serve",
+                )
+        except CapsuleRootChangedError:
+            return {"changed": True}
         return {
             "no_events": False,
             "ingested": result.ingested,

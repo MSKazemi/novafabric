@@ -246,7 +246,7 @@ export default function RunInspector({
 
             if (capsuleType === 'parent' && workerRunIds && workerRunIds.length > 0) {
               return (
-                <ValidateDistributedBlock runId={manifest.run_id as string} workerCount={workerRunIds.length} runs={runs ?? []} workerRunIds={workerRunIds} onJump={(r) => { const found = runs?.find(x => x.run_id === r); if (found) onSelect(found); }} />
+                <ValidateDistributedBlock runId={capsule.run_id} workerCount={workerRunIds.length} runs={runs ?? []} workerRunIds={workerRunIds} onJump={(r) => { const found = runs?.find(x => x.run_id === r); if (found) onSelect(found); }} />
               );
             }
 
@@ -280,12 +280,12 @@ export default function RunInspector({
               ]}
             />
           </header>
-          {/* #255 — the same run (and event) in the Lineage view; the views above share it via ?run=. */}
+          {/* #255 — this run on the Evidence, Diff and Lineage screens; the views above share it via ?run=. */}
           <InvestigationLinks
             className="mb-3 flex flex-wrap items-center gap-2 text-2xs"
             runId={selected.run_id}
             eventKey={selectedEventKey}
-            targets={['lineage']}
+            targets={['run-evidence', 'compare', 'lineage']}
             onOpen={onInvestigate}
           />
           {incomplete && <CaptureIncompleteNotice capsulePath={capsule.capsule_path} recordedStatus={recordedStatus} />}
@@ -317,6 +317,7 @@ export default function RunInspector({
             <CapsuleInspector
               capsuleData={{
                 capsule: capsule.manifest as Record<string, unknown>,
+                runId: capsule.run_id,
                 capsuleYaml: '',
                 modelCalls: capsule.model_calls,
                 toolCalls: capsule.tool_calls,

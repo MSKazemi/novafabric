@@ -311,6 +311,7 @@ class MCPHook:
                             if version is not None:
                                 inner_self._nova_server_version = version
                     except Exception:  # noqa: BLE001
+                        # Server name and version are optional on the record.
                         pass
                     return result
 

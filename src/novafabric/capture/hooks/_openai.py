@@ -77,6 +77,7 @@ def _base_url(resource: Any) -> str:
     try:
         return str(getattr(resource._client, "base_url", "") or "")
     except Exception:  # noqa: BLE001
+        # An unexpected client shape is recorded with an empty endpoint.
         return ""
 
 

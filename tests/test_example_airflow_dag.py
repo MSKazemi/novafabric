@@ -163,6 +163,15 @@ def test_missing_nova_is_fail_open_for_capture_and_closed_for_the_check(
     assert _check(outcome.reference(_attempt()), tmp_path, nova=absent) == nova_task.MISSING
 
 
+def test_a_nova_that_cannot_be_started_runs_the_command_uncaptured(tmp_path: Path) -> None:
+    nova = tmp_path / "nova"
+    nova.write_text(f"#!{tmp_path}/no-such-python\n", encoding="utf-8")
+    nova.chmod(0o755)
+    outcome = nova_task.capture([sys.executable, AGENT], tmp_path, _attempt(), nova=str(nova))
+    assert (outcome.exit_code, outcome.evidence) == (0, nova_task.UNAVAILABLE)
+    assert outcome.capsule_dir is None
+
+
 def test_empty_command_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         nova_task.capture([], tmp_path, _attempt())

@@ -71,7 +71,7 @@ export default function SupportHandoff({ context, missingExtras = [], focusOnMou
     ...(context === 'missing-extra'
       ? [{ command: 'nova doctor --check-extras', description: 'List every optional extra and whether it is installed.' }]
       : []),
-    { command: 'nova doctor', description: 'Check your local installation and dependencies.' },
+    { command: 'nova doctor --troubleshoot', description: 'Check your local installation, offline and read-only: what is known, and the next step.' },
     { command: 'nova support-bundle', description: 'Create an experimental, redacted diagnostic archive on your own computer.' },
   ];
 

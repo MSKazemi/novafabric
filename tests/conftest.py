@@ -186,6 +186,11 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     config.addinivalue_line(
         "markers",
+        "ray_e2e: installs Ray Serve from PyPI and runs the Ray Serve example for real "
+        "(Linux, uv, passwordless sudo, network). Skipped unless selected with -m ray_e2e.",
+    )
+    config.addinivalue_line(
+        "markers",
         "container: needs a live Docker daemon (testcontainers, or the docker "
         "CLI). Applied automatically to any test whose fixture closure includes "
         "a container fixture; deselect with -m 'not container' (what `make "

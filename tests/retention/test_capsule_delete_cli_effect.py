@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -385,6 +386,28 @@ def test_a_refused_retry_of_a_killed_delete_puts_the_capsule_aside_again(
     far = time.time() + core.TOMBSTONE_REAP_AFTER_S + 10
     assert core.reap_tombstones(ws.capsules, now=far) == 0
     assert tomb.is_dir()
+
+
+@pytest.mark.parametrize("ends", ["refused", "dry run"])
+def test_a_retry_moves_aside_only_the_folder_it_put_back(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    _killed_delete(ws)
+    (tomb,) = _tombstones(ws)
+    away = ws.home / "moved-away"
+
+    with suppress(RuntimeError):
+        with core.interrupted_delete_restored(ws.capsules, RUN, keep=ends == "refused"):
+            d.rename(away)
+            ws.capsule()  # another folder takes the name during the checks
+            if ends == "refused":
+                raise RuntimeError(ends)
+
+    assert (d / "capsule.yaml").is_file()
+    assert not tomb.exists()
+    assert (away / "capsule.yaml").is_file()
+    assert not list((ws.home / ".deleting").glob("*"))  # no marker of a folder not there
 
 
 @pytest.mark.parametrize("sealed", [True, False])

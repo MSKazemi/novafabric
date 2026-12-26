@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final
 
+from novafabric.eval.scores import score_caveats
 from novafabric.query.cache import CapsuleScan, Progress, ScanLimits
 from novafabric.query.engine import QueryIndex
 from novafabric.query.errors import QueryExecutionError
@@ -134,8 +135,12 @@ def _derived_value(agg: Aggregate, row: dict[str, Any]) -> float | None:
 class _Groups:
     """Bounded accumulator of group-key → per-aggregate value lists."""
 
-    def __init__(self, plan: QueryPlan) -> None:
+    def __init__(self, plan: QueryPlan, *, note_scores: bool = False) -> None:
         self._plan = plan
+        #: The single scores behind the figures, kept for :meth:`score_notes`.
+        self._marks: list[tuple[str, tuple[str, str], float, bool]] | None = (
+            [] if note_scores else None
+        )
         self._data: dict[tuple[Any, ...], dict[str, array[float]]] = {}
         #: One string per run id, however many rows and groups name it.
         self._ids: dict[str, str] = {}
@@ -187,6 +192,15 @@ class _Groups:
         bucket = self._bucket(key)
         for agg in matching:
             bucket.setdefault(agg.alias, array("d")).append(float(row["value"]))
+        if self._marks is not None:
+            subject = (str(row["run_id"]), str(row["subject"]))
+            self._marks.append(
+                (row["name"], subject, row["value"], bool(row["imported_human"]))
+            )
+
+    def score_notes(self) -> list[str]:
+        """What the score figures do not say (:func:`~novafabric.eval.scores.score_caveats`)."""
+        return score_caveats(self._marks or ())
 
     def rows(self) -> list[dict[str, Any]]:
         plan = self._plan
@@ -404,6 +418,7 @@ def run_query(
     rebuild_cache: bool = False,
     limits: ScanLimits | None = None,
     progress: Progress | None = None,
+    note_scores: bool = False,
 ) -> dict[str, Any]:
     """Execute a parsed query over a local capsule directory, offline.
 
@@ -424,6 +439,9 @@ def run_query(
     with :class:`QueryExecutionError`, or :class:`QueryNotReadyError` while the row
     cache is still being filled: never a figure over some of the runs. *progress* is
     called with ``(done, total)`` runs while new ones are added to the row cache.
+
+    With *note_scores*, the optional ``score_caveats`` field says what the score
+    figures hide: differing scores of one subject, and imported human scores.
     """
     now = now or datetime.now(timezone.utc)
     since_epoch, until_epoch, since_iso, until_iso = resolve_time_window(
@@ -439,7 +457,7 @@ def run_query(
         since_epoch=since_epoch if plan.scope is Scope.NODE else None,
     )
     tree = _Tree()
-    groups = _Groups(plan)
+    groups = _Groups(plan, note_scores=note_scores)
     call_aggs = [agg for agg in plan.selects if agg.metric and agg.metric != "score"]
     score_aggs = [agg for agg in plan.selects if agg.metric == "score"]
     index = QueryIndex.create(engine=engine)
@@ -499,6 +517,7 @@ def run_query(
     result_rows = _order_rows(groups.rows(), plan)
     truncated = len(result_rows) > plan.limit or expansion.truncated
     result_rows = result_rows[: plan.limit]
+    caveats = groups.score_notes()
 
     # Emitted only when a scope was actually asked for. Under the default
     # `node` the result is byte-identical to the pre-ADR-0233 shape, which is
@@ -527,6 +546,8 @@ def run_query(
         "truncated": truncated,
         **({"tree_scope": scope_block} if scope_block is not None else {}),
         **unusable_field([u.capsule_id for u in scan.unusable]),
+        # Additive: present only when asked for and there is something to say.
+        **({"score_caveats": caveats} if caveats else {}),
         # Additive: present only when a cost figure was left null for this reason.
         **(
             {"mixed_currency_aggregates": groups.mixed_currency}

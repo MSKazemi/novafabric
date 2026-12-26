@@ -3,7 +3,8 @@
 **Status: experimental.** Two Airflow 3 operators around the `nova` command line.
 Not published to PyPI. Its tests run against a stand-in for the Task SDK; `live/check.py`
 passed on Airflow 3.4.1, on one machine with `airflow standalone`. No other version,
-executor or multi-machine set-up has been tried.
+executor or multi-machine set-up has been tried. What is tested, and by what, is in the
+[security and claims matrix](MATRIX.md).
 
 ## Supported versions
 
@@ -34,6 +35,29 @@ This does not install NovaFabric. Install it in its own environment and pass
 `nova_executable="/path/to/nova-venv/bin/nova"`, or use
 `pip install './integrations/airflow[local]'` to share one environment.
 
+Install it on every worker and wherever DAG files are parsed.
+
+## Upgrade and remove
+
+*No in-place upgrade under a running Airflow has been tried.*
+
+- **The version number does not tell builds apart.** It is still 0.1.0, so note the commit
+  you installed from.
+- **Upgrade:** let running tasks finish, update the checkout, run the install command again in
+  every environment that has the package with `--force-reinstall --no-deps` (the version number
+  is the same, and `--no-deps` leaves Airflow as it is), then restart the workers and the DAG
+  processor.
+- **Readers first.** Receipts get new schema versions (see [Correlation
+  receipts](#correlation-receipts)), and an older copy rejects a newer one. Upgrade whatever
+  runs the gate, the lineage or the MLflow join before the capturing workers. For the same
+  reason, going back to an older copy can reject receipts that are already written.
+- **Read the [upgrade guide](../../docs/ops/upgrade-guide.md)** and the `CHANGELOG` for changes
+  of behaviour. For example, a build from before `durable_capsule_root` called a capsule
+  `ARCHIVED` without it, so a DAG with `require_archived=True` must now set it.
+- **Upgrading Airflow** to an untested version gives a warning, not a failure (see above).
+- **Remove:** take the two operators out of your DAGs first, or their import fails. Then
+  `pip uninstall novafabric-airflow`. Capsules and receipts are plain files and stay.
+
 ## Use
 
 ```python
@@ -46,6 +70,7 @@ with DAG("agent_with_evidence", schedule=None) as dag:
         command=["python", "/opt/agents/agent.py"],
         arguments=["--date", "{{ ds }}"],
         capsule_root="/mnt/capsules",
+        durable_capsule_root=True,  # you say /mnt/capsules outlives the worker
     )
     check = NovaVerifyOperator(
         task_id="check_evidence",
@@ -65,7 +90,8 @@ the checking worker can read. `command` is not templated; `arguments` is.
 | Command succeeds, capsule written | succeeds | `VALID` |
 | Command fails | raises `WorkloadFailedError` | not run, unless `trigger_rule="all_done"` |
 | Task killed, or `execution_timeout` reached | ends the command, records its capsule (status `aborted`), fails | not run, unless `trigger_rule="all_done"` |
-| `nova` not found, or capsule root unusable | follows the command, run uncaptured | `MISSING` |
+| `nova` not found or cannot be started, or capsule root unusable | follows the command, run uncaptured | `MISSING` |
+| `nova` starts but fails before the command | fails; the command does not run | `MISSING` |
 | Capsule rejected, or not in this attempt's directory under `capsule_root` | | `INVALID` |
 | Reference from another deployment, run, task or map index | | `MISMATCH` |
 | Only one of the two operators names a `deployment` | | `UNKNOWN` |
@@ -94,18 +120,20 @@ carries `archive` (`ARCHIVED` or `UNKNOWN`) and `capsule_digest`, and
 `NovaVerifyOperator` returns `archive`. The three are separate: a command can
 fail and leave an `ARCHIVED` capsule, or succeed and leave `UNKNOWN` evidence.
 
-- **At capture**, `ARCHIVED` means every file and directory of the capsule was
-  flushed to storage without an error and then read back to the digest, and that
-  `capsule_root` is not on `tmpfs`, `ramfs` or `overlay` (memory, or a container's
-  own writable layer) or on a Kubernetes `emptyDir`.
+- **At capture**, `ARCHIVED` means that `NovaCaptureOperator` has
+  `durable_capsule_root=True`, every file and directory of the capsule was flushed
+  to storage without an error and then read back to the digest, and `capsule_root`
+  is not on `tmpfs`, `ramfs`, `overlay` (memory, or a container's own writable
+  layer) or a Kubernetes `emptyDir`.
 - **At the check**, it stays `ARCHIVED` only if the capsule the checking worker
   reads still has that digest.
-- **Everything else is `UNKNOWN`:** no reference (for example a killed worker),
-  no capsule, `nova` ended by a signal, a storage error, a partial or changed
+- **Everything else is `UNKNOWN`:** a root not declared durable (the default),
+  no reference (for example a killed worker), no capsule, `nova` ended by a signal, a storage error, a partial or changed
   capsule.
 - **Not detected:** other storage that goes away with the worker, such as a cloud
   instance disk, a `hostPath` or a generic ephemeral volume, and any of this on a
-  worker that is not Linux.
+  worker that is not Linux. This is why you have to declare the root: the package
+  believes `durable_capsule_root=True` and cannot prove it.
 
 An `emptyDir` is recognised by the kubelet's directory name in `/proc/self/mountinfo`.
 That was checked with made mount tables and a bind mount of a directory of that name,
@@ -117,7 +145,8 @@ list the file system types that you accept, spelled as
 `findmnt -no FSTYPE -T /mnt/capsules` prints them on the worker:
 
 ```python
-NovaCaptureOperator(..., capsule_root="/mnt/capsules", archive_file_systems=["nfs4", "ceph"])
+NovaCaptureOperator(..., capsule_root="/mnt/capsules", durable_capsule_root=True,
+                    archive_file_systems=["nfs4", "ceph"])
 ```
 
 Then a capsule on any other type, or where the type cannot be read, is `UNKNOWN`.

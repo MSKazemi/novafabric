@@ -35,8 +35,8 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _fast_yaml
+from novafabric._capsule_fs import count_capsule_lines as _count_lines
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
-from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._context import leave as leave  # re-exported for the adapters on this core
 from novafabric.capture._content_policy import withholds_content
@@ -69,12 +69,6 @@ def resolve_data_dir(data_dir: Path | None) -> Path:
     if data_dir is not None:
         return Path(data_dir)
     return adapter_default_runs_dir()
-
-
-def _count_lines(path: Path) -> int:
-    if not path.exists():
-        return 0
-    return sum(1 for line in split_lines(path.read_text()) if line.strip())
 
 
 @dataclass

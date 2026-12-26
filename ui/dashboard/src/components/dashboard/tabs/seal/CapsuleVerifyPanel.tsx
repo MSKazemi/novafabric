@@ -7,7 +7,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import UnsealedBadge from '../runs/UnsealedBadge';
-import { CAPSULE_PLACEHOLDER, buildTrustChecks, logInclusionOk } from '../../trust/checks';
+import { CAPSULE_PLACEHOLDER, MISSING_SEAL_WORDS, buildTrustChecks, logInclusionOk, missingSeal } from '../../trust/checks';
 import { novaCommand, pathWord } from '../../../../lib/shell';
 
 function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boolean | null | undefined; why?: string }) {
@@ -130,7 +130,9 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
       {result && (
         <div className={clsx(
           'rounded border p-3 space-y-2',
-          result.sealed === false
+          result.sealed === false && (result.tampered || result.inconsistent)
+            ? 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)]'
+            : result.sealed === false
             ? 'border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)]'
             : result.configured === false && result.signature_ok === undefined
               ? 'border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)]'
@@ -138,18 +140,23 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
                 ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)]'
                 : 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)]',
         )}>
-          {result.sealed === false && result.unsealed ? (
+          {result.sealed === false ? (
             <div className="space-y-1">
-              <UnsealedBadge />
-              <p className="text-xs text-[var(--color-status-pending)]">{result.message}</p>
+              {result.unsealed && <UnsealedBadge />}
+              <p className={clsx('text-xs', result.tampered || result.inconsistent
+                ? 'text-[var(--color-status-failure)]'
+                : 'text-[var(--color-status-pending)]')}
+              >
+                {missingSeal(result) === 'removed-on-purpose'
+                  ? result.message
+                  : `${MISSING_SEAL_WORDS[missingSeal(result)]} — ${result.message}`}
+              </p>
               {result.unseal && (
                 <p className="text-[10px] font-mono text-[var(--color-text-muted)] break-words">
                   {result.unseal.unsealed_by}, {result.unseal.unsealed_at}: {result.unseal.reason}
                 </p>
               )}
             </div>
-          ) : result.sealed === false ? (
-            <p className="text-xs text-[var(--color-status-pending)]">Not sealed — {result.message}</p>
           ) : result.configured === false && result.signature_ok === undefined ? (
             <p className="text-xs text-[var(--color-status-pending)]">{result.message}</p>
           ) : (

@@ -47,7 +47,12 @@ from novafabric.pii.dek import (
     open_dek_store,
     unreadable_keys_notice,
 )
-from novafabric.pii.erasure_audit import audit_erasure
+from novafabric.pii.erasure_audit import (
+    NoteErasure,
+    audit_erasure,
+    drop_erasure_note,
+    settle_erasure_notes,
+)
 from novafabric.pii.status import PIIStatusError, build_pii_status, with_not_erased
 
 console = Console(emoji=False)
@@ -207,6 +212,9 @@ def erase_cmd(
         )
     capsule_ids = found or []
 
+    # An earlier erasure that was cut off goes on record first.
+    settle_erasure_notes(nova_home)
+
     # Open DEK store and perform erasure.
     try:
         dek_store = open_dek_store(nova_home)
@@ -229,12 +237,14 @@ def erase_cmd(
             raise typer.Exit(code=1) from exc
     typer.echo(retention_window_notice(retention_months, from_option=from_option), err=True)
 
+    noted = NoteErasure(actor="cli-user", via="nova pii erase")
     try:
         result = dek_store.erase_subject(
             subject_id=subject_id,
             capsule_ids=capsule_ids,
             retention_months=retention_months,
             hold_roots=locations,
+            before_destroy=noted,
         )
     except KeyError as exc:
         err_console.print(f"[red]✗[/red] {escape(exc)}")
@@ -270,9 +280,13 @@ def erase_cmd(
             receipt_error = exc
     audit_error: Exception | None = None
     try:
-        audit_erasure(subject_id, result, actor="cli-user", via="nova pii erase")
+        audit_erasure(
+            subject_id, result, actor="cli-user", via="nova pii erase", record_id=noted.record_id
+        )
     except Exception as exc:  # noqa: BLE001 — the erasure itself cannot be undone
         audit_error = exc
+    else:
+        drop_erasure_note(nova_home, noted.record_id)
 
     if isinstance(result, ErasureReceipt):
         err_console.print(
@@ -328,10 +342,15 @@ def erase_cmd(
             soft_wrap=True,
         )
     if audit_error is not None:
+        kept = (
+            "dek.db keeps a note of it until the next erasure or `nova retention apply` "
+            "writes the event"
+            if isinstance(result, ErasureReceipt)
+            else "the receipt is its only record"
+        )
         err_console.print(
             "[red]✗[/red] The erasure.request audit event could not be appended: "
-            f"{escape(str(audit_error))}. The outcome above stands; the receipt is its "
-            "only record.",
+            f"{escape(str(audit_error))}. The outcome above stands; {escape(kept)}.",
             soft_wrap=True,
         )
     if receipt_error is not None or audit_error is not None:

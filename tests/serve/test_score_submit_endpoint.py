@@ -23,7 +23,9 @@ appends, never overwrites.
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -139,6 +141,26 @@ def test_missing_token_is_unauthorized(client: TestClient, capsule_dir: Path) ->
 def test_unknown_run_is_404(client: TestClient, capsule_dir: Path) -> None:
     resp = _post(client, _body(), run_id="01TEST00000000000000000099")
     assert resp.status_code == 404
+
+
+def test_a_capsule_another_writer_holds_is_a_503_after_a_short_wait(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    holder = os.open(capsule_dir / RUN_ID, os.O_RDONLY)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        started = time.monotonic()
+        resp = _post(client, _body())
+        waited = time.monotonic() - started
+    finally:
+        os.close(holder)
+
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["retry-after"]
+    assert waited < 30  # not the 60 s of the CLI and the SDK
+    assert not _scores_path(capsule_dir).exists()
+    assert _post(client, _body()).status_code == 201
 
 
 def test_dangling_subject_is_404_nothing_written(

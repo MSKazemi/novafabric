@@ -475,6 +475,7 @@ def http_error_of(status: int, headers: Any, body: bytes | None) -> dict[str, An
     try:
         raw_type = headers.get("x-amzn-ErrorType") if headers is not None else None
     except Exception:  # noqa: BLE001
+        # Headers that cannot be read: the error is recorded without this type.
         raw_type = None
     if isinstance(raw_type, str):
         error_type = raw_type.split(":", 1)[0]

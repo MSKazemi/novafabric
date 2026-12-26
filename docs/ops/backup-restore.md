@@ -570,7 +570,9 @@ published.
   **Erasures outside the retention sweep are replayed too** (works today,
   new in v0.111.0; a DEK protects only PII captured with `--pii-subject`). `nova pii erase`, `POST /api/compliance/pii/erase` and the erasure
   queue log a completed erasure as an `erasure.request` audit entry carrying
-  `dek_fingerprint`, a domain-separated SHA-256 of the destroyed key. It never
+  `dek_fingerprint`, a domain-separated SHA-256 of the destroyed key, and, when the
+  erasure destroyed further keys of the subject (copies of an earlier row in
+  `dek-row-backups/`), theirs in `other_dek_fingerprints` (experimental). The entry never
   names the subject, and needs no `NOVA_PII_PEPPER`. The replay fingerprints
   every restored DEK row and destroys any whose fingerprint was logged, under
   the same chain and hold rules. Before this, a backup taken before such an
@@ -609,14 +611,17 @@ published.
   never names the subject. `key_text_may_remain: true` beside `destroyed` means that another program began to
   read `dek.db` meanwhile, so the text of the key can stay in the file until every program that uses it is
   stopped; the step says so too. `other_key_copies_kept` beside `destroyed` is the number of files in
-  `dek-row-backups/` that hold another key under the subject's name: the restore keeps them, because no record
-  says that key was erased. A key that nothing names has no entry. When the log does not take an entry, the
+  `dek-row-backups/` that hold another key under the subject's name: the restore keeps them. It deletes only
+  the copies of the key that it destroys, and does not compare the other keys with the erasure records, so
+  check these files yourself. A key that nothing names has no entry. When the log does not take an entry, the
   step fails and prints it: keep that line.
 
   An erasure destroys the subject's key and deletes no capsule, so the restore removes no
-  capsule for it. An erasure made with `nova pii erase` or `POST /api/compliance/pii/erase`
-  whose audit entry could not be written has no record a restore can read: keep its
-  receipt, and erase again after restoring an older set.
+  capsule for it. An erasure whose audit entry could not be written is still noted in
+  `dek.db`, and a restore reads that note (experimental; see
+  [An erasure or shred that is not on record yet](#a-shred-that-is-not-on-record-yet)).
+  If that file is lost before the entry is written, keep the receipt, and erase again
+  after restoring an older set.
 - `nova restore <set.tar.gz> --dsn <target> [--force] [--home PATH]` —
   **pg-dump profile (experimental, ADR-0217)**: the automated §1.2 restore,
   auto-detected from the manifest — verified set, pre-flight + safety dump,
@@ -1022,12 +1027,14 @@ The restore cannot detect these cases.
 **Status: experimental**, like the crypto-shred itself.
 
 A sweep writes a note into `dek.db` in the same step that deletes a key, and drops it when the
-receipt and the audit entry are written. A note that is still there means that the sweep was cut off
-or could not write one of them. `nova restore` reads the notes of the home being restored, of the
+receipt and the audit entry are written. `nova pii erase`, the REST erasure routes and the erasure
+queue write such a note too, and drop it when the audit entry is written. A note that is still there
+means that the sweep or erasure was cut off or could not write one of them. The next erasure, or the
+next `nova retention apply`, writes the missing audit entry of an erasure. `nova restore` reads the notes of the home being restored, of the
 `dek.db` files that earlier `--force` restores moved aside there (`.pre-restore-*/`), and of the home
 that `NOVAFABRIC_HOME` names:
 
-- Every note destroys again the key with the fingerprint in it, and no other, also when its shred is
+- Every note destroys again the keys with the fingerprints in it, and no other, also when its shred is
   logged and another file is at the logged receipt path. A legal hold stops this like any other
   destruction.
 - A logged record whose receipt is missing takes it from the note of the same record id.
