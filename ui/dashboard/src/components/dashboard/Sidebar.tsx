@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import AppearancePanel from './AppearancePanel';
+import AreaNav from './AreaNav';
+import { useLayout } from '../../lib/layout';
 import Badge from '../ui/primitives/Badge';
 import Icon from '../ui/primitives/Icon';
-import { NAV_GROUPS, TAB_SHORTCUT, type Tab } from '../../lib/tabRegistry';
+import { NAV_GROUPS, TAB_SHORTCUT, type Tab, type TabEntry } from '../../lib/tabRegistry';
 
 export type { Tab };
 
@@ -28,6 +30,7 @@ export default function Sidebar({
 }: SidebarProps) {
   const [showAppearance, setShowAppearance] = useState(false);
   const gearRef = useRef<HTMLButtonElement>(null);
+  const layout = useLayout();
 
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
     // Default: every group collapsed EXCEPT the one holding the tab we open on,
@@ -65,23 +68,44 @@ export default function Sidebar({
   // were closed the sidebar would highlight nothing at all. So arriving at a
   // tab opens its group, and releases the previously auto-opened one.
   //
-  // Keyed on `tab` alone, deliberately: it runs only when the location actually
-  // changes, so collapsing the group you are already in stays collapsed instead
-  // of springing back open.
-  useEffect(() => {
+  const reveal = (save: boolean) => {
     const owner = NAV_GROUPS.find((g) => g.items.some((i) => i.id === tab));
     if (!owner) return;
     const prevAuto = autoOpenedRef.current;
-    if (prevAuto === owner.label) return;
+    // A move inside the auto-opened group changes nothing: closing it keeps it closed.
+    if (save && prevAuto === owner.label) return;
     setCollapsedGroups(prev => {
       const next = new Set(prev);
-      if (prevAuto) next.add(prevAuto);
+      if (prevAuto && prevAuto !== owner.label) next.add(prevAuto);
       next.delete(owner.label);
-      try { localStorage.setItem('novafabric.sidebar-groups', JSON.stringify([...next])); } catch { /* ignore */ }
+      if (save) {
+        try { localStorage.setItem('novafabric.sidebar-groups', JSON.stringify([...next])); } catch { /* ignore */ }
+      }
       return next;
     });
     autoOpenedRef.current = owner.label;
+  };
+
+  // Keyed on `tab` alone, deliberately: it runs only when the location actually
+  // changes, so collapsing the group you are already in stays collapsed instead
+  // of springing back open.
+  /** The view the classic list last showed: a move made in the five areas is not in it. */
+  const classicTab = useRef(tab);
+  useEffect(() => {
+    // The five areas write no classic preference, and this is one.
+    if (layout !== 'classic') return;
+    classicTab.current = tab;
+    reveal(true);
   }, [tab]);
+
+  // Coming back from the five areas on another view, its group may be closed: open it on
+  // screen only, so that choosing a layout rewrites no saved preference. On the same view
+  // nothing moves: a group closed by hand stays closed.
+  useEffect(() => {
+    if (layout !== 'classic' || classicTab.current === tab) return;
+    classicTab.current = tab;
+    reveal(false);
+  }, [layout]);
 
   const toggleGroup = (label: string) => {
     // Touching a group by hand takes it out of the sidebar's control.
@@ -92,6 +116,69 @@ export default function Sidebar({
       try { localStorage.setItem('novafabric.sidebar-groups', JSON.stringify([...next])); } catch { /* ignore */ }
       return next;
     });
+  };
+
+  const renderRow = (item: TabEntry) => {
+    const active = tab === item.id;
+    const count = counts[item.id];
+    const shortcut = TAB_SHORTCUT[item.id];
+    // The five areas say where a view belongs, so a tag that repeats it (Gov, Reg,
+    // hub) is noise there. "exp" stays: it is a warning, not a name.
+    const badge = layout === 'classic' || item.badge === 'exp' ? item.badge : undefined;
+    return (
+      <button
+        key={item.id}
+        onClick={() => onTabChange(item.id)}
+        title={collapsed ? `${item.label} (${shortcut})` : `${item.label} — press ${shortcut}`}
+        aria-current={active ? 'page' : undefined}
+        className={clsx(
+          'w-full flex items-center gap-2.5 px-3 py-2 text-xs transition-colors group',
+          active
+            ? 'text-[var(--color-text)] bg-[var(--color-bg-raised)]'
+            : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]',
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className={clsx(
+            'w-4 flex items-center justify-center shrink-0',
+            active ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-faint)]',
+          )}
+        >
+          <Icon name={item.id} size={14} />
+        </span>
+        {!collapsed && (
+          <>
+            <span className="flex-1 text-left font-medium truncate">{item.label}</span>
+            {/* The badge/count and the shortcut hint after it are
+                both in flow. The hint used to be absolutely
+                positioned at right-2, on top of this slot: it
+                covered the badge by 8px on every row that has one,
+                at any sidebar width. Now the hint always takes its
+                own width (invisible until hover or keyboard focus),
+                so the badge stays readable and nothing moves when
+                the hint fades in.
+                tests/e2e/dashboard-sidebar.spec.ts measures it. */}
+            {badge && <Badge className="shrink-0">{badge}</Badge>}
+            {count !== undefined && !badge && (
+              <span className={clsx(
+                'text-2xs font-mono shrink-0 tabular-nums',
+                active ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-faint)]',
+              )}>
+                {count}
+              </span>
+            )}
+            <span
+              aria-hidden="true"
+              data-shortcut-hint=""
+              className="shrink-0 text-2xs text-[var(--color-text-faint)] opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60 font-mono transition-opacity"
+            >
+              {shortcut}
+            </span>
+          </>
+        )}
+      </button>
+    );
   };
 
   return (
@@ -134,6 +221,9 @@ export default function Sidebar({
       </div>
 
       {/* Nav items */}
+      {layout === 'areas' ? (
+        <AreaNav tab={tab} collapsed={collapsed} renderRow={renderRow} onTabChange={onTabChange} />
+      ) : (
       <nav className="flex-1 overflow-y-auto py-1" role="navigation">
         {NAV_GROUPS.map((group) => {
           const groupHasActive = group.items.some(i => i.id === tab);
@@ -166,69 +256,12 @@ export default function Sidebar({
                   </span>
                 </button>
               )}
-              {!groupCollapsed && group.items.map((item) => {
-                const active = tab === item.id;
-                const count = counts[item.id];
-                const shortcut = TAB_SHORTCUT[item.id];
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => onTabChange(item.id)}
-                    title={collapsed ? `${item.label} (${shortcut})` : `${item.label} — press ${shortcut}`}
-                    aria-current={active ? 'page' : undefined}
-                    className={clsx(
-                      'w-full flex items-center gap-2.5 px-3 py-2 text-xs transition-colors group',
-                      active
-                        ? 'text-[var(--color-text)] bg-[var(--color-bg-raised)]'
-                        : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]',
-                    )}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={clsx(
-                        'w-4 flex items-center justify-center shrink-0',
-                        active ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-faint)]',
-                      )}
-                    >
-                      <Icon name={item.id} size={14} />
-                    </span>
-                    {!collapsed && (
-                      <>
-                        <span className="flex-1 text-left font-medium truncate">{item.label}</span>
-                        {/* The badge/count and the shortcut hint after it are
-                            both in flow. The hint used to be absolutely
-                            positioned at right-2, on top of this slot: it
-                            covered the badge by 8px on every row that has one,
-                            at any sidebar width. Now the hint always takes its
-                            own width (invisible until hover or keyboard focus),
-                            so the badge stays readable and nothing moves when
-                            the hint fades in.
-                            tests/e2e/dashboard-sidebar.spec.ts measures it. */}
-                        {item.badge && <Badge className="shrink-0">{item.badge}</Badge>}
-                        {count !== undefined && !item.badge && (
-                          <span className={clsx(
-                            'text-2xs font-mono shrink-0 tabular-nums',
-                            active ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-faint)]',
-                          )}>
-                            {count}
-                          </span>
-                        )}
-                        <span
-                          aria-hidden="true"
-                          data-shortcut-hint=""
-                          className="shrink-0 text-2xs text-[var(--color-text-faint)] opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60 font-mono transition-opacity"
-                        >
-                          {shortcut}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                );
-              })}
+              {!groupCollapsed && group.items.map(renderRow)}
             </div>
           );
         })}
       </nav>
+      )}
 
       {/* Footer: auto-refresh + server info + help + disconnect */}
       <div className="border-t border-[var(--color-border)] py-2 px-2 space-y-1 shrink-0">

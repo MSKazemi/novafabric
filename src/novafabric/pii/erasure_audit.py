@@ -75,6 +75,8 @@ def audit_erasure(
             extra["unreadable_keys"] = result.unreadable_keys
         if result.key_text_may_remain:
             extra["key_text_may_remain"] = True
+        if result.key_copies_may_remain:
+            extra["key_copies_may_remain"] = result.key_copies_may_remain
     elif isinstance(result, ErasureDeferredReceipt):
         state, extra = "DEFERRED", {"earliest_erasure_at": result.earliest_erasure_at.isoformat()}
     else:

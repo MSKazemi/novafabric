@@ -22,8 +22,8 @@ What it rewrites (version :data:`LOCAL_SCRUB_VERSION`):
 - the current user name where it is the path component right after a per-user
   root (``/scratch/``, ``/work/``, ``/tmp/``, ``/var/tmp/``; ``/tmp/<user>.d`` too),
   or the value of a ``user=`` / ``user:`` / ``for user "…"`` field -> ``[USER]``;
-- this machine's host name (full and short form) as a whole token, matched
-  case-sensitively -> ``[HOSTNAME]``.
+- this machine's host name (full and short form) as a whole token, in any case
+  (host names have none, and software often lowercases them) -> ``[HOSTNAME]``.
 
 It is deliberately narrow, because every false match rewrites diagnostic text:
 with a host called ``linux`` and a user called ``lib``, a looser rule turned
@@ -51,6 +51,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric.support_bundle._redact import mask_as_read
+
 __all__ = [
     "HOME_PLACEHOLDER",
     "HOST_PLACEHOLDER",
@@ -62,7 +64,7 @@ __all__ = [
 ]
 
 #: Version of the local-identity scrub recorded in ``manifest.json``.
-LOCAL_SCRUB_VERSION = "v1"
+LOCAL_SCRUB_VERSION = "v2"
 
 HOME_PLACEHOLDER = "~"
 USER_PLACEHOLDER = "[USER]"
@@ -158,7 +160,12 @@ def _hostnames() -> tuple[str, ...]:
 
 def scrub_text(text: str, identity: LocalIdentity) -> str:
     """Rewrite home paths, the user name where a path or field names it, and this
-    host's name as a whole token, in *text*."""
+    host's name as a whole token, in *text*. Characters that show nothing do not hide
+    one of them (:func:`~novafabric.support_bundle._redact.mask_as_read`)."""
+    return mask_as_read(text, lambda read: _scrub_as_it_stands(read, identity))
+
+
+def _scrub_as_it_stands(text: str, identity: LocalIdentity) -> str:
     for home in identity.homes:
         text = re.sub(re.escape(home) + _END, HOME_PLACEHOLDER, text)
     text = _OTHER_HOME_RE.sub(lambda m: m.group(1) + USER_PLACEHOLDER, text)
@@ -183,6 +190,7 @@ def scrub_text(text: str, identity: LocalIdentity) -> str:
             "(?<!" + _HOST_TOKEN + ")" + re.escape(host) + "(?!" + _HOST_TOKEN + ")",
             HOST_PLACEHOLDER,
             text,
+            flags=re.IGNORECASE,
         )
     return text
 

@@ -394,13 +394,19 @@
     "status": "builder-only"
   },
   "nova eval card show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "eval",
+    "api": "/api/console/read/",
+    "limited": "The Eval tab runs this command only on a server started with --console-read (experimental)."
   },
   "nova eval card sign": {
     "status": "builder-only"
   },
   "nova eval card verify": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "eval",
+    "api": "/api/console/read/",
+    "limited": "The Eval tab runs this command only on a server started with --console-read (experimental). It checks a signature only against a public key you paste; the command can also use a key of this machine."
   },
   "nova eval compare": {
     "status": "real-panel",
@@ -445,16 +451,28 @@
     "status": "builder-only"
   },
   "nova eval score config get": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "eval",
+    "api": "/api/console/read/",
+    "limited": "The Eval tab runs this command only on a server started with --console-read (experimental)."
   },
   "nova eval score config list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "eval",
+    "api": "/api/console/read/",
+    "limited": "The Eval tab runs this command only on a server started with --console-read (experimental)."
   },
   "nova eval score config show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "eval",
+    "api": "/api/console/read/",
+    "limited": "The Eval tab runs this command only on a server started with --console-read (experimental)."
   },
   "nova eval score list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "eval",
+    "api": "/api/console/read/",
+    "limited": "The Eval tab runs this command only on a server started with --console-read (experimental). It reads a run by its id, not a scores file."
   },
   "nova eval suite-chain verify": {
     "status": "builder-only"
@@ -1066,6 +1084,15 @@
   "nova passport verify": {
     "status": "builder-only"
   },
+  "nova pii dek-rows list": {
+    "status": "builder-only"
+  },
+  "nova pii dek-rows remove": {
+    "status": "builder-only"
+  },
+  "nova pii dek-rows repair": {
+    "status": "builder-only"
+  },
   "nova pii erase": {
     "status": "real-panel",
     "tab": "compliance",
@@ -1246,13 +1273,22 @@
     "status": "builder-only"
   },
   "nova retention explain": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "storage",
+    "api": "/api/console/read/",
+    "limited": "The Storage tab shows, for one registry and one capsule id, the matching bindings, the active legal holds, the storage lock and whether apply acts on the capsule, on a server started with --console-read (experimental). It reads only the server's capsule directory. There is no JSON output."
   },
   "nova retention plan": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "storage",
+    "api": "/api/console/read/",
+    "limited": "The Storage tab shows the dry run for one registry when a person asks, on a server started with --console-read (experimental): what apply would do with each capsule and why. It reads only the server's capsule directory and has no --action filter. A reason that holds the text of an error is cut to its code. A list the server cuts is said to be cut. There is no JSON output."
   },
   "nova retention status": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "storage",
+    "api": "/api/console/read/",
+    "limited": "The Storage tab shows, for one registry and when a person asks, each enabled binding with what is due, held and next due, on a server started with --console-read (experimental). It reads only the server's capsule directory: there is no --capsule-dir or --worm-db. A list the server cuts is said to be cut. There is no JSON output."
   },
   "nova rollback": {
     "status": "real-panel",
@@ -1466,7 +1502,10 @@
     "status": "builder-only"
   },
   "nova session list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "runs",
+    "api": "/api/console/read/",
+    "limited": "The Runs tab (Sessions) runs this command only on a server started with --console-read (experimental)."
   },
   "nova session new": {
     "status": "builder-only"
@@ -1478,7 +1517,10 @@
     "status": "builder-only"
   },
   "nova session show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "runs",
+    "api": "/api/console/read/",
+    "limited": "The Runs tab (Sessions) runs this command only on a server started with --console-read (experimental). It does not follow a capsule location that the session records; the command does."
   },
   "nova session verify-bundle": {
     "status": "builder-only"

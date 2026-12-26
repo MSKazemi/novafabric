@@ -40,8 +40,10 @@ from novafabric.compliance.incident.handover import HandoverError
 from novafabric.compliance.incident.handover_check import (
     FileResult,
     cause_lines,
+    check_approvals,
     check_files,
     is_handover,
+    link_limit,
     render_report,
 )
 from novafabric.evidence.intoto import DSSE_PAYLOAD_TYPE, binds_empty_input, dsse_verify
@@ -115,7 +117,8 @@ def _print_handover_claims(statement: dict[str, Any]) -> None:
     for link in links:
         if isinstance(link, dict):
             console.print(
-                f"    {safe(visible(link.get('kind')))}: {safe(visible(link.get('ref')))}",
+                f"    {safe(visible(link.get('kind')))}: {safe(visible(link.get('ref')))}"
+                f"{safe(link_limit(link.get('kind')))}",
                 soft_wrap=True,
             )
 
@@ -144,6 +147,25 @@ def _print_files(files: list[FileResult] | None) -> None:
         )
 
 
+def _print_approvals(statement: dict[str, Any], results: list[FileResult] | None) -> None:
+    predicate = statement.get("predicate")
+    named = predicate.get("approvals") if isinstance(predicate, dict) else None
+    if results is None:
+        if named:
+            console.print(
+                "  approval signatures: not checked (give each approval file with --approval)",
+                soft_wrap=True,
+            )
+        return
+    for f in results:
+        console.print(
+            f"  approval file {safe(f.status.value)}: {safe(visible(f.name))}: {safe(f.detail)}",
+            soft_wrap=True,
+        )
+    if not all(f.ok for f in results):
+        console.print("[red]✗ approval check FAILED[/red]", soft_wrap=True)
+
+
 def verify_envelope_cmd(
     envelope: Annotated[Path, typer.Argument(help="Path to a DSSE envelope JSON file.")],
     key: Annotated[
@@ -165,6 +187,14 @@ def verify_envelope_cmd(
             "Fails unless these are exactly the files the signer named.",
         ),
     ] = None,
+    approval_files: Annotated[
+        Optional[list[Path]],
+        typer.Option(
+            "--approval",
+            help="With an incident handover: a signed approval file it names (repeatable). "
+            "Its signature is verified here, under NOVAFABRIC_PROMOTE_CA_BUNDLE if set.",
+        ),
+    ] = None,
     output_format: Annotated[
         OutputFormat,
         typer.Option(
@@ -183,6 +213,8 @@ def verify_envelope_cmd(
     For an incident handover, --bundle also compares the files you received with the
     ones it names, by SHA-256. A missing, changed or additional file, a symbolic link
     and a file that cannot be read each fail. Without --bundle it says "not checked".
+    --approval does the same for the signed approvals it names and verifies their
+    signatures. A link of kind approval or decision is not a signature.
 
     \b
     Examples:
@@ -238,10 +270,10 @@ def verify_envelope_cmd(
     files: list[FileResult] | None = None
     # The type is signed too: the same bytes under another one are not this statement.
     handover = env.get("payloadType") == DSSE_PAYLOAD_TYPE and is_handover(statement)
-    if not handover and (bundles or output_format is OutputFormat.report):
+    if not handover and (bundles or approval_files or output_format is OutputFormat.report):
         console.print(
-            "[red]✗ envelope check FAILED[/red]: --bundle and --format report need an incident "
-            "handover, and this envelope is not one (its signature is valid)",
+            "[red]✗ envelope check FAILED[/red]: --bundle, --approval and --format report "
+            "need an incident handover, and this envelope is not one (its signature is valid)",
             soft_wrap=True,
         )
         raise typer.Exit(code=1)
@@ -251,13 +283,21 @@ def verify_envelope_cmd(
         except HandoverError as exc:
             console.print(f"[red]✗ bundle check FAILED[/red]: {safe(exc)}", soft_wrap=True)
             raise typer.Exit(code=1) from exc
-    failed = files is not None and not all(f.ok for f in files)
+    approvals: list[FileResult] | None = None
+    if approval_files:
+        try:
+            approvals = check_approvals(statement, approval_files)
+        except HandoverError as exc:
+            console.print(f"[red]✗ approval check FAILED[/red]: {safe(exc)}", soft_wrap=True)
+            raise typer.Exit(code=1) from exc
+    failed = not all(f.ok for f in [*(files or []), *(approvals or [])])
     if output_format is OutputFormat.report:
         report = render_report(
             statement,
             signer=public_key,
             expected_key_id=expected_key_id is not None,
             files=files,
+            approvals=approvals,
         )
         typer.echo(report, nl=False)
         raise typer.Exit(code=1 if failed else 0)
@@ -278,5 +318,6 @@ def verify_envelope_cmd(
     if handover:
         _print_handover_claims(statement)
         _print_files(files)
+        _print_approvals(statement, approvals)
     if failed:
         raise typer.Exit(code=1)

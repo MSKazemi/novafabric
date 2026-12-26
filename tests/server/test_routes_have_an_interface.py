@@ -273,6 +273,20 @@ SERVE_CLI: dict[str, str] = {
     "GET /api/cost/pricing": "nova pricing list",
     "GET /api/cost/report": "nova cost report",
     # the console's read operations (--console-read)
+    "POST /api/console/read/a2a-card-verify": "nova a2a-card verify",
+    "POST /api/console/read/assure-alarm-check": "nova assure-alarm check",
+    "POST /api/console/read/assure-impact-report": "nova assure-impact report",
+    "POST /api/console/read/assure-run-check": "nova assure-run check",
+    "POST /api/console/read/passport-verify": "nova passport verify",
+    "POST /api/console/read/energy-verify": "nova energy verify",
+    "POST /api/console/read/kg-audit": "nova kg audit",
+    "POST /api/console/read/kg-query": "nova kg query",
+    "POST /api/console/read/ledger-verify": "nova ledger verify",
+    "POST /api/console/read/mcp-card-validate": "nova mcp card validate",
+    "POST /api/console/read/eval-dataset-version-verify": "nova eval dataset-version verify",
+    "POST /api/console/read/replay-equivalence-check": "nova replay-equivalence check",
+    "POST /api/console/read/insurance-sla-verify": "nova insurance sla verify",
+    "POST /api/console/read/insurance-coverage-check": "nova insurance coverage check",
     "POST /api/console/read/annotate-queue-list": "nova annotate queue list",
     "POST /api/console/read/eval-score-config-list": "nova eval score config list",
     "POST /api/console/read/label-get": "nova label get",
@@ -318,6 +332,9 @@ SERVE_CLI: dict[str, str] = {
     "POST /api/console/read/preservation-ltv-verify": "nova preservation ltv verify",
     "POST /api/console/read/ledger-status": "nova ledger status",
     "POST /api/console/read/pii-status": "nova pii status",
+    "POST /api/console/read/retention-status": "nova retention status",
+    "POST /api/console/read/retention-plan": "nova retention plan",
+    "POST /api/console/read/retention-explain": "nova retention explain",
     "POST /api/console/read/capture-ui-show": "nova capture-ui show",
     "POST /api/console/read/capture-ui-verify": "nova capture-ui verify",
     "POST /api/console/read/media-list": "nova media list",
@@ -572,6 +589,13 @@ def _server_routes(app: FastAPI) -> set[str]:
 def _listed_routes() -> set[str]:
     """Both ends of the on/off settings, so ``if not setting`` routes are listed too."""
     return _server_routes(create_app(ServerConfig())) | _server_routes(_app())
+
+
+def test_no_server_worker_serves_a_saved_view() -> None:
+    # The stand-in for a withheld view id is keyed by one process (serve/view_ids.py),
+    # and `nova server start --workers` runs several.
+    of_views = [r for r in _listed_routes() if "/api/views" in r or "/api/console/" in r]
+    assert of_views == []
 
 
 def _app_nova_serve_starts(home: Path) -> FastAPI:

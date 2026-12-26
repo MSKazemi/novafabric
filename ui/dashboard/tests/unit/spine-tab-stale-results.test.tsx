@@ -113,3 +113,27 @@ describe('SpineTab energy receipts', () => {
     expect(screen.queryByText(/showing the first/)).toBeNull();
   });
 });
+
+describe('SpineTab ledger checkpoint', () => {
+  const load = async (status: string, reason: string) => {
+    getRunEnergy.mockResolvedValue({ receipts: [], conservation: null });
+    getRunLedger.mockResolvedValue({ ok: false, status, exit_code: 10, reasons: [reason], stream_verdicts: {} });
+    render(<SpineTab />);
+    fireEvent.change(screen.getByPlaceholderText('01JABC…'), { target: { value: 'run-A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Load evidence' }));
+    expect(await screen.findByText(`· ${reason}`)).toBeTruthy();
+  };
+
+  it('says an unreadable checkpoint could not be read, not that there is none', async () => {
+    await load('CHECKPOINT_UNREADABLE', 'the checkpoint cannot be read');
+    expect(screen.getByText('the checkpoint could not be read — nothing was verified')).toBeTruthy();
+    expect(screen.queryByText(/no checkpoint to verify against/)).toBeNull();
+  });
+
+  it('says a run without a checkpoint is not anchored', async () => {
+    await load('NO_CHECKPOINT', 'no checkpoint at .ledger/checkpoint.json');
+    expect(screen.getByText('not anchored — no checkpoint to verify against')).toBeTruthy();
+    expect(screen.queryByText(/could not be read/)).toBeNull();
+  });
+});
+

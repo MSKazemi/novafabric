@@ -10,6 +10,7 @@ import { api, type RebuildSource } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
+import RetentionSection from './storage/RetentionSection';
 import ActionButton from '../../ui/ActionButton';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
@@ -299,6 +300,8 @@ export default function StorageTab() {
           <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded p-2 max-h-48 overflow-auto">{JSON.stringify(inspect.result, null, 2)}</pre>
         )}
       </section>
+
+      <RetentionSection />
 
       {/* Recovery — gated */}
       <section className="rounded border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] p-4 space-y-2">

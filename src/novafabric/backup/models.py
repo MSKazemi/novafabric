@@ -160,6 +160,8 @@ class RestoreStepResult(BaseModel):
     name: str
     ok: bool
     detail: str
+    #: A command for the operator, kept apart from *detail* so that it is printed unfolded.
+    command: Optional[str] = None
 
 
 class RestoreResult(BaseModel):

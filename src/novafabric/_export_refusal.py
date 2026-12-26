@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from novafabric._command_line import nova_command
+
 #: What the running command left out or could not cover, for the CLI to say once.
 _NOTES: ContextVar[list[str] | None] = ContextVar("nova_export_notes", default=None)
 
@@ -60,6 +62,7 @@ class CapsuleSealInvalidError(ValueError):
         super().__init__(
             f"{capsule_dir}: {problem} "
             f"(reason: {reason}); refusing to export evidence from it — "
-            f"run `nova verify {capsule_dir}` to list the problem. The capsule's files "
+            f"run `{nova_command('nova verify', capsule_dir)}` to list the problem. "
+            "The capsule's files "
             "stay readable in that directory."
         )

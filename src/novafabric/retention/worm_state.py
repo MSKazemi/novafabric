@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -125,8 +125,15 @@ def worm_db_paths(
         raise WormStateUnavailableError(exc.path, exc.reason) from exc
 
 
+def _unchecked() -> None:
+    return None
+
+
 def read_worm_locks(
-    paths: Iterable[Path], *, required: Iterable[Path] = ()
+    paths: Iterable[Path],
+    *,
+    required: Iterable[Path] = (),
+    check: Callable[[], None] = _unchecked,
 ) -> dict[str, datetime]:
     """Every lock in *paths* and *required*; the latest ``locked_until`` wins per capsule.
 
@@ -143,7 +150,7 @@ def read_worm_locks(
         try:
             if path not in must_exist and not entry_present(path):
                 continue
-            entries = read_worm_entries(path)
+            entries = read_worm_entries(path, check=check)
         except (RegistryStateUnreadableError, WormDatabaseUnreadableError) as exc:
             logger.error(
                 "WORM database %s unreadable (%s): refusing deletion (fail closed)",

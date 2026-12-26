@@ -12,9 +12,12 @@ others, so whether a run is complete is asked here, over all of them:
 * ``unknown`` -- none of that, but the caller did not say how many workers the run had;
 * ``complete`` -- none of that, and each of the expected ranks has one capsule, which succeeded.
 
-A run that recovered from a failure is therefore ``partial``: a worker of it did fail, and
-capsules do not say which attempt of the worker group they belong to, so two halves of different
-attempts must not add up to a whole one.
+A run that recovered from a failure is ``partial`` when a capsule or an unfinished directory of
+the failed worker group is among those given. Capsules do not say which attempt of the group they
+belong to, so when the failed execution left nothing here -- capture could not start, or it was
+lost with its node or disk -- the restarted workers alone read ``complete``, and capsules of two
+attempts can fill each other's ranks. The workers listed are the least there were, which every
+report says in ``attempts_observed``.
 
 Rank, size and name are claims recorded by the worker, not proof of execution. ``seal`` says how
 each capsule is sealed, as in :mod:`novafabric.evidence.ray_attempts`.
@@ -24,7 +27,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -75,6 +78,8 @@ class RayTrainRunReport(BaseModel):
     conflicts: list[RayConflict]
     rejected: list[RayRejected]
     duplicate_deliveries: int
+    #: There may have been executions that left no capsule here; no capsule can show that.
+    attempts_observed: Literal["lower_bound"] = "lower_bound"
 
 
 def aggregate_train_workers(

@@ -36,7 +36,7 @@ from typing import Annotated
 import typer
 
 from novafabric.capture.capsule import CapsuleWriter
-from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._path_arg import bind_host_problem, require_local_path
 from novafabric.cli._proxy_capsule import parse_span_id, proxy_writer, resolve_proxy_capsule
 from novafabric.proxy._url import upstream_url_error
 from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
@@ -54,6 +54,9 @@ def _parse_listen(spec: str) -> tuple[str, int]:
     host, _, port_str = spec.rpartition(":")
     if not host:
         host = "127.0.0.1"
+    # Not an OSError when the listener is opened: a traceback, and an empty capsule.
+    if (problem := bind_host_problem(host)) is not None:
+        raise typer.BadParameter(problem, param_hint="'--listen'")
     try:
         port = int(port_str)
     except ValueError as exc:

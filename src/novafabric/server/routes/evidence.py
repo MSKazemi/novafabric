@@ -52,6 +52,7 @@ from novafabric.server.errors import (
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_run
 from novafabric.server.route_audit import audited, note
+from novafabric.server.run_hold import hold_run_directory
 from novafabric.server.schemas import (
     ATTACHMENT_HEADERS,
     BundleSummary,
@@ -424,7 +425,7 @@ def _export_paths(body: dict[str, Any], capsule_dir: Path) -> tuple[str, Path, P
         raise BadRequestError(path_refusal(exc, field="run_id")) from exc
     if not capsule_is_there(capsule_path, run_id) or not (capsule_path / "capsule.yaml").is_file():
         raise NotFoundError(f"Capsule '{run_id}' not found.")
-    return run_id, capsule_path, out_path
+    return run_id, hold_run_directory(capsule_path), out_path
 
 
 def _bundle_summary(meta: dict[str, Any], auth: AuthContext) -> dict[str, Any]:

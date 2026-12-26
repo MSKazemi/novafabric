@@ -452,7 +452,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.4, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.5, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written. Where a
   value a person chose was found (such as a URL password), the value recorded for
@@ -483,7 +483,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.4 (36 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.5 (36 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -570,6 +570,16 @@ the name first and nothing but punctuation and spaces between the two fields.
 `{"password": "…"}`, `"db_password": "…"`. The value needs 8 characters or more, with a letter and a digit, and no
 space, quote or backslash; a URL, a path, a digest, a reference and a placeholder are kept, as after a name.
 
+**Characters past ASCII** (from pack 0.15.5, works today). A value after a name, and one under a password key, goes
+on over a letter or sign that is not ASCII (`é`, `中`), as it stands or written as `\uXXXX` in JSON, also in JSON
+inside a string. So does a character of the value that a writer escapes, such as `\u002b` for `+`, and under a
+password key any other, such as `\u0026` for `&`. After a name, `\u0026` ends the value, as `&` does. An escape of
+a space or a quote ends it too. Text that follows a value with no space between, in a script that writes none, is
+masked with it.
+
+`\/`, as PHP writes every `/`, is read as `/`: in a value, in a URL (its password, token or parameter) and in a
+`Bearer` token. A path or a URL written that way is kept, as when it is written plainly.
+
 **Masked although it is no password:** when a URL can be read both ways, the `url-password`
 rule masks. This happens when the text after `host:` holds an `@` further on and is not only a
 port number or a placeholder of one, as in `http://api:v1/users/a@b.example/x`, and for a real
@@ -577,7 +587,7 @@ port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`
 stays readable. The text directly before an `@`, up to the colon, is always masked, also when
 it is a placeholder (`https://user:$PASSWORD@host`).
 
-**Not detected** by the default pack (checked against pack 0.15.4):
+**Not detected** by the default pack (checked against pack 0.15.5):
 
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a

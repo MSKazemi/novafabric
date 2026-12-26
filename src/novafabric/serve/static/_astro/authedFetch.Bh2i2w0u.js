@@ -1,1 +1,0 @@
-import{Ht as e,Qt as t,Wn as n,qt as r}from"./ui.W-xf4poh.js";async function i(i,a){let{token:o,base:s}=r();if(!o)throw new e(401,`no token configured — connect first`);let c=await fetch(`${s}${i}`,n(o,a));if(c.status===401)throw await t(o,s);return c}export{i as t};

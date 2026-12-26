@@ -403,21 +403,27 @@ def attestation_stream_bytes(capsule_dir: Path) -> bytes:
         return b""
 
 
-def verify_attestation_lines(capsule_dir: Path, public_pem: bytes) -> KeyHistory:
+def verify_attestation_lines(
+    capsule_dir: Path, public_pem: bytes, *, check: Callable[[], None] = lambda: None
+) -> KeyHistory:
     """Refuse an ``attestations.jsonl`` holding a line the key in force did not sign here.
 
     The stream is written after sealing by design, so the seal cannot vouch for it.
-    *public_pem* is the root. Returns the keys it has handed over to.
+    *public_pem* is the root. Returns the keys it has handed over to. *check* is called
+    before each line, so that a caller with a time limit can stop.
 
     Raises:
         UnsignedAttestationLineError: a line is not a record, carries no signature that
             verifies, names another capsule, or is a key rotation that is not acceptable.
         CapsuleEntryError: the stream is a link or not a regular file.
     """
-    return _key_history(attestation_stream_bytes(capsule_dir), public_pem, capsule_dir)
+    data = attestation_stream_bytes(capsule_dir)
+    return _key_history(data, public_pem, capsule_dir, check)
 
 
-def _key_history(data: bytes, root: bytes, capsule_dir: Path) -> KeyHistory:
+def _key_history(
+    data: bytes, root: bytes, capsule_dir: Path, check: Callable[[], None] = lambda: None
+) -> KeyHistory:
     from novafabric.evidence.signing import verify_with_pem  # noqa: PLC0415
 
     run_ids = _run_ids(capsule_dir)
@@ -431,18 +437,21 @@ def _key_history(data: bytes, root: bytes, capsule_dir: Path) -> KeyHistory:
     # The same split the chain uses: every line it would hash is checked here.
     for number, line in enumerate(data.splitlines(keepends=True), start=1):
         start, end = end, end + len(line)
+        check()
         if not line.strip():
             continue
         try:
             record = json.loads(line)
             signature = base64.b64decode(record["signature"]["sig"], validate=True)
             body = _line_bytes(record)
-            keyid = str(record["signature"].get("keyid", "unknown"))[:80]
+            keyid = str(record["signature"].get("keyid", "unknown"))
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
             raise UnsignedAttestationLineError(
                 number, "carries no signature", _UNSIGNED_REMEDY
             ) from exc
         if not verify_with_pem(keys[-1], body, signature):
+            if len(keyid) > 80:  # left out whole: a part of it could pass a cleaner
+                keyid = "(not well formed)"
             raise UnsignedAttestationLineError(
                 number,
                 f"is not signed by this key (its signature names keyid {keyid})",

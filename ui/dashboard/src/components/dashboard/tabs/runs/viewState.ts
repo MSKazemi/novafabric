@@ -17,6 +17,8 @@ import type { DetailView, RunSort, StatusFilter } from './types';
 /** URL keys owned by the Runs view; cleared when the user leaves the tab. */
 export const RUNS_VIEW_PARAMS = [
   'q', 'status', 'sort', 'since', 'until', 'f', 'scope', 'run', 'view', 'event',
+  // The sessions view (`?sub=sessions`).
+  'session', 'turn',
 ] as const;
 
 export type FilterScope = 'node' | 'root' | 'tree';

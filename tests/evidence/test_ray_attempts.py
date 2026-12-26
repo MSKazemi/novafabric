@@ -1,6 +1,7 @@
 """Derived aggregation of Ray attempt capsules. Ray itself is not needed."""
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -347,3 +348,70 @@ def test_extension_key_matches_the_adapter_and_ray_is_not_imported() -> None:
     assert ray_attempts.EXTENSION_KEY == ray_core.EXTENSION_KEY
     source = Path(ray_attempts.__file__).read_text(encoding="utf-8")
     assert "import ray\n" not in source and 'import_module("ray")' not in source
+
+
+def _ran(store: Path, *outcomes: BaseException | None) -> tuple[str, list[Path]]:
+    """One logical operation, executed once for each outcome."""
+    context = new_invocation()
+    before = set(store.glob("*/capsule.yaml"))
+    for outcome in outcomes:
+
+        @capture_task("task", data_dir=store)
+        def task(error: BaseException | None) -> None:
+            if error is not None:
+                raise error
+
+        if outcome is None:
+            task(outcome, nova_context=context)
+        else:
+            with pytest.raises(type(outcome)):
+                task(outcome, nova_context=context)
+    return context.logical_id, sorted(p.parent for p in set(store.glob("*/capsule.yaml")) - before)
+
+
+@pytest.mark.parametrize(
+    "outcomes, failed, repeated, without_success",
+    [
+        ((None,), 0, False, False),
+        ((RuntimeError("boom"), None), 1, True, False),
+        ((None, None), 0, True, False),
+        ((RuntimeError("boom"),), 1, False, True),
+        ((KeyboardInterrupt(),), 1, False, True),  # stopped: the capsule reads partial
+        ((RuntimeError("boom"), KeyboardInterrupt()), 2, True, True),
+    ],
+    ids=["once", "failed-then-succeeded", "twice", "failed", "stopped", "never-succeeded"],
+)
+def test_a_complete_report_says_what_its_attempts_did(
+    tmp_path: Path,
+    outcomes: tuple[BaseException | None, ...],
+    failed: int,
+    repeated: bool,
+    without_success: bool,
+) -> None:
+    logical_id, capsules = _ran(tmp_path / "store", *outcomes)
+
+    report = aggregate_ray_attempts([*capsules, capsules[0]], expected_logical_ids=[logical_id])
+
+    assert report.completeness == "complete"  # about what is there, not about how it ended
+    assert report.not_successful == sorted(
+        a.run_id for a in report.operations[0].attempts if a.status != "success"
+    )
+    assert len(report.not_successful or []) == failed
+    assert report.repeated_logical_ids == ([logical_id] if repeated else [])
+    assert report.logical_ids_without_success == ([logical_id] if without_success else [])
+    assert report.attempts_observed == "lower_bound"
+
+
+def test_a_report_without_the_attempt_fields_does_not_read_as_none_failed(tmp_path: Path) -> None:
+    logical_id, capsules = _ran(tmp_path / "store", RuntimeError("boom"))
+    data = json.loads(
+        aggregate_ray_attempts(capsules, expected_logical_ids=[logical_id]).model_dump_json()
+    )
+    for key in ("not_successful", "repeated_logical_ids", "logical_ids_without_success"):
+        del data[key]
+
+    loaded = ray_attempts.RayAttemptReport.model_validate(data)
+
+    assert loaded.not_successful is None
+    assert loaded.repeated_logical_ids is None
+    assert loaded.logical_ids_without_success is None

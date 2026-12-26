@@ -21,6 +21,7 @@ pytest.importorskip("fastapi")
 
 from novafabric.jobs import JobNotFoundError, JobState  # noqa: E402
 from novafabric.serve.stream_guard import StreamGuard  # noqa: E402
+from novafabric.server.auth import AuthContext  # noqa: E402
 from novafabric.server.routes import replays  # noqa: E402
 
 _DONE = SimpleNamespace(state=JobState.SUCCEEDED)
@@ -30,8 +31,9 @@ _RUNNING = SimpleNamespace(state=JobState.RUNNING)
 async def _read_stream() -> str:
     """Open the event stream and read it to its end."""
     state = SimpleNamespace(stream_guard=StreamGuard(recheck_s=60.0))
-    request: Any = SimpleNamespace(app=SimpleNamespace(state=state))
-    response = await replays.replay_events(request, "r-poll", last_event_id=None)
+    request: Any = SimpleNamespace(app=SimpleNamespace(state=state), path_params={})
+    admin = AuthContext(subject="poll@example.com", roles=["admin"])
+    response = await replays.replay_events(request, "r-poll", last_event_id=None, _auth=admin)
     return "".join([str(chunk) async for chunk in response.body_iterator])
 
 

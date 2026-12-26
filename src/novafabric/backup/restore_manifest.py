@@ -38,13 +38,17 @@ from novafabric.backup.object_store_manifest import (
 from novafabric.backup.restore import (
     DEK_DB,
     RestoreError,
+    _CarriedHolds,
+    _decision_logs_or_refuse,
     _extract_members,
     _prepare_home,
+    _refusal,
     _reject_member_path_collisions,
     _reject_non_regular_members,
     _reject_unsafe_member,
     _replay_destructions,
     _run_migrations,
+    _stopped_restore,
     _verify_set,
     _verify_state_dbs,
 )
@@ -149,63 +153,98 @@ def restore_manifest_backup(
         m for m in manifest.members
         if m.origin == "home" and m.path != OBJECT_STORE_MANIFEST_NAME
     ]
-    # The rebuild adds to the database it finds, so an older one is moved aside as well.
-    moved_aside = _prepare_home(
-        home, [*(m.path for m in home_members), _REBUILT_DB], force=force
-    )
-    steps.append(
-        RestoreStepResult(
-            name="prepare-home",
-            ok=True,
-            detail=(
-                f"pre-existing data moved to {moved_aside}"
-                if moved_aside
-                else f"target home {home} ready"
-            ),
-        )
-    )
-    extracted = _extract_members(set_path, home, home_members, {})
-    steps.append(
-        RestoreStepResult(
-            name="extract", ok=True, detail=f"{extracted} home member(s) extracted"
-        )
-    )
-    steps.append(_run_migrations(home))
-
-    # --- 5. verify every pinned chain head against the live bucket -----------
-    steps.append(_verify_chains(adapter, listing))
-
-    # --- 6. rebuild the metadata DB from the chain (ADR-0175 DR path) --------
-    steps.append(_rebuild_metadata(adapter, listing, home))
-
-    # --- 7. optional capsule spot-checks -------------------------------------
-    if sample > 0:
-        steps.append(_sample_capsules(adapter, listing, sample))
-
-    # --- 8. shred replay + state verification --------------------------------
     from novafabric.backup.coverage import default_audit_log_path
 
     log = decision_log_path or audit_log_path or default_audit_log_path()
-    steps.extend(
-        _replay_destructions(
-            home,
-            log,
-            set_taken_at=(
-                manifest.created_at if any(m.path == DEK_DB for m in home_members) else None
-            ),
-            record_log=audit_log_path or default_audit_log_path(),
+    _decision_logs_or_refuse(home, log)
+    moved: list[Path] = []
+    moved_aside: Optional[Path] = None
+    # Files are moved and written from here on: an error has to become a report.
+    try:
+        # The rebuild adds to the database it finds, so an older one is moved aside as well.
+        moved_aside = _prepare_home(
+            home, [*(m.path for m in home_members), _REBUILT_DB], force=force, moved=moved
         )
-    )
-    steps.append(_verify_state_dbs(home, home_members))
+        steps.append(
+            RestoreStepResult(
+                name="prepare-home",
+                ok=True,
+                detail=(
+                    f"pre-existing data moved to {moved_aside}"
+                    if moved_aside
+                    else f"target home {home} ready"
+                ),
+            )
+        )
+        extracted = _extract_members(set_path, home, home_members, {})
+        steps.append(
+            RestoreStepResult(
+                name="extract", ok=True, detail=f"{extracted} home member(s) extracted"
+            )
+        )
+        steps.append(_run_migrations(home))
 
-    return RestoreResult(
-        ok=all(step.ok for step in steps),
-        set_id=verdict.set_id,
-        profile=verdict.profile,
-        home=str(home),
-        steps=steps,
-        moved_aside=str(moved_aside) if moved_aside else None,
-    )
+        # --- 5. verify every pinned chain head against the live bucket -----------
+        steps.append(_verify_chains(adapter, listing))
+
+        # --- 6. rebuild the metadata DB from the chain (ADR-0175 DR path) --------
+        steps.append(_rebuild_metadata(adapter, listing, home))
+
+        # --- 7. optional capsule spot-checks -------------------------------------
+        if sample > 0:
+            steps.append(_sample_capsules(adapter, listing, sample))
+
+        # --- 8. shred replay + state verification --------------------------------
+        steps.extend(
+            _replay_destructions(
+                home,
+                log,
+                set_taken_at=(
+                    manifest.created_at if any(m.path == DEK_DB for m in home_members) else None
+                ),
+                record_log=audit_log_path or default_audit_log_path(),
+            )
+        )
+        steps.append(_verify_state_dbs(home, home_members))
+
+        return RestoreResult(
+            ok=all(step.ok for step in steps),
+            set_id=verdict.set_id,
+            profile=verdict.profile,
+            home=str(home),
+            steps=steps,
+            moved_aside=str(moved_aside) if moved_aside else None,
+        )
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the operator needs the report
+        prepared = any(step.name == "prepare-home" for step in steps)
+        if not prepared and not moved:
+            raise  # nothing was moved or written: a refusal, or an error to be told as it is
+        if moved_aside is None and moved:
+            moved_aside = home / moved[0].relative_to(home).parts[0]
+        stopped = _stopped_restore(
+            exc,
+            steps,
+            home=home,
+            carried=_CarriedHolds({}),
+            decision_log=log,
+            record_log=audit_log_path or default_audit_log_path(),
+            set_taken_at=(
+                manifest.created_at
+                if prepared and any(m.path == DEK_DB for m in home_members)
+                else None
+            ),
+        )
+        if isinstance(exc, RestoreError):  # a refused member stays a refusal
+            raise _refusal(exc, steps, stopped) from exc
+        steps.extend(stopped)
+        return RestoreResult(
+            ok=False,
+            set_id=verdict.set_id,
+            profile=verdict.profile,
+            home=str(home),
+            steps=steps,
+            moved_aside=str(moved_aside) if moved_aside else None,
+        )
 
 
 # ---------------------------------------------------------------------------

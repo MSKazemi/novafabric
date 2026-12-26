@@ -17,6 +17,7 @@ from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_files
 from novafabric.server.resource_schemas import SuggestionsResponse
+from novafabric.server.run_hold import hold_run_directory
 from novafabric.server.schemas import answers
 
 if TYPE_CHECKING:
@@ -28,7 +29,7 @@ router = APIRouter(prefix="/runs", tags=["suggestions"])
 @router.get(
     "/suggest-register",
     response_model=None,
-    responses=answers(200, SuggestionsResponse, 413),
+    responses=answers(200, SuggestionsResponse, 409, 413),
 )
 async def get_registration_suggestions(
     capsule_limit: int = Query(default=10, ge=1, le=50),
@@ -46,9 +47,15 @@ async def get_registration_suggestions(
     """
     from novafabric._capsule_fs import iter_capsule_dirs
     from novafabric._paths import registry_db_path
-    from novafabric.registry.suggestion_engine import SuggestionEngine, analyzed_files
+    from novafabric.registry.suggestion_engine import (
+        SuggestionEngine,
+        analyzed_files,
+        recent_capsules,
+    )
 
     def analyze() -> list[RegistrationSuggestion]:
+        for cdir in recent_capsules(capsule_dir, capsule_limit):
+            hold_run_directory(cdir)
         hold_files(capsule_dir, analyzed_files(capsule_dir, capsule_limit))
         return SuggestionEngine().analyze_recent(
             capsule_dir, db_path=db_path or registry_db_path(), limit=capsule_limit

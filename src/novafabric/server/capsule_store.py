@@ -28,6 +28,7 @@ from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any, Protocol
 
+from novafabric._capsule_fs import check_capsule_root_pins
 from novafabric._safe_path import fsync_dir, fsync_tree, require_path_segment, safe_child
 from novafabric.server import capsule_delete, capsule_index
 from novafabric.server.ingest import SPOOL_DIR_NAME
@@ -181,6 +182,33 @@ class CapsuleStore(Protocol):
         ...
 
 
+def _listed_manifest(entry: Path) -> dict[str, Any] | None:
+    """The manifest of *entry* for a listing, read with the directory held; None to leave it out.
+
+    Raises:
+        CapsuleRootChangedError: *entry* changed while it was read. The listing is
+            refused: it would be of another directory, or short of this run.
+    """
+    from fastapi import HTTPException  # noqa: PLC0415
+
+    from novafabric.serve.capsule_access import held_while_written  # noqa: PLC0415
+    from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
+
+    try:
+        with held_while_written(entry):
+            manifest: dict[str, Any] | None
+            try:
+                manifest = load_manifest_for_index(entry)
+            except FileNotFoundError:  # a link or a special file: listed, never read
+                manifest = {}
+            except Exception:  # noqa: BLE001 — one bad capsule must not fail the listing
+                manifest = None
+            check_capsule_root_pins(operation="capsule listing")
+    except HTTPException:
+        return None  # not a directory any more: as a linked entry, never listed
+    return manifest
+
+
 class FilesystemCapsuleStore:
     """One directory per run under *root*; publishing is a rename."""
 
@@ -207,10 +235,15 @@ class FilesystemCapsuleStore:
         return dest
 
     def locate(self, run_id: str) -> Path:
-        """The directory of a stored capsule (filesystem only; raises like :meth:`materialize`)."""
+        """The directory of a stored capsule (filesystem only; raises like :meth:`materialize`).
+
+        In a request it is held until the request is answered.
+        """
+        from novafabric.server.run_hold import hold_run_directory  # noqa: PLC0415
+
         if not self.has_capsule(run_id):
             raise CapsuleNotStoredError(run_id)
-        return self._root / run_id
+        return hold_run_directory(self._root / run_id)
 
     def materialize(self, run_id: str) -> AbstractContextManager[Path]:
         return nullcontext(self.locate(run_id))
@@ -235,24 +268,17 @@ class FilesystemCapsuleStore:
         capsule_index.sync_index(conn, self._root)
 
     def scan_manifests(self) -> Iterator[dict[str, Any]]:
-        from novafabric.serve.capsule_loader import (  # noqa: PLC0415
-            UNREADABLE_STATUS,
-            load_manifest_for_index,
-        )
+        from novafabric.serve.capsule_loader import UNREADABLE_STATUS  # noqa: PLC0415
 
         if not self._root.exists():
             return
         for entry in sorted(self._root.iterdir(), key=lambda p: p.name, reverse=True):
             if entry.is_symlink() or not entry.is_dir():
                 continue  # a scan never lists a linked entry (novafabric._capsule_fs)
-            yaml_path = entry / "capsule.yaml"
-            if not yaml_path.exists():
+            if not (entry / "capsule.yaml").exists():
                 continue
-            try:
-                manifest = load_manifest_for_index(entry)
-            except FileNotFoundError:  # a link or a special file: listed, never read
-                manifest = {}
-            except Exception:  # noqa: BLE001 — one bad capsule must not fail the listing
+            manifest = _listed_manifest(entry)
+            if manifest is None:
                 continue
             if manifest.get("status") == UNREADABLE_STATUS:
                 # Over the read limit: named by its directory, as in the runs index.

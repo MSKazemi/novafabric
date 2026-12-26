@@ -37,6 +37,7 @@ from novafabric._safe_path import in_store_tombstones
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
+from novafabric.cli.pii_dek_rows import app as dek_rows_app
 from novafabric.cli.pii_erasure_queue import app as erasure_queue_app
 from novafabric.pii.dek import (
     KEY_TEXT_NOTICE,
@@ -66,6 +67,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(erasure_queue_app, name="erasure-queue")
+app.add_typer(dek_rows_app, name="dek-rows")
 
 
 def _find_capsule_ids_for_subject(subject_id: str, capsule_dir: Path) -> list[str] | None:
@@ -281,6 +283,13 @@ def erase_cmd(
         if result.unreadable_keys:
             err_console.print(
                 f"[yellow]⚠[/yellow] {escape(unreadable_keys_notice(result.unreadable_keys))}.",
+                highlight=False, soft_wrap=True,
+            )
+        if result.key_copies_may_remain:
+            from novafabric.pii.dek.row_copies import row_copies_notice
+
+            err_console.print(
+                f"[yellow]⚠[/yellow] {escape(row_copies_notice(result.key_copies_may_remain))}.",
                 highlight=False, soft_wrap=True,
             )
         if result.key_text_may_remain:

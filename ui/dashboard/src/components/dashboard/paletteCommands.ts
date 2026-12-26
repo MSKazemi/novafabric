@@ -5,11 +5,21 @@
  * A view with no CLI equivalent carries none; nothing is invented.
  */
 import type { NavGroup, Tab } from '../../lib/tabRegistry';
+import { notifyUrlStateChanged, writeUrlParams } from '../../lib/useUrlState';
 import type { Command } from '../ui/CommandPalette';
 
+/** The sessions view of the Runs tab, which has no tab id of its own. */
+export function openSessionsView(open: (tab: Tab) => void): void {
+  open('runs');
+  writeUrlParams({ sub: 'sessions', session: null, turn: null }, 'replace');
+  notifyUrlStateChanged();
+  // As after other journeys (#280): Tab starts in the view, not before the whole sidebar.
+  document.getElementById('main-content')?.focus({ preventScroll: true });
+}
+
 export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab) => void): Command[] {
-  return groups.flatMap((g) =>
-    g.items.map((i) => {
+  const views = groups.flatMap((g) =>
+    g.items.map((i): Command => {
       const cli = i.gate?.cli;
       return {
         id: `tab:${i.id}`,
@@ -21,4 +31,15 @@ export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab)
       };
     }),
   );
+  // After the views, which keep their order: a view inside the Runs tab.
+  const runs = views.find((c) => c.id === 'tab:runs');
+  if (!runs) return views;
+  return [...views, {
+    id: 'runs:sessions',
+    label: `${runs.label} › Sessions`,
+    group: runs.group,
+    keywords: 'sessions turns conversation nova session list show',
+    cli: 'nova session list',
+    run: () => openSessionsView(open),
+  }];
 }

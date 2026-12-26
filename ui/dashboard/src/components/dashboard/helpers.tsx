@@ -21,7 +21,7 @@ export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () =
 export function Loading() {
   // role=status + aria-live: screen readers hear that content is on its way,
   // and again when it is replaced, instead of silence.
-  return <p role="status" aria-live="polite" className="p-6 text-sm text-[var(--color-text-muted)]">Loading…</p>;
+  return <p role="status" aria-live="polite" className="p-6 text-sm text-[var(--color-state-loading)]">Loading…</p>;
 }
 
 export function SectionHeader({

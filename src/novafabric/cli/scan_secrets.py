@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._command_line import nova_command
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 
@@ -119,7 +120,7 @@ def scan_secrets_cmd(
         err_console.print(
             "[red]✗[/red] the capsule's seal does not verify "
             f"(reason: {escape(str(failed.reason))}): "
-            f"run `nova verify {escape(str(capsule_dir))}`",
+            f"run `{safe(nova_command('nova verify', capsule_dir))}`",
             soft_wrap=True,
         )
     if uncovered:

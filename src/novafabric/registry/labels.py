@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric._command_line import gap, nova_command
 from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric.capture._ulid import new_ulid
 from novafabric.registry.read_only import RowLimit, reading, stored_rows
@@ -328,12 +329,14 @@ def set_label(
         conn.execute("BEGIN IMMEDIATE")
         protection = active_protection(conn, asset_name, label)
         if protection is not None:
+            propose = nova_command(
+                "nova label propose-move", asset_name, label, options=[("--to", gap("version"))]
+            )
             raise ProtectedLabelError(
                 f"Label '{label}' on '{asset_name}' is protected (ADR-0114) — "
-                "direct 'nova label set' is refused. Propose the move with "
-                f"'nova label propose-move {asset_name} {label} --to <version>' "
-                "and have a second principal approve it with "
-                "'nova label approve-move'."
+                "direct `nova label set` is refused. Propose the move with "
+                f"`{propose}` and have a second principal approve it with "
+                "`nova label approve-move`."
             )
         target = _asset_version_row(conn, asset_name, target_version, asset_type)
         if target is None:

@@ -30,7 +30,7 @@ checked and the status is ``unverified``, never ``verified``.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -286,10 +286,14 @@ def _links(
 
 
 def _signatures(
-    entries: Sequence[DatasetVersionEntry], public_key: Ed25519PublicKey
+    entries: Sequence[DatasetVersionEntry],
+    public_key: Ed25519PublicKey,
+    check: Callable[[], None] | None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     for index, entry in enumerate(entries):
+        if check is not None:
+            check()
         if entry.sig is None:
             findings.append(
                 Finding(
@@ -316,8 +320,12 @@ def verify_chain(
     *,
     ref: str | None = None,
     public_key: Ed25519PublicKey | None = None,
+    check: Callable[[], None] | None = None,
 ) -> DatasetVersionReport:
-    """Walk *entries* (append order) and report every finding; never raises on content."""
+    """Walk *entries* (append order) and report every finding; never raises on content.
+
+    *check* is called before each signature, for a caller that has a deadline.
+    """
     findings: list[Finding] = []
     if not entries:
         findings.append(Finding(code="empty_chain", detail="the chain has no entries"))
@@ -325,7 +333,7 @@ def verify_chain(
     link_findings, superseded_by = _links(entries)
     findings.extend(link_findings)
     if public_key is not None:
-        findings.extend(_signatures(entries, public_key))
+        findings.extend(_signatures(entries, public_key, check))
 
     resolved_index: int | None = None
     if ref is not None:

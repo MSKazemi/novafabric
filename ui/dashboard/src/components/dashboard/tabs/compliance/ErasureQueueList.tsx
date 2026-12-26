@@ -1,5 +1,5 @@
 import type { ErasureRequestRow, ErasureStatus } from '../../../../lib/api';
-import NotErasedNotice, { KEY_TEXT_MAY_REMAIN, unreadableKeysText } from '../../../ui/NotErasedNotice';
+import NotErasedNotice, { KEY_TEXT_MAY_REMAIN, keyCopiesText, unreadableKeysText } from '../../../ui/NotErasedNotice';
 import PartNotice from '../../../ui/PartNotice';
 
 /** What `GET /api/compliance/erasure/status` lists when it is asked for no number of rows. */
@@ -44,6 +44,7 @@ function tone(r: ErasureRequestRow, partial: boolean): string {
 function Request({ r, partial }: { r: ErasureRequestRow; partial: boolean }) {
   const keysLeft = unreadableKeysIn(r.receipt);
   const textLeft = r.receipt?.key_text_may_remain === true;
+  const copiesLeft = Number(r.receipt?.key_copies_may_remain ?? 0);
   const facts: Array<[string, string | null]> = [
     ['Subject (SHA-256)', r.subject_sha256],
     ['Reason', r.reason],
@@ -55,7 +56,7 @@ function Request({ r, partial }: { r: ErasureRequestRow; partial: boolean }) {
   return (
     <li className="py-2 space-y-1">
       <p className="flex flex-wrap gap-x-2">
-        <strong className={`font-semibold ${tone(r, partial || keysLeft > 0 || textLeft)}`}>{r.state}</strong>{' '}
+        <strong className={`font-semibold ${tone(r, partial || keysLeft > 0 || textLeft || copiesLeft > 0)}`}>{r.state}</strong>{' '}
         <span className="break-all text-[var(--color-text)]">{r.request_id ?? 'request id not readable'}</span>
       </p>
       <p className="font-sans text-[var(--color-text)] [overflow-wrap:anywhere]">{meaning(r)}</p>
@@ -63,6 +64,7 @@ function Request({ r, partial }: { r: ErasureRequestRow; partial: boolean }) {
         <p className="font-sans text-[var(--color-status-warning)]">{unreadableKeysText(keysLeft)}</p>
       )}
       {textLeft && <p className="font-sans text-[var(--color-status-warning)]">{KEY_TEXT_MAY_REMAIN}</p>}
+      {copiesLeft > 0 && <p className="font-sans text-[var(--color-status-warning)]">{keyCopiesText(copiesLeft)}</p>}
       <dl className="text-2xs text-[var(--color-text-muted)]">
         {facts.map(([name, value]) => value !== null && (
           <div key={name}>

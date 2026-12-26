@@ -48,7 +48,7 @@ alarm that exits with the gate's code is a gate.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import Enum
 from typing import Any
 
@@ -119,6 +119,47 @@ def _validate(outcomes: Sequence[int], *, field: str) -> list[int]:
             "drift signal, not here."
         )
     return list(outcomes)
+
+
+def window_outcomes(document: Mapping[str, Any]) -> tuple[list[Any], list[Any]]:
+    """The ``baseline`` and ``window`` arrays of a window document.
+
+    Raises:
+        AlarmError: one of the two is not there or is not an array.
+    """
+    baseline, window = document.get("baseline"), document.get("window")
+    if not isinstance(baseline, list) or not isinstance(window, list):
+        raise AlarmError("Window document needs 'baseline' and 'window' arrays.")
+    return baseline, window
+
+
+def evaluate_document(
+    document: Mapping[str, Any],
+    *,
+    drift_flags: bool = False,
+    p0: float | None = None,
+    p1: float | None = None,
+) -> RegressionAlarm:
+    """:func:`evaluate` of a parsed window document.
+
+    Raises:
+        AlarmError: the document or its outcomes cannot be evaluated.
+    """
+    baseline, window = window_outcomes(document)
+    given = {name: value for name, value in (("p0", p0), ("p1", p1)) if value is not None}
+    return evaluate(
+        baseline,
+        window,
+        metric=str(document.get("metric", "task_pass")),
+        outcomes_are_drift_flags=drift_flags,
+        **given,
+    )
+
+
+def alarm_record(alarm: RegressionAlarm) -> dict[str, Any]:
+    """What ``nova assure-alarm check`` prints."""
+    # Outcomes alone say nothing about the population, so no empty key for it.
+    return alarm.model_dump(mode="json", exclude={"population"})
 
 
 def evaluate(

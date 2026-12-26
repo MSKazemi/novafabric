@@ -25,12 +25,16 @@ def _durable_storage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 def _mounts(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *points_and_types: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *points_and_types: str,
+    sources: dict[str, str] | None = None,
 ) -> None:
+    """A mount table; *sources* says which directory of its file system a mount shows."""
     table = tmp_path.with_name(tmp_path.name + "-mountinfo")
     pairs = zip(points_and_types[::2], points_and_types[1::2], strict=True)
     table.write_text("".join(
-        f"{n} 1 8:{n} / {point} rw shared:1 - {kind} src rw\n"
+        f"{n} 1 8:{n} {(sources or {}).get(point, '/')} {point} rw shared:1 - {kind} src rw\n"
         for n, (point, kind) in enumerate(pairs)
     ), encoding="utf-8")
     monkeypatch.setattr(archive, "_MOUNTS", table)
@@ -120,6 +124,81 @@ def test_storage_lost_with_the_machine_is_never_archived(
     capsule = _capsule(tmp_path)
     _mounts(monkeypatch, tmp_path, "/", "ext4", str(tmp_path), kind)
     assert archive.persist(str(capsule), str(tmp_path)) == (archive.UNKNOWN, None)
+
+
+_POD = "/var/lib/kubelet/pods/1b2c3d/volumes"
+_EMPTY_DIR = f"{_POD}/kubernetes.io~empty-dir/capsules"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _EMPTY_DIR,
+        f"{_EMPTY_DIR}/team-a",  # a subPath of it
+        "/pods/1b2c3d/volumes/kubernetes.io~empty-dir/capsules",  # kubelet on its own disk
+    ],
+)
+def test_a_kubernetes_empty_dir_on_disk_is_never_archived(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    source: str,
+) -> None:
+    capsule = _capsule(tmp_path)
+    _mounts(
+        monkeypatch, tmp_path, "/", "overlay", str(tmp_path), "ext4",
+        sources={str(tmp_path): source},
+    )
+    assert archive.persist(str(capsule), str(tmp_path)) == (archive.UNKNOWN, None)
+    assert "emptyDir" in caplog.text and "1b2c3d" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "source",
+    [f"{_POD}/kubernetes.io~csi/pvc-1/mount", "/srv/kubernetes.io~empty-dir-copies"],
+)
+def test_another_volume_on_the_same_kind_of_disk_is_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    capsule = _capsule(tmp_path)
+    _mounts(
+        monkeypatch, tmp_path, "/", "overlay", str(tmp_path), "ext4",
+        sources={str(tmp_path): source},
+    )
+    assert archive.persist(str(capsule), str(tmp_path))[0] == archive.ARCHIVED
+
+
+def test_with_a_list_only_a_listed_file_system_is_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capsule(tmp_path)
+    shared = ("nfs4", "ceph")
+    # An instance disk looks like any other ext4; only the list can leave it out.
+    assert archive.persist(str(capsule), str(tmp_path), shared) == (archive.UNKNOWN, None)
+    _mounts(monkeypatch, tmp_path, "/", "ext4", str(tmp_path), "nfs4")
+    assert archive.persist(str(capsule), str(tmp_path), shared)[0] == archive.ARCHIVED
+
+
+@pytest.mark.parametrize(
+    "kind, source", [("tmpfs", "/"), ("overlay", "/"), ("ext4", _EMPTY_DIR)]
+)
+def test_a_list_never_makes_lost_storage_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, source: str
+) -> None:
+    capsule = _capsule(tmp_path)
+    _mounts(
+        monkeypatch, tmp_path, "/", "ext4", str(tmp_path), kind,
+        sources={str(tmp_path): source},
+    )
+    assert archive.persist(str(capsule), str(tmp_path), (kind,)) == (archive.UNKNOWN, None)
+
+
+def test_with_a_list_an_unknown_file_system_is_not_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(archive, "_MOUNTS", tmp_path / "none")
+    capsule = _capsule(tmp_path)
+    assert archive.persist(str(capsule), str(tmp_path), ("nfs4",)) == (archive.UNKNOWN, None)
 
 
 def test_the_innermost_and_last_mount_decides(

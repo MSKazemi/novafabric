@@ -41,7 +41,7 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Literal
+from typing import Any, Hashable, Iterable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -226,6 +226,40 @@ def imported_human_note(count: int) -> str:
     return (
         f"{count} human score(s) were imported from another tool; nothing shows that a "
         "person gave them"
+    )
+
+
+def score_caveats(records: Iterable[tuple[str, Hashable, object, bool]]) -> list[str]:
+    """What a mean or a count over these scores does not say, one sentence each.
+
+    *records* are ``(name, subject, value, imported human)``. Only scores of one name
+    on one subject can disagree: values on different subjects measure different things.
+    The sentences name metrics and counts, never an evaluator or a value.
+    """
+    values: dict[tuple[str, Hashable], set[object]] = {}
+    imported = 0
+    for name, subject, value, imported_human in records:
+        values.setdefault((name, subject), set()).add(value)
+        imported += imported_human
+    differing: dict[str, int] = {}
+    for (name, _), found in values.items():
+        if len(found) > 1:
+            differing[name] = differing.get(name, 0) + 1
+    notes = [
+        f"scores named {name!r} differ on the same subject in {count} case(s); a mean or a "
+        "count does not say so, 'nova eval score list' shows each score"
+        for name, count in sorted(differing.items())
+    ]
+    if imported:
+        notes.append(imported_human_note(imported))
+    return notes
+
+
+def caveats_of(scores: Iterable[Score]) -> list[str]:
+    """:func:`score_caveats` of records that all count."""
+    return score_caveats(
+        (s.name, s.subject, s.value, s.imported and s.source is ScoreSource.HUMAN)
+        for s in scores
     )
 
 

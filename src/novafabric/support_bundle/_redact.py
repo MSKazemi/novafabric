@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
+from collections import deque
 from collections.abc import Callable
 from os.path import commonprefix
 from typing import Any, Final
@@ -20,6 +21,7 @@ from urllib.parse import unquote
 
 from novafabric._dsn import password_keyword_spans, url_credential_spans
 from novafabric._percent_names import decode_parameter_names
+from novafabric.capture._control_sequences import View
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
     INNER_APOSTROPHE,
@@ -95,10 +97,73 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: ``Bearer`` credential after a ``:``.
 #: v24 masks a quoted value that starts with ``;`` also when a space follows or the line was
 #: cut off, and a single-quoted one that goes on after an apostrophe (``token='ab'cd'``).
-REDACTION_RULESET_VERSION = "v24"
+#: v25 also reads a text without the characters that show nothing, in lines, key blocks,
+#: key names and records (:func:`mask_as_read`).
+#: v26 adds the names ``salt``, ``…_pass`` (and ``dbpass``, ``smtppass`` and the like),
+#: ``basic_auth`` and its like, and a bare ``pass`` or ``auth`` before ``=`` or a closing
+#: quote; and the secret path of a Microsoft Teams webhook URL. It also reads ``\\/`` as
+#: ``/``, so that a URL or a token written with escaped slashes reads as one.
+#: The same names are secret command-line flags (``--db-pass x``, ``--basic-auth u:p``).
+REDACTION_RULESET_VERSION = "v26"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
+
+#: What shows nothing, as code point ranges: the format characters (Unicode ``Cf``), the
+#: other characters that are ignored in display, and the controls that are no white space.
+_UNSEEN_RANGES: Final = (
+    (0x00, 0x08), (0x0E, 0x1A), (0x7F, 0x84), (0x86, 0x9F), (0xAD, 0xAD), (0x34F, 0x34F),
+    (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F), (0x890, 0x891),
+    (0x8E2, 0x8E2), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F),
+    (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFFB), (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+#: One class, one pass. An ESC counts too, unless it starts a terminal sequence
+#: (``ESC [`` or ``ESC ]``): the rules read those as they are.
+_UNSEEN_RE: Final = re.compile(
+    "["
+    + "".join(rf"\U{first:08x}-\U{last:08x}" for first, last in _UNSEEN_RANGES)
+    + r"]|\x1b(?![\[\]])"
+)
+_SPACES_RE: Final = re.compile(r"(\s+)")
+
+
+def without_unseen(text: str) -> str:
+    """*text* as a person reads it: without the characters that show nothing."""
+    return _UNSEEN_RE.sub("", text)
+
+
+def _as_written(masked: str, written: str) -> str:
+    """*masked*, with each word that was left alone spelled as *written* spells it.
+
+    Only unseen characters come back: without them the result is *masked*.
+    """
+    words: dict[str, deque[str]] = {}
+    for word in _SPACES_RE.split(written)[::2]:
+        words.setdefault(without_unseen(word), deque()).append(word)
+    parts = _SPACES_RE.split(masked)
+    for at in range(0, len(parts), 2):
+        if same := words.get(parts[at]):
+            parts[at] = same.popleft() if len(same) > 1 else same[0]
+    return "".join(parts)
+
+
+def mask_as_read(text: str, mask: Callable[[str], str]) -> str:
+    """*mask* over *text*, with the characters that show nothing not hiding a shape.
+
+    *mask* runs over a copy without them. What it takes out there is taken out, and every
+    word it leaves alone is shown as written. It then runs over that result as it stands,
+    because such a character can also set a path or a key apart from the word before it.
+    Twice the work of *mask* at most, and only for a text that has such a character.
+    """
+    bare = without_unseen(text)
+    if bare != text:
+        masked = mask(bare)
+        if masked != bare:
+            text = _as_written(masked, text)
+    return mask(text)
 
 #: The key-name fragments that mark a secret. v1 had the first six; v5 adds the
 #: HTTP credential carriers and two more password spellings; v9 adds ``pwd`` and
@@ -108,6 +173,14 @@ REDACTED = "[REDACTED]"
 _DENY_FRAGMENTS = (
     "token|secret|password|key|dsn|credential|authorization|bearer|cookie|passphrase|passwd|pwd|pepper"
     r"|client[_\-]?assertion(?![_\-]?type|=\[REDACTED\])"
+    # v26: these count only where they end a name, so that ``passed``, ``bypass``,
+    # ``salt_rounds``, ``auth_method`` and ``insecure_no_auth`` are not secret names.
+    r"|(?<![A-Za-z0-9])salt(?![A-Za-z0-9_.\-])"
+    r"|(?<=[_\-])pass(?![A-Za-z0-9_.\-])"
+    r"|(?:pg|db|smtp|mysql|redis|ldap|ftp|proxy|admin|root|user|mail|sql)pass(?![A-Za-z0-9_.\-])"
+    r"|(?:basic|proxy|smtp|registry|http)[_\-]?auth(?![A-Za-z0-9_.\-])"
+    # A bare one is also an ordinary word (``PASS: test_x``, ``auth: ok``).
+    r"""|(?<![A-Za-z0-9_.\-])(?:pass|auth)(?=[ \t]*=|\\*+["'])"""
 )
 
 #: Ruleset v1 — keys matching any of these fragments (case-insensitive)
@@ -438,7 +511,11 @@ _FLAG_START = _unjoined("--", r"[A-Za-z0-9_\-]")
 _SECRET_FLAG = (
     _FLAG_START
     + r"--[A-Za-z0-9_\-]{0,64}?"
-    r"(?:token|secret|password|passwd|passphrase|pwd|pepper|(?:api|access|secret)[_-]?key)"
+    r"(?:token|secret|password|passwd|passphrase|pwd|pepper|(?:api|access|secret)[_-]?key"
+    # v26, as in _DENY_FRAGMENTS; here a ``-`` stands before a bare ``--salt`` or ``--pass``.
+    r"|(?<![A-Za-z0-9])salt|(?<=[_\-])pass"
+    r"|(?:pg|db|smtp|mysql|redis|ldap|ftp|proxy|admin|root|user|mail|sql)pass"
+    r"|(?:basic|proxy|smtp|registry|http)[_\-]?auth)"
 )
 _SECRET_FLAG_RE = re.compile(_SECRET_FLAG, re.IGNORECASE)
 #: A bare value needs four characters and does not start the next flag.
@@ -480,7 +557,9 @@ _BARE_PASSWORD_RE = re.compile(
 #: the secret. The host and route stay, so the line says which service it was.
 _WEBHOOK_URL_RE = re.compile(
     r"""((?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)"""
-    r"""|discord(?:app)?\.com/api/webhooks)/)[^\s"'<>?#\[]+""",
+    r"""|discord(?:app)?\.com/api/webhooks"""
+    r"""|webhook\.office\.com/webhookb2|outlook\.office(?:365)?\.com/webhook(?:b2)?)/)"""
+    r"""[^\s"'<>?#\[]+""",
     re.IGNORECASE,
 )
 
@@ -769,19 +848,22 @@ def redact_value(value: Any) -> Any:
     if isinstance(value, dict):
         redacted: dict[Any, Any] = {}
         for key, val in value.items():
-            if isinstance(key, str) and DENY_KEY_PATTERN.search(key):
+            if isinstance(key, str) and DENY_KEY_PATTERN.search(without_unseen(key)):
                 redacted[key] = REDACTED
             else:
                 redacted[key] = redact_value(val)
         return redacted
     if isinstance(value, (list, tuple)):
-        if len(value) == 2 and isinstance(value[0], str) and DENY_KEY_PATTERN.search(value[0]):
+        name = without_unseen(value[0]) if value and isinstance(value[0], str) else ""
+        if len(value) == 2 and DENY_KEY_PATTERN.search(name):
             return [value[0], REDACTED]
         items: list[Any] = []
         after_flag = False
         for item in value:
             items.append(REDACTED if after_flag else redact_value(item))
-            after_flag = isinstance(item, str) and bool(_SECRET_FLAG_RE.fullmatch(item))
+            after_flag = isinstance(item, str) and bool(
+                _SECRET_FLAG_RE.fullmatch(without_unseen(item))
+            )
         return items
     if isinstance(value, str):
         return redact_line(value)
@@ -1056,6 +1138,36 @@ def _mask_scheme_credentials(line: str) -> str:
 
 
 def redact_line(line: str) -> str:
+    """:func:`_redact_line_as_it_stands`, also over *line* as it is read (ruleset v25)."""
+    return mask_as_read(line, _redact_line_as_it_stands)
+
+
+def _redact_line_as_it_stands(line: str) -> str:
+    """:func:`_redact_line_by_the_rules`, also with ``\\/`` read as ``/`` (ruleset v26).
+
+    JSON and PHP write a slash that way, and no rule reads ``scheme:\\/\\/`` as a URL.
+    The line is read both ways, as the capture side does
+    (:func:`~novafabric.capture._control_sequences.views`), and it keeps its spelling
+    unless the second reading finds something. Where each reading finds what the other
+    does not, only their common start and end are kept.
+    """
+    shown = _redact_line_by_the_rules(line)
+    if "\\/" not in line:
+        return shown
+    plain = View(line, slashes=True).text
+    read = _redact_line_by_the_rules(plain)
+    if read == plain:
+        return shown
+    if shown == line or View(shown, slashes=True).text == read:
+        return read
+    shown = View(shown, slashes=True).text
+    start = len(commonprefix([shown, read]))
+    most = min(len(shown), len(read)) - start  # the two ends do not overlap
+    end = min(len(commonprefix([shown[::-1], read[::-1]])), most)
+    return read[:start] + REDACTED + read[len(read) - end :]
+
+
+def _redact_line_by_the_rules(line: str) -> str:
     """Redact secrets in a free-text *line*, key-driven then value-driven.
 
     Ruleset v2 (key-driven): whenever a key containing one of the deny
@@ -1092,7 +1204,7 @@ def redact_line(line: str) -> str:
     Ruleset v22: a split ``sk-`` key, a quoted value that starts with ``;`` or ``,``, and the
     header and flag rules right after a written escape.
     """
-    line = redact_private_key_blocks(line)
+    line = _mask_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
     line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _SPLIT_KEY_RE.sub(REDACTED, line)
@@ -1111,17 +1223,6 @@ def redact_line(line: str) -> str:
     return _VALUE_SECRET_RE.sub(REDACTED, line)
 
 
-#: Characters that print as nothing and can split a name such as ``password``.
-INVISIBLE: Final[dict[int, None]] = dict.fromkeys(
-    (  # Unicode's default-ignorable code points
-        0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810),
-        *range(0x200B, 0x2010), *range(0x202A, 0x202F), *range(0x2060, 0x2070), 0x3164,
-        *range(0xFE00, 0xFE10), 0xFEFF, 0xFFA0, *range(0xFFF0, 0xFFF9),
-        *range(0x1BCA0, 0x1BCA4), *range(0x1D173, 0x1D17B), *range(0xE0000, 0xE1000),
-    )
-)
-
-
 def mask_record_text(text: str, *, cut: bool = False) -> str:
     """*text* for a record that is kept for good, such as an audit log.
 
@@ -1131,13 +1232,13 @@ def mask_record_text(text: str, *, cut: bool = False) -> str:
     :func:`~novafabric._dsn.password_keyword_spans`. A text is also read without the
     characters that print as nothing. *cut* says that *text* was cut off.
     """
-    visible = text.translate(INVISIBLE)
+    visible = without_unseen(text)
     if visible == text:
         return _mask_record_line(text, cut)
     as_written, as_read = _mask_record_line(text, cut), _mask_record_line(visible, cut)
     if as_read == visible:
         return as_written
-    if as_written == text or as_written.translate(INVISIBLE) == as_read:
+    if as_written == text or without_unseen(as_written) == as_read:
         return as_read
     return REDACTED  # each way of reading it finds something the other does not
 
@@ -1149,12 +1250,12 @@ def _mask_record_line(text: str, cut: bool) -> str:
     start and common end are kept, with one mark between: whatever either of them masks
     is not shown.
     """
-    theirs = redact_line(text)
+    theirs = _redact_line_as_it_stands(text)
     written_out = decode_parameter_names(text, _names_a_secret)  # nothing is masked yet
     spans = _record_spans(written_out, cut)
     if not spans:
         return theirs
-    ours = redact_line(_mask_spans(written_out, spans))
+    ours = _redact_line_as_it_stands(_mask_spans(written_out, spans))
     if ours == theirs:
         return theirs
     start = len(commonprefix([ours, theirs]))
@@ -1235,6 +1336,11 @@ def _flag_value_spans(text: str) -> list[tuple[int, int]]:
 
 
 def redact_private_key_blocks(text: str) -> str:
+    """:func:`_mask_key_blocks`, also over *text* as it is read (ruleset v25)."""
+    return mask_as_read(text, _mask_key_blocks)
+
+
+def _mask_key_blocks(text: str) -> str:
     """Replace the body of every PEM private-key block in *text* (ruleset v5).
 
     Works on multi-line text, so callers that redact line by line (the log

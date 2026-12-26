@@ -316,12 +316,12 @@ _EXCLUDED: dict[str, tuple[str, ...]] = {
 #: belongs in ``OUTPUT_FLAGS`` instead.
 _OTHER_PATHS = frozenset(
     """
-    --also-capsule --attestation --audit-log --baseline --bundle --bundle-dir --bundle-key --ca-bundle --candidate
+    --also-capsule --approval --attestation --audit-log --baseline --bundle --bundle-dir --bundle-key --ca-bundle --candidate
     --capsule --capsule-dir --capsule-root --capsules --capsules-dir --card --cert --chain
     --current-bundles --previous-bundles
     --check-redaction --root-pubkey --config --corpus --cost-db --crl-dir --data-dir --dataset --db
     --db-path --delegation --env --exclusions --experiments-dir --facet --facts --fields
-    --file --findings --from-capsule --from-schema --home --input --intervention-file --key
+    --file --findings --from-capsule --from-db --from-schema --home --input --intervention-file --key
     --key-path --ledger-pubkey --lineage-db --log --manifest --map --masking-config --migrated-artifact
     --pq-public-key
     --new-schema --objects --ocs-data-dir --path --pin --policy --policy-ref --population --pubkey
@@ -414,6 +414,7 @@ _UNGUARDED_STORES: dict[str, tuple[str, ...]] = {
     "a hash, not a path": ("--old-root",),
     "only read": (
         "--bundle-dir", "--data-dir", "--policy-db", "--crl-dir", "--ocs-data-dir", "--spool-dir",
+        "--from-db",
         "path", "set_path", "baseline_path", "candidate_path", "report_path", "vectors_dir",
     ),
 }

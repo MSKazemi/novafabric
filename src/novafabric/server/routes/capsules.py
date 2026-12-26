@@ -38,6 +38,7 @@ from novafabric._capsule_fs import (
     CapsuleFileTooLargeError,
     CapsuleLinkError,
     CapsuleRequiredFileError,
+    CapsuleRootChangedError,
     CapsuleSpecialFileError,
     read_required_capsule_member,
 )
@@ -45,7 +46,12 @@ from novafabric._capsule_manifest import _MAX_MANIFEST_BYTES as MAX_MANIFEST_BYT
 from novafabric._command_line import gap, nova_command
 from novafabric._decode_error import without_document
 from novafabric._paths import dashboard_audit_path
-from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_reserved_store_name
+from novafabric._safe_path import (
+    PathEscapeError,
+    UnsafePathSegmentError,
+    is_reserved_store_name,
+    safe_child,
+)
 from novafabric._utf8 import encodable
 
 # Imported eagerly, unlike the rest of this module's novafabric.eval imports:
@@ -115,6 +121,13 @@ from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_files
 from novafabric.server.resource_schemas import BulkDeleteResponse, CapsuleDeleted
 from novafabric.server.route_audit import UNAVAILABLE_CODE, UNWRITABLE, audited, note
+from novafabric.server.run_hold import (
+    RUN_CHANGED,
+    RUN_CHANGED_CODE,
+    held_for_delete,
+    hold_run_directory,
+    run_changed_error,
+)
 from novafabric.server.schemas import (
     LEGACY_CURSOR_HEADERS,
     CapsuleDetail,
@@ -313,7 +326,7 @@ async def _flag_broken_seals(request: Request, items: list[dict[str, Any]]) -> N
             ),
             "headers": LEGACY_CURSOR_HEADERS,
         },
-        **error_responses(400, 401, 403, 422),
+        **error_responses(400, 401, 403, 409, 422),
     },
 )
 async def list_capsules(
@@ -605,6 +618,8 @@ def _index_and_meter(
     """
     import uuid as _uuid
 
+    if dest is not None:  # read again below, by name
+        hold_run_directory(dest)
     _raw_tenant_id = getattr(_auth, "tenant_id", None)
     if _raw_tenant_id is not None:
         try:
@@ -801,6 +816,8 @@ def _delete_one(
     """The work of :func:`delete_capsule`."""
     if not capsule_delete.is_valid_run_id(run_id):
         raise BadRequestError("invalid run_id")
+    with _refusing(run_id):
+        safe_child(capsule_dir, run_id, field="run_id")  # as the reads: no linked entry
     from novafabric.serve import audit
 
     with _nothing_deleted_yet(run_id):
@@ -831,9 +848,24 @@ def _delete_one(
         if not capsule_is_there(capsule_dir / run_id, run_id):
             raise NotFoundError(f"Capsule '{run_id}' not found.")
         try:
-            capsule_delete.check_deletable(
-                capsule_dir, run_id, locations=get_hold_locations(request)
+            with held_for_delete(capsule_dir / run_id) as identity:
+                capsule_delete.check_deletable(
+                    capsule_dir, run_id, locations=get_hold_locations(request)
+                )
+                graph = graph_entry(capsule_dir / run_id)  # before the delete moves it
+        except CapsuleRootChangedError as exc:
+            logger.warning("delete of %r refused: %s", run_id, exc)
+            _audit_append(
+                action="capsule_delete_refused",
+                args={"run_id": run_id, "code": RUN_CHANGED_CODE},
+                cli_equivalent=nova_command(
+                    "nova capsule delete", run_id, options=[("--registry", "default")]
+                ),
+                actor_token_fp=auth.subject,
+                result="refused",
+                error=str(exc),
             )
+            raise run_changed_error() from exc
         except capsule_delete.DeleteBlockedError as exc:
             _audit_append(
                 action="capsule_delete_refused",
@@ -857,7 +889,6 @@ def _delete_one(
             raise ConflictError(message, code=exc.code, details=details)
 
     store, tenant_id = _index_store(auth)
-    graph = graph_entry(capsule_dir / run_id)  # before the delete moves it
     kept: list[str] = []  # local stores that keep rows of the run
     external = _external_stores(auth, tenant_id, get_hold_locations(request))
     with _nothing_deleted_yet(run_id):
@@ -871,6 +902,7 @@ def _delete_one(
                 left=kept, external=external,
             ),
             audit_path=dashboard_audit_path(),
+            identity=identity,
         )
     except capsule_delete.DeleteFailedError as exc:
         try:
@@ -886,6 +918,8 @@ def _delete_one(
             )
         except OSError as lost:  # often what made the delete fail: a full volume
             logger.error("delete of %r failed and is not in the audit log: %s", run_id, lost)
+        if exc.code == RUN_CHANGED_CODE:
+            raise run_changed_error() from exc
         refused = StorageWriteError.of_delete(exc)
         if refused is not None:
             logger.warning("delete of %r refused, no room or no write access: %s", run_id, exc)
@@ -988,9 +1022,14 @@ def _deletable_now(
                 continue
             if capsule_delete.inconsistent_tombstones(capsule_dir, run_id):
                 continue  # its delete is refused
-            capsule_delete.check_deletable(capsule_dir, run_id, locations=locations)
-            ready[run_id] = graph_entry(capsule_dir / run_id)
-        except (OSError, CapsuleStoreError, capsule_delete.DeleteBlockedError):
+            with held_for_delete(capsule_dir / run_id):
+                capsule_delete.check_deletable(capsule_dir, run_id, locations=locations)
+                entry = graph_entry(capsule_dir / run_id)
+            ready[run_id] = entry
+        except (
+            OSError, CapsuleStoreError, CapsuleRootChangedError,
+            capsule_delete.DeleteBlockedError,
+        ):
             continue
     return ready
 
@@ -1121,6 +1160,7 @@ def _bulk_delete(
                 counts["invalid_id"] += 1
                 continue
             try:
+                safe_child(capsule_dir, run_id, field="run_id")  # no linked entry
                 if not capsule_is_there(capsule_dir / run_id, run_id):
                     stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
                     if stranded:
@@ -1141,9 +1181,28 @@ def _bulk_delete(
                 ):
                     found = capsule_is_there(capsule_dir / run_id, run_id)
                     if found:
-                        capsule_delete.check_deletable(
-                            capsule_dir, run_id, locations=locations
-                        )
+                        with held_for_delete(capsule_dir / run_id) as identity:
+                            capsule_delete.check_deletable(
+                                capsule_dir, run_id, locations=locations
+                            )
+                            if not body.dry_run:
+                                # Not in the batch purge (put back above): on its own.
+                                graph = ready.get(run_id) or graph_entry(capsule_dir / run_id)
+            except (UnsafePathSegmentError, PathEscapeError) as exc:
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "bad_request",
+                    "message": path_refusal(exc, field="run_id"),
+                })
+                counts["errors"] += 1
+                continue
+            except CapsuleRootChangedError as exc:
+                logger.warning("delete of %r refused: %s", run_id, exc)
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": RUN_CHANGED_CODE,
+                    "message": RUN_CHANGED,
+                })
+                counts["errors"] += 1
+                continue
             except CapsuleUnreadableError as exc:
                 results.append({
                     "run_id": run_id, "outcome": "error", "code": "capsule_file_unusable",
@@ -1176,6 +1235,13 @@ def _bulk_delete(
                     {"run_id": run_id, "code": exc.code, "details": exc.details}
                 )
                 continue
+            except Exception as exc:  # noqa: BLE001 — per-item report; nothing was deleted
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "delete_failed",
+                    "message": client_error_text(exc, where=f"deleting capsule {run_id!r}"),
+                })
+                counts["errors"] += 1
+                continue
             if not found:
                 results.append({"run_id": run_id, "outcome": "not_found"})
                 counts["not_found"] += 1
@@ -1194,8 +1260,6 @@ def _bulk_delete(
                 counts["errors"] += 1
                 continue
             try:
-                # Not in the batch purge (put back above): purge it on its own.
-                graph = ready.get(run_id) or graph_entry(capsule_dir / run_id)
                 rows_left: list[str] = []
                 outcome = capsule_delete.execute_delete(
                     capsule_dir, run_id, conn,
@@ -1205,6 +1269,7 @@ def _bulk_delete(
                     ),
                     known=known,
                     audit_path=dashboard_audit_path(),
+                    identity=identity,
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")
@@ -1212,6 +1277,8 @@ def _bulk_delete(
                 refused = StorageWriteError.of_delete(exc)
                 if refused is not None:
                     code, message = refused.code, str(refused)
+                if code == RUN_CHANGED_CODE:
+                    message = RUN_CHANGED
                 results.append({
                     "run_id": run_id, "outcome": "error", "code": code, "message": message,
                 })

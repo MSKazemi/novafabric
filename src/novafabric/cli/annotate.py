@@ -42,6 +42,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._command_line import gap, nova_command
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_directory
@@ -396,10 +397,10 @@ def annotate_next(
         return
     console.print(f"[green]Claimed[/green] by {safe(identity)}:")
     _print_item(item)
-    console.print(
-        f"  Grade it with [bold]nova annotate submit {safe(item.item_id)} "
-        f"--score <criterion>=<value>[/bold]"
+    grade = nova_command(
+        "nova annotate submit", item.item_id, options=[("--score", "<criterion>=<value>")]
     )
+    console.print(f"  Grade it with [bold]{safe(grade)}[/bold]", soft_wrap=True)
 
 
 @annotate_app.command("submit")
@@ -463,9 +464,12 @@ def annotate_submit(
             f"  {safe(s.name)} = {safe(repr(s.value))}  (score_id={safe(s.score_id)})"
         )
     if item.state is ItemState.CHECKER_PENDING:
+        confirm = nova_command(
+            "nova annotate confirm", item.item_id, options=[("--as", gap("checker"))]
+        )
         console.print(
-            f"  Awaiting checker — run [bold]nova annotate confirm {safe(item.item_id)} "
-            f"--as <checker>[/bold] as a different identity."
+            f"  Awaiting checker — run [bold]{safe(confirm)}[/bold] as a different identity.",
+            soft_wrap=True,
         )
     else:
         console.print(f"  Item {safe(item.item_id)} completed.")

@@ -6,6 +6,7 @@ about the values of the request is still answered as it is; these are the others
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from novafabric.serve.safe_errors import client_error_text
@@ -63,3 +64,16 @@ def path_refusal(exc: Exception, *, field: str) -> str:
             "and stays inside its directory"
         ),
     )
+
+
+def spec_refusal(exc: Exception, tmp_path: Path) -> str:
+    """The validator's sentence about a submitted spec, without the server's temporary file.
+
+    A file that cannot be read back is a failure of this server: the operating system's
+    text goes to the log only.
+    """
+    if isinstance(exc.__cause__, OSError):
+        return client_error_text(
+            exc, where="reading the submitted spec", message="spec_yaml could not be read"
+        )
+    return str(exc).replace(str(tmp_path), "spec_yaml").replace(tmp_path.name, "spec_yaml")

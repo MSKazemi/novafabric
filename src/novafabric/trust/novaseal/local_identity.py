@@ -27,7 +27,6 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
-import shlex
 import shutil
 import stat
 from dataclasses import dataclass
@@ -39,6 +38,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from novafabric._command_line import gap, nova_command
 from novafabric._safe_path import atomic_write_bytes, fsync_dir
 
 #: Subject ``O=`` attribute carried by every certificate ``nova seal init`` issues.
@@ -647,12 +647,18 @@ def _tighten_key_mode(path: Path) -> None:
 
 
 def _write_config(paths: LocalIdentityPaths, *, merkle_db: Optional[str] = None) -> None:
+    pinned = nova_command(
+        "nova verify",
+        gap("capsule"),
+        options=[("--ca-bundle", paths.ca_cert)],
+        options_first=True,
+    )
     text = (
         f"{MANAGED_MARKER}\n"
         "# Local sealing identity (ADR-0301). SELF-ASSERTED: a seal made with this key\n"
         "# proves the holder of the key signed; it does not identify a person or an\n"
         "# organisation. Rotate with `nova seal init --force`. Pin the local CA with\n"
-        f"#   nova verify --ca-bundle {shlex.quote(str(paths.ca_cert))} <capsule>\n"
+        f"#   {pinned}\n"
         "# No tsa_url: sealing makes no network call (ADR-0292).\n"
         "profile: local\n"
         # json.dumps: a YAML double-quoted scalar, safe for any path or DSN. A

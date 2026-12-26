@@ -139,11 +139,12 @@ def _unreadable_values(run_id: str, capsule_path: object) -> tuple[Any, ...]:
 def manifest_run_id(manifest: dict[str, Any], directory_name: str) -> str | None:
     """The run_id *manifest* names, as text, else *directory_name*.
 
-    ``None`` when what it names cannot be text of the index: bytes, a surrogate
+    ``None`` when what it names cannot be text of the index: a list or mapping (its
+    printed form is an id nothing else knows the run by), bytes, a surrogate
     (replaced, the id would name no directory), or a number too long for ``str()``.
     """
     named = manifest.get("run_id", directory_name)
-    if isinstance(named, bytes):
+    if isinstance(named, bytes | dict | list | tuple | set):
         return None
     try:
         text = str(named)
@@ -448,6 +449,15 @@ def index_runs(
 
     inserted = 0
     conflicts = 0
+
+    def forget_content(run_id: str) -> None:
+        try:
+            delete_run(conn, run_id)
+        except Exception as exc:  # noqa: BLE001 — fail-open, like the index itself
+            logger.warning(
+                "runs index: could not clear content index rows of run %s: %s", run_id, exc
+            )
+
     def index_one(d: Path) -> None:
         nonlocal inserted, conflicts
         manifest_file = os.path.join(d, "capsule.yaml")
@@ -577,6 +587,13 @@ def index_runs(
             return
         owners[run_id] = str(here)
         inserted += 1
+        if named is None:
+            # An earlier release listed some of these under the printed value, and
+            # that row would stay: its capsule is still there, so no prune takes it.
+            for old in [r for r, p in owners.items() if p == str(here) and r != run_id]:
+                conn.execute("DELETE FROM runs_cache WHERE run_id = ?", (old,))
+                del owners[old]
+                forget_content(old)
         # ADR-0204 (experimental): content-index the redacted capsule text.
         # Fail-open — never blocks runs_cache population.
         if moved:
@@ -584,14 +601,7 @@ def index_runs(
             # maybe_index_capsule skips a run whose index state is current, so
             # without this the run's search results would stay the old capsule's
             # text under the new holder's row.
-            try:
-                delete_run(conn, run_id)
-            except Exception as exc:  # noqa: BLE001 — fail-open, like the index itself
-                logger.warning(
-                    "runs index: could not clear content index rows of run %s: %s",
-                    run_id,
-                    exc,
-                )
+            forget_content(run_id)
         if index_content:
             maybe_index_capsule(conn, d, run_id)
 

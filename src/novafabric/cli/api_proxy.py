@@ -33,7 +33,8 @@ import typer
 from rich.console import Console
 
 from novafabric.capture.workload_health import ProxyAccounts
-from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import bind_host_problem, require_local_path
 from novafabric.cli._proxy_capsule import (
     is_active_capsule,
     parse_span_id,
@@ -56,6 +57,9 @@ def _parse_listen(spec: str) -> tuple[str, int]:
     host, _, port_str = spec.rpartition(":")
     if not host:
         host = "127.0.0.1"
+    # Not an OSError when the listener is opened: a traceback, and an empty capsule.
+    if (problem := bind_host_problem(host)) is not None:
+        raise typer.BadParameter(problem, param_hint="'--listen'")
     try:
         port = int(port_str)
     except ValueError as exc:
@@ -182,13 +186,13 @@ def api_proxy_cmd(
 
     if auto_allocated:
         _console.print(
-            f"[dim]Allocated capsule: {cap_dir}[/dim]"
+            f"[dim]Allocated capsule: {safe(cap_dir)}[/dim]"
         )
     _console.print(
         f"[green]nova api-proxy[/green] listening on "
-        f"[bold]http://{host}:{port}[/bold] → {redacted_url(upstream_url)}"
+        f"[bold]http://{safe(host)}:{safe(port)}[/bold] → {safe(redacted_url(upstream_url))}"
     )
-    _console.print(f"[dim]Recording to: {cap_dir}[/dim]")
+    _console.print(f"[dim]Recording to: {safe(cap_dir)}[/dim]")
 
     proxy = ApiProxy(
         listen_host=host,

@@ -91,10 +91,14 @@ and holds the entry: keep it.
 | `version_state` | `same` | The version still has the same creation time, source run and logged model |
 | | `changed` | One of them differs: the model was deleted and made again |
 | | `not_found` | The registry says there is no such version |
-| | `unreadable` | No usable answer, no creation time, or neither a source run nor a logged model to compare; nothing is known |
+| | `unreadable` | Another registry than the recorded one (not asked), an address that names no single registry, no usable answer, no creation time, or neither a source run nor a logged model to compare; nothing is known |
 | `alias_state` | `same`, `moved` | The alias names this version, or the one in `alias_version` |
-| | `unreadable` | The alias was removed, or no usable answer |
+| | `unreadable` | The alias was removed, no usable answer, or the registry cannot be told apart as above |
 | | `not_used` | The model was not read through an alias |
+
+`same` needs an `http` or `https` address, written as when the model was read. For a database
+(`sqlite:`), `databricks` or a local path only the kind of registry is recorded, so a copy could not
+be told from the original: `same` is never answered there. A difference is still reported.
 
 ## Signing a statement
 
@@ -130,8 +134,11 @@ predicate = verify_model_version_attestation(
 
 The statement holds the same registry fields as above, the capsule run id and seal status, the time
 of the read, `weightsDigestVerified: false` and its own list of limits. Verification fails if the
-signature does not match your key or the capsule digest has changed. Nothing is signed for a version
-whose state is not `READY`, or for a `client` that does not say which registry it reads. As for the
+signature does not match your key, the capsule digest has changed, or the statement is not one that
+`attest_model_version` would make, for example one that calls the weights verified. It does not check
+*which* registry was read: compare `predicate["registry"]` with the one you expect. Nothing is signed
+for a version whose state is not `READY`, or for a `client` that does not say which registry it reads.
+As for the
 [back-link](mlflow.md#linking-a-run), `scores.jsonl` and `comments.jsonl` are not part of the digest.
 
 ## Limits

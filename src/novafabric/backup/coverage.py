@@ -468,6 +468,7 @@ def collect_extended_components(
     )
     out.append(_report_legacy_holds(home))
     out.extend(_report_unarchived_stores(home))
+    out.extend(_report_dek_row_backups(home))
     out.extend(_report_moved_stores(home))
 
     return out
@@ -695,6 +696,25 @@ def _report_unarchived_stores(home: Path) -> list[CollectedComponent]:
                     "not bring them back, so back them up yourself"
                 ),
             ),
+        )
+    ]
+
+
+def _report_dek_row_backups(home: Path) -> list[CollectedComponent]:
+    """Say that the copies of key rows are left out on purpose; none if there is none.
+
+    They hold keys that were repaired or removed (ADR-0417), so a set must not carry them on.
+    """
+    if not _is_or_holds_file(home / "dek-row-backups"):
+        return []
+    detail = (
+        f"NOT in this set, on purpose: {home / 'dek-row-backups'} holds keys of rows that were "
+        "repaired or removed; delete those copies when you no longer need them"
+    )
+    return [
+        CollectedComponent(
+            members=[],
+            coverage=CoverageEntry(component="dek-row-backups", status="excluded", detail=detail),
         )
     ]
 

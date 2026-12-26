@@ -21,7 +21,7 @@ import type { RunSort, StatusFilter } from './types';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
-import SavedViewDetails from './SavedViewDetails';
+import SavedViewDetails, { idWithheld } from './SavedViewDetails';
 
 /** The shape the pre-D4 local views stored (E2). */
 export interface LocalRunsView {
@@ -146,6 +146,9 @@ export default function RunsSavedViewsBar({
       reload();
     } catch (e) {
       setMessage({ tone: 'error', text: (e as Error).message });
+      // The list is out of date: the view is gone, or the server restarted and a
+      // stand-in id changed with it.
+      if ((e as { status?: unknown }).status === 404) reload();
     }
   };
 
@@ -165,7 +168,7 @@ export default function RunsSavedViewsBar({
               onClick={() => applyServer(v)}
               disabled={!v.dashboard}
               title={v.dashboard
-                ? `Apply nova view "${v.view_id}" — ${v.cli_equivalent}`
+                ? (idWithheld(v) ? `Apply saved view "${v.name}"` : `Apply nova view "${v.view_id}" — ${v.cli_equivalent}`)
                 : (v.dashboard_unavailable_reason ?? 'not expressible in the Runs view')}
               className="min-h-6 px-2 py-0.5 font-mono text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] disabled:opacity-40 disabled:cursor-not-allowed"
             >{v.name}</button>
@@ -175,13 +178,13 @@ export default function RunsSavedViewsBar({
               aria-expanded={shownId === v.view_id}
               aria-controls={shownId === v.view_id ? detailsId : undefined}
               aria-label={`Show view ${v.name}`}
-              title={`What nova view "${v.view_id}" stores (nova view show)`}
+              title={idWithheld(v) ? `What view "${v.name}" stores` : `What nova view "${v.view_id}" stores (nova view show)`}
               className={`${pillControl} font-mono text-[var(--color-text-faint)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)]`}
             >{shownId === v.view_id ? '▾' : '▸'}</button>
             <button
               type="button"
               onClick={() => removeServer(v)}
-              title={`Delete nova view "${v.view_id}" (nova view rm)`}
+              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete nova view "${v.view_id}" (nova view rm)`}
               aria-label={`Delete view ${v.name}`}
               className={`${pillControl} text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)]`}
             >×</button>

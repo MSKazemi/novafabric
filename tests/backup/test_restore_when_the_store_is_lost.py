@@ -390,3 +390,33 @@ def test_an_older_rebuilt_database_is_moved_aside(
     assert (Path(result.moved_aside) / old.name).read_bytes() == b"an older file"
     assert result.ok is not lost
     assert old.exists() is not lost
+
+
+def test_a_full_disk_during_a_manifest_restore_is_a_report(
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_: object, **__: object) -> int:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("novafabric.backup.restore_manifest._extract_members", full)
+
+    result = restore_backup(archive, home=tmp_path / "restored", adapter=store)
+
+    assert not result.ok
+    said = " ".join(s.detail for s in result.steps if not s.ok)
+    assert "No space left on device" in said and "Do not use" in said, said
+
+
+def test_a_manifest_restore_with_a_log_that_cannot_be_read_fails_after_the_files(
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path
+) -> None:
+    """Not refused up front, as the documentation says of a manifest-only set."""
+    log = tmp_path / "not-a-file"
+    log.mkdir()
+    target = tmp_path / "restored"
+
+    result = restore_backup(archive, home=target, adapter=store, decision_log_path=log)
+
+    assert not result.ok
+    assert (target / "registry.db").exists()
+    assert not next(s for s in result.steps if s.name == "crypto-shred-replay").ok

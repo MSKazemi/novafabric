@@ -9,6 +9,7 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { gotoDashboard, mockApi, nav } from './fixtures/dashboard';
+import { expectStateColour, expectTokensUnread } from './fixtures/look';
 
 const RUN = 'run-001';
 const capsule = {
@@ -88,3 +89,19 @@ test('the sidebar helper stays unambiguous when the Investigation context nav is
   await expect(nav(page)).toHaveCount(1);
   await expect(nav(page)).toBeVisible();
 });
+
+for (const colorScheme of ['dark', 'light'] as const) {
+  test(`Integrity takes its colours from the state tokens and looks as before, ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await mockApi(page, {
+      [`/api/runs/${RUN}`]: { body: capsule },
+      [`/api/runs/${RUN}/verify`]: { body: SELF_ASSERTED },
+    });
+    await gotoDashboard(page, `tab=runs&run=${RUN}&view=integrity`);
+    await page.getByRole('button', { name: 'Verify seal' }).click();
+    const status = (name: string) => page.getByRole('article', { name }).locator('[id$="-status"]');
+    await expectStateColour(status('Signature (DSSE ECDSA P-256)'), '--color-state-proven', '--color-status-success');
+    await expectStateColour(status('Signer identity (CA trust anchor)'), '--color-state-not-verified', '--color-status-pending');
+    await expectTokensUnread(page);
+  });
+}

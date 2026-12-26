@@ -34,7 +34,7 @@ import sqlite3
 import time
 import zipfile
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -72,6 +72,8 @@ from novafabric.retention.external import (
     postgres_lineage_dsns,
     postgres_registry_selected,
 )
+from novafabric.retention.models import SweepItem
+from novafabric.retention.sweep import scan_capsules
 from novafabric.server import capsule_index
 
 log = logging.getLogger(__name__)
@@ -116,6 +118,9 @@ class GraphEntry:
     #: False when the manifest does not say which run it has, so *run_id* is only the
     #: directory name and rows may be stored under another id.
     run_id_known: bool = True
+    #: The capsule as a binding matches it, for a purge that runs after it is gone;
+    #: None when it could not be read.
+    facts: SweepItem | None = field(default=None, compare=False)
 
 
 def _states_run_id(capsule_path: Path, run_id: str) -> bool:
@@ -149,7 +154,23 @@ def graph_entry(capsule_path: Path) -> GraphEntry:
     except YamlLimitError:  # ingest refuses such a manifest too
         run_id = None
     run_id = run_id or capsule_path.name
-    return GraphEntry(capsule_path, resolved, run_id, _states_run_id(capsule_path, run_id))
+    return GraphEntry(
+        capsule_path,
+        resolved,
+        run_id,
+        _states_run_id(capsule_path, run_id),
+        _matched_item(capsule_path),
+    )
+
+
+def _matched_item(capsule_path: Path) -> SweepItem | None:
+    """The capsule at *capsule_path* as a sweep reads it, or None."""
+    try:
+        found = scan_capsules(capsule_path.parent, only=[capsule_path.name])
+    except Exception as exc:  # noqa: BLE001 — unknown: a binding hold then keeps the rows
+        log.warning("capsule %s cannot be read (%s)", capsule_path.name, type(exc).__name__)
+        return None
+    return None if found.unreadable or not found.items else found.items[0]
 
 
 def _spool_holds_events(directory: Path) -> bool:
@@ -816,7 +837,7 @@ def drop_derived_rows(
             external.look_up(run_id, ids)
         # One id only: the directory name, which the manifest does not contradict.
         if external is not None and has_external and not kept and len(ids) == 1:
-            external.add(run_id, graph.capsule_path, run_id_known=not unsure)
+            external.add(run_id, graph.capsule_path, run_id_known=not unsure, facts=graph.facts)
     finally:
         for conn in opened.values():
             conn.close()  # discards whatever was not committed

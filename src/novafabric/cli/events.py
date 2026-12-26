@@ -16,7 +16,7 @@ from typing import Any
 import typer
 
 from novafabric._oneline import printable
-from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._path_arg import require_local_path, require_text
 from novafabric.events.emitter import ENV_LOG, build_emitter_from_env
 from novafabric.events.model import EventType, LifecycleEvent, Subject, SubjectKind
 
@@ -117,6 +117,8 @@ def events_tail_cmd(
       NOVA_EVENTS_LOG=~/.novafabric/events.jsonl nova events tail
       nova events tail --log ./events.jsonl --type capsule.created --json
     """
+    # "" filtered nothing, so an unset variable matched every event.
+    require_text(type_, "--type")
     path = _resolve_log_path(log)
     require_local_path(path, "--log" if log is not None else ENV_LOG)
     if not path.exists():

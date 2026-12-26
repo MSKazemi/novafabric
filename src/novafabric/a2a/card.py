@@ -309,6 +309,20 @@ def verify_facet(facet: A2ACardFacet, verifier: CardVerifier | None = None) -> C
     )
 
 
+def verification_of_document(document: Mapping[str, Any]) -> CardVerification:
+    """:func:`verify_facet` of a parsed facet document, or of a capsule carrying one.
+
+    Raises:
+        ValueError: the document holds no usable facet (:class:`A2ACardError` among them).
+        NestingTooDeepError: the card is nested past the limit.
+    """
+    facet = facet_from_capsule(dict(document))
+    if facet is None:
+        facet = A2ACardFacet.model_validate(document)
+    check_nesting(facet.card)
+    return verify_facet(facet)
+
+
 # ── Portable export ───────────────────────────────────────────────────────
 
 

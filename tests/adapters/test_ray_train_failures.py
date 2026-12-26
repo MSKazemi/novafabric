@@ -166,6 +166,24 @@ def test_halves_of_two_attempts_do_not_make_a_whole_run(
     assert report.repeated_ranks == [0, 1] and len(report.not_successful) == 1
 
 
+def test_a_lost_worker_cannot_be_seen_so_the_report_says_lower_bound(
+    worker: Callable[..., None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A limit, not a goal: nothing of the first execution is left, so it cannot be named."""
+    begin = ray_train.begin_capture
+
+    def broken(**_kwargs: Any) -> None:
+        raise OSError("no store")
+
+    monkeypatch.setattr(ray_train, "begin_capture", broken)
+    with pytest.raises(RuntimeError):
+        worker(0, _raise(RuntimeError("boom")), size=1)
+    monkeypatch.setattr(ray_train, "begin_capture", begin)
+    worker(0, size=1)  # the restart
+    report = _report(tmp_path / "store", 1)
+    assert (report.completeness, report.attempts_observed) == ("complete", "lower_bound")
+
+
 @pytest.mark.parametrize("other", [{"name": "another"}, {"size": 3}])
 def test_workers_of_two_runs_are_not_one(
     worker: Callable[..., None], tmp_path: Path, other: dict[str, Any]

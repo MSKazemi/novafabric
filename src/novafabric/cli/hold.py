@@ -4,10 +4,14 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric import _paths
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
+from novafabric.retention.binding_holds import DeclaredBindingHolds, declared_binding_holds
 from novafabric.retention.holds import (
+    HoldLocations,
     HoldNotFoundError,
+    HoldRecord,
     InvalidRegistryNameError,
     active_holds,
     place_hold,
@@ -74,6 +78,10 @@ def hold_list(
     pre-unification location. An unreadable ledger line is listed as an active
     `__corrupt__:<registry>` hold (fail closed).
 
+    The registry's retention bindings with `legal_hold: true` are listed in their
+    own section (experimental). A retention policy that cannot be read is reported
+    as unknown.
+
     Scope: single registry.
 
     \b
@@ -85,9 +93,19 @@ def hold_list(
     except InvalidRegistryNameError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
+    declared = declared_binding_holds(
+        registry=registry, extra_roots=HoldLocations(_paths.default_capsule_dir())
+    )
     if not holds:
-        console.print("No active holds.")
-        return
+        # "No active holds." only when no binding holds and none may.
+        kind = "registry " if declared.holds or declared.unknown else ""
+        console.print(f"No active {escape(kind)}holds.")
+    else:
+        _print_registry_holds(holds)
+    _print_binding_holds(declared)
+
+
+def _print_registry_holds(holds: list[HoldRecord]) -> None:
     table = Table("Hold ID", "Reason", "Duration", "Created")
     for h in holds:
         duration = f"{h.duration_days}d" if h.duration_days is not None else "indefinite"
@@ -98,6 +116,34 @@ def hold_list(
             escape(h.hold_id), escape(h.reason), duration, escape(h.created_at[:19])
         )
     console.print(table)
+
+
+def _print_binding_holds(declared: DeclaredBindingHolds) -> None:
+    # Policy text and paths: escaped, and not wrapped so that a path can be copied.
+    if declared.holds:
+        console.print("\nRetention binding holds (`legal_hold: true` in a retention policy):")
+        for hold in {(h.hold_id, h.policy): h for h in declared.holds}.values():
+            console.print(
+                f"  {escape(hold.hold_id)}  declared in {escape(hold.policy)}",
+                soft_wrap=True,
+                highlight=False,
+            )
+        console.print(
+            "Each holds the capsules that its `match` selects (`nova retention explain` says "
+            "whether one holds a run). `nova hold release` does not release it: set "
+            "`enabled: false` on the binding.",
+            soft_wrap=True,
+            highlight=False,
+        )
+    for unknown in declared.unknown:
+        binding = "" if unknown.binding_id is None else f", binding '{unknown.binding_id}'"
+        console.print(
+            f"[yellow]Binding holds unknown[/yellow] (registry "
+            f"'{escape(unknown.registry)}'{escape(binding)}): {escape(unknown.policy)}: "
+            f"{escape(unknown.problem)}. Deletion is refused until it is repaired.",
+            soft_wrap=True,
+            highlight=False,
+        )
 
 
 @app.command("release")

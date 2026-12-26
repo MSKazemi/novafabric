@@ -33,7 +33,12 @@ def _dashboard_table() -> dict[str, dict[str, Any]]:
 
 
 #: Parameters the console's form has no field for: the API takes them.
-API_ONLY = {"nova eval card verify": {"trusted_key"}, "nova memory trace": {"also"}}
+API_ONLY = {
+    "nova eval card verify": {"trusted_key"},
+    "nova memory trace": {"also"},
+    # The command takes these as key files.
+    "nova ledger verify": {"public_key", "root_public_key"},
+}
 
 
 def _server_table() -> dict[str, dict[str, Any]]:
@@ -126,7 +131,12 @@ def test_another_slug_or_parameter_name_is_reported() -> None:
 
 
 #: Commands that print that JSON with no switch.
-PRINTS_JSON = {"nova trend", "nova eval card show", "nova eval score config get"}
+PRINTS_JSON = {
+    "nova trend",
+    "nova eval card show",
+    "nova eval score config get",
+    "nova kg query",
+}
 
 
 def test_each_entry_names_the_switch_that_makes_the_terminal_print_the_same() -> None:

@@ -97,15 +97,33 @@ fail and leave an `ARCHIVED` capsule, or succeed and leave `UNKNOWN` evidence.
 - **At capture**, `ARCHIVED` means every file and directory of the capsule was
   flushed to storage without an error and then read back to the digest, and that
   `capsule_root` is not on `tmpfs`, `ramfs` or `overlay` (memory, or a container's
-  own writable layer).
+  own writable layer) or on a Kubernetes `emptyDir`.
 - **At the check**, it stays `ARCHIVED` only if the capsule the checking worker
   reads still has that digest.
 - **Everything else is `UNKNOWN`:** no reference (for example a killed worker),
   no capsule, `nova` ended by a signal, a storage error, a partial or changed
   capsule.
-- **Not detected:** other storage that goes away with the worker, such as a
-  Kubernetes `emptyDir` on disk or a cloud instance disk, and any of this on a
+- **Not detected:** other storage that goes away with the worker, such as a cloud
+  instance disk, a `hostPath` or a generic ephemeral volume, and any of this on a
   worker that is not Linux.
+
+An `emptyDir` is recognised by the kubelet's directory name in `/proc/self/mountinfo`.
+That was checked with made mount tables and a bind mount of a directory of that name,
+not in a Kubernetes cluster. A sandboxed runtime such as Kata Containers or gVisor may
+not show that name.
+
+An instance disk looks like any other disk from inside. To require shared storage,
+list the file system types that you accept, spelled as
+`findmnt -no FSTYPE -T /mnt/capsules` prints them on the worker:
+
+```python
+NovaCaptureOperator(..., capsule_root="/mnt/capsules", archive_file_systems=["nfs4", "ceph"])
+```
+
+Then a capsule on any other type, or where the type cannot be read, is `UNKNOWN`.
+The list does not fail the task and does not make a volatile type or an `emptyDir`
+count. A block-device volume, such as a cloud persistent disk, has the same type as
+an instance disk (for example `ext4`), so a list cannot tell them apart.
 
 With `require_archived=True`, `NovaVerifyOperator` also fails on `UNKNOWN`. The
 default is `False`, and then a `VALID` capsule passes whatever its archive state.

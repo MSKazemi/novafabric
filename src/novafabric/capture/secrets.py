@@ -26,6 +26,7 @@ from novafabric.capture._control_sequences import (
     has_sequence,
     sequence_limit,
     strip_sequences,
+    views,
 )
 from novafabric.capture._shell_words import (
     BACKTICKS,
@@ -114,7 +115,12 @@ PACK_NAME = "gitleaks-core-v0"
 #        after `-` or `:` (`password_<hex>-<secret>`), as a flattened key name is written.
 #        `aws-secret-access-key` reads the value of a pair that names it:
 #        `{"name": "AWS_SECRET_ACCESS_KEY", "value": …}`.
-PACK_VERSION = "0.15.4"
+# 0.15.5: no new rule; `password-field` and `named-secret-value` go on over a character of a
+#        value written as `\\uXXXX` (`\\u00e9`) or `\\/`, and `named-secret-value` over one
+#        that is not ASCII as it stands. `\\u0026` is `&`: the value under a password key goes
+#        over it, and a value after a name ends there, as at a plain `&`. The URL rules and
+#        `bearer-token` also read `\\/` as `/`.
+PACK_VERSION = "0.15.5"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -532,6 +538,26 @@ _LONG_WEB_PASSWORD = (
 # A quoted name (`"password": "x"`) is no match: in a stored JSON line it is a key, whose
 # value a structure redacted string by string would keep, and digests are taken over both.
 _NAMED_CHAR = r"[A-Za-z0-9_+/=~!@#%^*?.:\-]"
+#: The four digits of a `\\uXXXX` escape, with the second escape of a surrogate pair: the two
+#: are one character past U+FFFF. There must be one way only to read them. With two, a
+#: look-ahead that fails tries every mix, in time exponential in the number of pairs.
+_ESCAPED_CODE = (
+    r"(?:[dD][89abAB][0-9a-fA-F]{2}(?:\\++u[dD][c-fC-F][0-9a-fA-F]{2})?+"
+    r"|(?![dD][89abAB])[0-9a-fA-F]{4})"
+)
+#: The white space past ASCII, as `\s` reads it: it ends a value however it is written.
+_SPACE_PAST_ASCII = r"0085|00[aA]0|1680|200[0-9aA]|202[89fF]|205[fF]|3000"
+# A character of a value that is past ASCII: as it stands, or as JSON writes it (more
+# backslashes for JSON inside JSON). Also the escape of a character that `_NAMED_CHAR` holds,
+# as some writers put `+` or `=`.
+# And `\/`, as PHP writes every slash.
+_WIDE_CHAR = (
+    r"(?:[^\x00-\x9f\s]|\\++/"
+    # Not the 8-bit control codes (`\\u009b` starts a terminal sequence), nor ASCII.
+    rf"|\\++u(?!00[0-9]|{_SPACE_PAST_ASCII}){_ESCAPED_CODE}"
+    r"|\\++u00(?:2[135abdefABDEF]|3[0-9adfADF]|4[0-9a-fA-F]|5[0-9aefAEF]|6[1-9a-fA-F]"
+    r"|7[0-9aeAE]))"
+)
 #: `next_token`, `PageToken` and the like mark a place in a list; a replay needs them.
 _PAGING_WORDS = ("next", "page", "pagination", "continuation", "cursor", "update", "sequence")
 _NOT_PAGING = "".join(rf"(?<!{word})(?<!{word}[ _-])" for word in _PAGING_WORDS)
@@ -579,6 +605,19 @@ _VALUE_START = (
 )
 #: The name and, right after it, the start of a value.
 _NAMED_VALUE = _NAMED_HEAD + _VALUE_START
+# The same over characters past ASCII, for the value that is masked. The look-arounds that
+# *reject* a match keep the plain form, so that nothing they let through is now refused.
+_UNIT = rf"(?:{_NAMED_CHAR}|{_WIDE_CHAR})"
+#: A path or a URL written with `\/`, which `_NO_SECRET` leaves when it is written with `/`.
+_ESCAPED_PLACE = (
+    r"(?:[.~]{0,2}\\++/[A-Za-z0-9_.\-]{1,64}+\\++/"
+    r"|[A-Za-z][A-Za-z0-9+.\-]{0,30}+:(?:\\++/){2})"
+)
+# The plain start comes first: a value it takes was masked before, and stays so.
+_WIDE_VALUE_START = (
+    rf"(?:{_VALUE_START}|(?!{_ESCAPED_PLACE})"
+    rf"(?={_UNIT}{{8}})(?={_UNIT}{{0,64}}?[0-9])(?={_UNIT}{{0,64}}?[A-Za-z]))"
+)
 _NAMED_SECRET = _NAMED_VALUE + rf"({_NAMED_CHAR}++)"
 
 # The same after an arrow, `:=` or `==`. No JSON key has one of these behind it, so the name
@@ -599,7 +638,7 @@ _ARROW_NAMED_HEAD = (
     + _NO_SECRET
 )
 _ARROW_NAMED_VALUE = (
-    _ARROW_NAMED_HEAD + _VALUE_START +
+    _ARROW_NAMED_HEAD + _WIDE_VALUE_START +
     # It must not take the next name with it (`password => a1token = "x"`): the value after that
     # one would have no name left. The same once that value is masked, so that a second pass
     # changes nothing. Looked for in the first 128 characters, for linear time.
@@ -611,12 +650,24 @@ _ARROW_NAMED_VALUE = (
 #: The name of another secret and its separator: where the rest of a value, and a further
 #: part of a token, stops, so that the value after that name keeps a name.
 _NEXT_NAME = _SECRET_NAME + r"""(?:\\*+["'])?[ \t]{0,4}[:=]"""
+#: A secret's name with what may follow it in any of the forms above. A value that goes on
+#: past ASCII stops before one, so that the value after that name keeps its name.
+# Not one right after a `/`: no rule reads a name there, so the value goes on over it.
+_ANOTHER_NAME = (
+    r"(?<!/)" + _SECRET_NAME
+    + r"""(?=(?:\\*+["'])?\]?(?:[ \t]|\\++t)*+(?:[:=_]|-(?:>|&gt;|\\++u003[eE])))"""
+)
+#: A value from its first character: plain ones, then on over any character past ASCII.
+_VALUE_TEXT = (
+    rf"{_NAMED_CHAR}*+(?:{_WIDE_CHAR}(?:(?!{_ANOTHER_NAME}){_NAMED_CHAR})*+)*+"
+)
 #: What is left of a value when another rule took only its start. Four letters or digits in
 #: a row, so that punctuation and an ending such as ``-v2`` stay. So does what starts with ``@``:
 #: after a token that is the host of a URL (``x-access-token:<token>@host/repo``).
 _VALUE_REST = (
-    rf"(?!@)(?={_NAMED_CHAR}{{0,64}}?[A-Za-z0-9]{{4}})"
-    rf"((?:(?!{_NEXT_NAME}){_NAMED_CHAR})++)"
+    rf"(?!@)(?={_UNIT}{{0,64}}?[A-Za-z0-9]{{4}})"
+    rf"((?!{_NEXT_NAME})(?={_UNIT})(?:(?!{_NEXT_NAME}){_NAMED_CHAR})*+"
+    rf"(?:{_WIDE_CHAR}(?:(?!{_ANOTHER_NAME}){_NAMED_CHAR})*+)*+)"
 )
 _VALUE_REST_RE = re.compile(_VALUE_REST)
 #: The same in a text where the start has already been replaced by its marker. One marker
@@ -636,10 +687,15 @@ _PASSWORD_KEY_RE = re.compile(_PASSWORD_WORD + r"\Z")
 _MARKERS = r"(?:\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])++"
 # No quote, backslash or space, so the value ends where its string does and none is cut. The
 # same length and mix as a value after a name, or the rest of one that another rule started.
-_FIELD_CHAR = r"[^\"'\\\s]"
+# An escape of any other character is that character, as it is in the structure.
+_FIELD_CHAR = (
+    r"(?:[^\"'\\\s]|\\++/"
+    rf"|\\++u(?!00[01]|00(?:2[027]|5[cC])|{_SPACE_PAST_ASCII}){_ESCAPED_CODE})"
+)
 _FIELD_VALUE = (
     rf"(?!{_MARKERS}(?:\\*+[\"']|\Z))"  # masked already
     + _NO_SECRET
+    + rf"(?!{_ESCAPED_PLACE})"
     # A percent-encoded URL, or a query that holds one: its own rules read it.
     + rf"(?!{_FIELD_CHAR}{{0,64}}?%(?:25)*+3[Aa]%(?:25)*+2[Ff])"
     + rf"(?:(?={_MARKERS})|(?={_FIELD_CHAR}{{0,64}}?[0-9])(?={_FIELD_CHAR}{{0,64}}?[A-Za-z]))"
@@ -846,7 +902,7 @@ _RULES: list[dict[str, Any]] = [
      "secret_group": 1, "yields": True,
      # The start of a name is looked for once, not for each of the two forms.
      "pattern": re.compile(
-         rf"{_NAME_START}(?:{_NAMED_VALUE}|{_ARROW_NAMED_VALUE})({_NAMED_CHAR}++)"
+         rf"{_NAME_START}(?:{_NAMED_HEAD}{_WIDE_VALUE_START}|{_ARROW_NAMED_VALUE})({_VALUE_TEXT})"
      )},
 ]
 
@@ -874,7 +930,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 15, 4)
+_LAST_CHANGED_RULE = (0, 15, 5)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:
@@ -1026,7 +1082,8 @@ def _match_digest(rule_id: str, matched: str) -> str:
     written, so a reader cannot test candidates. Changing either form changes the
     ``match_hash`` and markers already in capsules.
     """
-    data = matched.encode()
+    # A string can hold a lone surrogate (a name that is not UTF-8), and a scan must not raise.
+    data = matched.encode(errors="surrogatepass")
     if rule_id in _GUESSABLE_RULES:
         return hmac.new(_digest_key(), data, hashlib.sha256).hexdigest()
     return hashlib.sha256(data).hexdigest()
@@ -1164,7 +1221,8 @@ def _redact_strings(
             before = (k, v)
             if not (anchored_only or k in _PATH_FIELDS):
                 masked = _mask_password_field(k, new_v, lambda _id: "mask", without)
-                cv = int(masked != v)
+                if masked is not new_v:
+                    cv = max(cv, 1)  # a nested value keeps its own count
                 new_v = masked
             # Two keys can mask to the same string: number them, never overwrite.
             base, n = new_k, 2
@@ -1371,20 +1429,21 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     rest of it in clear. A merged match carries the rule of its longest match in
     the view.
     """
-    view = View(text)
-    if not view.seams:
+    seen = views(text)
+    if not seen:
         return []
     spans: list[tuple[int, int, int, bool]] = []  # start, end, rule index, involved
     # A rule that yields comes after the others, on the text they left, as in a text without
     # sequences: a colour code elsewhere in the line must not change which rule names a value.
     left: set[tuple[int, int]] = set()
-    for index, rule in enumerate(rules):
-        for start, end, first, last in _view_spans(rule, view):
-            where, involved = view.span(start, end), view.touches(first, last)
-            if rule.get("yields") and not involved:
-                left.add(where)
-            else:
-                spans.append((*where, index, involved))
+    for view in seen:
+        for index, rule in enumerate(rules):
+            for start, end, first, last in _view_spans(rule, view):
+                where, involved = view.span(start, end), view.touches(first, last)
+                if rule.get("yields") and not involved:
+                    left.add(where)
+                else:
+                    spans.append((*where, index, involved))
     if not any(span[3] for span in spans):
         return []
     for index, rule in enumerate(rules):
@@ -1392,7 +1451,7 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
             start, secret = _secret_span(rule, m)
             end = start + len(secret)
             if not (rule.get("yields") and (start, end) in left):
-                spans.append((view.past_sequence(start, end), end, len(rules), False))
+                spans.append((seen[0].past_sequence(start, end), end, len(rules), False))
     spans.sort()
     clusters: list[list[tuple[int, int, int, bool]]] = []
     reach = 0
@@ -1414,12 +1473,35 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
         end = max(span[1] for span in cluster)
         # Raw matches carry len(rules): they widen a match but never name it.
         label = min((s for s in cluster if s[2] < len(rules)), key=lambda s: (s[0] - s[1], s[2]))[2]
-        out.append((start, end, rules[label], strip_sequences(text[start:end])))
+        out += [
+            (first, last, rules[label], strip_sequences(text[first:last]))
+            for first, last in _within_strings(text, start, end)
+        ]
     # Alone, a rule that yields cannot tell that another one reads more of such a value.
     for rule in rules if out and len(rules) > 1 else []:
         if rule.get("yields"):
             out += _after_a_taken_name(rule, text, out)
     return sorted(out, key=lambda match: match[0])
+
+
+#: The quote that ends a JSON string, the punctuation after it and the quote that opens the
+#: next. A string holds no bare quote, so no secret goes on over one; a control sequence can
+#: (`\\u009b","p` reads as one).
+_STRING_END_RE = re.compile(
+    r"""(?<!\\)(?:\\\\)*+("(?:[ \t]*+[,:{}\[\]])++[ \t]*+"?)"""
+)
+
+
+def _within_strings(text: str, start: int, end: int) -> Iterator[tuple[int, int]]:
+    """``text[start:end]`` without the ends of the JSON strings in it, so that replacing
+    what is left keeps a record readable. All but that punctuation is still replaced.
+    """
+    for m in _STRING_END_RE.finditer(text, start, end):
+        if start < m.start(1):
+            yield start, m.start(1)
+        start = m.end(1)
+    if start < end:
+        yield start, end
 
 
 #: How far before the end of a match a name can start that runs on over that end.
@@ -1734,7 +1816,9 @@ def _redact_named(
 
 #: A value after a name in a stored line, where another rule masked a part of it.
 _MARKED_VALUE_RE = re.compile(
-    rf"(?:{_NAMED_HEAD}|{_ARROW_NAMED_HEAD})((?:{_NAMED_CHAR}|\[REDACTED:[A-Za-z0-9:\-]+\])++)"
+    rf"(?:{_NAMED_HEAD}|{_ARROW_NAMED_HEAD})"
+    rf"((?={_UNIT}|\[REDACTED:)(?:{_NAMED_CHAR}|\[REDACTED:[A-Za-z0-9:\-]+\])*+"
+    rf"(?:{_WIDE_CHAR}(?:(?!{_ANOTHER_NAME}){_NAMED_CHAR}|\[REDACTED:[A-Za-z0-9:\-]+\])*+)*+)"
 )
 
 
@@ -2582,11 +2666,11 @@ def scan_text_rule_ids(text: str) -> list[str]:
             limit = True
             continue
         piece = text if (start, end) == (0, len(text)) else text[start:end]
-        view = View(piece)
+        seen = views(piece)
         for rule in _RULES:
             if str(rule["id"]) not in found and (
                 rule["pattern"].search(piece)
-                or (view.seams and next(_view_spans(rule, view), None) is not None)
+                or any(next(_view_spans(rule, view), None) is not None for view in seen)
             ) and not (
                 rule.get("yields")
                 and all(match[2] is not rule for match in _piece_matches(piece, _RULES))
@@ -2682,12 +2766,12 @@ def _extend_cut(text: str, safe: int, stop: int, overlap: int) -> int:
                 cut = m.end()
     # The same without control sequences. The whole match counts, not just
     # the secret: an anchoring key name must stay with its value.
-    view = View(text[lookback:region_end])
-    for rule in _RULES if view.seams else []:
-        for m in rule["pattern"].finditer(view.text):
-            start, end = view.span(*m.span())
-            if lookback + start < safe:
-                cut = max(cut, lookback + end)
+    for view in views(text[lookback:region_end]):
+        for rule in _RULES:
+            for m in rule["pattern"].finditer(view.text):
+                start, end = view.span(*m.span())
+                if lookback + start < safe:
+                    cut = max(cut, lookback + end)
     return cut
 
 
@@ -2900,7 +2984,9 @@ class SecretScannerV0:
             "target_ref": ref,
             "byte_offset": offset,
             # The span replaced in the file: *matched* and any sequence inside it.
-            "byte_length": len(matched.encode()) if length is None else length,
+            "byte_length": (
+                len(matched.encode(errors="surrogatepass")) if length is None else length
+            ),
             "match_hash": "sha256:" + _match_digest(rule_id, matched),
             "redaction_strategy": strategy,
             "replacement": _replacement(rule_id, strategy, matched),

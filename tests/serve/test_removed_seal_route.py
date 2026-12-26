@@ -85,6 +85,24 @@ def test_a_removed_seal_of_a_logged_run_reads_as_tampering(tmp_path: Path, log: 
     assert str(tmp_path) not in response.text  # no server path in the answer
 
 
+@pytest.mark.parametrize("record", ["not json", '{"events": []}'])
+def test_an_unusable_unseal_record_does_not_hide_a_removed_seal(
+    tmp_path: Path, log: Any, record: str
+) -> None:
+    cap = _capsule(tmp_path)
+    (cap / "unseal-record.json").write_text(record)
+
+    response = _verify(tmp_path, cap)
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["sealed"] is False
+    assert data["tampered"] is True
+    assert "unseal-record.json cannot be used" in data["message"]
+    assert "tampering" in data["message"] and RUN in data["message"]
+    assert str(tmp_path) not in response.text
+
+
 def test_a_run_the_log_does_not_hold_keeps_the_old_answer(tmp_path: Path, log: Any) -> None:
     log["runs"] = ["run-other"]
     cap = _capsule(tmp_path)

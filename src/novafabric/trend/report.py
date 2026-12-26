@@ -31,6 +31,7 @@ from importlib.metadata import version as _dist_version
 from pathlib import Path
 from typing import Any
 
+from novafabric.eval.scores import score_caveats
 from novafabric.query.engine import QueryIndex
 from novafabric.query.errors import QueryParseError
 from novafabric.query.executor import _aggregate_values, resolve_time_window
@@ -353,6 +354,15 @@ def build_trend_report(
             if r["name"] == score_name
         ]
         missing_label = f"no score {score_name!r} recorded"
+        # A run's score rows share its date and labels, so the run id selects the same rows.
+        in_report = {point[0] for point in data}
+        warnings.extend(
+            score_caveats(
+                (s.name, (s.run_id, s.subject), s.value, s.imported_human)
+                for s in rows.scores
+                if s.name == score_name and s.run_id in in_report
+            )
+        )
     else:
         data = [
             (str(r["run_id"]), float(r["created_at"]), r["asset"], float(r[metric]))

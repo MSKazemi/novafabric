@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -46,6 +47,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from novafabric._oneline import shown_verdict
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import database_is_absent
 from novafabric.registry.read_only import RowLimit, read_registry
@@ -53,6 +55,7 @@ from novafabric.serve.authz import Scope
 from novafabric.serve.reader_text import Position, clean_record, clean_text, shows_all
 from novafabric.serve.reports import MAX_LISTED_ROWS
 from novafabric.serve.tenancy import STORE_TENANCY
+from novafabric.serve.view_ids import shown_view_id, stored_view_ref
 from novafabric.support_bundle._redact import REDACTED
 
 __all__ = [
@@ -65,9 +68,12 @@ __all__ = [
     "ReadStores",
     "ReadTooLargeError",
     "ReadUnusableError",
+    "ReadUnavailableError",
     "RedactionLimitError",
     "StreamsLimitError",
+    "job_for_reader",
     "operation_index",
+    "without_run_text",
 ]
 
 #: The largest answer sent, in bytes.
@@ -98,6 +104,8 @@ if TYPE_CHECKING:
     from novafabric.cli.hitl import Manifest
     from novafabric.eval.card import EvalCard
     from novafabric.eval.scores import Score
+    from novafabric.kg.isolated import IsolatedKG
+    from novafabric.retention.holds import HoldLocations
 
 _T = TypeVar("_T")
 
@@ -115,6 +123,10 @@ class ReadTooLargeError(Exception):
 
 class ReadUnusableError(Exception):
     """What was found cannot give an answer. The message is safe for a caller."""
+
+
+class ReadUnavailableError(Exception):
+    """A part of this server cannot answer now. The message is safe for a caller."""
 
 
 class _StoredErrorKind(Exception):
@@ -159,10 +171,21 @@ class ReadStores:
     deadline: float | None = None
     #: The ``nova server`` configuration that the server card describes.
     server_config: Path | None = None
+    #: The server's knowledge-graph store, and the gateway that opens it in a worker.
+    kg: Path | None = None
+    kg_worker: Callable[[], IsolatedKG] | None = None
+    #: The server's legal-hold locations, which also remember storage that went away.
+    holds: HoldLocations | None = None
 
     @classmethod
     def of_this_server(
-        cls, db_path: Path | None = None, *, capsules: Path | None = None
+        cls,
+        db_path: Path | None = None,
+        *,
+        capsules: Path | None = None,
+        kg: Path | None = None,
+        kg_worker: Callable[[], IsolatedKG] | None = None,
+        holds: HoldLocations | None = None,
     ) -> ReadStores:
         """The locations the ``nova`` commands use when they are started here, now."""
         from novafabric._paths import nova_home  # noqa: PLC0415
@@ -192,6 +215,9 @@ class ReadStores:
             capsules=capsules.absolute() if capsules is not None else None,
             keys=nova_home().absolute() / "dek.db",
             server_config=server_config,
+            kg=kg.absolute() if kg is not None else None,
+            kg_worker=kg_worker,
+            holds=holds,
         )
 
 
@@ -227,6 +253,9 @@ class ReadOperation:
     name_fields: frozenset[str] = frozenset()
     #: The result as a role below ``admin`` gets it, before the paths are shortened.
     for_reader: Callable[[ReadStores, Any], Any] | None = None
+    #: The result of every caller with its long texts cut, and whether one was. Applied
+    #: after ``for_reader``.
+    shorten: Callable[[Any], tuple[Any, bool]] | None = None
     #: Of each list in the answer.
     max_rows: int = MAX_LISTED_ROWS
     timeout_seconds: float = 10.0
@@ -577,6 +606,29 @@ class MemoryTraceParams(RunParams):
     )
 
 
+def _registry_name(value: str) -> str:
+    from novafabric.retention.holds import validate_registry_name  # noqa: PLC0415
+
+    return validate_registry_name(value)
+
+
+_Registry = Annotated[_Text, Field(max_length=255), AfterValidator(_registry_name)]
+
+
+class RetentionParams(_Params):
+    registry: _Registry = Field(description="Registry name")
+
+
+class RetentionPlanParams(RetentionParams):
+    action: Literal["expire-metadata", "purge", "crypto-shred"] | None = Field(
+        default=None, description="Only consider bindings with this action"
+    )
+
+
+class RetentionExplainParams(RetentionParams):
+    capsule_id: _Segment = Field(description="The id of a run in this server's capsule directory")
+
+
 # ---------------------------------------------------------------------------
 # Helpers of the operations
 # ---------------------------------------------------------------------------
@@ -600,12 +652,21 @@ def _prompt_errors() -> Iterator[None]:
         raise ReadTooLargeError from exc
 
 
-def _cut(rows: Iterable[_T], most: int) -> tuple[list[_T], bool]:
-    """The first rows, at most *most* and what one answer can hold, and whether more exist."""
+def _row_bytes(row: Any) -> int:
+    return len(json.dumps(row))
+
+
+def _cut(
+    rows: Iterable[_T], most: int, weigh: Callable[[_T], int] = _row_bytes
+) -> tuple[list[_T], bool]:
+    """The first rows, at most *most* and what one answer can hold, and whether more exist.
+
+    *weigh* is for rows that the answer does not hold as they are.
+    """
     kept: list[_T] = []
     room = MAX_RESPONSE_BYTES - _ENVELOPE_BYTES
     for row in rows:
-        room -= len(json.dumps(row)) + 2
+        room -= weigh(row) + 2
         if len(kept) == most or room < 0:
             return kept, True
         kept.append(row)
@@ -1061,11 +1122,13 @@ def _run_manifest(stores: ReadStores, run_id: str) -> Manifest:
         raise ValueError("capsule.yaml cannot be used") from exc
 
 
-def _cut_lists(record: dict[str, Any], most: int, *keys: str) -> Answer:
+def _cut_lists(
+    record: dict[str, Any], most: int, *keys: str, weigh: Callable[[Any], int] = _row_bytes
+) -> Answer:
     """*record* with each list in *keys* cut as every list of an answer is."""
     truncated = False
     for key in keys:
-        record[key], cut = _cut(record[key], most)
+        record[key], cut = _cut(record[key], most, weigh)
         truncated = truncated or cut
     return Answer(record, truncated)
 
@@ -1985,17 +2048,42 @@ def _for_reader(
     return clean_record(record, at=at, check=lambda: _check_time(stores))
 
 
+def _trend_view_for_reader(stores: ReadStores, view_id: str) -> str:
+    from novafabric.views.errors import ViewError  # noqa: PLC0415
+    from novafabric.views.store import read_view_file, resolve_view_file  # noqa: PLC0415
+
+    try:
+        path = resolve_view_file(
+            view_id,
+            stores.views,
+            follow_links=False,
+            most=MAX_LISTED_ROWS,
+            on_file=lambda: _check_time(stores),
+        )
+        return shown_view_id(view_id, read_view_file(path).name)
+    except ViewError:  # gone or changed since the report was made: the name is not known
+        return REDACTED
+
+
 def _trend_for_reader(stores: ReadStores, record: Any) -> Any:
-    # The one part of a report that a user wrote: the predicates of the saved view.
-    if "filters" not in record:
-        return record
-    return {**record, "filters": _for_reader(stores, record["filters"])}
+    # What a user wrote in a report: the saved view's id and its predicates.
+    shown = dict(record)
+    if "view" in record:
+        shown["view"] = _trend_view_for_reader(stores, record["view"])
+    if "filters" in record:
+        shown["filters"] = _for_reader(stores, record["filters"])
+    return shown
 
 
 def _view_for_reader(stores: ReadStores, record: Any) -> Any:
     from novafabric.views.model import view_definition  # noqa: PLC0415
 
     shown = _for_reader(stores, record, at=_VIEW_PLACES)
+    view = record["view"]
+    view_id = shown_view_id(view["view_id"], view["name"])
+    if view_id != view["view_id"]:
+        shown["view"]["view_id"] = view_id
+        shown["path"] = REDACTED  # the file is named after the id
     check = partial(_check_time, stores)
     if not shows_all(view_definition(record["view"]), shown["view"], check=check):
         shown["view_hash"] = REDACTED  # it would confirm a guess of what is withheld
@@ -2014,9 +2102,12 @@ def _view_list_for_reader(stores: ReadStores, record: Any) -> Any:
         if _for_reader(stores, definition) == definition:
             whole.add(view_hash(view))
     shown = _for_reader(stores, record)
-    for item in shown:
+    for stored, item in zip(record, shown):
+        item["view_id"] = shown_view_id(stored["view_id"], stored["name"])
         if item["view_hash"] not in whole:
             item["view_hash"] = REDACTED
+    # The stored order is that of the stored ids, so it would place a withheld one.
+    shown.sort(key=lambda item: item["view_id"])
     return shown
 
 
@@ -2044,7 +2135,11 @@ def _for_record_reader(stores: ReadStores, record: Any) -> Any:
     A record that something was withheld from shows no digest of itself: the digest
     would confirm a guess of what is withheld.
     """
-    shown = clean_record(record, maps=_RECORD_MAPS, check=lambda: _check_time(stores))
+    return _record_without_user_text(record, partial(_check_time, stores))
+
+
+def _record_without_user_text(record: Any, check: Callable[[], None] | None) -> Any:
+    shown = clean_record(record, maps=_RECORD_MAPS, check=check)
     listed = isinstance(record, list)
     for stored, cleaned in zip(record, shown) if listed else [(record, shown)]:
         if cleaned != stored:
@@ -2052,7 +2147,7 @@ def _for_record_reader(stores: ReadStores, record: Any) -> Any:
     return shown
 
 
-def _without_run_text(report: dict[str, Any]) -> dict[str, Any]:
+def without_run_text(report: dict[str, Any]) -> dict[str, Any]:
     """A replay report with only NovaFabric's own words where the run's text can be.
 
     The error of an aborted replay is also the reason of its verdict, and can be that
@@ -2076,6 +2171,10 @@ def _without_run_text(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def _for_job_reader(stores: ReadStores, record: Any) -> Any:
+    return job_for_reader(record, check=partial(_check_time, stores))
+
+
+def job_for_reader(record: Any, *, check: Callable[[], None] | None = None) -> Any:
     """A job, or the list of them, below ``admin``.
 
     The ``error`` of a job is the text of what was raised. It can be a traceback, which
@@ -2085,9 +2184,9 @@ def _for_job_reader(stores: ReadStores, record: Any) -> Any:
 
     def held(job: dict[str, Any]) -> dict[str, Any]:
         shown = job if job["error"] is None else {**job, "error": REDACTED}
-        result = shown["result"]
+        result = shown.get("result")
         if isinstance(result, dict) and isinstance(result.get("report"), dict):
-            report = _without_run_text(result["report"])
+            report = without_run_text(result["report"])
             shown = {**shown, "result": {**result, "report": report}}
         return shown
 
@@ -2095,7 +2194,7 @@ def _for_job_reader(stores: ReadStores, record: Any) -> Any:
         record = {**record, "jobs": [held(job) for job in record["jobs"]]}
     else:
         record = held(record)
-    return _for_record_reader(stores, record)
+    return _record_without_user_text(record, check)
 
 
 def _search(stores: ReadStores, params: SearchParams, most: int) -> Answer:
@@ -2222,6 +2321,21 @@ def _member_dirs(
     return found
 
 
+def _is_recorded_at(location: str, directory: Path, session_dir: Path) -> bool:
+    """True when the recorded *location* of a member names *directory*.
+
+    Only the server's own directory and the session's are resolved: the recorded text is
+    compared with them and is never opened.
+    """
+    real = os.path.realpath(directory)
+    if os.path.isabs(location):
+        return os.path.normpath(location) in (os.path.normpath(directory), real)
+    return os.path.normpath(location) in (
+        os.path.relpath(directory, session_dir),
+        os.path.relpath(real, os.path.realpath(session_dir)),
+    )
+
+
 def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answer:
     from novafabric.session.manifest import (  # noqa: PLC0415
         SessionIntegrityError,
@@ -2232,17 +2346,34 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
     from novafabric.session.view import resolve_members, session_record  # noqa: PLC0415
 
     refused: set[str] = set()
+    looked: dict[str, list[Path]] = {}
 
     def locate(member: Any) -> list[Path]:
         _check_time(stores)
         directories = _member_dirs(stores, params.session_id, member.run_id, refused)
         if any(_over_manifest_limits(found, ("capsule.yaml",)) for found in directories):
             raise ReadLimitError("a member's capsule.yaml is over the read limit")
+        looked[member.run_id] = directories
         return directories
+
+    session_dir = stores.sessions / params.session_id
+
+    def not_the_recorded_copy(found: Any) -> bool:
+        location = parse_capsule_ref(found.member.capsule_ref)[0]
+        return found.status == "tampered" and location is not None and not any(
+            _is_recorded_at(location, directory, session_dir)
+            for directory in looked[found.member.run_id]
+        )
 
     try:
         manifest = load_session(params.session_id, stores.sessions, follow_links=False)
-        resolved = resolve_members(manifest, stores.sessions, locate=locate)
+        # A capsule of the same id that does not match, when the recorded one was not looked
+        # at, says nothing about the recorded one: that member is not read, not changed.
+        resolved = [
+            r.model_copy(update={"status": "missing", "capsule_dir": None})
+            if not_the_recorded_copy(r) else r
+            for r in resolve_members(manifest, stores.sessions, locate=locate)
+        ]
         recorded = any(
             r.status == "missing" and parse_capsule_ref(r.member.capsule_ref)[0]
             for r in resolved
@@ -2253,6 +2384,12 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
         raise ValueError("the session cannot be used") from exc
 
     record = session_record(manifest, resolved)
+    # The run view opens runs of the capsule directory only. A copy read from the session's
+    # own folder is said as that, or a reader would be sent to no run, or to another copy.
+    bundled = session_dir / "capsules"
+    for shown, member in zip(record["members"], resolved, strict=True):
+        if member.capsule_dir is not None and Path(member.capsule_dir).parent == bundled:
+            shown["from_session_folder"] = True
     record["members"], cut = _cut(record["members"], most)
     record["session"]["member_runs"], listed_cut = _cut(record["session"]["member_runs"], most)
     warnings = []
@@ -2284,9 +2421,10 @@ def _view_show(stores: ReadStores, params: ViewParams, most: int) -> Answer:
     from novafabric.views.model import view_record  # noqa: PLC0415
     from novafabric.views.store import read_view_file, resolve_view_file  # noqa: PLC0415
 
+    name = stored_view_ref(params.name, stores.views, most=most, follow_links=False)
     try:
         path = resolve_view_file(
-            params.name,
+            name,
             stores.views,
             follow_links=False,
             most=most,
@@ -2320,10 +2458,13 @@ def _trend(stores: ReadStores, params: TrendParams, most: int) -> Answer:
             return "its manifest is over this server's read limit"
         return None
 
+    chosen = params.model_dump()
+    if params.view is not None:
+        chosen["view"] = stored_view_ref(params.view, stores.views, most=most, follow_links=False)
     try:
         report = build_trend_report(
             stores.capsules,
-            **params.model_dump(),
+            **chosen,
             views_dir=stores.views,
             follow_view_links=False,
             name_errors=False,
@@ -2657,12 +2798,700 @@ _MORE_OPERATIONS: Final = (
 )
 
 
+# ---------------------------------------------------------------------------
+# The verdicts of ``energy verify`` and ``ledger verify``, and the knowledge graph
+# ---------------------------------------------------------------------------
+
+#: The records, and the chain entries, of the streams one ledger check reads.
+_MAX_LEDGER_RECORDS: Final = 200_000
+#: The commas of one chain file: a real entry has four.
+_MAX_CHAIN_COMMAS: Final = 5 * _MAX_LEDGER_RECORDS
+#: ``attestations.jsonl`` when a root key makes every line of it a signature check.
+_MAX_ATTESTATION_BYTES: Final = 1024 * 1024
+_MAX_ATTESTATION_LINES: Final = 500
+
+_PublicKeyPem = Annotated[
+    str, Field(min_length=1, max_length=4096), AfterValidator(_public_key_pem)
+]
+
+
+class LedgerVerifyParams(RunParams):
+    public_key: _PublicKeyPem | None = Field(
+        default=None,
+        description="One PEM Ed25519 public key; without a key no signature is checked",
+    )
+    root_public_key: _PublicKeyPem | None = Field(
+        default=None,
+        description="The first public key of a ledger whose key may have been rotated",
+    )
+    observed_epoch: Annotated[int, Field(ge=0)] | None = Field(
+        default=None, description="Reject a checkpoint epoch below this"
+    )
+
+
+class KgAgentParams(_Params):
+    agent_id: _Text
+
+
+def _hold_manifests(directory: Path) -> None:
+    """Refuse a run whose manifest is over the read limit, before a check parses it."""
+    from novafabric._capsule_manifest import MANIFEST_NAMES, SEALED_ENVELOPE  # noqa: PLC0415
+
+    sealed = os.path.lexists(directory / SEALED_ENVELOPE)
+    if _over_manifest_limits(directory, (SEALED_ENVELOPE,) if sealed else MANIFEST_NAMES):
+        raise ReadLimitError("capsule.yaml is over the read limit")
+
+
+#: A receipt's hash is its own: without a seal over the file, whoever edits one rehashes it.
+_UNSEALED_RECEIPTS: Final = (
+    "no sealed digest covers these receipts: only each receipt's own hash and consistency "
+    "were checked, no seal or signature"
+)
+
+
+#: What a reader gets for a recorded text of a verdict that there was no time to clean.
+_NOT_CLEANED: Final = "[withheld: not cleaned in time]"
+#: Where a verdict holds recorded text. Its other fields are words of the server's own.
+_VERDICT_TEXTS: Final[tuple[Position, ...]] = (
+    ("failures", "*", "receipt_id"),
+    ("failures", "*", "errors", "*"),
+    ("streams", "*", "stream"),
+    ("unanchored_streams", "*"),
+    ("reasons", "*"),
+)
+
+
+def _verdict_for_reader(stores: ReadStores, record: Any) -> Any:
+    """*record*, a verdict, as a role below ``admin`` gets it, within the deadline.
+
+    Its recorded texts are cleaned for half of the time that is left and withheld after
+    that: however long or hostile they are, the reader still gets the verdict.
+    """
+    if stores.deadline is None:
+        return _for_reader(stores, record)
+    until = (time.monotonic() + stores.deadline) / 2
+
+    def in_time(value: str) -> str:
+        return _NOT_CLEANED if time.monotonic() > until else clean_text(value)
+
+    return _for_reader(stores, record, at=dict.fromkeys(_VERDICT_TEXTS, in_time))
+
+
+def _shown_bytes(row: Any) -> int:
+    """A row as large as it is shown: its texts are cut only after they are cleaned."""
+    return _row_bytes(shown_verdict(row)[0])
+
+
+def _energy_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
+    from novafabric._capsule_fs import CapsuleEntryError  # noqa: PLC0415
+    from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.energy._verify import (  # noqa: PLC0415
+        unreadable_receipts,
+        verify_receipts,
+    )
+
+    # The manifest is read first, as by the other reads of a run: one that cannot be
+    # used, or a directory swapped since it was resolved, is refused here.
+    _hold_manifests(_run_manifest(stores, params.run_id).capsule_dir)
+    directory = _reportable_run(
+        stores, params.run_id, "nova energy verify", ("energy-receipts.jsonl",)
+    )
+    _hold_log(directory / "energy-receipts.jsonl")
+    if is_sealed(directory):
+        _hold_run_size(stores, directory)  # to verify a seal is to read every sealed file
+    _check_time(stores)
+    seal = seal_verdict(directory, ("energy-receipts.jsonl",)).coverage
+    try:
+        found = verify_receipts(
+            directory, seal_sound=seal != "invalid", check=partial(_check_time, stores)
+        )
+    except (ValueError, CapsuleEntryError) as exc:  # as the command: an integrity failure
+        found = unreadable_receipts(getattr(exc, "line", None))
+    answer = _cut_lists(
+        found.model_dump(mode="json"), most, "failures", weigh=_shown_bytes
+    )
+    if found.verdict == "no_receipts":
+        return replace(answer, warnings=("this run has no energy receipt: nothing was checked",))
+    if found.verdict != "failed" and seal != "bound":
+        return replace(answer, warnings=(_UNSEALED_RECEIPTS,))
+    return answer
+
+
+def _occurrences(path: Path, marks: tuple[bytes, ...], stores: ReadStores) -> int:
+    total = 0
+    with path.open("rb") as handle:
+        while block := handle.read(1024 * 1024):
+            _check_time(stores)
+            total += sum(block.count(mark) for mark in marks)
+    return total
+
+
+class _LedgerBudget:
+    """What one ledger check has been asked to read, held before each stream is read."""
+
+    def __init__(self, stores: ReadStores, directory: Path) -> None:
+        self.stores, self.directory = stores, directory
+        self.heads = self.size = self.records = 0
+
+    def take(self, stream: str) -> None:
+        from novafabric.trust.ledger._chain import (  # noqa: PLC0415
+            chain_path_for,
+            jsonl_path_for,
+        )
+
+        _check_time(self.stores)
+        self.heads += 1  # a stream the checkpoint names twice is read twice
+        if self.heads > _MAX_CHECKED_ITEMS:
+            raise StreamsLimitError
+        entries = 0
+        for path, marks in (
+            (jsonl_path_for(self.directory, stream), (b"\n", b"\r")),
+            (chain_path_for(self.directory, stream), (b"{",)),
+        ):
+            try:
+                found = path.lstat()
+            except OSError:
+                continue  # the verifier says what is missing or cannot be read
+            if not stat.S_ISREG(found.st_mode):
+                continue  # the verifier refuses it, and reads nothing
+            self.size += found.st_size
+            if self.size > _MAX_LEDGER_BYTES:
+                raise StreamsLimitError
+            try:
+                entries = max(entries, _occurrences(path, marks, self.stores))
+                if marks == (b"{",) and (
+                    _occurrences(path, (b",",), self.stores) > _MAX_CHAIN_COMMAS
+                ):
+                    raise StreamsLimitError
+            except PermissionError:
+                continue  # the verifier says that it cannot be read
+        self.records += entries
+        if self.records > _MAX_LEDGER_RECORDS:
+            raise StreamsLimitError
+
+
+def _hold_attestations(stores: ReadStores, directory: Path) -> None:
+    """Bound ``attestations.jsonl``, of which a root key makes every line be verified."""
+    from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
+    from novafabric.trust.ledger._anchor import ATTESTATION_STREAM  # noqa: PLC0415
+
+    path = directory / ATTESTATION_STREAM
+    try:
+        found = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(found.st_mode):
+        return  # the verifier refuses it
+    if found.st_size > _MAX_ATTESTATION_BYTES:
+        raise StreamsLimitError
+    try:
+        lines = _occurrences(path, (b"\n", b"\r"), stores)
+    except PermissionError:
+        return  # the verifier says that it cannot be read
+    if lines > _MAX_ATTESTATION_LINES:
+        raise StreamsLimitError
+    if is_sealed(directory):
+        _hold_run_size(stores, directory)  # a rotation line is held to the sealed files
+
+
+def _ledger_verify(stores: ReadStores, params: LedgerVerifyParams, most: int) -> Answer:
+    from novafabric._capsule_fs import CapsuleEntryError  # noqa: PLC0415
+    from novafabric.evidence.signing import verify_with_pem  # noqa: PLC0415
+    from novafabric.trust.ledger._report import verification_record  # noqa: PLC0415
+    from novafabric.trust.ledger._verify import verify_ledger  # noqa: PLC0415
+
+    directory = _run_manifest(stores, params.run_id).capsule_dir
+    checkpoint = directory / ".ledger" / "checkpoint.json"
+    try:
+        if checkpoint.lstat().st_size > _MAX_STORED_RECORD_BYTES:
+            raise ReadTooLargeError("the ledger checkpoint of this run is over the read limit")
+    except OSError:
+        pass  # the verdict says whether there is none, or one that cannot be read
+
+    def pem(value: str | None) -> bytes | None:
+        return None if value is None else value.strip().encode("ascii") + b"\n"
+
+    key, root = pem(params.public_key), pem(params.root_public_key)
+    verify_fn = None
+    if root is not None:
+        _hold_attestations(stores, directory)
+    elif key is not None:
+        given = key
+
+        def verify_fn(pae: bytes, signature: bytes) -> bool:
+            return verify_with_pem(given, pae, signature)
+
+    pinned = key if root is not None else None
+    try:
+        verdict = verify_ledger(
+            directory,
+            None,
+            verify_fn,
+            observed_epoch=params.observed_epoch,
+            root_public_pem=root,
+            pinned_public_pem=pinned,
+            before_stream=_LedgerBudget(stores, directory).take,
+            check=partial(_check_time, stores),
+        )
+    except CapsuleEntryError as exc:  # a link or special file on the way
+        raise ValueError("a ledger file cannot be used") from exc
+    record = verification_record(verdict, pinned=pinned is not None).model_dump(mode="json")
+    lists = ("streams", "unanchored_streams", "reasons")
+    answer = _cut_lists(record, most, *lists, weigh=_shown_bytes)
+    warnings = []
+    if verdict.ok and not verdict.signature_checked:
+        warnings.append("no public key was given: the checkpoint's signature was not verified")
+    if verdict.unanchored_streams:
+        warnings.append(
+            f"{len(verdict.unanchored_streams)} .jsonl file(s) are not covered by the "
+            "checkpoint and were not verified"
+        )
+    return replace(answer, warnings=tuple(warnings))
+
+
+def _kg_built(stores: ReadStores) -> bool:
+    if stores.kg is None or stores.kg_worker is None:
+        raise ReadNotFoundError("this server has no knowledge graph")
+    try:
+        os.stat(stores.kg)
+    except OSError as exc:
+        # A link to nowhere, a file where a directory has to be, a place that may not be
+        # read: "no graph was built" would hide each of them.
+        nearest = next(p for p in (stores.kg, *stores.kg.parents) if os.path.lexists(p))
+        if isinstance(exc, FileNotFoundError) and nearest != stores.kg and os.path.isdir(nearest):
+            return False
+        raise ReadUnusableError("the knowledge graph cannot be read") from exc
+    return True
+
+
+def _kg_call(stores: ReadStores, op: str, args: dict[str, Any]) -> Any:
+    """*op* in a worker process of the server's gateway, which never writes the store."""
+    from novafabric.kg.isolated import (  # noqa: PLC0415
+        KGBusyError,
+        KGOpError,
+        KGUnavailableError,
+    )
+
+    assert stores.kg is not None and stores.kg_worker is not None  # _kg_built
+    wait = None if stores.deadline is None else stores.deadline - time.monotonic()
+    try:
+        return stores.kg_worker().call(stores.kg, op, args, wait_timeout=wait)
+    except KGBusyError as exc:
+        raise ReadUnavailableError("the knowledge graph is busy; try again") from exc
+    except KGUnavailableError as exc:
+        raise ReadUnavailableError(
+            "the knowledge graph is off on this server; its log says why"
+        ) from exc
+    except ImportError as exc:
+        raise ReadUnavailableError("the knowledge graph needs the scale-kg extra") from exc
+    except KGOpError as exc:  # its text quotes the exception: the log keeps it
+        raise ReadUnusableError("the knowledge graph cannot be read") from exc
+
+
+_NO_GRAPH: Final = "no knowledge graph has been built on this server: nothing was checked"
+
+
+def _kg_query(stores: ReadStores, params: KgAgentParams, most: int) -> Answer:
+    if not _kg_built(stores):
+        empty = {"agent_id": params.agent_id, "models": [], "tools": [], "mcp_servers": []}
+        return Answer(empty, warnings=(_NO_GRAPH,))
+    record = _kg_call(stores, "agent_report", {"agent_id": params.agent_id, "most": most})
+    more = record.pop("truncated", False)
+    answer = _cut_lists(record, most, "models", "tools", "mcp_servers")
+    return replace(answer, truncated=answer.truncated or more)
+
+
+def _kg_audit(stores: ReadStores, params: NoParams, most: int) -> Answer:
+    if not _kg_built(stores):
+        return Answer({"store_health": "absent", "issues": []}, warnings=(_NO_GRAPH,))
+    record = _kg_call(stores, "audit_report", {})
+    if record.get("store_health") != "ok":  # its error text names the store
+        raise ReadUnusableError("the knowledge graph cannot be audited")
+    del record["db_path"]
+    answer = _cut_lists(record, most, "issues")
+    if any(value for name, value in record.items() if name.startswith("node_")):
+        return answer
+    return replace(answer, warnings=("the graph holds no node: there was nothing to check",))
+
+
+_VERDICT_OPERATIONS: Final = (
+    _run_read(
+        "nova energy verify",
+        _energy_verify,
+        for_reader=_verdict_for_reader,
+        shorten=shown_verdict,
+    ),
+    _run_read(
+        "nova ledger verify",
+        _ledger_verify,
+        params=LedgerVerifyParams,
+        for_reader=_verdict_for_reader,
+        shorten=shown_verdict,
+    ),
+    ReadOperation(
+        id="kg.query",
+        slug="kg-query",
+        command="nova kg query",
+        params=KgAgentParams,
+        scope=Scope.read,
+        stores=("knowledge_graph",),
+        for_reader=_for_reader,
+        run=_kg_query,
+    ),
+    ReadOperation(
+        id="kg.audit",
+        slug="kg-audit",
+        command="nova kg audit",
+        params=NoParams,
+        # As ``GET /v1/kg/audit`` of the same command.
+        scope=Scope.audit,
+        stores=("knowledge_graph",),
+        run=_kg_audit,
+    ),
+)
+
+
+# ---------------------------------------------------------------------------
+# Retention: status, plan and explain
+# ---------------------------------------------------------------------------
+
+_HOLDS_INCOMPLETE: Final = (
+    "a legal-hold ledger could not be read completely; it counts as an active hold"
+)
+
+
+@contextmanager
+def _retention_errors() -> Iterator[None]:
+    from novafabric.retention import reads  # noqa: PLC0415
+
+    try:
+        yield
+    except reads.CapsuleNotFoundError as exc:
+        raise ReadNotFoundError("no capsule of this server has this id") from exc
+    except reads.RetentionReadError as exc:
+        raise ReadUnusableError(str(exc)) from exc
+    except reads.RetentionTooLargeError as exc:
+        raise ReadTooLargeError(str(exc)) from exc
+
+
+def _retention_store(stores: ReadStores) -> tuple[Path, HoldLocations]:
+    from novafabric.retention.holds import HoldLocations  # noqa: PLC0415
+
+    if stores.capsules is None:
+        raise ReadNotFoundError("this server has no capsule directory")
+    return stores.capsules, stores.holds or HoldLocations(stores.capsules)
+
+
+def _capsule_over_limits(directory: Path) -> bool:
+    from novafabric.retention.sweep import (  # noqa: PLC0415
+        MANIFEST_JSON,
+        MANIFEST_YAML,
+        SEALED_MANIFEST,
+    )
+
+    return _over_manifest_limits(directory, (MANIFEST_YAML, MANIFEST_JSON, SEALED_MANIFEST))
+
+
+def _holds_warnings(hold_ids: Iterable[str]) -> list[str]:
+    from novafabric.retention.holds import CORRUPT_HOLD_PREFIX  # noqa: PLC0415
+
+    unread = any(hold.startswith(CORRUPT_HOLD_PREFIX) for hold in hold_ids)
+    return [_HOLDS_INCOMPLETE] if unread else []
+
+
+@dataclass(frozen=True)
+class _Preview:
+    """A sweep as ``nova retention plan`` previews it, and what is warned about it."""
+
+    sweep: Any
+    records: list[Any]
+    excluded: list[Any]
+    unknown: dict[str, list[str] | int]
+    warnings: list[str]
+
+
+def _retention_preview(stores: ReadStores, registry: str, action: str | None) -> _Preview:
+    from novafabric.retention import reads  # noqa: PLC0415
+    from novafabric.retention.actions import SweepExecutor  # noqa: PLC0415
+    from novafabric.retention.models import RetentionAction  # noqa: PLC0415
+
+    check = partial(_check_time, stores)
+    capsules, locations = _retention_store(stores)
+    sweep = reads.read_sweep(
+        registry,
+        capsules,
+        locations,
+        action=action,
+        check=check,
+        over_limits=_capsule_over_limits,
+        now=datetime.now(timezone.utc),
+    )
+
+    class Timed(SweepExecutor):
+        """The executor of the preview, which the deadline can stop between items."""
+
+        def _dispatch(self, decision: Any, *, dry_run: bool) -> Any:
+            check()
+            return super()._dispatch(decision, dry_run=dry_run)
+
+        def _subject_marks(self, item: Any) -> set[str]:
+            check()  # a shred is compared with every other capsule of its subject
+            return super()._subject_marks(item)
+
+    pepper = os.environ.get("NOVA_PII_PEPPER", "")
+    unreadable = [u.name for u in sweep.unreadable]  # names: apply's reason has the paths
+
+    def preview(plan: list[Any]) -> list[Any]:
+        executor = Timed(
+            registry=registry,
+            principal="dry-run",
+            audit_log=None,
+            hold_roots=locations,
+            pepper=pepper.encode("utf-8") if pepper else None,
+        )
+        records = executor.execute(plan, dry_run=True, inventory=sweep.items, unreadable=unreadable)
+        return [
+            r if r.reason is None else r.model_copy(update={"reason": reads.shown_reason(r.reason)})
+            for r in records
+        ]
+
+    records = preview(sweep.acted)
+    shown = {d.item.item_id for d in sweep.excluded}
+    excluded = [r for r in preview(sweep.plan) if r.item_id in shown] if shown else []
+
+    warnings = _holds_warnings(sweep.hold_ids)
+    keys, key_warnings = _unreadable_keys(stores, sweep.acted)
+    warnings += key_warnings
+    shreds = [b for b in sweep.bindings if b.action is RetentionAction.CRYPTO_SHRED]
+    if any(d.action is RetentionAction.CRYPTO_SHRED for d in sweep.acted):
+        warnings.append(
+            "a crypto-shred checks only the capsules directly in this server's capsule "
+            "directory; the key is shared with every other store of the home"
+        )
+    if unreadable:
+        warnings.append(
+            "some capsules could not be read; no binding is judged for them, so more may be "
+            "due than is shown"
+        )
+    if shreds and unreadable:
+        warnings.append(
+            "some capsules could not be read; no crypto-shred destroys a key until they are "
+            "repaired or removed"
+        )
+    unknown = reads.unknown_subjects(sweep.unreadable, sweep.items, keys)
+    return _Preview(sweep, records, excluded, unknown, warnings)
+
+
+def _unreadable_keys(stores: ReadStores, plan: list[Any]) -> tuple[int, list[str]]:
+    """The damaged rows of the key store, counted only when a subject's key is due."""
+    from novafabric._stored_record import StoredRecordError  # noqa: PLC0415
+    from novafabric.pii.dek.store import (  # noqa: PLC0415
+        count_unreadable_rows_without_writing,
+    )
+    from novafabric.retention.models import Decision, RetentionAction  # noqa: PLC0415
+
+    due = any(
+        d.decision is Decision.DUE
+        and d.action is RetentionAction.CRYPTO_SHRED
+        and (d.item.pii_subject_id is not None or d.item.pii_subject_refs)
+        for d in plan
+    )
+    if not due or stores.keys is None:
+        return 0, []
+    try:
+        anybodys, own = count_unreadable_rows_without_writing(
+            stores.keys, deadline=stores.deadline
+        )
+    except TimeoutError:
+        raise
+    except (StoredRecordError, OSError, sqlite3.Error):
+        return 0, [
+            "the key store could not be read, so damaged keys are not counted; while that is "
+            "so, apply destroys no key"
+        ]
+    if not anybodys + own:
+        return 0, []
+    return anybodys + own, [
+        "some keys of the key store cannot be read; apply records a crypto-shred that needs "
+        "one as error"
+    ]
+
+
+def _cut_unknown(unknown: dict[str, list[str] | int], most: int) -> bool:
+    truncated = False
+    for key, value in unknown.items():
+        if isinstance(value, list):
+            unknown[key], cut = _cut(value, most)
+            truncated = truncated or cut
+    return truncated
+
+
+def _retention_status(stores: ReadStores, params: RetentionParams, most: int) -> Answer:
+    from novafabric.retention import reads  # noqa: PLC0415
+    from novafabric.retention.models import Decision, SweepOutcome  # noqa: PLC0415
+
+    with _retention_errors():
+        found = _retention_preview(stores, params.registry, None)
+    sweep = found.sweep
+    refused = {
+        d.item.item_id
+        for d, r in zip(sweep.acted, found.records, strict=True)
+        if d.decision is Decision.DUE and r.outcome is SweepOutcome.SKIPPED
+    }
+    rows = reads.status_rows(
+        sweep.bindings, sweep.acted, sweep.excluded, sweep.items, sweep.options, refused,
+        datetime.now(timezone.utc), partial(_check_time, stores),
+    )  # fmt: skip
+    record = reads.status_record(
+        params.registry, sweep.options, sweep.capture_capsules, rows, found.unknown
+    )
+    answer = _cut_lists(record, most, "bindings")
+    truncated = _cut_unknown(record["unknown_subjects"], most) or answer.truncated
+    return Answer(record, truncated, tuple(found.warnings))
+
+
+def _retention_plan(stores: ReadStores, params: RetentionPlanParams, most: int) -> Answer:
+    from novafabric.retention import reads  # noqa: PLC0415
+    from novafabric.retention.holds import RETENTION_POLICY_FILENAME  # noqa: PLC0415
+    from novafabric.retention.sweep import capture_exclusion_notice  # noqa: PLC0415
+
+    with _retention_errors():
+        found = _retention_preview(stores, params.registry, params.action)
+    sweep = found.sweep
+    notice = None
+    if not sweep.options.include_capture_capsules:
+        notice = capture_exclusion_notice(  # the file by its name: not where it is
+            sweep.capture_capsules, len(sweep.excluded), Path(RETENTION_POLICY_FILENAME)
+        )
+    record = reads.plan_record(
+        params.registry, "dry-run", found.records, found.excluded, sweep.options,
+        sweep.capture_capsules, notice, found.unknown,
+    )  # fmt: skip
+    answer = _cut_lists(record, most, "due", "held")
+    capture = _cut_lists(record["capture_capsules"], most, "excluded")
+    truncated = _cut_unknown(record["unknown_subjects"], most)
+    truncated = truncated or answer.truncated or capture.truncated
+    return Answer(record, truncated, tuple(found.warnings))
+
+
+#: The registries whose policy one explain reads for binding holds.
+MAX_POLICY_REGISTRIES: Final = 500
+
+
+def _declared_binding_holds(stores: ReadStores, locations: HoldLocations) -> Any:
+    """``declared_binding_holds``, a registry at a time, so the deadline stops it."""
+    from novafabric.retention import binding_holds  # noqa: PLC0415
+    from novafabric.server import capsule_delete  # noqa: PLC0415
+
+    names: dict[str, None] = {}
+    for name, _, _ in capsule_delete.policy_entries(locations):
+        _check_time(stores)
+        names[name] = None
+        if len(names) > MAX_POLICY_REGISTRIES:
+            raise ReadTooLargeError(
+                f"more than {MAX_POLICY_REGISTRIES} registries have a retention policy, which "
+                "is over the read limit"
+            )
+    holds: list[Any] = []
+    unknown: dict[Any, None] = {}  # what may hide any registry is reported by every read
+    for name in names:
+        _check_time(stores)
+        declared = binding_holds.declared_binding_holds(registry=name, extra_roots=locations)
+        holds.extend(declared.holds)
+        unknown.update(dict.fromkeys(declared.unknown))
+    return binding_holds.DeclaredBindingHolds(tuple(holds), tuple(unknown))
+
+
+def _retention_explain(stores: ReadStores, params: RetentionExplainParams, most: int) -> Answer:
+    from novafabric.retention import reads  # noqa: PLC0415
+
+    with _retention_errors():
+        capsules, locations = _retention_store(stores)
+        found = reads.read_capsule(
+            params.registry,
+            params.capsule_id,
+            capsules,
+            locations,
+            check=partial(_check_time, stores),
+            over_limits=_capsule_over_limits,
+            now=datetime.now(timezone.utc),
+        )
+    warnings = _holds_warnings(found.record["active_legal_holds"])
+    declared = _declared_binding_holds(stores, locations)
+    # binding_holds_unknown is what cannot be read: while it is not empty, an empty
+    # binding_holds does not say that nothing holds.
+    bound = {
+        "binding_holds": [hold.as_dict() for hold in declared.covering(found.item)],
+        "binding_holds_unknown": [unknown.as_dict() for unknown in declared.unknown],
+    }
+    if bound["binding_holds"]:
+        warnings.append("the legal_hold of a retention binding holds this capsule")
+    if bound["binding_holds_unknown"]:
+        warnings.append("the retention bindings that may hold this capsule could not be read")
+    # active_legal_holds is never cut: a list cut to none would read as "no hold". The
+    # binding lists keep their first rows, and the answer says it is truncated.
+    answer = _cut_lists(
+        {**found.record, **bound},
+        most,
+        "matched_bindings",
+        "binding_holds",
+        "binding_holds_unknown",
+    )
+    return replace(answer, warnings=tuple(warnings))
+
+
+def _retention_plan_for_reader(stores: ReadStores, record: Any) -> Any:
+    """Which runs share a subject is for ``admin``, as ``pii.status`` is."""
+    code = "subject_in_retained_capsule"
+    shown = _for_reader(stores, record)
+    for rows in (shown["due"], shown["held"], shown["capture_capsules"]["excluded"]):
+        for row in rows:
+            if row.get("reason", "").startswith(f"{code}:"):
+                row["reason"] = code
+    return shown
+
+
+def _retention_read(
+    name: str,
+    params: type[BaseModel],
+    run: Callable[[ReadStores, Any, int], Answer],
+    *stores: str,
+    for_reader: Callable[[ReadStores, Any], Any] = _for_reader,
+) -> ReadOperation:
+    return ReadOperation(
+        id=f"retention.{name}",
+        slug=f"retention-{name}",
+        command=f"nova retention {name}",
+        params=params,
+        scope=Scope.read,
+        stores=("capsule_dir", "hold_ledger", "worm_locks", "retention_policy", *stores),
+        for_reader=for_reader,
+        run=run,
+    )
+
+
+_RETENTION_OPERATIONS: Final = (
+    _retention_read("status", RetentionParams, _retention_status, "dek_store"),
+    _retention_read(
+        "plan",
+        RetentionPlanParams,
+        _retention_plan,
+        "dek_store",
+        for_reader=_retention_plan_for_reader,
+    ),
+    _retention_read("explain", RetentionExplainParams, _retention_explain),
+)
+
+
 #: Every operation, by id. ``ROUTE_SCOPES`` repeats each scope, and the router refuses to
 #: be built when the two differ.
 OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
     [
         *_MORE_OPERATIONS,
         *_RUN_RECORD_OPERATIONS,
+        *_VERDICT_OPERATIONS,
+        *_RETENTION_OPERATIONS,
         ReadOperation(
             id="label.get",
             slug="label-get",

@@ -54,6 +54,7 @@ from novafabric.pii.dek import (
 )
 from novafabric.pii.dek.store import DAMAGED_KEY_DOC
 from novafabric.retention.actions import SweepExecutor, bounded_names
+from novafabric.retention.binding_holds import declared_binding_holds
 from novafabric.retention.holds import (
     RETENTION_POLICY_FILENAME,
     WORM_DB_FILENAME,
@@ -74,6 +75,15 @@ from novafabric.retention.models import (
     SweepOptions,
     SweepOutcome,
 )
+from novafabric.retention.reads import (
+    erases,
+    explain_matches,
+    explain_record,
+    plan_record,
+    status_record,
+    status_rows,
+    unknown_subjects,
+)
 from novafabric.retention.sweep import (
     MANIFEST_YAML,
     NO_LONGER_DUE,
@@ -87,7 +97,6 @@ from novafabric.retention.sweep import (
     folder_marks,
     load_bindings,
     load_sweep_options,
-    matches,
     plan_sweep,
     scan_capsules,
     shreds_due_in_both,
@@ -95,7 +104,6 @@ from novafabric.retention.sweep import (
     unreadable_since,
     within_retention,
 )
-from novafabric.retention.windows import compute_due_at
 from novafabric.retention.worm_state import (
     WormStateUnavailableError,
     read_worm_locks,
@@ -117,8 +125,6 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
 )
-
-_SCHEMA_VERSION = "0.1.0"
 
 _WORM_DB_HELP = (
     "Local WORM adapter DB consulted for locked_until. Default: every worm.db found "
@@ -567,13 +573,7 @@ class _Sweep:
 
     def unknown_subjects(self) -> dict[str, list[str] | int]:
         """Every capsule whose subjects are unknown, in full (the JSON output)."""
-        return {
-            "unreadable_capsules": sorted(u.name for u in self.unreadable),
-            "redaction_manifest_unreadable": sorted(
-                i.item_id for i in self.items if i.redaction_manifest_error is not None
-            ),
-            **({"unreadable_keys": n} if (n := sum(self.unreadable_keys)) else {}),
-        }
+        return unknown_subjects(self.unreadable, self.items, sum(self.unreadable_keys))
 
     def names(self) -> set[str]:
         """The directory names of all capsules that were found, readable or not."""
@@ -782,7 +782,7 @@ def _records_table(records: list[RetentionActionRecord], title: str) -> Table:
     return table
 
 
-#: ``apply`` purged, but a configured store was not cleared. Distinct from 1
+#: ``apply`` erased, but a configured store was not cleared. Distinct from 1
 #: (failure) and typer's 2 (usage).
 EXIT_INCOMPLETE = 4
 
@@ -799,11 +799,13 @@ def _emit_records(
     json_out: bool,
     sweep: _Sweep,
     excluded: list[RetentionActionRecord],
+    late: list[RetentionActionRecord] | None = None,
 ) -> None:
     """Print the sweep result; *excluded* are capture capsules apply does not act on.
 
     *excluded* are previewed (never applied) so the operator sees what opting in
-    with ``include_capture_capsules: true`` would do to them.
+    with ``include_capture_capsules: true`` would do to them. *late* are shreds of an
+    earlier run that this one put on record: what they did not clear counts too.
     """
     if any(r.reason == "pii_pepper_unavailable" for r in records):  # a table cuts it
         typer.echo(
@@ -811,27 +813,13 @@ def _emit_records(
             "tell which subject a capsule names (pii_pepper_unavailable).",
             err=True,
         )
-    _acted = (SweepOutcome.DRY_RUN, SweepOutcome.APPLIED)
-    due = [r for r in records if r.outcome in _acted]
-    other = [r for r in records if r.outcome not in _acted]
     notice = sweep.notice(registry)
     if json_out:
-        payload = {
-            "schema_version": _SCHEMA_VERSION,
-            "mode": mode,
-            "swept_at": datetime.now(tz=timezone.utc).isoformat(),
-            "registry": registry,
-            "due": [r.model_dump(mode="json", exclude_none=True) for r in due],
-            "held": [r.model_dump(mode="json", exclude_none=True) for r in other],
-            "capture_capsules": {
-                "included": sweep.options.include_capture_capsules,
-                "enumerated": sweep.capture_capsules,
-                "excluded": [r.model_dump(mode="json", exclude_none=True) for r in excluded],
-                "notice": notice,
-            },
-            "unknown_subjects": sweep.unknown_subjects(),
-        }
-        if left := _left_behind(records):
+        payload = plan_record(
+            registry, mode, records, excluded, sweep.options, sweep.capture_capsules,
+            notice, sweep.unknown_subjects(),
+        )
+        if left := _left_behind([*records, *(late or [])]):
             payload["not_erased"] = left
         typer.echo(json.dumps(payload, indent=2))
         return
@@ -976,7 +964,8 @@ def apply_cmd(
     A capsule whose manifest run_id is not its directory name is never acted on
     (`skipped: identity_mismatch`). A purge waits for the policy's
     retention_days (`skipped: retention_window`), and a matching binding with
-    `legal_hold: true` holds the item. A purge skips a NovaSeal-sealed capsule
+    `legal_hold: true` holds the item (from any registry for a purge or
+    crypto-shred). A purge skips a NovaSeal-sealed capsule
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
@@ -988,15 +977,18 @@ def apply_cmd(
     earlier delete left capsule data behind (warned with its path). A failed purge
     or leftover delete leaves the data on disk.
 
-    Exit code 4: something was purged while a store that was not cleared is
-    configured or present: a PostgreSQL metadata store (cleared only for the tenant
-    in NOVAFABRIC_METADATA_TENANT_ID), a PostgreSQL or JanusGraph lineage
-    store (cleared only with NOVAFABRIC_PURGE_SHARED_LINEAGE=1), a KuzuDB file that was
-    busy or refused, another lineage backend, NATS JetStream, OpenLineage
-    output, spool segments, or a DuckDB or ClickHouse evidence store. The
-    erasure is incomplete; the records
-    name each store under `not_erased`. Exit code 0 does not prove that no other
-    host or library code kept rows.
+    Exit code 4: something was purged, or a crypto-shred destroyed a key, while a
+    store that was not cleared is configured or present: a PostgreSQL metadata store
+    (a purge clears it only for the tenant in NOVAFABRIC_METADATA_TENANT_ID), a
+    PostgreSQL or JanusGraph lineage store (cleared only by a purge with
+    NOVAFABRIC_PURGE_SHARED_LINEAGE=1), a KuzuDB file that was busy or refused
+    (a crypto-shred clears none, so it names any that is there),
+    another lineage backend, NATS JetStream, OpenLineage output, spool segments, or
+    a DuckDB or ClickHouse evidence store. The erasure is incomplete; the records
+    name each store under `not_erased`. A shred is reported once, by the run that
+    destroys the key or is the first to record it: later `already_shredded` records
+    name no store. Exit code 0 does not prove that no other host or library code
+    kept rows.
 
     A purge is also refused by what refuses `DELETE /v0/capsules/{run_id}` in any
     registry: a WORM lock, deletion_mode=prohibited, an unexpired retention_days
@@ -1140,12 +1132,14 @@ def apply_cmd(
         raise  # main reports these
     except (OSError, sqlite3.Error) as exc:
         _say_key_text_left(executor.key_text_left if executor else [])
+        _say_key_copies_left(executor.key_copies_left if executor else [])
         _sweep_stopped(exc, executor.unrecorded if executor else [])
     finally:
         if dek_store is not None:
             dek_store.close()
 
     _say_key_text_left(executor.key_text_left)
+    _say_key_copies_left(executor.key_copies_left)
     for late in executor.recorded_late:
         typer.echo(
             f"Note: an earlier run destroyed the key of {late.item_id} and did not record it. "
@@ -1193,9 +1187,9 @@ def apply_cmd(
     mode = "dry-run" if dry_run else "apply"
     _emit_records(
         records, registry=registry, mode=mode, json_out=json_out,
-        sweep=sweep, excluded=excluded,
+        sweep=sweep, excluded=excluded, late=executor.recorded_late,
     )
-    left = _left_behind(records)
+    left = _left_behind([*records, *executor.recorded_late])
     if not dry_run and not json_out:
         applied = sum(1 for r in records if r.outcome is SweepOutcome.APPLIED)
         console.print(
@@ -1205,7 +1199,7 @@ def apply_cmd(
         )
     if left:
         typer.echo(
-            f"Warning: purged, but erasure is incomplete: rows may remain in {', '.join(left)}. "
+            f"Warning: erasure is incomplete: rows may remain in {', '.join(left)}. "
             "Delete them there yourself.",
             err=True,
         )
@@ -1245,6 +1239,16 @@ def _say_key_text_left(items: list[str]) -> None:
     if items:
         typer.echo(
             f"Warning: the key of {bounded_names(items)} is destroyed. {KEY_TEXT_NOTICE}.", err=True
+        )
+
+
+def _say_key_copies_left(items: list[str]) -> None:
+    """The capsules whose key files in ``dek-row-backups/`` may still hold."""
+    if items:
+        typer.echo(
+            f"Warning: files in dek-row-backups/ may still hold the key of {bounded_names(items)}. "
+            "Check them and delete them.",
+            err=True,
         )
 
 
@@ -1303,44 +1307,14 @@ def status_cmd(
         if d.decision is Decision.DUE and r.outcome is SweepOutcome.SKIPPED
     }
 
-    rows: list[dict[str, object]] = []
-    for binding in sweep.bindings:
-        if not binding.enabled:
-            continue
-        mine = [d for d in sweep.acted if binding.id in d.matched_binding_ids]
-        due = sum(1 for d in mine if d.decision is Decision.DUE)
-        would_skip = sum(
-            1 for d in mine if d.decision is Decision.DUE and d.item.item_id in refused
-        )
-        excluded = sum(1 for d in sweep.excluded if binding.id in d.matched_binding_ids)
-        pending = [
-            compute_due_at(binding.window, i.created_at)
-            for i in sweep.items
-            if sweep.in_scope(i)
-            and matches(binding, i, now)
-            and now < compute_due_at(binding.window, i.created_at)
-        ]
-        rows.append(
-            {
-                "binding_id": binding.id,
-                "action": binding.action.value,
-                "due_now": due,
-                "held": len(mine) - due,
-                "due_now_refused": would_skip,
-                "excluded_capture_capsules": excluded,
-                "next_due_at": min(pending).isoformat() if pending else None,
-            }
-        )
+    rows = status_rows(
+        sweep.bindings, sweep.acted, sweep.excluded, sweep.items, sweep.options, refused, now
+    )
     notice = sweep.notice(registry)
     if json_out:
-        payload = {
-            "schema_version": _SCHEMA_VERSION,
-            "registry": registry,
-            "include_capture_capsules": sweep.options.include_capture_capsules,
-            "capture_capsules_enumerated": sweep.capture_capsules,
-            "bindings": rows,
-            "unknown_subjects": sweep.unknown_subjects(),
-        }
+        payload = status_record(
+            registry, sweep.options, sweep.capture_capsules, rows, sweep.unknown_subjects()
+        )
         typer.echo(json.dumps(payload, indent=2))
         return
     if not rows:
@@ -1389,6 +1363,10 @@ def explain_cmd(
 ) -> None:
     """Read-only: which bindings match this capsule, its due date, and its hold state.
 
+    A binding with `legal_hold: true`, of any registry, that holds the capsule is
+    named (experimental). A retention policy that cannot be read is reported as
+    unknown.
+
     Scope: single capsule.
 
     \b
@@ -1411,38 +1389,24 @@ def explain_cmd(
         raise typer.Exit(code=1)
     now = datetime.now(tz=timezone.utc)
     locks = _read_worm_locks(files)
-    matched = [
-        {
-            "binding_id": b.id,
-            "action": b.action.value,
-            "due_at": compute_due_at(b.window, item.created_at).isoformat(),
-            "due_now": now >= compute_due_at(b.window, item.created_at),
-        }
-        for b in bindings
-        if b.enabled and matches(b, item, now)
-    ]
+    matched = explain_matches(bindings, item, now)
     # What erases is stopped by the holds and locks of every registry.
-    erases = any(m["action"] != RetentionAction.EXPIRE_METADATA.value for m in matched)
-    if erases:
+    erasing = erases(matched)
+    if erasing:
         try:
             locks = _shred_worm_locks(locations, worm_db)
         except WormStateUnavailableError as exc:
             _refuse(str(exc))
     lock = worm_hold(locks, capsule_id, item.path, now=now)
-    locked_until = lock.locked_until if lock is not None else locks.get(capsule_id)
-    hold_ids = _read_active_hold_ids(None if erases else registry, locations)
-    payload = {
-        "schema_version": _SCHEMA_VERSION,
-        "registry": registry,
-        "item_id": capsule_id,
-        "created_at": item.created_at.isoformat(),
-        "manifest": item.manifest,
-        "swept_by_apply": options.include_capture_capsules or item.manifest != MANIFEST_YAML,
-        "expired": item.expired,
-        "active_legal_holds": hold_ids,
-        "worm_locked_until": locked_until.isoformat() if locked_until else None,
-        "matched_bindings": matched,
-    }
+    # Only an active lock keeps the capsule; `locks` has the expired dates too.
+    locked_until = lock.locked_until if lock is not None else None
+    hold_ids = _read_active_hold_ids(None if erasing else registry, locations)
+    # A capsule belongs to no registry: the bindings of every registry can hold it.
+    declared = declared_binding_holds(extra_roots=locations)
+    bound = declared.covering(item)
+    payload = explain_record(registry, item, options, hold_ids, locked_until, matched)
+    payload["binding_holds"] = [h.as_dict() for h in bound]
+    payload["binding_holds_unknown"] = [u.as_dict() for u in declared.unknown]
     if json_out:
         typer.echo(json.dumps(payload, indent=2))
         return
@@ -1454,6 +1418,21 @@ def explain_cmd(
         )
     if hold_ids:
         console.print(f"  [yellow]Active legal holds:[/yellow] {hold_ids} — deletion blocked")
+    for hold in bound:
+        console.print(
+            f"  [yellow]Held by a retention binding:[/yellow] {escape(hold.hold_id)} "
+            "(legal_hold: true) — deletion blocked",
+            soft_wrap=True,
+            highlight=False,
+        )
+    for unknown in declared.unknown:
+        console.print(
+            f"  [yellow]Binding holds unknown[/yellow] (registry '{escape(unknown.registry)}'): "
+            f"{escape(unknown.policy)}: {escape(unknown.problem)}. Deletion is refused until "
+            "it is repaired.",
+            soft_wrap=True,
+            highlight=False,
+        )
     if locked_until is not None:
         console.print(f"  [yellow]WORM locked until:[/yellow] {locked_until.isoformat()}")
     if lock is not None and lock.run_id is None:

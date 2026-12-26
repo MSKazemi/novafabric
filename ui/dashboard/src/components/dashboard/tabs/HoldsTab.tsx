@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { clsx } from 'clsx';
-import { api, type HoldRecord, type HoldRegistry } from '../../../lib/api';
+import { api, type HoldRecord, type HoldsListResult } from '../../../lib/api';
+import { holdBadgeCount } from '../../../lib/holdSummary';
+import BindingHolds from './BindingHolds';
 import { Loading } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import EmptyState from '../../ui/EmptyState';
@@ -199,7 +201,7 @@ export default function HoldsTab({
   refreshTick: number;
   onCountChange?: (n: number | undefined) => void;
 }) {
-  const [data, setData] = useState<{ total_active: number; registries: HoldRegistry[] } | null>(null);
+  const [data, setData] = useState<HoldsListResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const releaseGate = useActionAvailability(FEATURE_CAPABILITY.holdRelease);
   // Unique registry-like prefixes of the registered asset names, as suggestions.
@@ -223,7 +225,7 @@ export default function HoldsTab({
       .then(r => {
         if (sentAt !== refusals.current) return;
         setData(r);
-        onCountChange?.(r.total_active);
+        onCountChange?.(holdBadgeCount(r));
       })
       .catch(e => {
         if (sentAt !== refusals.current) return;
@@ -244,14 +246,23 @@ export default function HoldsTab({
   if (!data) return <Loading />;
 
   const hasHolds = data.total_active > 0;
+  const holdingRegistries = data.registries.filter(r => r.holds.length > 0);
+  const bindings = data.binding_holds?.length ?? 0;
+  const bindingsKnown = data.binding_holds !== undefined && data.binding_holds_unknown?.length === 0;
+  const nothingHolds = !hasHolds && bindings === 0 && bindingsKnown;
+  const parts = [
+    hasHolds
+      ? `${data.total_active} active legal hold${data.total_active !== 1 ? 's' : ''} across ${holdingRegistries.length} registr${holdingRegistries.length !== 1 ? 'ies' : 'y'}`
+      : nothingHolds ? 'No active legal holds' : 'No active registry holds',
+    bindings > 0 && `${bindings} retention binding${bindings !== 1 ? 's' : ''} with a legal hold`,
+    !bindingsKnown && 'holds of retention bindings not known',
+  ];
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between text-xs">
         <p className="text-[var(--color-text-muted)]">
-          {hasHolds
-            ? `${data.total_active} active legal hold${data.total_active !== 1 ? 's' : ''} across ${data.registries.filter(r => r.holds.length > 0).length} registr${data.registries.filter(r => r.holds.length > 0).length !== 1 ? 'ies' : 'y'}`
-            : 'No active legal holds'}
+          {parts.filter(Boolean).join(' · ')}
           <span className="font-mono ml-2 text-[10px] text-[var(--color-text-faint)]">
             · ADR-0031
           </span>
@@ -282,15 +293,17 @@ export default function HoldsTab({
       />
       <SuggestionsNotice what="registry names from the asset list" suggestions={assetRegistries} />
 
-      {!hasHolds ? (
+      <BindingHolds holds={data.binding_holds} unknown={data.binding_holds_unknown} />
+
+      {nothingHolds ? (
         <EmptyState
           message="No active holds."
           hint={<>Use the form above or <code className="font-mono text-xs">nova hold create &apos;&lt;registry&gt;&apos; --reason …</code> in the CLI.</>}
         />
-      ) : (
+      ) : hasHolds && (
         <div className="space-y-3">
           <ActionGateNote id="hold-release-gate" availability={releaseGate} />
-          {data.registries.filter(r => r.holds.length > 0).map(reg => (
+          {holdingRegistries.map(reg => (
             <div key={reg.name} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
               <div className="px-4 py-2 border-b border-[var(--color-border)] bg-[var(--color-bg-sunken)]">
                 <span className="text-xs font-mono text-[var(--color-text-muted)] uppercase tracking-wider">

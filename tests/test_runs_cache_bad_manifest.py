@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from novafabric.query.content_index import reindex
+from novafabric.query.content_index import ensure_content_index, index_docs, reindex
 from novafabric.registry.runs_cache import (
     build_runs_index,
     ensure_runs_cache,
@@ -121,6 +121,12 @@ def test_missing_manifest_is_still_skipped_silently(
         (b"run_id: x\ncommand: !!binary aGk=\n", "x", "command_json"),
         # An id the index cannot hold gives way to the name of the directory.
         (b'run_id: "\\ud800"\n', "01BBB", "run_id"),
+        # A list or mapping names no run: its printed form is not an id anyone can ask for.
+        (b"run_id: [a, b]\n", "01BBB", "run_id"),
+        (b"run_id: {a: 1}\n", "01BBB", "run_id"),
+        (b"run_id: []\n", "01BBB", "run_id"),
+        (b"run_id: {}\n", "01BBB", "run_id"),
+        (b"run_id: !!set {a: null}\n", "01BBB", "run_id"),
     ],
 )
 def test_a_value_the_index_cannot_hold_lists_the_run_as_unreadable(
@@ -228,7 +234,9 @@ def test_reindexing_search_reads_past_a_run_id_it_cannot_spell(
 
 
 @pytest.mark.parametrize(
-    "line", [f"run_id: {HUGE}", f"status: {BINARY}"], ids=["huge-run-id", "binary-status"]
+    "line",
+    [f"run_id: {HUGE}", f"status: {BINARY}", "run_id: [a, b]", "run_id: {a: 1}"],
+    ids=["huge-run-id", "binary-status", "list-run-id", "mapping-run-id"],
 )
 def test_the_watcher_lists_such_a_run_as_unreadable(tmp_path: Path, line: str) -> None:
     store = tmp_path / "capsules"
@@ -245,3 +253,24 @@ def test_the_watcher_lists_such_a_run_as_unreadable(tmp_path: Path, line: str) -
         assert _rows(conn) == {"01BBB": "unreadable"}
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("incremental", [True, False], ids=["poll", "reindex"])
+def test_a_row_listed_under_the_text_of_a_list_is_replaced(
+    tmp_path: Path, incremental: bool
+) -> None:
+    """An earlier release listed the text of a list as the id: one capsule keeps one row."""
+    _bad(tmp_path, "01BBB", b"run_id: [a, b]\nstatus: ok\n")
+    conn = _conn()
+    conn.execute(
+        "INSERT INTO runs_cache (run_id, status, capsule_path) VALUES (?,?,?)",
+        ("['a', 'b']", "ok", str((tmp_path / "01BBB").resolve())),
+    )
+    ensure_content_index(conn)
+    index_docs(conn, "['a', 'b']", [])
+
+    build_runs_index(tmp_path, conn, incremental=incremental)
+
+    assert _rows(conn) == {"01BBB": "unreadable"}
+    ids = {r[0] for r in conn.execute("SELECT run_id FROM capsule_index_state")}
+    assert ids == {"01BBB"}

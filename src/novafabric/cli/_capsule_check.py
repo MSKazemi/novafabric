@@ -16,7 +16,6 @@ refused here, and any other seal that does not verify is said on stderr.
 from __future__ import annotations
 
 import os
-import shlex
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -30,6 +29,7 @@ from novafabric._capsule_manifest import (
     CapsuleManifestError,
     read_capsule_manifest,
 )
+from novafabric._command_line import nova_command
 from novafabric._oneline import visible
 from novafabric._skipped_lines import count_skipped_lines, skipped_lines_notes
 
@@ -95,8 +95,8 @@ def unusable_seal_problem(capsule_dir: Path) -> str | None:
         read_capsule_manifest(capsule_dir, operation="this command")
     except CapsuleManifestError as exc:
         if exc.rel == SEALED_ENVELOPE:
-            shown = shlex.quote(str(capsule_dir))
-            return f"the capsule's seal cannot be read; run `nova verify {shown}` for the reasons"
+            command = nova_command("nova verify", capsule_dir)
+            return f"the capsule's seal cannot be read; run `{command}` for the reasons"
     return None
 
 
@@ -178,8 +178,8 @@ def say_seal_finding(
     else:
         found = f"the seal of {name} does not verify (reason: {reason})."
     typer.echo(
-        f"Finding: {found} {meaning} Run `nova verify "
-        f"{visible(shlex.quote(str(capsule_dir)))}` for the reasons.",
+        f"Finding: {found} {meaning} Run "
+        f"`{nova_command('nova verify', capsule_dir)}` for the reasons.",
         err=True,
     )
 

@@ -166,6 +166,10 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 `skipped_lines` is the number of lines of the capsule's record streams that could not be read, or
 are longer than 16 MiB: no span was sent for them, and `accepted` says nothing about them.
 
+`untimed_spans` is the number of spans sent without a start time, an end time or both, because the
+capsule records none or records one that OTLP cannot carry (not ISO 8601, before 1970 or after
+2554). No time is made up, and `accepted` does not mean the receiver can place these spans in time.
+
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
 `OtlpExportError` before anything is sent. So does a capsule of which more than 128 MiB would have
 to be held in memory, without its prompts and results, which are read past, and one with a record

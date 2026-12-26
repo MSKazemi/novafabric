@@ -287,7 +287,7 @@ def test_the_manifest_and_the_reference_state_the_limits() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v24"
+    assert REDACTION_RULESET_VERSION == "v26"
 
 
 @pytest.mark.parametrize(

@@ -17,6 +17,7 @@ from typing import Annotated
 import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._oneline import visible_verdict
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 from novafabric.cli._sealed_output import refuse_default_output
@@ -27,10 +28,12 @@ from novafabric.energy._attribution import (
     load_receipts_strict,
     write_receipts,
 )
-from novafabric.energy._conservation import compute_conservation
 from novafabric.energy._readers import probe_counters
-from novafabric.energy._receipt import EnergyReceipt
-from novafabric.energy._seal import receipt_integrity_errors
+from novafabric.energy._verify import (
+    EXIT_INTEGRITY,
+    unreadable_receipts,
+    verify_receipts,
+)
 
 app = typer.Typer(
     help="Energy-Anchored Action Receipts (ADR-0093). Measured-or-declared-unknown, "
@@ -38,10 +41,6 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-# verify exit codes (mirror the seal verifier's structured taxonomy)
-_EXIT_OK = 0
-_EXIT_INTEGRITY = 3
-_EXIT_DIVERGED = 4
 #: The capsule files ``attest`` reads its actions and samples from.
 _ATTEST_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl", "energy-samples.jsonl")
 
@@ -151,31 +150,27 @@ def _attest(
     typer.echo(f"wrote {len(receipts)} energy receipt(s) to {path}")
 
 
-def _read_all_receipts(
-    capsule_dir: Path, command: str, *, deciding: bool = False
-) -> tuple[list[EnergyReceipt], bool]:
-    """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable.
-
-    The second is False when the capsule's seal does not verify or could not be checked,
-    which stderr then says.
-    """
+def _require_readable(capsule_dir: Path, command: str, *, deciding: bool) -> bool:
+    """Exit 2 unless *capsule_dir* can be reported on; False when its seal is not sound."""
     if not capsule_dir.is_dir():
         typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
         raise typer.Exit(code=2)
-    sound = require_readable_capsule(
+    return require_readable_capsule(
         capsule_dir, command, code=2, records=("energy-receipts.jsonl",), deciding=deciding
     )
-    try:
-        return load_receipts_strict(capsule_dir), sound
-    except (ValueError, CapsuleEntryError) as exc:
-        # A line cut short or edited out of shape is an integrity failure.
-        typer.echo(f"FAIL: receipt does not conform to the EnergyReceipt schema: {exc}")
-        raise typer.Exit(_EXIT_INTEGRITY) from exc
+
+
+def _unconforming(exc: Exception) -> None:
+    # A line cut short or edited out of shape is an integrity failure.
+    typer.echo(f"FAIL: receipt does not conform to the EnergyReceipt schema: {exc}")
 
 
 @app.command()
 def verify(
     capsule_dir: Annotated[Path, typer.Argument(help="Run Capsule directory.")],
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the verdict as JSON.")
+    ] = False,
 ) -> None:
     """Verify receipt integrity + energy conservation (forgery-guard exit codes).
 
@@ -183,33 +178,37 @@ def verify(
     the check fails (exit 3). A seal that does not verify, or could not be checked,
     fails it too. A path that is not a directory exits 2.
     """
-    receipts, sound = _read_all_receipts(capsule_dir, "nova energy verify", deciding=True)
-    if not sound:
+    sound = _require_readable(capsule_dir, "nova energy verify", deciding=True)
+    try:
+        record = verify_receipts(capsule_dir, seal_sound=sound)
+    except (ValueError, CapsuleEntryError) as exc:
+        if as_json:
+            record = unreadable_receipts(getattr(exc, "line", None))
+            typer.echo(record.model_dump_json(indent=2))
+        else:
+            _unconforming(exc)
+        raise typer.Exit(EXIT_INTEGRITY) from exc
+
+    record = record.model_validate(visible_verdict(record.model_dump(mode="json")))
+    if as_json:
+        typer.echo(record.model_dump_json(indent=2))
+    elif record.reason == "seal_not_verified":
         typer.echo("FAIL: the capsule's seal was not verified; its receipts are not checked")
-        raise typer.Exit(_EXIT_INTEGRITY)
-    if not receipts:
+    elif record.verdict == "no_receipts":
         typer.echo("no energy-receipts.jsonl found")
-        raise typer.Exit(_EXIT_OK)
-
-    failed = 0
-    for receipt in receipts:
-        errors = receipt_integrity_errors(receipt)
-        if errors:
-            failed += 1
-            for err in errors:
-                typer.echo(f"  [{receipt.receipt_id}] {err}")
-    if failed:
-        typer.echo(f"FAIL: {failed}/{len(receipts)} receipt(s) failed integrity")
-        raise typer.Exit(_EXIT_INTEGRITY)
-
-    run_id = receipts[0].run_id
-    conservation = compute_conservation(receipts, run_id=run_id)
-    typer.echo(
-        f"OK: {len(receipts)} receipt(s) consistent; "
-        f"conservation status={conservation.status}"
-    )
-    if conservation.status == "diverged":
-        raise typer.Exit(_EXIT_DIVERGED)
+    elif record.failures:
+        for failure in record.failures:
+            for error in failure.errors:
+                typer.echo(f"  [{failure.receipt_id}] {error}")
+        typer.echo(
+            f"FAIL: {record.receipts_failed}/{record.receipts_total} receipt(s) failed integrity"
+        )
+    else:
+        typer.echo(
+            f"OK: {record.receipts_total} receipt(s) consistent; "
+            f"conservation status={record.conservation}"
+        )
+    raise typer.Exit(record.exit_code)
 
 
 @app.command()
@@ -223,7 +222,12 @@ def report(
 
     Exits 3 when a line cannot be read, so the listing is never partial.
     """
-    receipts, _ = _read_all_receipts(capsule_dir, "nova energy report")
+    _require_readable(capsule_dir, "nova energy report", deciding=False)
+    try:
+        receipts = load_receipts_strict(capsule_dir)
+    except (ValueError, CapsuleEntryError) as exc:
+        _unconforming(exc)
+        raise typer.Exit(EXIT_INTEGRITY) from exc
     if output_format == "json":
         typer.echo(json.dumps([r.to_record() for r in receipts], indent=2))
         return

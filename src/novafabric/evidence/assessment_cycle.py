@@ -478,9 +478,10 @@ def _evaluations(report: _Report, old: CycleManifest, new: CycleManifest) -> Non
         for item in sorted(after_all.keys() - before_all.keys()):
             if after_all[item].outcome in _FAILED:
                 report.change("evaluations", item, "new_failure", after_all[item].outcome)
-        for item in sorted(before_all.keys() - after_all.keys()):
-            if before_all[item].outcome in _FAILED:
-                report.gap("evaluations", item, "failing_case_dropped")
+    # Leaving out the whole section must not hide more than leaving out one case.
+    for item, result in sorted((before_all or {}).items()):
+        if result.outcome in _FAILED and item not in (after_all or {}):
+            report.gap("evaluations", item, "failing_case_dropped")
     for item in both:
         before, after = (before_all or {})[item], (after_all or {})[item]
         if before.suite_revision != after.suite_revision:
@@ -495,8 +496,12 @@ def _evaluations(report: _Report, old: CycleManifest, new: CycleManifest) -> Non
             report.change("evaluations", item, "new_failure", detail)
         elif before.outcome != after.outcome:
             report.change("evaluations", item, "outcome_changed", detail)
-        elif after.outcome in _FAILED:
-            report.gap("evaluations", item, "still_failing")
+        if before.outcome in _FAILED:
+            # "fail" turning into "error" is no improvement, and neither is not running it.
+            if after.outcome in _FAILED:
+                report.gap("evaluations", item, "still_failing")
+            elif after.outcome == "not_run":
+                report.gap("evaluations", item, "failing_case_not_rerun")
     # A closed remediation for a case that still fails does not account for it.
     remediated = {r.case_id for r in (new.remediations or {}).values() if r.status == "open"}
     # These need the current cycle only, so an earlier cycle without results hides none.

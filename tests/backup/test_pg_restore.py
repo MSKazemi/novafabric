@@ -441,6 +441,35 @@ def test_missing_pg_restore_binary_is_a_named_error(
     monkeypatch.setenv("PATH", str(empty_bin))
     with pytest.raises(PgRestoreNotFoundError, match="postgresql-client"):
         restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN)
+    # Refused before anything was written: a set's key store must not be left unreplayed.
+    assert not (tmp_path / "target-home" / "registry.db").exists()
+
+
+@pytest.mark.parametrize("how", ["exits-1", "raises"])
+def test_a_failed_pg_restore_says_that_shred_replay_did_not_run(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The files of the set are in the home by then, its key store among them."""
+    _fake_psycopg(monkeypatch, table_count=0)
+    _stub_pg_verifies(monkeypatch)
+    if how == "exits-1":
+        (fake_bin / "pg_restore").write_text("#!/bin/sh\nexit 1\n")
+    else:
+
+        def no_room(*_: object, **__: object) -> None:
+            raise OSError(28, "No space left on device", "/tmp/dump")
+
+        monkeypatch.setattr("novafabric.backup.restore._run_pg_restore", no_room)
+
+    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN)
+
+    assert out.ok is False
+    assert next(s for s in out.steps if s.name == "pg-restore").ok is False
+    replay = next(s for s in out.steps if s.name == "crypto-shred-replay")
+    assert replay.ok is False
+    assert "did not run" in replay.detail
+    assert "may hold a key" in replay.detail
+    assert "Keep NOVAFABRIC_HOME" in replay.detail
 
 
 def test_old_set_without_counts_skips_honestly() -> None:
@@ -823,3 +852,22 @@ def test_the_reset_sql_is_placed_after_the_scripts_restrict_line() -> None:
     ]
     with pytest.raises(RestoreError, match="no .restrict line"):
         restore._inside_restrict("SELECT 1;\n", "SET LOCAL x = 1;\n")
+
+
+def test_pg_restore_that_prints_no_utf8_is_a_failed_step(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (fake_bin / "pg_restore").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "pg_restore (PostgreSQL) 16.3"; exit 0; fi\n'
+        "printf '\\377\\376 broken' >&2\n"
+        "exit 1\n"
+    )
+    _fake_psycopg(monkeypatch, table_count=0)
+    _stub_pg_verifies(monkeypatch)
+
+    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN)
+
+    assert out.ok is False
+    assert next(s for s in out.steps if s.name == "pg-restore").ok is False
+    assert "did not run" in next(s for s in out.steps if s.name == "crypto-shred-replay").detail

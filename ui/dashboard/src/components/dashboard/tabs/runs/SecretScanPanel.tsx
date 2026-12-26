@@ -13,6 +13,19 @@ import { novaCommand, pathWord } from '../../../../lib/shell';
 import { loadFailureKind } from '../../../../lib/loadFailure';
 import EmptyState from '../../../ui/EmptyState';
 import LoadError from '../../../ui/LoadError';
+import ScanCoverage, { scanIsPartial } from '../../trust/ScanCoverage';
+
+const HEADER_BOX = {
+  success: 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_5%,transparent)]',
+  pending: 'border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_5%,transparent)]',
+  failure: 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_5%,transparent)]',
+};
+
+const HEADER_TEXT = {
+  success: 'text-[var(--color-status-success)]',
+  pending: 'text-[var(--color-status-pending)]',
+  failure: 'text-[var(--color-status-failure)]',
+};
 
 export default function SecretScanPanel({
   runId: _runId,
@@ -74,27 +87,23 @@ export default function SecretScanPanel({
   if (!proof) return null;
 
   const totalFindings = proof.findings_count.total;
-  const isClean = totalFindings === 0;
+  // A scan the seal does not vouch for is never clean.
+  const partial = scanIsPartial(proof);
+  const tone = totalFindings > 0 ? 'failure' : partial ? 'pending' : 'success';
   const bySev = proof.findings_count.by_severity;
 
   return (
     <div className="space-y-4">
       {/* Summary header */}
-      <div className={clsx(
-        'rounded-lg border p-4',
-        isClean
-          ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_5%,transparent)]'
-          : 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_5%,transparent)]',
-      )}>
+      <div className={clsx('rounded-lg border p-4', HEADER_BOX[tone])}>
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
-            <span className={clsx(
-              'text-base font-mono font-semibold',
-              isClean ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]',
-            )}>
-              {isClean ? '✓ Clean' : `⚠ ${totalFindings} finding${totalFindings !== 1 ? 's' : ''}`}
+            <span className={clsx('text-base font-mono font-semibold', HEADER_TEXT[tone])}>
+              {tone === 'success' ? '✓ Clean'
+                : tone === 'pending' ? '0 findings, see what the seal does not cover'
+                : `⚠ ${totalFindings} finding${totalFindings !== 1 ? 's' : ''}`}
             </span>
-            {!isClean && (
+            {totalFindings > 0 && (
               <div className="flex flex-wrap gap-1.5 mt-1.5">
                 {(['critical', 'high', 'medium', 'low', 'info'] as const).map(s =>
                   (bySev[s] ?? 0) > 0
@@ -120,6 +129,7 @@ export default function SecretScanPanel({
           <div>proof_id: {proof.proof_id}  ·  {proof.created_at.slice(0, 16)}</div>
           <div className="truncate">chain: {proof.chain_hash}</div>
         </div>
+        <ScanCoverage data={proof} />
       </div>
 
       {/* Scanner + packs */}
@@ -174,6 +184,8 @@ export default function SecretScanPanel({
                         ? <span className="text-[var(--color-text-faint)]">skipped</span>
                         : dirty
                         ? <span className="text-[var(--color-status-pending)]">redacted</span>
+                        : partial
+                        ? <span className="text-[var(--color-text-muted)]">no finding</span>
                         : <span className="text-[var(--color-status-success)]">✓ clean</span>}
                     </td>
                   </tr>
@@ -190,7 +202,9 @@ export default function SecretScanPanel({
           Findings ({totalFindings})
         </h3>
         {totalFindings === 0 ? (
-          <p className="text-xs text-[var(--color-text-muted)]">No secrets detected in this capsule.</p>
+          <p className="text-xs text-[var(--color-text-muted)]">
+            {partial ? 'The proof records no finding. It does not speak for the whole capsule.' : 'No secrets detected in this capsule.'}
+          </p>
         ) : (
           <ul className="space-y-3">
             {proof.findings.map(f => (

@@ -25,6 +25,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
 )
 from cryptography.hazmat.primitives.serialization import (  # noqa: E402
     Encoding,
+    NoEncryption,
+    PrivateFormat,
     PublicFormat,
 )
 from fastapi.testclient import TestClient  # noqa: E402
@@ -41,6 +43,7 @@ from novafabric.serve.console_read import (  # noqa: E402
     ReadOperation,
     operation_index,
 )
+from novafabric.serve.console_upload import UPLOAD_OPERATIONS  # noqa: E402
 from novafabric.serve.routers import console_read as routes  # noqa: E402
 
 TOKEN = "t" * 32
@@ -132,6 +135,26 @@ PARAMS: dict[str, dict[str, Any]] = {
     "eval.score.config.show": {"name": "helpful"},
     "prompt.list": {},
     "insights": {},
+    "energy.verify": {"run_id": RUN},
+    "ledger.verify": {"run_id": RUN, "public_key": CARD_PUBLIC_KEY},
+    "kg.query": {"agent_id": "agent-a"},
+    "kg.audit": {},
+    "retention.status": {"registry": "records"},
+    "retention.plan": {"registry": "records"},
+    "retention.explain": {"registry": "records", "capsule_id": RUN},
+}
+
+#: Where the server of these tests keeps its knowledge graph, below the capsules.
+GRAPH = "{capsules}/.nova/kg/nova_kg.kuzu"
+#: What a read says beside an answer that is otherwise the command's own.
+WARNINGS = {
+    # comments.jsonl is filed after the anchor: a comment is about the run as it then was.
+    "ledger.verify": ["1 .jsonl file(s) are not covered by the checkpoint and were not verified"],
+    # The run of the fixture is not sealed.
+    "energy.verify": [
+        "no sealed digest covers these receipts: only each receipt's own hash and consistency "
+        "were checked, no seal or signature"
+    ],
 }
 
 #: The command line that prints the same, below its own Typer app.
@@ -257,6 +280,22 @@ COMMANDS: dict[str, tuple[str, list[str]]] = {
     "eval.score.config.show": ("score_config.config_app", ["show", "helpful", "--json"]),
     "prompt.list": ("prompt.prompt_app", ["list", "--json"]),
     "insights": ("main.app", ["insights", "--output", "json"]),
+    "energy.verify": ("energy.app", ["verify", "{run}", "--json"]),
+    "ledger.verify": ("ledger.ledger_app", ["verify", "{run}", "--pubkey", "{key}", "--json"]),
+    "kg.query": ("kg.kg_app", ["query", "agent-a", "--path", GRAPH]),
+    "kg.audit": ("kg.kg_app", ["audit", "--path", GRAPH, "--output", "json"]),
+    "retention.status": (
+        "retention.app",
+        ["status", "--registry", "records", "--capsule-dir", "{capsules}", "--json"],
+    ),
+    "retention.plan": (
+        "retention.app",
+        ["plan", "--registry", "records", "--capsule-dir", "{capsules}", "--json"],
+    ),
+    "retention.explain": (
+        "retention.app",
+        ["explain", RUN, "--registry", "records", "--capsule-dir", "{capsules}", "--json"],
+    ),
 }
 
 #: Commands that print their answer and then exit with a finding: a difference (1),
@@ -393,6 +432,11 @@ LISTS = {
     "eval.score.config.show": None,
     "prompt.list": None,
     "insights": "top_hubs",
+    "ledger.verify": "streams",
+    "kg.query": "models",
+    "retention.status": "bindings",
+    "retention.plan": "due",
+    "retention.explain": "matched_bindings",
 }
 
 ALL = sorted(OPERATIONS)
@@ -412,6 +456,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "NOVAFABRIC_SERVE_TENANCY",
         "NOVAFABRIC_EXPERIMENTS_DIR",
         "NOVAFABRIC_JOBS_DB",
+        "NOVA_KG_PATH",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(home))
@@ -421,6 +466,23 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("NOVA_PII_PEPPER", PEPPER)
     monkeypatch.chdir(project)
     return home
+
+
+def _retention() -> None:
+    """A registry with two bindings, both due on every run of the store."""
+    registry = Path(os.environ["NOVAFABRIC_HOME"]) / "registries" / "records"
+    registry.mkdir(parents=True)
+    bindings = [
+        {"id": name, "match": {"age": "P1D"}, "window": "P1D", "action": action}
+        for name, action in (("expire-old", "expire-metadata"), ("purge-old", "purge"))
+    ]
+    (registry / "retention-policy.yaml").write_text(
+        yaml.safe_dump(
+            {"registry": "records", "retention_days": 0, "include_capture_capsules": True,
+             "bindings": bindings}
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
 
 
 def _fill() -> None:
@@ -433,6 +495,7 @@ def _fill() -> None:
     from novafabric.session.manifest import new_session, save_session
     from novafabric.views import SavedView, save_view
 
+    _retention()
     register_prompt_version("triage", "Sort {x}", ["x"], {"temperature": 0, "top_p": 1})
     register_prompt_version("triage", "Order {x}", ["x"], {"temperature": 1, "top_p": 1})
     set_label("triage", "production", "1", asset_type="prompt")
@@ -466,6 +529,39 @@ def _fill() -> None:
         encoding="utf-8",
     )
     _review()
+
+
+def _verdict_records() -> None:
+    """Two energy receipts, an anchored ledger of every stream, and a graph of one agent."""
+    from novafabric.energy._receipt import ActionKind, ActionRef, unavailable_receipt
+    from novafabric.evidence.signing import LocalSigner
+    from novafabric.kg.store import KGStore
+    from novafabric.trust.ledger._anchor import anchor_capsule
+
+    lines = [
+        unavailable_receipt(
+            action_ref=ActionRef(kind=ActionKind.MODEL_CALL, id=f"call-{n}"),
+            run_id=RUN,
+            capsule_id=RUN,
+            node_id="n1",
+        ).to_record()
+        for n in (1, 2)
+    ]
+    (_run_dir() / "energy-receipts.jsonl").write_text(
+        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+    )
+    private = Path("ledger-key.pem")
+    private.write_bytes(
+        Ed25519PrivateKey.from_private_bytes(CARD_SEED).private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+        )
+    )
+    anchor_capsule(_run_dir(), LocalSigner(private), node_id="n1", epoch=0)  # the last write
+    store = KGStore(GRAPH.format(capsules=_capsules()))
+    store.init_schema()
+    for model in ("model-a", "model-b"):
+        store.upsert_calls_edge("agent-a", model, 1, 0, 0.0, "")
+    store.close()
 
 
 def _cards() -> None:
@@ -518,6 +614,7 @@ def _review() -> None:
     for char in "ab":
         enqueue_item("alpha", f"sha256:{char * 64}", "span", str(_run_dir()))
         _score(_run_dir(), name=f"metric-{char}", value=True)
+    _verdict_records()  # anchored before the comments, which are about the anchored run
     digest = capsule_subject_digest(_run_dir())  # after every other file of the run
     for body in ("first", "second"):
         append_comment(
@@ -886,7 +983,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_the_tables_of_this_file_name_every_operation() -> None:
     assert set(PARAMS) == set(COMMANDS) == set(OPERATIONS)
-    assert len(OPERATIONS) == 59
+    assert len(OPERATIONS) == 66
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -897,6 +994,8 @@ def test_an_operation_answers_what_its_command_prints(client: TestClient, op_id:
     body = response.json()
     assert body["result"], "the stores hold nothing for this operation"
     printed = _printed(op_id)
+    if op_id == "kg.audit":  # the console says no path
+        assert printed.pop("db_path")
     if op_id == "experiment.compare":  # each comparison has its own id and time
         for found in (body["result"], printed):
             assert found.pop("created_at")
@@ -904,7 +1003,15 @@ def test_an_operation_answers_what_its_command_prints(client: TestClient, op_id:
             assert found["significance"].pop("diff_id")
     if op_id in ("trend", "pii.status"):  # each says when it was made
         assert body["result"].pop("generated_at") and printed.pop("generated_at")
-    assert body == {"operation": op_id, "result": printed, "truncated": False, "warnings": []}
+    if op_id == "retention.plan":  # each preview has its own time and record ids
+        for found in (body["result"], printed):
+            assert found.pop("swept_at")
+            for record in [*found["due"], *found["held"]]:
+                assert record.pop("record_id") and record.pop("swept_at")
+    warnings = WARNINGS.get(op_id, [])
+    assert body == {
+        "operation": op_id, "result": printed, "truncated": False, "warnings": warnings,
+    }
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -931,12 +1038,15 @@ def test_a_store_that_does_not_exist_is_not_created(
         "session.show", "view.show", "trend", "eval.card.show", "eval.card.verify",
         "eval.score.config.get", "eval.score.config.show",
     )  # fmt: skip
-    runs = ("consent.verify", "hitl.context.verify", "model.chain.verify", "comment.list")
+    runs = (
+        "consent.verify", "hitl.context.verify", "model.chain.verify", "comment.list",
+        "retention.explain",
+    )  # fmt: skip
     records = ("annotate.queue.show", "eval.score.list", "experiment.show", "experiment.compare")
     if op_id in (*missing, *runs, *records, "jobs.status") or (
         op_id.startswith(
             ("science.", "embodied.", "safety.", "preservation.", "ledger.", "pii.",
-             "capture-ui.", "media.", "provenance.", "memory.", "aibom.")
+             "capture-ui.", "media.", "provenance.", "memory.", "aibom.", "energy.")
         )
     ):
         assert response.status_code == 404, response.text
@@ -948,8 +1058,20 @@ def test_a_store_that_does_not_exist_is_not_created(
         found = response.json()["result"]
         if op_id == "mcp.card.show":  # it describes the server: no store is needed
             return
+        if op_id == "kg.query":  # the graph is not there: the lists say nothing
+            assert not any(found[kind] for kind in ("models", "tools", "mcp_servers"))
+            return
+        if op_id == "kg.audit":
+            assert found == {"store_health": "absent", "issues": []}
+            return
         if op_id == "search":
             assert found["items"] == []
+            return
+        if op_id == "retention.status":
+            assert found["bindings"] == [] and found["capture_capsules_enumerated"] == 0
+            return
+        if op_id == "retention.plan":
+            assert found["due"] == [] and found["held"] == []
             return
         if op_id == "insights":  # the report of an empty graph
             assert found["health"]["node_count"] == 0 and found["top_hubs"] == []
@@ -963,8 +1085,8 @@ def test_a_token_without_the_scope_is_refused(
 ) -> None:
     path = OPERATIONS[op_id].path
     read = _client(home, _mint("read"))
-    admin_only = OPERATIONS[op_id].scope is Scope.admin
-    assert _post(read, op_id).status_code == (403 if admin_only else 200)
+    above_read = OPERATIONS[op_id].scope in (Scope.admin, Scope.audit)
+    assert _post(read, op_id).status_code == (403 if above_read else 200)
     assert client.post(path, json=PARAMS[op_id], headers={"Authorization": ""}).status_code == 401
 
     monkeypatch.setitem(authz.ROUTE_SCOPES, ("POST", path), Scope.admin)
@@ -1007,6 +1129,7 @@ def test_the_parameters_have_no_path() -> None:
         "job_id",
         "text", "since", "until", "status", "stream", "session_id", "name",
         "group_by", "stat", "view", "base_url", "key", "also", "trusted_key", "top",
+        "observed_epoch", "agent_id", "public_key", "root_public_key", "capsule_id", "registry",
     }  # fmt: skip
 
 
@@ -1116,6 +1239,9 @@ def test_a_list_is_cut_at_the_row_limit(
         found = body["result"]
         for key in (LISTS[op_id] or "").split("."):
             found = found[key] if key else found
+        if op_id == "retention.plan":  # each preview has its own times and record ids
+            return [{k: v for k, v in r.items() if k not in ("record_id", "swept_at")}
+                    for r in found]  # fmt: skip
         return found
 
     whole = rows(_post(client, op_id).json())
@@ -1196,7 +1322,9 @@ def test_the_flag_is_off_by_default(home: Path) -> None:
 
 def test_with_the_flag_each_operation_is_a_capability(home: Path) -> None:
     client = _client(home)
-    assert _capabilities(client) == {op.capability for op in OPERATIONS.values()}
+    # The upload checks come with the same flag and name their capabilities alike.
+    every = (*OPERATIONS.values(), *UPLOAD_OPERATIONS.values())
+    assert _capabilities(client) == {op.capability for op in every}
     flags = client.get("/api/version").json()["flag_dependent"]
     assert _capabilities(client) <= set(flags)
 

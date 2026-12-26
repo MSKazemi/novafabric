@@ -40,6 +40,7 @@ from typing import Any, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from novafabric._command_line import nova_command
 from novafabric._decode_error import without_document
 from novafabric._paths import promote_signers_path
 from novafabric.trust.keyring import fingerprint_of, verify_sig
@@ -199,10 +200,13 @@ class SignerTrustList:
         """
         signer = self.by_fingerprint.get(key_fp)
         if signer is None:
+            keygen = nova_command(
+                "nova promote keygen", options=[("--identity", claimed_identity)]
+            )
             raise UntrustedSignerError(
                 f"{party} key {key_fp!r} (identity {claimed_identity!r}) is not in the "
                 f"signer trust list ({self.source}). An operator must bind it: run "
-                f"`nova promote keygen --identity {claimed_identity}` and add the printed "
+                f"`{keygen}` and add the printed "
                 "entry to the trust list.",
                 party=party,
             )

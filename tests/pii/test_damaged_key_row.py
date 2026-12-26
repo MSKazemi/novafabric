@@ -15,14 +15,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from novafabric._stored_record import StoredRecordError
 from novafabric.audit import AuditLog
 from novafabric.cli.main import app
 from novafabric.pii import erasure_queue as eq
 from novafabric.pii.capture_stage import SubjectEnvelopeStage
-from novafabric.pii.dek import DEKStore
+from novafabric.pii.dek import DEKStore, dek_rows
 from novafabric.pii.envelope import (
     ERASED,
     LOCKED,
@@ -486,23 +486,25 @@ def test_status_before_and_after_the_damaged_row_is_deleted(home: Path, others: 
         return subject.dek_state
 
     assert state() == "unknown"
-    _delete_as_the_guide_says(home)
+    assert _delete_as_the_guide_says(home).exit_code == 0
     assert _rows(home) == int(others)
     assert state() == ("unknown" if others else "erased")
 
 
-def _delete_as_the_guide_says(home: Path) -> list[list[tuple[int, ...]]]:
-    """Run the SQL of "Delete the row of an erased key" on the damaged row."""
+def _delete_as_the_guide_says(home: Path) -> Result:
+    """Run the command of "Delete the row of an erased key" on the damaged row."""
     guide = Path(__file__).resolve().parents[2] / "docs" / "ops" / "backup-restore.md"
     section = guide.read_text(encoding="utf-8").split("#### Delete the row of an erased key\n")[1]
-    statements = section.split("```sql\n")[1].split("```")[0].splitlines()
-    assert len(statements) == 5
-    conn = sqlite3.connect(home / "dek.db", isolation_level=None)
-    conn.execute("PRAGMA secure_delete=OFF")  # the default of many builds of SQLite
-    [(row,)] = conn.execute("SELECT rowid FROM data_subject_deks WHERE hex(subject_id) LIKE '%FF'")
-    answers = [conn.execute(s.replace("<n>", str(row))).fetchall() for s in statements]
-    conn.close()
-    return answers
+    commands = section.split("```bash\n")[1].split("```")[0]
+    assert "nova pii dek-rows remove <row-id> --confirm" in commands
+    listed = CliRunner().invoke(app, ["pii", "dek-rows", "list", "--json"])
+    [row] = json.loads(listed.stdout)["rows"]
+    # What the guide adds for a row that shows no subject and was never inside a window.
+    return CliRunner().invoke(
+        app,
+        ["pii", "dek-rows", "remove", row["row_id"], "--owner-unknown",
+         "--no-erasure-record", "--retention-months", "0", "--confirm"],
+    )
 
 
 def _files_with(home: Path, key: str) -> list[str]:
@@ -510,18 +512,21 @@ def _files_with(home: Path, key: str) -> list[str]:
 
 
 @pytest.mark.parametrize("reading", [False, True])
-def test_the_guide_leaves_no_text_of_the_deleted_key(home: Path, reading: bool) -> None:
-    """With a store open beside it, as a server has. One that reads is what the guide warns of."""
+def test_the_guide_leaves_no_text_of_the_deleted_key(
+    home: Path, reading: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a store open beside it, as a server has. One that reads keeps the key: stop it."""
     _, key = _damage(home, "subject_id")
+    monkeypatch.setattr(dek_rows, "BUSY_TIMEOUT_S", 0.1)
     server = DEKStore(home / "dek.db")
     if reading:
         server._conn.execute("BEGIN")
         server._conn.execute("SELECT count(*) FROM data_subject_deks").fetchall()
     assert _files_with(home, key)
 
-    secure, *_, [checkpoint] = _delete_as_the_guide_says(home)
+    done = _delete_as_the_guide_says(home)
 
-    assert secure == [(1,)]
-    assert checkpoint[0] == int(reading)
+    assert done.exit_code == int(reading), done.output
     assert bool(_files_with(home, key)) is reading
+    assert _rows(home) == (2 if reading else 1)
     server.close()

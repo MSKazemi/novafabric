@@ -30,6 +30,7 @@ pytest.importorskip("fastapi")
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.authz import ROUTE_SCOPES, Scope  # noqa: E402
 from novafabric.serve.console_read import OPERATIONS  # noqa: E402
+from novafabric.serve.console_upload import UPLOAD_OPERATIONS  # noqa: E402
 from novafabric.serve.introspect import route_methods  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[2] / "ui" / "dashboard" / "src"
@@ -119,6 +120,10 @@ CONSOLE_READ_ABOVE_READ: dict[str, tuple[Scope, str]] = {
     f"{_CONSOLE_READS}pii-status": (
         Scope.admin,
         "tells about people; Run shows the server's refusal in words to other credentials",
+    ),
+    f"{_CONSOLE_READS}kg-audit": (
+        Scope.audit,
+        "the graph's audit report; Run shows the server's refusal in words to other credentials",
     ),
 }
 
@@ -387,8 +392,10 @@ def test_the_console_read_call_reaches_the_read_operations_and_nothing_else(
     tmp_path: Path,
 ) -> None:
     # That an operation changes nothing is not visible from its scope: it is tested for
-    # each one in test_console_read.py, which fails for an operation it does not name.
-    operations = {("POST", op.path): op.scope for op in OPERATIONS.values()}
+    # each one in test_console_read.py, which fails for an operation it does not name, and
+    # for the upload checks in test_console_upload.py.
+    every = (*OPERATIONS.values(), *UPLOAD_OPERATIONS.values())
+    operations = {("POST", op.path): op.scope for op in every}
     above = {("POST", path): scope for path, (scope, _) in CONSOLE_READ_ABOVE_READ.items()}
     assert operations == {**dict.fromkeys(operations, Scope.read), **above}
     assert _console_read_routes() == operations

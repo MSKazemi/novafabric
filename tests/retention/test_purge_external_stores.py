@@ -543,6 +543,112 @@ def test_what_protects_the_run_since_the_delete_stops_the_purge(
     assert pg.rows == before
 
 
+_TAGGED = (
+    f"run_id: {RUN}\ncreated_at: '2020-01-01T00:00:00+00:00'\nmetadata:\n  tags: trade\n"
+)
+_BINDING = """version: 1
+registry: keeper
+retention_days: 0
+bindings:
+  - id: keep-trade
+    match:
+      tag: {tag}
+    window: P3650D
+    action: purge
+    legal_hold: true
+"""
+
+
+def _bind(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "home" / "registries" / "keeper" / "retention-policy.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+@pytest.mark.parametrize(
+    ("manifest", "policy"),
+    [
+        (_TAGGED, _BINDING.format(tag="trade")),
+        (_TAGGED, "bindings: [never closed\n"),
+        # What the binding would match on cannot be told from this manifest.
+        (f"run_id: {RUN}\n", _BINDING.format(tag="trade")),
+    ],
+    ids=["matches", "unreadable-policy", "unevaluable-manifest"],
+)
+def test_a_binding_hold_placed_since_the_delete_stops_the_purge(
+    tmp_path: Path,
+    pg: type[_FakeStore],
+    caplog: pytest.LogCaptureFixture,
+    manifest: str,
+    policy: str,
+) -> None:
+    path = _capsule(tmp_path, RUN, manifest)
+    stores = ExternalStores()
+    drop_derived_rows(RUN, path, graph=graph_entry(path), external=stores)
+    before = set(pg.rows)
+    shutil.rmtree(path)
+    _bind(tmp_path, policy)
+
+    stores.purge([RUN])
+
+    assert stores.cleared(RUN) == []
+    assert pg.rows == before
+    assert "keep their rows" in caplog.text
+    assert RUN in caplog.text
+
+
+def test_a_binding_that_cannot_be_read_is_logged_with_what_to_repair(
+    tmp_path: Path, pg: type[_FakeStore], caplog: pytest.LogCaptureFixture
+) -> None:
+    path = _capsule(tmp_path, RUN, _TAGGED)
+    stores = ExternalStores()
+    drop_derived_rows(RUN, path, graph=graph_entry(path), external=stores)
+    shutil.rmtree(path)
+    _bind(tmp_path, _BINDING.format(tag="trade").replace("P3650D", "bogus"))
+
+    stores.purge([RUN])
+
+    assert stores.cleared(RUN) == []
+    for part in ("retention-policy.yaml", "keep-trade", "window", RUN):
+        assert part in caplog.text
+    assert "legal hold of retention binding" not in caplog.text  # none is known to hold
+
+
+def test_a_binding_that_does_not_match_the_run_lets_the_purge_go_on(
+    tmp_path: Path, pg: type[_FakeStore]
+) -> None:
+    _bind(tmp_path, _BINDING.format(tag="research"))
+
+    assert _purge(_capsule(tmp_path, RUN, _TAGGED)) == []
+    assert (UUID(RUN), TENANT) not in pg.rows
+
+
+def test_a_binding_hold_placed_between_a_delete_command_and_its_purge_keeps_the_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg: type[_FakeStore]
+) -> None:
+    """The command moves the capsule aside before the run is queued for these stores."""
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "capsules"))
+    capsule = _capsule(tmp_path, RUN, _TAGGED)
+    real = ExternalStores.purge
+
+    def held_first(self: ExternalStores, deleted: list[str]) -> None:
+        _bind(tmp_path, _BINDING.format(tag="trade"))
+        real(self, deleted)
+
+    monkeypatch.setattr(ExternalStores, "purge", held_first)
+    before = set(pg.rows)
+
+    res = CliRunner().invoke(app, ["capsule", "delete", RUN, "-r", "prod"])
+
+    assert not capsule.exists(), res.output
+    assert res.exit_code == 4, res.output  # deleted, but not erased everywhere
+    assert pg.rows == before
+
+
 def test_a_lock_on_another_run_stops_only_a_run_that_is_unclear(
     tmp_path: Path, pg: type[_FakeStore]
 ) -> None:
@@ -700,7 +806,7 @@ def _audited(tmp_path: Path) -> list[tuple[str, Any]]:
 
 
 def test_a_sweep_starts_one_worker_and_records_each_result(
-    tmp_path: Path, workers: list[list[str]]
+    tmp_path: Path, workers: list[list[str]], caplog: pytest.LogCaptureFixture
 ) -> None:
     path = tmp_path / ".nova/kg/lineage.kuzu"
     names = ["cap-0", "cap-1", "cap-2"]
@@ -718,6 +824,7 @@ def test_a_sweep_starts_one_worker_and_records_each_result(
     records = _sweep(tmp_path, names, held_later)()
 
     assert workers == [["cap-0", "cap-1"]]
+    assert "cap-2 keeps its rows" in caplog.text and "worm_hold" in caplog.text
     expected = [("cap-0", None), ("cap-1", [KUZU_LINEAGE]), ("cap-2", [KUZU_LINEAGE])]
     assert [(r.item_id, r.not_erased) for r in records] == expected
     assert _audited(tmp_path) == expected
@@ -935,3 +1042,24 @@ def test_a_dsn_without_a_database_name_means_the_database_of_its_user(
     monkeypatch.setenv("NOVA_DSN", lineage)
 
     assert external.metadata_database_beside_lineage() == ("" if same else metadata)
+
+
+@pytest.mark.parametrize(("held_in_database", "named"), [({RUN}, True), (set(), False)])
+def test_a_hold_placed_after_the_delete_still_looks_for_the_runs_lineage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pg: type[_FakeStore],
+    held_in_database: set[str],
+    named: bool,
+) -> None:
+    """The held run keeps its rows; the record must still say where they are."""
+    monkeypatch.setattr(_postgres_erase, "may_hold_runs", lambda *a, **k: held_in_database)
+    before = set(pg.rows)
+    answers = iter([None])  # free when dispatched, held when the stores are due
+    sweep = _sweep(tmp_path, [RUN], lambda _d: next(answers, "legal_hold_active: h1"))
+
+    [record] = sweep()
+
+    assert (POSTGRES_LINEAGE in (record.not_erased or [])) is named
+    assert POSTGRES_METADATA in (record.not_erased or [])
+    assert pg.rows == before and pg.opened == []

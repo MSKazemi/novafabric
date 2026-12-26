@@ -8,6 +8,7 @@ from typing import Any, Optional
 import typer
 from rich.console import Console
 
+from novafabric._command_line import nova_command
 from novafabric._oneline import question_text
 from novafabric._paths import promote_signers_path
 from novafabric.cli._markup import safe as escape
@@ -79,7 +80,11 @@ def _parse_ref(asset_ref: str) -> tuple[str, str]:
 def _require_score_records(scores_file: Path, metric: str) -> None:
     """Exit 1 unless *scores_file* holds at least one boolean record for *metric*."""
     from novafabric.eval.score_store import names_capsule_log, scores_at  # noqa: PLC0415
-    from novafabric.eval.scores import boolean_metric_outcomes  # noqa: PLC0415
+    from novafabric.eval.scores import (  # noqa: PLC0415
+        boolean_metric_outcomes,
+        caveats_of,
+        effective_scores,
+    )
 
     # The gate reads the file again, so a pipe would be empty the second time.
     if not scores_file.is_file() and not names_capsule_log(scores_file):
@@ -89,7 +94,8 @@ def _require_score_records(scores_file: Path, metric: str) -> None:
         )
         raise typer.Exit(code=1)
     try:
-        outcomes = boolean_metric_outcomes(scores_at(scores_file), metric)
+        scores = scores_at(scores_file)
+        outcomes = boolean_metric_outcomes(scores, metric)
     except ValueError as exc:
         console.print(str(exc), style="red", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from None
@@ -102,6 +108,8 @@ def _require_score_records(scores_file: Path, metric: str) -> None:
             soft_wrap=True,
         )
         raise typer.Exit(code=1)
+    for note in caveats_of(s for s in effective_scores(scores) if s.name == metric):
+        typer.echo(f"Note: {note}", err=True)
 
 
 class _KeyringSigner:
@@ -426,13 +434,14 @@ def promote_propose_cmd(
         if result.get("superseded")
         else ""
     )
+    approve = nova_command("nova promote approve", asset_ref, options=[("--identity", "APPROVER")])
     console.print(
         f"[green]Proposal created[/green] {result['proposal_id']}\n"
         f"  {escape(f'{name}@{version}')} → {result['to_status']}\n"
         f"  proposer: {escape(str(result['proposer']))} "
         f"(key fp: {key_fp}, signature verified)"
         f"{superseded}\n"
-        f"  Run [bold]nova promote approve {escape(asset_ref)} --identity APPROVER[/bold] "
+        f"  Run [bold]{escape(approve)}[/bold] "
         "as a different bound identity to complete."
     )
 

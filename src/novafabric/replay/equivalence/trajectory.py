@@ -25,7 +25,7 @@ not token equivalence.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -79,13 +79,17 @@ def _keys(calls: Sequence[ToolCall]) -> list[str]:
     return [c.key() for c in calls]
 
 
-def _levenshtein(a: Sequence[str], b: Sequence[str]) -> int:
+def _levenshtein(
+    a: Sequence[str], b: Sequence[str], check: Callable[[], None] | None = None
+) -> int:
     if not a:
         return len(b)
     if not b:
         return len(a)
     previous = list(range(len(b) + 1))
     for i, ca in enumerate(a, start=1):
+        if check is not None:
+            check()
         current = [i]
         for j, cb in enumerate(b, start=1):
             current.append(
@@ -100,7 +104,9 @@ def _levenshtein(a: Sequence[str], b: Sequence[str]) -> int:
 
 
 def _set_divergences(
-    baseline: Sequence[ToolCall], replay: Sequence[ToolCall]
+    baseline: Sequence[ToolCall],
+    replay: Sequence[ToolCall],
+    check: Callable[[], None] | None = None,
 ) -> list[DivergentStep]:
     """Multiset difference, so a call repeated twice vs once still diverges."""
     # Track (index, key) so that a duplicated call reports the position of the
@@ -108,6 +114,8 @@ def _set_divergences(
     unmatched = list(enumerate(_keys(replay)))
     steps: list[DivergentStep] = []
     for i, key in enumerate(_keys(baseline)):
+        if check is not None:
+            check()
         match = next((pair for pair in unmatched if pair[1] == key), None)
         if match is None:
             steps.append(
@@ -147,6 +155,7 @@ def compare(
     *,
     mode: MatchMode = MatchMode.ordered,
     tolerance: float = 0.0,
+    check: Callable[[], None] | None = None,
 ) -> TrajectoryComparison:
     """Compare two canonicalized trajectories.
 
@@ -157,6 +166,8 @@ def compare(
         tolerance: maximum distance still counted as equivalent. The default
             is 0.0 — exact — so a caller who wants slack has to say so and
             record how much.
+        check: called before each row of a comparison whose time grows with the
+            square of the length, for a caller that has a deadline.
 
     Note:
         In ``edit`` mode the distance is the Levenshtein distance, but
@@ -178,14 +189,14 @@ def compare(
         return TrajectoryComparison(mode=mode, distance=0.0, tolerance=tolerance)
 
     if mode is MatchMode.set:
-        steps = _set_divergences(baseline, replay)
+        steps = _set_divergences(baseline, replay, check)
         distance = len(steps) / longest
     elif mode is MatchMode.ordered:
         steps = _ordered_divergences(baseline, replay)
         distance = len(steps) / longest
     else:
         steps = _ordered_divergences(baseline, replay)
-        distance = _levenshtein(b_keys, r_keys) / longest
+        distance = _levenshtein(b_keys, r_keys, check) / longest
 
     return TrajectoryComparison(
         mode=mode,

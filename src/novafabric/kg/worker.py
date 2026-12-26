@@ -30,6 +30,7 @@ from typing import IO, Any
 from novafabric.compliance.export._seal_guard import seal_verdict_for_reading
 from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
+from novafabric.kg.reports import agent_report
 from novafabric.kg.spkg.graph_store import SpkgGraphStore
 from novafabric.kg.store import LOCKED_MESSAGE, KGStore
 from novafabric.kg.worker_memory import resident_mb
@@ -42,6 +43,10 @@ _ORPHAN_GRACE_S = 30.0
 
 #: Operations that write nothing: the store is opened read-only for them.
 _READ_OPS = frozenset({"status", "audit", "topology", "agent_edges"})
+
+#: The reads of the console: the store is never opened for writing, not even to recover
+#: it, and a store that cannot be opened so fails this call only.
+_NEVER_WRITE_OPS = frozenset({"agent_report", "audit_report"})
 
 #: Writes that stand if closing the store then crashes: Kuzu syncs its log at every
 #: commit and replays it on the next open, and running one again changes nothing.
@@ -97,24 +102,17 @@ def run_op(
         return None
     if op == "status":
         return store.get_status()
-    if op == "audit":
+    if op in ("audit", "audit_report"):
         return store.get_audit()
+    if op == "agent_report":
+        return agent_report(store, args["agent_id"], most=args["most"])
     if op == "topology":
         return store.get_topology_graph(
             max_nodes=args["max_nodes"], max_edges=args["max_edges"]
         )
     if op == "agent_edges":
-        agent_id = args["agent_id"]
-        most = args.get("limit", 10_000)
-        found = {
-            "models": store.query_agent_models(agent_id, limit=most + 1),
-            "tools": store.query_agent_tools(agent_id, limit=most + 1),
-            # Counted from two sources, so cut here, still outside the server's process.
-            "mcp_servers": store.query_agent_mcp_servers(agent_id)[: most + 1],
-        }
-        edges: dict[str, Any] = {kind: rows[:most] for kind, rows in found.items()}
-        if any(len(rows) > most for rows in found.values()):
-            edges["truncated"] = True
+        edges = agent_report(store, args["agent_id"], most=args.get("limit", 10_000))
+        del edges["agent_id"]  # the route that asked adds it
         return edges
     if op == "ingest":
         store.init_schema()
@@ -220,6 +218,8 @@ def _open(op: str, path: str) -> Any:
         return KuzuLineageEraser(path)
     if op in _GRAPH_QUERY_OPS:
         return SpkgGraphStore(path)
+    if op in _NEVER_WRITE_OPS:
+        return KGStore(path, never_write=True)
     return KGStore(path, read_only=op in _READ_OPS)
 
 
@@ -232,6 +232,8 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
         return
     except Exception as exc:  # noqa: BLE001 — any open failure is reported to the parent
         kind = "busy" if LOCKED_MESSAGE in str(exc) else "open"
+        if kind == "open" and request["op"] in _NEVER_WRITE_OPS:
+            kind = "op"  # a writer may well open it: the graph is not paused
         channel.send({"type": "error", "kind": kind, "message": str(exc)})
         return
     closing: dict[str, Any] = {"type": "closing"}

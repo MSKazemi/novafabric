@@ -462,6 +462,94 @@
           "responseId": "resp-fx"
         }
       }
+    },
+    "function_result": {
+      "request": {
+        "method": "POST",
+        "path": "/gemini/v1beta/models/gemini-fx:generateContent",
+        "body": {
+          "contents": [
+            {
+              "parts": [
+                {
+                  "text": "tool"
+                }
+              ],
+              "role": "user"
+            },
+            {
+              "role": "model",
+              "parts": [
+                {
+                  "functionCall": {
+                    "name": "get_weather",
+                    "args": {
+                      "city": "Paris"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "parts": [
+                {
+                  "functionResponse": {
+                    "name": "get_weather",
+                    "response": {
+                      "sky": "sunny"
+                    }
+                  }
+                }
+              ],
+              "role": "user"
+            }
+          ],
+          "generationConfig": {},
+          "tools": [
+            {
+              "functionDeclarations": [
+                {
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "STRING"
+                      }
+                    },
+                    "type": "OBJECT"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "candidates": [
+            {
+              "content": {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "Sunny in Paris."
+                  }
+                ]
+              },
+              "index": 0,
+              "finishReason": "STOP"
+            }
+          ],
+          "usageMetadata": {
+            "promptTokenCount": 7,
+            "candidatesTokenCount": 3,
+            "totalTokenCount": 10
+          },
+          "modelVersion": "gemini-fx-001",
+          "responseId": "resp-fx"
+        }
+      }
     }
   }
 }

@@ -23,8 +23,8 @@ from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.assure.impact import (
     DEFAULT_WORST_N,
     ImpactError,
-    RunOutcome,
-    build_report,
+    impact_record,
+    report_of_document,
 )
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
@@ -73,28 +73,13 @@ def report(
         err_console.print("[red]Corpus must be a JSON object.[/red]")
         raise typer.Exit(2)
 
-    for field in ("from_model", "to_model"):
-        if not doc.get(field):
-            err_console.print(f"[red]Corpus is missing {field!r}.[/red]")
-            raise typer.Exit(2)
-    runs = doc.get("runs")
-    if not isinstance(runs, list):
-        err_console.print("[red]Corpus 'runs' must be an array.[/red]")
-        raise typer.Exit(2)
-
     try:
-        outcomes = [RunOutcome.model_validate(r) for r in runs]
-        built = build_report(
-            outcomes,
-            from_model=str(doc["from_model"]),
-            to_model=str(doc["to_model"]),
-            worst_n=worst_n,
-        )
+        built = report_of_document(doc, worst_n=worst_n)
     except (ImpactError, ValueError) as exc:
         err_console.print(f"[red]Cannot build the impact report:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
-    payload = built.model_dump(exclude_none=True)
+    payload = impact_record(built)
     if out is not None:
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         console.print(f"[green]Report[/green] -> {escape(str(out))}")

@@ -94,7 +94,9 @@ def migrate_to_postgres_cmd(
     # the env of the command (review cli-b-11).
     source = source if source is not None else _nf_paths.registry_db_path()
     if not source.exists():
-        console.print(f"[red]Error:[/red] Source database not found: {source}")
+        console.print(
+            f"[red]Error:[/red] Source database not found: {safe(source)}", soft_wrap=True
+        )
         raise typer.Exit(code=2)
 
     if (problem := _source_problem(source)) is not None:
@@ -106,13 +108,13 @@ def migrate_to_postgres_cmd(
 
     if dry_run:
         console.print(
-            f"[bold]Dry run[/bold] — reading from [cyan]{source}[/cyan] "
+            f"[bold]Dry run[/bold] — reading from [cyan]{safe(source)}[/cyan] "
             "(no writes to Postgres)"
         )
     else:
         console.print(
-            f"[bold]Migrating[/bold] [cyan]{source}[/cyan] → "
-            f"[cyan]{_redact_dsn(target or '')}[/cyan]"
+            f"[bold]Migrating[/bold] [cyan]{safe(source)}[/cyan] → "
+            f"[cyan]{safe(_redact_dsn(target or ''))}[/cyan]"
         )
 
     try:
@@ -132,7 +134,7 @@ def migrate_to_postgres_cmd(
     _print_summary(summary)
 
     if log is not None:
-        console.print(f"\n[dim]Migration log written to:[/dim] {log}")
+        console.print(f"\n[dim]Migration log written to:[/dim] {safe(log)}", soft_wrap=True)
 
     raise typer.Exit(code=summary.exit_code())
 

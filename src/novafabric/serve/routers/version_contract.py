@@ -49,6 +49,7 @@ from pydantic.json_schema import SkipJsonSchema
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric.serve.authz import held_credential, required_scope, satisfies
 from novafabric.serve.console_read import OPERATIONS
+from novafabric.serve.console_upload import UPLOAD_OPERATIONS
 from novafabric.serve.introspect import iter_routes
 from novafabric.serve.topology import TDP_STREAM_PATH, TDP_SUBPROTOCOL
 
@@ -100,12 +101,18 @@ CAPABILITY_ROUTES: Final[Mapping[str, tuple[str, str]]] = {
     "topology_live": ("GET", "/api/tv5/windows"),  # --tv5 or --topology
     # --console-read: one capability for each operation
     **{op.capability: ("POST", op.path) for op in OPERATIONS.values()},
+    **{op.capability: ("POST", op.path) for op in UPLOAD_OPERATIONS.values()},
 }
 
 #: Capabilities that depend on how ``nova serve`` was started rather than on
 #: the release. Their absence is configuration, not a version difference.
 FLAG_DEPENDENT_CAPABILITIES: Final[frozenset[str]] = frozenset(
-    {"topology", "topology_live", *(op.capability for op in OPERATIONS.values())}
+    {
+        "topology",
+        "topology_live",
+        *(op.capability for op in OPERATIONS.values()),
+        *(op.capability for op in UPLOAD_OPERATIONS.values()),
+    }
 )
 
 

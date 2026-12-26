@@ -25,6 +25,7 @@ const ICONS: Record<IconName, true> = {
   admin: true, commands: true, reports: true, export: true, dashboards: true, search: true, settings: true, close: true,
   check: true, copy: true, spinner: true, warning: true, external: true, 'chevron-down': true, 'chevron-left': true,
   'chevron-right': true, collapse: true, expand: true, filters: true, disconnect: true, topology: true,
+  'area-overview': true, 'area-trust': true, 'area-operations': true, 'area-advanced': true,
 };
 
 const VIEWS: Segment[] = [

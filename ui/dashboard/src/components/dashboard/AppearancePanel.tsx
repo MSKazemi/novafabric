@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
+import { setLayout, useLayout } from '../../lib/layout';
 import { setSingleKeyShortcutsEnabled, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 
 type Theme = 'light' | 'dark' | 'system';
@@ -65,6 +66,7 @@ export default function AppearancePanel({ sidebarCollapsed, triggerRef, onClose 
   );
   const [singleKeys, setSingleKeys] = useState<boolean>(() => singleKeyShortcutsEnabled());
   const [isDark, setIsDark] = useState(true);
+  const layout = useLayout();
   const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -114,7 +116,8 @@ export default function AppearancePanel({ sidebarCollapsed, triggerRef, onClose 
       role="dialog"
       aria-label="Appearance settings"
       style={{ left: `calc(var(${sidebarCollapsed ? '--sidebar-w-collapsed' : '--sidebar-w'}) + 4px)` }}
-      className="fixed z-50 bottom-10 w-52 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-bg-raised)] shadow-2xl p-3 space-y-3"
+      // Never taller than the window above it: a short screen scrolls the panel, not loses it.
+      className="fixed z-50 bottom-10 w-52 max-h-[calc(100dvh-3.5rem)] overflow-y-auto rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-bg-raised)] shadow-2xl p-3 space-y-3"
     >
       {/* Theme */}
       <section>
@@ -189,6 +192,34 @@ export default function AppearancePanel({ sidebarCollapsed, triggerRef, onClose 
             </button>
           ))}
         </div>
+      </section>
+
+      {/* Navigation: its own key, so choosing here rewrites no other preference. */}
+      <section>
+        <p className="text-2xs font-semibold uppercase tracking-widest text-[var(--color-text-faint)] mb-1.5 select-none">
+          Navigation
+        </p>
+        <div className="flex gap-1">
+          {([['classic', 'Classic'], ['areas', 'Five areas']] as const).map(([v, label]) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={layout === v}
+              onClick={() => setLayout(v)}
+              className={clsx(
+                'flex-1 py-1 rounded border text-[10px] transition-colors',
+                layout === v
+                  ? 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)] text-[var(--color-text)]'
+                  : 'border-[var(--color-border)] text-[var(--color-text-faint)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-1.5 text-[10px] text-[var(--color-text-muted)]">
+          Five areas is experimental. Your classic sidebar settings are kept.
+        </p>
       </section>
 
       {/* Keyboard — WCAG 2.1.4: single-character shortcuts can be turned off. */}

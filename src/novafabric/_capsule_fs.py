@@ -295,12 +295,13 @@ def pin_capsule_root(root: Path, identity: tuple[int, int]) -> None:
 
 
 @contextmanager
-def capsule_roots_held(*roots: Path) -> Iterator[None]:
+def capsule_roots_held(*roots: Path, tell_outer: bool = True) -> Iterator[None]:
     """Hold *roots*, taken from a listing of a store, while they are worked on.
 
     For a scan that reads one run after another. As :func:`pin_capsule_root`, for the
     directory each name means now. The scope is its own: a run refused here does not
-    refuse the next one, and an enclosing scope is still told of it.
+    refuse the next one, and an enclosing scope is still told of it unless *tell_outer*
+    is off, for a caller that answers the refusal itself.
 
     Raises:
         CapsuleRootChangedError: a root is not a real directory (any more).
@@ -327,7 +328,7 @@ def capsule_roots_held(*roots: Path) -> Iterator[None]:
     finally:
         _ROOT_REFUSALS.reset(refusals_token)
         _ROOT_PINS.reset(pins_token)
-        if outer is not None:
+        if outer is not None and tell_outer:
             outer.extend(refusals)
 
 

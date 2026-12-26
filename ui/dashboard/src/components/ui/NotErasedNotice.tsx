@@ -1,7 +1,8 @@
 /**
  * A delete or key destruction that left data in configured stores (`not_erased` in the
  * response) or on the server's disk (`residue`), or keys that may be the same subject's
- * (`unreadable_keys`), or the text of the destroyed key itself (`key_text_may_remain`). It stays on
+ * (`unreadable_keys`), the text of the destroyed key itself (`key_text_may_remain`), or copies of
+ * it (`key_copies_may_remain`). It stays on
  * screen: a toast that fades would leave a partial erasure looking like a complete one.
  */
 export const KEY_TEXT_MAY_REMAIN = 'Another program was reading the key store while the key was destroyed, so the text of '
@@ -14,7 +15,12 @@ export function unreadableKeysText(count: number): string {
     + `with ${one ? 'it' : 'them'} may still be readable.`;
 }
 
-export default function NotErasedNotice({ stores, residue, unreadableKeys = 0, keyTextMayRemain = false, what, onDismiss }: {
+export function keyCopiesText(count: number): string {
+  return `${count} file${count === 1 ? '' : 's'} in dek-row-backups/ of the NovaFabric home may still hold a key of this `
+    + 'subject. Check and delete there.';
+}
+
+export default function NotErasedNotice({ stores, residue, unreadableKeys = 0, keyTextMayRemain = false, keyCopies = 0, what, onDismiss }: {
   stores: string[] | undefined;
   /** Name of what a delete could not remove from the server's disk. */
   residue?: string;
@@ -22,12 +28,14 @@ export default function NotErasedNotice({ stores, residue, unreadableKeys = 0, k
   unreadableKeys?: number;
   /** The text of the destroyed key may still be in the files of the key store. */
   keyTextMayRemain?: boolean;
+  /** Files that may still hold a copy of the key. */
+  keyCopies?: number;
   /** What did succeed, e.g. "Capsule run-1 deleted". */
   what: string;
   onDismiss?: () => void;
 }) {
   const left = !!stores?.length || !!residue;
-  if (!left && !unreadableKeys && !keyTextMayRemain) return null;
+  if (!left && !unreadableKeys && !keyTextMayRemain && !keyCopies) return null;
   return (
     <div role="alert" className="text-xs text-[var(--color-status-warning)] bg-[color-mix(in_oklab,var(--color-status-warning)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-warning)_25%,transparent)] rounded px-3 py-2 space-y-1">
       <p className="font-semibold">{left ? 'Erasure is incomplete.' : 'Erasure may be incomplete.'}</p>
@@ -45,6 +53,7 @@ export default function NotErasedNotice({ stores, residue, unreadableKeys = 0, k
       )}
       {unreadableKeys > 0 && <p>{unreadableKeysText(unreadableKeys)}</p>}
       {keyTextMayRemain && <p>{KEY_TEXT_MAY_REMAIN}</p>}
+      {keyCopies > 0 && <p>{keyCopiesText(keyCopies)}</p>}
       {onDismiss && (
         <button type="button" onClick={onDismiss} className="underline">Dismiss</button>
       )}

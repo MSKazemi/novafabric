@@ -30,6 +30,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextvars import copy_context
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -37,9 +38,11 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from novafabric._capsule_fs import CapsuleRootChangedError, check_capsule_root_pins
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric._stored_record import reading_stored_record
 from novafabric.jobs import Job, JobNotFoundError, JobState, JobStore, StaleWorkerError
+from novafabric.serve.console_read import job_for_reader
 from novafabric.serve.event_ids import next_event_index
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text
@@ -52,10 +55,11 @@ from novafabric.server.errors import (
     ForbiddenError,
     NotFoundError,
 )
-from novafabric.server.rbac import Role, check_role, require_role
+from novafabric.server.rbac import Role, check_role, holds_role, require_role
 from novafabric.server.read_limits import hold_run
 from novafabric.server.resource_schemas import ReplayJob, ScheduleReplayRequest
 from novafabric.server.route_audit import audited, note
+from novafabric.server.run_hold import RUN_CHANGED, hold_run_directory
 from novafabric.server.schemas import (
     ErrorEnvelope,
     answers,
@@ -68,6 +72,7 @@ router = APIRouter(prefix="/replays", tags=["replays"])
 logger = logging.getLogger(__name__)
 
 _KIND = "replay"
+_OPERATION = "nova server replay"
 
 # The thread running a replay renews its lease; once the process is gone the
 # lease lapses and the job reads ``failed``.
@@ -202,9 +207,14 @@ async def schedule_replay(
         raise BadRequestError(path_refusal(exc, field="run_id")) from exc
     if not capsule_is_there(capsule_path, run_id):
         raise NotFoundError(f"Capsule '{run_id}' not found.")
+    hold_run_directory(capsule_path)
     note(run_id=run_id)
     # The engine loads the run whole. Refused here, before a job exists.
     await run_in_threadpool(hold_run, capsule_path)
+
+    # Read before acting: a failed role lookup must not answer 503 for a job that
+    # exists, or a retry would schedule it twice.
+    full = holds_role(request, _auth, Role.admin)
 
     replay_id = str(uuid.uuid4())
     note(replay_id=replay_id)
@@ -222,16 +232,17 @@ async def schedule_replay(
     # misc-3-03: claim this request's own job, never "the oldest queued replay".
     claimed = store.claim_job(replay_id, worker_id, lease_seconds=_LEASE_SECONDS)
     if claimed is not None:
+        # In this request's context, so that the hold of the run goes with the job.
         threading.Thread(
-            target=_run_replay_job,
+            target=copy_context().run,
             args=(
-                replay_id, worker_id, capsule_path, mode,
+                _run_replay_job, replay_id, worker_id, capsule_path, mode,
                 request.app.state.config.secret_paths(),
             ),
             daemon=True,
         ).start()
 
-    return _job_summary(_get_job(replay_id))
+    return _summary_for(_get_job(replay_id), full=full)
 
 
 # ---------- get ----------
@@ -239,10 +250,11 @@ async def schedule_replay(
 
 @router.get("/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404, 422))
 async def get_replay(
+    request: Request,
     replay_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
-    return _job_summary(_get_job(replay_id))
+    return _summary_for(_get_job(replay_id), full=holds_role(request, _auth, Role.admin))
 
 
 # ---------- cancel ----------
@@ -255,6 +267,7 @@ async def get_replay(
     "cancel_replay", operation="DELETE /v0/replays/{replay_id}", takes_access_away=True
 )
 async def cancel_replay(
+    request: Request,
     replay_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
@@ -265,8 +278,9 @@ async def cancel_replay(
             f"Replay '{replay_id}' is already in terminal state "
             f"'{_STATE_TO_API[job.state]}'."
         )
+    full = holds_role(request, _auth, Role.admin)  # before acting, as in schedule_replay
     _jobs().cancel(replay_id)
-    return _job_summary(_get_job(replay_id))
+    return _summary_for(_get_job(replay_id), full=full)
 
 
 # ---------- SSE events ----------
@@ -324,6 +338,7 @@ async def replay_events(
     has_final = _FINAL_ID in (last_event_id, last_event_id_header)
     if job.state in _ENDED and (has_final or _has_every_event(replay_id, resume_at)):
         return Response(status_code=204, headers={"Cache-Control": "no-cache"})
+    full = holds_role(request, _auth, Role.admin)
 
     async def event_generator() -> Any:
         from_idx = resume_at
@@ -359,7 +374,7 @@ async def replay_events(
                 from_idx = 0
             resuming = False
             for i, event in enumerate(events[from_idx:], start=from_idx):
-                data = json.dumps(event)
+                data = json.dumps(event if full else _event_for_reader(event))
                 yield f"id: {i}\ndata: {data}\n\n"
                 from_idx = i + 1
 
@@ -451,6 +466,14 @@ def _abort_text(report: dict[str, Any]) -> str:
     return f"replay aborted: {error.get('type')}: {error.get('message')}"
 
 
+def _run_changed() -> bool:
+    try:
+        check_capsule_root_pins(operation=_OPERATION)
+    except CapsuleRootChangedError:
+        return True
+    return False
+
+
 def _run_replay_job(
     replay_id: str,
     worker_id: str,
@@ -499,6 +522,7 @@ def _run_replay_job(
             # The caller learns nothing about server files from the capsule's claims.
             with entry_files_unread():
                 result = engine.run()
+        check_capsule_root_pins(operation=_OPERATION)  # no report of another directory
         if hasattr(result, "model_dump"):
             report = result.model_dump(mode="json")
         else:  # pragma: no cover
@@ -524,7 +548,7 @@ def _run_replay_job(
         )
 
     except Exception as exc:  # noqa: BLE001  # pragma: no cover
-        err_msg = client_error_text(exc, where="replay")
+        err_msg = RUN_CHANGED if _run_changed() else client_error_text(exc, where="replay")
         _push_event(replay_id, "error", {"message": err_msg})
         _settle_events(replay_id)
         try:
@@ -559,3 +583,23 @@ def _job_summary(job: Job) -> dict[str, Any]:
         "finished_at": job.finished_at,
         "error": job.error,
     }
+
+
+def _summary_for(job: Job, *, full: bool) -> dict[str, Any]:
+    """The job as a caller gets it: the run's own text is for ``admin`` alone
+    (*full*), as in the console read ``jobs.status``."""
+    summary = _job_summary(job)
+    if full:
+        return summary
+    shown: dict[str, Any] = job_for_reader(summary)
+    return shown
+
+
+def _event_for_reader(event: dict[str, Any]) -> dict[str, Any]:
+    """A progress event below ``admin``: its report under the same rule. A copy,
+    since every stream reads the one log."""
+    report = event.get("result")
+    if not isinstance(report, dict):
+        return event
+    shown = job_for_reader({"error": None, "result": {"report": report}})
+    return {**event, "result": shown["result"]["report"]}

@@ -8,10 +8,12 @@ moves, and a capsule that a retention purge erased does not come back.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import IO
 
 import pytest
 from typer.testing import CliRunner
@@ -178,6 +180,9 @@ def test_holds_that_cannot_be_read_keep_erasure_refused(home: Path, tmp_path: Pa
     assert "could not be read" in _step(result, "prepare-home")
     [hold_id] = active_hold_ids()
     assert hold_id.startswith("hold-unread-")
+    prepared = next(s for s in result.steps if s.name == "prepare-home")
+    assert prepared.command == f"nova hold release {hold_id}"  # printed unfolded
+    assert "`nova hold release" not in prepared.detail
     assert isinstance(_erase(home), ErasureHeldReceipt)
     release_hold(hold_id, actor="test")
     assert active_hold_ids() == []
@@ -649,3 +654,84 @@ def test_a_live_graph_outside_the_home_stays_when_the_one_in_the_set_is_left_out
     assert result.ok, [s for s in result.steps if not s.ok]
     assert "knowledge graph NOT restored" in _step(result, "extract")
     assert graph.read_text() == "after the purge"
+
+
+def test_a_purge_on_record_only_in_the_present_homes_aside_log_is_kept(
+    home: Path, tmp_path: Path
+) -> None:
+    """An older set restored over the present home moved the record of the purge aside."""
+    _policy(home)
+    _capsule(home / "capsules", "cap-kept")
+    _capsule(home / "capsules", "cap-first", old=True)
+    _purge()  # so that the older set has a log
+    older = create_backup(tmp_path / "older.tar.gz", home=home).archive_path
+    _capsule(home / "capsules", "cap-old", old=True)
+    later = create_backup(tmp_path / "later.tar.gz", home=home).archive_path
+    _purge()
+    assert restore_backup(older, home=home, force=True).ok
+    assert "cap-old" not in (tmp_path / "audit.jsonl").read_text()  # only the aside log has it
+    other = tmp_path / "other-home"
+
+    result = restore_backup(later, home=other, force=True)
+
+    assert not (other / "capsules" / "cap-old").exists(), [s.detail for s in result.steps]
+
+
+@pytest.mark.parametrize("how", ["unlistable", "not-mounted"])
+def test_a_present_home_whose_logs_cannot_be_read_is_refused_before_anything(
+    home: Path, tmp_path: Path, how: str
+) -> None:
+    """A purge on record only there must not be written back while the restore says ok."""
+    if how == "unlistable" and os.geteuid() == 0:
+        pytest.skip("needs file permissions")
+    (home / "dek.db").unlink()  # no key to fail the restore on
+    _policy(home)
+    _capsule(home / "capsules", "cap-first", old=True)
+    _purge()
+    older = create_backup(tmp_path / "older.tar.gz", home=home).archive_path
+    _capsule(home / "capsules", "cap-old", old=True)
+    later = create_backup(tmp_path / "later.tar.gz", home=home).archive_path
+    _purge()
+    assert restore_backup(older, home=home, force=True).ok
+    if how == "unlistable":
+        home.chmod(0o300)
+    else:
+        home.rename(tmp_path / "away")
+        home.symlink_to(tmp_path / "unmounted" / "home")
+    other = tmp_path / "other-home"
+
+    try:
+        with pytest.raises(RestoreError, match="Nothing was changed") as refused:
+            restore_backup(later, home=other, force=True)
+    finally:
+        if how == "unlistable":
+            home.chmod(0o700)
+
+    assert str(home) in str(refused.value)
+    assert not (other / "capsules").exists()
+
+
+def test_a_carried_hold_survives_a_restore_that_stops_after_the_ledger(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.backup import restore as module
+
+    _capsule(home / "capsules", "run1")
+    ledger = _ledger(home / "registries", "hold-in-set")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    ledger.unlink()
+    disk = _link_the_store(home, tmp_path)
+    _ledger(disk / "registries", "hold-beside")
+    real = module._write_member_bytes
+
+    def write(fh: IO[bytes], dst: Path, *, mode: int = 0o644) -> None:
+        real(fh, dst, mode=mode)
+        if dst.name == "holds.jsonl":
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(module, "_write_member_bytes", write)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert not result.ok
+    assert "hold-beside" in active_hold_ids("reg")

@@ -9,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 const ID = 'virtual:command-parity';
 const PREFIX = 'nova ';
 
+/** *value* as a literal in generated source: angle brackets and line separators are written as escapes. */
+const literal = (value) =>
+  JSON.stringify(value).replace(/[<>\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 /** The module's source for the parity object *parity*. */
 export function packCommandParity(parity) {
   const groups = new Map();
@@ -24,9 +28,9 @@ export function packCommandParity(parity) {
   }
   const packed = [...groups].map(([key, names]) => [...JSON.parse(key), names.join('|')]);
   return [
-    `const groups = ${JSON.stringify(packed)};`,
+    `const groups = ${literal(packed)};`,
     'export default Object.fromEntries(groups.flatMap(([status, tab, reason, names]) =>',
-    `  names.split('|').map((name) => [${JSON.stringify(PREFIX)} + name, { status, tab: tab || undefined, reason: reason || undefined }])));`,
+    `  names.split('|').map((name) => [${literal(PREFIX)} + name, { status, tab: tab || undefined, reason: reason || undefined }])));`,
   ].join('\n');
 }
 

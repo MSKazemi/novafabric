@@ -510,7 +510,7 @@ def test_a_config_too_large_to_redact_is_left_out(tmp_path: Path, content: bytes
 
 def test_a_config_with_ordinary_aliases_is_still_included(tmp_path: Path) -> None:
     config = tmp_path / "server.yaml"
-    config.write_text("base: &base {host: db}\nprimary:\n  <<: *base\n  port: 1\n")
+    config.write_text("tls: &base {enabled: false}\nstep_up:\n  <<: *base\n  max_age_seconds: 1\n")
     out = tmp_path / "bundle.tar.gz"
     build_support_bundle(out, config_path=config)
-    assert b"port: 1" in _read_members(out)["config.redacted.yaml"]
+    assert b"max_age_seconds: 1" in _read_members(out)["config.redacted.yaml"]

@@ -63,9 +63,11 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -76,9 +78,10 @@ if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
     from novafabric.pii.erasure_queue import UnreadableErasureRequest
 
+from novafabric._command_line import nova_command
 from novafabric._dsn import connect_bounds, libpq_args
 from novafabric._oneline import printable
-from novafabric._safe_path import file_is_there, fsync_dir
+from novafabric._safe_path import file_is_there, fsync_dir, leads_through_broken_link
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
 from novafabric._stored_record import text_or_bytes
 from novafabric.backup._archive import open_set
@@ -305,7 +308,9 @@ def restore_backup(
             restorable in this slice, the home is non-empty without *force*,
             a WORM lock beside a store link that *force* replaces would no
             longer be read, or a member path is unsafe. In all these cases the
-            target home has not been modified.
+            target home has not been modified. A member that is refused only when
+            it is written also raises: by then the holds are put back and the
+            shreds replayed, and the message says not to use the home.
     """
     home = home.expanduser()
     try:
@@ -361,6 +366,7 @@ def restore_backup(
     if is_pg:
         resolved_dsn = _resolve_restore_dsn(dsn)
         _require_psycopg()
+        _require_pg_restore()  # before extraction: the set's key store would go unreplayed
         target_tables = _check_target_db(resolved_dsn, force=force)
         replaced: list[str] = []
         if target_tables:
@@ -401,14 +407,8 @@ def restore_backup(
     skipped_keys = len(manifest.members) - len(restorable)
     # Read before anything is moved aside, which takes the live decision log with it.
     decision_log = decision_log_path or audit_log_path or default_audit_log_path()
-    try:
-        aside_logs = _aside_audit_logs(home)
-    except OSError as exc:
-        raise RestoreError(
-            f"cannot list the target home ({exc}), where earlier restores moved audit logs. "
-            "Nothing was changed."
-        ) from exc
-    erased = _erased_since(set_path, manifest, [decision_log, *aside_logs])
+    decision_logs = _decision_logs_or_refuse(home, decision_log)
+    erased = _erased_since(set_path, manifest, decision_logs)
     # The pg dump member is restored into the DATABASE, never into the home.
     pg_dump_member = next(
         (m for m in restorable if is_pg and m.path == _PG_DUMP_MEMBER), None
@@ -459,161 +459,206 @@ def restore_backup(
         moving,
     )
     carried = _carry_holds_from_replaced_store(home, capsule_dir, moving, restorable)
-    moved_aside = _prepare_home(home, home_paths, force=force)
-    moved_aside = _prepare_external(
-        home, restorable, roots, force=force, pre_restore=moved_aside
-    )
-    steps.append(
-        RestoreStepResult(
-            name="prepare-home",
-            ok=True,
-            detail=(
-                (
-                    f"pre-existing data moved to {moved_aside}"
-                    if moved_aside
-                    else f"target home {home} ready"
+    moved: list[Path] = []
+    moved_aside: Optional[Path] = None
+    # Files are moved and written from here on: an error has to become a report.
+    try:
+        moved_aside = _prepare_home(home, home_paths, force=force, moved=moved)
+        moved_aside = _prepare_external(
+            home, restorable, roots, force=force, pre_restore=moved_aside, moved=moved
+        )
+        steps.append(
+            RestoreStepResult(
+                name="prepare-home",
+                ok=True,
+                detail=(
+                    (
+                        f"pre-existing data moved to {moved_aside}"
+                        if moved_aside
+                        else f"target home {home} ready"
+                    )
+                    + carried.detail
+                ),
+                command=carried.command,
+            )
+        )
+
+        # ADR-0217 D4: the database analogue of move-aside is a safety dump.
+        if is_pg and target_tables > 0:
+            if moved_aside is None:
+                moved_aside = _new_aside_dir(home)
+            steps.append(_safety_dump_db(resolved_dsn or "", moved_aside))
+            if not steps[-1].ok:
+                return _failed_result(verdict, home, steps, moved_aside, notices)
+
+        # --- 3. extract members (manifest-listed paths only) --------------------
+        restorable = [
+            m for m in restorable if m.path not in live_registry_files | live_records
+        ]
+        extracted = _extract_members(set_path, home, restorable, roots)
+        # Again: a registry file from the set may have been written where a hold was copied.
+        carry_holds(home / REGISTRIES_DIR, carried.lines)
+        detail = f"{extracted} member(s) extracted"
+        if erased_in_set:
+            detail += (
+                f"; {len(erased_in_set)} capsule(s) NOT restored: a retention purge erased them "
+                f"after this set was taken ({bounded_names(erased_in_set)}); they remain only "
+                "in the set"
+            )
+        if graph_members:
+            detail += (
+                f"; knowledge graph NOT restored ({bounded_names(graph_members)}): it may hold "
+                "capsules that a retention purge erased after this set was taken. Ingest the "
+                "restored capsules again: `nova serve` does it, or run `nova kg ingest --all "
+                "--path <graph file>`"
+            )
+        replaced_in_set = _conflicting_copies(home, restorable, roots)
+        if replaced_in_set:
+            detail += (
+                f"; {len(replaced_in_set)} file(s) are in the set twice with different content "
+                "(capsules/ and the external capsule store): the later copy was written, the "
+                "other stays only in the set "
+                f"({', '.join(replaced_in_set[:5])})"
+            )
+        if live_registry_files:
+            detail += (
+                f"; {len(live_registry_files)} live {REGISTRIES_DIR}/ file(s) kept, not "
+                "overwritten (holds, WORM locks and policies are never rolled back)"
+            )
+        if live_records:
+            detail += (
+                f"; {len(live_records)} live erasure and import record file(s) kept, not "
+                "overwritten"
+            )
+        recreated = _recreate_required_capsule_dirs(home, restorable, roots)
+        if recreated:
+            detail += (
+                f"; {recreated} empty capsule director{'y' if recreated == 1 else 'ies'} "
+                f"recreated ({'/, '.join(CAPSULE_REQUIRED_DIRS)}/)"
+            )
+        if skipped_keys:
+            detail += (
+                f"; {skipped_keys} key member(s) SKIPPED — pass --restore-keys to "
+                "restore key material"
+            )
+        steps.append(RestoreStepResult(name="extract", ok=True, detail=detail))
+
+        # --- 3b. pg profile: restore the dump into the target DB (ADR-0217) -----
+        if is_pg:
+            if pg_dump_member is None:
+                steps.append(
+                    RestoreStepResult(
+                        name="pg-restore",
+                        ok=False,
+                        detail=f"pg-dump set has no {_PG_DUMP_MEMBER} member",
+                    )
                 )
-                + carried.detail
-            ),
-        )
-    )
+            else:
+                try:
+                    steps.append(
+                        _run_pg_restore(
+                            set_path,
+                            resolved_dsn or "",
+                            manifest,
+                            replace_existing=target_tables > 0,
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001 - a tool's output included, any of it
+                    steps.append(
+                        RestoreStepResult(
+                            name="pg-restore",
+                            ok=False,
+                            detail=_without_dsn(f"{type(exc).__name__}: {exc}", resolved_dsn or ""),
+                        )
+                    )
+            if not steps[-1].ok:
+                steps.append(_replay_did_not_run(home))
+                return _failed_result(verdict, home, steps, moved_aside, notices)
+            steps.append(_run_pg_migrations(resolved_dsn or ""))
 
-    # ADR-0217 D4: the database analogue of move-aside is a safety dump.
-    if is_pg and target_tables > 0:
-        if moved_aside is None:
-            moved_aside = _new_aside_dir(home)
-        steps.append(_safety_dump_db(resolved_dsn or "", moved_aside))
-        if not steps[-1].ok:
-            return _failed_result(verdict, home, steps, moved_aside, notices)
-
-    # --- 3. extract members (manifest-listed paths only) --------------------
-    restorable = [
-        m for m in restorable if m.path not in live_registry_files | live_records
-    ]
-    extracted = _extract_members(set_path, home, restorable, roots)
-    # Again: a registry file from the set may have been written where a hold was copied.
-    carry_holds(home / REGISTRIES_DIR, carried.lines)
-    detail = f"{extracted} member(s) extracted"
-    if erased_in_set:
-        detail += (
-            f"; {len(erased_in_set)} capsule(s) NOT restored: a retention purge erased them "
-            f"after this set was taken ({bounded_names(erased_in_set)}); they remain only "
-            "in the set"
-        )
-    if graph_members:
-        detail += (
-            f"; knowledge graph NOT restored ({bounded_names(graph_members)}): it may hold "
-            "capsules that a retention purge erased after this set was taken. Ingest the "
-            "restored capsules again: `nova serve` does it, or run `nova kg ingest --all "
-            "--path <graph file>`"
-        )
-    replaced_in_set = _conflicting_copies(home, restorable, roots)
-    if replaced_in_set:
-        detail += (
-            f"; {len(replaced_in_set)} file(s) are in the set twice with different content "
-            "(capsules/ and the external capsule store): the later copy was written, the "
-            "other stays only in the set "
-            f"({', '.join(replaced_in_set[:5])})"
-        )
-    if live_registry_files:
-        detail += (
-            f"; {len(live_registry_files)} live {REGISTRIES_DIR}/ file(s) kept, not "
-            "overwritten (holds, WORM locks and policies are never rolled back)"
-        )
-    if live_records:
-        detail += (
-            f"; {len(live_records)} live erasure and import record file(s) kept, not "
-            "overwritten"
-        )
-    recreated = _recreate_required_capsule_dirs(home, restorable, roots)
-    if recreated:
-        detail += (
-            f"; {recreated} empty capsule director{'y' if recreated == 1 else 'ies'} "
-            f"recreated ({'/, '.join(CAPSULE_REQUIRED_DIRS)}/)"
-        )
-    if skipped_keys:
-        detail += (
-            f"; {skipped_keys} key member(s) SKIPPED — pass --restore-keys to "
-            "restore key material"
-        )
-    steps.append(RestoreStepResult(name="extract", ok=True, detail=detail))
-
-    # --- 3b. pg profile: restore the dump into the target DB (ADR-0217) -----
-    if is_pg:
-        if pg_dump_member is None:
+        # --- 4. migrations to head ----------------------------------------------
+        steps.append(_run_migrations(home))
+        index_dbs = {m.path for m in restorable} & {"registry.db", "metadata.db"}
+        if erased and (index_dbs or is_pg):
+            stores = {home / name for name in HOME_CAPSULE_TREES} | {
+                resolve_origin_root(CAPSULE_DIR_ORIGIN, home, capsule_dir=capsule_dir)
+            }
             steps.append(
-                RestoreStepResult(
-                    name="pg-restore",
-                    ok=False,
-                    detail=f"pg-dump set has no {_PG_DUMP_MEMBER} member",
+                _replay_capsule_erasures(
+                    home, sorted(erased), index_dbs, is_pg=is_pg, stores=sorted(stores)
                 )
             )
-            return _failed_result(verdict, home, steps, moved_aside, notices)
-        steps.append(
-            _run_pg_restore(
-                set_path, resolved_dsn or "", manifest, replace_existing=target_tables > 0
+
+        # --- 5. NORMATIVE crypto-shred replay (ADR-0181 D4) ----------------------
+        # Default decision log = the deployment audit-log path; when the set
+        # carried the audit log it was just restored there, so a fresh-machine DR
+        # restore replays the shreds it brought along. CRUCIALLY, when a LIVE
+        # audit log was moved aside by --force, it is a superset of the restored
+        # (older) one — shreds applied AFTER the backup was taken live only there.
+        # The same holds for the log every EARLIER --force restore into this home
+        # moved aside: the log restored over it never held those shreds. All are
+        # replayed; replay is idempotent, so the union is safe and the only correct
+        # choice (D4: shredded stays shredded).
+        steps.extend(
+            _replay_destructions(
+                home,
+                decision_log,
+                set_taken_at=(
+                    manifest.created_at if any(m.path == DEK_DB for m in restorable) else None
+                ),
+                record_log=audit_log_path or default_audit_log_path(),
+                capsule_dir=capsule_dir,
+                held_before=held_before,
             )
         )
-        if not steps[-1].ok:
-            return _failed_result(verdict, home, steps, moved_aside, notices)
-        steps.append(_run_pg_migrations(resolved_dsn or ""))
 
-    # --- 4. migrations to head ----------------------------------------------
-    steps.append(_run_migrations(home))
-    index_dbs = {m.path for m in restorable} & {"registry.db", "metadata.db"}
-    if erased and (index_dbs or is_pg):
-        stores = {home / name for name in HOME_CAPSULE_TREES} | {
-            resolve_origin_root(CAPSULE_DIR_ORIGIN, home, capsule_dir=capsule_dir)
-        }
-        steps.append(
-            _replay_capsule_erasures(
-                home, sorted(erased), index_dbs, is_pg=is_pg, stores=sorted(stores)
-            )
+        # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
+        steps.append(_ratchet_advance(home, audit_log_path or default_audit_log_path()))
+
+        # --- 7. verification chain (restore complete ONLY when this passes) -----
+        if is_pg:
+            steps.append(_verify_pg_counts(resolved_dsn or "", manifest))
+            steps.append(_verify_pg_rls(resolved_dsn or ""))
+        steps.append(_verify_storage(home, is_pg=is_pg))
+        steps.append(_verify_seal_log(home))
+        steps.append(_verify_state_dbs(home, restorable))
+
+        return RestoreResult(
+            ok=all(step.ok for step in steps),
+            set_id=verdict.set_id,
+            profile=verdict.profile,
+            home=str(home),
+            steps=steps,
+            moved_aside=str(moved_aside) if moved_aside else None,
+            notices=notices,
         )
-
-    # --- 5. NORMATIVE crypto-shred replay (ADR-0181 D4) ----------------------
-    # Default decision log = the deployment audit-log path; when the set
-    # carried the audit log it was just restored there, so a fresh-machine DR
-    # restore replays the shreds it brought along. CRUCIALLY, when a LIVE
-    # audit log was moved aside by --force, it is a superset of the restored
-    # (older) one — shreds applied AFTER the backup was taken live only there.
-    # The same holds for the log every EARLIER --force restore into this home
-    # moved aside: the log restored over it never held those shreds. All are
-    # replayed; replay is idempotent, so the union is safe and the only correct
-    # choice (D4: shredded stays shredded).
-    steps.extend(
-        _replay_destructions(
-            home,
-            decision_log,
-            set_taken_at=(
-                manifest.created_at if any(m.path == DEK_DB for m in restorable) else None
-            ),
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the operator needs the report
+        prepared = any(step.name == "prepare-home" for step in steps)
+        if not prepared and not moved:
+            raise  # nothing was moved or written: a refusal, or an error to be told as it is
+        if moved_aside is None and moved:
+            moved_aside = home / moved[0].relative_to(home).parts[0]
+        stopped = _stopped_restore(
+            exc,
+            steps,
+            home=home,
+            carried=carried,
+            decision_log=decision_log,
             record_log=audit_log_path or default_audit_log_path(),
+            set_taken_at=(
+                manifest.created_at
+                if prepared and any(m.path == DEK_DB for m in restorable)
+                else None
+            ),
             capsule_dir=capsule_dir,
             held_before=held_before,
+            dsn=resolved_dsn,
+            purged=bool(erased),
         )
-    )
-
-    # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
-    steps.append(_ratchet_advance(home, audit_log_path or default_audit_log_path()))
-
-    # --- 7. verification chain (restore complete ONLY when this passes) -----
-    if is_pg:
-        steps.append(_verify_pg_counts(resolved_dsn or "", manifest))
-        steps.append(_verify_pg_rls(resolved_dsn or ""))
-    steps.append(_verify_storage(home, is_pg=is_pg))
-    steps.append(_verify_seal_log(home))
-    steps.append(_verify_state_dbs(home, restorable))
-
-    return RestoreResult(
-        ok=all(step.ok for step in steps),
-        set_id=verdict.set_id,
-        profile=verdict.profile,
-        home=str(home),
-        steps=steps,
-        moved_aside=str(moved_aside) if moved_aside else None,
-        notices=notices,
-    )
+        if isinstance(exc, RestoreError):  # a refused member stays a refusal
+            raise _refusal(exc, steps, stopped) from exc
+        steps.extend(stopped)
+        return _failed_result(verdict, home, steps, moved_aside, notices)
 
 
 # ---------------------------------------------------------------------------
@@ -712,11 +757,18 @@ def _write_member_bytes(fh: IO[bytes], dst: Path, *, mode: int = 0o644) -> None:
                 f"Restore target {dst} is a symlink — refusing to write through it"
             ) from exc
         raise
-    with os.fdopen(fd, "wb") as out:
-        os.fchmod(out.fileno(), mode)  # O_CREAT's mode is umask-filtered and ignored if it exists
-        shutil.copyfileobj(fh, out)
-        out.flush()
-        os.fsync(out.fileno())
+    try:
+        with os.fdopen(fd, "wb") as out:
+            # O_CREAT's mode is umask-filtered, and ignored if the file exists.
+            os.fchmod(out.fileno(), mode)
+            shutil.copyfileobj(fh, out)
+            out.flush()
+            os.fsync(out.fileno())
+    except BaseException:
+        # A torn audit log would be moved aside by the retry and break its chain for good.
+        with contextlib.suppress(OSError):
+            os.unlink(dst)
+        raise
 
 
 def _dest_for(
@@ -745,6 +797,7 @@ def _prepare_external(
     *,
     force: bool,
     pre_restore: Optional[Path],
+    moved: Optional[list[Path]] = None,
 ) -> Optional[Path]:
     """Never silently overwrite external-origin files (audit log above all).
 
@@ -769,7 +822,7 @@ def _prepare_external(
             pre_restore = _new_aside_dir(home)
         aside = pre_restore / "external" / member.origin / strip_external_prefix(member.path)
         aside.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(dst), str(aside))
+        _move_aside(dst, aside, moved)
         fsync_dir(dst.parent)
         fsync_dir(aside.parent)
     return pre_restore
@@ -785,7 +838,32 @@ def _is_record_member(member: BackupMember) -> bool:
     return member.origin == "home" and any(path.is_relative_to(p) for p in RECORD_PATHS)
 
 
-def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Optional[Path]:
+def _move_aside(src: Path, dst: Path, moved: Optional[list[Path]]) -> None:
+    """Move *src* to *dst* and add *dst* to *moved*, leaving no half-written file behind.
+
+    Across file systems a move is a copy. A torn copy of an audit log would break the chain
+    check of every later restore. Only a file is removed, and only while *src* is there.
+    """
+    try:
+        shutil.move(str(src), str(dst))
+    except OSError:
+        if os.path.lexists(src) and not os.path.isdir(src):
+            with contextlib.suppress(OSError):
+                os.unlink(dst)
+        raise
+    if moved is not None:
+        moved.append(dst)
+    # Here and not only in the callers: a later move that fails skips their fsync.
+    fsync_dir(dst.parent)
+
+
+def _prepare_home(
+    home: Path,
+    member_paths: list[str],
+    *,
+    force: bool,
+    moved: Optional[list[Path]] = None,
+) -> Optional[Path]:
     """Refuse a non-empty home unless *force*; move aside what would be written."""
     if not home.exists() or not any(home.iterdir()):
         home.mkdir(parents=True, exist_ok=True)
@@ -801,7 +879,7 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
     for name in _entries_to_move(home, member_paths):
         if pre_restore is None:
             pre_restore = _new_aside_dir(home)
-        shutil.move(str(home / name), str(pre_restore / name))
+        _move_aside(home / name, pre_restore / name, moved)
         if name in ("registry.db", *(f"registry.db{end}" for end in _DB_SIDECAR_SUFFIXES)):
             _close_to_others(pre_restore / name)
     if pre_restore is not None:
@@ -871,6 +949,8 @@ class _CarriedHolds:
 
     lines: dict[str, list[str]]
     detail: str = ""
+    #: The command that the detail asks for, printed apart from it.
+    command: Optional[str] = None
 
 
 def _reached_through(store: Path, entries: list[Path]) -> bool:
@@ -978,6 +1058,7 @@ def _carry_holds_from_replaced_store(
         found = read_holds_to_carry(old_roots)
         lines = {registry: list(kept) for registry, kept in found.lines.items()}
         detail = ""
+        command = None
         copied = sum(len(kept) for kept in lines.values())
         if copied:
             detail += (
@@ -1001,8 +1082,9 @@ def _carry_holds_from_replaced_store(
             detail += (
                 f"; legal holds could not be read at {', '.join(found.unread)}: hold "
                 f"{hold_id} keeps deletion refused — check the holds and WORM locks "
-                f"there, then run `nova hold release {hold_id}`"
+                "there, then run the command printed below this step"
             )
+            command = nova_command("nova hold release", hold_id)
         carry_holds(canonical, lines)
     except (OSError, HoldStoreError, SealedCapsuleError) as exc:
         raise RestoreError(
@@ -1021,7 +1103,7 @@ def _carry_holds_from_replaced_store(
             "; WARNING: retention policies beside the replaced store are "
             f"no longer read ({bounded_names(left)}): move them into {REGISTRIES_DIR}/"
         )
-    return _CarriedHolds(lines, detail)
+    return _CarriedHolds(lines, detail, command)
 
 
 def _erased_since(
@@ -1057,7 +1139,7 @@ def _erased_since(
     except OSError as exc:
         raise RestoreError(
             f"cannot read the retention decision log ({exc}), so capsules erased since "
-            "the set was taken cannot be told apart. Nothing was changed."
+            f"the set was taken cannot be told apart. Nothing was changed. {_KEEP_THE_HOME}"
         ) from exc
     return erased
 
@@ -1402,11 +1484,14 @@ class _ReplayedKeys:
         *,
         error: Optional[str],
         text_left: bool,
+        copies_left: int = 0,
         **details: object,
     ) -> None:
         outcome = "destroyed" if error is None else "failed"
         if text_left:
             details["key_text_may_remain"] = True
+        if copies_left:
+            details["key_copies_may_remain"] = copies_left
         self._note(
             subject, dek_hex, 5 if error is None else 4, evidence,
             {"outcome": outcome, **details},
@@ -1467,6 +1552,11 @@ def _record_replayed_keys(
     outcomes = [details["outcome"] for _, details in found]
     failed = outcomes.count("failed")
     text_left = sum("key_text_may_remain" in details for _, details in found)
+    copies = sum("key_copies_may_remain" in details for _, details in found)
+    copied = (
+        f". Files in dek-row-backups/ may still hold {copies} destroyed key(s): check them "
+        "and delete them"
+    )
     still = (
         f". The text of {text_left} destroyed key(s) may still be in dek.db, because another "
         "program is reading it: stop every program that uses this home"
@@ -1478,6 +1568,7 @@ def _record_replayed_keys(
             f"{outcomes.count('destroyed')} key(s) destroyed again and {outcomes.count('kept')} "
             f"kept{f', {failed} not destroyed' if failed else ''}: "
             f"each has a restore.key_replay entry in {audit_log}{still if text_left else ''}"
+            f"{copied if copies else ''}"
         ),
     )
 
@@ -1508,7 +1599,8 @@ def _replay_destructions(
     steps: list[RestoreStepResult] = []
     replayed = _ReplayedKeys()
     try:
-        decision_logs = [decision_log, *_aside_audit_logs(home)]
+        decision_logs = _decision_logs(home, decision_log)
+        queue_unread = _queue_unread(home)
         steps.append(
             _replay_crypto_shreds(
                 home,
@@ -1516,6 +1608,7 @@ def _replay_destructions(
                 capsule_dir=capsule_dir,
                 held_before=held_before,
                 replayed=replayed,
+                queue_unread=queue_unread,
             )
         )
         check = _check_recorded_erasures(
@@ -1553,6 +1646,7 @@ def _replay_crypto_shreds(
     capsule_dir: Optional[Path] = None,
     held_before: Sequence[str] = (),
     replayed: Optional[_ReplayedKeys] = None,
+    queue_unread: bool = False,
 ) -> RestoreStepResult:
     """:func:`_replay_shred_evidence`, failed when a key store could not be read.
 
@@ -1569,6 +1663,7 @@ def _replay_crypto_shreds(
         capsule_dir=capsule_dir,
         held_before=held_before,
         replayed=replayed,
+        keep_home=queue_unread or bool(unread),
     )
     if not unread:
         return step
@@ -1577,8 +1672,8 @@ def _replay_crypto_shreds(
         f"{step.detail}; {named}, so a shred that only such a file holds as not yet on record "
         "was not replayed"
     )
-    if not _has_keys(home / DEK_DB):
-        return RestoreStepResult(name=step.name, ok=step.ok, detail=detail)
+    if step.ok and not _has_keys(home / DEK_DB):
+        return RestoreStepResult(name=step.name, ok=True, detail=detail)
     return RestoreStepResult(
         name=step.name,
         ok=False,
@@ -1603,6 +1698,7 @@ def _replay_shred_evidence(
     capsule_dir: Optional[Path],
     held_before: Sequence[str],
     replayed: Optional[_ReplayedKeys],
+    keep_home: bool = False,
 ) -> RestoreStepResult:
     """Re-apply every applied CRYPTO_SHRED from the retention decision log(s) (D4).
 
@@ -1873,9 +1969,10 @@ def _replay_shred_evidence(
                     record_id=record_id, hold_ids=hold_ids,
                 )
                 continue
-            error, text_left = _try_force_shred(dek_db, subject_id)
+            error, text_left, copies_left = _try_force_shred(dek_db, subject_id, key[0])
             replayed.destroyed(
-                subject_id, key[0], item_id, error=error, text_left=text_left, record_id=record_id
+                subject_id, key[0], item_id, error=error, text_left=text_left,
+                copies_left=copies_left, record_id=record_id,
             )
             if error is not None:
                 destroy_errors.append(f"{record.get('item_id')}: {error}")
@@ -1922,8 +2019,11 @@ def _replay_shred_evidence(
                     name_in_store, dek_hex, "legal_hold_active", erasure, hold_ids=hold_ids
                 )
                 continue
-            error, text_left = _try_force_shred(dek_db, name_in_store)
-            replayed.destroyed(name_in_store, dek_hex, erasure, error=error, text_left=text_left)
+            error, text_left, copies_left = _try_force_shred(dek_db, name_in_store, dek_hex)
+            replayed.destroyed(
+                name_in_store, dek_hex, erasure, error=error, text_left=text_left,
+                copies_left=copies_left,
+            )
             if error is not None:
                 destroy_errors.append(f"{erasure}: {error}")
                 continue
@@ -2110,6 +2210,13 @@ def _replay_shred_evidence(
                 "lists the first capsule only. If it is the subject of those capsules, erase it "
                 "in the restored home. "
             )
+        if keep_home:
+            # Naming another home would leave the file that was not read unread for good.
+            remedy = (
+                "First deal with each file that this report names as unreadable or empty, and "
+                "leave NOVAFABRIC_HOME as it is until then; the restore after that says what "
+                "the receipts need. "
+            )
         return RestoreStepResult(
             name=name,
             ok=False,
@@ -2177,6 +2284,8 @@ def _check_recorded_erasures(
         if not entries and not rows and not damaged_rows:
             return None
         stored = _dek_rows(dek_db)
+    except _EmptyErasureQueue as exc:
+        return _empty_queue_step(name, os.path.abspath(exc.filename))
     except (sqlite3.Error, OSError) as exc:
         at = getattr(exc, "filename", None)
         return RestoreStepResult(
@@ -2239,9 +2348,10 @@ def _check_recorded_erasures(
                 request_id=request, hold_ids=hold_ids,
             )
             continue
-        error, text_left = _try_force_shred(dek_db, row.subject_id)
+        error, text_left, copies_left = _try_force_shred(dek_db, row.subject_id, dek_hex)
         replayed.destroyed(
-            subject, dek_hex, request, error=error, text_left=text_left, request_id=request
+            subject, dek_hex, request, error=error, text_left=text_left,
+            copies_left=copies_left, request_id=request,
         )
         if error is not None:
             errors.append(f"{row.request_id}: {error}")
@@ -2308,6 +2418,49 @@ def _completed_erasure_entries(log_path: Path) -> dict[str, dict[str, object]]:
     return found
 
 
+class _EmptyErasureQueue(OSError):
+    """An ``erasure.db`` that holds no queue: a file of no bytes, or one with no table."""
+
+    def __init__(self, db: Path) -> None:
+        super().__init__(errno.EINVAL, "the erasure queue is empty", str(db))
+
+
+def _empty_queue_step(name: str, db: str) -> RestoreStepResult:
+    """What to do about an ``erasure.db`` that holds nothing: there is no access to fix."""
+    make = shlex.join(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, sys; from novafabric.pii.erasure_queue import ErasureQueue; "
+            "ErasureQueue(pathlib.Path(sys.argv.pop())).close()",
+            db,
+        ]
+    )
+    return RestoreStepResult(
+        name=name,
+        ok=False,
+        command=make,
+        detail=(
+            f"{db} holds no erasure queue (it is empty), so keys erased since the set was "
+            "taken cannot be told apart — restore failed. If you have a copy of the file from "
+            "that home, put it in its place. If not, rename it, with any -wal and -shm file "
+            "beside it (keep them), make an empty queue there with the command printed below "
+            "this step, and restore again. An erasure since the set was taken whose audit "
+            "entry was never written cannot be found that way: check your own records of "
+            f"erasure requests. {_KEEP_THE_HOME}"
+        ),
+    )
+
+
+def _queue_unread(home: Path) -> bool:
+    """Whether an erasure queue that the replay judges from cannot be read."""
+    try:
+        _queue_erasures(home)
+    except (sqlite3.Error, OSError):
+        return True
+    return False
+
+
 def _queue_erasures(home: Path) -> tuple[list[_QueueErasure], list[UnreadableErasureRequest]]:
     """COMPLETED rows of the erasure queues of the restored home and this deployment.
 
@@ -2333,10 +2486,16 @@ def _queue_erasures(home: Path) -> tuple[list[_QueueErasure], list[UnreadableEra
         if not file_is_there(db):  # asked before a link is followed
             continue
         if db.stat().st_size == 0:  # as for the key store: it has its table from the start
-            raise OSError(errno.EINVAL, "the erasure queue is an empty file", str(db))
+            raise _EmptyErasureQueue(db)
         queues.setdefault(os.path.realpath(db), db)
     for db in queues.values():
-        for row in read_database(db, lambda conn: list(all_rows(conn))):
+        try:
+            rows = read_database(db, lambda conn: list(all_rows(conn)))
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                raise
+            raise _EmptyErasureQueue(db) from exc  # a set made from an empty file
+        for row in rows:
             if not isinstance(row, ErasureRequestRecord):
                 damaged.append(row)
                 continue
@@ -2499,6 +2658,136 @@ def _safety_dump_db(dsn: str, pre_restore: Path) -> RestoreStepResult:
     )
 
 
+def _require_pg_restore() -> str:
+    """The path of ``pg_restore``."""
+    import shutil as _shutil
+
+    pg_restore = _shutil.which("pg_restore")
+    if pg_restore is None:
+        raise PgRestoreNotFoundError(
+            "pg_restore not found on PATH — restoring a pg-dump set needs the "
+            "Postgres client tools (Debian/Ubuntu: `apt install "
+            "postgresql-client`; macOS: `brew install libpq`)"
+        )
+    return pg_restore
+
+
+def _refusal(
+    exc: RestoreError,
+    done: Sequence[RestoreStepResult],
+    stopped: Sequence[RestoreStepResult],
+) -> RestoreError:
+    """A refusal after writing began, with what a report would have said.
+
+    Each command is on a line of its own, so that it can be pasted.
+    """
+    shown = [step for step in done if step.command] + list(stopped)
+    said = [f"{exc}. " + " ".join(step.detail for step in shown)]
+    said += [step.command for step in shown if step.command]
+    return RestoreError("\n".join(said))
+
+
+def _stopped_restore(
+    exc: Exception,
+    done: Sequence[RestoreStepResult],
+    *,
+    home: Path,
+    carried: _CarriedHolds,
+    decision_log: Path,
+    record_log: Path,
+    set_taken_at: Optional[str],
+    capsule_dir: Optional[Path] = None,
+    held_before: Sequence[str] = (),
+    dsn: Optional[str] = None,
+    purged: bool = False,
+) -> list[RestoreStepResult]:
+    """The steps of a restore that an error stopped once it had begun to move or write.
+
+    The home may hold a destroyed key by then: the holds are put back and the shreds are
+    replayed as far as that can be done, and nothing of it is reported as proven.
+    """
+    said = f"{type(exc).__name__}: {exc}"
+    if dsn:
+        said = _without_dsn(said, dsn)
+    names = {step.name for step in done}
+    detail = (
+        f"stopped at an error ({said}) — restore failed. Do not use {home}: not all of the "
+        "set was written and checked. Fix what the error names (free space, permissions, "
+        f"storage that is not mounted) and restore into this home again with --force. "
+        f"{_KEEP_THE_HOME}"
+    )
+    if purged and "capsule-erasure-replay" not in names:
+        detail += (
+            " The rows of capsules that a retention purge erased were not removed from the "
+            "indexes."
+        )
+    if "prepare-home" not in names:  # what it had to say about the holds is said here
+        first = RestoreStepResult(
+            name="prepare-home",
+            ok=False,
+            detail=detail + carried.detail,
+            command=carried.command,
+        )
+    else:
+        stage = "restore-stopped" if "extract" in names else "extract"
+        first = RestoreStepResult(name=stage, ok=False, detail=detail)
+    steps = [first]
+    try:
+        carry_holds(home / REGISTRIES_DIR, carried.lines)  # the set's ledger may be over them
+    except Exception as hold_exc:  # noqa: BLE001 - said in the report, the rest goes on
+        steps.append(
+            RestoreStepResult(
+                name="legal-holds",
+                ok=False,
+                detail=(
+                    f"the legal holds of the replaced store are not all in "
+                    f"{home / REGISTRIES_DIR} ({type(hold_exc).__name__}: {hold_exc}): put "
+                    "them there before anything in this home is erased or purged"
+                ),
+            )
+        )
+    if "crypto-shred-replay" in names:
+        return steps
+    try:
+        replay = _replay_destructions(
+            home,
+            decision_log,
+            set_taken_at=set_taken_at,
+            record_log=record_log,
+            capsule_dir=capsule_dir,
+            held_before=held_before,
+        )
+    except Exception as replay_exc:  # noqa: BLE001 - named as not run
+        replay = [
+            RestoreStepResult(
+                name="crypto-shred-replay",
+                ok=False,
+                detail=f"did not run ({type(replay_exc).__name__}: {replay_exc})",
+            )
+        ]
+    partly = (
+        "the home is only partly restored, so this does not prove that no destroyed key is in it"
+    )
+    return steps + [
+        step.model_copy(update={"ok": False, "detail": f"{step.detail}; {partly}"})
+        for step in replay
+    ]
+
+
+def _replay_did_not_run(home: Path) -> RestoreStepResult:
+    """The step of a restore that stops with the files of the set in *home*."""
+    return RestoreStepResult(
+        name="crypto-shred-replay",
+        ok=False,
+        detail=(
+            f"did not run, because pg-restore failed before it. The files of the set are "
+            f"already in {home}, which may hold a key that was destroyed after the set was "
+            "taken — do not use it. Fix what pg-restore says and restore into this home "
+            f"again (with --force). {_KEEP_THE_HOME}"
+        ),
+    )
+
+
 def _run_pg_restore(
     set_path: Path, dsn: str, manifest: BackupManifest, *, replace_existing: bool = False
 ) -> RestoreStepResult:
@@ -2513,17 +2802,10 @@ def _run_pg_restore(
     the inherited constraints of a partitioned table, so it fails on a migrated
     database.
     """
-    import shutil as _shutil
     import tempfile
 
     name = "pg-restore"
-    pg_restore = _shutil.which("pg_restore")
-    if pg_restore is None:
-        raise PgRestoreNotFoundError(
-            "pg_restore not found on PATH — restoring a pg-dump set needs the "
-            "Postgres client tools (Debian/Ubuntu: `apt install "
-            "postgresql-client`; macOS: `brew install libpq`)"
-        )
+    pg_restore = _require_pg_restore()
 
     skew = ""
     proc = subprocess.run(  # noqa: S603
@@ -3648,8 +3930,35 @@ def _aside_dirs(root: Path) -> list[Path]:
     try:
         names = os.listdir(root)
     except (FileNotFoundError, NotADirectoryError):
+        if leads_through_broken_link(root):
+            raise
         return []
     return [root / name for name in sorted(names) if name.startswith(_PRE_RESTORE_PREFIX)]
+
+
+def _decision_logs(home: Path, decision_log: Path) -> list[Path]:
+    """The logs of what was destroyed: *decision_log*, and those that restores moved aside.
+
+    Into *home*, and into the deployment's present home: an older set restored there moved
+    aside the only log of what happened since.
+    """
+    from novafabric._paths import nova_home  # noqa: PLC0415
+
+    logs = [decision_log, *_aside_audit_logs(home), *_aside_audit_logs(nova_home())]
+    return list({os.path.realpath(log): log for log in logs}.values())
+
+
+def _decision_logs_or_refuse(home: Path, decision_log: Path) -> list[Path]:
+    """:func:`_decision_logs`, asked before anything is changed."""
+    try:
+        return _decision_logs(home, decision_log)
+    except OSError as exc:
+        raise RestoreError(
+            f"cannot list {exc.filename} ({exc.strerror}). Earlier restores move audit logs "
+            "there, and a purge or a shred on record only in them would be missed. Nothing "
+            "was changed. Give access to it (permissions, storage that is not mounted) and "
+            f"restore again. {_KEEP_THE_HOME}"
+        ) from exc
 
 
 def _aside_audit_logs(home: Path) -> list[Path]:
@@ -4076,15 +4385,24 @@ def _was_shredded(
 
 
 def _try_force_shred(
-    dek_db: Path, subject_id: Union[str, bytes]
-) -> tuple[Optional[str], bool]:
-    """Why :func:`_force_shred_dek` failed, or None, and what it returned."""
+    dek_db: Path, subject_id: Union[str, bytes], dek_hex: object
+) -> tuple[Optional[str], bool, int]:
+    """Why :func:`_force_shred_dek` failed, or None; what it returned; and how many files of
+    ``dek-row-backups/`` may still hold the key, after deleting the copies of it."""
+    from novafabric.pii.dek.row_copies import find_row_copies  # noqa: PLC0415
+
     try:
-        return None, _force_shred_dek(dek_db, subject_id)
+        text_left = _force_shred_dek(dek_db, subject_id)
     except sqlite3.Error as exc:
-        return f"could not destroy ({type(exc).__name__})", False
+        return f"could not destroy ({type(exc).__name__})", False, 0
     except SealedCapsuleError as exc:
-        return f"could not destroy: {exc}", False
+        return f"could not destroy: {exc}", False, 0
+    try:
+        others = [key for name, key, _ in _dek_rows(dek_db) if isinstance(name, str)]
+    except sqlite3.Error:
+        others = []  # more copies are counted as not told apart
+    copies = find_row_copies(dek_db.parent, subject_id, dek_hex, other_keys=others)
+    return None, text_left, copies.delete()
 
 
 def _force_shred_dek(dek_db: Path, subject_id: Union[str, bytes]) -> bool:

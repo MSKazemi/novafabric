@@ -12,11 +12,16 @@ in ``nova serve`` and ``nova server``, and finds each use of the error's own tex
 
 A new one fails. Answer with ``client_error_text`` or ``withheld_text``; list it only after
 reading every message the class is raised with.
+
+``traceback.format_exc()``, ``sys.exc_info()`` and the like read the error without being
+given it, and a traceback names files of the server. So every such call in the two
+packages, outside a log call, is listed in :data:`REVIEWED_TRACEBACKS`.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -90,12 +95,6 @@ REVIEWED: dict[str, str] = {
     "serve/app.py::redact_endpoint::DeleteBlockedError": (
         "a hold or WORM lock; an unreadable WORM database is withheld"
     ),
-    "serve/app.py::register_asset_endpoint::SpecValidationError": (
-        "the validator's sentence about the submitted spec"
-    ),
-    "serve/app.py::register_asset_from_yaml_endpoint::SpecValidationError": (
-        "the validator's sentence about the submitted spec"
-    ),
     "serve/app.py::register_asset_from_yaml_endpoint::VersionReuseError": (
         "the registry's own refusal: the submitted name and version, and a label's name"
     ),
@@ -104,9 +103,6 @@ REVIEWED: dict[str, str] = {
     ),
     "serve/app.py::submit_score_endpoint::_PydanticValidationError": (
         "what is wrong in the submitted document"
-    ),
-    "serve/app.py::validate_spec_endpoint::SpecValidationError": (
-        "the validator's sentence about the submitted spec"
     ),
     "serve/capsule_loader.py::load_capsule_manifest::CapsuleFileTooLargeError": (
         "internal error; the YAMLError handler answers a fixed text"
@@ -126,8 +122,26 @@ REVIEWED: dict[str, str] = {
     "serve/console_read.py::_answerable::TrendUsageError": (
         "what check_trend_request says of the caller's own parameters; it opens no store"
     ),
+    "serve/console_read.py::_retention_errors::RetentionReadError": (
+        "the fixed sentences of retention/reads.py; they quote nothing stored"
+    ),
+    "serve/console_read.py::_retention_errors::RetentionTooLargeError": (
+        "the fixed sentences of retention/reads.py and one limit of that module"
+    ),
     "serve/routers/console_read.py::_answer::ReadTooLargeError": (
         "the operations' own fixed sentences; they quote nothing stored"
+    ),
+    "serve/routers/console_upload.py::_answer::ReadTooLargeError": (
+        "the upload checks' own fixed sentences; they quote nothing of the file"
+    ),
+    "serve/routers/console_upload.py::_answer::ReadUnusableError": (
+        "the upload checks' own fixed sentences; they quote nothing of the file"
+    ),
+    "serve/routers/console_upload.py::_request_parameters::ReadUnusableError": (
+        "one fixed sentence about a private key; it quotes nothing of the request"
+    ),
+    "serve/routers/console_upload.py::_request_parameters::ValidationError": (
+        "only the names of declared parameters; no input, message or unknown key"
     ),
     "serve/paths.py::confine::OSError": "replaced by the caller (_path_refusal_text)",
     "serve/paths.py::confine::RuntimeError": "replaced by the caller (_path_refusal_text)",
@@ -166,11 +180,11 @@ REVIEWED: dict[str, str] = {
     "serve/routers/dashboards.py::_decode_error::BaseException": (
         "the JSON parser's sentence about the request body"
     ),
-    "serve/routers/dashboards.py::_evaluate::DashboardError": (
-        "the validator's sentence about the submitted document"
-    ),
     "serve/routers/dashboards.py::_file_error::DashboardError": (
         "the file's directory is taken out; an OS error is withheld"
+    ),
+    "serve/routers/dashboards.py::_validator_text::DashboardError": (
+        "the validator's sentence about the document; a broken installation is withheld"
     ),
     "serve/routers/evidence_cart.py::_capsule_refusal::Exception": (
         "a reason code of the seal check"
@@ -191,7 +205,7 @@ REVIEWED: dict[str, str] = {
         "the hold store's own sentences about the submitted hold"
     ),
     "serve/routers/saved_views.py::delete_saved_view::ViewNotFoundError": (
-        "shown_text takes the server directory out"
+        "admin only, without the views directory; any other role gets a fixed sentence"
     ),
     "serve/routers/saved_views.py::save_saved_view::HeldOutputError": (
         "shown_record takes the server directory out"
@@ -231,6 +245,9 @@ REVIEWED: dict[str, str] = {
     "server/capsule_delete.py::_remove_index_and_capsule::OSError": (
         "replaced by the delete routes (delete_refusal, withheld_text)"
     ),
+    "server/capsule_delete.py::_require_moved::OSError": (
+        "replaced by the delete routes (delete_refusal, withheld_text)"
+    ),
     "server/capsule_delete.py::_room_for_entry::OSError": (
         "replaced by the delete routes (delete_refusal, withheld_text)"
     ),
@@ -241,11 +258,13 @@ REVIEWED: dict[str, str] = {
     "server/capsule_delete.py::active_worm_hold::WormStateUnavailableError": (
         "replaced by the delete routes (delete_refusal, withheld_text)"
     ),
-    "server/capsule_delete.py::registry_policies::OSError": (
-        "replaced by the delete routes (delete_refusal, withheld_text)"
+    "server/capsule_delete.py::policy_entries::OSError": (
+        "replaced by the delete routes (delete_refusal, withheld_text); GET /api/holds answers "
+        "a fixed reason"
     ),
-    "server/capsule_delete.py::registry_policies::RegistryStateUnreadableError": (
-        "replaced by the delete routes (delete_refusal, withheld_text)"
+    "server/capsule_delete.py::policy_entries::RegistryStateUnreadableError": (
+        "replaced by the delete routes (delete_refusal, withheld_text); GET /api/holds answers "
+        "a fixed reason"
     ),
     "server/config.py::_load_explicit_file::OSError": (
         "read at start-up, before anything is answered"
@@ -276,8 +295,8 @@ REVIEWED: dict[str, str] = {
         "the text of zipfile, zlib or lzma about the caller's own archive"
     ),
     "server/observability.py::check::OSError": "kept to log a change of state; not answered",
-    "server/routes/assets.py::create_asset::SpecValidationError": (
-        "the validator's sentence about the submitted spec"
+    "serve/refusal_text.py::spec_refusal::Exception": (
+        "the validator's sentence about the submitted spec; its temporary file is taken out"
     ),
     "server/routes/capsules.py::_load_manifest::CapsuleRequiredFileError": (
         "a link or special file, named relative to the capsule"
@@ -507,3 +526,139 @@ def test_logged_audited_and_withheld_text_passes() -> None:
         "        raise HTTPException(422, client_error_text(exc, where=str(exc))) from exc\n"
     )
     assert exception_text_uses(source, "x.py") == []
+
+
+#: ``file::class::expression`` -> why a path-like value may stand in a trusted sentence.
+PATHS_IN_SENTENCES: dict[str, str] = {
+    "evidence/bundle_verify.py::BundleTooLargeError::info.file_size": "a number of bytes",
+    "query/parser.py::QueryParseError::file_path": (
+        "the file given to `nova query --query-file`; no route reads a query from a file"
+    ),
+    "server/read_limits.py::PayloadTooLargeError::exc.file or what": (
+        "a file named relative to the capsule"
+    ),
+    "server/webhooks.py::SecretUnavailableError::KEK_PATH_ENV": "the name of a setting",
+}
+
+_PATH_NAME = re.compile(r"(^|_)(path|dir|root|base|folder|file)s?($|_)|(path|dir)$")
+
+
+def paths_in_sentences(source: str, filename: str) -> list[str]:
+    """Each path-like value put into the message of an :data:`OWN_SENTENCES` class.
+
+    Read from the names in the f-string, so it catches the usual spelling and no other.
+    ``.name`` and ``.stem`` pass: they hold no directory.
+    """
+    found = []
+    for call in ast.walk(ast.parse(source)):
+        if not isinstance(call, ast.Call):
+            continue
+        raised = ast.unparse(call.func).rpartition(".")[2]
+        if raised not in OWN_SENTENCES:
+            continue
+        given = [*call.args, *(keyword.value for keyword in call.keywords)]
+        for value in (node for argument in given for node in ast.walk(argument)):
+            if not isinstance(value, ast.FormattedValue):
+                continue
+            text = ast.unparse(value.value)
+            if text.rpartition(".")[2] in ("name", "stem"):
+                continue
+            names = (getattr(n, "id", getattr(n, "attr", "")) for n in ast.walk(value.value))
+            if any(_PATH_NAME.search(name.lower()) for name in names):
+                found.append(f"{filename}::{raised}::{text}")
+    return found
+
+
+def test_a_trusted_sentence_holds_no_path() -> None:
+    found = {
+        place
+        for path in SRC.rglob("*.py")
+        for place in paths_in_sentences(
+            path.read_text(encoding="utf-8"), path.relative_to(SRC).as_posix()
+        )
+    }
+    assert found == set(PATHS_IN_SENTENCES)
+
+
+def test_a_path_in_a_trusted_sentence_is_found() -> None:
+    for value in ("path", "capsule_dir", "self.root", "tmp_path", "exc.file_path"):
+        source = f"raise NotFoundError(f'no capsule at {{{value}}}')\n"
+        assert paths_in_sentences(source, "x.py") == [f"x.py::NotFoundError::{value}"], value
+    assert paths_in_sentences("raise NotFoundError(f'no {path.name}')\n", "x.py") == []
+
+
+#: Calls, by their last name, that read the error being handled or the stack, or make a
+#: text of a traceback.
+TRACEBACK_CALLS = frozenset(
+    {"format_exc", "print_exc", "format_exception", "format_exception_only"}
+    | {"print_exception", "format_tb", "print_tb", "extract_tb", "walk_tb", "exc_info"}
+    | {"format_stack", "print_stack", "extract_stack", "walk_stack"}
+    | {"from_exception", "formatException", "formatStack"}
+)
+
+#: ``file::function::call`` -> why a traceback may be made there.
+REVIEWED_TRACEBACKS: dict[str, str] = {
+    "serve/safe_errors.py::redacted_exception_text::traceback.format_exception": (
+        "the redacted text of the server log"
+    ),
+    "server/request_id.py::format::self.formatException": "the formatter of the server log",
+}
+
+
+def traceback_uses(source: str, filename: str) -> list[str]:
+    """Each place that makes a traceback outside a log call, as ``file::function::call``.
+
+    A function of :mod:`traceback` imported under another name is listed at its import.
+    """
+    found = []
+
+    def visit(node: ast.AST, function: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = node.name
+        if isinstance(node, ast.Call):
+            if _not_an_answer(node):
+                return
+            called = ast.unparse(node.func)
+            if called == "sys.exception" or called.rpartition(".")[2] in TRACEBACK_CALLS:
+                found.append(f"{filename}::{function}::{called}")
+        if isinstance(node, ast.ImportFrom) and node.module == "traceback":
+            renamed = [alias.name for alias in node.names if alias.asname]
+            found.extend(f"{filename}::{function}::{name}" for name in renamed)
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(ast.parse(source), "<module>")
+    return found
+
+
+def test_no_answer_holds_a_traceback() -> None:
+    found = {
+        use
+        for package in ("serve", "server")
+        for path in (SRC / package).rglob("*.py")
+        for use in traceback_uses(
+            path.read_text(encoding="utf-8"), path.relative_to(SRC).as_posix()
+        )
+    }
+    assert found == set(REVIEWED_TRACEBACKS)
+
+
+def test_a_traceback_in_an_answer_is_found() -> None:
+    for answer, called in (
+        ("{'error': traceback.format_exc()}", "traceback.format_exc"),
+        ("{'error': format_exc(limit=1)}", "format_exc"),
+        ("{'error': tb.format_exc().splitlines()[-1]}", "tb.format_exc"),
+        ("{'error': traceback.format_tb(problem.__traceback__)}", "traceback.format_tb"),
+        ("{'error': traceback.format_stack()}", "traceback.format_stack"),
+        ("{'error': repr(sys.exc_info()[1])}", "sys.exc_info"),
+        ("{'error': str(sys.exception())}", "sys.exception"),
+        (
+            "{'error': traceback.TracebackException.from_exception(problem)}",
+            "traceback.TracebackException.from_exception",
+        ),
+    ):
+        source = f"def route():\n    return {answer}\n"
+        assert traceback_uses(source, "x.py") == [f"x.py::route::{called}"], answer
+    assert traceback_uses("from traceback import format_exc as why\n", "x.py")
+    logged = "def route():\n    logger.error('failed: %s', traceback.format_exc())\n"
+    assert traceback_uses(logged, "x.py") == []

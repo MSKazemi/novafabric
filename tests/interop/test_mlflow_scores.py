@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -166,3 +167,40 @@ def test_unreadable_trace_is_refused_without_the_error_text(capsule: Path) -> No
     with pytest.raises(MlflowLinkError) as caught:
         score_receipt(capsule, TRACE, client=Broken())
     assert "host" not in str(caught.value)
+
+
+SINCE = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def _made(moment: datetime | None, assessment_id: str = "a-1", *, valid: bool = True) -> Any:
+    item = assessment(assessment_id, True)
+    item.create_time_ms = None if moment is None else int(moment.timestamp() * 1000)
+    item.last_update_time_ms = int((SINCE + timedelta(days=9)).timestamp() * 1000)
+    item.valid = valid
+    return item
+
+
+@pytest.mark.parametrize("moment", [SINCE - timedelta(seconds=1), None])
+def test_a_score_older_than_asked_or_undated_gives_no_receipt(
+    capsule: Path, moment: datetime | None
+) -> None:
+    """A receipt taken today must not make an old score look new, edited or not."""
+    client = FakeClient(_made(SINCE, "a-2"), _made(moment))
+
+    with pytest.raises(MlflowLinkError, match="scored_after"):
+        score_receipt(capsule, TRACE, client=client, scored_after=SINCE)
+
+
+def test_new_scores_and_overridden_old_ones_give_a_receipt(capsule: Path) -> None:
+    client = FakeClient(_made(SINCE), _made(SINCE - timedelta(days=30), "a-2", valid=False))
+
+    receipt = score_receipt(capsule, TRACE, client=client, scored_after=SINCE)
+
+    assert [s.assessment_id for s in receipt.scores] == ["a-1", "a-2"]
+
+
+def test_scored_after_needs_an_offset(capsule: Path) -> None:
+    with pytest.raises(ValueError, match="UTC offset"):
+        score_receipt(
+            capsule, TRACE, client=FakeClient(), scored_after=SINCE.replace(tzinfo=None)
+        )

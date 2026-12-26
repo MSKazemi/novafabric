@@ -848,3 +848,57 @@ class TestCompareWithReplay:
             res = _authed(client, url)
             assert res.status_code == 404
             assert res.json()["detail"] == f"run not found: {RUN_ID}"
+
+
+class TestRunTextByScope:
+    """Below ``admin`` a recorded replay shows none of the run's own text.
+
+    The rule is the one of the console read ``jobs.status``.
+    """
+
+    TEXT = "the patient in bed four"
+
+    def _result(self) -> dict[str, Any]:
+        return _replay_result(
+            divergence_reason=f"output differs: {self.TEXT}",
+            fidelity={
+                "verdict": "diverged",
+                "normalization": "volatile-ids/1",
+                "checks": [{"name": "exit_code", "equal": False, "detail": self.TEXT}],
+            },
+        )
+
+    def test_a_read_token_gets_the_verdict_without_the_text(
+        self,
+        client: TestClient,
+        replays_root: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from novafabric.serve import token_store
+
+        monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+        secret = "issued-read-" + "k" * 20
+        token_store.issue("reader", secret, "read")
+        _write_replay(replays_root, self._result())
+        res = client.get(
+            f"/api/runs/{RUN_ID}/replayability",
+            headers={**HEADERS, "Authorization": f"Bearer {secret}"},
+        )
+        assert res.status_code == 200, res.text
+        assert self.TEXT not in res.text
+        (replay,) = res.json()["recorded_replays"]
+        assert replay["divergence_reason"] == "[REDACTED]"
+        assert replay["fidelity"]["verdict"] == "diverged"
+        assert replay["fidelity"]["normalization"] == "volatile-ids/1"
+        assert replay["fidelity"]["checks"] == [
+            {"name": "exit_code", "equal": False, "detail": "[REDACTED]"}
+        ]
+
+    def test_an_admin_token_gets_the_text(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        _write_replay(replays_root, self._result())
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["divergence_reason"] == f"output differs: {self.TEXT}"
+        assert replay["fidelity"] == self._result()["fidelity"]

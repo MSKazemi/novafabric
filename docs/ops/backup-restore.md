@@ -640,7 +640,8 @@ that reason, never `absent`),
 (scores of sealed capsules), the
 hash-chained audit log, and a secret-redacted config. The signed manifest
 carries a **coverage table** — absences and skips are recorded evidence,
-never silence. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
+never silence. `dek-row-backups/`, the copies of key rows that
+[`nova pii dek-rows`](../cli-reference.md#nova-pii-dek-rows) makes (experimental), is left out on purpose: the files hold keys. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
 files aside together with it.
 
 **What a restore does not undo (experimental).**
@@ -649,7 +650,8 @@ files aside together with it.
   not restored, and neither are its stored scores or its rows in the restored `registry.db` and
   `metadata.db`. The `extract` step names it, and the `capsule-erasure-replay` step reports the
   rows. It stays in the set file. The purges are read from the decision log, including the live
-  logs earlier `--force` restores moved aside, so keep those directories. A purge recorded
+  logs earlier `--force` restores moved aside, in the home being restored and in the one
+  `NOVAFABRIC_HOME` names, so keep those directories. A purge recorded
   nowhere the restore reads (a lost log, or one that could not be written) cannot be honoured.
   A `nova capsule delete` or API delete is an ordinary delete: the restore brings the capsule
   back. A live capsule store that holds a newer capsule under a purged id is treated like any
@@ -775,11 +777,18 @@ validates too.
 > default set, a backup set is a **sensitive artifact** — store it encrypted
 > at rest with restricted access. Crypto-shred replay on restore destroys again
 > every key the audit log records as destroyed — sweep shreds and fingerprinted
-> erasures alike (the replay also reads the audit log every `--force` restore into that home
-> moved aside, under `.pre-restore-*/external/audit/`, so shreds applied *after*
-> the backup survive repeated restores of an older set; keep those directories). A
+> erasures alike. Besides the current audit log, the replay reads the logs that `--force`
+> restores moved aside under `.pre-restore-*/external/audit/` of **two homes only**: the one being
+> restored and the one `NOVAFABRIC_HOME` names. Keep those directories. A
 > completed erasure without a logged fingerprint is destroyed again only when a queue
 > receipt proves which key it was; otherwise the restore fails and names it.
+
+**A log moved into any other home is not read.** A restore with `--force` into a third home moves
+the live audit log there (all homes of one user share it unless `NOVAFABRIC_AUDIT_LOG_PATH` says
+otherwise). If a shred or a purge is on record only in that copy, a later restore elsewhere brings
+the data back and reports success. After such a restore, and before you restore into another home,
+copy (do not move) the third home's `.pre-restore-*/external/audit/audit.jsonl` to
+`<target home>/.pre-restore-from-another-home/external/audit/audit.jsonl`.
 
 **Key policy (ADR-0216 D4):** signing keys (`keyring`, `novaseal.yaml` +
 PEMs) stay excluded by default. A full-DR set needs the **dual opt-in**:
@@ -941,6 +950,10 @@ a receipt without a fingerprint, for a set taken before the subject had a key, a
 that was shredded, captured again and shredded again after the set was taken: the second receipt
 names a key that the set does not hold, although the key it does hold was destroyed.
 
+When the same report names a key store or the queue file as unreadable or empty, deal with that
+first and leave `NOVAFABRIC_HOME` as it is: the step then gives no other advice, because naming
+another home would leave that file unread. The next restore says what the receipts need.
+
 **The restored home may then still hold the erased keys. Do not use it.** If the home was moved,
 set `NOVAFABRIC_HOME` to the home the deployment uses now and run the same restore again with
 `--force`. Where that is not possible, copy the receipts from
@@ -1030,9 +1043,29 @@ file is only named.
 
 The same applies to the other files that the replay reads. The restore fails when an audit log (the
 current one, or one under `.pre-restore-*/external/audit/`) or the erasure queue `erasure.db`
-cannot be read, or is behind a link that does not resolve; a log that cannot be read before the
-restore starts is refused with nothing changed. Any other error during the replay is a failed step
-in the report, after the files are restored.
+cannot be read, or is behind a link that does not resolve. For a `local-full` or `pg-dump` set, a
+log that cannot be read before the restore starts is refused with nothing changed; a
+`manifest-only` restore reports it as a failed step, after the files are restored. A restore of any
+set is refused with nothing changed when the home being restored or the home `NOVAFABRIC_HOME`
+names cannot be listed, or is behind a link that does not resolve. Any other error during the replay
+is a failed step in the report, after the files are restored.
+
+**An error while files are moved aside or written** (a full disk, say) also ends in a report, or for
+a refused member in an error message, that says not to use the home. The legal holds are put back
+and the shreds are replayed as far as that can be done; none of it counts as proof, and a file that
+was half written is removed. Fix what the error names and restore into the same home with `--force`.
+
+**An empty `erasure.db`** (0 bytes, or a database with no queue table, which is what a set made from
+an empty file holds) has nothing to read and no access to fix. Put a copy of the file from that home
+in its place. If there is none, rename it, with any `-wal` and `-shm` file beside it (keep them), run
+the command that the report prints below the failed step to make an empty queue there, and restore again with
+`--force`. An erasure since the set was taken whose audit entry was never written cannot be found
+that way: check your own records of erasure requests.
+
+**A restore of a `pg-dump` set that fails at `pg-restore`** stops there, after the files of the set
+are in the home. The report then has a failed `crypto-shred-replay` step that says the replay did
+not run: the home may hold a destroyed key. Fix what `pg-restore` says and restore into the same home
+again with `--force`. A missing `pg_restore` is refused before anything is written.
 
 **Do not change `NOVAFABRIC_HOME` or `NOVAFABRIC_AUDIT_LOG_PATH` to get past such a failure.** A
 restore that names another home can pass without reading this one, and leave the destroyed key in
@@ -1066,24 +1099,20 @@ is damaged: its subject, or its key, is not UTF-8 text. The erased keys of all o
 again; the damaged row is left as it is, because nothing shows whose key it is, or which.
 
 **Do not use the restored home yet, and do not delete the row.** Without its key, the encrypted text of its subject
-can never be read again. Another backup set in which the row is whole is the simplest way out. Otherwise repair the
-row in the `dek.db` of the restored home, with nothing running on it and after a copy of the file. Start each session
-that changes it with `PRAGMA secure_delete=ON;`, or the old text of the row, with its key, can stay in the file:
+can never be read again. Another backup set in which the row is whole is the simplest way out. Otherwise look at the
+row with [`nova pii dek-rows`](../cli-reference.md#nova-pii-dek-rows) (experimental), with `NOVAFABRIC_HOME` set to the
+restored home and `NOVA_PII_PEPPER` to your pepper. It never prints a key, and it changes nothing without `--confirm`:
 
-1. **Find it.** Never print `dek_hex`: it is the key.
-   `SELECT rowid, typeof(subject_id), hex(subject_id), hex(created_at) FROM data_subject_deks;`
-   The hex text of a damaged name usually still shows whose it is.
+1. **Find it.** `nova pii dek-rows list` prints each row that cannot be read: its id, the damaged columns, and whether an
+   erasure of its key is on record. `--show-subjects` adds the stored name; the text of a damaged name usually still shows
+   whose it is.
 2. **The name is damaged, and you know the subject** (the value of `--pii-subject`):
-   `UPDATE data_subject_deks SET subject_id = '<subject>' WHERE rowid = <n>;`
-   With `NOVA_PII_PEPPER` set, `nova pii status <run>` for a capsule of that subject then says `active`. If SQLite answers
-   `UNIQUE constraint failed`, the subject was captured again and has a second key: change nothing, and go to step 5.
-3. **The key is damaged:** take it from the `dek.db` of another set or home that has the same `subject_id` **and** the same
-   `created_at`; a row with another time holds another key.
-   `ATTACH '<other dek.db>' AS o;` then
-   `UPDATE data_subject_deks SET dek_hex = (SELECT k.dek_hex FROM o.data_subject_deks k WHERE k.subject_id =
-   data_subject_deks.subject_id AND k.created_at = data_subject_deks.created_at) WHERE rowid = <n> AND EXISTS (SELECT 1
-   FROM o.data_subject_deks k WHERE k.subject_id = data_subject_deks.subject_id AND k.created_at =
-   data_subject_deks.created_at);`
+   `nova pii dek-rows repair <row-id> --subject '<subject>'`, then again with `--confirm`.
+   With `NOVA_PII_PEPPER` set, `nova pii status <run>` for a capsule of that subject then says `active`. If the command says
+   that the subject has another key already, the subject was captured again: go to step 5.
+3. **The key is damaged:** `nova pii dek-rows repair <row-id> --from-db '<other dek.db>' --confirm` takes it from the
+   `dek.db` of another set or home, from the row of the same subject and creation time. A row with another time holds another
+   key. The same option repairs a damaged name from the row with the same key.
 4. **Let the restore check the repaired row:** `nova backup create --home <restored home> -o repaired.tar.gz`, then
    `nova restore repaired.tar.gz --home <new home> --force`, with the same audit log. If the key is an erased one, this
    destroys it; if its subject is live, it stays. **Use the new home when this restore exits 0** and the damaged row was the
@@ -1106,9 +1135,9 @@ that changes it with `PRAGMA secure_delete=ON;`, or the old text of the row, wit
    - **You cannot tell:** do not use the home, and do not delete the row.
 
 `nova pii status` says `unknown`, not `erased`, for a subject without a readable key while there is a damaged row. After the
-row is deleted it still says `unknown` as long as the store holds keys and none of them is of a subject of that capsule,
+row is removed it still says `unknown` as long as the store holds keys and none of them is of a subject of that capsule,
 because the pepper could be the wrong one. It says `erased` when another subject of the capsule has a key, or when no key is
-left. **After a delete by hand, `erased` means only that there is no key in this store**: see below.
+left. **After a removal, `erased` means only that there is no key in this store**: see below.
 
 While the subject, the tenant or the creation time of a row cannot be read, `nova retention apply` records every
 `crypto-shred` of a capsule that names a subject as `error` and exits 1, because the row may be the key of that subject.
@@ -1122,30 +1151,35 @@ and 5). A row that is known to be of the erased subject, and is no newer than th
 
 #### Delete the row of an erased key
 
-Only for a row that is known to be an erased key. A `DELETE` alone can leave the text of the key in `dek.db` and `dek.db-wal`.
-Stop everything that uses the home: `nova serve`, `nova server`, captures and scheduled commands. Then, in one session on its
-`dek.db`:
+Only for a row that is known to be an erased key. Stop everything that uses the home: `nova serve`, `nova server`, captures
+and scheduled commands. Then:
 
-```sql
-PRAGMA secure_delete=ON;
-DELETE FROM data_subject_deks WHERE rowid = <n>;
-PRAGMA temp_store=MEMORY;
-VACUUM;
-PRAGMA wal_checkpoint(TRUNCATE);
+```bash
+nova pii dek-rows remove <row-id>              # says what it would do, and why it would refuse
+nova pii dek-rows remove <row-id> --confirm
 ```
 
-`VACUUM` writes the file again without its free space: an earlier change of the row, made without `secure_delete`, can have
-left a copy of the key there, which the `DELETE` does not reach. `temp_store` keeps the keys of the other subjects out of a
-temporary file on disk. `VACUUM` can give the other rows new numbers: before you delete another row, find its `<n>` again.
-`nova pii erase` and the other erasures do the same before they destroy a key. A copy that an erasure of an earlier release
-left stays until the next erasure that destroys a key, of any subject (a held or deferred request rewrites nothing), or until you run the last three lines above.
+The command refuses under a legal hold, the `legal_hold` of a retention binding or a WORM lock (exit 3), and inside the
+retention window (pass `--retention-months 0` when the erasure was made without one). A row for which no erasure is on
+record needs `--no-erasure-record`: the audit log may be missing, begin after the key was made or not have the erasure, or
+`NOVA_PII_PEPPER` may not be set. If such a row also shows no subject, it needs `--owner-unknown` as well. Give these only
+after step 5 above.
 
-The first answer must be `1`, and the first number of the last answer must be `0`. A `1` there means that something still has
-the store open, and the key can still be in the files: stop it, and run the last line again.
+For a key that can still be read, only a record that names that key counts, so such a row can need
+`--no-erasure-record` although its subject was erased. A **damaged** key cannot be compared: the default audit log is shared
+by every home of a user, and with the same `NOVA_PII_PEPPER` an erasure of this subject in **another** home reads as `yes`
+here, with no `--no-erasure-record` asked. Before you remove such a row, check that the erasure was made in this home.
 
-This is not an erasure by NovaFabric. It leaves no receipt and no audit entry, so keep your own record of what you deleted and
-why. The key can still be in every backup set, in a disk snapshot, and in the copy of the file that you made before the
-repair: destroy that copy, and let the sets expire or destroy them. A restore of such a set brings the damaged row back.
+It rewrites `dek.db` without its free space, where an older copy of the key can be, removes the row and writes a
+`dek_row.remove` audit entry. If another program is using the file, the key is kept and the error says so.
+
+**Then delete the copy.** The command keeps the row as it was in `<home>/dek-row-backups/`, and that file holds the key. The
+removal is not an erasure by NovaFabric: it leaves no erasure receipt. A later `nova pii erase` of the subject deletes a copy
+that names the subject, and says when a file there may still hold its key (`key_copies_may_remain`); a `nova retention apply`
+that knows the subject only by its HMAC does not find a removed row. The key can still be in every backup set, in a disk
+snapshot, and in any copy of `dek.db` that you made: destroy the copies, and let the sets expire or destroy them. A restore of
+such a set brings the damaged row back. Once every copy is gone, neither the key nor the text encrypted under it can ever be
+recovered.
 
 ### An erasure request that cannot be read
 
@@ -1205,7 +1239,9 @@ whether or not that log holds a shred record:
   backup;
 - the live audit log that this and every earlier `--force` restore into the home
   moved aside (`<home>/.pre-restore-*/external/audit/audit.jsonl`). That is the
-  only record of an erasure made after the backup.
+  only record of an erasure made after the backup;
+- the logs moved aside in the same way in the home `NOVAFABRIC_HOME` names. So a
+  broken log there stops the replay of a restore into **any** home.
 
 One broken line anywhere in any of these logs fails the `crypto-shred-replay` step.
 That step runs **after** extraction: the set's files are already in the home,
@@ -1258,7 +1294,8 @@ crypto-shred-replay: decision log hash chain does not verify:
   (`nova pii erase` for erasures; see the erasure paragraph above). If the set
   carries an audit log, the restore writes it into that directory as
   `audit.jsonl`: name the variable's file anything else, or the restored log is
-  the one checked and the step fails again. A broken log under the home's
-  `.pre-restore-*/` is still checked: restore into an empty `--home`, or move
-  that directory out of the home (keep it) for this run.
+  the one checked and the step fails again. A broken log under `.pre-restore-*/`
+  is still checked. In the home being restored, restore into an empty `--home`,
+  or move that directory out of the home (keep it) for this run; in the home
+  `NOVAFABRIC_HOME` names, only moving it out helps.
 

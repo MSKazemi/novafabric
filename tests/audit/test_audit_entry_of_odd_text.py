@@ -103,7 +103,9 @@ def test_a_redaction_names_a_file_and_a_store_that_are_not_utf8(
 
 
 @needs_byte_names
-def test_a_delete_in_a_store_that_is_not_utf8_is_recorded(tmp_path: Path, log: Path) -> None:
+def test_a_delete_in_a_store_that_is_not_utf8_is_recorded(
+    tmp_path: Path, log: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     store = _odd_store(tmp_path)
     capsule = _capsule(store)
     result = runner.invoke(
@@ -114,6 +116,11 @@ def test_a_delete_in_a_store_that_is_not_utf8_is_recorded(tmp_path: Path, log: P
     assert not capsule.exists()
     [entry] = [e for e in _entries(log) if e["event_type"] == "capsule.delete"]
     assert entry["details"]["capsule_dir"].endswith("caps-\\udcff")
+    # The capsule has no created_at, so the sweep warns and names it. Every message must be
+    # writable as UTF-8: a log file needs that, and so does pytest-xdist to report this test.
+    assert "unreadable capsule" in caplog.text
+    for record in caplog.records:
+        record.getMessage().encode("utf-8")
 
 
 def _refuses(self: AuditLog, **_kwargs: object) -> None:

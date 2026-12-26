@@ -102,7 +102,8 @@ class DeliveryResult:
     not sent at all. ``possibly_delivered`` is true when the receiver may hold
     the spans after any attempt: a clear refusal does not undo an earlier
     attempt that got no answer. ``skipped_lines`` counts the lines of the capsule's
-    record streams that could not be read or are too long, for which no span was sent; ``None`` when
+    record streams that could not be read or are too long, for which no span was sent, and
+    ``untimed_spans`` the spans sent without a start or an end time; both are ``None`` when
     ``error`` is set.
     """
 
@@ -113,6 +114,7 @@ class DeliveryResult:
     receipt_path: Path | None
     error: str | None = None
     skipped_lines: int | None = None
+    untimed_spans: int | None = None
 
 
 def _sleep(seconds: float) -> None:
@@ -263,6 +265,7 @@ def _deliver(capsule_dir: Path, to: _Destination) -> DeliveryResult:
         possibly_delivered=arrived,
         receipt_path=path,
         skipped_lines=prepared.skipped_lines,
+        untimed_spans=prepared.untimed_spans,
     )
 
 

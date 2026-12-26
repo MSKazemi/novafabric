@@ -68,6 +68,8 @@ def _row(record: eq.ErasureRequestRecord | eq.UnreadableErasureRequest) -> dict[
     view.pop("receipt", None)
     if eq.key_text_may_remain(record):
         view["key_text_may_remain"] = True
+    if copies := eq.key_copies_may_remain(record):
+        view["key_copies_may_remain"] = copies
     return view
 
 
@@ -195,6 +197,14 @@ def _print(
             f"The text of the destroyed key of {text_left} listed request(s) may still be in "
             "dek.db or dek.db-wal: another program was reading the file. Stop every program that "
             "uses this home to clear it.",
+            markup=False, highlight=False, soft_wrap=True,
+        )
+    copies = sum(eq.key_copies_may_remain(r) for r in records)
+    if copies:
+        from novafabric.pii.dek.row_copies import row_copies_notice
+
+        console.print(
+            f"Listed requests: {row_copies_notice(copies)}.",
             markup=False, highlight=False, soft_wrap=True,
         )
     if left:

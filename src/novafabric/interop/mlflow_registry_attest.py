@@ -45,7 +45,11 @@ from novafabric.interop.mlflow_link import (
     MlflowLinkError,
     _capsule_identity,
 )
-from novafabric.interop.mlflow_registry import RegistryClient, read_registered_model
+from novafabric.interop.mlflow_registry import (
+    _VERSION_RE,
+    RegistryClient,
+    read_registered_model,
+)
 from novafabric.interop.mlflow_sync import _FINAL_STATUSES
 
 PREDICATE_TYPE = "https://novafabric.ai/mlflow-model-version/v0"
@@ -110,16 +114,36 @@ def attest_model_version(
     return dsse_sign(statement, signer)
 
 
+def _check_predicate(predicate: Any) -> None:
+    """Refuse what :func:`attest_model_version` would not sign, whoever signed it."""
+    model, registry = predicate["model"], predicate["registry"]
+    name, version = model["name"], model["version"]
+    destination = registry["destination"]
+    if not (isinstance(name, str) and name):
+        raise ValueError("no model name")
+    if not (isinstance(version, str) and _VERSION_RE.fullmatch(version)):
+        raise ValueError("no numeric model version")
+    if not (isinstance(destination, str) and destination):
+        raise ValueError("no registry destination")
+    if registry["status"] != "READY":
+        raise ValueError("the model version was not READY")
+    if predicate["weightsDigestVerified"] is not False:
+        raise ValueError("it does not say that the weights were not verified")
+
+
 def verify_model_version_attestation(
     envelope: dict[str, Any], capsule_dir: str | Path, public_pem: bytes
 ) -> dict[str, Any]:
     """Check *envelope* offline against the capsule and a trusted key; return the predicate.
 
-    The registry is not contacted.
+    The registry is not contacted. A returned predicate names a numbered version that was
+    ``READY`` at a named registry, and says that the weights were not verified. It does
+    not say which registry you expected: compare ``predicate["registry"]`` yourself.
 
     Raises:
-        MlflowLinkError: bad signature, another kind of statement, an unusable
-            capsule, or a capsule whose digest is not the attested one.
+        MlflowLinkError: bad signature, another kind of statement, a statement that
+            :func:`attest_model_version` would not make, an unusable capsule, or a
+            capsule whose digest is not the attested one.
     """
     try:
         if envelope["payloadType"] != DSSE_PAYLOAD_TYPE:
@@ -132,9 +156,12 @@ def verify_model_version_attestation(
         (subject,) = statement["subject"]
         attested = subject["digest"]["sha256"]
         predicate: dict[str, Any] = statement["predicate"]
+        _check_predicate(predicate)
     except (LookupError, TypeError, ValueError) as exc:
         raise MlflowLinkError(f"attestation signature or content is not valid: {exc}") from exc
-    _, digest, _, _ = _capsule_identity(Path(capsule_dir))
+    run_id, digest, _, _ = _capsule_identity(Path(capsule_dir))
     if digest.removeprefix("sha256:") != attested:
         raise MlflowLinkError("the capsule digest is not the attested one")
+    if predicate.get("capsuleRunId") != run_id:
+        raise MlflowLinkError("attestation content is not valid: it names another capsule run")
     return predicate

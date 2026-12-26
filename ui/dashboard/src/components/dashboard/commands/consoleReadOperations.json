@@ -45,6 +45,9 @@
   "nova pii status": { "slug": "pii-status", "params": { "run_id": "capsule" }, "sameAsCli": { "json": "true" } },
   "nova preservation ltv verify": { "slug": "preservation-ltv-verify", "params": { "run_id": "capsule" }, "sameAsCli": { "json": "true" } },
   "nova preservation reseal verify": { "slug": "preservation-reseal-verify", "params": { "run_id": "capsule" }, "sameAsCli": { "json": "true" } },
+  "nova retention explain": { "slug": "retention-explain", "params": { "capsule_id": "capsule-id", "registry": "registry" }, "sameAsCli": { "json": "true" } },
+  "nova retention plan": { "slug": "retention-plan", "params": { "registry": "registry", "action": "action" }, "sameAsCli": { "json": "true" } },
+  "nova retention status": { "slug": "retention-status", "params": { "registry": "registry" }, "sameAsCli": { "json": "true" } },
   "nova pricing show": { "slug": "pricing-show", "params": { "model_id": "model-id", "at": "at" }, "sameAsCli": { "json": "true" } },
   "nova prompt diff": { "slug": "prompt-diff", "params": { "ref_a": "ref-a", "ref_b": "ref-b" }, "sameAsCli": { "output-format": "json" } },
   "nova prompt get": { "slug": "prompt-get", "params": { "ref": "ref" }, "sameAsCli": { "json": "true" } },
@@ -91,5 +94,9 @@
     "params": { "name": "name" },
     "sameAsCli": { "json": "true" }
   },
+  "nova energy verify": { "slug": "energy-verify", "params": { "run_id": "capsule-dir" }, "sameAsCli": { "json": "true" } },
+  "nova ledger verify": { "slug": "ledger-verify", "params": { "run_id": "capsule", "observed_epoch": "observed-epoch" }, "sameAsCli": { "json": "true" }, "note": "Run checks no signature here: a public key is a file in a terminal, and only the API takes one. --merkle-db is for a terminal only." },
+  "nova kg query": { "slug": "kg-query", "params": { "agent_id": "agent-id" }, "sameAsCli": {}, "note": "Here the server reads its own knowledge graph. --path is for a terminal only." },
+  "nova kg audit": { "slug": "kg-audit", "params": {}, "sameAsCli": { "output": "json" }, "note": "Here the server audits its own knowledge graph. --path is for a terminal only." },
   "nova view list": { "slug": "view-list", "params": {}, "sameAsCli": { "json": "true" } }
 }

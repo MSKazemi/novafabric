@@ -20,7 +20,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
   // the subject is named in a confirmation first (review frontend-dashboard-13).
   const [confirming, setConfirming] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean } | null>(null);
+  const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean; key_copies_may_remain?: number } | null>(null);
   const [erasureSuggestions, pushErasureSubject] = useLocalMru('nova-erasure-subjects');
   const gate = useActionAvailability(FEATURE_CAPABILITY.erasureRequest);
 
@@ -58,6 +58,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
         not_erased: r.not_erased,
         unreadable_keys: r.unreadable_keys,
         key_text_may_remain: r.key_text_may_remain,
+        key_copies_may_remain: r.key_copies_may_remain,
         cap003_enabled: r.cap003_enabled,
         // A FAILED request still carries a receipt hash; show *why* it failed first,
         // otherwise the reason (e.g. subject_not_found) is hidden behind a hash.
@@ -165,12 +166,12 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 space-y-1.5">
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">state</span>
-            <span className={clsx('text-xs font-mono font-bold', result.not_erased?.length || result.unreadable_keys || result.key_text_may_remain ? 'text-[var(--color-status-pending)]' : stateColor[result.state] ?? 'text-[var(--color-text)]')}>{result.state}</span>
+            <span className={clsx('text-xs font-mono font-bold', result.not_erased?.length || result.unreadable_keys || result.key_text_may_remain || result.key_copies_may_remain ? 'text-[var(--color-status-pending)]' : stateColor[result.state] ?? 'text-[var(--color-text)]')}>{result.state}</span>
           </div>
           {!result.erased && (
             <p className="text-[10px] text-[var(--color-status-pending)]">Not erased yet — the request is {result.state}.</p>
           )}
-          <NotErasedNotice what="The data key was destroyed" stores={result.not_erased} unreadableKeys={result.unreadable_keys} keyTextMayRemain={result.key_text_may_remain} />
+          <NotErasedNotice what="The data key was destroyed" stores={result.not_erased} unreadableKeys={result.unreadable_keys} keyTextMayRemain={result.key_text_may_remain} keyCopies={result.key_copies_may_remain} />
           <p className="text-[10px] text-[var(--color-text-muted)]">{result.note}</p>
         </div>
       )}

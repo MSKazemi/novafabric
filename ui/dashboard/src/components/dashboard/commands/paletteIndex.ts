@@ -6,6 +6,7 @@
  */
 import type { Tab } from '../../../lib/tabRegistry';
 import type { Command, CommandHits } from '../../ui/CommandPalette';
+import { openSessionsView } from '../paletteCommands';
 import { COMMANDS } from './commandRegistry';
 import { CLASS_LABEL, coverageRows } from './coverage';
 
@@ -46,7 +47,9 @@ export function createCommandIndex(
         description,
         reason,
         // The form of a CLI-only command writes the line to copy.
-        run: () => (tab ? openTab(tab) : openForm(command)),
+        // The `nova session` commands on a screen are in a view inside their tab.
+        run: () => (!tab ? openForm(command)
+          : command.startsWith('nova session ') ? openSessionsView(openTab) : openTab(tab)),
       },
       name: command.replace(/^nova /, '').toLowerCase(),
       text: `${command} ${description} ${reason ?? ''}`.toLowerCase().replace(/\s+/g, ' '),

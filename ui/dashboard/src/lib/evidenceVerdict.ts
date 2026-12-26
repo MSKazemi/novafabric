@@ -61,3 +61,64 @@ export function refusedAsInvalid(e: unknown): string | null {
   const body = e.body as { valid?: unknown } | null | undefined;
   return body?.valid === false ? e.message : null;
 }
+
+export interface BundleVerdict {
+  // `none`: the server answered with no verdict. It is not a `fail`.
+  status: 'pass' | 'warn' | 'fail' | 'none';
+  message: string;
+  details: string[];
+}
+
+/** The server's verdict on one bundle in words; only a fully signed, pinned one passes. */
+export function bundleVerdict(r: VerifyResult): BundleVerdict {
+  const unsigned = r.unsigned_members ?? [];
+  const notes = r.seal_notes ?? [];
+  if (typeof r.valid !== 'boolean') {
+    return { status: 'none', message: 'the server returned no verdict', details: r.errors ?? [] };
+  }
+  if (!r.valid) {
+    return {
+      status: 'fail',
+      message: 'Verification FAILED — this bundle may have been tampered with.',
+      details: r.errors ?? [],
+    };
+  }
+  if (r.members_signed === false) {
+    return {
+      status: 'warn',
+      message: `Signed content verifies, but ${unsigned.length} member(s) are not covered by any signature (legacy bundle).`,
+      details: unsigned,
+    };
+  }
+  if (r.scope_note) {
+    // Before every other note: a selection must never read as the whole.
+    return {
+      status: 'warn',
+      message:
+        `Signed content verifies. ${r.scope_note}.` +
+        (r.signer_trust === 'anchored' ? '' : ' The signer is not pinned.'),
+      details: notes,
+    };
+  }
+  if (notes.length > 0) {
+    return {
+      status: 'warn',
+      message:
+        'Signed content verifies, but the capsule seal did not cover every file of the run.' +
+        (r.signer_trust === 'anchored' ? '' : ' The signer is not pinned.'),
+      details: notes,
+    };
+  }
+  if (r.signer_trust === 'anchored') {
+    return {
+      status: 'pass',
+      message: 'Every member verifies and the signer is an operator-trusted key.',
+      details: r.signer_fingerprints ?? [],
+    };
+  }
+  return {
+    status: 'warn',
+    message: 'The bundle is consistent, but its signer is not pinned (no evidence trust list) — this proves consistency, not who signed it.',
+    details: r.signer_fingerprints ?? [],
+  };
+}

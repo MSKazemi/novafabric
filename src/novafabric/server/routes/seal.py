@@ -46,6 +46,7 @@ from novafabric.server.errors import (
 )
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.run_hold import hold_run_directory
 from novafabric.server.schemas import error_responses
 
 logger = logging.getLogger(__name__)
@@ -251,7 +252,7 @@ _EXIT_CODE_TO_CHECK: dict[int, int] = {3: 0, 4: 1, 5: 2, 6: 3, 7: 4}
 @router.post(
     "/{capsule_id}/verify",
     response_model=VerifyResponse,
-    responses=error_responses(400, 422),
+    responses=error_responses(400, 409, 422),
 )
 async def verify_seal_chain(
     capsule_id: str,
@@ -274,16 +275,26 @@ async def verify_seal_chain(
             capsule_path = safe_child(capsule_dir, capsule_id, field="capsule_id")
         except (UnsafePathSegmentError, PathEscapeError) as exc:
             raise BadRequestError(path_refusal(exc, field="capsule_id")) from exc
-        return _verify_chain(capsule_id, capsule_path)
+        if not capsule_path.is_dir():
+            # Not read by its name, which may be filled meanwhile.
+            return _verify_absent(capsule_id, held=True)
+        return _verify_chain(capsule_id, hold_run_directory(capsule_path))
     try:
         lease = await lend_capsule(store, capsule_id, field="capsule_id")
     except CapsuleNotStoredError:
-        # The same checks as for a capsule the filesystem store does not hold (the
-        # trust root first, then exit 10), on a path that cannot exist.
-        with tempfile.TemporaryDirectory(prefix="absent-") as empty:
-            return _verify_chain(capsule_id, Path(empty) / "none", held=False)
+        return _verify_absent(capsule_id, held=False)
     with lease as lent:
         return _verify_chain(capsule_id, lent)
+
+
+def _verify_absent(capsule_id: str, *, held: bool) -> VerifyResponse:
+    """The checks when there is no capsule to read, on a path that cannot exist.
+
+    The trust root first, then exit 10. *held* is the wording of that exit: false says
+    the capsule store has no such capsule.
+    """
+    with tempfile.TemporaryDirectory(prefix="absent-") as empty:
+        return _verify_chain(capsule_id, Path(empty) / "none", held=held)
 
 
 def _verify_chain(capsule_id: str, capsule_path: Path, *, held: bool = True) -> VerifyResponse:

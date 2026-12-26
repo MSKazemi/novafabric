@@ -237,17 +237,22 @@ def check_role(request: Request, auth: AuthContext, minimum: Role) -> AuthContex
     Same role sources and the same 403 as ``Depends(require_role(minimum))`` for
     *request* (its target workspace and configured registry).
     """
-    workspace_id = request.path_params.get(WORKSPACE_PATH_PARAM)
-    if not _satisfies(auth.roles, minimum) and not _scoped_satisfies(
-        auth,
-        minimum,
-        workspace_id if isinstance(workspace_id, str) else None,
-        db_path=request_db_path(request),
-    ):
+    if not holds_role(request, auth, minimum):
         raise _Forbidden(
             f"Role '{minimum.value}' or higher required; token has {auth.roles!r}"
         )
     return auth
+
+
+def holds_role(request: Request, auth: AuthContext, minimum: Role) -> bool:
+    """:func:`check_role` as a question, for a route whose answer depends on the role."""
+    workspace_id = request.path_params.get(WORKSPACE_PATH_PARAM)
+    return _satisfies(auth.roles, minimum) or _scoped_satisfies(
+        auth,
+        minimum,
+        workspace_id if isinstance(workspace_id, str) else None,
+        db_path=request_db_path(request),
+    )
 
 
 # ---------------------------------------------------------------------------

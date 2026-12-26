@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from novafabric._command_line import nova_command
 from novafabric._token_env import UnusableTokenError, check_header_token, read_token_env
 from novafabric.cli._extras import install_command
 
@@ -475,7 +476,9 @@ def check_database(cfg: ServerConfig) -> PreflightResult:
 
     backend = cfg.backend
     override = schema_skew.allow_schema_skew()
-    upgrade = f"nova db upgrade --track registry --backend {backend}"
+    upgrade = nova_command(
+        "nova db upgrade", options=[("--track", "registry"), ("--backend", backend)]
+    )
 
     if backend == "postgres":
         if not cfg.postgres_dsn:

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -110,6 +112,39 @@ def test_the_list_answers_in_full_while_another_connection_holds_the_write_lock(
         assert _ids(client.get("/v0/capsules").json()) == ["new", "old"]
         with sqlite3.connect(db) as conn:
             assert {r[0] for r in conn.execute("SELECT run_id FROM runs_cache")} == {"old", "new"}
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_sixteen_clients_get_the_whole_list_while_the_index_is_locked(
+    tmp_path: Path, root: Path, backend: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The list reads the SQLite index with either backend. Nothing listens at the DSN."""
+    db = tmp_path / "registry.db"
+    _capsule(root, "old", 1)
+    config = ServerConfig(
+        db_path=str(db),
+        insecure_no_auth=True,
+        backend=backend,
+        postgres_dsn="postgresql://127.0.0.1:1/none" if backend == "postgres" else None,
+    )
+    gate = threading.Barrier(16)
+
+    with TestClient(create_app(config), raise_server_exceptions=False) as client:
+
+        def listed(_: int) -> tuple[int, Any]:
+            gate.wait(timeout=30)
+            answer = client.get("/v0/capsules")
+            if answer.status_code != 200:
+                return answer.status_code, answer.text
+            return 200, (_ids(answer.json()), answer.json()["total"])
+
+        assert _ids(client.get("/v0/capsules").json()) == ["old"]
+        _capsule(root, "new", 2)  # the list now has a row to write
+        with _locked(db), ThreadPoolExecutor(max_workers=16) as clients:
+            answers = list(clients.map(listed, range(16)))
+
+    assert answers == [(200, (["new", "old"], 2))] * 16
+    assert "capsule_list_index_not_written" in caplog.text
 
 
 @pytest.mark.parametrize("indexed", [True, False], ids=["index-there", "no-table-yet"])

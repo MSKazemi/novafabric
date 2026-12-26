@@ -7,12 +7,15 @@ purge does clear is in ``test_purge_external_stores.py``.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.pii.dek import DEKStore
+from novafabric.pii.envelope import subject_ref
 from novafabric.retention.derived import not_erased
 from retention.test_sweep_keeps_data import _PURGE, _setup
 
@@ -246,3 +249,142 @@ def test_an_unreadable_evidence_duckdb_is_named(
     (tmp_path / "evidence.duckdb").write_bytes(b"not a database")
 
     assert not_erased() == ["duckdb-evidence-store"]
+
+
+_SHRED = "  - {id: shred-old, match: {tag: trade}, window: P90D, action: crypto-shred}\n"
+_SHRED_APPLY = [*_APPLY, "--retention-months", "0"]
+
+
+def _shreddable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A due capsule whose data subject has a key."""
+    capsule = _setup(tmp_path, monkeypatch, _SHRED)
+    monkeypatch.setenv("NOVA_PII_PEPPER", "shred-test-pepper")
+    ref = subject_ref(b"shred-test-pepper", "user-1")
+    entry = {
+        "field_path": "outputs/stdout.txt",
+        "detection_rule_id": "EMAIL",
+        "legal_basis": "operator_declared_compliance",
+        "subject_id_hmac": ref,
+        "redacted_at_utc": "2020-01-01T00:00:00+00:00",
+        "protection": "envelope",
+    }
+    (capsule / "redaction_manifest.json").write_text(
+        json.dumps({"capsule_id": "cap-old", "entries": [entry]})
+    )
+    store = DEKStore(tmp_path / "home" / "dek.db")
+    store.get_or_create_dek("user-1")
+    store.close()
+
+
+def test_a_crypto_shred_names_the_stores_it_does_not_clear_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The capsule stays due; a scheduled sweep must not fail for it on every run."""
+    _shreddable(tmp_path, monkeypatch)
+    monkeypatch.setenv("NOVAFABRIC_METADATA_BACKEND", "postgres")
+
+    res = _run(*_SHRED_APPLY)
+
+    assert res.exit_code == 4, res.output
+    out = json.loads(res.stdout)
+    [record] = out["due"]
+    assert (record["outcome"], record.get("reason")) == ("applied", None)
+    assert record["not_erased"] == out["not_erased"] == [_STORE]
+    assert "erasure is incomplete" in res.stderr
+    assert _STORE in (tmp_path / "audit.jsonl").read_text()
+
+    again = _run(*_SHRED_APPLY)
+
+    assert again.exit_code == 0, again.output
+    out = json.loads(again.stdout)
+    [record] = out["due"]
+    assert record["reason"] == "already_shredded"
+    assert "not_erased" not in record and "not_erased" not in out
+
+
+def test_every_capsule_whose_key_a_run_destroys_names_the_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shreddable(tmp_path, monkeypatch)
+    first = tmp_path / "home" / "capsules" / "cap-old"
+    second = first.with_name("cap-two")
+    shutil.copytree(first, second)
+    for path in second.iterdir():
+        path.write_text(path.read_text().replace("cap-old", "cap-two"))
+    monkeypatch.setenv("NOVAFABRIC_METADATA_BACKEND", "postgres")
+
+    res = _run(*_SHRED_APPLY)
+
+    assert res.exit_code == 4, res.output
+    records = json.loads(res.stdout)["due"]
+    assert sorted(str(r.get("reason")) for r in records) == ["None", "already_shredded"]
+    assert [r["not_erased"] for r in records] == [[_STORE], [_STORE]]
+
+
+def _run_that_cannot_write(target: str, *args: str) -> object:
+    def broken(*_: object, **__: object) -> None:
+        raise OSError(5, "Input/output error")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(target, broken)
+        return _run(*args)
+
+
+def test_a_shred_put_on_record_by_a_later_run_is_reported_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shreddable(tmp_path, monkeypatch)
+    monkeypatch.setenv("NOVAFABRIC_METADATA_BACKEND", "postgres")
+    lost = _run_that_cannot_write("novafabric.audit.AuditLog.append", *_SHRED_APPLY)
+    assert lost.exit_code == 1, lost.output
+    shutil.rmtree(tmp_path / "home" / "capsules" / "cap-old")  # only the late record is left
+
+    res = _run(*_SHRED_APPLY)
+
+    assert res.exit_code == 4, res.output
+    assert json.loads(res.stdout)["not_erased"] == [_STORE]
+    assert "on record now" in res.stderr and "erasure is incomplete" in res.stderr
+    assert _STORE in (tmp_path / "audit.jsonl").read_text()
+    assert _run(*_SHRED_APPLY).exit_code == 0
+
+
+def test_a_receipt_written_later_does_not_report_the_shred_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shreddable(tmp_path, monkeypatch)
+    monkeypatch.setenv("NOVAFABRIC_METADATA_BACKEND", "postgres")
+    first = _run_that_cannot_write(
+        "novafabric.retention.actions.atomic_write_bytes", *_SHRED_APPLY
+    )
+    assert first.exit_code == 1, first.output
+    assert json.loads(first.stdout)["not_erased"] == [_STORE]
+
+    res = _run(*_SHRED_APPLY)
+
+    assert res.exit_code == 0, res.output
+    assert "not_erased" not in json.loads(res.stdout)
+
+
+def test_a_crypto_shred_with_the_default_store_is_not_marked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shreddable(tmp_path, monkeypatch)
+
+    res = _run(*_SHRED_APPLY)
+
+    assert res.exit_code == 0, res.output
+    [record] = json.loads(res.stdout)["due"]
+    assert record["outcome"] == "applied" and "not_erased" not in record
+
+
+def test_a_crypto_shred_with_no_key_to_destroy_is_not_marked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup(tmp_path, monkeypatch, _SHRED)
+    monkeypatch.setenv("NOVAFABRIC_METADATA_BACKEND", "postgres")
+
+    res = _run(*_SHRED_APPLY)
+
+    assert res.exit_code == 0, res.output
+    [record] = json.loads(res.stdout)["due"]
+    assert record["reason"] == "no_dek" and "not_erased" not in record

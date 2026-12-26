@@ -7,6 +7,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._command_line import nova_command
 from novafabric._oneline import printable
 from novafabric._paths import seal_data_dir, seal_fallback_data_dirs
 from novafabric.capsule.env_contract import SchedulerEnvDiagnosis, diagnose_scheduler_env
@@ -17,7 +18,7 @@ from novafabric.cli._extras import (
     rich_install_command,
 )
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import non_empty_path, require_local_path
+from novafabric.cli._path_arg import non_empty_path, require_local_path, require_text
 from novafabric.promote.state_migration import uncopied_capsules
 from novafabric.storage import StorageInfo, get_backend
 
@@ -272,8 +273,13 @@ def doctor_cmd(
         ("server_config", "--server-config", check_server, "--check-server"),
     ):
         source = ctx.get_parameter_source(name)
-        if not asked and source is not None and source.name == "COMMANDLINE":
+        if source is None or source.name != "COMMANDLINE":
+            continue
+        if not asked:
             raise typer.BadParameter(f"{flag} is only read by {needs}", param_hint=flag)
+        # "" was read as "use the default", so an unset variable reported another store.
+        if isinstance(value := ctx.params.get(name), str):
+            require_text(value, flag)
     if capsules is not None and not capsules.is_dir():
         raise typer.BadParameter(f"{capsules} is not a directory", param_hint="--capsules")
     # Always reported, before the hint below returns: a proposal stranded in the other
@@ -628,10 +634,12 @@ def _print_storage_report(info: StorageInfo) -> None:
     if info.migration_pending is True:
         # ADR-0211 D5: name the registry track explicitly — a bare
         # `nova db upgrade` migrates the MetadataStore tier, not this DB.
+        upgrade = nova_command(
+            "nova db upgrade", options=[("--track", "registry"), ("--backend", info.backend)]
+        )
         summary.add_row(
             "Migrations",
-            "[yellow]pending[/yellow] — run [bold]nova db upgrade "
-            f"--track registry --backend {info.backend}[/bold]",
+            f"[yellow]pending[/yellow] — run [bold]{escape(upgrade)}[/bold]",
         )
     elif info.migration_pending is False:
         summary.add_row("Migrations", "[green]up to date[/green]")

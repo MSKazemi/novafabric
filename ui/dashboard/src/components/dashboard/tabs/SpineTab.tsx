@@ -33,7 +33,9 @@ function conservationTone(status: string): string {
 function ledgerTone(status: string): string {
   const s = status.toUpperCase();
   if (s === 'OK') return 'var(--color-status-success)';
-  if (s === 'TAMPER' || s === 'TRUNCATION' || s === 'REORDER') return 'var(--color-status-failure)';
+  if (s === 'TAMPER' || s === 'TRUNCATION' || s === 'REORDER' || s === 'CHECKPOINT_UNREADABLE') {
+    return 'var(--color-status-failure)';
+  }
   return 'var(--color-text-muted)';
 }
 
@@ -185,6 +187,9 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
             </div>
             {ledger.result.status.toUpperCase() === 'NO_CHECKPOINT' && (
               <p className="text-[var(--color-text-muted)]">not anchored — no checkpoint to verify against</p>
+            )}
+            {ledger.result.status.toUpperCase() === 'CHECKPOINT_UNREADABLE' && (
+              <p className="text-[var(--color-status-failure)]">the checkpoint could not be read — nothing was verified</p>
             )}
             {ledger.result.reasons.length > 0 && (
               <ul className="space-y-0.5">

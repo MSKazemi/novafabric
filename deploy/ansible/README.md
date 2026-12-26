@@ -24,7 +24,7 @@ deploys Slurm prolog/epilog scripts and is unchanged.
 | Health | Waits for `GET /readyz` to answer 200 (database reachable, schema at head). A full or read-only volume still answers 200, with `"status": "degraded"` |
 | TLS reverse proxy (opt-in, experimental) | nginx on the same host, terminating TLS with your certificate in front of the loopback server ([below](#tls-reverse-proxy-opt-in)) |
 | Backups (opt-in) | `novafabric-backup.timer` runs `nova backup create --home … -o <backup dir>/` daily |
-| Restore | `restore.yml`: `nova backup verify` → stop → `nova restore` → both migrations → start → `/readyz` |
+| Restore | `restore.yml`: refuses existing data without force → `nova backup verify` → stop → `nova restore` → both migrations → start → `/readyz` |
 | Uninstall | `uninstall.yml`: removes the units, the virtualenv and the role's nginx site. Data, backups and the user are always kept |
 
 What the role leaves to you: Postgres (it only takes a DSN), TLS certificates and their
@@ -306,14 +306,17 @@ ansible-playbook -i inventory.yml restore.yml --limit nova01 \
   -e novafabric_restore_set_src=./nova-backup-<set_id>.tar.gz -e novafabric_restore_force=true
 ```
 
-The playbook runs `nova backup verify` first, so a damaged set stops it before anything
-is touched. Then it stops the service and runs
+Before it stops anything the playbook runs `nova backup verify`, so a damaged set ends the
+play with the service still running. Then it stops the service and runs
 `nova restore <set> --home /var/lib/novafabric/home` (in a transient systemd unit that
 reads `secrets.env`, like the migrations), which verifies, extracts, migrates
 and runs its own verification chain, and exits 1 if any step fails. Then it brings both
 tracks to this release's head (MetadataStore, then registry) and starts the service.
 
 - `nova restore` refuses a non-empty home (or, for a pg set, a non-empty database).
+  The playbook checks the home first and, without force, stops there: nothing is copied
+  and the service keeps running. It does not check the database; with an empty home and a
+  non-empty database, `nova restore` refuses after the stop.
   `-e novafabric_restore_force=true` moves the existing data aside into
   `/var/lib/novafabric/home/.pre-restore-<timestamp>/`; nothing is deleted, and a pg
   restore takes a safety dump first. A host that `site.yml` has already started needs it.

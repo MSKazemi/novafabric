@@ -174,7 +174,7 @@ describe('READ_OPERATIONS, the table of commands the server can run', () => {
   const entries = Object.entries(READ_OPERATIONS);
 
   it('holds every operation of the server', () => {
-    expect(entries).toHaveLength(59);
+    expect(entries).toHaveLength(66);
   });
 
   it.each(entries)('%s: a form exists and the slug is the one the server derives', (name, entry) => {
@@ -198,6 +198,7 @@ describe('READ_OPERATIONS, the table of commands the server can run', () => {
   // resolves; a path in it is refused.
   const RUN_ID_FOR_A_PATH: Record<string, string> = {
     'nova aibom validate': 'bom-file',
+    'nova energy verify': 'capsule-dir',
     'nova media list': 'capsule-dir',
   };
 

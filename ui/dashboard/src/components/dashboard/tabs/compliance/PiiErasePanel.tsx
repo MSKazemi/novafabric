@@ -52,7 +52,8 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
 
   const keysLeft = result?.unreadable_keys ?? 0;
   const textLeft = !!result?.key_text_may_remain;
-  const wholly = !!result?.erased && !result.not_erased?.length && !keysLeft && !textLeft;
+  const copiesLeft = result?.key_copies_may_remain ?? 0;
+  const wholly = !!result?.erased && !result.not_erased?.length && !keysLeft && !textLeft && !copiesLeft;
   const receipt = result?.receipt as Record<string, unknown> | undefined;
 
   return (
@@ -150,11 +151,11 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
                   : 'color-mix(in oklab, var(--color-status-warning) 12%, transparent)',
               }}
             >
-              {!result.erased ? 'Deferred' : result.not_erased?.length ? 'Key destroyed, erasure incomplete' : keysLeft || textLeft ? 'Key destroyed, erasure may be incomplete' : 'Erased immediately'}
+              {!result.erased ? 'Deferred' : result.not_erased?.length ? 'Key destroyed, erasure incomplete' : keysLeft || textLeft || copiesLeft ? 'Key destroyed, erasure may be incomplete' : 'Erased immediately'}
             </span>
             <CopyButton text={JSON.stringify(result.receipt, null, 2)} />
           </div>
-          <NotErasedNotice what="The data key was destroyed" stores={result.not_erased} unreadableKeys={keysLeft} keyTextMayRemain={textLeft} />
+          <NotErasedNotice what="The data key was destroyed" stores={result.not_erased} unreadableKeys={keysLeft} keyTextMayRemain={textLeft} keyCopies={copiesLeft} />
           <div className="text-[10px] space-y-0.5 text-[var(--color-text-faint)]">
             {result.erased && receipt?.erased_at != null && (
               <div><span className="font-medium">Erased at:</span> <span className="font-mono">{String(receipt.erased_at)}</span></div>

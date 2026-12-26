@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._capsule_fs import capsule_roots_held, iter_capsule_dirs
+from novafabric._command_line import gap, nova_command
 from novafabric._paths import default_capsule_dir
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._capsule_check import (
@@ -24,6 +25,9 @@ from novafabric.cli._path_arg import require_local_path
 from novafabric.cli._sealed_output import held_output_reason, sealed_default_refusal
 
 console = Console(emoji=False)
+_EXPORT_OUTSIDE = nova_command(
+    "nova export-aibom", gap("capsule_dir"), options=[("--output", gap("path"))]
+)
 
 aibom_app = typer.Typer(
     name="aibom",
@@ -220,13 +224,13 @@ def aibom_generate_cmd(
         out_path = cap / _AIBOM_FILENAME
         if out_path.exists() and not force:
             return False
+        outside = nova_command(
+            "nova export-aibom", cap, options=[("--output", gap("path outside the capsule"))]
+        )
         reason = sealed_default_refusal(
             cap,
             _AIBOM_FILENAME,
-            instead=(
-                f"Export it outside the capsule: nova export-aibom {cap} "
-                "--output <path outside the capsule>."
-            ),
+            instead=f"Export it outside the capsule: {outside}.",
         )
         if reason is not None:
             raise typer.BadParameter(reason, param_hint="'CAPSULE_DIR'")
@@ -234,10 +238,7 @@ def aibom_generate_cmd(
             out_path,
             capsule=cap,
             stores=stores,
-            instead=(
-                f"Export it outside the capsule: nova export-aibom {cap} "
-                "--output <path outside the capsule>."
-            ),
+            instead=f"Export it outside the capsule: {outside}.",
         )
         if reason is not None:
             raise _HeldError(reason, param_hint="'CAPSULE_DIR'")
@@ -301,7 +302,8 @@ def aibom_generate_cmd(
         if sealed:
             console.print(
                 "[dim]A sealed capsule takes no new file. Export its AI-BOM outside it: "
-                "nova export-aibom <capsule_dir> --output <path>.[/dim]"
+                f"{safe(_EXPORT_OUTSIDE)}.[/dim]",
+                soft_wrap=True,
             )
         if failed or sealed:
             raise typer.Exit(code=1)
@@ -404,14 +406,15 @@ def aibom_status_cmd(
     if sealed:
         console.print(
             "[dim]A sealed capsule takes no new file: export its AI-BOM with "
-            "[bold]nova export-aibom <capsule_dir> --output <path>[/bold]. This count "
+            f"[bold]{safe(_EXPORT_OUTSIDE)}[/bold]. This count "
             "does not read files outside capsules.[/dim]"
         )
     if invalid:
+        why = nova_command("nova aibom validate", gap("capsule_dir", f"/{_AIBOM_FILENAME}"))
+        replace = nova_command("nova aibom generate", gap("capsule_dir"), options=["--force"])
         console.print(
-            "[dim]See why with [bold]nova aibom validate <capsule_dir>/"
-            f"{_AIBOM_FILENAME}[/bold]; replace it with [bold]nova aibom generate "
-            "<capsule_dir> --force[/bold].[/dim]"
+            f"[dim]See why with [bold]{safe(why)}[/bold]; replace it with "
+            f"[bold]{safe(replace)}[/bold].[/dim]"
         )
 
 

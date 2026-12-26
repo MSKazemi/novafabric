@@ -1,0 +1,397 @@
+"""Signed approvals in an incident handover, unsigned ones named as such, no e-mail addresses."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import sys
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from seal._x509_pki import make_cert
+from typer.testing import CliRunner, Result
+
+from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.cli.main import app
+from novafabric.compliance.incident import handover
+from novafabric.compliance.incident.models import Incident
+from novafabric.evidence.intoto import dsse_sign
+from novafabric.evidence.signing import LocalSigner, generate_keypair
+from novafabric.promote.predicates import (
+    APPROVAL_PAYLOAD_TYPE,
+    PROMOTE_CA_BUNDLE_ENV,
+    PROMOTE_INSECURE_ENV,
+    PROPOSAL_PAYLOAD_TYPE,
+    sign_promote_envelope,
+)
+
+runner = CliRunner()
+
+#: The approver's name and address: neither may be copied into a handover.
+_APPROVER = "Alice Approver"
+_EMAIL = "alice.approver@corp.example"
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("NOVAFABRIC_INCIDENTS_DB_PATH", raising=False)
+    monkeypatch.delenv(PROMOTE_CA_BUNDLE_ENV, raising=False)
+    monkeypatch.delenv(PROMOTE_INSECURE_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+
+class _Case:
+    """One incident with a bundle, a handover key, and a CA that issues approvers."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        (root / "keys").mkdir()
+        self.key, self.pub = generate_keypair(root / "keys")
+        self.ca = make_cert("promote-root-ca", issuer=None, ca=True)
+        self.ca_bundle = root / "promote-ca.pem"
+        self.ca_bundle.write_bytes(self.ca.cert_pem)
+        run = CaptureOrchestrator(base_dir=root / "runs").run(
+            command=[sys.executable, "-c", "pass"]
+        )
+        self.bundle = root / "evidence.zip"
+        exported = runner.invoke(
+            app,
+            ["export-evidence", str(run.capsule_dir), "--key", str(self.key),
+             "--output", str(self.bundle)],
+        )  # fmt: skip
+        assert exported.exit_code == 0, exported.output
+        with zipfile.ZipFile(self.bundle) as zf:
+            envelope = json.loads(zf.read("attestations/run.intoto.json"))
+        self.run_id = json.loads(base64.b64decode(envelope["payload"]))["predicate"]["run_id"]
+        opened = runner.invoke(
+            app,
+            ["incident", "open", "--title", "t", "--classification", "unauthorized_tool_use",
+             "--severity", "high", "--occurred-at", "2026-06-10T08:00:00+00:00",
+             "--run-id", self.run_id],
+        )  # fmt: skip
+        assert opened.exit_code == 0, opened.output
+        self.incident = opened.output.split()[2]
+        self.out = root / "handover.json"
+
+    def approval(
+        self,
+        name: str = "approval.json",
+        *,
+        self_signed: bool = False,
+        payload_type: str = APPROVAL_PAYLOAD_TYPE,
+        store_file: bool = True,
+        **predicate: Any,
+    ) -> Path:
+        """What ``nova seal approve`` stores (or the bare envelope), signed by a new key."""
+        node = make_cert(_APPROVER, issuer=None if self_signed else self.ca, ca=False)
+        key, cert = self.root / f"{name}.key", self.root / f"{name}.crt"
+        key.write_bytes(node.key_pem)
+        cert.write_bytes(node.cert_pem)
+        body = {
+            "role": "approver",
+            "proposal_digest": {"sha256": "ab" * 32},
+            "decision": "approved",
+            "approver_subject": _APPROVER,
+            "justification": "free text of the approver",
+            "timestamp": "2026-06-10T12:00:00+00:00",
+            **predicate,
+        }
+        signed = sign_promote_envelope(json.dumps(body).encode(), payload_type, key, cert)
+        path = self.root / name
+        if store_file:
+            doc = {"envelope": signed.decode(), "approval_uuid": "u-1"}
+            path.write_text(json.dumps(doc))
+        else:
+            path.write_bytes(signed)
+        return path
+
+    def hand_over(self, *approvals: Path, links: tuple[str, ...] = ()) -> Result:
+        args = ["incident", "handover", self.incident, "--bundle", str(self.bundle),
+                "--key", str(self.key), "--output", str(self.out)]  # fmt: skip
+        for path in approvals:
+            args += ["--approval", str(path)]
+        for link in links:
+            args += ["--link", link]
+        return runner.invoke(app, args)
+
+    def statement(self) -> dict[str, Any]:
+        return json.loads(base64.b64decode(json.loads(self.out.read_text())["payload"]))
+
+    def resign(self, statement: dict[str, Any]) -> None:
+        self.out.write_text(json.dumps(dsse_sign(statement, LocalSigner(self.key))))
+
+    def check(self, *approvals: Path, report: bool = False) -> Result:
+        args = ["verify-envelope", str(self.out), "--key", str(self.pub)]
+        for path in approvals:
+            args += ["--approval", str(path)]
+        if report:
+            args += ["--format", "report"]
+        return runner.invoke(app, args)
+
+
+@pytest.fixture
+def case(tmp_path: Path) -> _Case:
+    return _Case(tmp_path)
+
+
+def test_a_signed_approval_is_bound_by_digest_and_key_without_the_approvers_name(
+    case: _Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PROMOTE_CA_BUNDLE_ENV, str(case.ca_bundle))
+    approval = case.approval()
+
+    result = case.hand_over(approval)
+
+    assert result.exit_code == 0, result.output
+    statement = case.statement()
+    predicate = statement["predicate"]
+    [entry] = predicate["approvals"]
+    fingerprint = entry.pop("approver_fingerprint")
+    assert fingerprint.startswith("sha256:") and len(fingerprint) == 71
+    assert entry == {
+        "name": "approval.json",
+        "sha256": hashlib.sha256(approval.read_bytes()).hexdigest(),
+        "decision": "approved",
+        "signed_at": "2026-06-10T12:00:00+00:00",
+        "proposal_sha256": "ab" * 32,
+        "signer_trust": "anchored",
+    }
+    assert predicate["text_sources"]["approvals.name"] == "operator_asserted"
+    assert handover.APPROVALS_DO_NOT_PROVE in predicate["does_not_prove"]
+    signed = json.dumps(statement)
+    assert _APPROVER not in signed and "free text of the approver" not in signed
+    # Only the bundles are the handover's files.
+    assert [s["name"] for s in statement["subject"]] == ["evidence.zip"]
+
+
+def test_one_approval_given_twice_is_named_once(
+    case: _Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PROMOTE_CA_BUNDLE_ENV, str(case.ca_bundle))
+    approval = case.approval()
+
+    result = case.hand_over(approval, approval)
+
+    assert result.exit_code == 0, result.output
+    assert len(case.statement()["predicate"]["approvals"]) == 1
+    assert "1 signed approval(s)" in result.output
+
+
+def test_without_a_trust_root_the_approver_is_reported_as_unanchored(case: _Case) -> None:
+    result = case.hand_over(case.approval(self_signed=True, store_file=False))
+
+    assert result.exit_code == 0, result.output
+    assert "unanchored" in result.output
+    assert case.statement()["predicate"]["approvals"][0]["signer_trust"] == "unanchored"
+
+
+def test_without_an_approval_the_statement_is_unchanged(case: _Case) -> None:
+    assert case.hand_over().exit_code == 0
+
+    predicate = case.statement()["predicate"]
+    assert "approvals" not in predicate and "approvals.name" not in predicate["text_sources"]
+
+
+def _edited(path: Path) -> Path:
+    """The signed payload changed, the signature left as it was."""
+    doc = json.loads(path.read_text())
+    envelope = json.loads(doc["envelope"])
+    body = json.loads(base64.b64decode(envelope["payload"]))
+    body["decision"] = "rejected"
+    envelope["payload"] = base64.b64encode(json.dumps(body).encode()).decode()
+    doc["envelope"] = json.dumps(envelope)
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def _text(case: _Case, content: str) -> Path:
+    path = case.root / "approval.json"
+    path.write_text(content)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("make", "reason"),
+    [
+        (lambda c: _edited(c.approval()), "signature verification failed"),
+        (lambda c: c.approval(payload_type=PROPOSAL_PAYLOAD_TYPE), "payloadType"),
+        (lambda c: c.approval(self_signed=True), "does not chain"),
+        (lambda c: c.approval(decision="maybe"), "approved or rejected"),
+        (lambda c: c.approval(timestamp="when alice said so"), "time"),
+        (lambda c: c.approval(proposal_digest={"sha256": "the cause"}), "proposal"),
+        (lambda c: _text(c, "approved by Alice"), "not a signed approval"),
+        (lambda c: _text(c, "{}"), "no signatures"),
+        (lambda c: _text(c, " " * (1 << 20) + "{}"), "larger than"),
+    ],
+    ids=[
+        "edited", "a-proposal", "outside-the-ca", "no-decision", "no-time", "no-digest",
+        "not-json", "unsigned", "too-large",
+    ],  # fmt: skip
+)
+def test_an_approval_that_does_not_verify_is_refused_and_nothing_is_written(
+    case: _Case, monkeypatch: pytest.MonkeyPatch, make: Any, reason: str
+) -> None:
+    monkeypatch.setenv(PROMOTE_CA_BUNDLE_ENV, str(case.ca_bundle))
+
+    result = case.hand_over(make(case))
+
+    assert result.exit_code == 1, result.output
+    assert reason in " ".join(result.output.split())
+    assert not case.out.exists()
+
+
+def test_the_output_never_overwrites_an_approval(case: _Case) -> None:
+    approval = case.approval()
+    case.out = approval
+    before = approval.read_bytes()
+
+    assert case.hand_over(approval).exit_code == 1
+    assert approval.read_bytes() == before
+
+
+def test_approval_and_decision_links_are_reported_as_signed_by_no_approver(
+    case: _Case,
+) -> None:
+    result = case.hand_over(links=("approval=CHG-4411", "decision=ADR-12", "retest=r2"))
+    assert result.exit_code == 0, result.output
+
+    for report in (False, True):
+        output = " ".join(case.check(report=report).output.split())
+        assert output.count("no approver signed this link") == 2, output
+    assert "approval links are not signatures" in result.output
+
+
+def test_the_recipient_verifies_the_approval_signature_itself(
+    case: _Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PROMOTE_CA_BUNDLE_ENV, str(case.ca_bundle))
+    approval = case.approval()
+    assert case.hand_over(approval).exit_code == 0
+
+    unchecked = case.check(report=True)
+    assert unchecked.exit_code == 0, unchecked.output
+    assert "Approval signatures: NOT CHECKED, no --approval was given" in unchecked.output
+
+    checked = case.check(approval, report=True)
+    assert checked.exit_code == 0, checked.output
+    assert "Approval file MATCH: approval.json" in checked.output
+    assert "chains to your promote trust root" in checked.output
+    assert _APPROVER not in checked.output
+
+    monkeypatch.delenv(PROMOTE_CA_BUNDLE_ENV)
+    unanchored = case.check(approval)
+    assert unanchored.exit_code == 0, unanchored.output
+    assert "nothing checked who holds that key" in " ".join(unanchored.output.split())
+
+
+def test_the_recipient_refuses_another_approval_than_the_one_named(case: _Case) -> None:
+    assert case.hand_over(case.approval()).exit_code == 0
+
+    result = case.check(case.approval("later.json", decision="rejected"))
+
+    assert result.exit_code == 1, result.output
+    assert "not named" in result.output and "missing" in result.output
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("decision", "rejected"),
+        ("approver_fingerprint", "sha256:" + "0" * 64),
+        ("signed_at", "2026-01-01T00:00:00+00:00"),
+        ("proposal_sha256", "cd" * 32),
+    ],
+)
+def test_the_recipient_refuses_what_the_handover_says_of_an_approval_and_the_file_does_not(
+    case: _Case, field: str, value: str
+) -> None:
+    approval = case.approval()
+    assert case.hand_over(approval).exit_code == 0
+    statement = case.statement()
+    statement["predicate"]["approvals"][0][field] = value
+    case.resign(statement)
+
+    result = case.check(approval, report=True)
+
+    assert result.exit_code == 1, result.output
+    assert "Approval file CHANGED" in result.output and field in result.output
+
+
+def test_the_recipient_refuses_a_signer_outside_their_own_trust_root(
+    case: _Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approval = case.approval(self_signed=True)
+    assert case.hand_over(approval).exit_code == 0
+    monkeypatch.setenv(PROMOTE_CA_BUNDLE_ENV, str(case.ca_bundle))
+
+    result = case.check(approval, report=True)
+
+    assert result.exit_code == 1, result.output
+    assert "does not chain" in " ".join(result.output.split())
+
+
+def test_the_recipient_cannot_check_an_approval_the_handover_does_not_name(case: _Case) -> None:
+    assert case.hand_over().exit_code == 0
+
+    result = case.check(case.approval())
+
+    assert result.exit_code == 1, result.output
+    assert "not named" in result.output
+
+
+def _build(tmp_path: Path, note: str, **given: Any) -> dict[str, Any]:
+    (tmp_path / "k").mkdir(exist_ok=True)
+    key, _ = generate_keypair(tmp_path / "k")
+    record = {
+        "id": "inc-1", "title": "t", "classification": "unauthorized_tool_use",
+        "severity": "high", "run_ids": ["run-a"], "occurred_at": "2026-06-10T08:00:00Z",
+        **given.pop("record", {}),
+    }  # fmt: skip
+    signed = SimpleNamespace(signed_run_ids=["run-a"], signer_fingerprints=[], seal_notes=[note])
+    outcome = SimpleNamespace(signatures=signed, members_signed=True, signer_trust="unanchored")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(handover, "_bundle_entry", lambda *_: ("0" * 64, outcome))
+        envelope = handover.build_handover(
+            Incident.model_validate(record),
+            [Path(given.pop("file", "evidence.zip"))],
+            LocalSigner(key),
+            now=datetime(2026, 6, 11, tzinfo=timezone.utc),
+            **given,
+        )
+    return json.loads(base64.b64decode(envelope["payload"]))
+
+
+@pytest.mark.parametrize(
+    ("given", "field"),
+    [
+        ({"record": {"classification": f"reported by {_EMAIL}"}}, "the classification"),
+        ({"record": {"run_ids": ["run-a", _EMAIL]}}, "run id 2 of the incident"),
+        ({"file": f"{_EMAIL}.zip"}, "the file name of bundle 1"),
+        ({"note": f"sealed by {_EMAIL}"}, "seal note 1 of bundle 1"),
+        ({"cause": handover.StatedCause(f"{_EMAIL} removed the limit")}, "the cause"),
+        ({"links": [f"approval={_EMAIL}"]}, "link 1 (approval)"),
+        ({"links": [f"decision=mailto:{_EMAIL}"]}, "link 1 (decision)"),
+    ],
+    ids=["classification", "run-id", "file-name", "seal-note", "cause", "link", "mailto"],
+)
+def test_an_email_address_is_refused_by_field_and_never_printed(
+    tmp_path: Path, given: dict[str, Any], field: str
+) -> None:
+    with pytest.raises(handover.HandoverError) as refused:
+        _build(tmp_path, given.pop("note", ""), **given)
+
+    assert str(refused.value).startswith(field), refused.value
+    assert "e-mail address" in str(refused.value)
+    assert _EMAIL not in str(refused.value)
+
+
+def test_a_version_suffix_is_not_an_email_address(tmp_path: Path) -> None:
+    statement = _build(tmp_path, "", links=["retest=model@20240620"])
+
+    assert statement["predicate"]["links"][0]["ref"] == "model@20240620"

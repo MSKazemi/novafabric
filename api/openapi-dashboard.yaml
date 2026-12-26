@@ -52,6 +52,24 @@ components:
       - runs
       title: AttributeRequest
       type: object
+    BindingHoldRecord:
+      description: 'A retention binding with ``legal_hold: true``. What it matches is not listed.'
+      properties:
+        binding_id:
+          title: Binding Id
+          type: string
+        hold_id:
+          title: Hold Id
+          type: string
+        registry:
+          title: Registry
+          type: string
+      required:
+      - hold_id
+      - registry
+      - binding_id
+      title: BindingHoldRecord
+      type: object
     CallProvenance:
       description: One call of a mocked replay, as its replay capsule recorded it.
       properties:
@@ -1078,6 +1096,16 @@ components:
       type: object
     HoldsListResponse:
       properties:
+        binding_holds:
+          items:
+            $ref: '#/components/schemas/BindingHoldRecord'
+          title: Binding Holds
+          type: array
+        binding_holds_unknown:
+          items:
+            $ref: '#/components/schemas/UnknownBindingHoldRecord'
+          title: Binding Holds Unknown
+          type: array
         registries:
           items:
             $ref: '#/components/schemas/RegistryHolds'
@@ -1089,6 +1117,8 @@ components:
       required:
       - total_active
       - registries
+      - binding_holds
+      - binding_holds_unknown
       title: HoldsListResponse
       type: object
     InvalidFile:
@@ -1734,6 +1764,25 @@ components:
       - expires_in
       title: StreamTicketResponse
       type: object
+    UnknownBindingHoldRecord:
+      description: A retention policy, or one of its bindings, whose hold cannot be read.
+      properties:
+        binding_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Binding Id
+        reason:
+          title: Reason
+          type: string
+        registry:
+          title: Registry
+          type: string
+      required:
+      - registry
+      - reason
+      title: UnknownBindingHoldRecord
+      type: object
     UnusableCapsules:
       description: Capsules that could not be indexed, from :func:`unusable_field`.
       properties:
@@ -2090,9 +2139,13 @@ info:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
     backup_status: GET /api/infra/backups
+    console_read_a2a_card_verify: POST /api/console/read/a2a-card-verify
     console_read_aibom_validate: POST /api/console/read/aibom-validate
     console_read_annotate_queue_list: POST /api/console/read/annotate-queue-list
     console_read_annotate_queue_show: POST /api/console/read/annotate-queue-show
+    console_read_assure_alarm_check: POST /api/console/read/assure-alarm-check
+    console_read_assure_impact_report: POST /api/console/read/assure-impact-report
+    console_read_assure_run_check: POST /api/console/read/assure-run-check
     console_read_capture_ui_show: POST /api/console/read/capture-ui-show
     console_read_capture_ui_verify: POST /api/console/read/capture-ui-verify
     console_read_comment_list: POST /api/console/read/comment-list
@@ -2103,8 +2156,10 @@ info:
     console_read_embodied_teleop_list: POST /api/console/read/embodied-teleop-list
     console_read_embodied_timing_show: POST /api/console/read/embodied-timing-show
     console_read_embodied_trajectory_verify: POST /api/console/read/embodied-trajectory-verify
+    console_read_energy_verify: POST /api/console/read/energy-verify
     console_read_eval_card_show: POST /api/console/read/eval-card-show
     console_read_eval_card_verify: POST /api/console/read/eval-card-verify
+    console_read_eval_dataset_version_verify: POST /api/console/read/eval-dataset-version-verify
     console_read_eval_score_config_get: POST /api/console/read/eval-score-config-get
     console_read_eval_score_config_list: POST /api/console/read/eval-score-config-list
     console_read_eval_score_config_show: POST /api/console/read/eval-score-config-show
@@ -2114,17 +2169,24 @@ info:
     console_read_experiment_show: POST /api/console/read/experiment-show
     console_read_hitl_context_verify: POST /api/console/read/hitl-context-verify
     console_read_insights: POST /api/console/read/insights
+    console_read_insurance_coverage_check: POST /api/console/read/insurance-coverage-check
+    console_read_insurance_sla_verify: POST /api/console/read/insurance-sla-verify
     console_read_jobs_list: POST /api/console/read/jobs-list
     console_read_jobs_status: POST /api/console/read/jobs-status
+    console_read_kg_audit: POST /api/console/read/kg-audit
+    console_read_kg_query: POST /api/console/read/kg-query
     console_read_label_get: POST /api/console/read/label-get
     console_read_label_history: POST /api/console/read/label-history
     console_read_label_list: POST /api/console/read/label-list
     console_read_label_status: POST /api/console/read/label-status
     console_read_ledger_status: POST /api/console/read/ledger-status
+    console_read_ledger_verify: POST /api/console/read/ledger-verify
     console_read_mcp_card_show: POST /api/console/read/mcp-card-show
+    console_read_mcp_card_validate: POST /api/console/read/mcp-card-validate
     console_read_media_list: POST /api/console/read/media-list
     console_read_memory_trace: POST /api/console/read/memory-trace
     console_read_model_chain_verify: POST /api/console/read/model-chain-verify
+    console_read_passport_verify: POST /api/console/read/passport-verify
     console_read_pii_status: POST /api/console/read/pii-status
     console_read_preservation_ltv_verify: POST /api/console/read/preservation-ltv-verify
     console_read_preservation_reseal_verify: POST /api/console/read/preservation-reseal-verify
@@ -2136,6 +2198,10 @@ info:
     console_read_provenance_show: POST /api/console/read/provenance-show
     console_read_provenance_verify: POST /api/console/read/provenance-verify
     console_read_provenance_watermark_show: POST /api/console/read/provenance-watermark-show
+    console_read_replay_equivalence_check: POST /api/console/read/replay-equivalence-check
+    console_read_retention_explain: POST /api/console/read/retention-explain
+    console_read_retention_plan: POST /api/console/read/retention-plan
+    console_read_retention_status: POST /api/console/read/retention-status
     console_read_safety_control_show: POST /api/console/read/safety-control-show
     console_read_safety_signal_list: POST /api/console/read/safety-signal-list
     console_read_safety_tripwire_list: POST /api/console/read/safety-tripwire-list
@@ -2807,7 +2873,9 @@ paths:
 
         ``capsules_sealed_without_aibom`` counts sealed capsules with no
 
-        ``aibom.json``: they are not part of ``capsules_missing_aibom``.'
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``. One check
+
+        runs at a time (429), within a time limit (504): no part of a count is sent.'
       parameters:
       - in: query
         name: token

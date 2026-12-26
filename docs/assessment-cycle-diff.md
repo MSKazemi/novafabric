@@ -90,8 +90,10 @@ too large to be read back.
   and new failures.
 - **Gaps:** missing or unknown control coverage, expected third-party reports that are not
   there or have no digest, a report the earlier cycle expected and the later one neither expects
-  nor supplies (`expected_report_dropped`), failures without an open remediation, and dropped
-  failing cases.
+  nor supplies (`expected_report_dropped`), failures without an open remediation, and earlier
+  failures that are not resolved: a case that fails again, as `fail` or `error` (`still_failing`),
+  that was not run again (`failing_case_not_rerun`), or that the later cycle does not list, also
+  when it lists no evaluation results at all (`failing_case_dropped`).
 - **Unknown or not comparable:** missing sections or values, a different standard or
   control-map version (controls are then not compared), a control ID that only one cycle lists
   (`not_comparable`, never reported as added, removed or unchanged), results no bundle backs, a bundle

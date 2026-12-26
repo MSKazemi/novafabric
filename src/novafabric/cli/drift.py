@@ -577,10 +577,19 @@ def collect(
         CollectError,
         collect_runs,
         detect_document,
+        every_score_note,
         fingerprint_document,
         runs_document,
+        score_notes,
         silent_failure_document,
     )
+
+    notes: list[str] = []
+
+    def say_notes() -> None:
+        # Stderr, so that the document on stdout stays what the detectors read.
+        for note in dict.fromkeys(notes):
+            err_console.print(f"[yellow]Note:[/yellow] {escape(note)}", soft_wrap=True)
 
     if emit not in {"runs", "detect", "silent-failure", "fingerprint", "root-cause"}:
         err_console.print(
@@ -646,10 +655,12 @@ def collect(
                 quality_metric=quality_metric,
                 commutable=commutable or (),
                 idempotent=idempotent or (),
+                notes=notes,
             )
         except (CollectError, ValueError) as exc:
             err_console.print(f"[red]Could not collect:[/red] {escape(str(exc))}")
             raise typer.Exit(2) from exc
+        say_notes()
         if json_out:
             print(json.dumps(payload, indent=2))
             _honesty(json_out=True)
@@ -671,6 +682,7 @@ def collect(
         )
 
         if emit == "runs":
+            notes.extend(every_score_note(runs))
             payload = runs_document(
                 runs, window={"since": window_since, "until": window_until}
             )
@@ -683,6 +695,7 @@ def collect(
             payload = silent_failure_document(
                 runs=runs, quality_metric=quality_metric, threshold=threshold
             )
+            notes.extend(score_notes(runs, quality_metric))
         else:
             if baseline is None or dimension is None or statistic is None or threshold is None:
                 raise ValueError(
@@ -700,10 +713,14 @@ def collect(
                 threshold=threshold,
                 baseline_id=baseline_id,
             )
+            if dimension.startswith("score:"):
+                name = dimension.removeprefix("score:")
+                notes.extend(score_notes([*baseline_runs, *runs], name))
     except (CollectError, ValueError) as exc:
         err_console.print(f"[red]Could not collect:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
+    say_notes()
     if json_out:
         print(json.dumps(payload, indent=2))
         _honesty(json_out=True)

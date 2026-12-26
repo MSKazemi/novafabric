@@ -36,13 +36,15 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
+import stat
 import tarfile
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from novafabric.support_bundle._collect import (
     LOGS_README_MEMBER,
@@ -121,8 +123,10 @@ MEMBER_PURPOSES: dict[str, str] = {
         "fully installed. Most problems start with a version or a missing extra."
     ),
     "config.redacted.yaml": (
-        "The server config file, with every value under a secret-like key replaced by "
-        "[REDACTED]. Present only when a server config can be read and parsed."
+        "The listed settings of the server config file: switches, numbers, paths and the "
+        "host of each URL; the listen host and the two SAML attribute names as written. "
+        "Other names and free values show as [SET] or as a count, and unlisted keys are "
+        "only counted. Present only when a config can be read and parsed."
     ),
     "env.txt": (
         "The NAMES of the NOVAFABRIC_* and NOVA_* environment variables that are set. "
@@ -226,6 +230,11 @@ def build_support_bundle(
         )
 
 
+def _write_text(path: Path, text: str) -> None:
+    """Write a member. A name read from the system may hold bytes that are not UTF-8."""
+    path.write_text(text, encoding="utf-8", errors="backslashreplace")
+
+
 def _build_in(
     staging: Path,
     output_path: Path,
@@ -244,10 +253,10 @@ def _build_in(
     # like a distribution or a kernel ("ubuntu", "linux") would rewrite them.
     _write_json(staging / "versions.json", collect_versions())
     _write_json(staging / "health.json", scrub_value(collect_health(), identity))
-    (staging / "env.txt").write_text(scrub_text(collect_env_names(), identity), encoding="utf-8")
+    _write_text(staging / "env.txt", scrub_text(collect_env_names(), identity))
     redacted_config = collect_redacted_config(config_path, identity=identity)
     if redacted_config is not None:
-        (staging / "config.redacted.yaml").write_text(redacted_config, encoding="utf-8")
+        _write_text(staging / "config.redacted.yaml", redacted_config)
 
     # Bounded, redacted log members (ADR-0187 follow-on slice). Only the
     # names produced by the collector in THIS build extend the allowlist —
@@ -257,7 +266,7 @@ def _build_in(
     for name, text in log_members.items():
         member_path = staging / name
         member_path.parent.mkdir(parents=True, exist_ok=True)
-        member_path.write_text(text, encoding="utf-8")
+        _write_text(member_path, text)
     allowed = list(ALLOWED_MEMBERS) + sorted(set(log_members) - set(ALLOWED_MEMBERS))
 
     # The human-readable table of contents. Written before manifest.json so
@@ -268,14 +277,14 @@ def _build_in(
         if name not in (MANIFEST_TEXT_MEMBER, "manifest.json") and (staging / name).exists()
     ]
     details = {name: _member_details((staging / name).read_bytes()) for name in present}
-    (staging / MANIFEST_TEXT_MEMBER).write_text(
+    _write_text(
+        staging / MANIFEST_TEXT_MEMBER,
         render_manifest_text(
             present,
             created_at=created_at,
             log_window_hours=log_window_hours,
             details=details,
         ),
-        encoding="utf-8",
     )
 
     # Manifest over every allowlisted member present so far (D4).
@@ -322,7 +331,7 @@ def _build_in(
         return info
 
     with (
-        output_path.open("wb") as raw,
+        _open_owner_only(output_path) as raw,
         gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=mtime) as compressed,
         tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar,
     ):
@@ -411,8 +420,9 @@ def render_manifest_text(
         "-----------------",
         f"- redaction ruleset {REDACTION_RULESET_VERSION}: values under secret-like keys "
         "(token, secret, password, key, dsn, credential, authorization, bearer, cookie, "
-        "passphrase, passwd, pwd, pepper), the value after a secret command-line flag, "
-        "the secret part of a Slack or Discord webhook URL, "
+        "passphrase, passwd, pwd, pepper, salt, and names ending in _pass or basic_auth), "
+        "the value after a secret command-line flag, "
+        "the secret part of a Slack, Discord or Teams webhook URL, "
         "the value of an Authorization or Cookie header, "
         "Bearer and Basic credentials, JSON Web Tokens, private-key blocks (PEM and PGP), "
         "signature, token and ticket parameters in a URL query, the password of "
@@ -454,7 +464,8 @@ def _scrub_log_members(members: dict[str, str], identity: LocalIdentity) -> dict
     value are kept apart with a numeric suffix rather than one overwriting the other."""
     scrubbed: dict[str, str] = {}
     for name, text in members.items():
-        new_name = scrub_text(name, identity)
+        # A member name that is not UTF-8 cannot be listed in MANIFEST.txt.
+        new_name = scrub_text(name, identity).encode("utf-8", "backslashreplace").decode("utf-8")
         if new_name in scrubbed:
             stem, dot, ext = new_name.rpartition(".")
             base, suffix = (stem, f".{ext}") if dot else (new_name, "")
@@ -464,6 +475,27 @@ def _scrub_log_members(members: dict[str, str], identity: LocalIdentity) -> dict
             new_name = f"{base}-{counter}{suffix}"
         scrubbed[new_name] = scrub_text(text, identity)
     return scrubbed
+
+
+def _open_owner_only(path: Path) -> BinaryIO:
+    """*path* opened for writing, readable by its owner only, whatever the umask.
+
+    A file that is already there is made private before it is emptied and written.
+
+    Raises:
+        OSError: the file cannot be opened, or its mode cannot be changed.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o600)
+            os.ftruncate(descriptor, 0)
+    except OSError:
+        os.close(descriptor)
+        raise
+    return os.fdopen(descriptor, "wb")
 
 
 def _anonymise_tarinfo(info: tarfile.TarInfo) -> tarfile.TarInfo:

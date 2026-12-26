@@ -265,14 +265,19 @@ SCHEMA_DDL: list[str] = [
 ]
 
 
-def _open_database(kuzu: Any, db_path: Path, *, read_only: bool) -> Any:
+def _open_database(
+    kuzu: Any, db_path: Path, *, read_only: bool, never_write: bool = False
+) -> Any:
     """Open the Kuzu database, read-only if asked and the library allows it.
 
     Kuzu checkpoints a store opened for writing when it closes it, so a read
     that opens for writing also rewrites the store, and fails with it if that
-    checkpoint fails.
+    checkpoint fails. With *never_write* a store that cannot be opened read-only is
+    not opened at all.
     """
     str(db_path).encode("utf-8")  # kuzu reports a name it cannot take as a TypeError
+    if never_write:
+        return kuzu.Database(str(db_path), read_only=True)
     if read_only and db_path.is_file():
         try:
             return kuzu.Database(str(db_path), read_only=True)
@@ -308,13 +313,16 @@ class KGStore:
         *,
         metrics: KGMetrics | None = None,
         read_only: bool = False,
+        never_write: bool = False,
     ) -> None:
         """Open the store at *db_path*, creating it if absent.
 
         Pass ``read_only=True`` when no write method will be called: an existing
-        store is then left unchanged.
+        store is then left unchanged. With ``never_write`` an absent store is not
+        created, and one that only a writer could open is refused.
 
         Raises:
+            FileNotFoundError: ``never_write`` and there is no store file.
             StoreAlreadyOpenError: this process has the store open already.
         """
         try:
@@ -326,6 +334,8 @@ class KGStore:
             ) from exc
 
         self.db_path = Path(db_path)
+        if never_write and not self.db_path.is_file():
+            raise FileNotFoundError("there is no knowledge-graph store file")
         refuse_database_in_sealed_capsule(self.db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # Before the store exists, so a failure here is retried on the next open.
@@ -335,7 +345,9 @@ class KGStore:
 
         self._claim(None if str(db_path) == ":memory:" else os.path.realpath(self.db_path))
         try:
-            self._db = _open_database(_kuzu, self.db_path, read_only=read_only)
+            self._db = _open_database(
+                _kuzu, self.db_path, read_only=read_only, never_write=never_write
+            )
             self._conn = _kuzu.Connection(self._db)
         except BaseException:
             self._release()

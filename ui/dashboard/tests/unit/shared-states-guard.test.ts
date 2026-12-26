@@ -90,7 +90,7 @@ const REMAINING: Record<string, Counts> = {
   'dashboard/tabs/governance/EvalComparePanel.tsx': { empty: 1, error: 1 },
   'dashboard/tabs/governance/ManualClassifyPanel.tsx': { error: 1 },
   'dashboard/tabs/governance/VocabulariesPanel.tsx': { empty: 1, error: 1 },
-  'dashboard/tabs/HoldsTab.tsx': { empty: 1, error: 2 },
+  'dashboard/tabs/HoldsTab.tsx': { error: 2 },
   'dashboard/tabs/HomeTab.tsx': { empty: 1 },
   'dashboard/tabs/infra/BackupCard.tsx': { empty: 1 },
   'dashboard/tabs/infra/CollectorCard.tsx': { empty: 1 },

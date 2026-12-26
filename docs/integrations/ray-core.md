@@ -131,12 +131,20 @@ print(report.completeness)
   directory name, which is the run id), `conflicts`, `missing_logical_ids`, or
   `missing_parent_run_ids`. `unknown`: nothing is known to be absent, but you gave no expected
   set. `complete`: nothing is known to be absent and every expected operation has a usable capsule.
+- `complete` is about which capsules are there, not about how the attempts ended. Read these too:
+  `not_successful` (run ids of attempts that failed, were cancelled or stopped),
+  `repeated_logical_ids` (more than one attempt, for example a retry or a second execution) and
+  `logical_ids_without_success`. Each is `None` in a report of an earlier version.
+- The attempts listed are a **lower bound** (`attempts_observed: lower_bound`). An attempt that
+  left no capsule cannot be seen, so one listed success does not show that the call ran once.
 - `completeness` stays one of those three words. A `complete` report also has
   `completeness_assurance`: `verified` or `candidate-complete`. It is `None` for
   `partial` and `unknown`, and in a report of an earlier version.
 - `verified` needs all of these, else the report reads `candidate-complete`:
   - you pass `expected_set_trusted=True`. This is your statement that the expected ids come from a
     source no worker can write, such as a list the driver kept. NovaFabric cannot check it;
+  - every listed attempt succeeded and no operation has more than one (`not_successful` and
+    `repeated_logical_ids` are empty). A retried call therefore stays a candidate;
   - no capsule names an operation outside the expected set (`unexpected_logical_ids` is empty).
     An id made inside a worker, as `child_invocation()` does, is not in a list the driver kept, so
     a report over such nested calls stays a candidate;
@@ -148,8 +156,8 @@ print(report.completeness)
 - Without a pin nothing is `verified`: whoever can write to the store can seal a changed capsule
   again with a key of their own, and it still reads `valid`. A pin that fails lowers only
   `completeness_assurance`; the capsule is still used.
-- `verified` means no more than `complete` about attempts that were never observed or did not
-  succeed, and it does not make true what a worker claimed before it was sealed.
+- `verified` means no more than `complete` about attempts that were never observed, and it does
+  not make true what a worker claimed before it was sealed.
 - `missing_parent_run_ids` lists each parent that a capsule names and that has no usable capsule in
   the set. A parent can be another kind of capsule, such as the driver's: pass its directory too.
 - An attempt that did not finish is listed in `rejected` next to the attempt that succeeded, with
@@ -177,8 +185,11 @@ print(report.completeness)
 - A call that starts while `data_dir` cannot be written runs without a capsule. The worker's log has
   a warning; no counter keeps the loss. The capsule is not written later: the work goes on, the
   record of that call is lost.
-- The report then names the call in `missing_logical_ids`, but only when you pass the ids you sent as
-  `expected_logical_ids`. Without them the answer is at best `unknown`.
+- The report names the call in `missing_logical_ids` only when you pass the ids you sent as
+  `expected_logical_ids` **and no other attempt of the same call was captured**. Without the ids the
+  answer is at best `unknown`.
+- If Ray ran the call again and that attempt was captured, nothing shows the lost one: the report can
+  read `complete` with one successful attempt. This is why the attempts are a lower bound.
 - A late capsule needs no repair step: run `aggregate_ray_attempts` again over what you have now.
 
 ## What can be claimed falsely

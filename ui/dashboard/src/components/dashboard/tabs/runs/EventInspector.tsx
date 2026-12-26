@@ -81,13 +81,15 @@ function Field({ label, source, children }: { label: string; source: 'captured' 
         {label}
         <SourceTag source={source} />
       </dt>
-      <dd className="min-w-0 break-words text-[var(--color-text)]">{children}</dd>
+      <dd className={clsx('min-w-0 break-words', source === 'captured' ? 'text-[var(--color-state-captured)]' : 'text-[var(--color-text)]')}>
+        {children}
+      </dd>
     </div>
   );
 }
 
 function NotRecorded({ children = 'not recorded' }: { children?: ReactNode }) {
-  return <span className="italic text-[var(--color-text-faint)]">{children}</span>;
+  return <span className="italic text-[var(--color-state-unknown)]">{children}</span>;
 }
 
 function ProvenanceBadge({ event }: { event: RunEvent }) {

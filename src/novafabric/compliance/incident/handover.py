@@ -5,13 +5,15 @@ This signs the two together as an in-toto Statement, so a recipient can tell tha
 neither was swapped on the way. The statement names each bundle by digest and copies
 none of its records. It can also carry the operator's references to decisions,
 approvals, investigations, pull requests and retests: the signature covers what was
-typed, and nothing fetches or checks what a reference points at.
+typed, and nothing fetches or checks what a reference points at. Such a link is not an
+approver's signature. A signed approval can be attached, and is verified first.
 
 NovaFabric states no cause. The operator can state one, as a hypothesis or as supported by
 evidence the statement names; it stays the operator's claim and nothing tests it. Other
 values are words that somebody wrote too, and can name a cause: a classification, a run id,
 a file name, a link, a note of a bundle's signer. ``text_sources`` says whose words each
-such field holds. All of them are scanned for secrets first, because the recipient reads them.
+such field holds. All of them are scanned for secrets and e-mail addresses first, because the
+recipient reads them. Names of people are not recognised.
 
 The key that checks a bundle ships inside it, so only the operator's evidence trust
 list says who signed one. With a list, a bundle from any other key is refused;
@@ -24,15 +26,18 @@ import hashlib
 import re
 import zipfile
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from novafabric._command_line import nova_command
 from novafabric.capture.secrets import scan_text_rule_ids
+from novafabric.compliance.incident.approval_record import ApprovalRecordError, read_approval
 from novafabric.compliance.incident.models import Incident
+from novafabric.compliance.pii.detector import RegexDetector
 from novafabric.evidence.bundle_verify import (
     ARCHIVE_OPEN_ERRORS,
     DEFAULT_MAX_MEMBERS,
@@ -83,7 +88,11 @@ LINKS_DO_NOT_PROVE = (
     "that a link's target exists, says what the link implies, or concerns this "
     "incident: links are the signer's claims and nothing fetched or checked them"
 )
-
+#: Added to ``does_not_prove`` when a signed approval is attached.
+APPROVALS_DO_NOT_PROVE = (
+    "what an approval approved, that it concerns this incident, or that the approver saw "
+    "any of this evidence: it names a proposal by digest, and its time is the approver's clock"
+)
 
 MAX_CAUSE_CHARS = 1000
 CAUSE_EVIDENCE_KINDS = ("bundle", "run", "link")
@@ -112,13 +121,26 @@ class HandoverError(ValueError):
     """A value cannot be signed in a handover."""
 
 
+_DETECTOR = RegexDetector()
+
+
+def _holds_email(value: str) -> bool:
+    # Only this kind: its phone and name patterns match run ids, dates and titles.
+    return any(span.entity_type == "EMAIL" for span in _DETECTOR.detect(value))
+
+
 def _refuse_secrets(values: Iterable[tuple[str, str]]) -> None:
-    """Refuse the first ``(field, value)`` the scanner matches, naming only the field."""
+    """Refuse the first ``(field, value)`` with a secret or an e-mail address.
+
+    Only the field is named, never the value.
+    """
     for name, value in values:
         if rules := scan_text_rule_ids(value):
             raise HandoverError(
                 f"{name} looks like it holds a secret ({', '.join(rules)}); nothing was signed"
             )
+        if _holds_email(value):
+            raise HandoverError(f"{name} holds an e-mail address; nothing was signed")
 
 
 def _numbered(values: Iterable[str], name: str) -> list[tuple[str, str]]:
@@ -211,6 +233,8 @@ def _link_entry(number: int, link: str) -> dict[str, str]:
         )
     if scan_text_rule_ids(ref):
         raise HandoverError(f"link {number} ({kind}): REF looks like it holds a secret")
+    if _holds_email(ref):
+        raise HandoverError(f"link {number} ({kind}): REF holds an e-mail address")
     return {"kind": kind, "ref": ref, "source": OPERATOR}
 
 
@@ -239,9 +263,18 @@ def _bundle_entry(path: Path, anchors: Sequence[bytes]) -> tuple[str, BundleVeri
         )
     if not outcome.ok:
         raise HandoverError(
-            f"{path.name} does not verify; run `nova verify {path.name}` to see why"
+            f"{path.name} does not verify; run `{nova_command('nova verify', path)}` to see why"
         )
     return digest.hexdigest(), outcome
+
+
+def _approval_entry(path: Path) -> dict[str, str]:
+    """A signed approval as digest, decision and key: never the approver's name."""
+    try:
+        record = read_approval(path)
+    except ApprovalRecordError as exc:
+        raise HandoverError(f"{path.name} is not accepted as an approval: {exc}") from exc
+    return {"name": path.name, **asdict(record)}
 
 
 def build_handover(
@@ -252,14 +285,17 @@ def build_handover(
     now: datetime,
     links: Sequence[str] = (),
     cause: StatedCause | None = None,
+    approvals: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """A signed DSSE envelope linking *incident* to *bundles* and ``KIND=REF`` *links*.
+
+    *approvals* are files of signed promotion approvals, each verified before it is named.
 
     Raises:
         HandoverError: a bundle does not verify, is signed by a key outside the
             operator's trust list, or holds no run the incident names; the
-            configured trust list cannot be used; a link or the cause is refused; or a
-            text to be signed looks like it holds a secret.
+            configured trust list cannot be used; a link, an approval or the cause is
+            refused; or a text to be signed holds an e-mail address or looks like a secret.
     """
     # Before anything else can fail: the errors below name the incident and the files.
     _refuse_secrets(
@@ -268,6 +304,7 @@ def build_handover(
             ("the classification", incident.classification),
             *_numbered(incident.run_ids, "run id {} of the incident"),
             *_numbered((path.name for path in bundles), "the file name of bundle {}"),
+            *_numbered((path.name for path in approvals), "the file name of approval {}"),
         ]
     )
     # Here, as the MCP tool does: importing the CLI does not load the serve package.
@@ -281,6 +318,14 @@ def build_handover(
         raise HandoverError(f"at most {MAX_LINKS} links")
     claims = [_link_entry(number, link) for number, link in enumerate(links, 1)]
     stated = None if cause is None else _cause_entry(cause)
+    if len(approvals) > MAX_LINKS:
+        raise HandoverError(f"at most {MAX_LINKS} approvals")
+    # One file given twice is one approval, not two.
+    by_digest: dict[str, dict[str, str]] = {}
+    for path in approvals:
+        entry = _approval_entry(path)
+        by_digest.setdefault(entry["sha256"], entry)
+    approved = list(by_digest.values())
     linked = set(incident.run_ids)
     subjects: list[dict[str, Any]] = []
     entries: list[dict[str, Any]] = []
@@ -330,7 +375,7 @@ def build_handover(
     does_not_prove = list(DOES_NOT_PROVE)
     text_sources = dict(TEXT_SOURCES)
     optional: dict[str, Any] = {}
-    # Absent when not given, so a handover without links or a cause is unchanged.
+    # Absent when not given, so a handover without them is unchanged.
     if stated is not None:
         optional["stated_cause"] = stated
         text_sources["stated_cause"] = OPERATOR
@@ -339,6 +384,10 @@ def build_handover(
         optional["links"] = claims
         text_sources["links"] = OPERATOR
         does_not_prove.append(LINKS_DO_NOT_PROVE)
+    if approved:
+        optional["approvals"] = approved
+        text_sources["approvals.name"] = OPERATOR
+        does_not_prove.append(APPROVALS_DO_NOT_PROVE)
     statement = {
         "_type": INTOTO_STATEMENT_TYPE,
         "subject": subjects,

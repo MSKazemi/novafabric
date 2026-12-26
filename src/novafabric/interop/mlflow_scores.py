@@ -211,6 +211,20 @@ def _entry(
     )
 
 
+def _refuse_old(feedback: Mapping[str, Any], scored_after: datetime) -> None:
+    """Refuse valid feedback that was made before *scored_after*, or has no time."""
+    since = scored_after.timestamp() * 1000
+    for item in feedback.values():
+        if item.valid is False:
+            continue
+        # The creation time: an edit in place must not make an old score new.
+        made = getattr(item, "create_time_ms", None)
+        if not isinstance(made, int) or made < since:
+            raise MlflowLinkError(
+                "a score of this trace is older than scored_after or has no creation time"
+            )
+
+
 def score_receipt(
     capsule_dir: str | Path,
     mlflow_trace_id: str,
@@ -221,17 +235,28 @@ def score_receipt(
     dataset: str | None = None,
     dataset_revision: str | None = None,
     dataset_split: str | None = None,
+    scored_after: datetime | None = None,
 ) -> ScoreReceipt:
     """Build a receipt for the trace's scores; see the module docstring.
 
     ``scorer_versions`` maps a score name to the version the caller ran.
 
+    With ``scored_after``, no receipt is made if a valid feedback of the trace was
+    created before that time or has no creation time. MLflow takes that time from
+    whoever writes the score. The receipt does not record that the check was made.
+
     Raises:
         MlflowLinkError: bad trace id, no destination, ``mlflow`` not installed,
-            an unreadable trace, or an unusable capsule or seal.
+            an unreadable trace, an unusable capsule or seal, or a score older than
+            ``scored_after``.
+        ValueError: ``scored_after`` has no UTC offset.
     """
+    if scored_after is not None and scored_after.tzinfo is None:
+        raise ValueError("scored_after needs a UTC offset")
     run_id, digest, seal, _ = _capsule_identity(Path(capsule_dir))
     feedback = _read_feedback(mlflow_trace_id, tracking_uri, client)
+    if scored_after is not None:
+        _refuse_old(feedback, scored_after)
     policy = ResultContent(keep=False)
     return ScoreReceipt(
         mlflow_trace_id=mlflow_trace_id,

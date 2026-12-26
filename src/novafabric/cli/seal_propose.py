@@ -11,7 +11,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import sqlite3
 import sys
 from collections.abc import Iterator
@@ -24,6 +23,7 @@ from rich.text import Text
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import CapsuleManifestTooLargeError, read_manifest_bytes
+from novafabric._command_line import gap, nova_command
 from novafabric._oneline import visible_text
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import (
@@ -225,7 +225,7 @@ def _refuse_broken_seal(manifest_path: Path) -> None:
         err_console.print(
             f"Refused: the seal of {capsule_dir.name} failed verification "
             f"(reason: {exc.reason}); nothing was signed. "
-            f"Run `nova verify {shlex.quote(str(capsule_dir))}` to list the problem.",
+            f"Run `{nova_command('nova verify', capsule_dir)}` to list the problem.",
             markup=False,
             highlight=False,
             soft_wrap=True,
@@ -412,10 +412,20 @@ def seal_sign_cmd(
             console.print(f"  identity:        {identity}")
         if rekor_log_index is not None:
             console.print(f"  rekor_log_index: {rekor_log_index}")
-        console.print(
-            f"  Run [bold]nova verify --backend sigstore "
-            f"--capsule-id {effective_capsule_id}[/bold] to verify."
+        from novafabric.trust.novaseal.sigstore_signer import SIGSTORE_PAYLOAD_FILES
+
+        # `nova verify` takes a capsule directory, and reads these files of it.
+        in_capsule = manifest_path.name in SIGSTORE_PAYLOAD_FILES and manifest_path.is_file()
+        verify = nova_command(
+            "nova verify",
+            manifest_path.parent if in_capsule else gap("capsule_dir"),
+            options=[
+                ("--backend", "sigstore"),
+                ("--capsule-id", effective_capsule_id),
+                ("--home", home) if home else None,
+            ],
         )
+        console.print(f"  Run [bold]{escape(verify)}[/bold] to verify.", soft_wrap=True)
 
     else:
         err_console.print(
@@ -494,6 +504,7 @@ def seal_propose_cmd(
 
     # Review cli-b-01: sign the capsule's real content digest, never a hash of its id.
     capsule_digest_hex = _capsule_digest_or_exit(capsule_id, "nothing was proposed")
+    capsule_ref = capsule_id  # as typed: the run id alone is found in the default store only
     # Bundles are keyed by the run id: a path reference is stored under its capsule's id.
     capsule_id = _run_id_or_exit(capsule_id)
 
@@ -531,9 +542,19 @@ def seal_propose_cmd(
     console.print(f"  capsule: {capsule_id}")
     console.print(f"  proposer: {_shown(proposer_subject)}")
     console.print(f"  policy version: {policy_version}")
+    approve = nova_command(
+        "nova seal approve",
+        proposal_uuid,
+        options=[
+            ("--capsule-id", capsule_ref),
+            ("--key", gap("approver_key.pem")),
+            ("--cert", gap("approver_cert.pem")),
+            ("--data-dir", data_dir) if data_dir else None,
+        ],
+    )
     console.print(
-        f"  Run [bold]nova seal approve {proposal_uuid} --capsule-id {capsule_id}[/bold] "
-        "as a different identity to complete."
+        f"  Run [bold]{escape(approve)}[/bold] as a different identity to complete.",
+        soft_wrap=True,
     )
 
 
@@ -568,6 +589,7 @@ def seal_approve_cmd(
     """
     require_local_path(data_dir, "--data-dir")
     require_local_path(db_path, "--db")
+    capsule_ref = capsule_id  # as typed, for the line to copy
     capsule_id = _run_id_or_exit(capsule_id)
     bundle_store = _bundle_store(data_dir)
 
@@ -702,9 +724,12 @@ def seal_approve_cmd(
     console.print(f"  approver: {_shown(approver_subject)}")
     if log_uuid:
         console.print(f"  rekor log:  {log_uuid}")
-    console.print(
-        f"  Run [bold]nova seal verify {capsule_id}[/bold] to check SoD compliance."
+    verify = nova_command(
+        "nova seal verify",
+        capsule_ref,
+        options=[("--data-dir", data_dir) if data_dir else None],
     )
+    console.print(f"  Run [bold]{escape(verify)}[/bold] to check SoD compliance.", soft_wrap=True)
 
 
 def _capsule_dir_or_absent(capsule_id: str) -> Path:
@@ -986,6 +1011,7 @@ def seal_bypass_cmd(
     valid_until_str = valid_until.isoformat()
 
     capsule_digest_hex = _capsule_digest_or_exit(capsule_id, "no bypass was created")
+    capsule_ref = capsule_id  # as typed, for the line to copy
     capsule_id = _run_id_or_exit(capsule_id)
 
     # The store's channels are what put_bypass delivers to: sign that configuration
@@ -1066,9 +1092,18 @@ def seal_bypass_cmd(
     console.print(f"  valid until: {valid_until_str}")
     if log_uuid:
         console.print(f"  rekor log:   {log_uuid}")
+    verify = nova_command(
+        "nova seal verify",
+        capsule_ref,
+        options=[
+            ("--data-dir", data_dir) if data_dir else None,
+            ("--db", db_path) if db_path else None,
+        ],
+    )
     console.print(
         "\n[yellow]Warning:[/yellow] Bypasses are permanently audited. "
-        f"Run [bold]nova seal verify {escape(capsule_id)}[/bold] to confirm bypass is active."
+        f"Run [bold]{escape(verify)}[/bold] to confirm bypass is active.",
+        soft_wrap=True,
     )
 
 

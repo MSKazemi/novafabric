@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shlex
 import textwrap
 from enum import Enum
 from pathlib import Path
@@ -10,6 +9,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._command_line import nova_command
 from novafabric._oneline import printable
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
@@ -714,8 +714,7 @@ def replay_cmd(
     ).is_file():
         # The replay by path: `nova diff` looks a bare id up among captured runs only.
         console.print(
-            f"  compare with the recorded run: nova diff {shlex.quote(capsule)} "
-            f"{shlex.quote(str(result_path))}",
+            f"  compare with the recorded run: {nova_command('nova diff', capsule, result_path)}",
             markup=False, highlight=False, soft_wrap=True,
         )
 

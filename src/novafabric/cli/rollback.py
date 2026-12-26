@@ -7,7 +7,6 @@ all in a single atomic DB transaction with a full audit trail.
 from __future__ import annotations
 
 import logging
-import shlex
 from pathlib import Path
 from typing import Optional
 
@@ -15,6 +14,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._command_line import nova_command
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_sqlite_database
 from novafabric.registry.service import (
@@ -37,12 +37,13 @@ def _print_versions_to_name(
     """The command that restores each version *exc* says can be named."""
     if not exc.versions:
         return
-    options = [] if actor == _DEFAULT_ACTOR else ["--actor", actor]
-    if db_path is not None:
-        options += ["--db", str(db_path)]
+    named = None if actor == _DEFAULT_ACTOR else ("--actor", actor)
+    db = None if db_path is None else ("--db", db_path)
     console.print("To restore a version by name, latest in production first:")
     for v in exc.versions:
-        command = shlex.join(["nova", "rollback", asset_name, "--to", v["version"], *options])
+        command = nova_command(
+            "nova rollback", asset_name, options=[("--to", v["version"]), named, db]
+        )
         console.print(f"  {safe(command)}", soft_wrap=True, highlight=False)
         if v["archived_by_operator"] is None:
             console.print("    [yellow]its history does not say how it left production[/yellow]")

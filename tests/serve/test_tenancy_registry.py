@@ -398,6 +398,7 @@ _DECLARED_BY_HAND = (
     "erasure_receipts",
     "event_spool",
     "evidence_export_records",
+    "ingest_spool",
     "janusgraph_lineage",
     "kuzu_lineage",
     "metadata_run_delete",
@@ -437,6 +438,16 @@ def test_the_tombstone_folders_are_chosen_without_a_tenant(tmp_path: Path) -> No
     sibling, inside = _tombstone_dirs(tmp_path / "capsules")
     assert sibling.parent == tmp_path
     assert inside.is_relative_to(tmp_path / "capsules")
+
+
+def test_uploads_of_every_tenant_are_spooled_into_one_folder(tmp_path: Path) -> None:
+    """The folder is named from the capsule root alone, and takes each upload in full."""
+    pytest.importorskip("fastapi")
+    from novafabric.server.capsule_store import FilesystemCapsuleStore
+    from novafabric.server.ingest import SPOOL_DIR_NAME
+
+    assert FilesystemCapsuleStore(tmp_path).staging_dir == tmp_path / SPOOL_DIR_NAME
+    assert STORE_TENANCY["ingest_spool"].module == "novafabric.server.ingest"
 
 
 def test_the_spool_is_checked_as_one_folder_for_every_tenant(tmp_path: Path) -> None:

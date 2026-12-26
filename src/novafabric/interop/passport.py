@@ -93,6 +93,53 @@ class PassportDocument(BaseModel):
         return self
 
 
+#: The most components that are read of a passport document. A valid one lists at most
+#: the six of :data:`PASSPORT_COMPONENTS`; the check for repeats grows with the square.
+MAX_LISTED_COMPONENTS = 64
+
+
+class PassportVerification(BaseModel):
+    """What re-deriving a passport's status from its component list found."""
+
+    agent_ref: str
+    recorded_status: PassportStatus
+    recomputed_status: PassportStatus
+    #: The recorded status follows from the listed components. Nothing more is checked.
+    consistent: bool
+    components: list[PassportComponent]
+    #: Always ``False``: no signature is checked and no component ref is resolved.
+    signature_checked: bool = False
+    refs_resolved: bool = False
+
+
+def verify_passport_document(document: Mapping[str, object]) -> PassportVerification:
+    """Re-derive the status of a parsed passport document.
+
+    Raises:
+        ValueError: it is not a passport document.
+    """
+    listed = document.get("components")
+    if isinstance(listed, list) and len(listed) > MAX_LISTED_COMPONENTS:
+        raise ValueError(f"more than {MAX_LISTED_COMPONENTS} passport components are listed")
+    recorded = PassportDocument.model_validate(dict(document))
+    present = {
+        c.name: c.ref
+        for c in recorded.components
+        if c.state is ComponentState.present and c.ref is not None
+    }
+    opaque = [c.name for c in recorded.components if c.state is ComponentState.opaque]
+    # PassportDocument's validator already refuses every list build_passport would
+    # reject; its ValueError covers the two ever drifting apart.
+    recomputed = build_passport(agent_ref=recorded.agent_ref, present=present, opaque=opaque)
+    return PassportVerification(
+        agent_ref=recomputed.agent_ref,
+        recorded_status=recorded.status,
+        recomputed_status=recomputed.status,
+        consistent=recomputed.status is recorded.status,
+        components=recomputed.components,
+    )
+
+
 def build_passport(
     *,
     agent_ref: str,

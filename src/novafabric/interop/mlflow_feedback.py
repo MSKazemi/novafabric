@@ -24,6 +24,8 @@ whose value or role changed gets a record that supersedes the last one. One that
 deleted, invalid or no longer a score gets a withdrawal record; one that is valid again
 is recorded anew. No line is changed.
 
+:func:`reviewer_role_matches` checks a role against a recorded one.
+
 A reviewer's identity and role, a text value and the rationale are content: by default only
 keyed digests of them are kept, and at a payload capture level the text, with
 secrets redacted. A score has no rationale field, so the rationale appears only in
@@ -47,6 +49,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
+from novafabric.capture.content_digest import DigestKeyUnavailableError, load_digest_key
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.eval.annotation_store import annotation_subject_digest
 from novafabric.eval.score_config import ScoreConfigViolation
@@ -134,6 +137,27 @@ class _ImportedScore(Request):
     reviewer_role: str | None = None
     external_ref: str | None = None
     withdrawn: Literal[True] | None = None
+
+
+def reviewer_role_matches(score: Score, role: str) -> bool | None:
+    """Whether *role* is the reviewer role recorded on an imported MLflow score.
+
+    No name is needed or shown. True means only that MLflow stated this role when it
+    was imported; nothing shows that the reviewer held it. None when that cannot be
+    known: the score is not from MLflow or records no role, or its digest was made with
+    a key that is not this installation's. No key is created to answer.
+    """
+    recorded = score.reviewer_role
+    if recorded is None or not (score.external_ref or "").startswith("mlflow:"):
+        return None
+    if not recorded.startswith("hmac-sha256:"):  # kept as text
+        return recorded == redact_secrets_in_text(role)[:_MAX_TEXT_CHARS]
+    try:
+        load_digest_key()
+    except DigestKeyUnavailableError:
+        return None
+    claimed = _content(ResultContent(keep=False), role, "role")
+    return None if claimed is None else _same(recorded, claimed)
 
 
 def _content(policy: ResultContent, text: str, field: str) -> str | None:

@@ -20,10 +20,8 @@ from rich.console import Console
 
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.assure.attestation import (
-    AssuranceAttestation,
     AttestationError,
-    check_overdue,
-    facet_from_capsule,
+    overdue_of_document,
     record_run,
 )
 from novafabric.cli._markup import safe as escape
@@ -121,10 +119,7 @@ def check(
         raise typer.Exit(2)
 
     try:
-        attestation = facet_from_capsule(doc)
-        if attestation is None:
-            attestation = AssuranceAttestation.model_validate(doc)
-        verdict = check_overdue(attestation, now=now)
+        verdict = overdue_of_document(doc, now=now)
     except (AttestationError, ValueError) as exc:
         err_console.print(f"[red]Invalid attestation:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc

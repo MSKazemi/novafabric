@@ -356,6 +356,20 @@ export interface RedactionTarget {
   hash_after_redaction: string;
 }
 
+/** `GET /v1/kg/audit`. `ok` says the server answered; `store_health` says the graph could be read. */
+export interface KgAudit {
+  ok: boolean;
+  store_health?: string;
+  error?: string;
+  note?: string;
+  /** Counts per node table (`node_agent_count`) and per edge table (`edge_calls_count`). */
+  [count: `node_${string}_count`]: number | undefined;
+  [count: `edge_${string}_count`]: number | undefined;
+  /** Edges with a call count of zero, per edge table. */
+  zero_call_count_edges?: Record<string, number>;
+  issues?: string[];
+}
+
 export interface RedactionProof {
   schema_version: string;
   proof_id: string;
@@ -369,6 +383,10 @@ export interface RedactionProof {
   bytes_scanned: number;
   bytes_redacted: number;
   chain_hash: string;
+  /** Added by the server when it reads the proof; never part of the file. */
+  proof_not_covered_by_seal?: boolean;
+  seal_status?: string;
+  seal_reason?: string;
 }
 
 /** A version a refused automatic rollback lists as one that can be named. */
@@ -613,6 +631,7 @@ async function request<T>(
   path: string,
   query: Record<string, unknown> = {},
   signal?: AbortSignal,
+  cache?: RequestCache,
 ): Promise<T> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
@@ -627,7 +646,7 @@ async function request<T>(
   );
   const res = await fetch(
     `${base}${path}${queryString(params, path.includes('?') ? '&' : '?')}`,
-    withBearer(token, { signal }),
+    withBearer(token, { signal, cache }),
   );
   if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
@@ -860,6 +879,8 @@ export interface EvidenceSummary {
   timestamp: string;
   size_bytes: number;
   verified: boolean;
+  /** The runs whose signatures verified; `run_id` is the bundle id unless this holds exactly one. */
+  run_ids?: string[];
 }
 
 export interface EvidenceDetail {
@@ -955,9 +976,27 @@ export interface HoldRegistry {
   holds: HoldRecord[];
 }
 
+/** A retention binding with `legal_hold: true`. What it matches is not listed. */
+export interface BindingHold {
+  hold_id: string;
+  registry: string;
+  binding_id: string;
+}
+
+/** A retention policy, or one of its bindings, whose hold cannot be read. */
+export interface UnknownBindingHold {
+  registry: string;
+  binding_id: string | null;
+  reason: string;
+}
+
 export interface HoldsListResult {
   total_active: number;
   registries: HoldRegistry[];
+  /** Not counted in `total_active`. Absent from an older server, which is not "none". */
+  binding_holds?: BindingHold[];
+  /** Not empty: more may be held than `binding_holds` says. */
+  binding_holds_unknown?: UnknownBindingHold[];
 }
 
 export interface LineageEdgePayload {
@@ -1263,6 +1302,8 @@ export interface CapsuleVerifyResult {
   sealed: boolean;
   // Set when the seal was removed on purpose (`nova redact --force-unseal`); never verified.
   unsealed?: boolean;
+  /** The seal was removed and the log says it existed. */
+  tampered?: boolean;
   /** A removed seal that unseal-record.json does not explain. */
   inconsistent?: boolean;
   unseal?: UnsealEvent | null;
@@ -2085,10 +2126,19 @@ export const api = {
    * One read operation of the console (experimental): `POST /api/console/read/<slug>`.
    * A server started without `--console-read` has no such route and answers 404.
    */
+  // The server gives a read 10 s, so silence past the shared deadline is a server that will
+  // not answer. The caller's cancel still ends the request at once.
   consoleRead: (slug: string, params: Record<string, unknown>, signal?: AbortSignal) =>
-    postJson<{ operation: string; result: unknown; truncated: boolean; warnings: string[] }>(
-      `/api/console/read/${encodeURIComponent(slug)}`, params, signal,
-    ),
+    withDeadline((deadline) => {
+      const either = new AbortController();
+      for (const from of [signal, deadline]) {
+        if (from?.aborted) either.abort(from.reason);
+        from?.addEventListener('abort', () => either.abort(from.reason), { once: true });
+      }
+      return postJson<{ operation: string; result: unknown; truncated: boolean; warnings: string[] }>(
+        `/api/console/read/${encodeURIComponent(slug)}`, params, either.signal,
+      );
+    }),
 
   listRuns: (q: { limit?: number; offset?: number; since?: string; until?: string; status?: string; q?: string } = {}) =>
     request<{ count: number; total: number; has_more: boolean; limit: number; offset: number; capsule_dir: string; runs: RunSummary[] }>('/api/runs', q as Record<string, unknown>),
@@ -2323,9 +2373,11 @@ export const api = {
     }),
 
   // ---------- evidence bundles (GET — read-only) ----------
+  // Revalidated every time: the server lets a browser keep this list for 30 s, and a bundle
+  // written inside that time would stay hidden behind an older one that passes.
   listEvidence: () =>
     request<{ bundles: EvidenceSummary[]; count: number; total?: number; truncated?: boolean }>(
-      '/api/evidence',
+      '/api/evidence', {}, undefined, 'no-cache',
     ),
   getEvidenceDetail: (bundle_id: string) =>
     request<EvidenceDetail>(`/api/evidence/${encodeURIComponent(bundle_id)}`),
@@ -2595,7 +2647,7 @@ export const api = {
     // active legal hold kept the DEK, GDPR Art.17(3)(e)) is a 409 `legal_hold_active` of the same
     // shape, so postJson throws ServeApiError (shown by GdprErasurePanel). A resolved value is therefore ok:true; `erased` is true
     // only for COMPLETED (a DEFERRED retention-window request erases nothing yet).
-    postJson<{ ok: true; erased: boolean; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
+    postJson<{ ok: true; erased: boolean; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean; key_copies_may_remain?: number; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
       '/api/compliance/erasure/request', { subject_id, reason, confirmed }
     ),
   erasureStatus: (subject_id?: string) =>
@@ -2682,17 +2734,7 @@ export const api = {
     request<{ ok: boolean; agent_id: string; models: string[]; tools: string[]; error?: string }>(
       '/v1/kg/query', { agent_id }
     ),
-  kgAudit: () =>
-    request<{
-      ok: boolean;
-      store_health?: string;
-      node_count?: number;
-      edge_count?: number;
-      orphaned_edges?: number;
-      zero_call_count?: number;
-      issues?: string[];
-      error?: string;
-    }>('/v1/kg/audit'),
+  kgAudit: () => request<KgAudit>('/v1/kg/audit'),
   kgEntityQueueList: () =>
     request<{ ok: boolean; count: number; items: Array<Record<string, unknown>> }>(
       '/api/kg/entity-queue'
@@ -3026,6 +3068,8 @@ export const api = {
       unreadable_keys?: number;
       /** The text of the destroyed key may still be in the files of the key store. */
       key_text_may_remain?: boolean;
+      /** Files that may still hold a copy of the key. */
+      key_copies_may_remain?: number;
       retention_window?: { months: number; source: string };
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 
@@ -3169,7 +3213,8 @@ export const api = {
 
   // nova evidence completeness / bind (ADR-0087)
   evidenceCompleteness: (run_id: string) =>
-    request<{ ok: boolean; run_id: string; assertion?: Record<string, unknown>; error?: string }>(
+    request<{ ok: boolean; run_id: string; assertion?: Record<string, unknown>; error?: string;
+      seal_status?: string; seal_reason?: string }>(
       `/api/evidence/completeness/${encodeURIComponent(run_id)}`,
     ),
   evidenceBind: (run_id: string, profile = 'nist-ai-rmf') =>

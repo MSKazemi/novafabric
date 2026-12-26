@@ -35,6 +35,7 @@ from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import find_capsule_links, read_manifest_text
+from novafabric._command_line import gap, nova_command
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, is_reserved_store_name
 from novafabric.audit._rewrite import (
     RewriteNotRecordableError,
@@ -209,7 +210,8 @@ def migrate_capsule(
     if is_sealed(capsule_dir):
         advice = "sealed capsule, not changed in place"
         if (capsule_dir / "capsule.yaml").exists():
-            advice += "; run `nova migrate <capsule-dir> -o <new-dir>` to write a migrated copy"
+            copy = nova_command("nova migrate", capsule_dir, options=[("-o", gap("new-dir"))])
+            advice += f"; run `{copy}` to write a migrated copy"
         return _CapsuleResult(
             capsule_id=capsule_id,
             old_version=old_version,
@@ -391,7 +393,7 @@ def migrate_schema_cmd(
 
     A sealed capsule, and one under a legal hold or WORM lock, is never changed
     in place: one that needs migrating is reported as failed (a dry run lists it
-    as skipped).
+    as skipped). A matching retention binding with legal_hold: true counts as a hold.
 
     Scope: a directory of capsules.
 

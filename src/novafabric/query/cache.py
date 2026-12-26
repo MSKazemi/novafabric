@@ -117,7 +117,10 @@ CACHE_SCHEMA_VERSION = 1
 #: ``7``: ``total_tokens`` is missing when a call did not report both counts, and a 0
 #: that ``nova.usage`` does not state is missing too. A version-6 cache would keep
 #: serving part of a call's tokens as its total.
-INDEXER_SCHEMA_VERSION = 7
+#:
+#: ``8``: a score row carries its subject and whether it is an imported human score. A
+#: version-7 cache would report no disagreement and no import.
+INDEXER_SCHEMA_VERSION = 8
 
 #: Files whose content the indexer reads. Any change to one of these changes the
 #: rows a capsule contributes, so each is part of the signature.

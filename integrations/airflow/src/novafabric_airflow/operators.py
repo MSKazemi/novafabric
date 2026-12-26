@@ -43,6 +43,16 @@ def _deployment(value: str | None) -> str | None:
     return value
 
 
+def _file_systems(value: object) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    types = tuple(_argv(value, "archive_file_systems"))
+    # An empty list is a lost setting: nothing could ever be ARCHIVED.
+    if not types or not all(types):
+        raise ValueError("archive_file_systems must be None or name file system types")
+    return types
+
+
 class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     """Run a command under ``nova capture``; the task fails if the command fails.
 
@@ -53,6 +63,8 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     a failure to write it does not fail the task.
     *deployment* names this Airflow deployment in the evidence. Give the check the
     same name. Nothing verifies it.
+    With *archive_file_systems*, such as ``["nfs4"]``, a capsule is ``ARCHIVED`` only
+    on a file system of one of these types; it changes nothing else.
 
     A killed or timed-out task ends the command, and its capsule is still recorded.
     """
@@ -69,6 +81,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         nova_executable: str | None = None,
         receipt_root: str | None = None,
         deployment: str | None = None,
+        archive_file_systems: Sequence[str] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -80,6 +93,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         self.nova_executable = nova_executable
         self.receipt_root = receipt_root
         self.deployment = _deployment(deployment)
+        self.archive_file_systems = _file_systems(archive_file_systems)
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
@@ -103,7 +117,9 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         state, digest = archive.UNKNOWN, None
         # A negative status means a signal ended `nova` itself, possibly mid-write.
         if outcome.capsule_dir and outcome.exit_code >= 0:
-            state, digest = archive.persist(outcome.capsule_dir, self.capsule_root)
+            state, digest = archive.persist(
+                outcome.capsule_dir, self.capsule_root, self.archive_file_systems
+            )
         reference = {
             **outcome.reference(attempt),
             "archive": state,

@@ -44,6 +44,8 @@ ROUTES = (
     "/api/console/read/embodied-trajectory-verify",
     "/api/console/read/science-lab-verify",
     "/api/console/read/science-receipt-verify",
+    "/api/console/read/energy-verify",
+    "/api/console/read/ledger-verify",
 )
 #: Never in an answer: it is only in capsules outside the capsule directory.
 SECRET = "outside-9f27c1"
@@ -80,6 +82,8 @@ NOTHING_RECORDED: dict[str, dict[str, Any]] = {
     "model-chain-verify": {"status": "absent"},
     "science-lab-verify": {"lab_experiment": None, "verdict": None},
     "science-receipt-verify": {"reproducibility_receipt": None},
+    "energy-verify": {"verdict": "no_receipts"},
+    "ledger-verify": {"verdict": "no_checkpoint"},
 }
 
 

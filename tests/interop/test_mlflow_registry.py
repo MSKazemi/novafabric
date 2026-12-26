@@ -355,3 +355,23 @@ def test_a_sqlite_file_is_not_made(
     (tmp_path / "typo.db").touch()
     read_registered_model("credit", version="1", registry_uri=uri)
     assert made == [uri]
+
+
+def test_another_registry_is_never_reported_as_the_same() -> None:
+    ref = read_registered_model("credit", alias="champion", client=Registry("https://host/team-a"))
+    # Each one is a copy: the same name, number, run and creation time.
+    for uri in ("https://host/team-b", "https://copy.example/team-a", None):
+        now = check_registered_model(ref, client=Registry(uri))
+        assert (now.version_state, now.alias_state, now.alias_version) == (
+            "unreadable", "unreadable", None,
+        )
+
+
+@pytest.mark.parametrize("uri", ["sqlite:////srv/a.db", "databricks://prod", "/srv/mlruns"])
+def test_an_address_that_names_no_single_registry_never_answers_same(uri: str) -> None:
+    registry = Registry(uri)
+    ref = read_registered_model("credit", alias="champion", client=registry)
+    now = check_registered_model(ref, client=registry)
+    assert (now.version_state, now.alias_state) == ("unreadable", "unreadable")
+    registry.aliases["champion"] = "2"  # a difference is still reported
+    assert check_registered_model(ref, client=registry).alias_state == "moved"

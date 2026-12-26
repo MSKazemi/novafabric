@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -39,12 +38,14 @@ from novafabric.cli._output import emit_json
 from novafabric.replay.determinism import Eligibility, assess
 from novafabric.replay.equivalence import (
     ALL_RULES,
-    RULES_VERSION,
     MatchMode,
     ToolCall,
     UnknownRuleError,
-    canonicalize,
-    compare,
+)
+from novafabric.replay.equivalence.record import (
+    TrajectoryError,
+    equivalence_record,
+    trajectory_calls,
 )
 
 app = typer.Typer(
@@ -67,27 +68,11 @@ def _load_trajectory(path: Path, what: str) -> list[ToolCall]:
     except (OSError, json.JSONDecodeError) as exc:
         err_console.print(f"[red]Could not read {safe(what.lower())}:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
-    if not isinstance(doc, list):
-        err_console.print(
-            f"[red]{safe(what)} must be a JSON array of tool calls.[/red]"
-        )
-        raise typer.Exit(2)
-
-    calls: list[ToolCall] = []
-    for index, entry in enumerate(doc):
-        if not isinstance(entry, dict) or "name" not in entry:
-            err_console.print(
-                f"[red]{safe(what)}[{index}] must be an object with a 'name'.[/red]"
-            )
-            raise typer.Exit(2)
-        arguments = entry.get("arguments", {})
-        if not isinstance(arguments, dict):
-            err_console.print(
-                f"[red]{safe(what)}[{index}].arguments must be an object.[/red]"
-            )
-            raise typer.Exit(2)
-        calls.append(ToolCall(name=str(entry["name"]), arguments=arguments, index=index))
-    return calls
+    try:
+        return trajectory_calls(doc)
+    except TrajectoryError as exc:
+        err_console.print(f"[red]{safe(what)}{safe(exc)}[/red]")
+        raise typer.Exit(2) from exc
 
 
 @app.command("check")
@@ -155,39 +140,20 @@ def check(
     replay_calls = _load_trajectory(replay, "Replay")
 
     try:
-        base_canon = canonicalize(
-            base_calls, rules=rule, commutable=commutable or (),
-            idempotent=idempotent or (),
-        )
-        replay_canon = canonicalize(
-            replay_calls, rules=rule, commutable=commutable or (),
-            idempotent=idempotent or (),
+        payload = equivalence_record(
+            base_calls, replay_calls, mode=match_mode, tolerance=tolerance, rules=rule,
+            commutable=commutable or (), idempotent=idempotent or (),
         )
     except UnknownRuleError as exc:
         err_console.print(f"[red]Unknown canonicalization rule:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
-    verdict = compare(
-        base_canon.calls, replay_canon.calls, mode=match_mode, tolerance=tolerance
-    )
-
-    payload = {
-        "equivalent": verdict.equivalent,
-        "mode": verdict.mode.value,
-        "distance": verdict.distance,
-        "tolerance": verdict.tolerance,
-        # Recorded so the verdict stays interpretable: a verdict whose
-        # canonicalization is unknown cannot be re-derived later.
-        "rules_version": RULES_VERSION,
-        "rules_applied": list(base_canon.rules_applied),
-        "divergent_steps": [asdict(step) for step in verdict.divergent_steps],
-    }
     emit_json(json.dumps(payload, default=str))
 
-    if not verdict.equivalent:
+    if not payload["equivalent"]:
         err_console.print(
-            f"[red]not equivalent:[/red] distance {verdict.distance} "
-            f"exceeds tolerance {verdict.tolerance}"
+            f"[red]not equivalent:[/red] distance {payload['distance']} "
+            f"exceeds tolerance {payload['tolerance']}"
         )
         raise typer.Exit(1)
 

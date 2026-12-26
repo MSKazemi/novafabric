@@ -21,7 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 #: MCP revision this card advertises (spec §1 — the 2026-07-28 "stateless" release).
 MCP_PROTOCOL_VERSION = "2026-07-28"
@@ -181,6 +181,25 @@ REQUIRED_FIELDS = (
     "capabilities",
     "auth",
 )
+
+
+def server_card_check(document: Any) -> dict[str, Any]:
+    """What ``nova mcp card validate --json`` prints for a parsed document.
+
+    A problem is a sentence of this module's, with names of its fields only: no value of
+    the document is repeated in it.
+    """
+    try:
+        card = validate_server_card(document)
+    except ServerCardValidationError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, ValidationError):
+            fields = sorted({str(error["loc"][0]) for error in cause.errors() if error["loc"]})
+            problem = "Server Card field(s) do not have the required type: " + ", ".join(fields)
+        else:
+            problem = str(exc)
+        return {"valid": False, "problem": problem}
+    return {"valid": True, "name": card.name, "protocolVersion": card.protocolVersion}
 
 
 def validate_server_card(document: Any) -> ServerCard:

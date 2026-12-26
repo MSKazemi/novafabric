@@ -7,13 +7,13 @@ only *offers* it as a next step; nothing configures sealing silently.
 from __future__ import annotations
 
 import os
-import shlex
 from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
 
+from novafabric._command_line import gap, nova_command
 from novafabric._paths import nova_home
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path
@@ -174,8 +174,14 @@ def seal_init_cmd(
         console.print("[bold]Next steps:[/bold]")
         console.print("  nova capture python my_agent.py      # new capsules are sealed")
         console.print("  nova verify <capsule-dir>            # reports identity: self-asserted")
+        pinned = nova_command(
+            "nova verify",
+            gap("capsule-dir"),
+            options=[("--ca-bundle", paths.ca_cert)],
+            options_first=True,
+        )
         console.print(
-            f"  nova verify --ca-bundle {safe(shlex.quote(str(paths.ca_cert)))} <capsule-dir>",
+            f"  {safe(pinned)}",
             soft_wrap=True,  # one line, so it can be copied
         )
 

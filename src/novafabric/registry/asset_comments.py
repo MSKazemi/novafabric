@@ -54,7 +54,11 @@ def _row_to_comment(row: sqlite3.Row | tuple[Any, ...]) -> Comment:
     data["redaction_applied"] = bool(data["redaction_applied"])
     if data["in_reply_to"] is None:
         data.pop("in_reply_to")
-    return Comment.model_validate(data)
+    try:
+        return Comment.model_validate(data)
+    except Exception as exc:  # noqa: BLE001 - re-raised without the row
+        # As for comments.jsonl: this error reaches logs, so it quotes nothing.
+        raise ValueError(f"invalid Comment record ({type(exc).__name__})") from None
 
 
 def append_comment(conn: sqlite3.Connection, comment: Comment) -> None:

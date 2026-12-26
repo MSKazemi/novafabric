@@ -1,5 +1,5 @@
 /**
- * Evaluation suites — surfaces the `nova eval` command group:
+ * The Eval screen, for the `nova eval` command group:
  *   nova eval list     → registered suite adapters
  *   nova eval run      → run a suite against a captured run
  *   nova eval compare  → statistical baseline-vs-candidate regression check
@@ -16,6 +16,8 @@ import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import EmptyState from '../../ui/EmptyState';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SubmitScoreForm from './eval/SubmitScoreForm';
+import EvalEvidence from './eval/EvalEvidence';
+import { HEADING } from './eval/reads';
 
 interface Suite {
   suite_id: string;
@@ -25,7 +27,7 @@ interface Suite {
   error?: string;
 }
 
-export default function EvalTab() {
+export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string) => void }) {
   const [suites, setSuites] = useState<Suite[]>([]);
   const [suitesLoading, setSuitesLoading] = useState(true);
   const [suitesError, setSuitesError] = useState<string | null>(null);
@@ -75,15 +77,16 @@ export default function EvalTab() {
 
   return (
     <TabShell
-      title="Evaluation Suites"
-      subtitle="Run standard eval suites and detect regressions against a baseline."
-      cli={['nova eval list', 'nova eval run', 'nova eval compare', 'nova score submit']}
+      title="Evaluation"
+      subtitle="How good is a run, by which scorer, and can you trust the score?"
+      cli={['nova eval score list', 'nova eval card verify', 'nova eval list', 'nova eval run', 'nova eval compare', 'nova score submit']}
       help="Standard suites (GAIA, SWE-bench, AgentBench, MMLU, Smoke) run in OCI-pinned containers. Compare uses a paired statistical test to flag significant regressions."
-      actions={<ActionButton onClick={loadSuites} pending={suitesLoading} variant="ghost" size="sm">Refresh</ActionButton>}
+      actions={<ActionButton onClick={loadSuites} pending={suitesLoading} variant="ghost" size="sm">Refresh suites</ActionButton>}
     >
+      <EvalEvidence onOpenForm={onOpenForm}>
       {/* Suites */}
       <section className="space-y-2">
-        <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Registered suites</h3>
+        <h3 className={HEADING}>Registered suites</h3>
         <DataTable
           columns={suiteColumns}
           rows={suites}
@@ -99,7 +102,7 @@ export default function EvalTab() {
 
       {/* Run */}
       <section className="space-y-2 rounded border border-[var(--color-border)] p-4">
-        <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Run a suite</h3>
+        <h3 className={HEADING}>Run a suite</h3>
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
             Run ID
@@ -125,7 +128,7 @@ export default function EvalTab() {
             onClick={() => runEval.run(runId.trim(), suite)}
             pending={runEval.pending}
             disabled={!runId.trim() || !suite || !runGate.enabled}
-            variant="primary"
+            variant="secondary"
           >
             Run eval
           </ActionButton>
@@ -153,7 +156,7 @@ export default function EvalTab() {
 
       {/* Compare */}
       <section className="space-y-2 rounded border border-[var(--color-border)] p-4">
-        <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Compare (regression check)</h3>
+        <h3 className={HEADING}>Compare (regression check)</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
           <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
             Baseline results JSON
@@ -189,7 +192,7 @@ export default function EvalTab() {
             onClick={() => compare.run(baseline, candidate, Number(alpha) || 0.05)}
             pending={compare.pending}
             disabled={!baseline.trim() || !candidate.trim()}
-            variant="primary"
+            variant="secondary"
           >
             Compare
           </ActionButton>
@@ -217,6 +220,7 @@ export default function EvalTab() {
       </section>
 
       <SubmitScoreForm />
+      </EvalEvidence>
     </TabShell>
   );
 }

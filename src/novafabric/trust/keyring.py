@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from novafabric._command_line import nova_command
 from novafabric._safe_path import write_private_file
 
 #: Environment override for the keyring directory (operators, and the hermetic test env).
@@ -95,9 +96,10 @@ def ensure_keypair(
     if path.exists():
         private_key = _load_key(path)
     elif not create:
+        keygen = nova_command("nova promote keygen", options=[("--identity", ident)])
         raise KeyNotFoundError(
             f"No keyring key for identity {ident!r} (expected {path}). "
-            f"Create one explicitly with `nova promote keygen --identity {ident}`, "
+            f"Create one explicitly with `{keygen}`, "
             "then have the signer trust list bind its public key to that identity."
         )
     else:

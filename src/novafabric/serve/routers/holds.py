@@ -3,7 +3,8 @@
 Extracted verbatim from the inline ``@app.*`` decorators in ``serve/app.py``.
 Paths, methods, auth, response shapes, and status codes are unchanged:
 
-- ``GET  /api/holds``                    — list active holds per registry
+- ``GET  /api/holds``                    — list active holds per registry, and
+  apart from them the holds that retention bindings declare
 - ``POST /api/holds``                    — place a hold
 - ``POST /api/holds/{hold_id}/release``  — release a hold
 
@@ -27,6 +28,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
+from novafabric.retention.binding_holds import declared_binding_holds
 from novafabric.retention.holds import (
     MAX_REASON_CHARS,
     HoldLocations,
@@ -80,9 +82,29 @@ class RegistryHolds(BaseModel):
     holds: list[HoldRecord]
 
 
+class BindingHoldRecord(BaseModel):
+    """A retention binding with ``legal_hold: true``. What it matches is not listed."""
+
+    hold_id: str
+    registry: str
+    binding_id: str
+
+
+class UnknownBindingHoldRecord(BaseModel):
+    """A retention policy, or one of its bindings, whose hold cannot be read."""
+
+    registry: str
+    binding_id: str | None = None
+    reason: str
+
+
 class HoldsListResponse(BaseModel):
     total_active: int
     registries: list[RegistryHolds]
+    #: Holds of retention bindings, not counted in ``total_active``.
+    binding_holds: list[BindingHoldRecord]
+    #: Not empty: more runs may be held than ``binding_holds`` says.
+    binding_holds_unknown: list[UnknownBindingHoldRecord]
 
 
 class HoldCreatedResponse(BaseModel):
@@ -142,7 +164,13 @@ def build_holds_router(
             {"name": name, "holds": holds} for name, holds in sorted(by_registry.items())
         ]
         total_active = sum(len(r["holds"]) for r in registries)
-        return {"total_active": total_active, "registries": registries}
+        declared = await asyncio.to_thread(declared_binding_holds, extra_roots=locations)
+        return {
+            "total_active": total_active,
+            "registries": registries,
+            "binding_holds": list({h.hold_id: h.as_dict() for h in declared.holds}.values()),
+            "binding_holds_unknown": [u.as_dict() for u in declared.unknown],
+        }
 
     @router.post(
         "/api/holds",

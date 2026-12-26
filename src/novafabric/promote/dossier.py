@@ -191,7 +191,7 @@ def build_dossier(
     permission_evidence = tool_permission_signal(candidate, run_id, verified, gaps)
     lineage_evidence = lineage_signal(candidate, run_id, lineage_store, verified, gaps)
     assessed = {
-        _MODEL_VERSION: version_evidence.status == "attested",
+        _MODEL_VERSION: version_evidence.status == "signed_claim",
         _EVALUATION: evaluation_evidence.status in ("PASS_CANDIDATE", "FAIL"),
         _HUMAN_REVIEW: review_evidence.status == "recorded",
         _TOOL_SCHEMAS: schema_evidence.status == "recorded",

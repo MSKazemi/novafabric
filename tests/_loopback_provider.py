@@ -148,6 +148,22 @@ PLAN = json.loads(os.environ["AGENT_PLAN"])
 OUT = []
 
 
+def weather(city):
+    """The tool body. The line it writes is the test's own record that it ran."""
+    with open(os.environ["AGENT_TOOL_LOG"], "a") as fh:
+        fh.write(f"get_weather {city}\n")
+    return {"sky": "sunny"}
+
+
+def tool_body(declared):
+    """:func:`weather`, as a ``record.tool`` replay can serve or as a plain function."""
+    if not declared:
+        return weather
+    from novafabric.capture import record
+
+    return record.tool(name="get_weather")(weather)
+
+
 def finish():
     with open(os.environ["AGENT_OUT"], "w") as fh:
         json.dump(OUT, fh)
@@ -196,6 +212,22 @@ async def call_async(kwargs, entry):
             add_chunk(entry, chunk)
 
 
+def tool_loop(prompt, declared):
+    """The model asks, the workload runs the tool and sends the result, the model answers."""
+    create = client(0).chat.completions.create
+    messages = [{"role": "user", "content": prompt}]
+    asked = create(model=MODEL, messages=messages, tools=TOOLS).choices[0].message.tool_calls[0]
+    function = {"name": asked.function.name, "arguments": asked.function.arguments}
+    result = tool_body(declared)(**json.loads(asked.function.arguments))
+    messages += [
+        {"role": "assistant", "content": None,
+         "tool_calls": [{"id": asked.id, "type": "function", "function": function}]},
+        {"role": "tool", "tool_call_id": asked.id, "content": json.dumps(result)},
+    ]
+    reply = create(model=MODEL, messages=messages, tools=TOOLS)
+    OUT.append({"text": reply.choices[0].message.content})
+
+
 def call(op, prompt):
     kwargs = {"model": MODEL, "messages": [{"role": "user", "content": prompt}]}
     if op == "legacy":  # an SDK method mocked replay does not serve
@@ -225,7 +257,10 @@ def call(op, prompt):
 for step in PLAN:
     before = len(OUT)
     try:
-        call(step["op"], step["prompt"])
+        if step["op"] == "tool_loop":
+            tool_loop(step["prompt"], step["declared"])
+        else:
+            call(step["op"], step["prompt"])
     except Exception as exc:
         if not step.get("catch"):
             raise
@@ -278,10 +313,31 @@ async def generate_async(op, prompt):
     return seen(await models.generate_content(model=MODEL, contents=prompt, config=config))
 
 
+def tool_loop(prompt, declared):
+    """The model asks, the workload runs the tool and sends the result, the model answers."""
+    models = client(False).models
+    config = types.GenerateContentConfig(tools=TOOLS)
+    contents = [types.Content(role="user", parts=[types.Part(text=prompt)])]
+    first = models.generate_content(model=MODEL, contents=contents, config=config)
+    asked = first.candidates[0].content.parts[0].function_call
+    args = dict(asked.args)
+    result = tool_body(declared)(**args)
+    contents += [
+        types.Content(role="model", parts=[types.Part(
+            function_call=types.FunctionCall(name=asked.name, args=args))]),
+        types.Content(role="user", parts=[types.Part(
+            function_response=types.FunctionResponse(name=asked.name, response=result))]),
+    ]
+    reply = models.generate_content(model=MODEL, contents=contents, config=config)
+    OUT.append({"text": reply.text})
+
+
 for step in PLAN:
     op, prompt = step["op"], step["prompt"]
     try:
-        if op in ("stream", "cut"):
+        if op == "tool_loop":
+            tool_loop(prompt, step["declared"])
+        elif op in ("stream", "cut"):
             entry = {"parts": []}
             OUT.append(entry)
             for chunk in client(False).models.generate_content_stream(

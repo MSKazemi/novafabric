@@ -25,12 +25,15 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.compliance.incident.store import IncidentStore  # noqa: E402
-from novafabric.dashboards import DashboardError  # noqa: E402
+from novafabric.dashboards import DashboardError, _models  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.routers import dashboards, query_panel  # noqa: E402
 from novafabric.server import ingest  # noqa: E402
+from novafabric.server.app import create_app as create_server_app  # noqa: E402
+from novafabric.server.config import ServerConfig  # noqa: E402
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError  # noqa: E402
 from novafabric.server.routes import capsules  # noqa: E402
+from novafabric.spec import validator  # noqa: E402
 
 TOKEN = "test-" + "token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
@@ -244,3 +247,159 @@ def test_a_disk_error_under_a_bzip2_member_is_not_the_uploads_fault(tmp_path: Pa
         ingest._read_member_chunk(_Source(broken), 10, _bzip2_member())
 
     assert caught.value is broken
+
+
+@pytest.fixture
+def server(tmp_path: Path) -> TestClient:
+    config = ServerConfig(db_path=str(tmp_path / "server.db"), insecure_no_auth=True)
+    return TestClient(create_server_app(config), raise_server_exceptions=False)
+
+
+def test_a_spec_file_the_server_cannot_read_back_is_refused_without_its_path(
+    server: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    opened: list[str] = []
+
+    def _broken(path: Path, *_args: object) -> object:
+        opened.append(str(path))
+        raise OSError(5, SENTINEL, str(path))
+
+    monkeypatch.setattr(validator, "open", _broken, raising=False)
+
+    r = server.post("/v0/assets", json={"spec_yaml": "name: x"})
+
+    assert r.status_code == 422, r.text
+    assert Path(opened[0]).name not in r.text
+    assert SENTINEL not in r.text
+    assert "error ref " in r.text
+    assert opened[0] in caplog.text
+
+
+def test_a_spec_parse_error_names_the_field_and_not_the_temporary_file(
+    server: TestClient,
+) -> None:
+    r = server.post("/v0/assets", json={"spec_yaml": "name: [x"})
+
+    assert r.status_code == 422, r.text
+    assert "YAML parse error in spec_yaml" in r.text
+    assert ".yaml" not in r.text
+    assert "line 1" in r.text
+
+
+WIDGET = {
+    "$novafabricWidget": True,
+    "version": 1,
+    "id": "calls",
+    "title": "Calls",
+    "query": {"select": ["count()"]},
+    "presentation": {"chart": "bar"},
+}
+
+
+@pytest.fixture
+def no_widget_schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An installation whose packaged widget schema is missing."""
+    missing = tmp_path / "install" / "dashboard-widget.schema.json"
+    monkeypatch.setattr(_models, "WIDGET_SCHEMA_PATH", missing)
+    return missing
+
+
+@pytest.mark.parametrize(("path", "status"), [("validate", 200), ("apply", 422)])
+def test_a_missing_dashboard_schema_is_reported_without_its_path(
+    client: TestClient,
+    tmp_path: Path,
+    no_widget_schema: Path,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
+    status: int,
+) -> None:
+    body = {"document": WIDGET, "confirm": True} if path == "apply" else {"document": WIDGET}
+
+    r = client.post(f"/api/dashboards/{path}", json=body, headers=HEADERS)
+
+    assert r.status_code == status, r.text
+    assert str(no_widget_schema.parent) not in r.text
+    assert "error ref " in r.text
+    assert str(no_widget_schema) in caplog.text
+
+
+def test_a_stored_widget_is_reported_without_the_schema_path(
+    client: TestClient, home: Path, no_widget_schema: Path
+) -> None:
+    root = home / "dashboards"
+    root.mkdir()
+    (root / "calls.widget.json").write_text(json.dumps(WIDGET), encoding="utf-8")
+
+    listed = client.get("/api/dashboards", headers=HEADERS)
+    read = client.get("/api/dashboard-widgets/calls/data", headers=HEADERS)
+
+    assert (listed.status_code, read.status_code) == (200, 422), listed.text + read.text
+    assert listed.json()["invalid_files"][0]["file"] == "calls.widget.json"
+    for r in (listed, read):
+        assert str(no_widget_schema.parent) not in r.text
+        assert "error ref " in r.text
+
+
+#: The dashboard routes that validate a submitted spec: path, request body, status, and
+#: where the refusal stands in the answer.
+SPEC_ROUTES: list[tuple[str, dict[str, object], int, Callable[[Any], str]]] = [
+    ("/api/assets", {"confirmed": True}, 422, lambda body: body["detail"]),
+    ("/api/assets/register-from-yaml", {}, 200, lambda body: body["error"]),
+    ("/api/validate-spec", {}, 200, lambda body: body["errors"][0]),
+]
+
+
+@pytest.mark.parametrize(("path", "extra", "status", "said"), SPEC_ROUTES)
+def test_a_dashboard_spec_parse_error_names_no_temporary_file(
+    client: TestClient,
+    path: str,
+    extra: dict[str, object],
+    status: int,
+    said: Callable[[Any], str],
+) -> None:
+    r = client.post(path, json={"spec_yaml": "name: [x", **extra}, headers=HEADERS)
+
+    assert r.status_code == status, r.text
+    assert "YAML parse error in spec_yaml" in said(r.json())
+    assert ".yaml" not in said(r.json())
+    assert "line 1" in said(r.json())
+
+
+@pytest.mark.parametrize(("path", "extra", "status", "said"), SPEC_ROUTES)
+def test_a_dashboard_spec_file_that_cannot_be_read_back_is_not_named(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
+    extra: dict[str, object],
+    status: int,
+    said: Callable[[Any], str],
+) -> None:
+    opened: list[str] = []
+
+    def _broken(file: Path, *_args: object) -> object:
+        opened.append(str(file))
+        raise OSError(5, SENTINEL, str(file))
+
+    monkeypatch.setattr(validator, "open", _broken, raising=False)
+
+    r = client.post(path, json={"spec_yaml": "name: x", **extra}, headers=HEADERS)
+
+    assert r.status_code == status, r.text
+    assert Path(opened[0]).name not in r.text
+    assert SENTINEL not in r.text
+    assert "error ref " in said(r.json())
+    assert opened[0] in caplog.text
+
+
+def test_an_unknown_saved_view_is_refused_without_the_views_directory(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    views = tmp_path / "views"
+    monkeypatch.setenv("NOVAFABRIC_VIEWS_DIR", str(views))
+
+    r = client.delete("/api/views/nope", headers=HEADERS)
+
+    assert r.status_code == 404, r.text
+    assert str(views) not in r.text
+    assert "no saved view named 'nope'" in r.json()["detail"]

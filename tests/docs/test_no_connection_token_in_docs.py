@@ -32,6 +32,8 @@ RASTER = (
 
 #: Raster images somebody has looked at, by content. Look for a token before adding one.
 REVIEWED_IMAGES = {
+    "docs/assets/console/five-areas-1440-dark.png": "885342ce50d2d56c60adc2ffa8af4cc5642326b443d380f2ffe704cdf798716d",
+    "docs/assets/console/five-areas-390-light.png": "8c10e542bc83d8b3fef95cf66b30a90a1a3ceb14bc9aa3d6354b720b92db65fe",
     "docs/assets/social-preview.png": "cc8827024ea958cced43df298e8fd0f314bee3e1d0cf1777e8e5ea32f936e778",
     "integrations/claude-plugin/.claude-plugin/icon.png": "a62ffc54a19fbea605ab03e434d8ccaf5d09ae2905981d83e676bb6bed6cfa47",
 }

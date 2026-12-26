@@ -22,6 +22,8 @@ from typer.testing import CliRunner
 from novafabric.cli.main import app
 from novafabric.pii.dek import DEKStore
 from novafabric.pii.envelope import subject_ref
+from novafabric.retention.binding_holds import holds_on_subject
+from novafabric.retention.holds import HoldLocations
 from novafabric.server import capsule_delete
 
 runner = CliRunner()
@@ -223,6 +225,21 @@ def test_run_index_delete_refuses(home: Path) -> None:
     [refusal] = check_runs_deletable([run], capsule_dir=home / "capsules")
     assert refusal.code == "legal_hold_active"
     assert HOLD_ID in refusal.details["hold_ids"]
+
+
+def test_run_index_delete_keeps_the_rows_of_a_capsule_that_is_gone(home: Path) -> None:
+    """What the binding matches cannot be told any more, so any binding that holds does."""
+    from uuid import uuid4
+
+    from novafabric.metadata_store.run_delete import check_runs_deletable
+
+    run = uuid4()
+    [refusal] = check_runs_deletable([run], capsule_dir=home / "capsules")
+    assert refusal.code == "legal_hold_active"
+    assert refusal.details["hold_ids"] == [HOLD_ID]
+
+    _policy(home, "keeper", KEEPER.replace("legal_hold: true", "legal_hold: false"))
+    assert check_runs_deletable([run], capsule_dir=home / "capsules") == []
 
 
 # ---------------------------------------------------------------------------
@@ -773,3 +790,17 @@ def test_a_killed_capture_is_held_and_the_message_says_how_to_recover_it(
     assert f"held{killed.name}" in _text(result.output)
     assert _text("set `enabled: false` on every such binding") in _text(result.output)
     assert (killed / "trace.jsonl").read_text() == '{"note": "raw"}\n'
+
+
+def test_a_second_hold_check_does_not_demand_a_default_store_that_is_not_there(
+    home: Path, tmp_path: Path
+) -> None:
+    store = tmp_path / "elsewhere"
+    _capsule(store, FREE, "other")
+    shutil.rmtree(home / "capsules")
+    locations = HoldLocations(store)
+
+    first = holds_on_subject("somebody-else", extra_roots=locations)
+    second = holds_on_subject("somebody-else", extra_roots=locations)
+
+    assert first == second == {}

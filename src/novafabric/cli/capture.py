@@ -15,6 +15,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleRootChangedError
+from novafabric._command_line import nova_command
 from novafabric._paths import default_capsule_dir, registry_db_path
 from novafabric._stored_record import StoredRecordError, named_record
 from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR
@@ -840,7 +841,9 @@ def _print_suggestion_hint(capsule_dir: Path, db_path: Path | None) -> None:
             by_type[s.asset_type] = by_type.get(s.asset_type, 0) + 1
         summary = "  ".join(f"{v} {k}{'s' if v > 1 else ''}" for k, v in sorted(by_type.items()))
         console.print(f"[dim]Unregistered assets detected: {summary}[/dim]")
-        console.print(f"[dim]Run `nova suggest-register {capsule_dir.name}` to review.[/dim]")
+        # The directory, not the run id: an id is looked up in the default store only.
+        review = nova_command("nova suggest-register", capsule_dir)
+        console.print(f"[dim]Run `{escape(review)}` to review.[/dim]", soft_wrap=True)
         console.print("[dim](Suppress with NOVAFABRIC_SUGGEST=0)[/dim]")
     except Exception:
         pass  # suggestion hint is best-effort; never block capture output

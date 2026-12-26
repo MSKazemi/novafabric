@@ -40,6 +40,7 @@ Fail-open: no attestation ⇒ no facet ⇒ the capsule is byte-identical.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -223,6 +224,19 @@ def check_overdue(
         overdue=late > 0,
         late_by_seconds=max(0, late),
     )
+
+
+def overdue_of_document(document: Mapping[str, Any], *, now: str) -> OverdueVerdict:
+    """:func:`check_overdue` of a parsed attestation, or of a capsule carrying one.
+
+    Raises:
+        AttestationError: the capsule's facet or *now* cannot be used.
+        ValueError: the document is not an attestation.
+    """
+    attestation = facet_from_capsule(dict(document))
+    if attestation is None:
+        attestation = AssuranceAttestation.model_validate(document)
+    return check_overdue(attestation, now=now)
 
 
 # ── Sealing ───────────────────────────────────────────────────────────────

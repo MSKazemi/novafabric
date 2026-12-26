@@ -17,7 +17,9 @@
 :func:`read_registered_model` reads one model version, by version number or through an
 alias, and returns a reference. :func:`record_registered_model` adds that reference to a
 finished, unsealed capsule, offline. :func:`check_registered_model` asks the registry
-again later and changes nothing.
+again later and changes nothing. It answers ``same`` only when the address it asks is the
+recorded one and is an ``http`` or ``https`` address: a database kind such as ``sqlite:``,
+``databricks`` or a local path does not tell one registry from another.
 
 An alias can be moved at any time, so it is never recorded without the version it
 resolved to and the time of that answer, and an alias resolved after the run finished
@@ -138,6 +140,11 @@ def _registry_source(uri: str | None) -> str | None:
     if source != "databricks" and source != "local" and not source.endswith(":"):
         raise MlflowLinkError("not a usable registry URI")
     return source
+
+
+def _names_one_registry(source: str) -> bool:
+    """Whether a recorded source tells one registry from another: only a web address does."""
+    return source.startswith(("http://", "https://"))
 
 
 def _identifier(value: object) -> str | None:
@@ -322,12 +329,21 @@ def check_registered_model(
     """Ask the registry about *ref* again. Read-only; never updates the reference.
 
     A failure is a state, not an exception: ``not_found`` only when the registry says
-    so, otherwise ``unreadable``.
+    so, otherwise ``unreadable``. Another registry than the recorded one is not asked,
+    and everything about it is ``unreadable``. See the module docstring on ``same``.
 
     Raises:
         MlflowLinkError: no destination, or ``mlflow`` not installed.
     """
-    registry, _ = _client(registry_uri, client)
+    registry, source = _client(registry_uri, client)
+    if source is None or source != ref.registry_source:
+        # A copy of the registry would answer with the same number, run and time.
+        _log.warning("mlflow_registry_differs")
+        return RegisteredModelCheck(
+            version_state="unreadable",
+            alias_state="not_used" if ref.alias is None else "unreadable",
+        )
+    one_registry = _names_one_registry(source)
     version_state: VersionState
     try:
         with _quiet_mlflow(redirects=False):
@@ -346,7 +362,7 @@ def check_registered_model(
         elif created != ref.version_created_at:
             version_state = "changed"
         else:
-            version_state = "same" if any(ids) else "unreadable"
+            version_state = "same" if any(ids) and one_registry else "unreadable"
     except Exception as exc:  # noqa: BLE001 — third-party client; classified
         reason = _failure("mlflow_model_version_failed", exc)
         version_state = "not_found" if reason == "not_found" else "unreadable"
@@ -359,6 +375,8 @@ def check_registered_model(
             raise ValueError("not a version number")
     except Exception as exc:  # noqa: BLE001 — third-party client; a removed alias too
         _failure("mlflow_model_alias_failed", exc)
+        return RegisteredModelCheck(version_state=version_state, alias_state="unreadable")
+    if target == ref.version and not one_registry:
         return RegisteredModelCheck(version_state=version_state, alias_state="unreadable")
     return RegisteredModelCheck(
         version_state=version_state,
