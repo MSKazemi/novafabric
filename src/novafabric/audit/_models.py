@@ -39,6 +39,9 @@ class AuditEventType(str, enum.Enum):
     # ADR-0089: a node's signing key advanced one epoch, its previous chain key erased
     SEAL_RATCHET_ROTATE = "seal.ratchet.rotate"
     ERASURE_REQUEST = "erasure.request"  # ADR-0210: one entry per REST erasure request
+    # ADR-0417: `nova pii dek-rows`, one per row of the key store repaired or removed
+    DEK_ROW_REPAIR = "dek_row.repair"
+    DEK_ROW_REMOVE = "dek_row.remove"
     # ADR-0181 D4: one per key that a restore's replay destroyed again, kept or failed on
     RESTORE_KEY_REPLAY = "restore.key_replay"
     # ADR-0205: webhook subscription registry lifecycle + delivery trail

@@ -27,6 +27,7 @@ from typing import Any, Final
 import yaml
 
 from novafabric import _bounded_yaml
+from novafabric._command_line import nova_command
 from novafabric.evidence.bundle_verify import (
     ARCHIVE_OPEN_ERRORS,
     DEFAULT_MAX_MEMBERS,
@@ -244,7 +245,8 @@ def build_sample_index(
             raise SampleIndexError(f"{path.name} is not a readable Evidence Bundle") from exc
         if not outcome.ok:
             raise SampleIndexError(
-                f"{path.name} does not verify; run `nova verify {path.name}` to see why"
+                f"{path.name} does not verify; "
+                f"run `{nova_command('nova verify', path)}` to see why"
             )
         held = set(outcome.signatures.signed_run_ids) & set(chosen)
         if not held:

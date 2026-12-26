@@ -9,13 +9,19 @@ must not be claimed by a second shred of the same file name; otherwise nothing i
 from __future__ import annotations
 
 import contextlib
+import errno
+import io
 import json
 import os
+import shlex
 import shutil
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import IO
 
 import pytest
 from typer.testing import CliRunner
@@ -987,11 +993,13 @@ def test_a_present_home_behind_a_link_that_does_not_resolve_fails_the_restore(
     link = first_home.parent / "linked-home"
     link.symlink_to(first_home.parent / "unmounted")
     monkeypatch.setenv("NOVAFABRIC_HOME", str(link))
+    target = first_home.parent / "restored"
 
-    ok, replay = _restore(archive, first_home.parent / "restored")
+    with pytest.raises(RestoreError, match="Nothing was changed") as refused:
+        _restore(archive, target)
 
-    assert not ok and not replay.ok, replay.detail
-    assert f"{link / 'dek.db'} cannot be read" in replay.detail
+    assert f"cannot list {link}" in str(refused.value)
+    assert not (target / "dek.db").exists()
 
 
 def test_an_unreadable_key_store_is_only_named_when_nothing_can_come_back(
@@ -1096,7 +1104,7 @@ def _cli_restore(archive: Path, target: Path) -> tuple[int, str]:
     return result.exit_code, result.output
 
 
-def test_a_present_home_that_cannot_be_searched_fails_the_step_and_says_what_works(
+def test_a_present_home_that_cannot_be_searched_is_refused_and_says_what_works(
     first_home: Path, monkeypatch: pytest.MonkeyPatch, closed: list[Path]
 ) -> None:
     _capture(first_home)
@@ -1115,10 +1123,11 @@ def test_a_present_home_that_cannot_be_searched_fails_the_step_and_says_what_wor
     unfolded = output.replace("\n", "")
 
     assert code == 1, output
-    assert "✗ crypto-shred-replay" in output
-    assert f"{present / 'dek.db'} cannot be read" in unfolded
+    assert f"cannot list {present}" in unfolded
+    assert "Nothing was changed" in unfolded
     assert "another NOVAFABRIC_HOME" in unfolded
     assert "Set NOVAFABRIC_HOME to a directory you can write to" not in unfolded
+    assert not (target / "dek.db").exists()
 
     parent.chmod(0o700)  # what the refusal says to do
     code, output = _cli_restore(archive, target)
@@ -1141,10 +1150,10 @@ def test_a_present_home_that_cannot_be_listed_is_named(
     target = first_home.parent / "restored"
     _close(first_home, 0o300, closed)
 
-    ok, replay = _restore(archive, target)
+    with pytest.raises(RestoreError, match="Nothing was changed") as refused:
+        _restore(archive, target)
 
-    assert not ok and not replay.ok, replay.detail
-    assert f"{first_home} cannot be read" in replay.detail
+    assert f"cannot list {first_home}" in str(refused.value)
     first_home.chmod(0o700)
     ok, replay = _restore(archive, target)
     assert ok, replay.detail
@@ -1231,6 +1240,7 @@ def test_a_moved_aside_log_that_cannot_be_read_fails_the_restore(
         result = restore_backup(archive, home=target, force=True)
     except RestoreError as exc:
         assert "Nothing was changed" in str(exc)
+        assert "Keep NOVAFABRIC_HOME" in str(exc)
         return
 
     assert not result.ok, [s.detail for s in result.steps]
@@ -1254,9 +1264,13 @@ def test_an_erasure_queue_that_cannot_be_read_fails_the_restore(
     monkeypatch.setenv("NOVAFABRIC_HOME", str(present))
     target = first_home.parent / "restored"
 
-    result = restore_backup(
-        archive, home=target, force=True, decision_log_path=first_home.parent / "audit.jsonl"
-    )
+    try:
+        result = restore_backup(
+            archive, home=target, force=True, decision_log_path=first_home.parent / "audit.jsonl"
+        )
+    except RestoreError as exc:  # a present home that cannot be listed is refused up front
+        assert "Nothing was changed" in str(exc)
+        return
 
     assert not result.ok, [s.detail for s in result.steps]
 
@@ -1384,3 +1398,288 @@ def test_a_sibling_receipt_cannot_answer_for_a_set_taken_after_the_shred(first_h
     assert "set taken after that shred" in replay.detail
     assert "nova pii status" in replay.detail
     assert "Every restore that reads this log fails the same way" in replay.detail
+
+
+def test_the_log_the_present_home_moved_aside_is_replayed_into_another_home(
+    first_home: Path,
+) -> None:
+    """An older set restored over the present home leaves the shred only in the aside log."""
+    _capture(first_home, "other")
+    _sweep(first_home, "run-zero", subject="other")  # so that the older set has a log
+    older = create_backup(first_home.parent / "older.tar.gz", home=first_home).archive_path
+    _capture(first_home)
+    later = _backup(first_home)
+    _sweep(first_home, "run-one")
+    assert restore_backup(older, home=first_home, force=True).ok
+    target = first_home.parent / "restored"
+
+    result = restore_backup(later, home=target, force=True)
+
+    assert _key(target) is None, [s.detail for s in result.steps]
+
+
+@pytest.mark.parametrize("room", [True, False], ids=["written", "not-written"])
+@pytest.mark.parametrize("unread", ["dek.db", "erasure.db"])
+def test_an_unread_store_and_a_missing_receipt_give_one_instruction_for_the_home(
+    first_home: Path, monkeypatch: pytest.MonkeyPatch, unread: str, room: bool
+) -> None:
+    """Advice to name another home would leave the store that was not read unread for good."""
+    _capture(first_home)
+    archive = _backup(first_home)
+    if room:
+        _sweep(first_home, "run-one")
+    else:
+        _sweep_without_room_for_the_receipt(first_home)
+    first_home.rename(first_home.parent / "elsewhere")
+    present = first_home.parent / "present"
+    present.mkdir()
+    (present / unread).write_bytes(b"")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(present))
+
+    result = restore_backup(
+        archive,
+        home=first_home.parent / "restored",
+        force=True,
+        decision_log_path=first_home.parent / "audit.jsonl",
+    )
+
+    said = " ".join(s.detail for s in result.steps if not s.ok)
+    assert not result.ok and "unresolvable" in said, said
+    assert str(present / unread) in said
+    assert "Keep NOVAFABRIC_HOME" in said
+    assert "set NOVAFABRIC_HOME to the home that" not in said
+    assert "NOVAFABRIC_HOME must name" not in said
+
+
+def _queue_step(archive: Path, target: Path) -> tuple[bool, RestoreStepResult]:
+    result = restore_backup(
+        archive, home=target, force=True, decision_log_path=archive.parent / "audit.jsonl"
+    )
+    step = next((s for s in result.steps if s.name == "erasure-record-check"), None)
+    return result.ok, step or RestoreStepResult(name="none", ok=True, detail="")
+
+
+@pytest.mark.parametrize("where", ["present-home", "restored-home", "in-the-set"])
+def test_the_recovery_for_an_empty_erasure_queue_works(
+    first_home: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Followed to the letter, from the message: there is no access to fix on an empty file."""
+    from novafabric.pii.erasure_queue import ErasureQueue
+
+    _capture(first_home)
+    target = first_home.parent / "restored"
+    if where == "in-the-set":
+        (first_home / "erasure.db").write_bytes(b"")
+    else:
+        ErasureQueue(first_home / "erasure.db").close()
+    archive = _backup(first_home)
+    queue = first_home / "erasure.db"
+    if where == "restored-home":
+        target.mkdir()
+        queue = target / "erasure.db"
+    if where != "in-the-set":
+        queue.write_bytes(b"")
+    else:
+        queue.unlink()  # the present home has none now: only the set's copy is left
+        queue = target / "erasure.db"
+
+    ok, step = _queue_step(archive, target)
+
+    assert not ok and str(queue) in step.detail, step.detail
+    assert "Fix the access" not in step.detail
+    assert "rename" in step.detail
+    assert step.command
+    queue.rename(queue.with_name("erasure.db.empty"))
+    subprocess.run(shlex.split(step.command), check=True)  # noqa: S603
+    ok, step = _queue_step(archive, target)
+    assert ok, step.detail
+
+
+def test_the_printed_recovery_command_can_be_pasted_from_piped_output(
+    first_home: Path,
+) -> None:
+    """Rich folds text at 80 columns when piped; a folded command does not run."""
+    _capture(first_home)
+    archive = _backup(first_home)
+    work = first_home.parent / "a-working-directory-with-a-name-long-enough-to-be-folded"
+    (work / "restored").mkdir(parents=True)
+    queue = work / "restored" / "erasure.db"
+    queue.write_bytes(b"")
+
+    done = subprocess.run(  # noqa: S603
+        [
+            sys.executable, "-c", "from novafabric.cli.main import app; app()",
+            "restore", str(archive), "--home", "restored", "--force",
+        ],
+        cwd=work,
+        env={**os.environ, "COLUMNS": "80"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    [line] = [line for line in done.stdout.splitlines() if " -c " in line]
+    command = shlex.split(line)
+    assert command[-1] == str(queue)  # absolute, although --home was not
+    queue.rename(queue.with_name("erasure.db.empty"))
+    subprocess.run(command, check=True, cwd=first_home.parent)  # noqa: S603
+    assert queue.stat().st_size > 0
+
+
+def _full_disk(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """The disk is full after the first bytes of the member written to a file *name*."""
+    from novafabric.backup import restore as module
+
+    real = module._write_member_bytes
+
+    def write(fh: IO[bytes], dst: Path, *, mode: int = 0o644) -> None:
+        if dst.name != name or "nova-restore-log-" in str(dst):  # that one is read, not kept
+            real(fh, dst, mode=mode)
+            return
+        sent: list[bytes] = []
+
+        class Short(io.RawIOBase):
+            def read(self, size: int = -1) -> bytes:
+                if sent:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                sent.append(fh.read(10))
+                return sent[0]
+
+        real(Short(), dst, mode=mode)
+
+    monkeypatch.setattr(module, "_write_member_bytes", write)
+
+
+@pytest.mark.parametrize("member", ["registry.db", "dek.db", "audit.jsonl"])
+def test_a_full_disk_during_extraction_is_a_report_and_a_retry_works(
+    first_home: Path, member: str
+) -> None:
+    _capture(first_home, "other")
+    _sweep(first_home, "run-zero", subject="other")  # so that the set carries the log
+    _capture(first_home)
+    archive = _backup(first_home)
+    _sweep(first_home, "run-one")
+    target = first_home.parent / "restored"
+
+    with pytest.MonkeyPatch.context() as full:
+        _full_disk(full, member)
+        result = restore_backup(archive, home=target, force=True)
+
+    said = " ".join(s.detail for s in result.steps if not s.ok)
+    assert not result.ok
+    assert "No space left on device" in said and "Do not use" in said, said
+    replay = next(s for s in result.steps if s.name == "crypto-shred-replay")
+    assert not replay.ok, replay.detail
+    assert "does not prove" in replay.detail
+    assert not (target / "dek.db").exists() or _key(target) is None
+    retried = restore_backup(archive, home=target, force=True)
+    assert retried.ok, [s.detail for s in retried.steps if not s.ok]
+    assert _key(target) is None
+
+
+def test_a_stopped_restore_is_printed_and_raises_the_backup_alert(
+    first_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _capture(first_home)
+    archive = _backup(first_home)
+    alerts: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        "novafabric.events.sources.emit_backup_failed_alert", lambda **kw: alerts.append(kw)
+    )
+    _full_disk(monkeypatch, "registry.db")
+
+    code, output = _cli_restore(archive, first_home.parent / "restored")
+
+    assert code == 1, output
+    assert "Do not use" in output and "Restore FAILED" in output
+    [alert] = alerts
+    assert alert["operation"] == "restore" and "extract" in alert["reason"]
+
+
+def test_a_log_moved_into_a_third_home_is_replayed_once_copied_beside_the_target(
+    first_home: Path,
+) -> None:
+    """The documented limit: such a log is not found, and the documented step makes it read."""
+    _capture(first_home, "other")
+    _sweep(first_home, "run-zero", subject="other")
+    older = create_backup(first_home.parent / "older.tar.gz", home=first_home).archive_path
+    _capture(first_home)
+    later = _backup(first_home)
+    _sweep(first_home, "run-one")
+    third = first_home.parent / "third"
+    assert restore_backup(older, home=third, force=True).ok
+    restore_backup(later, home=first_home, force=True)
+    assert _key(first_home) is not None  # the limit
+
+    [moved] = third.glob(".pre-restore-*/external/audit/audit.jsonl")
+    copy = first_home / ".pre-restore-from-another-home" / "external" / "audit" / "audit.jsonl"
+    copy.parent.mkdir(parents=True)
+    shutil.copy(moved, copy)
+    result = restore_backup(later, home=first_home, force=True)
+
+    assert _key(first_home) is None, [s.detail for s in result.steps]
+
+
+def test_a_full_disk_while_the_audit_log_is_moved_aside_is_a_report(
+    first_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _capture(first_home, "other")
+    _sweep(first_home, "run-zero", subject="other")  # so that the set carries the log
+    _capture(first_home)
+    archive = _backup(first_home)
+    _sweep(first_home, "run-one")
+    target = first_home.parent / "restored"
+    assert restore_backup(archive, home=target, force=True).ok  # something to move aside
+    live = first_home.parent / "audit.jsonl"
+    before = live.read_bytes()
+    logs = set(target.glob(".pre-restore-*/external/audit/audit.jsonl"))
+    real = shutil.move
+
+    def move(src: str, dst: str) -> object:
+        if Path(src) != live:
+            return real(src, dst)
+        Path(dst).write_bytes(before[:10])  # the copy to another file system, cut off
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with pytest.MonkeyPatch.context() as full:
+        full.setattr(shutil, "move", move)
+        result = restore_backup(archive, home=target, force=True)
+
+    said = " ".join(s.detail for s in result.steps if not s.ok)
+    assert not result.ok
+    assert "No space left on device" in said and "Do not use" in said, said
+    assert result.moved_aside
+    assert set(target.glob(".pre-restore-*/external/audit/audit.jsonl")) == logs
+    assert live.read_bytes() == before
+    retried = restore_backup(archive, home=target, force=True)
+    assert retried.ok, [s.detail for s in retried.steps if not s.ok]
+    assert _key(target) is None
+
+
+def test_a_refusal_after_writing_began_still_prints_the_recovery_command(
+    first_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.backup import restore as module
+
+    _capture(first_home)
+    archive = _backup(first_home)
+    target = first_home.parent / "restored-to-a-directory-with-a-name-long-enough-to-fold"
+    target.mkdir()
+    (target / "erasure.db").write_bytes(b"")
+    real = module._extract_members
+
+    def refused(*args: object) -> int:
+        real(*args)
+        raise RestoreError("Member 'x' is refused")
+
+    monkeypatch.setattr(module, "_extract_members", refused)
+
+    result = CliRunner().invoke(
+        app,
+        ["restore", str(archive), "--home", str(target), "--force"],
+        env={"COLUMNS": "80"},
+    )
+
+    assert result.exit_code == 1, result.output
+    [line] = [line for line in result.output.splitlines() if " -c " in line]
+    assert shlex.split(line)[-1] == str(target / "erasure.db")

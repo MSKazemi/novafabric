@@ -32,6 +32,8 @@ export interface RunFiltersProps {
   /** The in-memory cap of the streamed list and whether it has been reached. */
   listCap?: { max: number; capped: boolean };
   onNavigate?: (tab: Tab) => void;
+  /** Opens the sessions that group runs. */
+  onShowSessions?: () => void;
   refresh: () => void;
   search: string;
   setSearch: (v: string) => void;
@@ -63,6 +65,7 @@ export default function RunFilters({
   liveTracker,
   listCap,
   onNavigate,
+  onShowSessions,
   refresh,
   search,
   setSearch,
@@ -202,13 +205,25 @@ export default function RunFilters({
         until={until}
         onClearDates={() => { setSince(''); setUntil(''); }}
         sort={(
-          <select aria-label="Sort runs" value={sort} onChange={e => setSort(e.target.value as RunSort)}
-            className={`${FIELD_EDGE} min-w-0 flex-1 rounded bg-[var(--color-bg-sunken)] px-1.5 py-1 font-mono`}>
-            <option value="newest">newest first</option>
-            <option value="oldest">oldest first</option>
-            <option value="longest">longest first</option>
-            <option value="shortest">shortest first</option>
-          </select>
+          <>
+            {/* On this line, not in the header: there it wraps and costs a row of runs. */}
+            {onShowSessions && (
+              <button
+                type="button"
+                onClick={onShowSessions}
+                className="inline-flex min-h-6 shrink-0 items-center rounded border border-[var(--color-border)] px-2 py-0.5 text-[var(--color-accent)] hover:underline"
+              >
+                Sessions
+              </button>
+            )}
+            <select aria-label="Sort runs" value={sort} onChange={e => setSort(e.target.value as RunSort)}
+              className={`${FIELD_EDGE} min-w-0 flex-1 rounded bg-[var(--color-bg-sunken)] px-1.5 py-1 font-mono`}>
+              <option value="newest">newest first</option>
+              <option value="oldest">oldest first</option>
+              <option value="longest">longest first</option>
+              <option value="shortest">shortest first</option>
+            </select>
+          </>
         )}
       >
         {/* Date filter. Tab also stops on a date input's calendar button, where the input

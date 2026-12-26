@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import cast
@@ -40,7 +41,13 @@ class WormDatabaseUnreadableError(Exception):
         self.reason = reason
 
 
-def read_worm_entries(db_path: Path) -> list[WormEntry]:
+def _unchecked() -> None:
+    return None
+
+
+def read_worm_entries(
+    db_path: Path, *, check: Callable[[], None] = _unchecked
+) -> list[WormEntry]:
     """Every entry of the WORM database at *db_path*, read without writing to it.
 
     :class:`LocalWormAdapter` creates its table when it opens a file, so opening a
@@ -90,6 +97,7 @@ def read_worm_entries(db_path: Path) -> list[WormEntry]:
             conn.close()
         entries = []
         for r in rows:
+            check()
             # Parsed even when held, so a damaged timestamp still fails closed.
             retained_until = datetime.fromisoformat(r[1])
             entries.append(
@@ -100,7 +108,7 @@ def read_worm_entries(db_path: Path) -> list[WormEntry]:
                 )
             )
         return entries
-    except WormDatabaseUnreadableError:
+    except (WormDatabaseUnreadableError, TimeoutError):  # a deadline is no damage
         raise
     except (sqlite3.Error, OSError, ValueError, TypeError, ValidationError) as exc:
         raise WormDatabaseUnreadableError(db_path, f"{type(exc).__name__}: {exc}") from exc

@@ -84,7 +84,7 @@ export default function SubmitScoreForm() {
 
   return (
     <section className="space-y-2 rounded border border-[var(--color-border)] p-4">
-      <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">
+      <h3 className="text-sm font-semibold text-[var(--color-text)]">
         Submit a score
       </h3>
       <p className="text-[10px] text-[var(--color-text-faint)]">
@@ -109,7 +109,7 @@ export default function SubmitScoreForm() {
           onClick={() => { if (body) void submit.run(form.runId.trim(), body); }}
           pending={submit.pending}
           disabled={!body || !gate.enabled}
-          variant="primary"
+          variant="secondary"
           confirm={{
             title: 'Append this score?',
             body: `It is added to run ${form.runId.trim()} and cannot be removed.`,

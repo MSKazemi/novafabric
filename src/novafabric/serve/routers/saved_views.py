@@ -69,9 +69,10 @@ from pydantic import BaseModel, Field
 from novafabric._command_line import nova_command
 from novafabric.serve import refusal_descriptions as about_refusal
 from novafabric.serve.mutation_audit import refusal_recorder
-from novafabric.serve.reader_text import clean_record, clean_text, shows_all
+from novafabric.serve.reader_text import clean_record, shows_all
 from novafabric.serve.reports import MAX_LISTED_ROWS
 from novafabric.serve.shown_paths import full_paths, shown_path, shown_record, shown_text
+from novafabric.serve.view_ids import shown_view_id, stored_view_ref
 from novafabric.support_bundle._redact import REDACTED
 
 #: Tag every dashboard-saved view carries, so `nova view list` shows its origin.
@@ -90,6 +91,11 @@ _DISPLAY_TO_SORT: Final[dict[tuple[str, str], str]] = {
 
 _FILTER_WITHHELD: Final = (
     "the filter of this view holds text that is withheld for this credential"
+)
+
+_NOT_APPLICABLE: Final = (
+    "this view cannot be applied in the filter bar; `nova view list` shows its id, "
+    "and `nova view run` says why"
 )
 
 #: How long one listing may be cleaned for, as each console read is bounded.
@@ -216,6 +222,13 @@ def build_saved_views_router(
         if full:
             return payload
         shown: dict[str, Any] = clean_record(payload, check=check)
+        view_id = shown_view_id(view.view_id, view.name)
+        if view_id != view.view_id:
+            # The command and a reason name the stored id.
+            shown["view_id"] = view_id
+            shown["cli_equivalent"] = REDACTED
+            if state is None:
+                shown["dashboard_unavailable_reason"] = _NOT_APPLICABLE
         if shown["dashboard"] != state or (state is None and shown["query"] != payload["query"]):
             # A cleaned filter would select other runs than the view does, and
             # the reason a query has no filter form can quote the query.
@@ -242,9 +255,15 @@ def build_saved_views_router(
         base = resolve_dir()
         views, warnings = await asyncio.to_thread(list_views, base, most=MAX_LISTED_ROWS)
         full = full_paths(request)
-        warnings = [shown_text(w, base, full=full) for w in warnings]
-        if not full:  # a warning about a file can quote what is in it
-            warnings = [clean_text(w) for w in warnings]
+        truncated = count_view_files(base) > MAX_LISTED_ROWS
+        if not full:
+            # A warning about a file names it, and the name is the id of its view.
+            # Only the note that says so names no file. ``truncated`` comes from a second
+            # count, so it does not tell that the last warning is that note.
+            more = [w for w in warnings[-1:] if w.startswith("only the first")]
+            unreadable = len(warnings) - len(more)
+            counted = f"{unreadable} view file(s) cannot be read; `nova view list` names them"
+            warnings = ([counted] if unreadable else []) + more
         deadline = time.monotonic() + CLEANING_SECONDS
 
         def check() -> None:
@@ -257,11 +276,13 @@ def build_saved_views_router(
             )
         except TimeoutError as exc:
             raise HTTPException(status_code=504, detail=_TOO_SLOW) from exc
+        # The stored order is that of the stored ids, so it would place a withheld one.
+        listed.sort(key=lambda v: v["view_id"])
         return {
             "views_dir": shown_path(base, full=full),
             "views": listed,
             "warnings": warnings,
-            "truncated": count_view_files(base) > MAX_LISTED_ROWS,
+            "truncated": truncated,
         }
 
     @router.post(
@@ -345,10 +366,13 @@ def build_saved_views_router(
         )
         from novafabric.views import load_view
 
+        full = full_paths(request)
+        saved = _view_payload(load_view(view_id, base), full=full)
         return {
             "ok": True,
-            "path": shown_path(path, full=full_paths(request)),
-            "view": _view_payload(load_view(view_id, base), full=full_paths(request)),
+            # The file is named after the id.
+            "path": shown_path(path, full=full) if saved["view_id"] == view_id else REDACTED,
+            "view": saved,
         }
 
     @router.delete(
@@ -369,18 +393,24 @@ def build_saved_views_router(
         if not is_valid_view_id(view_id):
             raise HTTPException(status_code=422, detail="invalid view id")
         base = resolve_dir()
+        full = full_paths(request)
+        stored = await asyncio.to_thread(stored_view_ref, view_id, base, most=MAX_LISTED_ROWS)
         try:
-            path = delete_view(view_id, base, by_id_only=True)
+            path = delete_view(stored, base, by_id_only=True)
         except ViewNotFoundError as exc:
-            detail = shown_text(str(exc), base, full=full_paths(request))
+            # The message lists the ids of other views.
+            told_ids = shown_text(str(exc), base, full=False)  # never the views directory
+            detail = told_ids if full else "no saved view has this id"
             raise HTTPException(status_code=404, detail=detail) from exc
         audit_append(
             action="view_delete",
-            args={"view_id": view_id},
-            cli_equivalent=nova_command("nova view rm", view_id),
+            args={"view_id": stored},
+            cli_equivalent=nova_command("nova view rm", stored),
             actor_token_fp=actor_fp,
-            resource=f"view:{view_id}",
+            resource=f"view:{stored}",
         )
-        return {"ok": True, "deleted": shown_path(path, full=full_paths(request))}
+        # A file named otherwise than the caller asked would tell them its name.
+        told = full or path.stem == view_id
+        return {"ok": True, "deleted": shown_path(path, full=full) if told else REDACTED}
 
     return router

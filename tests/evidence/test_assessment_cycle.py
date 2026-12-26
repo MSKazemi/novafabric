@@ -604,3 +604,53 @@ def test_time_that_neither_period_covers_is_an_uncertainty(
     found = ("cycle", "2026-Q2", "time_between_periods_not_covered")
     assert _kinds(diff.uncertainties) == ({found} if uncovered else set())
     assert diff.equivalent is not uncovered
+
+
+def _case(outcome: str, run_id: str) -> dict[str, Any]:
+    return {"case-1": {"suite_revision": "s1", "outcome": outcome, "run_id": run_id}}
+
+
+@pytest.mark.parametrize(
+    ("before", "after"), [("fail", "fail"), ("fail", "error"), ("error", "fail")]
+)
+def test_a_case_that_keeps_failing_is_a_gap(world: _World, before: str, after: str) -> None:
+    diff = world.diff(
+        world.q1(evaluations=_case(before, world.q1_run)),
+        world.q2(evaluations=_case(after, world.q2_run)),
+    )
+    assert _kinds(diff.gaps) == {("evaluations", "case-1", "still_failing")}
+
+
+@pytest.mark.parametrize("before", ["fail", "error"])
+def test_a_failing_case_that_was_not_run_again_is_a_gap(world: _World, before: str) -> None:
+    diff = world.diff(
+        world.q1(evaluations=_case(before, world.q1_run)),
+        world.q2(evaluations=_case("not_run", world.q2_run)),
+    )
+    assert _kinds(diff.gaps) == {("evaluations", "case-1", "failing_case_not_rerun")}
+    assert ("evaluations", "case-1", "not_run") in _kinds(diff.uncertainties)
+
+
+def test_leaving_out_every_result_does_not_hide_the_failing_cases(world: _World) -> None:
+    earlier = {
+        **_case("fail", world.q1_run),
+        "case-2": {"suite_revision": "s1", "outcome": "pass", "run_id": world.q1_run},
+    }
+    diff = world.diff(world.q1(evaluations=earlier), world.q2(evaluations=None))
+    assert _kinds(diff.gaps) == {("evaluations", "case-1", "failing_case_dropped")}
+    assert ("evaluations", "*", "not_inventoried") in _kinds(diff.uncertainties)
+
+
+@pytest.mark.parametrize(
+    "change", [{"schema_version": "assessment-cycle/0.2"}, {"added_later": ["x"]}]
+)
+def test_a_manifest_this_reader_does_not_know_is_refused(
+    world: _World, change: dict[str, Any]
+) -> None:
+    signed = sign_cycle(world.q2(), world.signer)
+    statement = json.loads(base64.b64decode(signed["payload"]))
+    statement["predicate"].update(change)
+    newer = dsse_sign(statement, world.signer)
+    # Refused, not read without the part it does not know.
+    with pytest.raises(AssessmentCycleError, match="current cycle: invalid manifest"):
+        world.diff(world.q1(), world.q2(), current=newer)

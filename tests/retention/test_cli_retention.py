@@ -443,6 +443,19 @@ def test_status_human_output_and_disabled_binding(workspace: Path) -> None:
     assert "No enabled retention bindings" in empty.output
 
 
+def test_explain_does_not_report_an_expired_worm_lock(workspace: Path) -> None:
+    """A lock whose date has passed keeps nothing, so it is not shown as keeping the run."""
+    worm_db = workspace / ".novafabric" / "registries" / REGISTRY / "worm.db"
+    LocalWormAdapter(worm_db).put("cap-old", b"data", retention_days=-1)
+    args = ["retention", "explain", "cap-old", "--registry", REGISTRY]
+    result = runner.invoke(app, [*args, "--json"], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["worm_locked_until"] is None
+    human = runner.invoke(app, args, catch_exceptions=False)
+    assert human.exit_code == 0, human.output
+    assert "WORM locked until" not in human.output
+
+
 def test_explain_human_output_with_holds_and_expired_marker(workspace: Path) -> None:
     worm_db = workspace / ".novafabric" / "registries" / REGISTRY / "worm.db"
     LocalWormAdapter(worm_db).put("cap-old", b"data", retention_days=3650)

@@ -5,6 +5,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { gotoDashboard, mockApi, type RouteTable } from './fixtures/dashboard';
+import { expectStateColour, expectTokensUnread } from './fixtures/look';
 import { pageLevelOverflow } from './fixtures/overflow';
 
 const REASON = "scope 'read' required; this credential holds 'audit' and is limited to the workspace research-and-development";
@@ -130,6 +131,24 @@ for (const width of [1440, 390]) {
       expect(scrollWidth, offenders.join('\n')).toBeLessThanOrEqual(clientWidth);
       await expectAccessible(page);
       await page.screenshot({ path: info.outputPath(`audit-${name}-${width}.png`), animations: 'disabled' });
+    }
+  });
+}
+
+for (const colorScheme of ['dark', 'light'] as const) {
+  test(`refused, failed and empty reads take their colour from the state tokens and look as before, ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    const main = page.getByRole('main');
+    for (const [tab, routes, text, state, base] of [
+      ['risk', { '/api/governance/vocabularies': refused }, 'Refused: the vocabularies', '--color-state-denied', '--color-status-failure'],
+      ['runs', { '/api/runs/search': down }, 'Could not load the runs list', '--color-state-error', '--color-status-failure'],
+      ['audit', { '/api/audit': { body: { entries: [], count: 0, next_cursor: null } } }, /No audit entries/, '--color-state-empty', '--color-text-muted'],
+    ] as const) {
+      await page.unrouteAll();
+      await mockApi(page, routes);
+      await gotoDashboard(page, `tab=${tab}`);
+      await expectStateColour(main.getByText(text).first(), state, base);
+      await expectTokensUnread(page);
     }
   });
 }

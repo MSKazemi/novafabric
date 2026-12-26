@@ -1,0 +1,1 @@
+function e({total_active:e,binding_holds:t,binding_holds_unknown:n}){return e>0?e:t?.length===0&&n?.length===0?0:void 0}export{e as t};

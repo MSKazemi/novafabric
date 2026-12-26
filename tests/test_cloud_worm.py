@@ -423,7 +423,7 @@ def test_a_local_lock_without_a_date_refuses_instead_of_unlocking(
     monkeypatch.setattr(
         worm_state,
         "read_worm_entries",
-        lambda _path: [WormEntry(capsule_id="cap1", locked_until=None, size_bytes=0)],
+        lambda _path, **_: [WormEntry(capsule_id="cap1", locked_until=None, size_bytes=0)],
     )
     with pytest.raises(worm_state.WormStateUnavailableError, match="no retention date"):
         worm_state.read_worm_locks([], required=[tmp_path / "worm.db"])

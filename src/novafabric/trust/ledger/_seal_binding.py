@@ -75,4 +75,8 @@ def binding_failure(capsule_dir: Path, checkpoint: dict[str, Any]) -> str | None
         return f"checkpoint {SEAL_BINDING_KEY} is not a seal id"
     if named in carried_seal_ids(capsule_dir):
         return None
-    return f"checkpoint was written beside seal {named[:16]}…, which this capsule does not carry"
+    from novafabric.trust.novaseal._quoted import NOT_WELL_FORMED, SHA256_HEX  # noqa: PLC0415
+
+    # The id is from the file: only one of the expected form is quoted, even in part.
+    seal = f"{named[:16]}…" if SHA256_HEX.fullmatch(named) else NOT_WELL_FORMED
+    return f"checkpoint was written beside seal {seal}, which this capsule does not carry"

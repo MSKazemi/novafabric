@@ -102,10 +102,36 @@ const CONSOLE_READ_LABELS: Readonly<Record<string, string>> = {
   console_read_eval_score_config_show: 'Score config history',
   console_read_prompt_list: 'Prompt list',
   console_read_insights: 'Lineage graph report',
+  console_read_energy_verify: 'Energy receipt check',
+  console_read_ledger_verify: 'Ledger check',
+  console_read_kg_query: 'Knowledge graph: agent',
+  console_read_kg_audit: 'Knowledge graph audit',
+  console_read_retention_status: 'Retention status',
+  console_read_retention_plan: 'Retention preview',
+  console_read_retention_explain: 'Retention of one run',
+};
+
+/**
+ * The checks of uploaded files that `--console-read` mounts too. No screen sends a file
+ * to them yet, so no command form offers Run for one.
+ */
+const CONSOLE_UPLOAD_LABELS: Readonly<Record<string, string>> = {
+  console_read_a2a_card_verify: 'A2A card check',
+  console_read_assure_alarm_check: 'Regression alarm check',
+  console_read_assure_impact_report: 'Model change impact report',
+  console_read_assure_run_check: 'Assurance schedule check',
+  console_read_passport_verify: 'Agent passport check',
+  console_read_mcp_card_validate: 'MCP server card validation',
+  console_read_eval_dataset_version_verify: 'Dataset version chain check',
+  console_read_replay_equivalence_check: 'Replay equivalence check',
+  console_read_insurance_sla_verify: 'SLA breach check',
+  console_read_insurance_coverage_check: 'Coverage trigger check',
 };
 
 const forConsoleReads = (value: string): Record<string, string> =>
-  Object.fromEntries(Object.keys(CONSOLE_READ_LABELS).map((name) => [name, value]));
+  Object.fromEntries(
+    Object.keys({ ...CONSOLE_READ_LABELS, ...CONSOLE_UPLOAD_LABELS }).map((name) => [name, value]),
+  );
 
 /**
  * Capabilities this dashboard knows, with the words shown to people. Every key
@@ -141,6 +167,7 @@ export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   topology: 'Live topology',
   topology_live: '3D topology (TV-5)',
   ...CONSOLE_READ_LABELS,
+  ...CONSOLE_UPLOAD_LABELS,
 };
 
 /**

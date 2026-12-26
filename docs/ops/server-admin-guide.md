@@ -526,7 +526,10 @@ registry schema change with no ROADMAP target).
   `holds.jsonl` — the one hold store `nova hold` and `POST /api/holds` both write
   (`$NOVAFABRIC_HOME/registries/`), plus the pre-unification locations
   `<capsule-dir>/../registries/` and `./.novafabric/registries/` — refuses deletion (409 `legal_hold_active` / per-item
-  `held`) and there is **no force override**. Honest limit: holds are
+  `held`) and there is **no force override**. A
+  [retention binding with `legal_hold: true`](../cli-reference.md#binding-legal-hold) (experimental)
+  refuses the same way for the capsules it matches. `nova hold list` and `GET /api/holds` list such
+  bindings apart from the registry holds (experimental); the Holds tab does not show them yet. Honest limit: registry holds are
   registry-global today — one active hold freezes the whole delete
   surface. When `nova serve` is given a store that is a link, it reads the locations beside the
   link and beside its target. In `nova serve` and `nova server`, a location that the server saw,

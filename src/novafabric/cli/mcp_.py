@@ -313,6 +313,7 @@ def card_validate(
         str,
         typer.Argument(help="Path to a Server Card JSON file, or an http(s) URL."),
     ],
+    json_out: Annotated[bool, typer.Option("--json", help="Emit the result as JSON.")] = False,
 ) -> None:
     """Validate a Server Card against SEP-1649 (NF-039 R8).
 
@@ -331,6 +332,7 @@ def card_validate(
 
     from novafabric.mcp.servercard import (
         ServerCardValidationError,
+        server_card_check,
         validate_server_card,
     )
 
@@ -353,6 +355,13 @@ def card_validate(
         except (OSError, ValueError) as exc:
             typer.echo(f"Error: could not read {target}: {exc}", err=True)
             raise typer.Exit(code=2) from exc
+
+    if json_out:
+        record = server_card_check(document)
+        typer.echo(_json.dumps(record, indent=2))
+        if not record["valid"]:
+            raise typer.Exit(code=1)
+        return
 
     try:
         card = validate_server_card(document)

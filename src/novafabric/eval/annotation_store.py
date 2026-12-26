@@ -55,6 +55,7 @@ from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_member,
 )
+from novafabric._command_line import gap, nova_command
 from novafabric._lines import split_lines
 from novafabric._paths import promote_signers_path
 from novafabric.capture.key_notice import Warn, credential_warning, log_warning
@@ -233,9 +234,17 @@ def create_queue(
     )
     for criterion in queue.criteria:
         if find_config_for_score(criterion, db_path=db_path) is None:
+            register = nova_command(
+                "nova eval score config add",
+                options=[
+                    ("--name", criterion),
+                    ("--value-type", gap("type")),
+                    ("--description", gap("text")),
+                ],
+            )
             raise CriteriaError(
                 f"criterion {criterion!r} has no registered score config — register it "
-                f"first with 'nova eval score config add --name {criterion} ...' (ADR-0117)"
+                f"first with `{register}` (ADR-0117)"
             )
     conn = get_connection(db_path)
     try:
@@ -1032,9 +1041,10 @@ def confirm_item(
             # could confirm their own work under a second name.
             private_key, key_fp = ensure_keypair(checker, create=False)
         except KeyNotFoundError:
+            keygen = nova_command("nova promote keygen", options=[("--identity", checker)])
             raise SeparationOfDutiesError(
                 f"checker {checker!r} has no signing key — it was never created. "
-                f"Create it first (`nova promote keygen --identity {checker}`); a "
+                f"Create it first (`{keygen}`); a "
                 "confirmation never mints one (ADR-0118 D4)"
             ) from None
         maker_fp = (item.extensions or {}).get(_EXT_MAKER_FP)

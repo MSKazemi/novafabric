@@ -138,3 +138,39 @@ describe('the record of a saved view', () => {
     expect(screen.queryByRole('button', { name: 'Show view mine' })).toBeNull();
   });
 });
+
+describe('a view whose id is withheld for this credential', () => {
+  const WITHHELD = {
+    ...ERRS, view_id: 'view-withheld-0123456789abcdef', name: '[MASKED:email]',
+    cli_equivalent: '[REDACTED]',
+  };
+
+  beforeEach(() => {
+    listSavedViews.mockResolvedValue({ views_dir: '/v', views: [WITHHELD], warnings: [] });
+  });
+
+  it('offers no command with the stand-in id, and says where the stored one is', async () => {
+    render(<RunsSavedViewsBar current={current} onApply={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show view [MASKED:email]' }));
+
+    const record = screen.getByRole('region', { name: 'Saved view [MASKED:email]' });
+    expect(within(record).queryByTestId('saved-view-command')).toBeNull();
+    expect(within(record).queryByRole('button', { name: /Copy command/ })).toBeNull();
+    expect(record.textContent).toContain('nova view list');
+    for (const control of within(screen.getByTestId('server-view')).getAllByRole('button')) {
+      expect(control.getAttribute('title')).not.toMatch(/nova view|view-withheld/);
+    }
+  });
+
+  it('reads the list again when the server no longer knows the id', async () => {
+    deleteView.mockRejectedValue(Object.assign(new Error('no saved view has this id'), { status: 404 }));
+    render(<RunsSavedViewsBar current={current} onApply={() => {}} />);
+    const remove = await screen.findByRole('button', { name: 'Delete view [MASKED:email]' });
+    const calls = listSavedViews.mock.calls.length;
+
+    fireEvent.click(remove);
+
+    await waitFor(() => expect(listSavedViews.mock.calls.length).toBe(calls + 1));
+    expect(screen.getByRole('alert').textContent).toContain('no saved view has this id');
+  });
+});

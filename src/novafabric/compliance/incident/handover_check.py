@@ -22,7 +22,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from novafabric._oneline import visible
+from novafabric.compliance.incident.approval_record import ApprovalRecordError, read_approval
 from novafabric.compliance.incident.handover import (
+    APPROVALS_DO_NOT_PROVE,
     BUNDLE_SIGNER,
     CAUSE_DOES_NOT_PROVE,
     DOES_NOT_PROVE,
@@ -52,6 +54,7 @@ class FileStatus(str, Enum):
     NOT_NAMED = "not named"
     LINK = "link"
     UNREADABLE = "unreadable"
+    INVALID = "invalid"
 
 
 @dataclass(frozen=True)
@@ -170,6 +173,70 @@ def check_files(statement: dict[str, Any], paths: Sequence[Path]) -> list[FileRe
     return [results[i] for i in range(len(read))] + missing
 
 
+#: What an approval file says for itself, compared with what the handover says of it.
+_APPROVAL_FACTS = ("decision", "signed_at", "proposal_sha256", "approver_fingerprint")
+#: Link kinds a reader could take for somebody's signature.
+_UNSIGNED_KINDS = ("approval", "decision")
+
+
+def link_limit(kind: object) -> str:
+    """What to add to a link of this kind: nothing shows that an approver signed it."""
+    return "; no approver signed this link" if kind in _UNSIGNED_KINDS else ""
+
+
+def check_approvals(statement: dict[str, Any], paths: Sequence[Path]) -> list[FileResult]:
+    """Compare *paths* with the approvals the handover names and verify each signature.
+
+    The signature is checked here, under the recipient's own promotion trust root, so a
+    pass does not rest on the handover signer's word.
+
+    Raises:
+        HandoverError: the handover's list of approvals cannot be read.
+    """
+    entries = [
+        _mapping(e) for e in _items(_mapping(statement.get("predicate")).get("approvals"))
+    ]
+    named = {
+        "subject": [
+            {"name": e.get("name"), "digest": {"sha256": e.get("sha256")}} for e in entries
+        ]
+    }
+    results = check_files(named, paths)
+    for i, path in enumerate(paths):
+        if results[i].status is FileStatus.NOT_NAMED:
+            results[i] = FileResult(
+                results[i].name, FileStatus.NOT_NAMED, "not an approval this handover names"
+            )
+        elif results[i].ok:
+            results[i] = _check_approval(path, entries)
+    return results
+
+
+def _check_approval(path: Path, entries: Sequence[dict[str, Any]]) -> FileResult:
+    try:
+        record = read_approval(path)
+    except ApprovalRecordError as exc:
+        return FileResult(path.name, FileStatus.INVALID, visible(str(exc)))
+    told = [e for e in entries if e.get("sha256") == record.sha256]
+    if not told:  # the file changed while it was read
+        return FileResult(path.name, FileStatus.CHANGED, "its content is not what was named")
+    wrong = sorted(
+        {key for e in told for key in _APPROVAL_FACTS if e.get(key) != getattr(record, key)}
+    )
+    if wrong:
+        return FileResult(
+            path.name,
+            FileStatus.CHANGED,
+            f"the handover says something else of its {', '.join(wrong)}",
+        )
+    checked = (
+        "signature valid; the certificate chains to your promote trust root"
+        if record.signer_trust == "anchored"
+        else "signature matches the certificate in the file; nothing checked who holds that key"
+    )
+    return FileResult(path.name, FileStatus.MATCH, checked)
+
+
 # ── The report ────────────────────────────────────────────────────────────
 
 _WHO = {OPERATOR: "the operator", BUNDLE_SIGNER: "the bundle's signer"}
@@ -184,8 +251,9 @@ _INCIDENT_FIELDS = (
 _KNOWN = frozenset({
     "created_at", "incident", "bundles", "runs_without_evidence",
     "runs_with_unanchored_evidence", "cause", "text_sources", "does_not_prove", "links",
-    "stated_cause",
+    "stated_cause", "approvals",
 })  # fmt: skip
+_KNOWN_APPROVAL = frozenset({*_APPROVAL_FACTS, "name", "sha256", "signer_trust"})
 _KNOWN_CAUSE = frozenset({"text", "basis", "evidence", "source"})
 _KNOWN_INCIDENT = frozenset({key for key, _ in _INCIDENT_FIELDS} | {"run_ids", "source"})
 _KNOWN_BUNDLE = frozenset({
@@ -258,11 +326,12 @@ def render_report(
     signer: Ed25519PublicKey,
     expected_key_id: bool,
     files: Sequence[FileResult] | None,
+    approvals: Sequence[FileResult] | None = None,
 ) -> str:
     """The handover as plain text: what is stated and by whom, what was checked, the limits.
 
-    *files* is ``None`` when no bundle was given. *expected_key_id* says that the key's id
-    was compared with one the reader got elsewhere.
+    *files* is ``None`` when no bundle was given, and *approvals* when no approval file was.
+    *expected_key_id* says that the key's id was compared with one the reader got elsewhere.
     """
     # A bundle's signer is recorded by another hash of the same key (DER, not PEM), so one
     # key would read as two signers without this line.
@@ -290,6 +359,7 @@ def render_report(
         out.append(
             f"  Link, {_said(link.get('kind'))}: {_said(link.get('ref'))} "
             f"(claim of {who(link.get('source'))}; the target was not opened)"
+            f"{link_limit(link.get('kind'))}"
         )
     out += ["", "CAUSE", *(f"  {line}" for line in cause_lines(statement)), ""]
 
@@ -308,6 +378,18 @@ def render_report(
             for note in _items(entry.get("seal_notes"))
         ]
     out.append(f"  Linked runs with no bundle: {_joined(predicate.get('runs_without_evidence'))}")
+    told = [_mapping(e) for e in _items(predicate.get("approvals"))]
+    if told:
+        out += ["", "APPROVALS, AS THE HANDOVER'S SIGNER STATES THEM"]
+    for entry in told:
+        out += [
+            f"  {_said(entry.get('name'))} (name given by {who(sources.get('approvals.name'))})",
+            f"    Decision: {_said(entry.get('decision'))}, "
+            f"signed {_said(entry.get('signed_at'))} by the approver's own clock",
+            f"    Approver key: {_said(entry.get('approver_fingerprint'))}",
+            f"    The handover's signer says this key was: {_said(entry.get('signer_trust'))}",
+            f"    Proposal it approves: sha256 {_said(entry.get('proposal_sha256'))}",
+        ]
     unknown = sorted(set(predicate) - _KNOWN)
     unknown += sorted(f"incident.{k}" for k in set(incident) - _KNOWN_INCIDENT)
     unknown += sorted(
@@ -318,6 +400,7 @@ def render_report(
         for entry in _items(predicate.get("bundles"))
         for k in set(_mapping(entry)) - _KNOWN_BUNDLE
     })
+    unknown += sorted({f"approvals.{k}" for e in told for k in set(e) - _KNOWN_APPROVAL})
     if unknown:
         out.append(f"  Fields this version does not know, not shown: {_joined(unknown)}")
 
@@ -340,10 +423,26 @@ def render_report(
         )
         out.append("  What is inside a bundle: NOT CHECKED, run `nova verify` on each file")
 
+    if approvals is None:
+        if told:
+            out.append("  Approval signatures: NOT CHECKED, no --approval was given")
+    else:
+        out += [
+            f"  Approval file {f.status.value.upper()}: {visible(f.name)}: {f.detail}"
+            for f in approvals
+        ]
+        out.append(
+            "  Approval files: the ones the signer named, each signature checked here"
+            if all(f.ok for f in approvals)
+            else "  Approval files: FAILED, see above"
+        )
+
     # Ours, whatever the statement says: its signer could have left them out.
     limits = [*DOES_NOT_PROVE, *([LINKS_DO_NOT_PROVE] if predicate.get("links") else [])]
     if "stated_cause" in predicate:
         limits[0] = CAUSE_DOES_NOT_PROVE
+    if told:
+        limits.append(APPROVALS_DO_NOT_PROVE)
     out += ["", "THIS DOES NOT PROVE", *(f"  - {limit}" for limit in limits)]
     out += [
         f"  - (added by the handover's signer) {_said(limit)}"

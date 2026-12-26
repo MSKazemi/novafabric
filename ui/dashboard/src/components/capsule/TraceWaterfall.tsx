@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { clsx } from 'clsx';
 import {
   type RawSpan,
-  spanStatusOk,
+  spanOutcome,
   buildSpanAgentMap,
   agentTextColor,
   buildAgentColors,
@@ -319,7 +319,7 @@ function SpanRow({
   const hasChildren = node.children.length > 0;
   // A call row with an event takes the Events view's outcome: a call with no
   // recorded status is unknown, not an error.
-  const outcome = node.event?.outcome ?? node.outcome ?? (spanStatusOk(node.status) ? 'ok' : 'failed');
+  const outcome = node.event?.outcome ?? node.outcome ?? spanOutcome(node.status);
   const ok = outcome !== 'failed';
   const unknown = outcome === 'unknown';
   const selectable = !!(sync && node.event);

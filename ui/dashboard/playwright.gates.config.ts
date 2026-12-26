@@ -34,6 +34,8 @@ export default defineConfig({
     'dashboard-reflow.spec.ts',
     // A refused, failed or stale read says so in the same words in every view (axe, 390 and 1440 px).
     'dashboard-failed-reads.spec.ts',
+    // Holds tab: a retention binding's hold, and an unreadable policy, are never "no holds".
+    'dashboard-holds-bindings.spec.ts',
     // #813: WCAG 2.2 target size on the Runs view.
     'dashboard-target-size.spec.ts',
     'dashboard-runs.spec.ts',
@@ -43,6 +45,8 @@ export default defineConfig({
     // diff. error-boundary.spec.ts opens no page: it checks the per-view
     // ErrorBoundary's fallback contract in Node and is the only test of it.
     'dashboard-sidebar.spec.ts',
+    // The experimental five-area layout behind its switch: links, focus, both themes at four widths.
+    'dashboard-layout.spec.ts',
     'dashboard-onboarding.spec.ts',
     'dashboard-triage.spec.ts',
     'dashboard-trust-checks.spec.ts',
@@ -122,6 +126,11 @@ export default defineConfig({
     // Evidence → Records of a run → Frontier safety: the kind and the three filters with the
     // keyboard only, one bounded read and no write, a refused read, 1440 and 390 px.
     'dashboard-run-records.spec.ts',
+    // Evidence → Evidence of a run: palette to answer with the keyboard only and no write, the
+    // actions and time of that task, axe and no sideways scroll at 1440 and 390 px in both themes.
+    'dashboard-run-evidence.spec.ts',
+    // The retention preview by keyboard, and a server without it (axe, 390 and 1440 px, both themes).
+    'dashboard-retention.spec.ts',
     // The consent check by keyboard, and a server without it (axe, 390 and 1440 px, both themes).
     'dashboard-consent-check.spec.ts',
     // The Admin tab's writes, keyboard only: the dialog comes first, leaving it sends nothing and
@@ -130,6 +139,12 @@ export default defineConfig({
     // The command palette finds every `nova` command, keyboard only: a screen, a form, or why it
     // is CLI only; its list loads with the palette. axe in both themes at 1440 and 390 px.
     'dashboard-palette-commands.spec.ts',
+    // The Eval screen: a run's scores and the check of a card with the keyboard only, what is
+    // sent, no sideways scroll and axe at 1440 and 390 px in both themes.
+    'dashboard-eval.spec.ts',
+    // Runs → Sessions: palette to the run of a session's first failure and back with the keyboard
+    // only, the actions and time of that task, no write, axe at 1440 and 390 px in both themes.
+    'dashboard-sessions.spec.ts',
     // The component gallery of the dev server is in no built page and in no file that ships.
     'component-gallery-not-built.spec.ts',
     // No view of the console loads WebGL or Three.js code; only the topology page does.

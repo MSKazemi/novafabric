@@ -410,25 +410,37 @@ def load_receipts(capsule_dir: Path) -> list[EnergyReceipt]:
     return [EnergyReceipt.model_validate(record) for record in _iter_jsonl(path)]
 
 
-def load_receipts_strict(capsule_dir: Path) -> list[EnergyReceipt]:
+class ReceiptLineError(ValueError):
+    """A line of ``energy-receipts.jsonl`` that is not a receipt."""
+
+    def __init__(self, line: int, why: str) -> None:
+        super().__init__(f"line {line}: {why}")
+        self.line = line
+
+
+def load_receipts_strict(
+    capsule_dir: Path, *, check: Callable[[], None] = lambda: None
+) -> list[EnergyReceipt]:
     """Every receipt in the file, or an error: no line is ever left out.
 
     :func:`load_receipts` skips a line that is not a JSON object, which a check,
     a listing or a rewrite of the file must not do. Such a line raises
-    ``ValueError`` naming its number; bytes that are not UTF-8 raise
-    :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`.
+    :class:`ReceiptLineError` naming its number; bytes that are not UTF-8 raise
+    :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`. *check* is called before
+    each line, so that a caller with a time limit can stop.
     """
     text = read_required_capsule_member(
         capsule_dir / RECEIPTS_FILE, operation="energy attribution", errors="strict"
     )
     receipts: list[EnergyReceipt] = []
     for number, line in enumerate(split_lines(text or ""), start=1):
+        check()
         if not line.strip():
             continue
         try:
             receipts.append(EnergyReceipt.model_validate(json.loads(line)))
         except ValueError as exc:
-            raise ValueError(f"line {number}: {exc}") from exc
+            raise ReceiptLineError(number, str(exc)) from exc
     return receipts
 
 

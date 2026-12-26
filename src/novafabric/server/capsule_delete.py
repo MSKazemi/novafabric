@@ -438,6 +438,58 @@ def prohibiting_policies(capsule_dir: Path) -> list[str]:
     )
 
 
+def policy_entries(extra_roots: Iterable[Path]) -> Iterator[tuple[str, Path, str | None]]:
+    """``(registry, path, problem)`` of every ``retention-policy.yaml`` of every registry.
+
+    *problem* is None for a policy entry that is there to be read. Else it says why *path*
+    cannot be looked into, and *registry* is ``*`` when that may hide any registry. Read
+    from every registry directory in the locations holds and ``worm.db`` are read from
+    (:func:`novafabric.retention.holds.hold_roots` plus *extra_roots*), so what refuses a
+    deletion and what lists the holds look at the same files.
+    """
+    from novafabric.retention.holds import (
+        RETENTION_POLICY_FILENAME,
+        UNRESOLVED_LINK_REASON,
+        RegistryStateUnreadableError,
+        entry_present,
+        hold_roots,
+        link_does_not_resolve,
+        location_problem,
+        refuse_lost_location,
+    )
+
+    for root in hold_roots(extra_roots):
+        # A location behind a link to unmounted storage is unreadable, not absent.
+        problem = location_problem(root)
+        if problem is not None:
+            yield "*", *problem
+            continue
+        try:
+            names = sorted(os.listdir(root))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            yield "*", root, f"cannot be listed: {exc.strerror or exc}"
+            continue
+        for name in names:
+            if link_does_not_resolve(root / name):
+                yield name, root / name, UNRESOLVED_LINK_REASON
+                continue
+            path = root / name / RETENTION_POLICY_FILENAME
+            try:
+                # A non-directory registry entry yields NotADirectoryError, i.e. "absent".
+                if not entry_present(path):
+                    continue
+            except RegistryStateUnreadableError as exc:
+                yield name, path, exc.reason
+                continue
+            yield name, path, None
+    try:
+        refuse_lost_location(extra_roots)
+    except RegistryStateUnreadableError as exc:
+        yield "*", exc.path, exc.reason
+
+
 def registry_policies(
     capsule_dir: Path, *, locations: HoldLocations | None = None
 ) -> list[tuple[Path, RetentionPolicy]]:
@@ -460,16 +512,6 @@ def registry_policies(
     import yaml
     from pydantic import ValidationError
 
-    from novafabric.retention.holds import (
-        RETENTION_POLICY_FILENAME,
-        UNRESOLVED_LINK_REASON,
-        RegistryStateUnreadableError,
-        entry_present,
-        hold_roots,
-        link_does_not_resolve,
-        location_problem,
-        refuse_lost_location,
-    )
     from novafabric.storage._retention import RetentionPolicy
 
     def _unavailable(path: Path, reason: str) -> DeleteBlockedError:
@@ -480,42 +522,15 @@ def registry_policies(
         )
 
     found: list[tuple[Path, RetentionPolicy]] = []
-    extra_roots = _hold_roots(capsule_dir, locations)
-    for root in hold_roots(extra_roots):
-        # A location behind a link to unmounted storage is unreadable, not absent.
-        problem = location_problem(root)
+    for _, path, problem in policy_entries(_hold_roots(capsule_dir, locations)):
         if problem is not None:
-            raise _unavailable(*problem)
+            raise _unavailable(path, problem)
         try:
-            names = sorted(os.listdir(root))
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError as exc:
-            raise _unavailable(root, f"cannot be listed: {exc.strerror or exc}") from exc
-        for name in names:
-            if link_does_not_resolve(root / name):
-                raise _unavailable(root / name, UNRESOLVED_LINK_REASON)
-            path = root / name / RETENTION_POLICY_FILENAME
-            try:
-                # A non-directory registry entry yields NotADirectoryError, i.e. "absent".
-                if not entry_present(path):
-                    continue
-            except RegistryStateUnreadableError as exc:
-                raise _unavailable(path, exc.reason) from exc
-            try:
-                policy = RetentionPolicy.from_yaml(path)
-            # RecursionError: a deeply nested YAML document; it must refuse (409), not 500.
-            except (
-                OSError, ValueError, ValidationError, yaml.YAMLError, RecursionError
-            ) as exc:
-                raise _unavailable(
-                    path, f"is unreadable or invalid: {type(exc).__name__}"
-                ) from exc
-            found.append((path, policy))
-    try:
-        refuse_lost_location(extra_roots)
-    except RegistryStateUnreadableError as exc:
-        raise _unavailable(exc.path, exc.reason) from exc
+            policy = RetentionPolicy.from_yaml(path)
+        # RecursionError: a deeply nested YAML document; it must refuse (409), not 500.
+        except (OSError, ValueError, ValidationError, yaml.YAMLError, RecursionError) as exc:
+            raise _unavailable(path, f"is unreadable or invalid: {type(exc).__name__}") from exc
+        found.append((path, policy))
     return found
 
 
@@ -1107,6 +1122,47 @@ def _move_to_tombstone(capsule_dir: Path, run_id: str) -> tuple[Path, int]:
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+def _require_moved(
+    capsule_dir: Path, run_id: str, tomb: Path, lock_fd: int, identity: tuple[int, int]
+) -> None:
+    """Undo step 1 unless what it moved is the directory with *identity*.
+
+    Asked of the moved entry, so nothing can take its place between the look and the move.
+
+    Raises:
+        DeleteFailedError: ``run_changed``, or ``delete_inconsistent`` when the move
+            cannot be undone. *lock_fd* is closed.
+    """
+    found = os.lstat(tomb)
+    if (found.st_dev, found.st_ino) == identity:
+        return
+    src = capsule_dir / run_id
+    try:
+        try:
+            os.rename(tomb, src)
+        except OSError as exc:
+            with suppress(OSError):
+                os.rename(tomb, tomb.with_name(tomb.name + INCONSISTENT_SUFFIX))
+            raise DeleteFailedError(
+                f"'{run_id}' changed while it was deleted and could not be put back "
+                f"from {tomb} ({exc}); restore it by renaming it back to '{src}'",
+                code="delete_inconsistent",
+                details={"stage": "rollback", "tombstone": str(tomb)},
+            ) from exc
+        with suppress(OSError):
+            _unfinished_marker(tomb).unlink(missing_ok=True)
+            fsync_dir(capsule_dir)
+            fsync_dir(tomb.parent)
+    finally:
+        os.close(lock_fd)
+        _drop_empty_in_store(capsule_dir, tomb.parent)
+    raise DeleteFailedError(
+        f"capsule '{run_id}' was not deleted: its directory changed after it was checked",
+        code="run_changed",
+        details={"stage": "tombstone"},
+    )
+
+
 def execute_delete(
     capsule_dir: Path,
     run_id: str,
@@ -1120,6 +1176,7 @@ def execute_delete(
     reap: bool = True,
     known: RunIdDirs | None = None,
     audit_path: Path | None = None,
+    identity: tuple[int, int] | None = None,
 ) -> DeleteOutcome:
     """Remove the capsule and both derived indexes, in a recoverable order.
 
@@ -1170,6 +1227,9 @@ def execute_delete(
     refuses the delete before step 1 (``delete_failed``): the entry comes after the
     bytes are gone, too late to refuse.
 
+    *identity* (``(st_dev, st_ino)``) is the directory the caller checked: when what
+    step 1 moved is anything else, it is put back and nothing is deleted (``run_changed``).
+
     *reap* ``False`` skips :func:`reap_tombstones`: a caller without an index
     connection cannot tell an orphan from the only copy of a still indexed run.
 
@@ -1197,7 +1257,8 @@ def execute_delete(
         )
     with _room_for_entry(run_id, audit_path):
         return _delete_in_order(
-            capsule_dir, run_id, conn, store, tenant_id, actor, audit_log, drop_rows, known
+            capsule_dir, run_id, conn, store, tenant_id, actor, audit_log, drop_rows, known,
+            identity,
         )
 
 
@@ -1232,11 +1293,14 @@ def _delete_in_order(
     audit_log: AuditLog | None,
     drop_rows: Callable[[], None] | None,
     known: RunIdDirs | None,
+    identity: tuple[int, int] | None,
 ) -> DeleteOutcome:
     """Steps 1 to 4 of :func:`execute_delete`."""
     src = capsule_dir / run_id
     score_keys = keys_removed_with(src)  # read from the seal while it is still there
     tomb, lock_fd = _move_to_tombstone(capsule_dir, run_id)
+    if identity is not None:
+        _require_moved(capsule_dir, run_id, tomb, lock_fd, identity)
     tomb_dir = tomb.parent
     marker = _unfinished_marker(tomb)
 

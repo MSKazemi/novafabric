@@ -36,18 +36,18 @@ On such a server the Commands tab can run those commands, also the ones marked
 
 | Family | Commands | Panel | Builder only | CLI only | Works today |
 |---|---:|---:|---:|---:|---:|
-| [Capture & replay](#capture--replay) | 27 | 7 | 15 | 5 | 2 |
+| [Capture & replay](#capture--replay) | 27 | 9 | 13 | 5 | 2 |
 | [Inspect & compare](#inspect--compare) | 28 | 14 | 14 | 0 | 1 |
 | [Lineage & provenance](#lineage--provenance) | 46 | 28 | 17 | 1 | 4 |
 | [Trust & evidence](#trust--evidence) | 43 | 19 | 21 | 3 | 3 |
-| [Evaluation & assurance](#evaluation--assurance) | 59 | 7 | 52 | 0 | 2 |
+| [Evaluation & assurance](#evaluation--assurance) | 59 | 13 | 46 | 0 | 2 |
 | [Registry & promotion](#registry--promotion) | 35 | 16 | 19 | 0 | 12 |
 | [Compliance & governance](#compliance--governance) | 50 | 40 | 10 | 0 | 0 |
 | [Sector & agent evidence](#sector--agent-evidence) | 32 | 15 | 17 | 0 | 0 |
-| [Data governance & retention](#data-governance--retention) | 30 | 13 | 17 | 0 | 0 |
+| [Data governance & retention](#data-governance--retention) | 33 | 16 | 17 | 0 | 0 |
 | [Server & operations](#server--operations) | 40 | 12 | 15 | 13 | 0 |
 | [Setup & diagnostics](#setup--diagnostics) | 5 | 3 | 0 | 2 | 0 |
-| **All** | 395 | 174 | 197 | 24 | 24 |
+| **All** | 398 | 185 | 189 | 24 | 24 |
 
 ## Capture & replay
 
@@ -57,11 +57,11 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova session add` | Append a capsule as the next ordered member (auto-assigns sequence). | experimental | builder only | — | — |
 | `nova session export` | Write a session plus all its member capsules as one verifiable ZIP. | experimental | builder only | — | — |
 | `nova session import` | Verify a session bundle, then add it to the local sessions root. | experimental | builder only | — | — |
-| `nova session list` | List known sessions (kind, member count, created time), newest first. | experimental | builder only | — | — |
+| `nova session list` | List known sessions (kind, member count, created time), newest first. | experimental | panel (`runs` tab), **limited** | — | — |
 | `nova session new` | Create an empty session manifest and print the new session_id. | experimental | builder only | — | — |
 | `nova session reindex` | (Re)build the local SQLite session index from the session manifests. | experimental | builder only | — | — |
 | `nova session replay` | Replay every turn of a session, in sequence order. | experimental | builder only | — | — |
-| `nova session show` | Show the ordered turns of a session, with aggregate stats. | experimental | builder only | — | — |
+| `nova session show` | Show the ordered turns of a session, with aggregate stats. | experimental | panel (`runs` tab), **limited** | — | — |
 | `nova session verify-bundle` | Verify a session bundle offline: every digest, member, and path. | experimental | builder only | — | — |
 | `nova new-run-id` | Print a fresh run ID for NOVAFABRIC_GLOBAL_RUN_ID. | experimental | panel (`admin` tab) | `GET /api/admin/new-run-id` | — |
 | `nova run lineage` | Show lineage edges for a distributed run, with optional edge-type filtering. | experimental | panel (`runs` tab) | `GET /api/runs/{run_id}/run-lineage` | — |
@@ -80,6 +80,10 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova replay` | Re-run a captured run against recorded or mocked LLM responses. | works today | panel (`runs` tab), **limited** | `POST /api/runs/{run_id}/replay/dry-run`<br>`POST /api/runs/{run_id}/replay/exact`<br>`POST /api/runs/{run_id}/replay/forensic`<br>`POST /api/runs/{run_id}/replay/semantic` | `novafabric.replay.ReplayEngine.run` |
 | `nova replay-equivalence check` | Emit the behavioral-equivalence verdict for two trajectories. | experimental | builder only | — | — |
 | `nova replay-equivalence regime` | Report whether a run was in a regime where a replay could match. | experimental | builder only | — | — |
+
+**Limited:** `nova session list` — The Runs tab (Sessions) runs this command only on a server started with --console-read (experimental).
+
+**Limited:** `nova session show` — The Runs tab (Sessions) runs this command only on a server started with --console-read (experimental). It does not follow a capsule location that the session records; the command does.
 
 **Limited:** `nova replay` — The Runs tab runs the checks that execute nothing (forensic, dry run, exact, semantic). The `mocked` and `intervention` modes, which re-run the workload, are command line only.
 
@@ -246,9 +250,9 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova eval agent` | Run the legacy asset-based evaluation suite (v0.1 interface). | experimental | panel (`registry` tab) | `POST /api/assets/{asset_id}/eval`<br>`POST /api/assets/{name}/{version}/eval` | — |
 | `nova eval card new` | Create a new (unsigned) eval card. | experimental | builder only | — | — |
 | `nova eval card register` | Register a signed card into the eval-card registry. | experimental | builder only | — | — |
-| `nova eval card show` | Print a registered card and its digest. | experimental | builder only | — | — |
+| `nova eval card show` | Print a registered card and its digest. | experimental | panel (`eval` tab), **limited** | — | — |
 | `nova eval card sign` | Sign a card with the local Ed25519 keyring and print its digest. | experimental | builder only | — | — |
-| `nova eval card verify` | Verify a registered card's signature and calibration (non-zero on failure). | experimental | builder only | — | — |
+| `nova eval card verify` | Verify a registered card's signature and calibration (non-zero on failure). | experimental | panel (`eval` tab), **limited** | — | — |
 | `nova eval compare` | Compare two EvalResult JSON files and report regressions. | experimental | panel (`eval` tab) | `POST /api/eval/compare` | — |
 | `nova eval contamination-check` | Flag a capsule run against a contaminated or superseded benchmark. | experimental | builder only | — | — |
 | `nova eval cost` | Render a self-reported eval-cost / compute disclosure. | experimental | builder only | — | — |
@@ -262,10 +266,10 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova eval run` | Run a standard evaluation suite against a capsule directory. | works today | panel (`eval` tab) | `POST /api/eval/run` | — |
 | `nova eval score add` | Append an evidence-grade Score to a scores.jsonl file. | experimental | builder only | — | — |
 | `nova eval score config add` | Register a score configuration (immutable; a changed body bumps the version). | experimental | builder only | — | — |
-| `nova eval score config get` | Resolve one config and print it as canonical JSON. | experimental | builder only | — | — |
-| `nova eval score config list` | List score configurations (latest version per name by default). | experimental | builder only | — | — |
-| `nova eval score config show` | Human-readable view of a config: shape, digest, and version history. | experimental | builder only | — | — |
-| `nova eval score list` | List Scores in a scores.jsonl file (or a capsule's score log). | experimental | builder only | — | — |
+| `nova eval score config get` | Resolve one config and print it as canonical JSON. | experimental | panel (`eval` tab), **limited** | — | — |
+| `nova eval score config list` | List score configurations (latest version per name by default). | experimental | panel (`eval` tab), **limited** | — | — |
+| `nova eval score config show` | Human-readable view of a config: shape, digest, and version history. | experimental | panel (`eval` tab), **limited** | — | — |
+| `nova eval score list` | List Scores in a scores.jsonl file (or a capsule's score log). | experimental | panel (`eval` tab), **limited** | — | — |
 | `nova eval suite-chain verify` | Walk suite -> tasks -> scorers; flag a missing or altered scorer or task. | experimental | builder only | — | — |
 | `nova experiment compare` | Compare two experiments; exit 3 on a regression. | experimental | builder only | — | — |
 | `nova experiment list` | List stored experiments (oldest first). | experimental | builder only | — | — |
@@ -302,6 +306,12 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova safety-case build` | Compile a safety case from a capsule against a CAE template. | experimental | panel (`spine` tab) | `GET /api/runs/{run_id}/safety-case` | — |
 | `nova safety-case export` | Render a safety case as JSON, Markdown, an EU AI Act Annex IV section, or a NIST AI RMF report. | experimental | builder only | — | — |
 | `nova safety-case verify` | Re-verify a safety case against its capsule: artifacts, case_hash, I1, subject. | experimental | builder only | — | — |
+
+**Limited:** `nova eval card show`, `nova eval score config get`, `nova eval score config list`, `nova eval score config show` — The Eval tab runs this command only on a server started with --console-read (experimental).
+
+**Limited:** `nova eval card verify` — The Eval tab runs this command only on a server started with --console-read (experimental). It checks a signature only against a public key you paste; the command can also use a key of this machine.
+
+**Limited:** `nova eval score list` — The Eval tab runs this command only on a server started with --console-read (experimental). It reads a run by its id, not a scores file.
 
 ## Registry & promotion
 
@@ -466,9 +476,9 @@ On such a server the Commands tab can run those commands, also the ones marked
 | Command | What it does | Maturity | Dashboard | HTTP route | Python |
 |---|---|---|---|---|---|
 | `nova retention apply` | Apply due retention actions; every decision is appended to the audit log. | experimental | builder only | — | — |
-| `nova retention explain` | Read-only: which bindings match this capsule, its due date, and its hold state. | experimental | builder only | — | — |
-| `nova retention plan` | Dry-run: list what WOULD be affected by the retention bindings. | experimental | builder only | — | — |
-| `nova retention status` | Read-only: per binding, how many items are due, held, and the next due date. | experimental | builder only | — | — |
+| `nova retention explain` | Read-only: which bindings match this capsule, its due date, and its hold state. | experimental | panel (`storage` tab), **limited** | — | — |
+| `nova retention plan` | Dry-run: list what WOULD be affected by the retention bindings. | experimental | panel (`storage` tab), **limited** | — | — |
+| `nova retention status` | Read-only: per binding, how many items are due, held, and the next due date. | experimental | panel (`storage` tab), **limited** | — | — |
 | `nova hold create` | Place a legal hold on a registry to prevent capsule deletion. | experimental | panel (`holds` tab) | `POST /api/holds` | — |
 | `nova hold list` | List all active legal holds for a registry. | experimental | panel (`holds` tab) | `GET /api/holds` | — |
 | `nova hold release` | Release a legal hold, allowing capsule deletions to resume. | experimental | panel (`holds` tab) | `POST /api/holds/{hold_id}/release` | — |
@@ -483,6 +493,9 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova migrate-format` | Record a format-migration hop in a preservation facet. | experimental | builder only | — | — |
 | `nova erasure request` | NOT IMPLEMENTED — use `nova pii erase <subject_id>`. | planned | panel (`compliance` tab), **limited** | `POST /api/compliance/erasure/request` | — |
 | `nova erasure status` | NOT IMPLEMENTED — this reported `status=pending` for any id. | planned | panel (`compliance` tab), **limited** | `GET /api/compliance/erasure/status` | — |
+| `nova pii dek-rows list` | List the rows of dek.db that cannot be read. | experimental | builder only | — | — |
+| `nova pii dek-rows remove` | Remove one unreadable row, which destroys its key. | experimental | builder only | — | — |
+| `nova pii dek-rows repair` | Fill the damaged columns of one row. | experimental | builder only | — | — |
 | `nova pii erase` | Destroy the AES-256-GCM DEK for a data subject. | experimental | panel (`compliance` tab) | `POST /api/compliance/pii/erase` | — |
 | `nova pii erasure-queue list` | List persisted GDPR erasure requests, newest first. | experimental | panel (`compliance` tab) | `GET /api/compliance/erasure/status` | — |
 | `nova pii status` | Show PII encryption/erasure status for a capsule. | experimental | builder only | — | — |
@@ -495,6 +508,12 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova consent verify` | Re-check every consent receipt offline (fail-closed). | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova consent verify-attestation` | Verify a consent attestation offline against the capsule (fail-closed). | experimental | builder only | — | — |
 | `nova consent withdraw` | Record that a stored consent was withdrawn. | experimental | builder only | — | — |
+
+**Limited:** `nova retention explain` — The Storage tab shows, for one registry and one capsule id, the matching bindings, the active legal holds, the storage lock and whether apply acts on the capsule, on a server started with --console-read (experimental). It reads only the server's capsule directory. There is no JSON output.
+
+**Limited:** `nova retention plan` — The Storage tab shows the dry run for one registry when a person asks, on a server started with --console-read (experimental): what apply would do with each capsule and why. It reads only the server's capsule directory and has no --action filter. A reason that holds the text of an error is cut to its code. A list the server cuts is said to be cut. There is no JSON output.
+
+**Limited:** `nova retention status` — The Storage tab shows, for one registry and when a person asks, each enabled binding with what is due, held and next due, on a server started with --console-read (experimental). It reads only the server's capsule directory: there is no --capsule-dir or --worm-db. A list the server cuts is said to be cut. There is no JSON output.
 
 **Limited:** `nova erasure request` — The command refuses to run; use `nova pii erase`. The Compliance tab and this route do carry out an erasure request, which destroys the subject's key.
 
@@ -567,15 +586,15 @@ On such a server the Commands tab can run those commands, also the ones marked
 
 ### Builder only
 
-- **Capture & replay:** `session add`, `session export`, `session import`, `session list`, `session new`, `session reindex`, `session replay`, `session show`, `session verify-bundle`, `capture-ui show`, `capture-ui verify`, `media list`, `collector rebuild`, `replay-equivalence check`, `replay-equivalence regime`
+- **Capture & replay:** `session add`, `session export`, `session import`, `session new`, `session reindex`, `session replay`, `session verify-bundle`, `capture-ui show`, `capture-ui verify`, `media list`, `collector rebuild`, `replay-equivalence check`, `replay-equivalence regime`
 - **Inspect & compare:** `view run`, `trend`, `insights`, `cost estimate`, `cost rollup`, `pricing add`, `pricing show`, `energy attest`, `energy probe`, `energy verify`, `toolschema conformance`, `toolschema deprecations`, `toolschema impact`, `toolschema track`
 - **Lineage & provenance:** `lineage export-graph`, `lineage metrics`, `lineage root-cause`, `lineage-store migrate`, `graph agent`, `memory lineage`, `memory trace`, `memstore access ledger`, `memstore derive`, `memstore provenance`, `kg build`, `kg build-provenance`, `provenance bind`, `provenance verify`, `model chain verify`, `dataset provenance-card`, `export-rocrate-science`
 - **Trust & evidence:** `seal approve`, `seal propose`, `verify-envelope`, `merkle-tree`, `evidence attest-replay`, `evidence bind-custody`, `evidence check-admissibility`, `evidence export-selection`, `evidence runai import`, `evidence runai verify`, `evidence sample-index`, `evidence verify-sample`, `export`, `export-blob`, `import`, `trust-path verify`, `ledger anchor`, `ledger status`, `mcp card show`, `mcp card validate`, `mcp conformance`
-- **Evaluation & assurance:** `eval card new`, `eval card register`, `eval card show`, `eval card sign`, `eval card verify`, `eval contamination-check`, `eval cost`, `eval dataset-version verify`, `eval evidence-gate`, `eval export-inspect`, `eval import-inspect`, `eval inter-rater`, `eval offline`, `eval score add`, `eval score config add`, `eval score config get`, `eval score config list`, `eval score config show`, `eval score list`, `eval suite-chain verify`, `experiment compare`, `experiment list`, `experiment run`, `experiment show`, `annotate confirm`, `annotate next`, `annotate queue add`, `annotate queue create`, `annotate queue list`, `annotate queue populate`, `annotate queue show`, `annotate skip`, `annotate submit`, `comment add`, `comment list`, `comment thread`, `assure-case`, `assure-coverage`, `assure-baseline pin`, `assure-baseline verify`, `assure-run check`, `assure-run record`, `assure-impact report`, `assure-alarm check`, `assure-canary record`, `drift collect`, `drift detect`, `drift fingerprint`, `drift root-cause`, `drift silent-failure`, `safety-case export`, `safety-case verify`
+- **Evaluation & assurance:** `eval card new`, `eval card register`, `eval card sign`, `eval contamination-check`, `eval cost`, `eval dataset-version verify`, `eval evidence-gate`, `eval export-inspect`, `eval import-inspect`, `eval inter-rater`, `eval offline`, `eval score add`, `eval score config add`, `eval suite-chain verify`, `experiment compare`, `experiment list`, `experiment run`, `experiment show`, `annotate confirm`, `annotate next`, `annotate queue add`, `annotate queue create`, `annotate queue list`, `annotate queue populate`, `annotate queue show`, `annotate skip`, `annotate submit`, `comment add`, `comment list`, `comment thread`, `assure-case`, `assure-coverage`, `assure-baseline pin`, `assure-baseline verify`, `assure-run check`, `assure-run record`, `assure-impact report`, `assure-alarm check`, `assure-canary record`, `drift collect`, `drift detect`, `drift fingerprint`, `drift root-cause`, `drift silent-failure`, `safety-case export`, `safety-case verify`
 - **Registry & promotion:** `promote approve`, `promote keygen`, `promote propose`, `prompt compose`, `prompt diff`, `prompt get`, `prompt history`, `prompt list`, `prompt promote`, `prompt register`, `prompt tree`, `label approve-move`, `label get`, `label history`, `label list`, `label propose-move`, `label protect`, `label set`, `label status`
 - **Compliance & governance:** `incident handover`, `export-compliance genai-profile`, `export-compliance gpai53`, `export-compliance iso42001`, `export-compliance pmm`, `aibom validate`, `export-model-independence`, `export-retention`, `export-adverse-action`, `export-cat`
 - **Sector & agent evidence:** `a2a-card capture`, `a2a-card verify`, `a2a-objects map`, `a2a-objects roundtrip`, `passport issue`, `passport verify`, `hitl acted-as`, `hitl context verify`, `insurance coverage check`, `insurance insurability`, `insurance sla verify`, `science lab verify`, `science receipt build`, `science receipt verify`, `settlement chain`, `embodied sim2real verify`, `embodied trajectory verify`
-- **Data governance & retention:** `retention apply`, `retention explain`, `retention plan`, `retention status`, `capsule import-temporal`, `preservation ltv append`, `preservation ltv verify`, `preservation reseal record`, `preservation reseal verify`, `migrate-format`, `pii status`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent verify-attestation`, `consent withdraw`
+- **Data governance & retention:** `retention apply`, `capsule import-temporal`, `preservation ltv append`, `preservation ltv verify`, `preservation reseal record`, `preservation reseal verify`, `migrate-format`, `pii dek-rows list`, `pii dek-rows remove`, `pii dek-rows repair`, `pii status`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent verify-attestation`, `consent withdraw`
 - **Server & operations:** `server api-key create`, `server api-key revoke`, `server api-key rotate`, `server flush-jwks-cache`, `server issue-token`, `server list-scim-events`, `server revoke-token`, `server saml-metadata`, `server scim-map-group`, `server usage export`, `server usage reconcile`, `jobs cancel`, `jobs list`, `jobs status`, `db upgrade`
 
 ### CLI only

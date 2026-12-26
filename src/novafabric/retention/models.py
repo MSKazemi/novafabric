@@ -160,8 +160,9 @@ class RetentionActionRecord(BaseModel):
     #: ``sha256:<hex>`` of the sealed manifest (the DSSE payload of
     #: ``.seal/manifest.dsse``) of a sealed capsule purged with ``--include-sealed``.
     seal_root_digest: str | None = None
-    #: Configured stores a ``purge`` did not clear (``derived.not_erased``). Absent
-    #: when there is none; present means the erasure is incomplete.
+    #: Configured stores that a ``purge``, or a ``crypto-shred`` that destroyed the
+    #: key, did not clear (``derived.not_erased``). Absent when there is none;
+    #: present means the erasure is incomplete.
     not_erased: list[str] | None = None
 
 

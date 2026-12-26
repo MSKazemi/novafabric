@@ -101,6 +101,7 @@ _SUBJECT_KEYS: Final = ("gen_ai.tool.name", "gen_ai.agent.name", "gen_ai.request
 # OTLP/JSON writes enum fields as integers, not as their names.
 _SPAN_KINDS: Final = {"SPAN_KIND_INTERNAL": 1, "SPAN_KIND_CLIENT": 3}
 _STATUS_ERROR: Final = 2
+_TIME_KEYS: Final = ("startTimeUnixNano", "endTimeUnixNano")
 
 _RETRYABLE: Final = frozenset({429, 502, 503, 504})
 _HEADER_NAME: Final = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -129,6 +130,9 @@ class OtlpExportResult:
     #: Lines of the capsule's record streams that could not be read, or are longer than
     #: :data:`MAX_LINE_BYTES`: no span was sent for them.
     skipped_lines: int = 0
+    #: Spans sent without a start time, an end time or both: the capsule records none, or
+    #: one that is not a time OTLP can carry. No time is made up for them.
+    untimed_spans: int = 0
 
 
 def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"]]:
@@ -218,9 +222,10 @@ def _wire_span(span: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "parentSpanId" in span:
         wire["parentSpanId"] = span["parentSpanId"]
-    # The emitter uses 0 for a time that was not recorded.
-    for key in ("startTimeUnixNano", "endTimeUnixNano"):
-        if span[key] > 0:
+    # The emitter uses 0 for a time that was not recorded. OTLP times are unsigned
+    # 64-bit, so one before 1970 or after 2554 cannot be sent either.
+    for key in _TIME_KEYS:
+        if 0 < span[key] < 2**64:
             wire[key] = str(span[key])
     if "status" in span:
         wire["status"] = {"code": _STATUS_ERROR, "message": span["status"]["message"]}
@@ -421,6 +426,7 @@ class _Prepared(NamedTuple):
     body: bytes
     spans: int
     skipped_lines: int
+    untimed_spans: int
 
 
 def _prepare(capsule_dir: Path) -> _Prepared:
@@ -439,8 +445,9 @@ def _prepare(capsule_dir: Path) -> _Prepared:
         raise OtlpExportError(
             f"the request is {len(body)} bytes, over the limit of {MAX_REQUEST_BYTES}"
         )
-    spans = len(request["resourceSpans"][0]["scopeSpans"][0]["spans"])
-    return _Prepared(run_id, seal, body, spans, sum(skipped.values()))
+    spans = request["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    untimed = sum(any(key not in span for key in _TIME_KEYS) for span in spans)
+    return _Prepared(run_id, seal, body, len(spans), sum(skipped.values()), untimed)
 
 
 def export_capsule(
@@ -474,4 +481,5 @@ def export_capsule(
         capsule_run_id=_label(prepared.run_id),
         seal_status=prepared.seal_status,
         skipped_lines=prepared.skipped_lines,
+        untimed_spans=prepared.untimed_spans,
     )

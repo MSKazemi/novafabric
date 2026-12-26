@@ -24,7 +24,13 @@ import typer
 from rich.console import Console
 
 from novafabric.assure._honesty import HONESTY_LINE
-from novafabric.assure.alarm import AlarmError, AlarmVerdict, evaluate
+from novafabric.assure.alarm import (
+    AlarmError,
+    AlarmVerdict,
+    alarm_record,
+    evaluate_document,
+    window_outcomes,
+)
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 
@@ -79,33 +85,19 @@ def check(
         err_console.print("[red]Window document must be a JSON object.[/red]")
         raise typer.Exit(2)
 
-    baseline, window_outcomes = doc.get("baseline"), doc.get("window")
-    if not isinstance(baseline, list) or not isinstance(window_outcomes, list):
-        err_console.print(
-            "[red]Window document needs 'baseline' and 'window' arrays.[/red]"
-        )
-        raise typer.Exit(2)
-
-    extra: dict[str, Any] = {}
-    if p0 is not None:
-        extra["p0"] = p0
-    if p1 is not None:
-        extra["p1"] = p1
+    try:
+        window_outcomes(doc)
+    except AlarmError as exc:
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from exc
 
     try:
-        alarm = evaluate(
-            baseline,
-            window_outcomes,
-            metric=str(doc.get("metric", "task_pass")),
-            outcomes_are_drift_flags=drift_flags,
-            **extra,
-        )
+        alarm = evaluate_document(doc, drift_flags=drift_flags, p0=p0, p1=p1)
     except AlarmError as exc:
         err_console.print(f"[red]Cannot evaluate the alarm:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
-    # Outcomes alone say nothing about the population, so no empty key for it.
-    emit_json(json.dumps(alarm.model_dump(mode="json", exclude={"population"})))
+    emit_json(json.dumps(alarm_record(alarm)))
     if alarm.verdict is AlarmVerdict.inconclusive:
         err_console.print(
             "[yellow]inconclusive[/yellow] — not enough evidence yet; "

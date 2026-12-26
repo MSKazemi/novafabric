@@ -35,7 +35,12 @@ Acceptance criteria:
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -45,9 +50,12 @@ import yaml
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from seal._tsa_pki import TokenSpec, TsaNode, make_tsa_cert, make_tsr  # noqa: E402
+from seal._x509_pki import make_cert  # noqa: E402
 
 from novafabric.otel import genai_ingest  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.trust._rfc3161 import _read_tlv  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 AUTH_HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {VALID_TOKEN}"}
@@ -386,6 +394,99 @@ def test_one_unsealed_capsule_makes_sealed_false_and_the_first_error_is_reported
     assert body["finalization_error"].startswith(
         f"finalizing capsule {body['capsules'][1]['capsule_id']} failed"
     )
+
+
+# ── timestamp authority requests ─────────────────────────────────────────────
+
+
+@dataclass
+class _FakeTsa:
+    """An RFC 3161 authority on loopback that signs a real token per request."""
+
+    ca_pem: Path
+    node: TsaNode
+    url: str = ""
+    imprints: list[bytes] = field(default_factory=list)
+
+    def answer(self, query: bytes) -> bytes:
+        # TimeStampReq: version, messageImprint {algorithm, digest}, nonce, certReq.
+        _, body, _ = _read_tlv(query, 0)
+        _, _, pos = _read_tlv(body, 0)
+        _, imprint, pos = _read_tlv(body, pos)
+        _, nonce, _ = _read_tlv(body, pos)
+        _, _, digest_at = _read_tlv(imprint, 0)
+        _, digest, _ = _read_tlv(imprint, digest_at)
+        self.imprints.append(digest)
+        return make_tsr(self.node, TokenSpec(digest=digest, nonce=int.from_bytes(nonce, "big")))
+
+
+@pytest.fixture
+def tsa(seal_profile: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_FakeTsa]:
+    """*seal_profile*, with ``tsa_url`` naming a fake authority on loopback."""
+    root = make_cert("otlp-split-tsa-root", issuer=None, ca=True)
+    ca_pem = tmp_path / "tsa-ca.pem"
+    ca_pem.write_bytes(root.cert_pem)
+    fake = _FakeTsa(ca_pem=ca_pem, node=make_tsa_cert(root))
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            reply = fake.answer(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/timestamp-reply")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    fake.url = f"http://127.0.0.1:{server.server_address[1]}/tsr"
+    # httpx honours the proxy variables; the request must stay on this machine.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    seal_profile.write_text(
+        seal_profile.read_text().replace("tsa_url: \n", f"tsa_url: {fake.url}\n")
+    )
+    try:
+        yield fake
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(("setting", "capsules"), [("0", 1), ("1", 3)])
+def test_each_sealed_capsule_asks_the_timestamp_authority_once(
+    client: TestClient,
+    capsule_base: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seal_profile: Path,
+    tsa: _FakeTsa,
+    setting: str,
+    capsules: int,
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app as cli_app
+
+    monkeypatch.setenv(SPLIT, setting)
+    body = _post(client, _export(*[_span(_trace(n), n, f"m{n}") for n in (1, 2, 3)]))
+    assert [e["sealed"] for e in body["capsules"]] == [True] * capsules
+    seals = [capsule_base / e["capsule_id"] / ".seal" for e in body["capsules"]]
+    # One request per capsule, each over that capsule's own envelope.
+    assert tsa.imprints == [
+        hashlib.sha256((seal / "manifest.dsse").read_bytes()).digest() for seal in seals
+    ]
+    for seal in seals:
+        run = CliRunner().invoke(cli_app, [
+            "verify", str(seal.parent),
+            "--seal-config", str(seal_profile),
+            "--tsa-ca-bundle", str(tsa.ca_pem),
+        ])
+        assert run.exit_code == 0, run.output
 
 
 # ── failed writes ────────────────────────────────────────────────────────────

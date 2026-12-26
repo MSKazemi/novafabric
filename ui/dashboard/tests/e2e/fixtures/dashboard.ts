@@ -95,9 +95,17 @@ export const VERSION = {
     'console_read_provenance_verify', 'console_read_provenance_watermark_show', 'console_read_eval_card_show',
     'console_read_eval_card_verify', 'console_read_eval_score_config_get', 'console_read_eval_score_config_show',
     'console_read_prompt_list', 'console_read_insights',
+    'console_read_energy_verify', 'console_read_ledger_verify',
+    'console_read_kg_query', 'console_read_kg_audit',
+    'console_read_retention_status', 'console_read_retention_plan', 'console_read_retention_explain',
     'console_read_embodied_trajectory_verify',
     'console_read_science_lab_verify',
     'console_read_science_receipt_verify',
+    'console_read_a2a_card_verify', 'console_read_assure_alarm_check',
+    'console_read_assure_impact_report', 'console_read_assure_run_check',
+    'console_read_passport_verify', 'console_read_mcp_card_validate',
+    'console_read_eval_dataset_version_verify', 'console_read_replay_equivalence_check',
+    'console_read_insurance_sla_verify', 'console_read_insurance_coverage_check',
     'topology', 'topology_live',
   ],
 };
@@ -155,7 +163,7 @@ export function runSearchPage(opts: {
   };
 }
 
-export const HOLDS = { total_active: 1, registries: [] };
+export const HOLDS = { total_active: 1, registries: [], binding_holds: [], binding_holds_unknown: [] };
 
 export const INCIDENTS = {
   ok: true,

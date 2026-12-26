@@ -34,6 +34,7 @@ from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path, require_sqlite_database
+from novafabric.kg.reports import agent_report
 
 console = Console(emoji=False)
 logger = logging.getLogger(__name__)
@@ -615,18 +616,15 @@ def kg_query_cmd(
         console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
-    _store_is_built(ctx, path)
+    built = _store_is_built(ctx, path)
     try:
-        store = KGStore(path, read_only=True)
-        models = store.query_agent_models(agent_id)
-        tools = store.query_agent_tools(agent_id)
-        mcp_servers = store.query_agent_mcp_servers(agent_id)
-        result = {
-            "agent_id": agent_id,
-            "models": models,
-            "tools": tools,
-            "mcp_servers": mcp_servers,
+        # Opening a store creates an absent one: a query does not.
+        result: dict[str, Any] = {
+            "agent_id": agent_id, "models": [], "tools": [], "mcp_servers": []
         }
+        if built:
+            result = agent_report(KGStore(path, read_only=True), agent_id)
+        models, tools, mcp_servers = result["models"], result["tools"], result["mcp_servers"]
         if output == "json":
             typer.echo(json.dumps(result, indent=2))
         else:

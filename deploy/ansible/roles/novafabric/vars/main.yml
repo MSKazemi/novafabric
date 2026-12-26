@@ -126,6 +126,7 @@ novafabric_names_set_by_tasks:
   - novafabric_recorded_release_file
   - novafabric_restore_bin
   - novafabric_restore_health
+  - novafabric_restore_home
   - novafabric_restore_target
   - novafabric_uninstall_units
   - novafabric_unknown_names

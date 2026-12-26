@@ -108,7 +108,8 @@ def test_the_verdict_records_how_it_canonicalized(tmp_path: Path) -> None:
 def test_the_cli_delegates_to_the_engine(tmp_path: Path, monkeypatch) -> None:
     """ADR-0147 D3: one verdict engine, many consumers."""
     called: dict[str, bool] = {}
-    import novafabric.cli.replay_equivalence as mod
+    # Through the record the command shares with the console's upload check.
+    import novafabric.replay.equivalence.record as mod
 
     real = mod.compare
 

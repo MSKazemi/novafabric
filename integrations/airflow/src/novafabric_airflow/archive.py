@@ -3,8 +3,9 @@
 No Airflow import and no NovaFabric import.
 
 ``ARCHIVED`` needs all of these: the capsule root is not on storage known to be
-lost with the machine or container, every file and directory of the capsule was
-flushed without an error, and the bytes read back give the recorded digest.
+lost with the machine, container or pod, it is on a listed file system if the DAG
+gives a list, every file and directory of the capsule was flushed without an
+error, and the bytes read back give the recorded digest.
 Anything else is ``UNKNOWN``: it is not known whether the evidence is kept.
 
 It is not a replica or a backup, and a read may be answered from the page cache.
@@ -19,7 +20,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 
 from novafabric_airflow.receipts import capsule_digest
@@ -31,19 +32,32 @@ UNKNOWN = "UNKNOWN"
 
 #: Memory, and a container's own writable layer.
 _VOLATILE_FILE_SYSTEMS = frozenset({"tmpfs", "ramfs", "overlay"})
+#: In the source directory of a mount: a volume that Kubernetes deletes with the pod. On
+#: disk it has the file system type of the node, so the type alone does not show it.
+_EMPTY_DIR = "kubernetes.io~empty-dir"
 _MOUNTS = Path("/proc/self/mountinfo")
 
 
-def persist(capsule_dir: str, capsule_root: str) -> tuple[str, str | None]:
+def persist(
+    capsule_dir: str, capsule_root: str, file_systems: Collection[str] | None = None
+) -> tuple[str, str | None]:
     """Flush the capsule and read it back: ``(state, digest)``.
 
-    The digest is ``None`` whenever the state is ``UNKNOWN``.
+    With *file_systems*, only a capsule on one of these file system types can be
+    ``ARCHIVED``. The digest is ``None`` whenever the state is ``UNKNOWN``.
     """
     try:
         root, capsule = _inside(capsule_dir, capsule_root)
-        kind = _file_system(capsule)
+        kind, source = _mount(capsule)
+        reason = None
         if kind in _VOLATILE_FILE_SYSTEMS:
-            log.warning("capsule persistence not confirmed: the capsule root is on %s", kind)
+            reason = f"the capsule root is on {kind}"
+        elif _EMPTY_DIR in source.split("/"):
+            reason = "the capsule root is on a Kubernetes emptyDir"
+        elif file_systems is not None and kind not in file_systems:
+            reason = f"the file system of the capsule root ({kind or 'unknown'}) is not listed"
+        if reason:
+            log.warning("capsule persistence not confirmed: %s", reason)
             return UNKNOWN, None
         _flush(capsule)
         # The directory entries that lead to the capsule, up to the root.
@@ -87,24 +101,32 @@ def _inside(capsule_dir: str, capsule_root: str) -> tuple[Path, Path]:
     return root, capsule
 
 
-def _file_system(path: Path) -> str | None:
-    """Type of the file system that holds the resolved *path*; None if it cannot be told."""
+def _mount(path: Path) -> tuple[str | None, str]:
+    """The mount that holds the resolved *path*: file system type and source directory.
+
+    ``(None, "")`` if it cannot be told.
+    """
     try:
         lines = os.fsdecode(_MOUNTS.read_bytes()).splitlines()
     except OSError:
-        return None  # not Linux
-    best, kind = -1, None
+        return None, ""  # not Linux
+    best, kind, directory = -1, None, ""
     for line in lines:
         mount, _, source = line.partition(" - ")
         fields = mount.split(" ")
         if len(fields) < 5 or not source:
             continue
-        # The kernel writes space, tab, newline and backslash as octal escapes.
-        point = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4]))
+        point = Path(_unescape(fields[4]))
         # A later mount on the same directory hides the earlier one.
         if (point == path or point in path.parents) and len(point.parts) >= best:
             best, kind = len(point.parts), source.split(" ")[0]
-    return kind
+            directory = _unescape(fields[3])
+    return kind, directory
+
+
+def _unescape(field: str) -> str:
+    """The kernel writes space, tab, newline and backslash as octal escapes."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), field)
 
 
 def _flush(capsule: Path) -> None:

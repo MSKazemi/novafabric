@@ -227,7 +227,9 @@ describe('a parameter that is a run id', () => {
   // Their run is an argument, not an option.
   const RUN_AS_ARGUMENT: Record<string, string> = {
     'nova aibom validate': 'nova aibom validate 01RUNBRAVO --json',
+    'nova energy verify': 'nova energy verify 01RUNBRAVO --json',
     'nova ledger status': 'nova ledger status 01RUNBRAVO --format json',
+    'nova ledger verify': 'nova ledger verify 01RUNBRAVO --json',
     'nova media list': 'nova media list 01RUNBRAVO --json',
     'nova pii status': 'nova pii status 01RUNBRAVO --json',
   };
@@ -267,6 +269,8 @@ describe('a parameter that is a run id', () => {
       'nova science lab show',
       'nova science lab verify',
       'nova science receipt verify',
+      'nova energy verify',
+      'nova ledger verify',
     ]);
   });
 

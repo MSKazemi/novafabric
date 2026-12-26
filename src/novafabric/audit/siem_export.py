@@ -162,6 +162,9 @@ OCSF_CLASS_MAP: Final[dict[str, tuple[int, str, int]]] = {
     # through the product's API surface — DEK destruction, so Delete; failed
     # and deferred outcomes ride the same event with state in details).
     "erasure.request": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # ADR-0417: a row of the PII key store repaired, or removed (its key is destroyed).
+    "dek_row.repair": (_API_ACTIVITY, "API Activity", 3),  # Update
+    "dek_row.remove": (_API_ACTIVITY, "API Activity", 4),  # Delete
     # ADR-0181 D4: a key the replay of `nova restore` destroyed again, or kept: the
     # outcome is in details.
     "restore.key_replay": (_API_ACTIVITY, "API Activity", _ACTIVITY_OTHER),

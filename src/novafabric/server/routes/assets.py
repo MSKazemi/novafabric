@@ -16,6 +16,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query, Response
 
 from novafabric._stored_record import reading_stored_text
+from novafabric.serve.refusal_text import spec_refusal
 from novafabric.server.auth import AuthContext
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import get_config, get_db_path
@@ -194,7 +195,7 @@ async def create_asset(
         try:
             spec = validate_spec(tmp_path)
         except SpecValidationError as exc:
-            raise ValidationError(f"spec validation failed: {exc}")
+            raise ValidationError(f"spec validation failed: {spec_refusal(exc, tmp_path)}")
 
         note(name=spec.name, version=spec.version)
         try:

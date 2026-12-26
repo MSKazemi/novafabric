@@ -46,6 +46,13 @@ class DashboardError(Exception):
     """Base for dashboard/widget failures."""
 
 
+class SchemaUnavailableError(DashboardError):
+    """This installation cannot validate: its packaged schema or validator is missing.
+
+    The message names a file of the installation, so a server does not answer with it.
+    """
+
+
 class WidgetValidationError(DashboardError):
     """A widget or dashboard file was rejected.
 
@@ -57,7 +64,7 @@ class WidgetValidationError(DashboardError):
 @lru_cache(maxsize=4)
 def _schema(path: Path) -> dict[str, Any]:
     if not path.is_file():
-        raise DashboardError(
+        raise SchemaUnavailableError(
             f"schema missing at {path}. It is listed in pyproject's wheel `include`; "
             "if this fires on an installed build, packaging dropped it."
         )
@@ -69,7 +76,7 @@ def _validate_against(document: Any, schema_path: Path, *, what: str) -> None:
         # Offline: no $ref in a packaged widget schema is ever retrieved.
         from novafabric._jsonschema_offline import offline_validator
     except ImportError as exc:  # pragma: no cover - jsonschema is a core dep
-        raise DashboardError("jsonschema is required to validate a widget") from exc
+        raise SchemaUnavailableError("jsonschema is required to validate a widget") from exc
 
     validator = offline_validator(_schema(schema_path))
     # Only the first error by path is reported, so the others are not kept.

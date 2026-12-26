@@ -106,7 +106,7 @@ export default function RunRecordsPanel() {
             className={`${FIELD_EDGE} w-64 max-w-full px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
           />
         </label>
-        <ActionButton onClick={load} pending={pending} disabled={!runId.trim()} variant="primary">
+        <ActionButton onClick={load} pending={pending} disabled={!runId.trim()} variant="secondary">
           Read record
         </ActionButton>
       </form>

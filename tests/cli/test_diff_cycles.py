@@ -159,6 +159,16 @@ def test_the_gate_tells_a_finding_from_an_unknown(
     assert json.loads(ungated.stdout)["equivalent"] is (code == 0)
 
 
+def test_the_gate_fails_when_a_failing_case_vanishes_with_its_section(
+    files: _Files, world: _World
+) -> None:
+    failed = {"case-1": {"suite_revision": "s1", "outcome": "fail", "run_id": world.q1_run}}
+    files.sign(world.q1(evaluations=failed), _same_as_q1(world, evaluations=None))
+    result = files.run("--assert-no-regressions")
+    assert result.exit_code == 1, result.output
+    assert "  evaluations case-1: failing_case_dropped" in result.stdout
+
+
 @pytest.mark.parametrize("side", ["b1", "b2"])
 @pytest.mark.parametrize("extra", [(), ("--json",), ("--assert-no-regressions",)])
 def test_a_tampered_bundle_stops_the_comparison(

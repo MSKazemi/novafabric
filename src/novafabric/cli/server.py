@@ -30,6 +30,7 @@ from novafabric._safe_path import atomic_write_bytes
 from novafabric._token_env import UnusableTokenError, check_header_token, read_token_env
 from novafabric.cli._path_arg import (
     bind_host_problem,
+    non_empty_path,
     require_local_path,
     require_sqlite_database,
     require_text,
@@ -1002,6 +1003,8 @@ def scim_map_group_cmd(
         Optional[Path],  # noqa: UP007
         typer.Option(
             "--config",
+            parser=non_empty_path,
+            metavar="PATH",
             help="Server YAML config path. Defaults to ~/.config/novafabric/server.yaml.",
         ),
     ] = None,
@@ -1064,6 +1067,9 @@ def scim_map_group_cmd(
             raise typer.Exit(code=1)
 
     path = config or default_config_path()
+    if path.is_dir():  # "." has no name to put the lock file beside
+        typer.echo(f"error: --config is a directory: {path}", err=True)
+        raise typer.Exit(code=2)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _config_edit_lock(path):
         loaded = _bounded_yaml.safe_load(path.read_text()) if path.exists() else None

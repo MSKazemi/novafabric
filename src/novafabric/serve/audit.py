@@ -236,13 +236,13 @@ def _makes_a_secret(before: str, word: str) -> bool:
     """
     from novafabric.support_bundle._redact import (
         _SECRET_FLAG_RE,
-        INVISIBLE,
         RECORD_SECRET_WORD_RE,
+        without_unseen,
     )
 
     if not before:
         return False
-    before = before[-_CONTEXT_CHARS:].translate(INVISIBLE)  # no option is longer
+    before = without_unseen(before[-_CONTEXT_CHARS:])  # no option is longer
     if _SECRET_FLAG_RE.fullmatch(before):
         return True
     if RECORD_SECRET_WORD_RE.fullmatch(before) and not word.startswith("-"):
@@ -273,11 +273,11 @@ def _safe_fields(value: Any) -> Any:
     if isinstance(value, str):
         return _safe_text(value)
     if isinstance(value, dict):
-        from novafabric.support_bundle._redact import INVISIBLE
+        from novafabric.support_bundle._redact import without_unseen
 
         out: dict[Any, Any] = {}
         for key, item in value.items():
-            named = isinstance(key, str) and _SECRET_KEY.search(key.translate(INVISIBLE))
+            named = isinstance(key, str) and _SECRET_KEY.search(without_unseen(key))
             secret = named and isinstance(item, str | dict | list | tuple) and item
             shown = _safe_text(key) if isinstance(key, str) else key
             out[shown] = "[REDACTED]" if secret else _safe_fields(item)

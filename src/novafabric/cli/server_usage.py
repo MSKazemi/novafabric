@@ -19,7 +19,11 @@ from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 
-from novafabric.cli._path_arg import require_local_path, require_sqlite_database
+from novafabric.cli._path_arg import (
+    non_empty_path,
+    require_local_path,
+    require_sqlite_database,
+)
 
 if TYPE_CHECKING:
     from novafabric.server.config import ServerConfig
@@ -69,7 +73,13 @@ def usage_reconcile_cmd(
     ] = False,
     capsule_dir: Annotated[
         Optional[Path],  # noqa: UP007
-        typer.Option("--capsule-dir", help="Capsule store to measure. Defaults to the server's."),
+        typer.Option(
+            "--capsule-dir",
+            # "" is the current directory to Path: --apply would book it as drift.
+            parser=non_empty_path,
+            metavar="PATH",
+            help="Capsule store to measure. Defaults to the server's.",
+        ),
     ] = None,
     actor: Annotated[
         str,

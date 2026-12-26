@@ -205,7 +205,7 @@ def test_a_key_is_not_destroyed_inside_a_capsule(capsule: Path) -> None:
 
     with pytest.raises(SealedCapsuleError):
         restore._force_shred_dek(dek_db, "s")
-    assert "sealed capsule" in str(restore._try_force_shred(dek_db, "s")[0])
+    assert "sealed capsule" in str(restore._try_force_shred(dek_db, "s", None)[0])
 
 
 @pytest.mark.usefixtures("untouched")

@@ -385,7 +385,7 @@ A variant marked **NOT_RUN** has no result. It is not a pass.
 | 1,000,000 synthetic runs, server or browser | **NOT_RUN** |
 | 100,000 rows held by the Runs list | Not reachable: the list stops at 500 rows. The 100,000 is the total the mocked server reports |
 | Interaction delay and time until the result is shown, against a real `nova serve` | Measured on one machine, three runs, no budget: [the times](#interaction-times-on-a-real-server). The in-process gate above times the server alone |
-| Time of three interactions on the mocked data (open a run, select an event, change the filter) | Reported by the gate in the job summary, without a budget; no result is recorded here yet ([how to take it](#times-on-mocked-data)) |
+| Time of three interactions on the mocked data (open a run, select an event, change the filter) | Reported by the gate in the job summary, without a budget. Three runs on one machine are [recorded](../dashboard.md#interaction-times-on-mocked-data) ([how to take them](#times-on-mocked-data)) |
 | Long tasks, frame rate, network bytes and memory against a real server | **NOT_RUN**: [the same script](#measure-interaction-delay-frame-rate-bytes-and-memory) measures them, no result is recorded yet, and none has a budget. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
 | A lineage or topology graph of 100,000 nodes | **NOT_RUN** |
 | Budgets measured at 768 px and 1024 px | **NOT_RUN**. Those widths are checked against the 1440 px and 390 px budgets |
@@ -473,7 +473,8 @@ repeats each. Intel Xeon Platinum 8488C (32 threads, 66 GB), Chromium 159.0.8154
 
 ### Times on mocked data
 
-**Status:** experimental; no result is recorded here yet.
+**Status:** experimental; three runs on one machine are in the dashboard guide, under
+[Interaction times on mocked data](../dashboard.md#interaction-times-on-mocked-data).
 
 The browser gate times three interactions on its mocked data (open a run, select an event, change
 the status filter) and writes them to the job summary with the machine, the browser and what they do

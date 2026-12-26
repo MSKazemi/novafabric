@@ -7,7 +7,7 @@
  * composition. Extracted verbatim from the former 2.1K-line monolith —
  * behavior frozen; same default export + props.
  */
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense, type ComponentProps } from 'react';
 import { api } from '../../../lib/api';
 import type { RunSummary } from '../../../lib/api';
 import ConfirmDialog from '../ConfirmDialog';
@@ -35,7 +35,7 @@ import { useRunDetail } from './runs/useRunDetail';
 import ContentSearchEntry from './runs/ContentSearchEntry';
 import { useRunFocus } from './runs/useRunFocus';
 import { useRunsOverview } from './runs/RunsOverview';
-import { useUrlState, URL_STATE_CHANGED, writeUrlParams, type HistoryMode } from '../../../lib/useUrlState';
+import { useUrlState, URL_STATE_CHANGED, writeUrlParams, type HistoryMode, notifyUrlStateChanged } from '../../../lib/useUrlState';
 import type { DiffPair } from '../../../lib/diffUrlState';
 import { ignoreSingleKeyShortcut, isTypingTarget, modalDialogOpen } from '../../../lib/shortcuts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
@@ -52,7 +52,8 @@ function stubRun(run_id: string): RunSummary {
   };
 }
 
-export default function RunsTab({
+function RunsView({
+  onShowSessions,
   onFlash,
   refreshTick,
   onCountChange,
@@ -61,6 +62,7 @@ export default function RunsTab({
   onCompareReplay,
   onInvestigate,
 }: {
+  onShowSessions: () => void;
   onFlash: (tone: 'success' | 'error', text: string) => void;
   refreshTick: number;
   onCountChange?: (n: number | undefined) => void;
@@ -458,6 +460,7 @@ export default function RunsTab({
           liveTracker={liveTracker}
           listCap={{ max: listMax, capped }}
           onNavigate={onNavigate}
+          onShowSessions={onShowSessions}
           refresh={refresh}
           search={search}
           setSearch={setSearch}
@@ -594,5 +597,25 @@ export default function RunsTab({
         onCancel={() => setActionTarget(null)}
       />
     </div>
+  );
+}
+
+// Its own chunk: the run list does not pay for it.
+const SessionsView = lazy(() => import('./runs/SessionsView'));
+
+/** The Runs tab: the run list, or with `?sub=sessions` the sessions that group runs. */
+export default function RunsTab(props: Omit<ComponentProps<typeof RunsView>, 'onShowSessions'>) {
+  const [sub] = useUrlState('sub', '');
+  const show = (next: 'sessions' | null) => {
+    writeUrlParams({ sub: next, session: null, turn: null }, 'push');
+    notifyUrlStateChanged();
+    // The button pressed leaves with its view.
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+  };
+  if (sub !== 'sessions') return <RunsView {...props} onShowSessions={() => show('sessions')} />;
+  return (
+    <Suspense fallback={<Loading />}>
+      <SessionsView refreshTick={props.refreshTick} onShowRuns={() => show(null)} />
+    </Suspense>
   );
 }

@@ -14,7 +14,12 @@ experiment first.
 ## Support matrix
 
 **works today** is usable and covered by tests; **experimental** may change and is Python or HTTP
-only; **not available** is not built. "Since" is the first release that has it.
+only, except the one `nova` option in the table; **not available** is not built. "Since" is the first
+release that has it.
+
+As of 2026-12-26 the rows marked 0.124.0 are on `main` and in no published release: the latest one on
+PyPI is 0.122.0, and 0.123.0 was never published. To use them before 0.124.0 is out, install from a
+checkout of `main`.
 
 | Capability | Status | Since | Tested against MLflow |
 |---|---|---|---|
@@ -22,10 +27,10 @@ only; **not available** is not built. "Since" is the first release that has it.
 | [Link](#linking-a-run) an existing MLflow run to a capsule (`link_run`, `check_link`) | experimental | 0.111.0 | 3.19.0 |
 | [Publish offline runs later](#publishing-offline-runs-later) (`publish_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Import human feedback](#importing-human-feedback) as scores (`import_feedback`) | experimental | 0.124.0 | 3.19.0 |
-| [Export a capsule over OTLP](#exporting-a-capsule-over-otlp) (`export_capsule`) | experimental | 0.122.0 | 3.19.0, through the two rows below |
+| [Export a capsule over OTLP](#exporting-a-capsule-over-otlp) (`export_capsule`) | experimental | 0.121.0 | 3.19.0, through the two rows below |
 | Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | 3.19.0 |
 | Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | 3.19.0 |
-| [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.59.0 | 3.19.0 |
+| [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.60.0 | 3.19.0 |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
@@ -44,6 +49,65 @@ Limits of the run comparison and of the store address:
 - Spans without a type are only counted in `mlflow_untyped_spans`; they do not make a side `not_readable`.
 - Traces in an experiment you may not see are not counted, and nothing says so.
 - A missing SQLite file is refused, but a missing file store (`./mlruns`) is not: MLflow creates the folder.
+
+## Native, imported, offline and signed evidence
+
+The four words answer different questions, so one record can be imported and signed, or native and
+unsigned.
+
+| Kind | What it is here | What it does not show |
+|---|---|---|
+| **Native** | A capsule NovaFabric captured itself (`nova capture`, the SDK). Capture reads nothing from MLflow | Anything NovaFabric did not observe, including what the job logged to MLflow |
+| **Imported** | Made from what MLflow reported: a capsule from [its OTLP traces](#importing-mlflow-traces-over-otlp) (`capture_mode: otel-import`), [feedback as scores](#importing-human-feedback), and [score receipts](#score-provenance-receipts) (`imported_unverified`) | That what MLflow reported happened, or that MLflow still holds it |
+| **Offline** | Made or checked with no MLflow server: capture, `nova verify`, `link_run` and `publish_run` without a `tracking_uri`, `check_link` without a `client`, `score_window`, `window_alarm` and `verify_model_version_attestation` | What the MLflow run holds now |
+| **Signed** | A [NovaSeal seal](../architecture/sealing-and-verification.md) on a capsule, or a signed [model version statement](mlflow-registry.md) | That the signed content is true: a signature shows it was not changed after signing |
+
+- Capsules are sealed only once a signing profile exists (`nova seal init`). `nova verify` does not
+  pass an unsealed capsule.
+- Sealing an imported capsule does not make it native.
+- **Not signed:** MLflow tags and runs, traces sent to MLflow, the link, publish, feedback, score and
+  delivery receipts, the run comparison and the [proof card](proof-card.md).
+- A score added to a sealed capsule is kept in the score store under `NOVAFABRIC_HOME`, not in the
+  capsule, so the seal does not cover it.
+
+## Turning it off and rolling back
+
+NovaFabric contacts MLflow only when you call one of the functions above, or run
+`nova evidence completeness` with `--mlflow-run`. To stop, stop calling them. For trace import, unset
+the variables [listed there](#importing-mlflow-traces-over-otlp) where the traced program runs.
+Capture and verification do not need `mlflow`, so you can uninstall it.
+
+What was already written stays until you remove it:
+
+| Written by | How to take it back |
+|---|---|
+| `link_run` | Delete the tags `novafabric.capsule.digest` and `novafabric.capsule.run_id` with `MlflowClient.delete_tag`. A later link writes them again |
+| `publish_run` | `MlflowClient.delete_run`, **only for a run that `publish_run` created**: `already_published` can name your own run that `link_run` tagged. While MLflow keeps the deleted run, `publish_run` answers `run_deleted` and creates nothing |
+| `export_to_mlflow` | `MlflowClient.delete_traces`, with the id shown below. Exporting again creates the trace again |
+| `import_feedback` | No function removes a score line. Correct a score with [`nova score submit --supersedes`](../cli-reference.md#nova-score-submit-experimental-adr-0119) |
+| `record_registered_model` | It changes `capsule.yaml`, and no function takes that back. Copy the capsule first if you may need it as it was |
+| `attest_model_version`, saved receipts | Your own files; delete them as you see fit |
+
+The deletions are MLflow's own calls, described in its
+[client reference](https://mlflow.org/docs/latest/api_reference/python_api/mlflow.client.html).
+NovaFabric does not make them, and the live check does not try them. The MLflow trace id of an export
+is `tr-` and the trace id of the request:
+
+```python
+from mlflow import MlflowClient
+
+from novafabric.interop.otlp_export import build_trace_request
+
+request = build_trace_request("path/to/capsule")
+span = request["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+MlflowClient(tracking_uri="http://127.0.0.1:5000").delete_traces(
+    experiment_id="<experiment-id>", trace_ids=["tr-" + span["traceId"]]
+)
+```
+
+**Going back to an older NovaFabric:** releases before 0.124.0 reject a `scores.jsonl` that holds
+[imported MLflow feedback](#importing-human-feedback), and their `link_run` takes no lock. The
+"Since" column says which functions they have.
 
 ## Linking a run
 
@@ -300,6 +364,9 @@ for item in receipt.items:
 | Boolean or number value | as is | as is |
 | Feedback name | as is, secrets redacted | as is, secrets redacted |
 
+The import reads no consent record, and no [consent receipt](../cli-reference.md#nova-consent-record--withdraw--show--verify--attest--verify-attestation-experimental-adr-0150-p3)
+on the capsule, present, missing or unreadable, changes what is kept: only the capture level does.
+
 The level is the one in effect when you import. The digests use this installation's content-digest
 key, which is created on first use. Redaction matches known secret formats, not personal data.
 
@@ -323,14 +390,41 @@ An override of an imported feedback is recorded as a correction that supersedes 
 reviewers that differs is kept as several scores: the import averages and chooses nothing.
 
 Commands that compare runs do average. `nova drift collect` takes the mean of all scores of one name in
-a run, and `nova trend --metric score:<name>` the mean over a time bucket. Neither says that the
-reviewers disagreed. `nova eval score list` shows each score.
+a run, and `nova trend --metric score:<name>` the mean over a time bucket.
+
+**Status: experimental.** Both now say what the mean hides, and so do `nova diff --significance` and the
+`nova promote` significance gate, which count each score as one trial:
+
+- scores of one name that **differ on the same subject**, with the number of cases;
+- the number of **imported human scores**, because nothing shows that a person gave them.
+
+The note goes to stderr; a trend report carries it in `warnings`. It names the metric and counts, never
+a reviewer or a value. No number, exit code or JSON field of `drift collect` changes, so **the
+document you pass to a drift detector does not carry the note**. `nova query` and the console's other
+score views do not say either. `nova eval score list` shows each score. This was tried with a
+stand-in MLflow client and synthetic feedback only.
 
 ### Reviewer role
 
 **Status: experimental.** MLflow has no role field for a reviewer. Put the role in the assessment's
 metadata under `reviewer_role`, or name your own entry with `import_feedback(..., role_key="job")`.
 Without it, no role is recorded. A role added, changed or removed later is `revised`.
+
+To check a recorded role without seeing who reviewed, ask whether it is the one you expect:
+
+```python
+from novafabric.eval.scores import read_scores
+from novafabric.interop.mlflow_feedback import reviewer_role_matches
+
+for score in read_scores("path/to/capsule/scores.jsonl"):
+    print(score.score_id, reviewer_role_matches(score, "clinician"))
+```
+
+`True` or `False` compares the role with the recorded text or keyed digest. `None` means it cannot be
+known: no role is recorded, the score is not from MLflow, or the digest was made with another key, so
+only the installation that imported can check a digest. `True` shows that MLflow stated this role at
+import, not that the reviewer held it. For a sealed capsule, whose scores are in the score store,
+`novafabric.eval.score_store.capsule_scores(path)` returns them.
 
 ### Model judges and code
 
@@ -368,8 +462,8 @@ Older NovaFabric versions reject a `scores.jsonl` that holds `reviewer_role`, `e
   proof of who reviewed what: a program that can write to the server can call itself human. For
   signed human review use `nova annotate`. The promotion dossier shows an imported review as
   imported and does not count it as a recorded one.
-- `revised` and the import of judges and code were tested with a stand-in client, not yet against a
-  real MLflow server.
+- The live check covers `revised` for an edited value and the import of a model judge. A changed
+  reviewer role and feedback from code were tested with a stand-in client only.
 - Changes between two imports are not seen; only the state at each import is recorded.
 - The span an assessment is on is not recorded: every score is on the whole capsule.
 - The receipt is returned to you and written nowhere. A rationale edited in MLflow after the first
@@ -436,6 +530,10 @@ Pass authentication in `headers=`. The request, what it leaves out (all prompts,
 arguments and results, at every capture level), the refusals and the `status` values are those of
 the [OTLP exporter](langfuse.md#what-leaves-the-machine).
 
+A span whose time the capsule does not record, or records in a form OTLP cannot carry, is sent
+without it, and `result.untimed_spans` counts those spans. That count is fixture-tested only; how
+MLflow shows such a span was not checked.
+
 - The server must accept OTLP/HTTP **JSON**. In MLflow's source as read on 2026-12-23, 3.19.0 does
   and 3.6.0 accepts protobuf only, so it answers `rejected` (HTTP 400). Which release in between
   added JSON was not checked. MLflow also needs a SQL backend store for OTLP traces.
@@ -446,6 +544,17 @@ the [OTLP exporter](langfuse.md#what-leaves-the-machine).
 - Not done: the trace is not read back and no export receipt is written. The
   [delivery queue](langfuse.md#retry-queue-and-receipt) writes one, and takes the same URL and an
   `x-mlflow-experiment-id` header.
+
+## Judge cost
+
+In this integration NovaFabric never registers, starts or calls a judge. `import_feedback`,
+`score_receipt` and `check_score_receipt` make one kind of call to MLflow, `get_trace`, which reads what
+is already there.
+
+MLflow's [automatic evaluation](https://mlflow.org/docs/latest/genai/eval-monitor/automatic-evaluations/)
+runs LLM judges inside the MLflow server, and those model calls cost money. Nothing is judged this way
+until you turn it on in MLflow, where you also set the sample rate and the filter, and you pay for the
+model calls. NovaFabric cannot limit that cost.
 
 ## Score provenance receipts
 
@@ -477,6 +586,9 @@ print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
   example, another installation's digest key). It never updates the receipt.
 - The receipt is unsigned and returned to you, not written anywhere. It does not show that the trace
   and the capsule describe the same execution.
+- `scored_after=<time with a UTC offset>` makes no receipt (`MlflowLinkError`) if a valid feedback of the
+  trace was created before that time or has no creation time. A later edit does not make it new. The
+  time is whatever the writer of the score gave MLflow, and the receipt does not record the check.
 
 ## Regression alarm over saved receipts
 
@@ -512,8 +624,12 @@ A run passes only if its capsule still has the receipt's digest, the newest rece
 has the score, and every such score is `true` at your `scorer_version`. A `false` at that version
 fails the run. Anything else is **unknown**, with the first reason found: `capsule_unusable`,
 `replay_mode_unsupported` (the capsule of a replay in another mode than `mocked`),
-`no_receipt`, `capsule_changed`, `old_receipt` (older than `not_before`), `no_score`,
+`no_receipt`, `capsule_changed`, `old_receipt` (older than `not_before`), `trace_reused`, `no_score`,
 `scorer_version_mismatch`, `scorer_error` or `not_boolean`.
+
+One trace stands for one run. If the receipts you pass put a trace under two capsule runs, listed or
+not, neither run can pass (`trace_reused`); a failure on it still counts for each. A receipt you do not
+pass cannot be seen.
 
 Unknown runs are left out of the outcomes. Observed failures can still fire the alarm, but with any
 unknown run the verdict is never `no-regression`, and with no outcome it is `inconclusive`.
@@ -530,7 +646,8 @@ Limits:
 
 - A receipt is unsigned and its scores are `imported_unverified`; the alarm is no stronger.
 - MLflow is not asked again. Use `check_score_receipt` first if a score may have changed since.
-- `not_before` compares when the receipt was taken, not when the score was made.
+- `not_before` compares when the receipt was taken, not when the score was made. A receipt taken today
+  of an old score passes it: to refuse old scores, pass `scored_after` to `score_receipt`.
 - Boolean scores only; no threshold is applied to numbers. The scorer identity, dataset, revision
   and split in the receipts are not compared.
 - The population is the capsules you list. A run that left no capsule is not counted.

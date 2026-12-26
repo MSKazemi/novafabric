@@ -169,6 +169,11 @@ same table.
 
 What is done for you:
 
+- The archive is readable by you only (mode `0600`).
+- From the server config only listed settings are shown. `host`, `saml.subject_attribute` and
+  `saml.attribute_role_map.attribute` are shown as written; other names and free values show as
+  `[SET]` or as a count, and keys the server does not read are only counted; run
+  `nova doctor --check-server` to see which keys those are.
 - Only allowlisted files are included. Environment variables appear by name only,
   and no collector reads tokens, keys, capsule payloads, prompts or responses.
 - Values under secret-like keys, known credential shapes and URL passwords are
@@ -180,7 +185,8 @@ What is done for you:
   (from ruleset `v8`, which also replaces a quoted value under a secret-like key up to its closing
   quote, not only up to its first space). Ruleset `v9` (works today) adds `pwd` and `pepper`
   keys, the value after a secret command-line flag (`--token <x>`) and the secret part of a
-  Slack or Discord webhook URL. Ruleset `v13` (works today) also replaces a URL password that
+  Slack or Discord webhook URL. Ruleset `v26` (works today) adds `salt`, `…_pass` and `basic_auth`
+  names and Microsoft Teams webhook URLs. Ruleset `v13` (works today) also replaces a URL password that
   follows a user name holding `@`, and a database URL password holding an unescaped `/`, `?` or
   `#`. Ruleset `v16` (works today) does so for every URL, and for a space or a quote in any but
   a web URL; an `@` after a `host:port` on the same line can hide the text between them.
@@ -190,7 +196,7 @@ What is done for you:
   `logs/README.txt`. Check that file before assuming the bundle holds every log.
 - Your home directory becomes `~`. Your user name becomes `[USER]` after a home,
   scratch or tmp directory and in a `user=` field. This computer's host name becomes
-  `[HOSTNAME]` where it stands as a whole word, so `serve-<host>.log` keeps it.
+  `[HOSTNAME]` where it stands as a whole word, in any letter case, so `serve-<host>.log` keeps it.
   Archive entries carry no owner name.
 - Every archive entry carries the bundle's creation time and the gzip header carries no
   file name, so the archive's bytes depend only on what it holds and when it was made.

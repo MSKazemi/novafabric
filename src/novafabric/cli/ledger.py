@@ -27,6 +27,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._oneline import visible_verdict
 from novafabric._paths import EVIDENCE_KEY_NAME, nova_home
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
@@ -46,6 +47,7 @@ from novafabric.trust.ledger._chain import (
     verify_chain,
 )
 from novafabric.trust.ledger._checkpoint import checkpoint_path
+from novafabric.trust.ledger._report import verification_record
 from novafabric.trust.ledger._verify import (
     MERKLE_INCLUSION_LOG,
     MERKLE_INCLUSION_NONE,
@@ -319,6 +321,9 @@ def ledger_verify_cmd(
             ),
         ),
     ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the verdict as JSON.")
+    ] = False,
 ) -> None:
     """Verify the ledger; exit with the ADR-0094 taxonomy.
 
@@ -409,6 +414,11 @@ def ledger_verify_cmd(
         if merkle_log is not None:
             merkle_log.close()
     code = exit_code_for(verdict)
+    if as_json:
+        record = verification_record(verdict, pinned=pinned_pem is not None)
+        record = record.model_validate(visible_verdict(record.model_dump(mode="json")))
+        typer.echo(record.model_dump_json(indent=2))
+        raise typer.Exit(code=code)
     if verdict.ok and root_pem is not None:
         console.print("[green]✓ ledger OK[/green]")
         console.print(

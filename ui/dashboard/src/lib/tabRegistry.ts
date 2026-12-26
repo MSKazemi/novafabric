@@ -7,8 +7,9 @@
  *   moving a line never changes a key.
  * - `group` is the section of the sidebar. Sections appear in the order of their
  *   first view, views in the order of this list.
- * - `destination` is the view's place in the planned five-part navigation. Nothing
- *   shows it yet.
+ * - `destination` is the view's place in the five-area navigation (an experimental
+ *   layout, lib/layout.ts). `section` splits Evidence & Trust, the longest area.
+ * - `linkedFrom` adds a link to the view in another area, where a task needs it.
  * - `gate` is the server capability that the view's main read needs. A view without
  *   one is never gated here (runs, home and the rest keep their own error handling;
  *   KG is gated inside KGTab, because only its store panels need the route).
@@ -23,6 +24,8 @@ import type { GatedFeature } from './featureGate';
 
 export type Destination = 'Overview' | 'Investigate' | 'Evidence & Trust' | 'Operations' | 'Advanced Tools';
 
+export type Section = 'Verify' | 'Govern' | 'Report';
+
 interface TabFields {
   label: string;
   /** Short tag at the end of the sidebar row. */
@@ -30,6 +33,8 @@ interface TabFields {
   shortcut: string;
   group: string;
   destination: Destination;
+  section?: Section;
+  linkedFrom?: { destination: Destination; section: Section; label: string };
   gate?: GatedFeature;
 }
 
@@ -43,21 +48,21 @@ const TABS = [
   { id: 'diff', label: 'Diff', shortcut: 'd', group: 'Runs & Debug', destination: 'Investigate' },
   { id: 'capture', label: 'Capture', badge: 'L·C', shortcut: 't', group: 'Runs & Debug', destination: 'Operations' },
 
-  { id: 'registry', label: 'Registry', shortcut: 'g', group: 'Govern & Promote', destination: 'Advanced Tools', gate: { capability: 'registry', cli: 'nova list' } },
-  { id: 'governance', label: 'Governance', badge: 'Gov', shortcut: 'v', group: 'Govern & Promote', destination: 'Evidence & Trust' },
+  { id: 'registry', label: 'Registry', shortcut: 'g', group: 'Govern & Promote', destination: 'Advanced Tools', linkedFrom: { destination: 'Evidence & Trust', section: 'Govern', label: 'Promote in Registry' }, gate: { capability: 'registry', cli: 'nova list' } },
+  { id: 'governance', label: 'Governance', badge: 'Gov', shortcut: 'v', group: 'Govern & Promote', destination: 'Evidence & Trust', section: 'Govern' },
   { id: 'eval', label: 'Eval', badge: 'eval', shortcut: 'e', group: 'Govern & Promote', destination: 'Investigate' },
-  { id: 'risk', label: 'Risk', badge: 'risk', shortcut: 'k', group: 'Govern & Promote', destination: 'Evidence & Trust' },
-  { id: 'policy', label: 'Policy', shortcut: 'p', group: 'Govern & Promote', destination: 'Evidence & Trust' },
-  { id: 'holds', label: 'Holds', shortcut: 'z', group: 'Govern & Promote', destination: 'Evidence & Trust', gate: { capability: 'holds', cli: 'nova hold list REGISTRY' } },
+  { id: 'risk', label: 'Risk', badge: 'risk', shortcut: 'k', group: 'Govern & Promote', destination: 'Evidence & Trust', section: 'Govern' },
+  { id: 'policy', label: 'Policy', shortcut: 'p', group: 'Govern & Promote', destination: 'Evidence & Trust', section: 'Govern' },
+  { id: 'holds', label: 'Holds', shortcut: 'z', group: 'Govern & Promote', destination: 'Evidence & Trust', section: 'Govern', gate: { capability: 'holds', cli: 'nova hold list REGISTRY' } },
 
   { id: 'lineage', label: 'Lineage', shortcut: 'l', group: 'Provenance & Trust', destination: 'Investigate', gate: { capability: 'lineage', cli: 'nova lineage export-graph' } },
   { id: 'kg', label: 'KG', badge: 'KG', shortcut: 'n', group: 'Provenance & Trust', destination: 'Advanced Tools' },
-  { id: 'evidence', label: 'Evidence', shortcut: 'w', group: 'Provenance & Trust', destination: 'Evidence & Trust', gate: { capability: 'evidence' } },
-  { id: 'seal', label: 'Seal', badge: 'SoD', shortcut: 's', group: 'Provenance & Trust', destination: 'Evidence & Trust' },
+  { id: 'evidence', label: 'Evidence', shortcut: 'w', group: 'Provenance & Trust', destination: 'Evidence & Trust', section: 'Verify', gate: { capability: 'evidence' } },
+  { id: 'seal', label: 'Seal', badge: 'SoD', shortcut: 's', group: 'Provenance & Trust', destination: 'Evidence & Trust', section: 'Verify' },
   { id: 'spine', label: 'Spine', badge: 'D3', shortcut: 'y', group: 'Provenance & Trust', destination: 'Advanced Tools' },
-  { id: 'audit', label: 'Audit', shortcut: 'u', group: 'Provenance & Trust', destination: 'Evidence & Trust' },
+  { id: 'audit', label: 'Audit', shortcut: 'u', group: 'Provenance & Trust', destination: 'Evidence & Trust', section: 'Verify' },
 
-  { id: 'compliance', label: 'Compliance', badge: 'Reg', shortcut: 'c', group: 'Compliance', destination: 'Evidence & Trust' },
+  { id: 'compliance', label: 'Compliance', badge: 'Reg', shortcut: 'c', group: 'Compliance', destination: 'Evidence & Trust', section: 'Govern' },
   { id: 'incidents', label: 'Incidents', badge: 'Art73', shortcut: 'i', group: 'Compliance', destination: 'Operations', gate: { capability: 'incidents', cli: 'nova incident list' } },
   { id: 'schema', label: 'Schema', badge: 'spec', shortcut: 'm', group: 'Compliance', destination: 'Advanced Tools' },
 
@@ -68,8 +73,8 @@ const TABS = [
   { id: 'admin', label: 'Admin', shortcut: 'q', group: 'Platform', destination: 'Operations' },
   { id: 'commands', label: 'Commands', badge: 'CLI', shortcut: '1', group: 'Platform', destination: 'Advanced Tools' },
 
-  { id: 'reports', label: 'Reports', shortcut: '2', group: 'Reports & Export', destination: 'Evidence & Trust', gate: { capability: 'reports' } },
-  { id: 'export', label: 'Export', badge: 'hub', shortcut: '3', group: 'Reports & Export', destination: 'Evidence & Trust' },
+  { id: 'reports', label: 'Reports', shortcut: '2', group: 'Reports & Export', destination: 'Evidence & Trust', section: 'Report', gate: { capability: 'reports' } },
+  { id: 'export', label: 'Export', badge: 'hub', shortcut: '3', group: 'Reports & Export', destination: 'Evidence & Trust', section: 'Report' },
 ] as const satisfies ReadonlyArray<TabFields & { id: string }>;
 
 export type Tab = (typeof TABS)[number]['id'];
@@ -91,6 +96,11 @@ export const ALL_TABS: readonly Tab[] = TAB_REGISTRY.map((t) => t.id);
 export const NAV_GROUPS: readonly NavGroup[] = [...new Set(TAB_REGISTRY.map((t) => t.group))].map((label) => ({
   label, items: TAB_REGISTRY.filter((t) => t.group === label),
 }));
+
+/** The five areas of the experimental layout, in the order they are shown. */
+export const NAV_DESTINATIONS: ReadonlyArray<{ label: Destination; items: TabEntry[] }> = (
+  ['Overview', 'Investigate', 'Evidence & Trust', 'Operations', 'Advanced Tools'] as const
+).map((label) => ({ label, items: TAB_REGISTRY.filter((t) => t.destination === label) }));
 
 function byTab<T>(value: (t: TabEntry) => T): Record<Tab, T> {
   return Object.fromEntries(TAB_REGISTRY.map((t) => [t.id, value(t)])) as Record<Tab, T>;

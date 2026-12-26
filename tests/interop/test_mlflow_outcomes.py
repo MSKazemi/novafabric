@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,8 +12,13 @@ import pytest
 import yaml
 
 from novafabric.assure.alarm import AlarmError, AlarmVerdict
+from novafabric.interop.mlflow_feedback import import_feedback
 from novafabric.interop.mlflow_outcomes import WindowSelection, score_window, window_alarm
-from novafabric.interop.mlflow_scores import ScoreReceipt, score_receipt
+from novafabric.interop.mlflow_scores import (
+    ScoreReceipt,
+    check_score_receipt,
+    score_receipt,
+)
 
 BASELINE = [1] * 20
 GUIDE = Path(__file__).resolve().parents[2] / "docs" / "integrations" / "mlflow.md"
@@ -39,7 +45,7 @@ def receipt(
     directory: Path,
     *values: Any,
     version: str | None = "v3",
-    trace: str = "a",
+    trace: str | None = None,
 ) -> ScoreReceipt:
     """A real receipt from a stand-in client, one assessment per value."""
     assessments = [
@@ -57,9 +63,11 @@ def receipt(
     client = SimpleNamespace(
         get_trace=lambda _id: SimpleNamespace(info=SimpleNamespace(assessments=assessments))
     )
+    # One trace per capsule unless a test names one: a shared trace is refused.
+    trace_id = trace * 32 if trace else hashlib.sha256(directory.name.encode()).hexdigest()[:32]
     return score_receipt(
         directory,
-        "tr-" + trace * 32,
+        "tr-" + trace_id,
         client=client,
         scorer_versions={} if version is None else {"correct": version},
     )
@@ -268,3 +276,59 @@ def test_stale_context_is_not_detected_and_the_guide_says_so(tmp_path: Path) -> 
 
     assert [(r.outcome, r.reason) for r in result.runs] == [(True, None)]
     assert "stale context" in _not_detected()
+
+
+def test_one_trace_cannot_vouch_for_several_runs(tmp_path: Path) -> None:
+    runs = [capsule(tmp_path, n) for n in range(20)]
+    result = window(runs, [receipt(run, True, trace="a") for run in runs])
+
+    assert {(r.outcome, r.reason) for r in result.runs} == {(None, "trace_reused")}
+    alarm = window_alarm(result, BASELINE)
+    assert (alarm.verdict, alarm.window_n) == (AlarmVerdict.inconclusive, 0)
+
+
+def test_a_trace_also_used_for_an_unlisted_run_vouches_for_neither(tmp_path: Path) -> None:
+    runs = [capsule(tmp_path, 1), capsule(tmp_path, 2)]
+    [outcome] = window(runs[:1], [receipt(run, True, trace="a") for run in runs]).runs
+
+    assert (outcome.outcome, outcome.reason) == (None, "trace_reused")
+
+
+def test_a_failure_on_a_shared_trace_still_counts(tmp_path: Path) -> None:
+    runs = [capsule(tmp_path, 1), capsule(tmp_path, 2)]
+    result = window(runs, [receipt(run, False, trace="a") for run in runs])
+
+    assert result.outcomes == (0, 0)
+
+
+class _ReadOnlyClient:
+    """Answers ``get_trace`` and nothing else, so no judge can be started through it."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    def get_trace(self, trace_id: str) -> Any:
+        self.asked.append(trace_id)
+        return SimpleNamespace(info=SimpleNamespace(assessments=[]))
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"unexpected MLflow client call: {name}")
+
+
+def test_reading_scores_calls_nothing_but_get_trace(tmp_path: Path) -> None:
+    run, client, trace = capsule(tmp_path, 1), _ReadOnlyClient(), "tr-" + "c" * 32
+
+    taken = score_receipt(run, trace, client=client)
+    check_score_receipt(taken, client=client)
+    import_feedback(run, trace, client=client, sources=("human", "judge", "code"))
+
+    assert client.asked == [trace] * 3
+
+
+def test_the_guide_says_that_judges_cost_money_and_are_never_started(tmp_path: Path) -> None:
+    section = GUIDE.read_text(encoding="utf-8").split("## Judge cost")[1].split("\n## ")[0]
+    text = " ".join(section.split())
+
+    assert "NovaFabric never registers, starts or calls a judge" in text
+    assert "you turn it on in MLflow" in text
+    assert "cannot limit" in text

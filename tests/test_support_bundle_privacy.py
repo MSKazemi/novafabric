@@ -135,16 +135,16 @@ def test_scrub_value_walks_nested_structures_and_keeps_keys() -> None:
 
 
 def test_host_and_user_named_like_system_words_do_not_rewrite_diagnostics() -> None:
-    # Review finding: with host `linux` and user `lib`, a case-insensitive host
-    # match and an any-path-segment user match produced `[HOSTNAME]-6.8` and
+    # Review finding: with host `linux` and user `lib`, a host match inside a longer
+    # token and an any-path-segment user match produced `[HOSTNAME]-6.8` and
     # `/var/[USER]/[HOSTNAME]_x`. Neither value names this user or machine.
     identity = LocalIdentity(user="lib", hostnames=("linux", "nova"))
     for text in ("kernel Linux-6.8.0", "linux-6.8 build", "/var/lib/nova_x", "nova-serve ok"):
         assert scrub_text(text, identity) == text, text
 
 
-def test_host_match_is_case_sensitive() -> None:
-    assert scrub_text(HOST_SHORT.upper(), _identity()) == HOST_SHORT.upper()
+def test_host_match_ignores_case() -> None:
+    assert scrub_text(HOST_SHORT.upper(), _identity()) == HOST_PLACEHOLDER
 
 
 def test_host_joined_by_hyphen_or_underscore_is_kept_but_dot_is_a_boundary() -> None:
@@ -250,7 +250,7 @@ def test_bundle_carries_no_home_path_user_or_host(
         f"INFO wrote /scratch/{USER}/run-1\n"
     )
     config = fake_home / "server.yaml"
-    config.write_text(f"capsule_dir: {fake_home}/capsules\nhost: 127.0.0.1\n")
+    config.write_text(f"db_path: {fake_home}/registry.db\nhost: 127.0.0.1\n")
 
     out = tmp_path / "bundle.tar.gz"
     result = build_support_bundle(out, config_path=config)
@@ -265,7 +265,9 @@ def test_bundle_carries_no_home_path_user_or_host(
             assert needle not in name, f"{needle!r} in member name {name!r}"
             assert needle not in text, f"{needle!r} leaked into {name}"
     assert f"{HOME_PLACEHOLDER}/.novafabric/capsules" in contents[log_member].decode()
-    assert "127.0.0.1" in contents["config.redacted.yaml"].decode()  # non-identity kept
+    shown = contents["config.redacted.yaml"].decode()
+    assert "127.0.0.1" in shown  # non-identity kept
+    assert f"{HOME_PLACEHOLDER}/registry.db" in shown
 
     # Archive headers name no local account.
     for info in infos:

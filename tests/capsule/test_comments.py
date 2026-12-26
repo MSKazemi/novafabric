@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import traceback
 from pathlib import Path
 
 import jsonschema
@@ -171,6 +172,27 @@ def test_read_invalid_line_raises_with_context(tmp_path: Path) -> None:
     path.write_text('{"not": "a comment"}\n')
     with pytest.raises(ValueError, match=r"comments\.jsonl:1: invalid Comment"):
         read_comments(path)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"note": "meeting with the board about case 4471"}',
+        '{"meeting with the board about case 4471": 1}',
+    ],
+    ids=["value", "key"],
+)
+def test_read_invalid_line_names_position_and_type_and_quotes_nothing(
+    tmp_path: Path, line: str
+) -> None:
+    path = tmp_path / COMMENTS_FILENAME
+    path.write_text(line + "\n")
+    with pytest.raises(ValueError) as caught:
+        read_comments(path)
+    # What is logged is the traceback, chained causes included.
+    logged = "".join(traceback.format_exception(caught.value))
+    assert "4471" not in logged
+    assert "comments.jsonl:1: invalid Comment record (ValidationError)" in str(caught.value)
 
 
 # ── Thread resolution (bounded, cycle-reporting) ───────────────────────────────

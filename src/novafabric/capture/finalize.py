@@ -27,7 +27,6 @@ import hashlib
 import json
 import logging
 import os
-import shlex
 import shutil
 import sys
 from collections.abc import Callable
@@ -51,6 +50,7 @@ from novafabric._capsule_incomplete import (
     incomplete_capsule_kind,
     unfinished_call,
 )
+from novafabric._command_line import nova_command
 from novafabric._paths import nova_home, unwritable_home_hint
 from novafabric.capture import _run_lock
 from novafabric.capture.event_recorder import suppressed_capture
@@ -366,7 +366,7 @@ def _emit_lineage(capsule_dir: Path, run_id: str) -> None:
         print(
             f"[novafabric] ⚠ Lineage index update failed: {_lineage_exc}\n"
             f"  {hint + ' Then run' if hint else 'Run'} "
-            f"`nova lineage import {shlex.quote(str(capsule_dir))}` to repair.",
+            f"`{nova_command('nova lineage import', capsule_dir)}` to repair.",
             file=sys.stderr,
         )
 

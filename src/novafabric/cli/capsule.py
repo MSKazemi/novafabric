@@ -84,6 +84,8 @@ def capsule_delete(
     query-cache rows, then VACUUMs those SQLite databases, which takes time and
     free disk in proportion to their size. Deletion is refused when: any legal
     hold is active (holds are registry-global, and --force never overrides one);
+    a retention binding with legal_hold: true matches the capsule, or cannot be
+    read (experimental, --force never overrides it either);
     a WORM lock or NovaSeal seal protects the capsule; a retention policy sets
     deletion_mode=prohibited;
     a configured worm.db or retention-policy.yaml cannot be read

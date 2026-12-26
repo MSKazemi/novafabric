@@ -14,6 +14,7 @@ import FeatureUnavailable from '../../ui/FeatureUnavailable';
 import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
 import StatusMark, { type StatusTone } from '../../ui/primitives/StatusMark';
 import { toneFor } from '../../ui/primitives/StatusPill';
+import { VIEW_HEADING_ID } from '../../../lib/layout';
 
 // ── System Health types ───────────────────────────────────────────────
 
@@ -90,10 +91,11 @@ function writeReturnRun(runId: string | null): void {
   );
 }
 
-/** Focus is nowhere the user chose: on the page, on the main region or on a removed element. */
+/** Focus is nowhere the user chose: on the page, on the main region or view heading, or on a removed element. */
 function focusIsFree(): boolean {
   const active = document.activeElement;
-  return !active || active === document.body || !active.isConnected || active.id === 'main-content';
+  return !active || active === document.body || !active.isConnected
+    || active.id === 'main-content' || active.id === VIEW_HEADING_ID;
 }
 
 // ── Sub-components ────────────────────────────────────────────────────

@@ -23,6 +23,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric._command_line import gap, nova_command
 from novafabric._safe_path import atomic_write_bytes, fsync_dir
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
 from novafabric.capsule._unseal import (
@@ -325,12 +326,16 @@ def _read_proof(path: Path) -> dict[str, Any]:
     return proof
 
 
+_FORCE_REDACT = nova_command(
+    "nova redact", gap("capsule"), options=[FORCE_UNSEAL_FLAG, ("--rationale", gap("why"))]
+)
+
 #: Why a sealed capsule is not rescanned: the seal holds one SHA-256 per evidence file,
 #: and a rescan replaces ``redaction-proof.json`` and any file it redacts.
 SEALED_REFUSAL = (
     "capsule is sealed: a rescan rewrites redaction-proof.json (and any file it "
     "redacts), which the seal in .seal/ binds. Nothing was changed. To redact it "
-    f"anyway, run `nova redact <capsule> {FORCE_UNSEAL_FLAG} --rationale <why>`: "
+    f"anyway, run `{_FORCE_REDACT}`: "
     "the seal is removed, kept under a new name, and the capsule is recorded as unsealed."
 )
 
@@ -551,8 +556,9 @@ def redact_cmd(
     A sealed capsule is refused (exit 2) and left untouched. --force-unseal
     with --rationale removes the seal, records why, then redacts.
 
-    While a legal hold is active, or a WORM lock is on the run, nothing is
-    changed (exit 2). No flag overrides this.
+    While a legal hold is active, a retention binding with legal_hold: true
+    matches the capsule, or a WORM lock is on the run, nothing is changed
+    (exit 2). No flag overrides this.
 
     Scope: single capsule.
 

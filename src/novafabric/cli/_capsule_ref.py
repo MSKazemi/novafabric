@@ -47,7 +47,6 @@ found in more than one of them is an error naming every match, never a silent pi
 from __future__ import annotations
 
 import os
-import shlex
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -59,6 +58,7 @@ from novafabric._capsule_incomplete import (
     recovery_needs_legacy,
     unfinished_call_text,
 )
+from novafabric._command_line import Option, nova_command
 from novafabric._paths import adapter_default_runs_dir, default_capsule_dir, project_runs_dir
 from novafabric._safe_path import is_safe_path_segment
 
@@ -262,12 +262,14 @@ def _unfinished_message(ref: str, path: Path) -> str:
         return f"{head}\n  It was recovered already and stays incomplete: capture the run again."
     if not holds_unredacted_streams(path):
         return f"{head}\n  It recorded nothing, so there is nothing to recover."
-    command = "nova doctor --recover"
+    options: list[Option] = ["--recover"]
     if real.parent != default_capsule_dir().resolve():
-        command += f" --capsules {shlex.quote(str(real.parent))}"
+        options.append(("--capsules", real.parent))
     when = ""
     if recovery_needs_legacy(path):
-        command, when = f"{command} --legacy", " once nothing writes to it any more"
+        options.append("--legacy")
+        when = " once nothing writes to it any more"
+    command = nova_command("nova doctor", options=options)
     return (
         f"{head}\n"
         f"  To recover what was recorded{when}, with its secrets masked: {command}\n"

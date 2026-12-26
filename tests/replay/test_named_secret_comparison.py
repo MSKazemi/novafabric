@@ -263,12 +263,13 @@ def test_an_equal_digest_is_not_called_other_arguments(pack: str) -> None:
         ("0.15.1", ":password => '" + PASSWORD + "'"),
         ("0.15.2", "Bearer " + "0123456789abcdef" + ":" + PASSWORD),
         ("0.15.3", "password_" + "0123456789abcdef" + "-" + PASSWORD),
+        ("0.15.4", "password=Abc1" + "\u00e9" * 5),
     ],
 )
 def test_a_digest_taken_before_a_rule_read_more_is_not_called_other_arguments(
     older: str, text: str
 ) -> None:
-    """Packs 0.14.1, 0.15.1 to 0.15.4 have no new rule, but read a secret in more places: the
+    """Packs 0.14.1, 0.15.1 to 0.15.5 have no new rule, but read a secret in more places: the
     pack before kept it in the digest."""
     arguments = {"url": text}
     record = _digest_only({}, older)
@@ -306,7 +307,7 @@ def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> Non
         digests = [StreamDigest(digest, redacted=True) for digest in (one, other)]
         return _stream_check("stdout_sha256", *digests, *proofs).equal
 
-    for older in ("0.14.0", "0.15.0", "0.15.1", "0.15.2"):
+    for older in ("0.14.0", "0.15.0", "0.15.1", "0.15.2", "0.15.4"):
         assert equal(older, "x", "y") is None
         assert equal(older, "x", "x") is True
     assert equal(PACK_VERSION, "x", "y") is False

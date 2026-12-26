@@ -53,6 +53,7 @@ from __future__ import annotations
 from novafabric.dashboards._models import (
     Dashboard,
     DashboardError,
+    SchemaUnavailableError,
     Widget,
     WidgetValidationError,
     load_dashboard,
@@ -69,6 +70,7 @@ from novafabric.dashboards._store import (
 __all__ = [
     "Dashboard",
     "DashboardError",
+    "SchemaUnavailableError",
     "DashboardStore",
     "Widget",
     "WidgetValidationError",

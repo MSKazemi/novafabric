@@ -19,11 +19,15 @@ import time
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import yaml
 
 from novafabric import _bounded_yaml
+from novafabric._dsn import password_keyword_spans, url_credential_spans
+from novafabric.support_bundle._config import project_config
 from novafabric.support_bundle._redact import (
+    REDACTED,
     redact_line,
     redact_private_key_blocks,
     redact_value,
@@ -63,7 +67,15 @@ LOGS_README_MEMBER = "logs/README.txt"
 
 def collect_doctor() -> dict[str, Any]:
     """Programmatic ``nova doctor --check-storage``: backend, schema version,
-    migration state, row counts."""
+    migration state, row counts.
+
+    An error text does not repeat an environment value: an unknown backend name is
+    not quoted, and any other ``NOVAFABRIC_*``/``NOVA_*`` value in it is masked.
+    """
+    backend = os.environ.get("NOVAFABRIC_BACKEND", "sqlite")
+    if backend not in ("sqlite", "postgres"):
+        unknown = "NOVAFABRIC_BACKEND is set to something other than 'sqlite' or 'postgres'."
+        return {"storage": {"ok": False, "error": unknown}}
     try:
         from novafabric.storage import get_backend
 
@@ -71,9 +83,52 @@ def collect_doctor() -> dict[str, Any]:
         storage: dict[str, Any] = {"ok": True}
         storage.update(dataclasses.asdict(info.info()))
     except Exception as exc:  # noqa: BLE001 — best-effort diagnostics
-        storage = {"ok": False, "error": str(exc)}
+        storage = {"ok": False, "error": _without_env_values(str(exc))}
     result: dict[str, Any] = redact_value({"storage": storage})
     return result
+
+
+#: Environment values that name a mode, not anything private.
+_PLAIN_ENV_VALUES = frozenset({"sqlite", "postgres", "filesystem", "true", "false"})
+
+
+def _without_env_values(text: str) -> str:
+    """*text* with every ``NOVAFABRIC_*``/``NOVA_*`` value in it replaced, and every
+    part of a password that one of them holds: a driver quotes the part it could not
+    read (``unexpected spaces found in "pa ss"``), not the DSN.
+
+    Longest first, so that a value holding another one is taken out whole. Values
+    under four characters are left: they would match ordinary words.
+    """
+    values = {
+        value
+        for name, value in os.environ.items()
+        if name.startswith(_ENV_NAME_PREFIXES)
+        and len(value) >= 4
+        and value.lower() not in _PLAIN_ENV_VALUES
+    }
+    values |= {part for value in values for part in _password_parts(value)}
+    for value in sorted(values, key=len, reverse=True):
+        # An error often quotes a value as ``repr`` writes it.
+        for spelling in (value, repr(value)[1:-1]):
+            text = text.replace(spelling, REDACTED)
+    return text
+
+
+#: Where a driver may split a password that was not percent-encoded.
+_PASSWORD_DELIMITERS_RE = re.compile(r"[\s/\\?#@:&=;,'\"\[\]]+")
+
+
+def _password_parts(value: str) -> set[str]:
+    """Each password in *value* and the pieces of it, of four characters or more."""
+    parts: set[str] = set()
+    spans = url_credential_spans(value) + password_keyword_spans(value, cut=True)
+    for start, end in spans:
+        password = value[start:end]
+        for spelling in (password, unquote(password)):
+            parts.add(spelling)
+            parts.update(_PASSWORD_DELIMITERS_RE.split(spelling))
+    return {p for p in parts if len(p) >= 4 and p.lower() not in _PLAIN_ENV_VALUES}
 
 
 def collect_versions() -> dict[str, Any]:
@@ -153,7 +208,7 @@ def collect_health() -> dict[str, Any]:
             sum(1 for entry in capsules.iterdir() if entry.is_dir()) if capsules.exists() else 0
         )
     except Exception as exc:  # noqa: BLE001 — best-effort diagnostics
-        health = {"ok": False, "error": str(exc)}
+        health = {"ok": False, "error": _without_env_values(str(exc))}
     result: dict[str, Any] = redact_value(health)
     return result
 
@@ -323,8 +378,8 @@ def collect_redacted_config(
 ) -> str | None:
     """Redacted server config YAML, or ``None`` if there is none to include.
 
-    Every value whose key matches the deny patterns is replaced by
-    ``[REDACTED]``. A config that cannot be read, parsed or redacted is omitted
+    Only the settings :mod:`._config` lists are shown, each as its rule allows;
+    a key nothing lists is counted. A config that cannot be read, parsed or redacted is omitted
     entirely rather than included raw (deny-by-default, ADR-0187 D3), and never
     stops the bundle. The error text is dropped too: it can quote the file.
     Home paths, user names in
@@ -349,7 +404,7 @@ def collect_redacted_config(
         raw = _bounded_yaml.safe_load(text)
         if not isinstance(raw, dict):
             return None
-        scrubbed = scrub_value(redact_value(raw), identity or LocalIdentity.current())
+        scrubbed = scrub_value(project_config(raw), identity or LocalIdentity.current())
         return yaml.safe_dump(scrubbed, sort_keys=True)
     # ValueError: bad encoding, or a YAML value PyYAML cannot build (2026-13-01).
     # RecursionError: a very deeply nested document.

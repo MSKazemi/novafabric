@@ -770,7 +770,8 @@ value or a new name. Contrast values and the meaning of each state are in the
 | Elevation and motion | `--shadow-1`, `--shadow-2`, `--duration-fast`, `--duration` |
 | Focus | `--color-focus-canvas` (lineage canvas only). Everywhere else the `:focus-visible` rule in `global.css` draws a 2px ring with `--color-accent` |
 
-Nine of the state tokens have no user yet: a view that shows such a state should take its colour from them.
+A view that shows one of these states takes its colour from the state token, as the shared state components do.
+Every token above has a reader: `tests/unit/design-token-adoption.test.ts` fails on one that nothing reads.
 `text-2xs` is the smallest type size. Views still write `text-[10px]` (the same size), `text-[11px]`,
 `text-[9px]` and `text-[8px]`; do not add more.
 
@@ -939,8 +940,10 @@ that refuses to report good news gets switched off.
 Any new backing store must declare its tenancy in `STORE_TENANCY`
 (`src/novafabric/serve/tenancy.py`). `tests/serve/test_tenancy_store_guard.py` fails when a module
 that `serve` or `server` imports, directly or through other modules, defines a SQL table and is not
-declared. It cannot see a store made of plain files or held in memory, nor a route that reads or
-deletes an `aware` store without its tenant, so declare those yourself. The three classes are:
+declared. It also fails on a new path under the NovaFabric home, or a new variable that names a file
+or folder, until the test lists it with its store or with why it is none. It cannot see a folder under
+the capsule directory, a name built from another value, state held in memory, nor a route that reads
+or deletes an `aware` store without its tenant, so declare those yourself. The three classes are:
 
 | Class | Means |
 |---|---|

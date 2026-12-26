@@ -121,6 +121,8 @@
     # Readable by the service user even on a host whose root umask is 0077.
     umask: "0022"
     state: present
+  # A mirror URL can carry a user name and password; Ansible would print them.
+  no_log: "{{ novafabric_pip_extra_args is search('://[^/\\s]+@') }}"
   notify:
     - Restart NovaFabric
 

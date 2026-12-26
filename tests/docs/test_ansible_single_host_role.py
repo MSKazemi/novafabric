@@ -434,6 +434,51 @@ def test_restore_verifies_the_set_before_restoring() -> None:
     assert defaults["novafabric_restore_keys"] is False
 
 
+@pytest.mark.parametrize(
+    ("entries", "force", "allowed"),
+    [
+        (0, False, True),  # empty or missing home
+        (1, False, False),  # `nova restore` would refuse it, after the server was stopped
+        (1, "false", False),
+        (1, True, True),
+        (1, "true", True),
+    ],
+)
+def test_a_restore_nova_would_refuse_leaves_the_server_running(
+    entries: int, force: bool | str, allowed: bool
+) -> None:
+    jinja2 = pytest.importorskip("jinja2")
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("1", "true", "yes", "on")
+    tasks = _load(ROLE / "tasks" / "restore.yml")
+    stop = next(
+        i
+        for i, t in enumerate(tasks)
+        if (t.get("ansible.builtin.systemd_service") or {}).get("state") == "stopped"
+    )
+    # Before the stop, and before anything is written to the host.
+    (look,) = [t for t in tasks[:stop] if "ansible.builtin.find" in t]
+    find = look["ansible.builtin.find"]
+    assert find["paths"] == "{{ novafabric_home }}"
+    # `nova restore` counts every entry, `.server-token` included.
+    assert find["file_type"] == "any" and find["hidden"] is True
+    assert not find.get("recurse")
+    (guard,) = [
+        t
+        for t in tasks[:stop]
+        if look["register"] in str(t.get("ansible.builtin.assert", ""))
+    ]
+    writes = [i for i, t in enumerate(tasks) if "ansible.builtin.copy" in t]
+    assert tasks.index(look) < tasks.index(guard) < min([stop, *writes])
+    values = {look["register"]: {"matched": entries}, "novafabric_restore_force": force}
+    holds = all(
+        env.compile_expression(expr)(**values)
+        for expr in guard["ansible.builtin.assert"]["that"]
+    )
+    assert holds is allowed
+    assert "novafabric_restore_force=true" in guard["ansible.builtin.assert"]["fail_msg"]
+
+
 def test_a_failed_restore_names_the_step_and_leaves_the_service_stopped() -> None:
     (block,) = [t for t in _load(ROLE / "tasks" / "restore.yml") if "block" in t]
     message = str(block["rescue"][0]["ansible.builtin.fail"]["msg"])
@@ -579,3 +624,15 @@ def test_the_reinstall_backup_runs_after_the_install_and_before_the_migrations()
     assert _runs_in_systemd(install[backups[1]])
     read = next(t for t in install if "ansible.builtin.slurp" in t)
     assert read["ansible.builtin.slurp"]["src"] == "{{ novafabric_migration_record_path }}"
+
+
+def test_the_install_task_hides_a_mirror_url_with_credentials() -> None:
+    [pip] = [task for _, task in _all_tasks() if "ansible.builtin.pip" in task]
+    # The expression Ansible's `search` test applies to the arguments pip is given.
+    pattern = str(pip["no_log"]).split("search('", 1)[1].split("')", 1)[0]
+    pattern = pattern.replace("\\\\", "\\")
+
+    assert re.search(pattern, "--index-url https://user:secret@mirror.example/simple")
+    assert re.search(pattern, "--index-url https://token@mirror.example/simple")
+    assert not re.search(pattern, "--index-url https://mirror.example/simple")
+    assert not re.search(pattern, "")

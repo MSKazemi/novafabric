@@ -12,6 +12,14 @@ export function viewShowCommand(viewId: string): string {
   return novaCommand('nova view show', { args: [viewId] });
 }
 
+/**
+ * The server withheld the view's id from this credential and sent a stand-in, which
+ * `nova view` does not know.
+ */
+export function idWithheld(view: ServerSavedView): boolean {
+  return view.cli_equivalent === '[REDACTED]';
+}
+
 /** An ISO time as `YYYY-MM-DD HH:MM:SS UTC`; a value that is not a time is shown as it is. */
 function at(iso: string): string {
   const ms = Date.parse(iso);
@@ -60,13 +68,22 @@ export default function SavedViewDetails({ view, id }: { view: ServerSavedView; 
           className="max-h-40 overflow-auto rounded border border-[var(--color-border)] bg-[var(--color-bg)] p-1.5 font-mono text-[var(--color-text)] whitespace-pre-wrap [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
         >{JSON.stringify(view.query, null, 2)}</pre>
       </div>
-      <div className="flex flex-wrap items-start gap-1.5">
-        <code data-testid="saved-view-command" className="flex-1 min-w-0 font-mono text-[var(--color-text)] [overflow-wrap:anywhere]">{command}</code>
-        <CopyButton text={command} label="Copy command" />
-      </div>
-      <p className="text-[var(--color-text-faint)]">
-        In a terminal the command also prints the display settings, who created the view and its file.
-      </p>
+      {idWithheld(view) ? (
+        <p className="text-[var(--color-text-faint)]">
+          The stored id of this view is withheld for this credential, so there is no command to copy.
+          Where the view is stored, <code className="font-mono">nova view list</code> shows the id.
+        </p>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-start gap-1.5">
+            <code data-testid="saved-view-command" className="flex-1 min-w-0 font-mono text-[var(--color-text)] [overflow-wrap:anywhere]">{command}</code>
+            <CopyButton text={command} label="Copy command" />
+          </div>
+          <p className="text-[var(--color-text-faint)]">
+            In a terminal the command also prints the display settings, who created the view and its file.
+          </p>
+        </>
+      )}
     </section>
   );
 }

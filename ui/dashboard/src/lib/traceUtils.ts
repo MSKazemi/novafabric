@@ -367,8 +367,9 @@ export function minOf(values: readonly number[]): number {
   return lo === Infinity ? 0 : lo;
 }
 
-export function spanStatusOk(status: RawSpan['status']): boolean {
-  if (!status) return true;
-  if (typeof status === 'string') return status === 'ok' || status === 'success';
-  return !status.code || status.code === 'ok' || status.code === 'OK';
+/** A span's recorded status. None, or an unset one, is unknown: never a success. */
+export function spanOutcome(status: RawSpan['status']): 'ok' | 'failed' | 'unknown' {
+  const code = typeof status === 'string' ? status : status?.code;
+  if (!code || code === 'unset' || code === 'UNSET') return 'unknown';
+  return code === 'ok' || code === 'OK' || code === 'success' ? 'ok' : 'failed';
 }

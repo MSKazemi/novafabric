@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_for_write
+from novafabric._command_line import nova_command
 from novafabric._paths import default_capsule_dir
 from novafabric._stored_record import (
     StoredRecordError,
@@ -1265,7 +1266,8 @@ def _check_promote_gates(
                 if significance_gate
                 else " (its most recent evaluation must pass, in every suite)"
             )
-            + f". Run `nova eval agent {name}@{version}` first, or use --force to override.",
+            + f". Run `{nova_command('nova eval agent', f'{name}@{version}')}` first, "
+            "or use --force to override.",
         )
 
     # Opt-in statistical-significance gate (ADR-0080, gap-004). Only blocks on

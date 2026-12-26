@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,7 +32,7 @@ from novafabric.retention.holds import (
 )
 from novafabric.retention.models import RetentionBinding
 from novafabric.retention.sweep import covers, scan_capsules
-from novafabric.storage._retention import read_policy_text
+from novafabric.storage._retention import RetentionPolicy, read_policy_text
 
 if TYPE_CHECKING:
     from novafabric.retention.models import SweepItem
@@ -192,6 +193,21 @@ def holds_on_capsule(run_dir: Path, *, extra_roots: Iterable[Path] = ()) -> list
     return list(_named(_covering(holding, found.items[0])))
 
 
+def holds_on_removed_capsule(
+    item: SweepItem | None, store: Path, *, extra_roots: Iterable[Path] = ()
+) -> list[str]:
+    """The ids of the binding holds on a capsule that has left *store*, read now.
+
+    *item* is what was read of the capsule while it was there. ``None``: it could not be
+    read, so which bindings match it cannot be told and every binding hold covers it.
+
+    Raises:
+        DeleteBlockedError: ``retention_policy_unavailable``.
+    """
+    holding = _holding_bindings(store, _locations(extra_roots))
+    return list(_named(holding if item is None else _covering(holding, item)))
+
+
 def all_binding_holds(*, extra_roots: Iterable[Path] = ()) -> dict[str, str]:
     """Every binding hold and why, for a key that names no capsule (a tenant's key).
 
@@ -204,6 +220,101 @@ def all_binding_holds(*, extra_roots: Iterable[Path] = ()) -> dict[str, str]:
         return _named(_holding_bindings(_paths.default_capsule_dir(), locations))
     except DeleteBlockedError as exc:
         return _cannot_tell(exc)
+
+
+@dataclass(frozen=True)
+class BindingHold:
+    """One ``legal_hold`` binding as a listing shows it. What it matches is not shown."""
+
+    registry: str
+    binding: RetentionBinding
+    policy: Path
+
+    @property
+    def hold_id(self) -> str:
+        return f"{BINDING_HOLD_PREFIX}{self.registry}/{self.binding.id}"
+
+    def as_dict(self) -> dict[str, str]:
+        return {"hold_id": self.hold_id, "registry": self.registry, "binding_id": self.binding.id}
+
+
+@dataclass(frozen=True)
+class UnknownBindingHold:
+    """A retention policy, or one binding of it, whose hold cannot be read."""
+
+    registry: str
+    binding_id: str | None
+    #: The file or location that cannot be read, and why: for local output only.
+    policy: Path
+    problem: str
+
+    def as_dict(self) -> dict[str, str | None]:
+        """The shape that leaves the machine: no server path, nothing quoted from the file."""
+        return {
+            "registry": self.registry,
+            "binding_id": self.binding_id,
+            "reason": "the retention policy cannot be read",
+        }
+
+
+@dataclass(frozen=True)
+class DeclaredBindingHolds:
+    """What the retention policies say about binding holds. *unknown* is not "no holds"."""
+
+    holds: tuple[BindingHold, ...]
+    unknown: tuple[UnknownBindingHold, ...]
+
+    def covering(self, item: SweepItem) -> tuple[BindingHold, ...]:
+        """The holds on *item*, matched as the delete paths match it."""
+        now = datetime.now(tz=timezone.utc)
+        return _once(h for h in self.holds if covers(h.binding, item, now))
+
+
+def _once(holds: Iterable[BindingHold]) -> tuple[BindingHold, ...]:
+    """One per hold id: two copies of a policy may declare the same binding."""
+    return tuple({hold.hold_id: hold for hold in holds}.values())
+
+
+def declared_binding_holds(
+    *, registry: str | None = None, extra_roots: Iterable[Path] = ()
+) -> DeclaredBindingHolds:
+    """The binding holds that *registry* declares (``None``: any registry), for a listing.
+
+    It reads what the delete paths read and never raises: what would refuse a deletion is
+    returned as unknown, beside the holds that can be read.
+    """
+    from novafabric.server.capsule_delete import (  # noqa: PLC0415
+        DeleteBlockedError,
+        policy_entries,
+    )
+
+    holds: list[BindingHold] = []
+    unknown: list[UnknownBindingHold] = []
+    for name, path, problem in policy_entries(_locations(extra_roots)):
+        if registry is not None and name not in (registry, "*"):
+            continue
+        if problem is not None:
+            unknown.append(UnknownBindingHold(name, None, path, problem))
+            continue
+        try:
+            RetentionPolicy.from_yaml(path)  # one that the delete paths refuse, too
+            bindings = _holding_in(path)
+        except (OSError, ValueError, yaml.YAMLError, RecursionError) as exc:
+            unknown.append(UnknownBindingHold(name, None, path, type(exc).__name__))
+        except DeleteBlockedError as exc:
+            binding = exc.details.get("binding")
+            unknown.append(
+                UnknownBindingHold(
+                    name,
+                    None if binding in (None, "*") else str(binding),
+                    path,
+                    str(exc.details["reason"]),
+                )
+            )
+        else:
+            holds.extend(BindingHold(name, binding, path) for binding in bindings)
+    # Every copy is kept for covering(), which may match by one copy and not by another.
+    return DeclaredBindingHolds(tuple(holds), tuple(unknown))
 
 
 def _erased_refs() -> set[str]:
@@ -225,6 +336,33 @@ def _erased_refs() -> set[str]:
     except Exception as exc:  # noqa: BLE001 — unknown: no reference counts as erased
         log.warning("retention bindings: the audit log cannot be read: %s", exc)
         return set()
+
+
+def subject_matcher(
+    subject_id: str, *, known_subjects: Iterable[str] = (), pepper: bytes | None = None
+) -> Callable[[SweepItem], bool]:
+    """Whether a capsule carries the PII of *subject_id*, or may (:func:`holds_on_subject`)."""
+    from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
+
+    pepper = pepper or os.environ.get("NOVA_PII_PEPPER", "").encode() or None
+    ref: str | None = None
+    explained: set[str] = set()
+    if pepper is not None:
+        ref = subject_ref(pepper, subject_id)
+        explained = {subject_ref(pepper, known) for known in known_subjects} | _erased_refs()
+
+    def may_carry(item: SweepItem) -> bool:
+        refs = set(item.pii_subject_refs)
+        other = item.other_manifest
+        return (
+            item.redaction_manifest_error is not None
+            or item.other_manifest_error is not None
+            or item.pii_subject_id == subject_id
+            or (other is not None and other.pii_subject_id == subject_id)
+            or bool(refs and (ref is None or ref in refs or not refs <= explained))
+        )
+
+    return may_carry
 
 
 def holds_on_subject(
@@ -251,7 +389,6 @@ def holds_on_subject(
     the configured store when ``NOVAFABRIC_CAPSULE_DIR`` names it or there is no other.
     *other_stores*, and the configured store, are searched as well when they are there.
     """
-    from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
     from novafabric.server.capsule_delete import DeleteBlockedError  # noqa: PLC0415
 
     locations = _locations(extra_roots)
@@ -262,17 +399,16 @@ def holds_on_subject(
             required.append(configured)
     else:
         required = list(stores)
+    if configured not in required:
+        # The lookup below adds it; a later call on *locations* must not demand it.
+        locations.add_store(configured, required=False)
     try:
         holding = _holding_bindings(configured, locations)
     except DeleteBlockedError as exc:
         return _cannot_tell(exc)
     if not holding:
         return {}
-    pepper = pepper or os.environ.get("NOVA_PII_PEPPER", "").encode() or None
-    ref, explained = None, set()
-    if pepper is not None:
-        ref = subject_ref(pepper, subject_id)
-        explained = {subject_ref(pepper, known) for known in known_subjects} | _erased_refs()
+    may_carry = subject_matcher(subject_id, known_subjects=known_subjects, pepper=pepper)
     held: dict[str, str] = {}
     for store in dict.fromkeys([*required, configured, *other_stores]):
         # Not there: its capsules cannot be looked at, so none of them is known to be free.
@@ -284,14 +420,6 @@ def holds_on_subject(
         if found.unreadable:
             return _named(holding)
         for item in found.items:
-            refs = set(item.pii_subject_refs)
-            other = item.other_manifest
-            if (
-                item.redaction_manifest_error is not None
-                or item.other_manifest_error is not None
-                or item.pii_subject_id == subject_id
-                or (other is not None and other.pii_subject_id == subject_id)
-                or (refs and (ref is None or ref in refs or not refs <= explained))
-            ):
+            if may_carry(item):
                 held.update(_named(_covering(holding, item)))
     return held

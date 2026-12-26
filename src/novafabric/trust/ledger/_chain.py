@@ -102,6 +102,8 @@ class ChainVerdict:
     record_count: int
     head_link_hash: str
     reasons: list[str]
+    #: :attr:`reasons` without paths and exception text, where they differ.
+    shown_reasons: list[str] | None = None
 
 
 def _record_hash(record_bytes: bytes) -> str:
@@ -246,6 +248,7 @@ def verify_chain(capsule_dir: Path, stream_name: str) -> ChainVerdict:
             record_count=len(current),
             head_link_hash=current[-1].link_hash if current else "",
             reasons=[f"sidecar chain {stream_name}.chain.json is unreadable: {exc}"],
+            shown_reasons=[f"sidecar chain {stream_name}.chain.json is unreadable"],
         )
 
     recorded_count = len(recorded)

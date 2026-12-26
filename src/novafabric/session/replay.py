@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shlex
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,6 +54,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._command_line import nova_command
 from novafabric._paths import default_replays_dir
 from novafabric.replay._engine import ReplayEngine, _load_replay_policy, _read_jsonl
 from novafabric.replay._flags import ReplayFlags
@@ -237,7 +237,7 @@ def _for_session(message: str, capsule_dir: str) -> str:
     The engine's refusals are written for ``nova replay``; ``nova session replay``
     has no ``--permissive``, so the turn has to be replayed on its own.
     """
-    command = f"nova replay {shlex.quote(str(Path(capsule_dir).resolve()))}"
+    command = nova_command("nova replay", Path(capsule_dir).resolve())
     return message.replace("pass --permissive", f"run `{command}` with --permissive")
 
 

@@ -28,12 +28,15 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from novafabric.kg.isolated import IsolatedGraphQuery
 from novafabric.retention.holds import HoldLocations, active_hold_ids
 from novafabric.retention.worm_state import read_worm_locks, worm_db_paths
+
+if TYPE_CHECKING:
+    from novafabric.retention.models import SweepItem
 
 log = logging.getLogger(__name__)
 
@@ -165,6 +168,8 @@ class _Queued:
     capsule_path: Path
     #: False when the manifest did not say which run it has.
     run_id_known: bool
+    #: The capsule as a retention binding matches it; None when that was not read.
+    facts: SweepItem | None
 
 
 class ExternalStores:
@@ -225,16 +230,24 @@ class ExternalStores:
         """
         return self._found.get(run_id, [])
 
-    def add(self, run_id: str, capsule_path: Path, *, run_id_known: bool = True) -> None:
+    def add(
+        self,
+        run_id: str,
+        capsule_path: Path,
+        *,
+        run_id_known: bool = True,
+        facts: SweepItem | None = None,
+    ) -> None:
         """Queue *run_id*, the directory name of the capsule at *capsule_path*.
 
         *run_id_known* is False when the run may have another id, because its manifest
-        does not say: no store then counts as cleared.
+        does not say: no store then counts as cleared. *facts* is the capsule as read
+        before it left; without it, any binding hold keeps the rows.
         """
         if self._locations is None:
             self._locations = HoldLocations()
         self._locations.add_store(capsule_path.parent)
-        self._queued[run_id] = _Queued(capsule_path, run_id_known)
+        self._queued[run_id] = _Queued(capsule_path, run_id_known, facts)
 
     def look_up(self, run_id: str, run_ids: Iterable[str]) -> None:
         """Have :meth:`purge` look for *run_ids* when *run_id* is deleted; remove nothing.
@@ -244,12 +257,15 @@ class ExternalStores:
         """
         self._lookups[run_id] = set(run_ids)
 
-    def purge(self, deleted: Iterable[str]) -> None:
+    def purge(self, deleted: Iterable[str], *, held: Iterable[str] = ()) -> None:
         """Remove the queued runs that are in *deleted*, and forget the other queued ones.
 
         Call it when their capsules are gone for good, outside anything that would
-        restore one. Runs that a legal hold or WORM lock covers now, or whose capsule
-        is back, keep their rows. :meth:`cleared` then tells the result for each run.
+        restore one. Runs that a legal hold (of a registry or of a retention binding) or
+        WORM lock covers now, or whose capsule is back, keep their rows. :meth:`cleared`
+        then tells the result for each run.
+        *held* are deleted runs that the caller knows a hold covers: nothing of them
+        is removed, they are only looked for.
 
         Raises nothing but an interrupt (Ctrl-C), which ends the wait: the runs it
         reached are cleared, and the others are not.
@@ -258,7 +274,7 @@ class ExternalStores:
         lookups, self._lookups = self._lookups, {}
         ids = list(deleted)
         wanted = {i: queued[i] for i in ids if i in queued}
-        looked = {i: lookups[i] for i in ids if i in lookups}
+        looked = {i: lookups[i] for i in (*ids, *held) if i in lookups}
         for run_id in {*wanted, *looked}:
             self._cleared.pop(run_id, None)  # an earlier delete of the same id
             self._found.pop(run_id, None)
@@ -366,10 +382,12 @@ class ExternalStores:
         except Exception as exc:  # noqa: BLE001 — unknown is not "free"
             log.warning("holds and locks cannot be read (%s)", type(exc).__name__)
             held, active = True, set()
+        bound: set[str] = set() if held else self._bound(runs, locations)
         free = {
             run_id: run
             for run_id, run in runs.items()
             if not held
+            and run_id not in bound
             # With an unclear manifest, any lock may be on this run.
             and not (run_id in active if run.run_id_known else active)
             and not os.path.lexists(run.capsule_path)
@@ -381,6 +399,45 @@ class ExternalStores:
                 len(runs) - len(free),
             )
         return free
+
+    @staticmethod
+    def _bound(runs: dict[str, _Queued], locations: HoldLocations) -> set[str]:
+        """The *runs* whose rows a retention binding keeps, asked as a delete asks, now.
+
+        Those a binding holds, and those for which that cannot be told. Logs which and why.
+        """
+        from novafabric.retention.binding_holds import (  # noqa: PLC0415
+            holds_on_removed_capsule,
+        )
+        from novafabric.server.capsule_delete import DeleteBlockedError  # noqa: PLC0415
+
+        held: dict[str, list[str]] = {}
+        unknown: dict[str, list[str]] = {}
+        for run_id, run in runs.items():
+            try:
+                holds = holds_on_removed_capsule(
+                    run.facts, run.capsule_path.parent, extra_roots=locations
+                )
+            except DeleteBlockedError as exc:  # it names the file and binding to repair
+                unknown.setdefault(str(exc), []).append(run_id)
+            except Exception as exc:  # noqa: BLE001 — unknown is not "free"
+                unknown.setdefault(type(exc).__name__, []).append(run_id)
+            else:
+                if holds:
+                    held.setdefault(", ".join(holds[:3]), []).append(run_id)
+        for holds_named, ids in held.items():
+            log.warning(
+                "legal hold of retention binding(s) %s: run(s) %s keep their rows",
+                holds_named,
+                ", ".join(sorted(ids)),
+            )
+        for why, ids in unknown.items():
+            log.warning(
+                "retention bindings cannot be read, so run(s) %s keep their rows: %s",
+                ", ".join(sorted(ids)),
+                why,
+            )
+        return {run_id for ids in (*held.values(), *unknown.values()) for run_id in ids}
 
     def _try(self, store: str, purge: Callable[[], bool]) -> bool:
         if self._failures.get(store, 0) >= _MAX_FAILURES:

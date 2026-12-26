@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 DEFAULT_LIMIT = 80
@@ -43,6 +43,46 @@ def one_line(value: Any, limit: int = DEFAULT_LIMIT) -> str:
         "?" if unicodedata.category(ch) in _REPLACED else ch for ch in text
     )
     return text if len(text) <= limit else text[: limit - 1] + _ELLIPSIS
+
+
+#: The console does not repeat a recorded text of a verdict past this.
+VERDICT_CHARS = 300
+
+
+def _each_text(record: Any, shown: Callable[[str], str]) -> Any:
+    if isinstance(record, str):
+        return shown(record)
+    if isinstance(record, list):
+        return [_each_text(item, shown) for item in record]
+    if isinstance(record, dict):
+        return {key: _each_text(item, shown) for key, item in record.items()}
+    return record
+
+
+def visible_verdict(record: Any) -> Any:
+    """*record* with each text as a command prints it: escaped by :func:`visible`, whole."""
+    return _each_text(record, visible)
+
+
+def shown_verdict(record: Any) -> tuple[Any, bool]:
+    """*record* with each text as the console shows it, and whether one of them was cut.
+
+    Non-printable characters are escaped and the text is cut after
+    :data:`VERDICT_CHARS`. Call it last: an escaped newline or tab, or a cut, can
+    hide from the rules that clean a text what they would have removed.
+    """
+    cut = False
+
+    def shown(value: str) -> str:
+        nonlocal cut
+        # Escaping never shortens, so this much decides the cut on a text of any size.
+        text = visible(value[: VERDICT_CHARS + 1])
+        if len(text) <= VERDICT_CHARS:
+            return text
+        cut = True
+        return text[:VERDICT_CHARS] + "..."
+
+    return _each_text(record, shown), cut
 
 
 #: Bidi embeddings, overrides and isolates: they reorder the text around them. The LRM

@@ -63,6 +63,7 @@ from novafabric.cost.pricing_catalog import measured_tokens, usage_incomplete
 from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
+    ScoreSource,
     ScoreValueType,
     effective_scores,
 )
@@ -154,6 +155,10 @@ class ScoreRow:
     children_expected: int | None = None
     children_arrived: int | None = None
     orphan_reason: str | None = None
+    #: What an aggregate over ``value`` cannot show (:func:`eval.scores.score_caveats`):
+    #: the score's subject, and whether it is a human score imported from another tool.
+    subject: str = ""
+    imported_human: bool = False
 
 
 @dataclass(frozen=True)
@@ -456,7 +461,8 @@ def _score_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[ScoreRow]:
             continue
         rows.append(
             ScoreRow(**dims, log_level=None, model=None, model_id=None,
-                     name=score.name, value=value)
+                     name=score.name, value=value, subject=score.subject,
+                     imported_human=score.imported and score.source is ScoreSource.HUMAN)
         )
     return rows
 

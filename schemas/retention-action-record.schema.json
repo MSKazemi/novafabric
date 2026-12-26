@@ -114,7 +114,7 @@
       "pattern": "^sha256:[0-9a-f]{64}$"
     },
     "not_erased": {
-      "description": "Configured stores a purge did not clear; when present the erasure is incomplete.",
+      "description": "Configured stores that a purge, or a crypto-shred that destroyed the key, did not clear; when present the erasure is incomplete.",
       "type": [
         "array",
         "null"

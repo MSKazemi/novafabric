@@ -51,9 +51,11 @@ X's rows"*, and nothing else counts.
 ## What the store guard does not see
 
 ``tests/serve/test_tenancy_store_guard.py`` finds stores by the SQL tables they
-create. A route that reads files or lists objects creates none, and no test finds
-such a read: it is declared here by hand (``object_store_files`` is one), and an
-``aware`` store does not make every route over its data scoped.
+create, and by the names of files and folders under the NovaFabric home and of the
+variables that move them. It does not find a folder under the capsule directory
+(``ingest_spool`` is one), a route that reads a declared place in a new way, or a
+read of objects: those are declared here by hand (``object_store_files`` is one),
+and an ``aware`` store does not make every route over its data scoped.
 
 Not declared, because they are not stores that answer with a caller's data: state that
 a caller reaches only with its own secret (browser sessions, single-use tickets, SAML
@@ -430,6 +432,11 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
         "the worm_capsules table is keyed by capsule id",
         "the WORM check of a run delete",
     ),
+    "retention_policy": _no_tenant_field(
+        "novafabric.storage._retention",
+        "a retention-policy.yaml names a registry, which is not a tenant",
+        "/api/console/read/retention-plan",
+    ),
     "topology_snapshots": _no_tenant_field(
         "novafabric.serve.topology.snapshot_store_3d",
         "one folder of snapshot files, named by time window",
@@ -587,6 +594,16 @@ STORE_TENANCY: Final[dict[str, StoreTenancy]] = {
         reason=(
             "one tombstone folder takes the capsules of every delete, whatever tenant the "
             "caller belongs to, so it would hold every tenant's capsules together"
+        ),
+    ),
+    "ingest_spool": StoreTenancy(
+        module="novafabric.server.ingest",
+        tenancy=TenancyClass.unsafe,
+        discriminator=None,
+        evidence="one .ingest-tmp folder under the capsule directory takes every upload",
+        reason=(
+            "one spool folder takes the capsules being uploaded, whoever sends them, so it "
+            "would hold every tenant's uploads together"
         ),
     ),
     "erasure_receipts": _no_tenant_field(

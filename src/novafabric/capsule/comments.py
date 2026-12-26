@@ -219,7 +219,11 @@ def iter_comments(path: str | Path) -> Iterator[Comment]:
                         "comments_partial_final_line_skipped", extra={"path": str(p)}
                     )
                     return
-                raise ValueError(f"{p}:{line_no}: invalid Comment record: {exc}") from exc
+                # Nothing of the line, in the message or as a chained cause: this
+                # error reaches logs, and a comment is somebody's prose.
+                raise ValueError(
+                    f"{p}:{line_no}: invalid Comment record ({type(exc).__name__})"
+                ) from None
             yield comment
 
 

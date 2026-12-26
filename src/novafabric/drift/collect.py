@@ -56,6 +56,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
+from novafabric.eval.scores import score_caveats
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.errors import QueryError
 from novafabric.query.executor import resolve_time_window
@@ -112,6 +113,10 @@ class RunRecord(BaseModel):
     total_tokens: float | None = None
     latency: float | None = None
     scores: dict[str, float] = Field(default_factory=dict)
+    #: The single scores behind ``scores``, for :func:`score_notes`; never serialised.
+    marks: tuple[tuple[str, str, float, bool], ...] = Field(
+        default=(), exclude=True, repr=False
+    )
 
 
 class Sample(BaseModel):
@@ -240,7 +245,32 @@ def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow
         total_tokens=total,
         latency=latency,
         scores={name: statistics.mean(values) for name, values in by_name.items()},
+        marks=tuple(_mark(score) for score in scores),
     )
+
+
+def _mark(score: ScoreRow) -> tuple[str, str, float, bool]:
+    return score.name, score.subject, score.value, score.imported_human
+
+
+def score_notes(runs: Sequence[RunRecord], name: str) -> list[str]:
+    """What the means of the *name* score over *runs* do not say; each run counts once."""
+    unique = {run.run_id: run for run in runs}
+    return score_caveats(
+        (found, (run_id, subject), value, imported)
+        for run_id, run in unique.items()
+        for found, subject, value, imported in run.marks
+        if found == name
+    )
+
+
+def every_score_note(runs: Sequence[RunRecord]) -> list[str]:
+    """:func:`score_notes` for every score name of *runs*, reading each run once."""
+    by_name: dict[str, list[tuple[str, tuple[str, str], float, bool]]] = {}
+    for run_id, run in {run.run_id: run for run in runs}.items():
+        for name, subject, value, imported in run.marks:
+            by_name.setdefault(name, []).append((name, (run_id, subject), value, imported))
+    return [note for name in sorted(by_name) for note in score_caveats(by_name[name])]
 
 
 def collect_runs(
@@ -442,12 +472,16 @@ def fingerprint_document(
     quality_metric: str | None = None,
     commutable: Sequence[str] = (),
     idempotent: Sequence[str] = (),
+    notes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build the document ``nova drift fingerprint`` consumes, from sealed capsules.
 
     Scores are **opt-in** through *quality_metric*: a fingerprint over a trajectory alone is a
     complete answer, and silently folding in whatever scores happened to be present would change
     the basis — and therefore the signature — without the caller asking.
+
+    What the *quality_metric* values do not say (:func:`~novafabric.eval.scores.score_caveats`)
+    is added to *notes*; the document itself does not carry it.
 
     Raises:
         CollectError: if a named run has no capsule, if a capsule's manifest, scores or
@@ -473,7 +507,10 @@ def fingerprint_document(
                 raise CollectError(
                     f"could not read the scores of {what} run {rid!r}: {exc}"
                 ) from exc
-            values = [s.value for s in scores if s.name == quality_metric]
+            judged = [s for s in scores if s.name == quality_metric]
+            if notes is not None:
+                notes.extend(score_caveats(map(_mark, judged)))
+            values = [s.value for s in judged]
             for value in values:
                 if not 0.0 <= value <= 1.0:
                     raise CollectError(

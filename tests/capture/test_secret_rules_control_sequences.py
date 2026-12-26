@@ -27,6 +27,7 @@ from rich.console import Console
 from novafabric.capture.secrets import (
     SecretScannerV0,
     redact_json_strings,
+    redact_record_line,
     redact_secrets_in_text,
     scan_text_rule_ids,
 )
@@ -595,3 +596,22 @@ def test_a_key_followed_by_an_anchored_secret_across_a_sequence(seed: int) -> No
                 assert secret not in redacted, (name, separator, redacted)
                 assert key not in redacted, (name, separator, redacted)
                 assert redacted.endswith(" post")
+
+
+# The start of a sequence written just before JSON punctuation: the punctuation and the
+# first letter after it read as the rest of the sequence.
+@pytest.mark.parametrize("opener", [
+    "\\u009b", "\\u001b", "\\u001b[", "\\u001b]0;", "\x9b",
+])
+@pytest.mark.parametrize("tail", [
+    '","password":"x"}', '","n":"\\u0007tail9876xyz"}', '"},"b":{"c":"y"}', '","qrs"]',
+])
+def test_a_sequence_over_json_punctuation_leaves_the_line_valid(opener: str, tail: str) -> None:
+    head = '["' if tail.endswith("]") else '{"a":{"m":"' if tail.startswith('"}') else '{"m":"'
+    line = head + "password=abcd1234efgh" + opener + tail
+    if tail.startswith('"}'):
+        line += "}"
+    before = json.loads(line, strict=False)
+    out = redact_record_line(line)
+    assert "abcd1234efgh" not in out
+    assert type(json.loads(out, strict=False)) is type(before)

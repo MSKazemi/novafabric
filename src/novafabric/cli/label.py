@@ -52,6 +52,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._command_line import nova_command
 from novafabric.cli._markup import safe as escape
 
 console = Console(emoji=False)
@@ -475,14 +476,14 @@ def label_protect_cmd(
         if json_output:
             typer.echo(json.dumps(change, indent=2, ensure_ascii=False))
             return
+        approve = nova_command("nova label approve-move", asset, label, str(change["change_id"]))
         console.print(
             f"[yellow]…[/yellow] proposed protection change {change['change_id']} on "
             f"'{escape(label)}' ({_describe_change(change)}); "
             f"proposed_by={escape(str(change['proposed_by']))}.\n"
             f"  The label stays protected until {change['base_required_approvals']} "
             "distinct checker(s) approve (maker-checker, ADR-0114): run "
-            f"[bold]nova label approve-move {escape(asset)} {escape(label)} "
-            f"{change['change_id']}[/bold] "
+            f"[bold]{escape(approve)}[/bold] "
             "as a different identity.",
             soft_wrap=True,
         )
@@ -572,13 +573,14 @@ def label_propose_move_cmd(
         return
     previous = record["from_version"] or "(unset)"
     archived = _archived_suffix(version_status(asset_name, record["proposed_version"]))
+    approve = nova_command("nova label approve-move", asset, label, str(record["move_id"]))
     console.print(
         f"[green]✓[/green] proposed move {record['move_id']}: "
         f"{escape(label)} {escape(str(previous))} → "
         f"{escape(str(record['proposed_version']))}{escape(archived)} "
         f"(proposed_by={escape(str(record['proposed_by']))})\n"
-        f"  Awaiting approval — run [bold]nova label approve-move {escape(asset)} "
-        f"{escape(label)} {record['move_id']}[/bold] as a different identity."
+        f"  Awaiting approval — run [bold]{escape(approve)}[/bold] as a different identity.",
+        soft_wrap=True,
     )
 
 

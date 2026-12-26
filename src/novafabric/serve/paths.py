@@ -40,10 +40,10 @@ Read roots include all of ``$NOVAFABRIC_HOME``, and that home also holds the
 server's own secrets. So a read is additionally checked against a **deny list**
 (:func:`secret_paths`): the token stores (``tokens.jsonl``, ``.serve-token``,
 ``.server-token``), ``.env``, the PII data-encryption-key store (``dek.db`` and
-its SQLite sidecars), the NovaSeal ratchet state, ``config.yaml``, and the
-audit logs. A path is refused if it *is* one of those, lies inside one, or is a
-directory that *contains* one: ``$NOVAFABRIC_HOME`` itself cannot be named as a
-policy bundle or a capsule base, for example. A source read (:func:`confine_read`)
+its SQLite sidecars, and the copies of its rows in ``dek-row-backups/``), the NovaSeal ratchet
+state, ``config.yaml``, and the audit logs. A path is refused if it *is* one of those, lies
+inside one, or is a directory that *contains* one: ``$NOVAFABRIC_HOME`` itself cannot be named
+as a policy bundle or a capsule base, for example. A source read (:func:`confine_read`)
 also refuses key material: the ``keys/`` store, the NovaSeal keyring and any
 ``*.pem`` or ``*.key`` file. A signing-key read (:func:`confine_key`) may name
 key material, which the server uses but never returns, and nothing else on the
@@ -195,6 +195,7 @@ def secret_paths() -> tuple[Path, ...]:
             _nf_paths.server_token_path(),
             home / ".env",
             *(home / f"dek.db{suffix}" for suffix in _SQLITE_SIDECARS),
+            home / "dek-row-backups",  # rows of dek.db as they were: keys (ADR-0417)
             ratchet_dir(),
             home / "config.yaml",
             _nf_paths.dashboard_audit_path(),

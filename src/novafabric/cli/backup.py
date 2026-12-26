@@ -494,7 +494,8 @@ def restore_cmd(
         )
     except RestoreError as exc:
         # Escaped: refusals name member paths from the archive (A72 review).
-        err_console.print(f"[red]✗[/red] {escape(str(exc))}")
+        # Unfolded: a refusal can end in a command that is to be pasted.
+        err_console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True, emoji=False)
         from novafabric.events.sources import emit_backup_failed_alert  # noqa: PLC0415
 
         emit_backup_failed_alert(
@@ -515,10 +516,20 @@ def restore_cmd(
     for step in result.steps:
         mark = "[green]✓[/green]" if step.ok else "[red]✗[/red]"
         console.print(f"  {mark} {step.name}: {escape(step.detail)}")
+        if step.command:  # unfolded and unstyled, so that it can be pasted
+            console.print(
+                step.command, soft_wrap=True, markup=False, highlight=False, emoji=False
+            )
     for notice in result.notices:
         err_console.print(f"[yellow]⚠[/yellow] {escape(notice)}", soft_wrap=True)
 
     if not result.ok:
+        from novafabric.events.sources import emit_backup_failed_alert  # noqa: PLC0415
+
+        failed = ", ".join(step.name for step in result.steps if not step.ok)
+        emit_backup_failed_alert(
+            operation="restore", target=str(set_path), reason=f"failed steps: {failed}"
+        )
         err_console.print(
             "[red]✗ Restore FAILED — verification did not pass; the restored "
             "deployment must not serve reads[/red]"

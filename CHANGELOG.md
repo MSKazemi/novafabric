@@ -11,6 +11,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed
+
+- **The [MLflow guide](docs/integrations/mlflow.md) separates native, imported, offline and signed
+  evidence and says how to roll back.** Two "Since" versions in its support matrix are corrected
+  (OTLP export 0.121.0, MLflow trace import 0.60.0), and it says which rows no published release has.
+
 ## [0.123.0] - 2026-12-25
 
 **Not tagged or published.** These changes ship in v0.124.0.

@@ -148,7 +148,9 @@ nova verify-envelope handover.json --key signer.pub.pem
 ```
 
 The handover signs which bundles belong to the incident. It states no cause unless you add one with
-`--cause`, which is signed as your claim. If you leave a bundle
+`--cause`, which is signed as your claim. An `approval=` or `decision=` link is your claim too, and is
+reported as signed by no approver; `--approval` attaches an approval that was signed
+([CLI reference](../cli-reference.md#nova-incident-handover-experimental)). If you leave a bundle
 out, the command prints the run under `Linked runs with no bundle here` and signs that fact.
 `signer.pub.pem` must reach the recipient by a route you both trust; a key sent along with the files
 shows only that they agree with each other.

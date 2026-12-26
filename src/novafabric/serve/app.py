@@ -95,7 +95,7 @@ from novafabric.registry.runs_cache import (
 from novafabric.registry.runs_cache import (
     query_runs as _query_runs_cache,
 )
-from novafabric.serve import audit, token_store
+from novafabric.serve import aibom_check, audit, token_store
 from novafabric.serve import csp as _csp
 from novafabric.serve import paths as _serve_paths
 from novafabric.serve import refusal_descriptions as about_refusal
@@ -237,7 +237,12 @@ from novafabric.serve.query_reads import (
     QueryReads,
     query_indexing_response,
 )
-from novafabric.serve.refusal_text import change_refusal, delete_refusal, score_refusal
+from novafabric.serve.refusal_text import (
+    change_refusal,
+    delete_refusal,
+    score_refusal,
+    spec_refusal,
+)
 from novafabric.serve.response_headers import (
     SECURITY_HEADERS as SECURITY_HEADERS,  # re-exported: the tests read it here
 )
@@ -1307,6 +1312,12 @@ def _cost_report_from_capsules(
         entry["cost_usd"] = round(entry["cost_usd"], 6)
         entry["estimated_tokens"] = entry["tokens_in"] + entry["tokens_out"]
     return agg
+
+
+def _server_kg_path(capsule_dir: Path) -> Path:
+    """The knowledge-graph store this server reads and writes."""
+    env = os.environ.get("NOVA_KG_PATH")
+    return Path(env) if env else (capsule_dir / ".nova" / "kg" / "nova_kg.kuzu")
 
 
 def create_app(
@@ -3430,8 +3441,12 @@ def create_app(
         # The verifier reads each stream and its chain file, and the checkpoint, whole.
         def _ledger_files() -> list[str]:
             listed = functools.partial(list_capsule_dir_files, cdir, operation="nova serve")
+            try:
+                anchored = [name for name, _ in listed(".ledger") if name.endswith(".json")]
+            except PermissionError:
+                anchored = []  # nothing there can be read: the verdict says so
             return sorted(
-                [f".ledger/{name}" for name, _ in listed(".ledger") if name.endswith(".json")]
+                [f".ledger/{name}" for name in anchored]
                 + [name for name, _ in listed(".") if name.endswith(".jsonl")]
             )
 
@@ -3456,7 +3471,10 @@ def create_app(
         return {
             **seal.fields(),
             "ok": verdict.ok,
-            "status": verdict.exit.name,
+            # One that is there and cannot be read is not a run that was never anchored.
+            "status": "CHECKPOINT_UNREADABLE"
+            if verdict.checkpoint_unreadable
+            else verdict.exit.name,
             "exit_code": exit_code_for(verdict),
             "reasons": [
                 shown_text(reason, cdir, full=full_paths(request)) for reason in verdict.reasons
@@ -3557,14 +3575,17 @@ def create_app(
                 state = unseal_state(cdir)
             except UnsealError as exc:
                 logger.warning("nova serve: capsule %r: %s", cdir.name, exc)
+                unusable = (
+                    "unseal-record.json cannot be used; this capsule is not verified. "
+                    "Run `nova verify` on this capsule for the details."
+                )
                 return {
                     "sealed": False,
                     **digest,
+                    # The log's finding holds whatever the record says or fails to say.
+                    **({} if removed is None else {"tampered": True}),
                     "configured": None,
-                    "message": (
-                        "unseal-record.json cannot be used; this capsule is not verified. "
-                        "Run `nova verify` on this capsule for the details."
-                    ),
+                    "message": unusable if removed is None else f"{unusable} {removed}",
                     "not_covered_by_seal": None,
                 }
             if state is None:
@@ -5437,9 +5458,21 @@ def create_app(
         app.include_router(
             build_console_read_router(
                 verify_token,
-                stores=ReadStores.of_this_server(db_path, capsules=capsule_dir),
+                stores=ReadStores.of_this_server(
+                    db_path,
+                    capsules=capsule_dir,
+                    kg=_server_kg_path(capsule_dir),
+                    # The gateway of the knowledge-graph routes, made further down.
+                    kg_worker=lambda: app.state.kg_worker,
+                    holds=hold_locations,
+                ),
             )
         )
+        from novafabric.serve.routers.console_upload import (  # noqa: PLC0415
+            build_console_upload_router,
+        )
+
+        app.include_router(build_console_upload_router(verify_token, record_call=record_call))
 
     # ---------- version identity + served capabilities (issues #263/#283) ----------
     # The dashboard compares this with the API contract it was built for and
@@ -5499,7 +5532,8 @@ def create_app(
                     # The text can quote the spec, of which only the length is logged.
                     error=f"spec validation failed: {type(e).__name__}",
                 )
-                raise HTTPException(status_code=422, detail=f"spec validation failed: {e}")
+                said = spec_refusal(e, tmp_path)
+                raise HTTPException(status_code=422, detail=f"spec validation failed: {said}")
 
             try:
                 result = register_asset(
@@ -5615,7 +5649,7 @@ def create_app(
         except SpecValidationError as exc:
             # The text can quote the spec, of which only the length is logged.
             return _audited(
-                {"ok": False, "error": str(exc)},
+                {"ok": False, "error": spec_refusal(exc, tmp)},
                 args,
                 logged=f"spec validation failed: {type(exc).__name__}",
             )
@@ -8970,8 +9004,7 @@ def create_app(
     # ---------- DB-KG-1: Capsule Knowledge Graph routes (v0.18.0) ----------
 
     def _kg_db_path() -> Path:
-        env = os.environ.get("NOVA_KG_PATH")
-        return Path(env) if env else (capsule_dir / ".nova" / "kg" / "nova_kg.kuzu")
+        return _server_kg_path(capsule_dir)
 
     def _kg_ingest_tracker_path() -> Path:
         return _kg_db_path().parent / "ingest_tracker.db"
@@ -9433,6 +9466,8 @@ def create_app(
         more = {"unreadable_keys": unreadable_keys} if unreadable_keys else {}
         if eq.key_text_may_remain(record):
             more["key_text_may_remain"] = True
+        if copies := eq.key_copies_may_remain(record):
+            more["key_copies_may_remain"] = copies
         audit.append(
             action="erasure_request",
             args={
@@ -9502,6 +9537,7 @@ def create_app(
             return JSONResponse(
                 status_code={
                     "subject_not_found": 404, StoredRecordError.__name__: 422,
+                    "row_copies_unchecked": 422,
                 }.get(record.error_class or "", 500),
                 content={
                     "ok": False,
@@ -12744,6 +12780,7 @@ def create_app(
             "source": "request" if requested is not None else retention_months_source(),
         }
         try:
+            from novafabric.pii.dek.row_copies import row_copies_notice  # noqa: PLC0415
             from novafabric.pii.dek.store import (  # noqa: PLC0415
                 KEY_TEXT_NOTICE,
                 ErasureReceipt,
@@ -12811,6 +12848,9 @@ def create_app(
             text_left = isinstance(receipt, ErasureReceipt) and receipt.key_text_may_remain
             if text_left:
                 note += f" {KEY_TEXT_NOTICE}."
+            copies = receipt.key_copies_may_remain if isinstance(receipt, ErasureReceipt) else None
+            if copies:
+                note += f" {row_copies_notice(copies)}."
             left: list[str] = []
             if erased:
                 from novafabric.retention.derived import not_erased  # noqa: PLC0415
@@ -12821,6 +12861,7 @@ def create_app(
                 **({"not_erased": left} if left else {}),
                 **({"unreadable_keys": more} if more else {}),
                 **({"key_text_may_remain": True} if text_left else {}),
+                **({"key_copies_may_remain": copies} if copies else {}),
                 "subject_id": subject_id,
                 "erased": erased,
                 "receipt": receipt.model_dump(mode="json"),
@@ -12828,11 +12869,17 @@ def create_app(
                 "retention_window": window,
                 "audit_recorded": audit_recorded,
             }
-        except KeyError:
+        except KeyError as exc:
+            unchecked = getattr(exc, "count", 0)  # UncheckedKeyCopiesError
             return {
                 "ok": False,
                 "subject_id": subject_id,
                 "error": "no DEK found",
+                **(
+                    {"key_copies_may_remain": unchecked, "note": row_copies_notice(unchecked)}
+                    if unchecked
+                    else {}
+                ),
             }
         except StoredRecordError:
             raise  # nothing was erased; the handler answers 422
@@ -12918,22 +12965,51 @@ def create_app(
 
     # ---------- AIBOM status (nova aibom status — cap-008) ----------
 
+    aibom_status_slots = DiffSlots()  # one status check at a time
+
     @app.get("/api/aibom/status", dependencies=[Depends(verify_token)])
     async def aibom_status_endpoint(request: Request) -> dict[str, Any]:
         """Show CRA SBOM compliance status — nova aibom status.
 
         ``capsules_sealed_without_aibom`` counts sealed capsules with no
-        ``aibom.json``: they are not part of ``capsules_missing_aibom``.
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``. One check
+        runs at a time (429), within a time limit (504): no part of a count is sent.
         """
         _CRA_DEADLINE = "2027-12-11"  # SBOM duties (Art. 71(2))
         caps_dir = capsule_dir
 
+        limit = aibom_check.STATUS_TIMEOUT_S
+        slot = aibom_status_slots.take(1)
+        if slot is None:
+            raise HTTPException(
+                status_code=429,
+                detail="an AI-BOM status check is in progress; try again",
+                headers={"Retry-After": "1"},
+            )
+        deadline = time.monotonic() + limit
+
+        def _check_time() -> None:
+            if time.monotonic() >= deadline:
+                raise aibom_check.AibomDeadlineError
+
         def _states() -> list[str]:
             if not caps_dir.is_dir():
                 return []
-            return [coverage_state(entry) for entry in iter_capsule_dirs(caps_dir)]
+            states: list[str] = []
+            for entry in iter_capsule_dirs(caps_dir):
+                _check_time()
+                states.append(coverage_state(entry, check=_check_time))
+            return states
 
-        states = await asyncio.to_thread(_states)
+        try:
+            async with asyncio.timeout(limit):
+                states = await slot.hold(asyncio.to_thread(_states))
+        except (TimeoutError, aibom_check.AibomDeadlineError) as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"the AI-BOM status check did not finish within {limit:g} seconds; "
+                "`nova aibom status` prints it",
+            ) from exc
         total = len(states)
         covered = states.count("valid")
         invalid = states.count("invalid")
@@ -14175,7 +14251,7 @@ def create_app(
                 return {
                     "ok": True,
                     "valid": False,
-                    "errors": [str(exc)],
+                    "errors": [spec_refusal(exc, tmp_path)],
                     "note": "Spec has validation errors",
                 }
             finally:

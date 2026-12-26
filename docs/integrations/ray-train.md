@@ -86,9 +86,13 @@ print(report.completeness, report.missing_ranks, report.not_successful)
   (`repeated_ranks`); a capsule was `rejected` or is in `conflicts`; or the capsules disagree about
   the size or the name of the run.
 - `unknown`: nothing is known to be wrong, but you did not say how many workers there were.
-- A run that Ray restarted reads `partial` even if it ended well. A worker did fail, and capsules do
-  not say which attempt they belong to, so NovaFabric does not put a whole run together from parts
-  of two attempts.
+- A run that Ray restarted reads `partial`, even if it ended well, **when a capsule or an unfinished
+  directory of the failed workers is in the set**.
+- When a failed execution left nothing (capture could not start, or its node or disk was lost before
+  you collected), the restarted workers alone can read `complete`. Capsules do not say which attempt
+  of the worker group they belong to, so capsules of two attempts can also fill each other's ranks.
+- What the report lists is therefore a **lower bound** of what ran (`attempts_observed:
+  lower_bound`). `complete` does not show that there was no failure or restart.
 - With an elastic number of workers there is no single expected number, and a run whose size
   changed reads `partial`.
 - A directory you did not collect cannot be noticed if its rank has another, successful capsule.

@@ -23,6 +23,7 @@ from types import FrameType
 from typing import Any, TypeVar, cast
 
 from novafabric._capsule_incomplete import holds_unredacted_streams
+from novafabric._command_line import nova_command
 from novafabric.runners._types import process_exit_status
 
 #: Set on an exception that ended finalisation: what ``nova capture`` should exit with.
@@ -86,7 +87,8 @@ def _redact_what_is_left(state: _State, exc: BaseException) -> None:
     from novafabric.capture.recover import redact_after_failed_finalise
 
     outcome = redact_after_failed_finalise(run_id, capsule_dir, masked=masked)
-    again = f"`nova doctor --recover --capsules {capsule_dir.parent}`"
+    where = ("--capsules", capsule_dir.parent)
+    again = f"`{nova_command('nova doctor', options=['--recover', where])}`"
     if outcome.status == "recovered" and not masked:
         message = f"capture did not finish; the streams in {capsule_dir} were redacted."
     elif outcome.status == "recovered":

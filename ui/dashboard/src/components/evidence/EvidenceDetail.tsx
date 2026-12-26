@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
-import { refusedAsInvalid } from '../../lib/evidenceVerdict';
+import { bundleVerdict, refusedAsInvalid } from '../../lib/evidenceVerdict';
 import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceDetail } from '../../lib/api';
 
@@ -76,53 +76,7 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
     if (!detail) return;
     setVerify({ status: 'running', message: '', details: [] });
     try {
-      const r = await api.verifyEvidence(bundleId);
-      const unsigned = r.unsigned_members ?? [];
-      const notes = r.seal_notes ?? [];
-      if (typeof r.valid !== 'boolean') {
-        setVerify({ status: 'none', message: 'the server returned no verdict', details: r.errors ?? [] });
-      } else if (!r.valid) {
-        setVerify({
-          status: 'fail',
-          message: 'Verification FAILED — this bundle may have been tampered with.',
-          details: r.errors ?? [],
-        });
-      } else if (r.members_signed === false) {
-        setVerify({
-          status: 'warn',
-          message: `Signed content verifies, but ${unsigned.length} member(s) are not covered by any signature (legacy bundle).`,
-          details: unsigned,
-        });
-      } else if (r.scope_note) {
-        // Before every other note: a selection must never read as the whole.
-        setVerify({
-          status: 'warn',
-          message:
-            `Signed content verifies. ${r.scope_note}.` +
-            (r.signer_trust === 'anchored' ? '' : ' The signer is not pinned.'),
-          details: notes,
-        });
-      } else if (notes.length > 0) {
-        setVerify({
-          status: 'warn',
-          message:
-            'Signed content verifies, but the capsule seal did not cover every file of the run.' +
-            (r.signer_trust === 'anchored' ? '' : ' The signer is not pinned.'),
-          details: notes,
-        });
-      } else if (r.signer_trust === 'anchored') {
-        setVerify({
-          status: 'pass',
-          message: 'Every member verifies and the signer is an operator-trusted key.',
-          details: r.signer_fingerprints ?? [],
-        });
-      } else {
-        setVerify({
-          status: 'warn',
-          message: 'The bundle is consistent, but its signer is not pinned (no evidence trust list) — this proves consistency, not who signed it.',
-          details: r.signer_fingerprints ?? [],
-        });
-      }
+      setVerify(bundleVerdict(await api.verifyEvidence(bundleId)));
     } catch (e) {
       const invalid = refusedAsInvalid(e);
       setVerify(

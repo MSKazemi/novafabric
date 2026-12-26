@@ -48,6 +48,11 @@ class ModelVersionQuery:
     envelope: Mapping[str, Any] | None = None
     #: The signer's public key, which the caller already trusts.
     public_pem: bytes | None = None
+    #: The registry the statement must have been read from, written as statements record
+    #: it: no user or password, no trailing slash. ``None``: not checked, which is a gap.
+    registry_source: str | None = None
+    #: Its workspace, ``None`` for the default one. Compared when either field is given.
+    registry_workspace: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,14 +70,17 @@ class EvaluationQuery:
 
 @dataclass(frozen=True)
 class ModelVersionEvidence:
-    #: ``attested`` (the signer's claim, checked against the capsule), ``failed`` or
-    #: ``not_checked``.
+    #: ``signed_claim`` (a trusted signer paired this version with the capsule; nothing
+    #: identifies the weights or shows that the model ran), ``failed`` or ``not_checked``.
     status: str
     name: str | None = None
     version: str | None = None
     #: When the registry was read. It can have changed since.
     observed_at: str | None = None
     message: str = ""
+    #: The registry and workspace the signed statement was read from.
+    registry: str | None = None
+    workspace: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,20 +126,45 @@ def model_version_signal(
         )
         named = (predicate["model"]["name"], predicate["model"]["version"])
         observed_at = predicate.get("observedAt")
+        destination = predicate["registry"]["destination"]
+        workspace = predicate["registry"].get("workspace")
     except MlflowLinkError as exc:
         return outcome("failed", str(exc))
     except Exception as exc:  # noqa: BLE001 - unverifiable is a gap, never a pass
         return outcome("failed", f"the statement could not be checked ({type(exc).__name__})")
     if named != (query.name, query.version):
         return outcome("failed", "the signed statement names another model version")
+    expected, expected_workspace = query.registry_source, query.registry_workspace
+    if (expected is not None and destination != expected) or (
+        (expected is not None or expected_workspace is not None)
+        and workspace != expected_workspace
+    ):
+        message = "the signed statement was read from another registry or workspace"
+        gaps.append(f"model version: {message}")
+        return ModelVersionEvidence(
+            "failed", query.name, query.version, message=message,
+            registry=destination, workspace=workspace,
+        )
     gaps.append(
         "model version: the signer paired it with the capsule; the weights are not identified"
     )
+    if expected is None:
+        gaps.append(
+            "model version: no expected registry was given, so the statement's registry "
+            "was not checked"
+        )
+    elif not destination.startswith(("http://", "https://")):
+        gaps.append(
+            "model version: the statement's registry address names no single registry, "
+            "so it was not checked"
+        )
     return ModelVersionEvidence(
-        "attested",
+        "signed_claim",
         query.name,
         query.version,
         observed_at if isinstance(observed_at, str) else None,
+        registry=destination,
+        workspace=workspace,
     )
 
 

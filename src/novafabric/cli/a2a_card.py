@@ -20,12 +20,11 @@ from typing import Annotated, Any
 import typer
 from rich.console import Console
 
-from novafabric._json_depth import NestingTooDeepError, check_nesting, loads_bounded
+from novafabric._json_depth import NestingTooDeepError, loads_bounded
 from novafabric.a2a.card import (
     A2ACardError,
     build_facet,
-    facet_from_capsule,
-    verify_facet,
+    verification_of_document,
     write_portable_export,
 )
 from novafabric.cli._markup import safe as escape
@@ -125,13 +124,7 @@ def verify(
     """Recompute the card fingerprint and report whether the card changed."""
     doc = _load(facet_file, "Facet", _CARD_ENVELOPE_LEVELS)
     try:
-        facet = facet_from_capsule(doc)
-        if facet is None:
-            from novafabric.a2a.card import A2ACardFacet
-
-            facet = A2ACardFacet.model_validate(doc)
-        check_nesting(facet.card)
-        result = verify_facet(facet)
+        result = verification_of_document(doc)
     except (A2ACardError, ValueError, NestingTooDeepError) as exc:
         err_console.print(f"[red]Invalid a2a_card facet:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc

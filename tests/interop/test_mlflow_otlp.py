@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from novafabric.interop.mlflow_otlp import export_to_mlflow
+from novafabric.interop.otlp_delivery import deliver_capsule
 from novafabric.interop.otlp_export import OtlpExportError
 
 from .test_otlp_export import CONTENT, Receiver, _capsule, receiver
@@ -128,9 +129,59 @@ def test_a_time_that_is_not_one_is_left_out_not_invented(
     call = {"gen_ai.request.model": "m", "started_at": "yesterday", "finished_at": 17}
     (capsule / "model-calls.jsonl").write_text(json.dumps(call) + "\n", encoding="utf-8")
 
-    assert export_to_mlflow(capsule, receiver.url, experiment_id="7").status == "accepted"
+    result = export_to_mlflow(capsule, receiver.url, experiment_id="7")
 
+    # The model call and the tool call, which records no time: the receiver accepts both.
+    assert (result.status, result.untimed_spans) == ("accepted", 2)
     ((_, _, body),) = receiver.requests
     _, chat, _ = json.loads(body)["resourceSpans"][0]["scopeSpans"][0]["spans"]
     assert (len(chat["traceId"]), len(chat["spanId"])) == (32, 16)
     assert "startTimeUnixNano" not in chat and "endTimeUnixNano" not in chat
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        "1969-12-31T23:59:59Z",  # before the epoch: a negative number of nanoseconds
+        "9999-01-01T00:00:00Z",  # over the 64 bits OTLP gives a time
+    ],
+)
+def test_a_time_otlp_cannot_carry_is_left_out_and_counted(
+    tmp_path: Path, receiver: Receiver, stamp: str
+) -> None:
+    capsule = _capsule(tmp_path)
+    call = {
+        "gen_ai.request.model": "m",
+        "started_at": "2026-07-04T00:00:00Z",
+        "finished_at": stamp,
+    }
+    (capsule / "model-calls.jsonl").write_text(json.dumps(call) + "\n", encoding="utf-8")
+    (capsule / "tool-calls.jsonl").unlink()
+
+    result = export_to_mlflow(capsule, receiver.url, experiment_id="7")
+
+    assert result.untimed_spans == 1
+    ((_, _, body),) = receiver.requests
+    _, chat = json.loads(body)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    assert "startTimeUnixNano" in chat and "endTimeUnixNano" not in chat
+
+
+def test_spans_that_all_have_both_times_count_as_none_untimed(
+    tmp_path: Path, receiver: Receiver
+) -> None:
+    capsule = _capsule(tmp_path)
+    (capsule / "tool-calls.jsonl").unlink()
+
+    assert export_to_mlflow(capsule, receiver.url, experiment_id="7").untimed_spans == 0
+
+
+def test_the_delivery_queue_reports_untimed_spans(tmp_path: Path, receiver: Receiver) -> None:
+    result = deliver_capsule(
+        _capsule(tmp_path),
+        receiver.url,
+        allowed_hosts=["127.0.0.1"],
+        receipt_dir=tmp_path / "receipts",
+        headers={"x-mlflow-experiment-id": "7"},
+    )
+
+    assert (result.status, result.untimed_spans) == ("accepted", 1)

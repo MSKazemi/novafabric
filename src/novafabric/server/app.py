@@ -84,6 +84,7 @@ from novafabric.server.routes.suggestions import router as suggestions_router
 from novafabric.server.routes.usage import router as usage_router
 from novafabric.server.routes.webhooks import router as webhooks_router
 from novafabric.server.routes.workspaces import router as workspaces_router
+from novafabric.server.run_hold import install_run_holds
 from novafabric.server.stream_recheck import recheck_streams_on_write
 
 logger = logging.getLogger(__name__)
@@ -434,6 +435,10 @@ def create_app(config: ServerConfig) -> FastAPI:
         from novafabric.mcp.servercard import build_server_card
 
         return build_server_card(config).model_dump(mode="json", exclude_none=True)
+
+    # A run directory a request reads is held until it is answered. Installed first,
+    # so innermost: its 409 is counted and carries the headers of any other answer.
+    install_run_holds(app)
 
     # API rate limiting (ADR-0179, experimental) — inert unless
     # server.rate_limits.enabled. Registered BEFORE the observability install:

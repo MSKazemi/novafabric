@@ -39,6 +39,7 @@ from fastapi.responses import Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
+from novafabric._oneline import VERDICT_CHARS
 from novafabric._sqlite_snapshot import SnapshotTooLargeError
 from novafabric.serve.authz import required_scope
 from novafabric.serve.body_limits import read_body_capped
@@ -51,6 +52,7 @@ from novafabric.serve.console_read import (
     ReadOperation,
     ReadStores,
     ReadTooLargeError,
+    ReadUnavailableError,
     ReadUnusableError,
     RedactionLimitError,
     StreamsLimitError,
@@ -67,6 +69,7 @@ MAX_IN_PROGRESS: Final = 4
 
 _PATHS_SHORTENED: Final = "server paths in this result are shortened for this credential"
 _TEXT_WITHHELD: Final = "some text of this record is withheld or shortened for this credential"
+_TEXT_CUT: Final = f"some long text in this result is cut after {VERDICT_CHARS} characters"
 
 
 class ConsoleReadResponse(BaseModel):
@@ -139,10 +142,16 @@ def _answer(op: ReadOperation, stores: ReadStores, params: BaseModel, full: bool
         record = found.result
         if not full and op.for_reader is not None:
             record = op.for_reader(stores, record)
+        withheld = record != found.result
+        cut = False
+        if op.shorten is not None:
+            record, cut = op.shorten(record)  # after the cleaning, never before it
         shown = _shown(op, record, full=full)
         warnings = list(found.warnings)
-        if record != found.result:
+        if withheld:
             warnings.append(_TEXT_WITHHELD)
+        if cut:
+            warnings.append(_TEXT_CUT)
         if shown != record:
             warnings.append(_PATHS_SHORTENED)
         body = json.dumps(
@@ -182,6 +191,9 @@ def _answer(op: ReadOperation, stores: ReadStores, params: BaseModel, full: bool
             message=f"{op.id}: the key store is being written to, or a write to it was "
             f"cut off; try again, or use `{op.command}`",
         )
+        raise HTTPException(status_code=503, detail=text) from exc
+    except ReadUnavailableError as exc:
+        text = client_error_text(exc, where=where, message=f"{op.id}: {exc}")
         raise HTTPException(status_code=503, detail=text) from exc
     except ReadNotFoundError as exc:
         text = client_error_text(exc, where=where, message=f"{op.id}: {exc}")

@@ -44,7 +44,7 @@ from collections.abc import Callable, Iterable
 from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -60,6 +60,9 @@ from novafabric._stored_record import StoredRecordError, reading_stored_record, 
 from novafabric.compliance._retention import retention_ends
 from novafabric.pii._private_sqlite import prepare_private_database
 from novafabric.registry.read_only import open_in_use
+
+if TYPE_CHECKING:
+    from novafabric.pii.dek.row_copies import RowCopies
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +151,14 @@ class ErasureReceipt(BaseModel):
             "it is stopped. Left out of the JSON otherwise."
         ),
     )
+    key_copies_may_remain: int | None = Field(
+        default=None,
+        description=(
+            "How many files in dek-row-backups/ may still hold a key of this subject: each could "
+            "not be read, shows no subject, or could not be deleted. Left out of the JSON when "
+            "there is none."
+        ),
+    )
 
     model_config = {"frozen": True}
 
@@ -155,7 +166,7 @@ class ErasureReceipt(BaseModel):
     def _without_empty_warnings(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # The audit log holds the hash of this JSON: a receipt without the field stays as it was.
         data: dict[str, Any] = handler(self)
-        for name in ("unreadable_keys", "key_text_may_remain"):
+        for name in ("unreadable_keys", "key_text_may_remain", "key_copies_may_remain"):
             if getattr(self, name) is None:
                 data.pop(name, None)
         return data
@@ -375,6 +386,14 @@ def _read_subjects(conn: sqlite3.Connection) -> tuple[list[DEKSubjectRecord], in
             continue
         records.append(DEKSubjectRecord(**row.model_dump(exclude={"dek_hex"})))
     return records, damaged
+
+
+class UncheckedKeyCopiesError(KeyError):
+    """No key was found, and files in ``dek-row-backups/`` may still hold one."""
+
+    def __init__(self, message: str, count: int) -> None:
+        super().__init__(message)
+        self.count = count
 
 
 class KeyCopiesRemainError(sqlite3.OperationalError):
@@ -644,6 +663,13 @@ class DEKStore:
         ``os.urandom(32)``, deletes the row, and returns an :class:`ErasureReceipt`. Its
         ``unreadable_keys`` counts the keys that stay and may be this subject's too.
 
+        The copies that ``nova pii dek-rows`` made of the subject's key are deleted with it
+        (:mod:`novafabric.pii.dek.row_copies`); ``key_copies_may_remain`` counts the files that
+        may still hold it. A subject with no row but such a copy is erased from the copy, under
+        the same holds and retention window. A copy of the key of the row goes before the
+        commit; a copy that is the only one of its key goes after the commit that keeps the
+        note of *before_destroy*, so no key is gone without it.
+
         Args:
             subject_id: Data subject identifier.
             capsule_ids: List of capsule IDs associated with this subject
@@ -666,7 +692,8 @@ class DEKStore:
 
         Raises:
             KeyError: If no DEK exists for *subject_id*, or another process destroyed it
-                while the holds were read.
+                while the holds were read. :class:`UncheckedKeyCopiesError` when a copy of a
+                key row cannot be told apart from this subject's.
             ValueError: the window, given or from the variable, is not a whole number
                 of months from 0 to 1200. The DEK is kept.
             StoredRecordError: the subject has no readable row, and the store holds one whose
@@ -685,7 +712,9 @@ class DEKStore:
         else:
             retention_months = parse_retention_months(retention_months, default=0)
         now = datetime.now(timezone.utc)
+        from novafabric.pii.dek import row_copies  # noqa: PLC0415 - it imports this module
 
+        home = self._db_path.parent
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "SELECT subject_id, tenant_id, dek_hex, created_at "
@@ -693,19 +722,31 @@ class DEKStore:
                 (subject_id,),
             )
             row = cur.fetchone()
-            names = [
-                name
-                for (name,) in self._conn.execute("SELECT subject_id FROM data_subject_deks")
-            ]
-            known = [name for name in names if isinstance(name, str)]
-            nameless = len(names) - len(known)
-            if row is None:
-                if nameless:
-                    raise StoredRecordError(_MAYBE_THIS_SUBJECT)
-                raise KeyError(
-                    f"No DEK found for subject_id={subject_id!r}. "
-                    "Either the subject was never registered or the DEK has already been erased."
-                )
+            stored = self._conn.execute(
+                "SELECT subject_id, dek_hex FROM data_subject_deks"
+            ).fetchall()
+            known = [name for name, _ in stored if isinstance(name, str)]
+            nameless = len(stored) - len(known)
+            others = [key for name, key in stored if isinstance(name, str) and name != subject_id]
+            removed: list[row_copies.RowCopy] = []
+            if row is None:  # `dek-rows remove` leaves the key in a copy
+                copies = row_copies.find_row_copies(home, subject_id, other_keys=others)
+                removed = copies.matched
+                if not removed:
+                    if nameless:
+                        raise StoredRecordError(_MAYBE_THIS_SUBJECT)
+                    message = (
+                        f"No DEK found for subject_id={subject_id!r}. Either the subject was "
+                        "never registered or the DEK has already been erased."
+                    )
+                    if copies.unchecked:
+                        notice = row_copies.row_copies_notice(copies.unchecked)
+                        raise UncheckedKeyCopiesError(f"{message} But {notice}", copies.unchecked)
+                    raise KeyError(message)
+                known.append(subject_id)
+            dek_hex = row[2] if row is not None else next(
+                (c.dek_hex for c in reversed(removed) if c.dek_hex is not None), None
+            )
 
             # Read immediately before the destructive step, under the store lock:
             # a hold placed after the caller planned the erasure still wins.
@@ -716,13 +757,22 @@ class DEKStore:
                 return _held_receipt(subject_id, capsule_ids, holds, now)
 
             # No key in the error: it would put the subject's id in the server log.
+            deferred = False
             with reading_stored_record("a stored subject key"):
-                if not isinstance(row[2], str):
+                if row is not None and not isinstance(row[2], str):
                     raise TypeError("the key is not text")
-                fingerprint = dek_fingerprint(row[2])
-                created_at = datetime.fromisoformat(row[3])
-                retention_cutoff = retention_ends(created_at, retention_months)
-                deferred = now < retention_cutoff
+                fingerprint = None if dek_hex is None else dek_fingerprint(dek_hex)
+                # A copy with a damaged time is erased only when no window applies.
+                if row is not None or retention_months:
+                    made = (
+                        datetime.fromisoformat(row[3]) if row is not None
+                        else row_copies.newest_creation(removed)
+                    )
+                    if made is None:
+                        raise TypeError("the time the key was made cannot be read")
+                    created_at = made
+                    retention_cutoff = retention_ends(created_at, retention_months)
+                    deferred = now < retention_cutoff
 
             if deferred:
                 # Within retention window — defer erasure.
@@ -773,22 +823,50 @@ class DEKStore:
             # Overwrite the DEK bytes before deleting (belt-and-suspenders). Only the DEK
             # that was read and checked: the receipt is about that one, and the checks take
             # a while, in which another process may erase it and a capture make a new one.
-            overwrite_hex = os.urandom(32).hex()
-            overwritten = self._conn.execute(
-                "UPDATE data_subject_deks SET dek_hex = ? WHERE subject_id = ? AND dek_hex = ?",
-                (overwrite_hex, subject_id, row[2]),
-            )
-            if overwritten.rowcount != 1:
-                raise KeyError(f"The DEK of subject_id={subject_id!r} has just been erased.")
-            self._conn.execute(
-                "DELETE FROM data_subject_deks WHERE subject_id = ?",
-                (subject_id,),
+            if row is not None:
+                overwrite_hex = os.urandom(32).hex()
+                overwritten = self._conn.execute(
+                    "UPDATE data_subject_deks SET dek_hex = ? "
+                    "WHERE subject_id = ? AND dek_hex = ?",
+                    (overwrite_hex, subject_id, row[2]),
+                )
+                if overwritten.rowcount != 1:
+                    raise KeyError(f"The DEK of subject_id={subject_id!r} has just been erased.")
+                self._conn.execute(
+                    "DELETE FROM data_subject_deks WHERE subject_id = ?",
+                    (subject_id,),
+                )
+            else:
+                self._conn.execute("BEGIN IMMEDIATE")
+                if self._conn.execute(
+                    "SELECT 1 FROM data_subject_deks WHERE subject_id = ?", (subject_id,)
+                ).fetchone():
+                    raise RuntimeError("the subject has a new key; repeat the erasure")
+
+            # Under the write lock, which `dek-rows` needs to make a copy. A copy of the key of
+            # the row goes now: a crash leaves that key in dek.db to erase again, never only in
+            # a copy. Any other copy is the only one of its key, so it goes after the commit.
+            duplicates, only = row_copies.find_row_copies(
+                home, subject_id, dek_hex, other_keys=others
+            ).split(None if row is None else row[2])
+            left = duplicates.delete()
+            # Until they are deleted, the note counts those that go after the commit.
+            receipt = receipt.model_copy(
+                update={"key_copies_may_remain": left + len(only.matched) or None}
             )
             if note is not None:
                 self._conn.execute(
                     "INSERT INTO unrecorded_erasures (record_id, receipt_json, record_json) "
                     "VALUES (?, ?, ?)",
                     (note[0], receipt.model_dump_json(), note[1]),
+                )
+            self._conn.commit()
+
+            if only.matched:
+                receipt = self._delete_only_copies(
+                    receipt, only, left,
+                    note_id=None if note is None else note[0],
+                    on_record=row is not None or note is not None,
                 )
 
         # ADR-0314: the overwrite and delete above are WAL frames; the frames that
@@ -821,6 +899,46 @@ class DEKStore:
                 "method": "aes-256-gcm-dek-destruction",
             },
         )
+        return receipt
+
+    def _delete_only_copies(
+        self,
+        receipt: ErasureReceipt,
+        copies: RowCopies,
+        left: int,
+        *,
+        note_id: str | None,
+        on_record: bool,
+    ) -> ErasureReceipt:
+        """Delete the copies that are the only ones of their keys, and count what stayed.
+
+        The caller holds the lock and has committed. When the store cannot be locked, the
+        copies stay and *receipt*, which counts them, is returned; unless nothing was
+        *on_record* yet, so that the erasure did not happen and can be repeated.
+
+        Raises:
+            sqlite3.Error: as above.
+        """
+        locked = False
+        try:
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                locked = True
+                left += copies.delete()
+                receipt = receipt.model_copy(update={"key_copies_may_remain": left or None})
+                if note_id is not None:
+                    self._conn.execute(
+                        "UPDATE unrecorded_erasures SET receipt_json = ? WHERE record_id = ?",
+                        (receipt.model_dump_json(), note_id),
+                    )
+        except sqlite3.Error as exc:
+            if not locked and not on_record:
+                raise
+            # The note, if any, counts more copies than stayed: the safe side.
+            logger.warning(
+                "dek_erasure_copies_not_settled",
+                extra={"event": "dek_erasure_copies_not_settled", "error": type(exc).__name__},
+            )
         return receipt
 
     def unrecorded_erasures(self) -> list[tuple[str, bytes, bytes]]:
@@ -888,13 +1006,39 @@ def count_unreadable_rows(db_path: Path) -> tuple[int, int]:
         sqlite3.Error, OSError: the store is there and cannot be read.
     """
 
-    def look(conn: sqlite3.Connection) -> tuple[int, int]:
-        anybodys = _read_subjects(conn)[1]
-        keys = conn.execute("SELECT subject_id, tenant_id, dek_hex, created_at "
-                            "FROM data_subject_deks").fetchall()
-        return anybodys, sum(not _is_readable(row) for row in keys) - anybodys
+    return read_database(db_path, _unreadable_rows) if db_path.is_file() else (0, 0)
 
-    return read_database(db_path, look) if db_path.is_file() else (0, 0)
+
+def count_unreadable_rows_without_writing(
+    db_path: Path, *, deadline: float | None = None
+) -> tuple[int, int]:
+    """:func:`count_unreadable_rows`, neither changing nor copying *db_path*.
+
+    Raises:
+        StoredRecordError, SnapshotTooLargeError, TimeoutError, OSError, sqlite3.Error:
+            as :func:`read_subjects_without_writing`.
+    """
+    if not db_path.is_file():
+        return 0, 0
+    if not stat.S_ISREG(db_path.lstat().st_mode):
+        raise StoredRecordError("the key store is not a regular file")
+
+    def look(conn: sqlite3.Connection) -> tuple[int, int]:
+        table = "SELECT 1 FROM sqlite_master WHERE name = 'data_subject_deks'"
+        return _unreadable_rows(conn) if conn.execute(table).fetchone() else (0, 0)
+
+    live = open_in_use(db_path)
+    if live is not None:
+        with closing(live):
+            return look(live)
+    return read_without_writing(db_path, look, limit=CopyLimit(0, deadline))
+
+
+def _unreadable_rows(conn: sqlite3.Connection) -> tuple[int, int]:
+    anybodys = _read_subjects(conn)[1]
+    keys = conn.execute("SELECT subject_id, tenant_id, dek_hex, created_at "
+                        "FROM data_subject_deks").fetchall()
+    return anybodys, sum(not _is_readable(row) for row in keys) - anybodys
 
 
 def _is_readable(row: tuple[object, ...]) -> bool:

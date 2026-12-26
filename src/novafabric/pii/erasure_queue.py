@@ -783,6 +783,13 @@ def key_text_may_remain(record: ErasureRequestRecord | UnreadableErasureRequest)
     return bool(receipt and receipt.get("key_text_may_remain") is True)
 
 
+def key_copies_may_remain(record: ErasureRequestRecord | UnreadableErasureRequest) -> int:
+    """How many copies of key rows the receipt of *record* says may still hold a key."""
+    receipt = record.receipt if isinstance(record, ErasureRequestRecord) else None
+    count = receipt.get("key_copies_may_remain") if receipt else None
+    return count if isinstance(count, int) else 0
+
+
 def execute_request(
     queue: ErasureQueue,
     record: ErasureRequestRecord,
@@ -841,6 +848,8 @@ def execute_request(
                 receipt["dek_fingerprint"] = fingerprint
             if key_text_may_remain(prior):  # nothing shows that it was cleared since
                 receipt["key_text_may_remain"] = True
+            if unchecked := getattr(exc, "count", 0):  # UncheckedKeyCopiesError
+                receipt["key_copies_may_remain"] = unchecked
             final = queue.finalize(
                 record.request_id, state=STATE_COMPLETED, receipt=receipt
             )
@@ -855,7 +864,8 @@ def execute_request(
                 },
             )
             return final
-        return _finalize_failed(queue, record, "subject_not_found", exc)
+        why = "row_copies_unchecked" if getattr(exc, "count", 0) else "subject_not_found"
+        return _finalize_failed(queue, record, why, exc)
     except Exception as exc:  # noqa: BLE001 — fail-closed: FAILED, never PENDING
         return _finalize_failed(queue, record, type(exc).__name__, exc)
 

@@ -416,6 +416,14 @@ def ensure_private_file(path: Path) -> Path:
     return path
 
 
+def leads_through_broken_link(path: Path) -> bool:
+    """Whether *path* or a directory above it is a link that does not resolve.
+
+    What is behind such a link (storage not mounted) is unknown, not absent.
+    """
+    return any(os.path.islink(p) and not os.path.exists(p) for p in (path, *path.parents))
+
+
 def file_is_there(path: Path) -> bool:
     """Whether a regular file is at *path*, for a reader that must not miss one.
 
@@ -430,7 +438,7 @@ def file_is_there(path: Path) -> bool:
     try:
         mode = os.stat(path).st_mode
     except (FileNotFoundError, NotADirectoryError):
-        if any(os.path.islink(p) and not os.path.exists(p) for p in (path, *path.parents)):
+        if leads_through_broken_link(path):
             raise
         return False
     if not stat.S_ISREG(mode):

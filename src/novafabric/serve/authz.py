@@ -196,8 +196,8 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 291 entries at the time of writing: 212 ``read``,
-# 34 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
+# router prefixes included. 308 entries at the time of writing: 228 ``read``,
+# 34 ``admin``, 31 ``operate``, 8 ``public``, 7 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
 # rule instead of guessing:
@@ -383,6 +383,17 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     # The console's read operations (`nova serve --console-read`, experimental). Each
     # entry repeats the scope declared in serve/console_read.py; the router refuses to be
     # built when the two differ.
+    # Its upload checks (serve/console_upload.py): they read an uploaded file, no store.
+    ("POST", "/api/console/read/a2a-card-verify"): Scope.read,
+    ("POST", "/api/console/read/assure-alarm-check"): Scope.read,
+    ("POST", "/api/console/read/assure-impact-report"): Scope.read,
+    ("POST", "/api/console/read/assure-run-check"): Scope.read,
+    ("POST", "/api/console/read/passport-verify"): Scope.read,
+    ("POST", "/api/console/read/mcp-card-validate"): Scope.read,
+    ("POST", "/api/console/read/eval-dataset-version-verify"): Scope.read,
+    ("POST", "/api/console/read/replay-equivalence-check"): Scope.read,
+    ("POST", "/api/console/read/insurance-sla-verify"): Scope.read,
+    ("POST", "/api/console/read/insurance-coverage-check"): Scope.read,
     ("POST", "/api/console/read/search"): Scope.read,
     ("POST", "/api/console/read/session-show"): Scope.read,
     ("POST", "/api/console/read/view-show"): Scope.read,
@@ -428,6 +439,9 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/console/read/preservation-ltv-verify"): Scope.read,
     ("POST", "/api/console/read/ledger-status"): Scope.read,
     ("POST", "/api/console/read/pii-status"): Scope.admin,
+    ("POST", "/api/console/read/retention-status"): Scope.read,
+    ("POST", "/api/console/read/retention-plan"): Scope.read,
+    ("POST", "/api/console/read/retention-explain"): Scope.read,
     ("POST", "/api/console/read/capture-ui-show"): Scope.read,
     ("POST", "/api/console/read/capture-ui-verify"): Scope.read,
     ("POST", "/api/console/read/media-list"): Scope.read,
@@ -442,6 +456,10 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/console/read/eval-score-config-show"): Scope.read,
     ("POST", "/api/console/read/prompt-list"): Scope.read,
     ("POST", "/api/console/read/insights"): Scope.read,
+    ("POST", "/api/console/read/energy-verify"): Scope.read,
+    ("POST", "/api/console/read/ledger-verify"): Scope.read,
+    ("POST", "/api/console/read/kg-query"): Scope.read,
+    ("POST", "/api/console/read/kg-audit"): Scope.audit,
     # ADR-0235/0236 Dashboards view: list/show/export the user's own widget
     # files and run a widget's stored, DSL-validated query. Nothing is written.
     # ADR-0232 D4: saved views are the ADR-0130 `nova view` files. Writes change

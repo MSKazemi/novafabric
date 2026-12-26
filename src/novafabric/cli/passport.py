@@ -145,47 +145,43 @@ def passport_verify_cmd(
     document: Annotated[
         Path, typer.Argument(help="A passport document produced by `nova passport issue --json`."),
     ],
+    json_out: Annotated[
+        bool, typer.Option("--json", help="Emit the verification as JSON."),
+    ] = False,
 ) -> None:
     """Re-derive the passport verdict offline and confirm it matches the document.
 
     \b
     Examples:
       nova passport verify agent-passport.json
+      nova passport verify agent-passport.json --json
     """
-    from novafabric.interop.passport import PassportDocument, build_passport
+    from novafabric.interop.passport import PassportDocument, verify_passport_document
 
     obj = _load_object(document)
     try:
-        recorded = PassportDocument.model_validate(obj)
+        verification = verify_passport_document(obj)
     except ValueError as exc:
         err_console.print(f"[red]Not a valid passport document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
-    from novafabric.interop.passport import ComponentState
-
-    present = {
-        c.name: c.ref
-        for c in recorded.components
-        if c.state is ComponentState.present and c.ref is not None
-    }
-    opaque = [c.name for c in recorded.components if c.state is ComponentState.opaque]
-    try:
-        # PassportDocument's validator already refuses every list build_passport would
-        # reject; this keeps the documented exit 2 if the two ever drift apart.
-        recomputed = build_passport(
-            agent_ref=recorded.agent_ref, present=present, opaque=opaque
-        )
-    except ValueError as exc:
-        err_console.print(f"[red]Not a valid passport document:[/red] {escape(str(exc))}")
-        raise typer.Exit(2) from exc
-
-    _render(recomputed)
-    if recomputed.status is not recorded.status:
+    recomputed = PassportDocument(
+        agent_ref=verification.agent_ref,
+        components=verification.components,
+        status=verification.recomputed_status,
+    )
+    if json_out:
+        print(json.dumps(verification.model_dump(mode="json"), indent=2))
+    else:
+        _render(recomputed)
+    if not verification.consistent:
         err_console.print(
-            f"[red]Status mismatch:[/red] document=({recorded.status.value}) "
-            f"recomputed=({recomputed.status.value})"
+            f"[red]Status mismatch:[/red] document=({verification.recorded_status.value}) "
+            f"recomputed=({verification.recomputed_status.value})"
         )
         raise typer.Exit(3)
+    if json_out:
+        raise typer.Exit(0)
     # A passport is unsigned and its refs are not dereferenced here: this checks the
     # document agrees with itself, nothing more.
     console.print(

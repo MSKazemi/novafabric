@@ -18,6 +18,11 @@ Before a role below ``admin`` sees it, what the rules recognise as a credential,
 e-mail address or an absolute path is taken out. The rules know shapes, not meanings:
 private text in any other shape passes.
 
+The rules read a text as a person does: an invisible character (a zero-width space, a
+bidi control) does not take an address, a credential or a path out of their sight. They
+run over a copy without such characters. What they find there is taken out, and every
+word they leave alone is shown as it was written, joiners and all.
+
 What is stored is never changed, and ``admin`` gets it as it is.
 """
 
@@ -30,7 +35,13 @@ from datetime import date
 from typing import Any, Final
 
 from novafabric.serve.shown_paths import shown_path, shown_record
-from novafabric.support_bundle._redact import DENY_KEY_PATTERN, REDACTED, redact_line
+from novafabric.support_bundle._redact import (
+    DENY_KEY_PATTERN,
+    REDACTED,
+    mask_as_read,
+    redact_line,
+    without_unseen,
+)
 
 __all__ = ["ADDRESS_WITHHELD", "MAX_CHECKED_CHARS", "Position", "clean_record", "clean_text"]
 
@@ -86,6 +97,11 @@ def clean_text(text: str) -> str:
     """*text* without the credentials, addresses and paths that the rules recognise."""
     if len(text) > MAX_CHECKED_CHARS:
         return f"[withheld: over {MAX_CHECKED_CHARS} characters]"
+    return mask_as_read(text, _without_shapes)
+
+
+def _without_shapes(text: str) -> str:
+    """*text* without what the rules recognise in it, read as it stands."""
     text = redact_line(text)
     text = _WINDOWS_PATH.sub(lambda m: m[1] or "[path]", text)
     if _is_one_path(text):
@@ -127,16 +143,17 @@ def clean_record(
         for key, item in value.items():
             text = key.decode(errors="replace") if isinstance(key, bytes) else str(key)
             cleaned = name = walk(text, (), False)
+            word = without_unseen(text)  # the key as a person reads it
             number = numbered.get(cleaned, 1)
             while name in shown:
                 number += 1
                 name = f"{cleaned} ({number})"
             numbered[cleaned] = number
-            if in_map and DENY_KEY_PATTERN.search(text):
+            if in_map and DENY_KEY_PATTERN.search(word):
                 shown[name] = REDACTED
             else:
                 user_map = (
-                    in_map or text in maps or (text in _USER_MAPS and isinstance(item, dict))
+                    in_map or word in maps or (word in _USER_MAPS and isinstance(item, dict))
                 )
                 shown[name] = walk(item, (*position, text), user_map)
         return shown

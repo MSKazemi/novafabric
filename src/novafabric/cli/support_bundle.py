@@ -59,8 +59,8 @@ def support_bundle_cmd(
     it is there, its size and how many placeholders replaced something in
     it), doctor.json, versions.json, env.txt
     (NOVAFABRIC_*/NOVA_* variable names only — never values), health.json,
-    config.redacted.yaml (if a server config exists, with secret-keyed
-    values redacted), the redacted tails of recent logs/*.log files (only if
+    config.redacted.yaml (if a server config exists: listed settings only, names
+    and free values withheld), the redacted tails of recent logs/*.log files (only if
     you keep logs in NOVAFABRIC_LOG_DIR or $NOVAFABRIC_HOME/logs), and a
     manifest.json with the SHA-256 of every member plus the rule versions.
     No collector reads tokens, keys, capsule payloads, prompts or responses.
@@ -70,7 +70,8 @@ def support_bundle_cmd(
     tmp directory becomes [USER], and this host's name as a whole word
     becomes [HOSTNAME] (versions.json is left as is).
 
-    The archive stays on this computer; nothing is uploaded. Redaction is
+    The archive is readable by you only and stays on this computer; nothing is
+    uploaded. Redaction is
     pattern-based, so review the files (log text especially) before you
     share it.
 

@@ -514,6 +514,81 @@ def test_aibom_status_counts_a_sealed_capsule_as_the_cli_does(
     assert body["capsules_missing_aibom"] == total - covered - invalid - sealed
 
 
+def test_aibom_status_over_its_time_limit_is_504_not_a_count(
+    client: TestClient, capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve import aibom_check
+
+    (capsule_dir / "01COMPLIANCE000000000001" / "aibom.json").write_text(_VALID_BOM)
+    monkeypatch.setattr(aibom_check, "STATUS_TIMEOUT_S", 0.0)
+    r = client.get("/api/aibom/status", headers=AUTH_HEADERS)
+    assert r.status_code == 504, r.text
+    assert "nova aibom status" in r.json()["detail"]
+
+
+def test_aibom_state_stops_at_the_deadline_and_does_not_call_the_bom_invalid(
+    capsule_dir: Path,
+) -> None:
+    from novafabric.serve.aibom_check import AibomDeadlineError, aibom_state
+
+    run = capsule_dir / "01COMPLIANCE000000000001"
+    (run / "aibom.json").write_text(_VALID_BOM)
+
+    def over() -> None:
+        raise AibomDeadlineError
+
+    with pytest.raises(AibomDeadlineError):
+        aibom_state(run, check=over)
+
+
+def test_aibom_state_of_a_bom_whose_read_times_out_is_invalid(
+    capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve import aibom_check
+
+    def read(*_: object, **__: object) -> str:
+        raise TimeoutError("ETIMEDOUT")
+
+    # A slow file system is not the request's time limit.
+    monkeypatch.setattr(aibom_check, "read_required_capsule_member", read)
+    assert aibom_check.aibom_state(capsule_dir / "01COMPLIANCE000000000001") == "invalid"
+
+
+def test_aibom_status_runs_one_at_a_time(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from novafabric.serve import app as app_module
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow(capsule: Path, **_: object) -> str:
+        started.set()
+        release.wait(30)
+        return "missing"
+
+    monkeypatch.setattr(app_module, "coverage_state", slow)
+    first: list[int] = []
+    worker = threading.Thread(
+        target=lambda: first.append(
+            client.get("/api/aibom/status", headers=AUTH_HEADERS).status_code
+        )
+    )
+    worker.start()
+    try:
+        assert started.wait(30)
+        second = client.get("/api/aibom/status", headers=AUTH_HEADERS)
+        assert second.status_code == 429, second.text
+        assert second.headers["Retry-After"] == "1"
+    finally:
+        release.set()
+        worker.join(30)
+    assert first == [200]
+    # The place is given back when the work ends.
+    assert client.get("/api/aibom/status", headers=AUTH_HEADERS).status_code == 200
+
+
 def test_aibom_status_counts_no_linked_capsule_directory_and_says_so(
     client: TestClient, capsule_dir: Path, tmp_path: Path
 ) -> None:

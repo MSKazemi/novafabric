@@ -2,20 +2,19 @@
 // (dashboard-modernization split).
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
-import { api } from '../../../../lib/api';
+import { api, type KgAudit } from '../../../../lib/api';
+
+const sum = (values: Array<number | undefined>): number | null =>
+  values.length === 0 ? null : values.reduce<number>((total, v) => total + (v ?? 0), 0);
+
+const tableCounts = (audit: KgAudit, prefix: 'node_' | 'edge_'): number | null =>
+  sum(Object.entries(audit)
+    .filter(([key]) => key.startsWith(prefix) && key.endsWith('_count'))
+    .map(([, value]) => value as number));
 
 export default function KGAuditPanel() {
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{
-    ok: boolean;
-    store_health?: string;
-    node_count?: number;
-    edge_count?: number;
-    orphaned_edges?: number;
-    zero_call_count?: number;
-    issues?: string[];
-    error?: string;
-  } | null>(null);
+  const [result, setResult] = useState<KgAudit | null>(null);
 
   const handleAudit = useCallback(async () => {
     setLoading(true);
@@ -29,12 +28,17 @@ export default function KGAuditPanel() {
     }
   }, []);
 
+  // A graph that could not be read answers `ok: true` with `store_health: "error"` and no issues.
+  const read = result?.ok === true && result.store_health === 'ok';
+  const clean = read && result.issues?.length === 0;
+  const zeroCall = sum(Object.values(result?.zero_call_count_edges ?? {}));
+
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <div>
         <h3 className="text-xs font-semibold text-[var(--color-text)]">KG Audit</h3>
         <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-          nova kg audit — health check: orphaned edges, zero-call nodes, store integrity
+          nova kg audit — health check: zero-call edges, store health
         </p>
       </div>
       <button
@@ -52,22 +56,25 @@ export default function KGAuditPanel() {
       {result && (
         <div className={clsx(
           'rounded px-3 py-2 text-xs font-mono space-y-1',
-          result.ok && (!result.issues || result.issues.length === 0)
+          clean
             ? 'bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-success)_25%,transparent)]'
-            : 'bg-[color-mix(in_oklab,var(--color-status-warning,var(--color-status-pending))_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-pending)_25%,transparent)]',
+            : read
+              ? 'bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-pending)_25%,transparent)]'
+              : 'bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)]',
         )}>
-          {result.ok ? (
+          {read ? (
             <>
               <div>Health: <span className="text-[var(--color-status-success)]">{result.store_health}</span></div>
-              <div>Nodes: {result.node_count ?? '—'} | Edges: {result.edge_count ?? '—'}</div>
-              <div>Orphaned: {result.orphaned_edges ?? 0} | Zero-call: {result.zero_call_count ?? 0}</div>
-              {result.issues && result.issues.length > 0
-                ? <div className="text-[var(--color-status-pending)]">Issues: {result.issues.join('; ')}</div>
-                : <div className="text-[var(--color-status-success)]">✓ No issues found</div>
+              <div>Nodes: {tableCounts(result, 'node_') ?? '—'} | Edges: {tableCounts(result, 'edge_') ?? '—'}</div>
+              {/* The server does not count orphaned edges. */}
+              <div>Orphaned: not checked | Zero-call: {zeroCall ?? '—'}</div>
+              {clean
+                ? <div className="text-[var(--color-status-success)]">✓ No issues found</div>
+                : <div className="text-[var(--color-status-pending)]">Issues: {result.issues?.join('; ') ?? 'unknown'}</div>
               }
             </>
           ) : (
-            <span className="text-[var(--color-status-failure)]">✗ {result.error ?? result.store_health}</span>
+            <span className="text-[var(--color-status-failure)]">✗ Audit failed: {result.error ?? result.store_health ?? 'no reason given'}</span>
           )}
         </div>
       )}

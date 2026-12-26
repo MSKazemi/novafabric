@@ -40,6 +40,7 @@ Three things here are easy to get quietly wrong, and each is guarded:
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -199,6 +200,44 @@ def _token_delta(outcomes: list[RunOutcome]) -> Delta:
         contributing_runs=len(contributing),
         missing_runs=len(outcomes) - len(contributing),
     )
+
+
+def report_of_document(
+    document: Mapping[str, Any],
+    *,
+    worst_n: int = DEFAULT_WORST_N,
+    check: Callable[[], None] | None = None,
+) -> ImpactReport:
+    """:func:`build_report` of a parsed corpus document.
+
+    *check* is called before each run is read, for a caller that has a deadline.
+
+    Raises:
+        ImpactError: the document is not a corpus.
+        ValueError: a run of it is not a run outcome.
+    """
+    for field in ("from_model", "to_model"):
+        if not document.get(field):
+            raise ImpactError(f"Corpus is missing {field!r}.")
+    runs = document.get("runs")
+    if not isinstance(runs, list):
+        raise ImpactError("Corpus 'runs' must be an array.")
+    outcomes: list[RunOutcome] = []
+    for run in runs:
+        if check is not None:
+            check()
+        outcomes.append(RunOutcome.model_validate(run))
+    return build_report(
+        outcomes,
+        from_model=str(document["from_model"]),
+        to_model=str(document["to_model"]),
+        worst_n=worst_n,
+    )
+
+
+def impact_record(report: ImpactReport) -> dict[str, Any]:
+    """What ``nova assure-impact report`` prints."""
+    return report.model_dump(mode="json", exclude_none=True)
 
 
 def build_report(

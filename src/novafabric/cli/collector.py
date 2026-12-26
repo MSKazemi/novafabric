@@ -17,6 +17,7 @@ from rich.console import Console
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import (
     non_empty_path,
+    require_text,
     require_writable_directory,
     require_writable_file,
 )
@@ -90,6 +91,8 @@ def collector_rebuild_cmd(
         RebuildInputError,
     )
 
+    # An unset variable gives "", which was read as "use the default broker".
+    require_text(nats_url, "--nats-url")
     require_writable_directory(target, "--target")
     # The rebuild creates --target, so a report directly in it needs no directory yet.
     require_writable_file(

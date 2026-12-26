@@ -20,11 +20,15 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._command_line import gap, nova_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
 console = Console(emoji=False)
 err_console = Console(emoji=False, stderr=True)
+_VERIFY_EXPORT = nova_command(
+    "nova verify", gap("export-manifest.json"), options=[("--public-key", gap("pem"))]
+)
 
 
 def export_blob_cmd(
@@ -333,9 +337,7 @@ def export_blob_cmd(
     console.print(f"  manifest:     {escape(dest.rstrip('/'))}/{escape(MANIFEST_FILENAME)}")
     if manifest.worm is not None:
         console.print(f"  worm:         compliance until {escape(manifest.worm.retain_until)}")
-    console.print(
-        "  verify with:  nova verify <export-manifest.json> --public-key <pem>"
-    )
+    console.print(f"  verify with:  {escape(_VERIFY_EXPORT)}", soft_wrap=True)
     for note in [
         *seal_coverage_notes(manifest.extensions),
         *trust_flag_notes(manifest.extensions),

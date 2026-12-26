@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
+import { Fragment, useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
 import {
@@ -8,7 +8,8 @@ import {
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
 import { TabCapabilityGate } from '../ui/CapabilityGate';
 import { forgetCapabilities, mayRead, primeCapabilities } from '../../lib/featureGate';
-import { ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_CAPABILITY, TAB_LABEL, TAB_REGISTRY, TAB_SHORTCUT, type Tab } from '../../lib/tabRegistry';
+import { ALL_TABS, NAV_DESTINATIONS, NAV_GROUPS, SHORTCUT_TAB, TAB_CAPABILITY, TAB_LABEL, TAB_REGISTRY, TAB_SHORTCUT, type Tab } from '../../lib/tabRegistry';
+import { readCollapsed, readLayout, useLayout, useViewHeadingFocus, VIEW_HEADING_ID, writeCollapsed } from '../../lib/layout';
 import Sidebar from './Sidebar';
 import ConnectPanel from './ConnectPanel';
 import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
@@ -31,6 +32,7 @@ import { diffHref, parseRunIds, recallDiffPair, type DiffPair } from '../../lib/
 import { dropStoredInputs } from '../../lib/signOutMemory';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
 import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, modalDialogOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
+import { holdBadgeCount } from '../../lib/holdSummary';
 
 // Tabs are code-split: each becomes its own chunk, loaded on first navigation
 // instead of shipping all ~20 in the initial bundle.
@@ -71,6 +73,8 @@ const OnboardingPanel = lazy(() => import('./onboarding/OnboardingPanel'));
 function writeTabParam(t: Tab): void {
   try {
     const p = new URLSearchParams(window.location.search);
+    // The sessions view is part of the Runs tab: choosing Runs again must leave it.
+    const leftSessions = p.get('sub') === 'sessions';
     if (t === 'home') p.delete('tab'); else p.set('tab', t);
     // Sub-navigation belongs to the tab that opened it — carrying ?sub= across
     // a tab switch would deep-link a group the new tab does not have.
@@ -83,6 +87,7 @@ function writeTabParam(t: Tab): void {
     if (t !== 'runs') stripRunsViewParams(p);
     const qs = p.toString();
     window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`);
+    if (leftSessions) notifyUrlStateChanged();
   } catch { /* ignore */ }
 }
 
@@ -141,9 +146,20 @@ function DashboardInner() {
       window.removeEventListener(URL_STATE_CHANGED, syncRuns);
     };
   }, []);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
-    try { return localStorage.getItem('novafabric.sidebar-collapsed') === 'true'; } catch { return false; }
-  });
+  const layout = useLayout();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  useViewHeadingFocus(tab, layout === 'areas', headingRef, viewRef);
+  const current = TAB_REGISTRY.find(t => t.id === tab)!;
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readCollapsed(readLayout()));
+  // Each layout has its own width. A narrow window keeps the width it shows.
+  const widthOf = useRef(layout);
+  useEffect(() => {
+    if (widthOf.current === layout) return;
+    widthOf.current = layout;
+    if (window.matchMedia?.('(max-width: 1023px)').matches) return;
+    setSidebarCollapsed(readCollapsed(layout));
+  }, [layout]);
 
   // Narrow viewports: auto-collapse the sidebar to the icon rail (the user's
   // explicit expand still wins for the session — this only fires on crossing
@@ -286,7 +302,7 @@ function DashboardInner() {
         // A refused run count (ADR-0234 D2) shows no badge rather than a wrong one.
         runs: stats?.run_count ?? undefined,
         registry: stats?.asset_count,
-        holds: holds?.total_active ?? undefined,
+        holds: holds ? holdBadgeCount(holds) : undefined,
         // `ok: false` carries an empty list: no badge, not a count of zero.
         incidents: incidents?.ok === false ? undefined : incidents?.incidents?.filter(i => i.status !== 'closed').length,
       }));
@@ -480,7 +496,8 @@ function DashboardInner() {
   // Command-palette entries: jump to any view + global actions.
   const paletteCommands = useMemo<Command[]>(() => {
     // Each view's entry shows its CLI equivalent where one exists (#283).
-    const navCommands: Command[] = navPaletteCommands(NAV_GROUPS, (t) => { setTab(t); writeTabParam(t); });
+    const groups = layout === 'areas' ? NAV_DESTINATIONS : NAV_GROUPS;
+    const navCommands: Command[] = navPaletteCommands(groups, (t) => { setTab(t); writeTabParam(t); });
     // Compliance sub-groups are deep-linkable — surface them in the palette.
     const complianceCommands: Command[] = COMPLIANCE_GROUPS.map(g => ({
       id: `compliance:${g.value}`,
@@ -504,7 +521,7 @@ function DashboardInner() {
       { id: 'act:disconnect', label: 'Disconnect', group: 'Action', keywords: 'logout sign out', run: handleDisconnect },
     ];
     return [...navCommands, ...complianceCommands, ...actions];
-  }, [handleDisconnect]);
+  }, [handleDisconnect, layout]);
 
   // Live entity search for the palette: jump to any run / asset / incident by id.
   // Rebuilt on each opening, so what it has read lasts no longer than the palette.
@@ -552,7 +569,7 @@ function DashboardInner() {
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => {
           const next = !c;
-          try { localStorage.setItem('novafabric.sidebar-collapsed', String(next)); } catch { /* ignore */ }
+          writeCollapsed(layout, next);
           return next;
         })}
         autoRefresh={autoRefresh}
@@ -564,10 +581,22 @@ function DashboardInner() {
         {/* Breadcrumb top bar. It wraps: on a phone "server unreachable" left no room for the view's name. */}
         <div className="flex flex-wrap items-center justify-between px-4 py-1.5 border-b border-[var(--color-border)] bg-[var(--color-bg)] shrink-0 gap-x-4 gap-y-1">
           <div className="flex items-center gap-1.5 min-w-0 max-w-full">
-            <span className="text-2xs font-mono text-[var(--color-text-faint)] shrink-0 select-none">NovaFabric</span>
-            <span className="text-[var(--color-border-strong)] shrink-0" aria-hidden="true">/</span>
+            {/* Five areas: where the view is, as the sidebar says it. */}
+            {(layout === 'areas' ? [current.destination, current.section] : ['NovaFabric']).map((crumb) => crumb && (
+              <Fragment key={crumb}>
+                <span className={`text-2xs font-mono text-[var(--color-text-faint)] select-none ${layout === 'areas' ? 'min-w-0 truncate' : 'shrink-0'}`}>{crumb}</span>
+                <span className="text-[var(--color-border-strong)] shrink-0" aria-hidden="true">/</span>
+              </Fragment>
+            ))}
             {/* The page's one h1: the current view. Tabs title their panels with h2. */}
-            <h1 className="text-xs font-semibold text-[var(--color-text)] truncate">{TAB_LABEL[tab] ?? tab}</h1>
+            <h1
+              id={VIEW_HEADING_ID}
+              ref={headingRef}
+              tabIndex={-1}
+              className={`${layout === 'areas' ? 'text-sm shrink-0' : 'text-xs truncate'} font-semibold text-[var(--color-text)] rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]`}
+            >
+              {TAB_LABEL[tab] ?? tab}
+            </h1>
           </div>
           <div className="flex items-center gap-3 shrink-0">
             {serverInfo && (
@@ -581,7 +610,7 @@ function DashboardInner() {
         </div>
         {/* Non-blocking: explains a dashboard/server version difference (#263). */}
         <VersionNotice />
-        <div className="p-4 flex-1">
+        <div ref={viewRef} className="p-4 flex-1">
           {/* key={tab} remounts a fresh boundary + suspense on each navigation,
               so a crashed/loading tab never blocks switching away. */}
           <ErrorBoundary key={tab} label={`The ${TAB_LABEL[tab] ?? tab} view hit an error.`}>
@@ -630,7 +659,7 @@ function DashboardInner() {
           )}
           {tab === 'diff' && <DiffTab initialIds={diffIds.length > 0 ? diffIds : undefined} onOpenInvestigation={handleOpenFromAlert} />}
           {tab === 'capture' && <CaptureTab />}
-          {tab === 'evidence' && <EvidenceTab onNavigate={handleTabChange} onCountChange={handleCountChange('evidence')} />}
+          {tab === 'evidence' && <EvidenceTab onNavigate={handleTabChange} onCountChange={handleCountChange('evidence')} onInvestigate={handleOpenInvestigation} />}
           {tab === 'audit' && (
             <AuditTab
               refreshTick={refreshTick}
@@ -655,7 +684,7 @@ function DashboardInner() {
           {tab === 'admin' && <AdminTab />}
           {tab === 'reports' && <ReportsTab />}
           {tab === 'export' && <ExportCenter onNavigate={handleTabChange} />}
-          {tab === 'eval' && <EvalTab />}
+          {tab === 'eval' && <EvalTab onOpenForm={handleOpenCommandForm} />}
           {tab === 'risk' && <RiskTab onNavigate={handleTabChange} />}
           {tab === 'storage' && <StorageTab />}
           {tab === 'incidents' && <IncidentsTab onCountChange={handleCountChange('incidents')} />}

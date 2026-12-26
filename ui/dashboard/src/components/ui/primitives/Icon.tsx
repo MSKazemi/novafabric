@@ -71,7 +71,9 @@ export type IconName =
   // common UI
   | 'search' | 'settings' | 'close' | 'check' | 'copy' | 'spinner'
   | 'warning' | 'external' | 'chevron-down' | 'chevron-left' | 'chevron-right'
-  | 'collapse' | 'expand' | 'filters' | 'disconnect' | 'topology';
+  | 'collapse' | 'expand' | 'filters' | 'disconnect' | 'topology'
+  // the areas of the five-area sidebar rail
+  | 'area-overview' | 'area-trust' | 'area-operations' | 'area-advanced';
 
 const ICONS: Record<IconName, ComponentType<SVGProps<SVGSVGElement>>> = {
   home: Home,
@@ -120,10 +122,14 @@ const ICONS: Record<IconName, ComponentType<SVGProps<SVGSVGElement>>> = {
   filters: SlidersHorizontal,
   disconnect: LogOut,
   topology: Network,
+  'area-overview': BarChart3,
+  'area-trust': Fingerprint,
+  'area-operations': Workflow,
+  'area-advanced': Layers,
 };
 
 // Referenced so alternates stay importable without lint noise if unused later.
-export const _reserved = { Archive, Fingerprint, GitCompareArrows, Layers, Radar, BarChart3, Workflow };
+export const _reserved = { Archive, GitCompareArrows, Radar };
 
 export interface IconProps {
   name: IconName;

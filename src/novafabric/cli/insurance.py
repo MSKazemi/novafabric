@@ -55,6 +55,13 @@ from rich.table import Table
 from novafabric import _bounded_yaml
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
 from novafabric.cli._markup import safe as escape
+from novafabric.risk_transfer.declared import (
+    IN_MISSION_BOUNDARY,
+    coverage_of_documents,
+    signal_record,
+    sla_breach_of_terms,
+    unknown_keys,
+)
 
 app = typer.Typer(
     name="insurance",
@@ -87,12 +94,6 @@ app.add_typer(coverage_app, name="coverage")
 console = Console(emoji=False)
 err_console = Console(emoji=False, stderr=True)
 
-IN_MISSION_BOUNDARY = (
-    "Evidence supports, never determines, an insurance or legal outcome — "
-    "NovaFabric does not assign fault, decide coverage, adjudicate a claim or pay out "
-    "(ADR-0170)."
-)
-
 _MANIFEST_NAME = "capsule.yaml"
 #: Cap on a declared input document (chain, SLA terms, exclusion set, facts).
 MAX_INPUT_BYTES = 1 * 1024 * 1024
@@ -103,9 +104,6 @@ _CHAIN_KEYS = frozenset({"liability_chain"})
 _EDGE_KEYS = frozenset(
     {"role", "party_ref", "acted_as_ref", "basis_ref", "contribution_marker"}
 )
-_SLA_KEYS = frozenset({"metric", "operator", "threshold", "window", "unit"})
-_EXCLUSION_DOC_KEYS = frozenset({"exclusions", "parametric_triggers"})
-_FACTS_DOC_KEYS = frozenset({"trigger_facts", "observations"})
 
 
 class _InputError(Exception):
@@ -167,32 +165,16 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     return data
 
 
-def _check_keys(doc: dict[str, Any], allowed: frozenset[str], what: str) -> None:
-    """Refuse a key the declared shape does not list.
-
-    A misspelt key would otherwise be dropped and the record built without it:
-    an exclusion set that matches nothing, a chain that is never written.
-    """
-    unknown = sorted(repr(key) for key in doc if key not in allowed)
-    if unknown:
-        raise _InputError(
-            escape(
-                f"{what} has unknown key(s) {', '.join(unknown)}; "
-                f"allowed: {', '.join(sorted(allowed))}"
-            )
-        )
-
-
 def _declared_chain(doc: Any) -> list[Any]:
     """Return the entries of a ``--chain`` document (a list or ``{liability_chain: [...]}``)."""
     if isinstance(doc, dict):
-        _check_keys(doc, _CHAIN_KEYS, "--chain")
+        unknown_keys(doc, _CHAIN_KEYS, "--chain")
         doc = doc.get("liability_chain")
     if not isinstance(doc, list):
         raise _InputError("liability_chain must be a JSON list")
     for index, entry in enumerate(doc):
         if isinstance(entry, dict):
-            _check_keys(entry, _EDGE_KEYS, f"chain entry {index}")
+            unknown_keys(entry, _EDGE_KEYS, f"chain entry {index}")
     return doc
 
 
@@ -240,7 +222,7 @@ def _emit_json(key: str, body: Any, capsule_dir: Path) -> None:
     from novafabric.cli._capsule_ref import capsule_path_field
 
     where = capsule_path_field(capsule_dir)
-    print(json.dumps({key: body, **where, "in_mission_boundary": IN_MISSION_BOUNDARY}, indent=2))
+    print(json.dumps({**signal_record(key, body), **where}, indent=2))
 
 
 def _boundary() -> None:
@@ -398,24 +380,12 @@ def sla_verify(
       nova insurance sla verify --capsule run_1 --sla sla.json --observed 99.2
       nova insurance sla verify --capsule run_1 --sla sla.json --observed 99.2 --json
     """
-    from novafabric.risk_transfer import build_sla_breach, digest_artifact
-
     capsule_dir = _capsule_dir(capsule)
     try:
         manifest = _read_manifest(capsule_dir)
         terms, raw = _read_json(sla)
-        if not isinstance(terms, dict):
-            raise _InputError("--sla must be a JSON object")
-        _check_keys(terms, _SLA_KEYS, "--sla")
-        record = build_sla_breach(
-            sla_ref=digest_artifact(raw),
-            metric=terms.get("metric", ""),
-            operator=terms.get("operator", ""),
-            threshold=terms.get("threshold"),
-            observed_value=observed,
-            window=terms.get("window", ""),
-            unit=terms.get("unit"),
-            evidence_refs=evidence_ref or [],
+        record = sla_breach_of_terms(
+            terms, raw, observed=observed, evidence_refs=evidence_ref or []
         )
         body = record.model_dump(mode="json", exclude_none=True)
         if write:
@@ -483,28 +453,12 @@ def coverage_check(
       nova insurance coverage check --capsule run_1 --exclusions cg4047.json \\
           --facts facts.json --event-kind erroneous_output
     """
-    from novafabric.risk_transfer import build_coverage_trigger, digest_artifact
-
     capsule_dir = _capsule_dir(capsule)
     try:
         manifest = _read_manifest(capsule_dir)
         declared, raw = _read_json(exclusions)
         observed, _ = _read_json(facts)
-        if not isinstance(declared, dict) or not isinstance(observed, dict):
-            raise _InputError("--exclusions and --facts must be JSON objects")
-        _check_keys(declared, _EXCLUSION_DOC_KEYS, "--exclusions")
-        _check_keys(observed, _FACTS_DOC_KEYS, "--facts")
-        observations = observed.get("observations") or {}
-        if not isinstance(observations, dict):
-            raise _InputError("observations must be a JSON object")
-        record = build_coverage_trigger(
-            covered_event_kind=event_kind,
-            exclusion_set_ref=digest_artifact(raw),
-            trigger_facts=_as_list(observed.get("trigger_facts"), "trigger_facts"),
-            declared_exclusions=_as_list(declared.get("exclusions"), "exclusions"),
-            parametric_terms=_as_list(declared.get("parametric_triggers"), "parametric_triggers"),
-            observations=observations,
-        )
+        record = coverage_of_documents(declared, raw, observed, event_kind=event_kind)
         body = record.model_dump(mode="json", exclude_none=True)
         if write:
             _write(
@@ -541,14 +495,6 @@ def coverage_check(
     if write:
         console.print("[green]Wrote[/green] facets.risk_transfer.coverage_trigger")
     _boundary()
-
-
-def _as_list(value: Any, name: str) -> list[Any]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise _InputError(f"{name} must be a JSON list")
-    return value
 
 
 __all__ = ["IN_MISSION_BOUNDARY", "app"]

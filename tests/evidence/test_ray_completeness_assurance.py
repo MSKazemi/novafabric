@@ -254,3 +254,33 @@ def test_a_report_without_the_field_does_not_read_verified(tmp_path: Path) -> No
     del data["completeness_assurance"]
 
     assert RayAttemptReport.model_validate(data).completeness_assurance is None
+
+
+@pytest.mark.parametrize(
+    "outcomes",
+    [("fail", "ok"), ("ok", "ok"), ("fail",)],
+    ids=["failed-then-succeeded", "twice", "failed"],
+)
+def test_attempts_that_failed_or_ran_twice_are_never_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcomes: tuple[str, ...]
+) -> None:
+    pins = _sign_captures(tmp_path, monkeypatch)
+    store = tmp_path / "store"
+    context = new_invocation()
+
+    @capture_task("task", data_dir=store)
+    def task(outcome: str) -> None:
+        if outcome == "fail":
+            raise RuntimeError("boom")
+
+    for outcome in outcomes:
+        if outcome == "fail":
+            with pytest.raises(RuntimeError):
+                task(outcome, nova_context=context)
+        else:
+            task(outcome, nova_context=context)
+    capsules = [p.parent for p in store.glob("*/capsule.yaml")]
+
+    report = _report(monkeypatch, capsules, [context.logical_id], **pins)
+
+    assert _words(report) == _CANDIDATE

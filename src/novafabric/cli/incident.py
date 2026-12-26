@@ -300,6 +300,14 @@ def incident_handover_cmd(
         help="With --cause: KIND=REF of evidence this handover names (repeatable). "
         "bundle=FILE_NAME, run=RUN_ID (of a run in a bundle) or link=REF (of a --link)",
     ),
+    approvals: Optional[list[Path]] = typer.Option(
+        None,
+        "--approval",
+        exists=True,
+        dir_okay=False,
+        help="A signed approval file from `nova seal approve` (repeatable), verified before "
+        "it is named. The approver is recorded by key fingerprint, not by name",
+    ),
     key: Path = typer.Option(
         ...,
         "--key",
@@ -317,8 +325,9 @@ def incident_handover_cmd(
     each bundle's SHA-256, run ids, signer and seal notes, and the linked runs no
     bundle covers. It copies none of a bundle's records. Words that somebody typed,
     such as the classification, a file name or a seal note, are signed as that
-    party's (text_sources); one that looks like a secret is refused. Every bundle must
-    verify and hold a linked run. The incident's status is not changed.
+    party's (text_sources); one that looks like a secret or holds an e-mail address is
+    refused. Names of people are not recognised. Every bundle must verify and hold a
+    linked run. The incident's status is not changed.
 
     It states no cause unless you give --cause. That is signed as your claim, as a
     hypothesis or as supported by the evidence you name; nothing tests it.
@@ -333,6 +342,10 @@ def incident_handover_cmd(
     --link adds a reference such as approval=CHG-4411 or retest=RUN_ID. The signature
     covers the text you typed; nothing is fetched and nothing shows that the target
     exists or says what the link implies.
+
+    A link is not a signature. For an approver's own, give --approval the file that
+    `nova seal approve` stored. It must verify, and chain to
+    NOVAFABRIC_PROMOTE_CA_BUNDLE if that is set; without it the handover says unanchored.
 
     Scope: local incident store under NOVAFABRIC_HOME; writes one JSON file.
 
@@ -354,7 +367,8 @@ def incident_handover_cmd(
     if cause is not None:
         basis = cause_basis or CauseBasis.HYPOTHESIS
         stated = StatedCause(cause, basis, cause_evidence or ())
-    if output.exists() and any(output.samefile(p) for p in (key, *bundles)):
+    approvals = approvals or []
+    if output.exists() and any(output.samefile(p) for p in (key, *bundles, *approvals)):
         typer.echo("Error: --output is one of the input files", err=True)
         raise typer.Exit(1)
     try:
@@ -366,6 +380,7 @@ def incident_handover_cmd(
             now=datetime.now(timezone.utc),
             links=links or (),
             cause=stated,
+            approvals=approvals,
         )
     except (OSError, ValueError) as exc:  # HandoverError is a ValueError
         typer.echo(f"Error: {exc}", err=True)
@@ -393,6 +408,21 @@ def incident_handover_cmd(
         typer.echo(f"Warning: {notes} seal note(s) are recorded in the handover.", err=True)
     if links:
         typer.echo(f"{len(links)} link(s) signed as your claims; none was fetched or checked.")
+        if any(link.partition("=")[0] in ("approval", "decision") for link in links):
+            typer.echo(
+                "Warning: decision and approval links are not signatures; no approver "
+                "signed them.",
+                err=True,
+            )
+    signed = predicate.get("approvals", [])
+    if signed:
+        typer.echo(f"{len(signed)} signed approval(s) verified and named by digest and key.")
+    if any(entry["signer_trust"] == "unanchored" for entry in signed):
+        typer.echo(
+            "Warning: no NOVAFABRIC_PROMOTE_CA_BUNDLE, so nothing checked who holds an "
+            "approver's key: the handover says unanchored.",
+            err=True,
+        )
     if stated is not None:
         typer.echo(f"Cause signed as your claim ({stated.basis.value}); nothing tested it.")
     typer.echo("The signature does not show a cause, or that the record is true or complete.")

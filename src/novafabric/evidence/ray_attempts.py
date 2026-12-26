@@ -20,10 +20,16 @@ transfer stopped half way, is rejected as ``damaged_copy`` and never counts as a
   say that every attempt was observed (a worker can die before it writes, or with its disk), or
   that any attempt succeeded.
 
+The attempts listed are therefore the least there were, which every report says in
+``attempts_observed``. What the listed ones did is in ``not_successful`` (failed, cancelled or
+stopped), ``repeated_logical_ids`` and ``logical_ids_without_success``; none of them changes
+``completeness``.
+
 A ``complete`` report also says in ``completeness_assurance`` how far to rely on that word:
 ``verified`` when the caller declares that the expected set comes from a trusted source, nothing
-outside that set was named, and every capsule used has a seal that covers its files and checks
-against a trust anchor the caller pinned; else ``candidate-complete``. It is None for ``partial``
+outside that set was named, each operation shows one attempt and it succeeded, and every capsule
+used has a seal that covers its files and checks against a trust anchor the caller pinned; else
+``candidate-complete``. It is None for ``partial``
 and ``unknown``. Without a pin, whoever can write to the store can seal a capsule again with a
 key of their own, so nothing is ``verified``.
 
@@ -154,6 +160,15 @@ class RayAttemptReport(BaseModel):
     conflicts: list[RayConflict]
     rejected: list[RayRejected]
     duplicate_deliveries: int
+    #: ``run_id`` of every listed attempt whose status is not ``success``. None here and in the
+    #: two below: a report of a version that did not say.
+    not_successful: list[str] | None = None
+    #: Operations with more than one listed attempt: the call ran, or began to run, again.
+    repeated_logical_ids: list[str] | None = None
+    #: Operations of which no listed attempt succeeded.
+    logical_ids_without_success: list[str] | None = None
+    #: There may have been attempts that left no capsule here; no capsule can show that.
+    attempts_observed: Literal["lower_bound"] = "lower_bound"
 
 
 def aggregate_ray_attempts(
@@ -225,12 +240,25 @@ def aggregate_ray_attempts(
         missing = sorted(expected - operations.keys())
         named = operations.keys() | {r.logical_id for r in rejected if r.logical_id is not None}
         unexpected = sorted(named - expected)
+    not_successful = sorted(
+        a.run_id for tried in operations.values() for a in tried if a.status != "success"
+    )
+    repeated = sorted(key for key, tried in operations.items() if len(tried) > 1)
+    without_success = sorted(
+        key for key, tried in operations.items() if all(a.status != "success" for a in tried)
+    )
     completeness: Completeness = "unknown" if expected is None else "complete"
     if missing or missing_parents or conflicts or rejected:
         completeness = "partial"
     assurance: CompletenessAssurance | None = None
     if completeness == "complete":
-        verified = expected_set_trusted is True and not unexpected and anchored == {True}
+        verified = (
+            expected_set_trusted is True
+            and not unexpected
+            and not not_successful
+            and not repeated
+            and anchored == {True}
+        )
         assurance = "verified" if verified else "candidate-complete"
     return RayAttemptReport(
         completeness=completeness,
@@ -245,6 +273,9 @@ def aggregate_ray_attempts(
         conflicts=conflicts,
         rejected=sorted(rejected, key=lambda item: (item.name, item.reason)),
         duplicate_deliveries=duplicates,
+        not_successful=not_successful,
+        repeated_logical_ids=repeated,
+        logical_ids_without_success=without_success,
     )
 
 

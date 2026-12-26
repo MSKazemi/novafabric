@@ -281,7 +281,7 @@ def test_joined_signals_leave_the_list_but_tool_rules_stay_unassessed(tmp_path: 
 
     assert dossier.evaluation.status == "PASS_CANDIDATE", dossier.evaluation
     assert dossier.evaluation.items == ITEMS
-    assert (dossier.model_version.status, dossier.model_version.version) == ("attested", "3")
+    assert (dossier.model_version.status, dossier.model_version.version) == ("signed_claim", "3")
     assert dossier.approval.approver == "approver"
     assert dossier.human_review.status == "none"
     # Every other signal is good, and the tool rules are still said to be unassessed.
@@ -392,7 +392,7 @@ def test_a_score_listed_for_two_items_counts_for_neither(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("case", ["absent", "other_version", "other_capsule", "other_key", "junk"])
-def test_a_model_version_is_attested_only_by_a_matching_statement(
+def test_a_model_version_counts_only_with_a_matching_statement(
     tmp_path: Path, case: str
 ) -> None:
     candidate = _sealed(tmp_path, "run-cand", "m2")
@@ -415,6 +415,33 @@ def test_a_model_version_is_attested_only_by_a_matching_statement(
     assert dossier.model_version.status == expected, dossier.model_version
     assert "registry model version" in dossier.not_assessed
     assert any(gap.startswith("model version: ") for gap in dossier.gaps)
+
+
+@pytest.mark.parametrize(
+    ("source", "workspace", "expected"),
+    [
+        (None, None, "signed_claim"),
+        ("http://127.0.0.1:5000", None, "signed_claim"),
+        ("http://other.example:5000", None, "failed"),
+        ("http://127.0.0.1:5000", "team-a", "failed"),
+        (None, "team-a", "failed"),
+    ],
+)
+def test_the_statement_must_be_from_the_registry_that_is_expected(
+    tmp_path: Path, source: str | None, workspace: str | None, expected: str
+) -> None:
+    candidate = _sealed(tmp_path, "run-cand", "m2")
+    query = replace(
+        _statement(tmp_path, candidate), registry_source=source, registry_workspace=workspace
+    )
+
+    dossier = build_dossier(candidate, trust=TRUST, model_version=query)
+
+    assert dossier.model_version.status == expected, dossier.model_version
+    assert dossier.model_version.registry == "http://127.0.0.1:5000"
+    assert ("registry model version" in dossier.not_assessed) == (expected == "failed")
+    unchecked = any("no expected registry was given" in gap for gap in dossier.gaps)
+    assert unchecked == (source is None and expected == "signed_claim")
 
 
 def test_a_human_objection_is_shown_and_is_not_an_approval(tmp_path: Path) -> None:
@@ -679,3 +706,25 @@ def test_accepted_imported_evaluation_scores_are_a_gap(tmp_path: Path) -> None:
     )
     assert accepted.evaluation.status == "PASS_CANDIDATE"
     assert "evaluation: 2 imported score(s) were accepted" in accepted.gaps
+
+
+def test_an_expected_database_kind_does_not_check_the_registry(tmp_path: Path) -> None:
+    candidate = _sealed(tmp_path, "run-cand", "m2")
+    private, _ = generate_keypair(tmp_path / "keys")
+    signer = LocalSigner(private)
+    entry = SimpleNamespace(
+        name="fraud", version="3", run_id="b" * 32, status="READY",
+        creation_timestamp=1_700_000_000_123,
+    )
+    client = SimpleNamespace(
+        _registry_uri="sqlite:////srv/a.db", get_model_version=lambda name, version: entry
+    )
+    envelope = attest_model_version(candidate, "fraud", "3", signer=signer, client=client)
+    query = ModelVersionQuery(
+        "fraud", "3", envelope, signer.public_pem, registry_source="sqlite:"
+    )
+
+    dossier = build_dossier(candidate, trust=TRUST, model_version=query)
+
+    assert dossier.model_version.status == "signed_claim", dossier.model_version
+    assert any("names no single registry" in gap for gap in dossier.gaps)

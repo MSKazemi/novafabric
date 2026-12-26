@@ -54,7 +54,7 @@ import os
 import stat
 import threading
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -216,21 +216,28 @@ class HoldLocations:
     def __init__(self, *stores: Path, roots: Iterable[Path] = ()) -> None:
         self._lock = threading.Lock()  # a server reads from several threads
         self._stores = list(dict.fromkeys(stores))
+        self._searched_only: set[Path] = set()  # not demanded while never seen
         self._roots = tuple(roots)
         self._seen_roots: dict[Path, None] = {}
         self._seen: dict[Path, str] = {}  # what must still be there -> its registry
         tuple(self)  # the first look: what is lost before the first use counts too
 
-    def add_store(self, store: Path) -> None:
-        """Search beside *store* as well, from now on."""
+    def add_store(self, store: Path, *, required: bool = True) -> None:
+        """Search beside *store* as well, from now on.
+
+        A store added with ``required=False`` is left out of :meth:`stores`, and a later
+        call does not promote it. Once seen, it is remembered like any other.
+        """
         with self._lock:
             if store not in self._stores:
                 self._stores.append(store)
+                if not required:
+                    self._searched_only.add(store)
 
     def stores(self) -> list[Path]:
-        """The capsule stores that are searched beside."""
+        """The capsule stores that are searched beside and must be there."""
         with self._lock:
-            return list(self._stores)
+            return [store for store in self._stores if store not in self._searched_only]
 
     def __iter__(self) -> Iterator[Path]:
         with self._lock:
@@ -559,13 +566,24 @@ def _parse_line(line: str, registry: str, path: Path) -> HoldRecord:
         return _corrupt(registry, path, f"{type(exc).__name__}: {exc}")
 
 
-def read_ledger(path: Path, registry: str) -> list[HoldRecord]:
+def _unchecked() -> None:
+    return None
+
+
+def read_ledger(
+    path: Path, registry: str, check: Callable[[], None] = _unchecked
+) -> list[HoldRecord]:
     """Every record in one ``holds.jsonl`` (active and released), fail-closed on damage."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return [_corrupt(registry, path, f"unreadable: {exc}")]
-    return [_parse_line(line, registry, path) for line in split_lines(text) if line.strip()]
+    records = []
+    for line in split_lines(text):
+        check()
+        if line.strip():
+            records.append(_parse_line(line, registry, path))
+    return records
 
 
 def _read_ledger_cut(path: Path, registry: str) -> Iterator[HoldRecord]:
@@ -668,7 +686,10 @@ def _merge(merged: dict[tuple[str, str], HoldRecord], reg: str, record: HoldReco
 
 
 def read_holds(
-    registry: str | None = None, *, extra_roots: Iterable[Path] = ()
+    registry: str | None = None,
+    *,
+    extra_roots: Iterable[Path] = (),
+    check: Callable[[], None] = _unchecked,
 ) -> list[HoldRecord]:
     """All hold records (active and released) across every hold location.
 
@@ -679,24 +700,31 @@ def read_holds(
         validate_registry_name(registry)
     merged: dict[tuple[str, str], HoldRecord] = {}
     for reg, path, error in _ledgers(registry, extra_roots):
-        records = [_corrupt(reg, path, error)] if error else read_ledger(path, reg)
+        records = [_corrupt(reg, path, error)] if error else read_ledger(path, reg, check)
         for record in records:
             _merge(merged, reg, record)
     return list(merged.values())
 
 
 def active_holds(
-    registry: str | None = None, *, extra_roots: Iterable[Path] = ()
+    registry: str | None = None,
+    *,
+    extra_roots: Iterable[Path] = (),
+    check: Callable[[], None] = _unchecked,
 ) -> list[HoldRecord]:
     """Unreleased holds (corrupt entries included, fail closed)."""
-    return [h for h in read_holds(registry, extra_roots=extra_roots) if h.active]
+    records = read_holds(registry, extra_roots=extra_roots, check=check)
+    return [h for h in records if h.active]
 
 
 def active_hold_ids(
-    registry: str | None = None, *, extra_roots: Iterable[Path] = ()
+    registry: str | None = None,
+    *,
+    extra_roots: Iterable[Path] = (),
+    check: Callable[[], None] = _unchecked,
 ) -> list[str]:
     """Ids of :func:`active_holds` — what every deletion gate consults."""
-    return [h.hold_id for h in active_holds(registry, extra_roots=extra_roots)]
+    return [h.hold_id for h in active_holds(registry, extra_roots=extra_roots, check=check)]
 
 
 # ---------------------------------------------------------------------------

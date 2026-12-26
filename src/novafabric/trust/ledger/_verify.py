@@ -64,6 +64,7 @@ import base64
 import functools
 import hashlib
 import json
+import os
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
@@ -161,6 +162,23 @@ class LedgerVerdict:
     # Set when the verdict is OK: ``.jsonl`` files the checkpoint signs no head for.
     # Nothing about them was verified.
     unanchored_streams: tuple[str, ...] = ()
+    #: :attr:`reasons` without paths and exception text, where they differ.
+    shown_reasons: list[str] | None = None
+    #: With ``NO_CHECKPOINT``: the file is there, and cannot be read as a checkpoint.
+    checkpoint_unreadable: bool = False
+    #: The records of the streams whose chain was read.
+    records_checked: int = 0
+    #: Whether a key was compared with the checkpoint's signature.
+    signature_checked: bool = False
+
+
+@dataclass
+class _Progress:
+    """What has been checked so far, whatever the verdict."""
+
+    streams: dict[str, str] = field(default_factory=dict)
+    records: dict[str, int] = field(default_factory=dict)
+    signature_checked: bool = False
 
 
 #: Most uncovered streams named one by one; the count is always given.
@@ -190,13 +208,26 @@ _TAMPER_TO_EXIT = {
 }
 
 
+class _UnreadableCheckpointError(Exception):
+    """There is a checkpoint file, and it cannot be read as one."""
+
+
 def _load_checkpoint(capsule_dir: Path) -> dict[str, Any] | None:
+    """The checkpoint, or None when there is no file."""
     rel = f"{LEDGER_DIRNAME}/{CHECKPOINT_FILENAME}"
     try:
         data = json.loads(read_file_held_to_pin(capsule_dir, rel, operation="ledger verify"))
-    except (OSError, ValueError):  # FileNotFoundError: no checkpoint
+    except FileNotFoundError:
+        ledger = capsule_dir / LEDGER_DIRNAME
+        # A link that leads nowhere is there: it is not "never anchored".
+        if os.path.lexists(capsule_dir / rel) or (os.path.lexists(ledger) and not ledger.is_dir()):
+            raise _UnreadableCheckpointError from None
         return None
-    return data if isinstance(data, dict) else None
+    except (OSError, ValueError) as exc:
+        raise _UnreadableCheckpointError from exc
+    if not isinstance(data, dict):
+        raise _UnreadableCheckpointError
+    return data
 
 
 def _streams_present(capsule_dir: Path) -> list[str]:
@@ -208,14 +239,17 @@ def _streams_present(capsule_dir: Path) -> list[str]:
 
 
 def _verify_streams(
-    capsule_dir: Path, checkpoint: dict[str, Any]
+    capsule_dir: Path,
+    checkpoint: dict[str, Any],
+    progress: _Progress,
+    before_stream: Callable[[str], None],
 ) -> LedgerVerdict | None:
     """Return a failing verdict on the first stream issue, else None.
 
     Compares each recomputed head to the signed checkpoint head so a re-chained
     edit (locally consistent chain, head changed) is still caught.
     """
-    stream_verdicts: dict[str, str] = {}
+    stream_verdicts = progress.streams
     streams = checkpoint.get("streams")
     if not isinstance(streams, list) or not streams:
         return LedgerVerdict(
@@ -236,16 +270,31 @@ def _verify_streams(
                 reasons=["checkpoint holds a malformed stream head"],
                 stream_verdicts=stream_verdicts,
             )
+        before_stream(stream)
         try:
             verdict = verify_chain(capsule_dir, stream)
         except FileNotFoundError as exc:
+            absent = "evidence stream" if "no evidence stream" in str(exc) else "sidecar chain"
             return LedgerVerdict(
                 ok=False,
                 exit=LedgerExit.TRUNCATION,
                 reasons=[f"stream {stream}: {exc}"],
+                shown_reasons=[f"stream {stream}: no {absent}"],
+                stream_verdicts=stream_verdicts,
+            )
+        except TimeoutError:  # the caller's limit, an OSError: not a finding
+            raise
+        except OSError as exc:  # no permission, a name too long for a file
+            # An unreadable chain is already a verdict of verify_chain.
+            return LedgerVerdict(
+                ok=False,
+                exit=LedgerExit.TAMPER,
+                reasons=[f"stream {stream}: {exc}"],
+                shown_reasons=[f"stream {stream}: the evidence stream cannot be read"],
                 stream_verdicts=stream_verdicts,
             )
         stream_verdicts[stream] = verdict.tamper_class.value
+        progress.records[stream] = verdict.record_count
 
         # Local chain reports a tamper class directly.
         if verdict.tamper_class is not ChainTamperClass.NONE:
@@ -253,6 +302,9 @@ def _verify_streams(
                 ok=False,
                 exit=_TAMPER_TO_EXIT[verdict.tamper_class],
                 reasons=[f"stream {stream}: {'; '.join(verdict.reasons)}"],
+                shown_reasons=None
+                if verdict.shown_reasons is None
+                else [f"stream {stream}: {'; '.join(verdict.shown_reasons)}"],
                 stream_verdicts=stream_verdicts,
             )
 
@@ -462,17 +514,20 @@ def _verify_anchor(checkpoint: dict[str, Any]) -> bool:
 
 
 def _key_history_or_failure(
-    capsule_dir: Path, root: bytes, pinned: bytes | None
+    capsule_dir: Path, root: bytes, pinned: bytes | None, check: Callable[[], None]
 ) -> KeyHistory | LedgerVerdict:
     try:
-        history = verify_attestation_lines(capsule_dir, root)
+        history = verify_attestation_lines(capsule_dir, root, check=check)
     except UnsignedAttestationLineError as exc:
         return LedgerVerdict(ok=False, exit=LedgerExit.TAMPER, reasons=[exc.reason])
+    except TimeoutError:  # the caller's limit, an OSError: not a finding about the lines
+        raise
     except (CapsuleEntryError, OSError, UnicodeError, yaml.YAMLError) as exc:
         return LedgerVerdict(
             ok=False,
             exit=LedgerExit.TAMPER,
             reasons=[f"attestations.jsonl or capsule.yaml cannot be read: {exc}"],
+            shown_reasons=["attestations.jsonl or capsule.yaml cannot be read"],
         )
     if pinned is not None and not same_key(history.current, pinned):
         return LedgerVerdict(
@@ -507,6 +562,8 @@ def verify_ledger(
     merkle_log: "MerkleLog | PostgresMerkleLog | None" = None,
     root_public_pem: bytes | None = None,
     pinned_public_pem: bytes | None = None,
+    before_stream: Callable[[str], None] = lambda _stream: None,
+    check: Callable[[], None] = lambda: None,
 ) -> LedgerVerdict:
     """Verify the Adversary-Anchored Accountability Ledger for *capsule_dir*.
 
@@ -523,6 +580,9 @@ def verify_ledger(
     capsule's rotations lead to from that root; *pinned_public_pem* additionally
     requires that key to be this one.
 
+    *before_stream* is called with each stream the checkpoint names, before it is read,
+    and *check* before each attestation line: a caller with limits raises there.
+
     Raises:
         ValueError: a key holds no Ed25519 public key, a pin has no root, or both
             *verify_fn* and a root are given.
@@ -537,28 +597,73 @@ def verify_ledger(
         if pinned_public_pem is not None:
             require_public_key(pinned_public_pem, "the pinned key")
 
-    checkpoint = _load_checkpoint(capsule_dir)
+    try:
+        checkpoint = _load_checkpoint(capsule_dir)
+    except _UnreadableCheckpointError:
+        rel = f"{LEDGER_DIRNAME}/{CHECKPOINT_FILENAME}"
+        return LedgerVerdict(
+            ok=False,
+            exit=LedgerExit.NO_CHECKPOINT,  # the command's exit codes stay as they are
+            checkpoint_unreadable=True,
+            reasons=[f"the checkpoint at {checkpoint_path(capsule_dir)} cannot be read"],
+            shown_reasons=[f"the checkpoint at {rel} cannot be read"],
+        )
     if checkpoint is None:
         return LedgerVerdict(
             ok=False,
             exit=LedgerExit.NO_CHECKPOINT,
             reasons=[f"no checkpoint at {checkpoint_path(capsule_dir)}"],
+            shown_reasons=[f"no checkpoint at {LEDGER_DIRNAME}/{CHECKPOINT_FILENAME}"],
         )
 
-    stream_failure = _verify_streams(capsule_dir, checkpoint)
+    progress = _Progress()
+    verdict = _judge(
+        capsule_dir,
+        checkpoint,
+        progress,
+        verify_fn,
+        observed_epoch=observed_epoch,
+        merkle_log=merkle_log,
+        root_public_pem=root_public_pem,
+        pinned_public_pem=pinned_public_pem,
+        before_stream=before_stream,
+        check=check,
+    )
+    verdict.stream_verdicts = progress.streams
+    verdict.records_checked = sum(progress.records.values())
+    verdict.signature_checked = progress.signature_checked
+    return verdict
+
+
+def _judge(
+    capsule_dir: Path,
+    checkpoint: dict[str, Any],
+    progress: _Progress,
+    verify_fn: VerifyFn | None,
+    *,
+    observed_epoch: int | None,
+    merkle_log: "MerkleLog | PostgresMerkleLog | None",
+    root_public_pem: bytes | None,
+    pinned_public_pem: bytes | None,
+    before_stream: Callable[[str], None],
+    check: Callable[[], None],
+) -> LedgerVerdict:
+    """:func:`verify_ledger` on a checkpoint that was read."""
+    stream_failure = _verify_streams(capsule_dir, checkpoint, progress, before_stream)
     if stream_failure is not None:
         return stream_failure
 
     history: KeyHistory | None = None
     failed_signature = "checkpoint DSSE signature did not verify"
     if root_public_pem is not None:
-        judged = _key_history_or_failure(capsule_dir, root_public_pem, pinned_public_pem)
+        judged = _key_history_or_failure(capsule_dir, root_public_pem, pinned_public_pem, check)
         if isinstance(judged, LedgerVerdict):
             return judged
         history = judged
         verify_fn = functools.partial(verify_with_pem, history.current)
         failed_signature += f" with the current key (keyid {history.current_keyid})"
 
+    progress.signature_checked = verify_fn is not None
     if verify_fn is not None and not _verify_signature(checkpoint, verify_fn):
         return LedgerVerdict(
             ok=False,
@@ -608,6 +713,9 @@ def verify_ledger(
             ok=False,
             exit=LedgerExit.MERKLE_FAILURE,
             reasons=[merkle_failure],
+            shown_reasons=["Merkle log error"]
+            if merkle_failure.startswith("Merkle log error:")
+            else None,
         )
     if merkle_log is not None:
         merkle_inclusion = MERKLE_INCLUSION_LOG

@@ -19,6 +19,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from novafabric import _capsule_fs
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture.finalize import evidence_digests
 from novafabric.capture.hooks._python_tool import PAYLOADS_OFF_REASON
@@ -363,6 +364,31 @@ def test_an_unreadable_tool_stream_is_not_counted_as_zero(tmp_path: Path) -> Non
     assert count_omitted_tool_payloads(tmp_path) == 0  # absent: no tool call
     (tmp_path / "tool-calls.jsonl").symlink_to(tmp_path / "elsewhere")
     assert count_omitted_tool_payloads(tmp_path) is None
+
+
+def test_a_capture_run_survives_a_tool_stream_the_notice_cannot_read(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail-open: only the notice's own read fails, on a run that would otherwise print it."""
+    real_read = _capsule_fs.read_required_capsule_member
+    refused: list[str] = []
+
+    def read(path: Path, *, operation: str, **kwargs: Any) -> str | None:
+        if operation == "tool payload notice":
+            refused.append(path.name)
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_read(path, operation=operation, **kwargs)
+
+    monkeypatch.setattr(_capsule_fs, "read_required_capsule_member", read)
+    result, capsule = env.capture("tool")
+    assert refused == ["tool-calls.jsonl"], "the fault must have been hit"
+    assert result.exit_code == 0, result.output
+    assert "Capsule written" in result.output
+    assert _NOTICE not in _flat(result.output)
+    assert len((capsule / "tool-calls.jsonl").read_text().splitlines()) == 2
+    assert _summary(capsule)["tool_calls"]["not_servable"] == 2
+    validated = runner.invoke(app, ["validate", str(capsule)])
+    assert validated.exit_code == 0, validated.output
 
 
 NESTED_AND_ASYNC = '''

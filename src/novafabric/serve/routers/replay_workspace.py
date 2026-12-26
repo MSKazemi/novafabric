@@ -839,6 +839,15 @@ def _serving_refusal(cdir: Path) -> dict[str, Any]:
     return {"strict_mocked": "refuse", "refusal": refusal.as_error()}
 
 
+def _without_run_text(replay: dict[str, Any]) -> dict[str, Any]:
+    """A listed replay below ``admin``: the run's own text is withheld, by the rule
+    of the console read ``jobs.status`` for a replay report."""
+    from novafabric.serve.console_read import without_run_text  # noqa: PLC0415
+
+    held = {name: replay[name] for name in ("divergence_reason", "fidelity")}
+    return {**replay, **without_run_text(held)}
+
+
 def build_replay_workspace_router(
     verify_token: Callable[..., Any],
     *,
@@ -877,7 +886,8 @@ def build_replay_workspace_router(
         )
         full = full_paths(request)
         view["recorded_replays"] = [
-            shown_fields(replay, "replay_dir", full=full) for replay in view["recorded_replays"]
+            shown_fields(replay if full else _without_run_text(replay), "replay_dir", full=full)
+            for replay in view["recorded_replays"]
         ]
         return view
 

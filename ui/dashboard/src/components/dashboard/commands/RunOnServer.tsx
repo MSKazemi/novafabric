@@ -163,7 +163,7 @@ export default function RunOnServer({
       )}
 
       {stale && (
-        <p data-testid="run-stale" className="text-xs text-[var(--color-state-partial)] leading-relaxed">
+        <p data-testid="run-stale" className="text-xs text-[var(--color-state-stale)] leading-relaxed">
           The form changed after this run. The result below is of:{' '}
           <code className="font-mono [overflow-wrap:anywhere]">{ran.command}</code>
         </p>

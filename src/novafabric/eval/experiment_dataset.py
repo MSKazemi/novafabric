@@ -90,7 +90,8 @@ def load_dataset(
     chars of the dataset content hash (so an unlabeled dataset is still pinned
     to exact content, never to a mutable label). Raises :class:`DatasetError`
     on a missing file, bytes that are not UTF-8, invalid JSON, an invalid item,
-    a duplicate ``item_id``, or an empty dataset.
+    a duplicate ``item_id``, an empty dataset, or a dataset name that is not
+    UTF-8 text.
     """
     p = Path(path)
     try:
@@ -137,8 +138,17 @@ def load_dataset(
     if not items:
         raise DatasetError(f"{p}: dataset contains no items")
 
+    dataset_name = name or p.stem
+    try:
+        dataset_name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise DatasetError(
+            f"{p}: the file name is not UTF-8 text, so it cannot name the dataset; "
+            "give --dataset-name"
+        ) from None
+
     ref = DatasetRef(
-        name=name or p.stem,
+        name=dataset_name,
         version=version or dataset_hash.removeprefix("sha256:")[:12],
         dataset_hash=dataset_hash,
         split_hash=_split_hash([item.item_id for item in items]),

@@ -9,8 +9,9 @@ that catches the exception still cannot turn the replay into a success.
 
 from __future__ import annotations
 
-import shlex
 from typing import Any
+
+from novafabric._command_line import nova_command
 
 
 class ReplayDivergenceError(Exception):
@@ -165,7 +166,7 @@ class CapsuleSealError(Exception):
             f"{problem} (reason: {reason}"
             + (f"; {detail}" if detail else "")
             + "); nothing was replayed -- run "
-            + f"`nova verify {shlex.quote(str(capsule_dir))}` for the details"
+            + f"`{nova_command('nova verify', str(capsule_dir))}` for the details"
         )
         self.reason = reason
 

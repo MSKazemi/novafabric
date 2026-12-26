@@ -134,3 +134,11 @@ def test_a_replay_mode_is_recorded_and_its_absence_is_surfaced(tmp_path: Path) -
     wrong = runner.invoke(app, ["assure-canary", "record",
                                 "--run", str(_doc(tmp_path, replay_mode=1))])
     assert wrong.exit_code == 2
+
+
+def test_a_mocked_canary_says_that_the_model_was_not_tested(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["assure-canary", "record",
+                                 "--run", str(_doc(tmp_path, replay_mode="mocked"))])
+
+    assert result.exit_code == 0, result.output
+    assert "a change in the model itself is not tested" in " ".join(result.output.split())

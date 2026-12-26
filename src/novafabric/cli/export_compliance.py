@@ -30,7 +30,6 @@ CLI.
 from __future__ import annotations
 
 import json
-import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Optional
@@ -41,6 +40,7 @@ from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
+from novafabric._command_line import nova_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
@@ -206,7 +206,7 @@ def iso42001_cmd(
                 "made before evidence digests that cannot vouch for any stream, or a "
                 f"damaged or substituted seal; reason: {verdict.reason}); refusing to "
                 f"export evidence from it — run "
-                f"`nova verify {shlex.quote(str(capsule))}` for the details"
+                f"`{nova_command('nova verify', capsule)}` for the details"
             )
         if capsule_id is not None and capsule_id != ref.capsule_id:
             raise typer.BadParameter(

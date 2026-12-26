@@ -15,6 +15,9 @@ Covered:
   the two shift bytes;
 * a backslash line continuation.
 
+A second view also reads ``\/`` as ``/`` (:func:`views`). That is no sequence: it is not
+counted to the limit.
+
 Not covered, so a token split by one of these is not found: other written forms
 (``\33``, caret ``^[``, ``\b``, ``\u0008``); other 8-bit bytes; a string
 sequence whose body holds a tab, another control byte or a backslash, or is over
@@ -53,9 +56,10 @@ _ST = rf"(?:\x1b\\|\x9c|{_ST_WRITTEN}|{_B}(?:u009[cC]|x9[cC]))"
 _BODY = r"(?:[^\x00-\x1f\x9b-\x9d\\]|\\[\"/]|\\\r?\n\t*){0,4096}"
 _LONE = rf"[\x01-\x08\x0e-\x1f\x7f]|{_BEL}|{_B}(?:u000[eEfF]|x0[eEfF])"
 
-_SEQUENCE_RE = re.compile(
-    r"(?=[\x01-\x08\x0e-\x1f\x7f\x9b\x9d\\])"  # cheap first-character filter
-    rf"(?:{_STRING_START}{_BODY}(?:{_BEL}|{_ST})"
+# A first character of every sequence, and of an escaped slash.
+_FILTER = r"(?=[\x01-\x08\x0e-\x1f\x7f\x9b\x9d\\])"
+_SEQUENCES = (
+    rf"{_STRING_START}{_BODY}(?:{_BEL}|{_ST})"
     rf"|{_CONT}"
     # A backslash is never a final byte: in written-out text it starts the next escape.
     # ``move``: the cursor goes elsewhere, so what follows is another word.
@@ -67,8 +71,13 @@ _SEQUENCE_RE = re.compile(
     rf"|{_ESC}[0-Z^_`cno|}}~]"
     rf"|{_ESC}[ -/]{{1,4}}[0-\[\]-~]"
     rf"|{_ESC}"
-    rf"|{_LONE}))"
+    rf"|{_LONE})"
 )
+_SEQUENCE_RE = re.compile(rf"{_FILTER}(?:{_SEQUENCES})")
+# The backslashes of `\/`, as PHP writes every slash. No terminal sequence: it does not count
+# to the limit, and no rule reads through it. Only a view takes it out, so that a URL or a
+# token written that way reads as one. Bounded, as :data:`_B` is.
+_SLASHES_TOO_RE = re.compile(rf"{_FILTER}(?:{_SEQUENCES}|\\{{1,8}}+(?=/))")
 
 #: The pattern of :data:`_SEQUENCE_RE` without its named groups, so that it can be
 #: repeated inside another pattern (a rule that has to read through sequences).
@@ -76,15 +85,17 @@ SEQUENCE_PATTERN = _SEQUENCE_RE.pattern.replace("(?P<short>", "(?:").replace("(?
 
 
 class View:
-    """*text* without its control sequences.
+    """*text* without its control sequences; with *slashes*, also with ``\\/`` read as ``/``.
 
     The bookkeeping is kept in packed arrays: a text of control sequences back to
     back has one seam per few bytes, and a Python int and a list slot each cost
     more than the bytes they stand for.
     """
 
-    def __init__(self, text: str) -> None:
-        if _SEQUENCE_RE.search(text) is None:
+    def __init__(self, text: str, *, slashes: bool = False) -> None:
+        self._source_text = text
+        removed = _SLASHES_TOO_RE if slashes else _SEQUENCE_RE
+        if removed.search(text) is None:
             # Nothing to remove: no copy of the text, and no bookkeeping.
             self.seams = self._moves = self._view_starts = array("q")
             self._text_starts = self._short_starts = self._short_ends = array("q")
@@ -100,7 +111,7 @@ class View:
         self._short_starts = array("q")
         self._short_ends = array("q")
         position = length = 0
-        for match in _SEQUENCE_RE.finditer(text):
+        for match in removed.finditer(text):
             start = match.start()
             if start > position:
                 out.write(text[position:start])
@@ -155,8 +166,28 @@ class View:
         return self._text_starts[index] + (offset - self._view_starts[index])
 
     def span(self, start: int, end: int) -> tuple[int, int]:
-        """The span of *text* from view character *start* to view character *end* - 1."""
-        return self._source(start), self._source(end - 1) + 1
+        """The span of *text* from view character *start* to view character *end* - 1.
+
+        A first ``/`` takes the backslashes before it: a marker after one would not be JSON.
+        """
+        first = self._source(start)
+        if self.text[start] == "/":
+            while first and self._source_text[first - 1] == "\\":
+                first -= 1
+        return first, self._source(end - 1) + 1
+
+
+def views(text: str) -> list[View]:
+    """The views of *text* to match in, those that differ from it.
+
+    Without its control sequences and, where it writes ``\\/``, with that read as ``/`` too.
+    Both: a rule that leaves a path or a URL alone would not read, in the second, every
+    value that it reads in the first.
+    """
+    found = [View(text)]
+    if "\\/" in text:
+        found.append(View(text, slashes=True))
+    return [view for view in found if view.seams]
 
 
 def sequence_limit(text: str, start: int, end: int, limit: int) -> int | None:

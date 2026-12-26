@@ -53,7 +53,7 @@ class _TaskInstance(SimpleNamespace):
 @pytest.fixture(autouse=True)
 def _durable_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     """The temporary directory may itself be on tmpfs or in a container."""
-    monkeypatch.setattr(archive, "_file_system", lambda _path: "ext4")
+    monkeypatch.setattr(archive, "_mount", lambda _path: ("ext4", "/"))
 
 
 def _forget_operators() -> None:
@@ -178,7 +178,7 @@ def test_capture_then_verify(operators: ModuleType, tmp_path: Path) -> None:
 
 def _capture_and_verify(
     operators: ModuleType, root: Path, monkeypatch: pytest.MonkeyPatch,
-    exit_code: int, *, require_archived: bool = False,
+    exit_code: int, *, require_archived: bool = False, **capture: Any,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Capture (stubbed), then verify with the structure check stubbed ``VALID``."""
     capsule = root / "01MAHV03GR9WB4G9YZR1YXFRFF"
@@ -191,7 +191,7 @@ def _capture_and_verify(
     monkeypatch.setattr(evidence, "check", lambda *a, **k: evidence.VALID)
     store: dict[str, Any] = {}
     op = operators.NovaCaptureOperator(
-        task_id="run", command=["x"], capsule_root=str(root)
+        task_id="run", command=["x"], capsule_root=str(root), **capture
     )
     if exit_code:
         with pytest.raises(operators.WorkloadFailedError):
@@ -224,6 +224,32 @@ def test_require_archived_fails_closed_on_unknown(
     _capture_and_verify(operators, tmp_path, monkeypatch, 0, require_archived=True)
     with pytest.raises(operators.EvidenceGateError, match="archive UNKNOWN"):
         _capture_and_verify(operators, tmp_path, monkeypatch, -9, require_archived=True)
+
+
+@pytest.mark.parametrize(
+    "listed, state", [(["nfs4", "ext4"], "ARCHIVED"), (("nfs4",), "UNKNOWN")]
+)
+def test_archive_file_systems_says_where_a_capsule_counts_as_kept(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    listed: Any, state: str,
+) -> None:
+    # The command succeeds either way; only the archive state follows the list.
+    reference, result = _capture_and_verify(
+        operators, tmp_path, monkeypatch, 0, archive_file_systems=listed
+    )
+    assert reference["exit_code"] == 0
+    assert reference["archive"] == result["archive"] == state
+
+
+@pytest.mark.parametrize("listed", ["nfs4", [], [""], [4], {"nfs4": 1}])
+def test_a_bad_archive_file_systems_is_refused_when_the_dag_is_parsed(
+    operators: ModuleType, tmp_path: Path, listed: Any
+) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        operators.NovaCaptureOperator(
+            task_id="run", command=["x"], capsule_root=str(tmp_path),
+            archive_file_systems=listed,
+        )
 
 
 def test_verify_without_a_reference_fails_closed(

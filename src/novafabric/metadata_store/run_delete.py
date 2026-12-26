@@ -13,6 +13,8 @@ module is the policy that every caller outside tests must go through:
   no override. Holds are registry-global today, so one active hold blocks every
   run — recorded honestly, not hidden. An unreadable hold line is a hold (fail
   closed).
+* **A capsule that is gone** cannot be matched against a retention binding any
+  more, so while any binding with ``legal_hold: true`` is enabled its rows stay.
 * **WORM** — an unexpired lock refuses that run; a configured ``worm.db`` that
   cannot be read refuses every run with ``worm_state_unavailable`` (fail closed).
 * **Retention policies** — as for ``DELETE /v0/capsules``, any registry's
@@ -45,6 +47,7 @@ from uuid import UUID
 
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.metadata_store.interface import MetadataStore
+from novafabric.retention.binding_holds import holds_on_removed_capsule
 from novafabric.server.capsule_delete import (
     DeleteBlockedError,
     active_hold_ids,
@@ -132,14 +135,20 @@ def check_runs_deletable(
                 RunRefusal(name, "legal_hold_active", {"hold_ids": holds[:3], "count": len(holds)})
             )
             continue  # a hold is decisive; no need to also report the lesser reasons
+        present = os.path.lexists(capsule_dir / name)
         try:
+            # check_deletable matches bindings against the capsule, and finds none on a
+            # capsule that is not there.
+            if not present and (bound := holds_on_removed_capsule(None, capsule_dir)):
+                refusals.append(RunRefusal(name, "legal_hold_active", {"hold_ids": bound[:3]}))
+                continue
             check_deletable(
                 capsule_dir,
                 name,
                 allow_sealed=allow_sealed,
                 # With the capsule gone its age is unknowable and nothing is kept by
                 # the row: a window would block the cleanup for ever.
-                retention_window=os.path.lexists(capsule_dir / name),
+                retention_window=present,
             )
         except DeleteBlockedError as exc:
             refusals.append(RunRefusal(name, exc.code, dict(exc.details)))

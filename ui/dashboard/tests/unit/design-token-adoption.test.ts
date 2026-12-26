@@ -307,11 +307,6 @@ const UTILITY_PREFIX: Record<string, string> = {
   'max-width': 'max-w',
 };
 
-/** The colour of a state that no view draws yet. The list only gets shorter. */
-const UNREAD_STATE_TOKENS = [
-  'loading', 'empty', 'error', 'denied', 'stale', 'not-verified', 'captured', 'unknown', 'proven',
-].map((s) => `--color-state-${s}`);
-
 function isRead(token: string, code: string): boolean {
   if (new RegExp(`(?:var)?\\(${token}(?![\\w-])|['"]${token}['"]`).test(code)) return true;
   if (token === '--radius') return /(?<![\w-])rounded(?![\w-])/.test(code);
@@ -334,7 +329,7 @@ describe('design token adoption: every token has a reader', () => {
 
   it('declares no token that nothing under src reads', () => {
     expect(declared.length).toBeGreaterThan(0);
-    expect(declared.filter((t) => !isRead(t, code)).sort()).toEqual([...UNREAD_STATE_TOKENS].sort());
+    expect(declared.filter((t) => !isRead(t, code))).toEqual([]);
   });
 
   it('knows the ways a token is read', () => {

@@ -124,6 +124,11 @@ def record(
             "[yellow]replay mode not stated[/yellow] — this record does not show that the "
             "program ran again."
         )
+    else:
+        err_console.print(
+            "[yellow]mocked replay[/yellow] serves the recorded model responses: a change "
+            "in the model itself is not tested."
+        )
     err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
 
     if run.alarm:

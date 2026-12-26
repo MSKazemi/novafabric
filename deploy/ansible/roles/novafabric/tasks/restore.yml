@@ -28,6 +28,25 @@
     fail_msg: "{{ novafabric_nova_bin }} is missing. Run site.yml on this host first."
     quiet: true
 
+# `nova restore` refuses a non-empty home without --force. Ask here, while the server
+# still serves: refused after the stop, it would stay down with nothing restored.
+- name: Look for data in the target home
+  ansible.builtin.find:
+    paths: "{{ novafabric_home }}"
+    file_type: any
+    hidden: true
+  register: novafabric_restore_home
+
+- name: Require force to restore over existing data
+  ansible.builtin.assert:
+    that:
+      - novafabric_restore_home.matched == 0 or novafabric_restore_force | bool
+    fail_msg: >-
+      {{ novafabric_home }} is not empty, so nova restore would refuse it. Nothing was
+      stopped or changed. Set novafabric_restore_force=true to restore over it: existing
+      data is moved aside under {{ novafabric_home }}/.pre-restore-*, never deleted.
+    quiet: true
+
 - name: Create the backup directory
   ansible.builtin.file:
     path: "{{ novafabric_backup_dir }}"

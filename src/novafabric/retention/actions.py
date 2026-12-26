@@ -229,6 +229,8 @@ class SweepExecutor:
         self._receipt_written: set[str] = set()
         #: capsule -> subject -> the newest sweep receipt that lists it; read once.
         self._named_receipts: dict[str, dict[str, tuple[float, bool, Path]]] | None = None
+        #: The capsules whose key this pass destroyed, or is the first to put on record.
+        self._keys_gone_now: set[str] = set()
         #: After :meth:`execute`: the shreds of earlier sweeps that this one put on record.
         self.recorded_late: list[RetentionActionRecord] = []
         #: After :meth:`execute`: the items whose key is gone and whose receipt is not written.
@@ -236,6 +238,8 @@ class SweepExecutor:
         #: After :meth:`execute`: the items whose destroyed key may have left its text in the
         #: files of the key store (``ErasureReceipt.key_text_may_remain``).
         self.key_text_left: list[str] = []
+        #: After :meth:`execute`: items whose key may remain in ``dek-row-backups/``.
+        self.key_copies_left: list[str] = []
         #: After :meth:`execute`: the notes of a destroyed key that say nothing usable.
         self.unusable_notes: list[str] = []
         #: What each retained capsule of the inventory carries, for the preview.
@@ -331,9 +335,11 @@ class SweepExecutor:
         self.recorded_late = []
         self.receipts_missing = []
         self.key_text_left = []
+        self.key_copies_left = []
         self.unusable_notes = []
         self._named_receipts = None
         self._covered_this_pass = {}
+        self._keys_gone_now = set()
         if not dry_run:
             self._record_earlier_shreds()
         waiting: list[RetentionActionRecord] = []  # in order, not yet in the audit log
@@ -379,7 +385,11 @@ class SweepExecutor:
         gone, self._gone = self._gone, []
         try:
             if gone and self._external.present():
-                self._external.purge([d.item.item_id for d in gone if self._still_free(d)])
+                free: list[str] = []
+                held: list[str] = []
+                for d in gone:
+                    (free if self._still_free(d) else held).append(d.item.item_id)
+                self._external.purge(free, held=held)
         finally:
             for record in done:
                 cleared = self._external.cleared(record.item_id)
@@ -388,6 +398,9 @@ class SweepExecutor:
                     left = [s for s in record.not_erased or [] if s not in cleared]
                     left = list(dict.fromkeys(found + left))
                     record = record.model_copy(update={"not_erased": left or None})
+                if self._reports_a_shred(record):
+                    # The key opens nothing in the stores a delete has to clear by itself.
+                    record = record.model_copy(update={"not_erased": not_erased() or None})
                 records.append(record)
                 if dry_run or self._audit_log is None:
                     continue
@@ -410,12 +423,34 @@ class SweepExecutor:
         if unwritten is not None:
             raise unwritten
 
+    def _reports_a_shred(self, record: RetentionActionRecord) -> bool:
+        """Whether *record* is of a key that this run destroyed, or is the first to record.
+
+        A shredded capsule stays due. Its later ``already_shredded`` records name no
+        store: nothing a sweep does clears one, so every scheduled run would fail.
+        """
+        if (
+            record.action is not RetentionAction.CRYPTO_SHRED
+            or record.outcome is not SweepOutcome.APPLIED
+        ):
+            return False
+        if record.reason == "already_shredded":
+            return record.item_id in self._keys_gone_now
+        return record.reason != "no_dek"
+
     def _still_free(self, decision: PlannedDecision) -> bool:
         """Whether the hold check, which also knows ``--worm-db``, still passes."""
         try:
-            return not self._hold_check(decision)
-        except Exception:  # noqa: BLE001 — fail closed: the rows stay and are named
-            return False
+            reason = self._hold_check(decision)
+        except Exception as exc:  # noqa: BLE001 — fail closed: the rows stay and are named
+            reason = f"hold_check_failed: {exc}"
+        if reason:
+            log.warning(
+                "retention: %s keeps its rows in the configured metadata and lineage stores: %s",
+                decision.item.item_id,
+                reason,
+            )
+        return not reason
 
     # ------------------------------------------------------------------
     # Dispatch
@@ -640,7 +675,8 @@ class SweepExecutor:
         if path is None or not path.is_dir():
             return self._record(decision, SweepOutcome.APPLIED, reason="already_absent")
         marker = path / EXPIRED_MARKER
-        if marker.exists():  # terminal no-op (D2)
+        # lexists: a write through a link would land outside the capsule.
+        if os.path.lexists(marker):  # terminal no-op (D2)
             return self._record(decision, SweepOutcome.APPLIED, reason="already_expired")
         text = (
             json.dumps(
@@ -1047,13 +1083,20 @@ class SweepExecutor:
             )
         except _KeyStillNeededError as exc:
             return self._record(decision, SweepOutcome.SKIPPED, reason=str(exc))
-        except KeyError:
+        except KeyError as exc:
+            unchecked = getattr(exc, "count", 0)  # UncheckedKeyCopiesError
+            if unchecked:
+                self.key_copies_left.append(item_id)
             # Already shredded or never registered: idempotent no-op (D2). A receipt of this
             # capsule that names the subject shows the first, and a restore needs it: it
             # skips ``no_dek``.
             receipt = self._covered_this_pass.get((item_id, subject_id)) or self._own_receipt(
                 decision.item, subject_id.__eq__
             )
+            if receipt is None and unchecked:  # its key may be in one of those files
+                return self._record(
+                    decision, SweepOutcome.SKIPPED, reason="row_copies_unchecked"
+                )
             if receipt is None:
                 return self._record(decision, SweepOutcome.APPLIED, reason="no_dek")
             return self._record(
@@ -1063,8 +1106,11 @@ class SweepExecutor:
                 erasure_receipt_ref=str(receipt),
             )
         if isinstance(result, ErasureReceipt):
+            self._keys_gone_now.update(result.capsule_ids_affected)
             if result.key_text_may_remain:
                 self.key_text_left.append(item_id)
+            if result.key_copies_may_remain:
+                self.key_copies_left.append(item_id)
             record = self._shredded(done[-1], result)
             self._emit_applied(record)
             return record
@@ -1213,9 +1259,12 @@ class SweepExecutor:
                 self.unusable_notes.append(str(record_id))
                 continue
             record = self._shredded(record, receipt, late=True)
+            if receipt.key_copies_may_remain:
+                self.key_copies_left.append(record.item_id)
             if record_id in on_record:
                 self._forget_shred(record_id)
                 continue
+            self._keys_gone_now.update(receipt.capsule_ids_affected)
             self._emit_applied(record)
             self._finish([record], self.recorded_late, dry_run=False)
 

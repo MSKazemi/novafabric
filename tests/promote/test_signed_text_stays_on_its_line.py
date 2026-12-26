@@ -159,7 +159,11 @@ def test_a_long_signed_field_wraps_under_its_own_value(
         ).output
         (shown,) = _lines(output, "target_env:")
         assert "production" in shown
-        assert max(map(len, output.splitlines())) <= 80
+        # The last line is a command to copy, so it is never wrapped. It holds what the
+        # approver typed, and no signed text.
+        above, command, _ = output.rpartition("\n  Run nova seal verify ")
+        assert command
+        assert max(map(len, above.splitlines())) <= 80
 
 
 @pytest.mark.parametrize("filler", FILLERS, ids=ascii)

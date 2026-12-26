@@ -461,3 +461,200 @@ def test_a_reader_gets_no_hash_of_what_is_withheld(
     assert whole["private"]["view_hash"].startswith("sha256:")
     assert shown["private"]["view_hash"] == "[REDACTED]"
     assert shown["plain"]["view_hash"] == whole["plain"]["view_hash"]
+
+
+# ---------------------------------------------------------------------------
+# The id is made from the name, so below admin it is withheld with the name
+# ---------------------------------------------------------------------------
+
+#: A typed name, and what its id would show of it. Built from pieces, as ``KEY``.
+WITHHELD_NAMES = [
+    ("erin@example.com", "erin"),
+    ("runs of /home/erin/secret-plan", "erin"),  # the last part of a path is kept
+    ("AKIA" + "QRSTUVWXYZ234567", "qrstuvwxyz234567"),
+    ("ghp_" + "Ab3dEf6hIj9k" * 3, "ab3def6hij9k"),
+]
+
+
+def _operator() -> dict[str, str]:
+    from novafabric.serve import token_store
+
+    secret = "issued-operate-" + "k" * 20
+    token_store.issue("test-operate", secret, "operate")
+    return {**H, "Authorization": f"Bearer {secret}"}
+
+
+@pytest.mark.parametrize(("name", "residue"), WITHHELD_NAMES)
+def test_below_admin_the_id_does_not_repeat_a_withheld_name(
+    client: TestClient, views_dir: Path, name: str, residue: str
+) -> None:
+    assert _save(client, name=name).status_code == 200  # type: ignore[attr-defined]
+    (stored,) = list_views(views_dir)[0]
+
+    response = client.get("/api/views", headers=_reader())
+
+    assert response.status_code == 200, response.text
+    assert stored.view_id not in response.text
+    assert residue not in response.text.lower()
+    (view,) = response.json()["views"]
+    assert view["view_id"].startswith("view-withheld-")
+    assert view["cli_equivalent"] == "[REDACTED]"
+    assert view["view_hash"] == "[REDACTED]"
+    whole = client.get("/api/views", headers=AUTH_HEADERS).json()["views"][0]
+    assert whole["view_id"] == stored.view_id
+    assert whole["cli_equivalent"].endswith(stored.view_id)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "{select: ['count()'], where: ['model IN (a, b)']}",  # no filter-bar form
+        "{select: ['count()'], nonsense: 1}",  # no longer compiles
+    ],
+)
+def test_below_admin_no_reason_quotes_a_withheld_id(
+    client: TestClient, views_dir: Path, query: str
+) -> None:
+    _yaml_view(views_dir, "erin-example-com", query)
+    path = views_dir / "erin-example-com.yaml"
+    path.write_text(path.read_text().replace("name: erin-example-com", "name: erin@example.com"))
+
+    response = client.get("/api/views", headers=_reader())
+
+    assert response.status_code == 200, response.text
+    assert "erin" not in response.text
+    (view,) = response.json()["views"]
+    assert view["dashboard"] is None
+    assert view["dashboard_unavailable_reason"]
+
+
+def test_below_admin_the_answer_of_a_save_does_not_repeat_the_name(
+    client: TestClient, views_dir: Path
+) -> None:
+    response = client.post("/api/views", json={"name": "erin@example.com"}, headers=_operator())
+
+    assert response.status_code == 200, response.text
+    assert "erin" not in response.text
+    assert response.json()["view"]["view_id"].startswith("view-withheld-")
+    assert load_view("erin-example-com", views_dir).name == "erin@example.com"
+
+
+def test_the_id_shown_in_place_of_a_withheld_one_removes_its_view(
+    client: TestClient, views_dir: Path
+) -> None:
+    _save(client, name="erin@example.com")
+    _save(client, name="frank@example.com")
+    headers = _operator()
+    listed = client.get("/api/views", headers=headers).json()["views"]
+    first, second = (v["view_id"] for v in listed)
+    assert first != second
+
+    response = client.delete(f"/api/views/{first}", headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert "erin" not in response.text and "frank" not in response.text
+    # Which of the two was first is up to the key; what is left is the other one.
+    (remaining,) = [v.view_id for v in list_views(views_dir)[0]]
+    assert remaining in {"erin-example-com", "frank-example-com"}
+    left = client.get("/api/views", headers=headers).json()["views"]
+    assert [v["view_id"] for v in left] == [second]
+    assert client.delete(f"/api/views/{first}", headers=headers).status_code == 404
+
+
+def test_the_stored_id_of_a_withheld_view_still_removes_it(
+    client: TestClient, views_dir: Path
+) -> None:
+    _save(client, name="erin@example.com")
+
+    response = client.delete("/api/views/erin-example-com", headers=_operator())
+
+    assert response.status_code == 200, response.text
+    assert list_views(views_dir)[0] == []
+
+
+def test_below_admin_an_unknown_id_lists_no_other_ids(
+    client: TestClient, views_dir: Path
+) -> None:
+    _save(client, name="erin@example.com")
+
+    response = client.delete("/api/views/nope", headers=_operator())
+
+    assert response.status_code == 404, response.text
+    assert "erin" not in response.text
+    assert "erin-example-com" in client.delete("/api/views/nope", headers=AUTH_HEADERS).text
+
+
+def test_below_admin_a_name_with_nothing_to_withhold_keeps_its_id(
+    client: TestClient, views_dir: Path
+) -> None:
+    _save(client, name="Weekly cost", f="model:gpt-4o")
+
+    (view,) = _listed(client, _reader()).values()
+
+    assert view["view_id"] == "weekly-cost"
+    assert view["cli_equivalent"].endswith("weekly-cost")
+
+
+def test_below_admin_a_view_file_that_cannot_be_read_is_counted_not_named(
+    client: TestClient, views_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve.routers import saved_views
+
+    views_dir.mkdir(parents=True)
+    (views_dir / "erin-example-com.yaml").write_text("x: [", encoding="utf-8")
+    _yaml_view(views_dir, "good", "{select: ['count()']}")
+    _yaml_view(views_dir, "later", "{select: ['count()']}")
+
+    for limit, rest in ((500, []), (2, ["only the first 2 of 3 view files are listed"])):
+        monkeypatch.setattr(saved_views, "MAX_LISTED_ROWS", limit)
+        response = client.get("/api/views", headers=_reader())
+
+        assert response.status_code == 200, response.text
+        assert "erin" not in response.text
+        counted, *others = response.json()["warnings"]
+        assert counted == "1 view file(s) cannot be read; `nova view list` names them"
+        assert [other.split(";")[0] for other in others] == rest
+        whole = client.get("/api/views", headers=AUTH_HEADERS).json()["warnings"]
+        assert "erin-example-com.yaml" in whole[0]
+
+
+def test_below_admin_a_view_added_during_a_listing_names_no_file(
+    client: TestClient, views_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The count is taken after the listing: a file added between them makes it say
+    # "more than listed" when the last warning is about a file and not about the limit.
+    from novafabric import views
+    from novafabric.serve.routers import saved_views
+
+    views_dir.mkdir(parents=True)
+    _yaml_view(views_dir, "good", "{select: ['count()']}")
+    (views_dir / "zz-erin-example-com.yaml").write_text("x: [", encoding="utf-8")
+    monkeypatch.setattr(saved_views, "MAX_LISTED_ROWS", 2)
+    count = views.count_view_files
+
+    def _count_after_one_more(base: Path, **options: bool) -> int:
+        _yaml_view(views_dir, "added", "{select: ['count()']}")
+        return count(base, **options)
+
+    monkeypatch.setattr(views, "count_view_files", _count_after_one_more)
+
+    response = client.get("/api/views", headers=_reader())
+
+    assert response.status_code == 200, response.text
+    assert "erin" not in response.text
+    assert response.json()["warnings"] == [
+        "1 view file(s) cannot be read; `nova view list` names them"
+    ]
+
+
+def test_below_admin_the_order_of_a_listing_says_nothing_about_a_withheld_id(
+    client: TestClient, views_dir: Path
+) -> None:
+    for name in ("aaa", "erin@example.com", "mmm"):  # by stored id: aaa, erin-..., mmm
+        _save(client, name=name)
+
+    listed = client.get("/api/views", headers=_operator()).json()["views"]
+
+    ids = [v["view_id"] for v in listed]
+    assert ids == sorted(ids)
+    assert ids[:2] == ["aaa", "mmm"] and ids[2].startswith("view-withheld-")

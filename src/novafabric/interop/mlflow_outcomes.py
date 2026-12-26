@@ -22,7 +22,8 @@ anything, and ``mlflow`` is not imported.
 
 The caller names every run that should have a score. A run for which a pass or a
 fail cannot be shown is *unknown*: it is counted, left out of the outcomes, and
-stops a ``no-regression`` verdict.
+stops a ``no-regression`` verdict. A trace that the receipts put under two
+capsule runs cannot show a pass for either.
 
 How the caller chose those runs is stated by the caller (:class:`WindowSelection`)
 and is not checked. What can be seen is counted: runs that have a receipt but were
@@ -51,6 +52,7 @@ UnknownReason = Literal[
     "no_receipt",
     "capsule_changed",
     "old_receipt",
+    "trace_reused",
     "no_score",
     "scorer_version_mismatch",
     "scorer_error",
@@ -126,12 +128,21 @@ def _latest_per_trace(receipts: Sequence[ScoreReceipt]) -> list[ScoreReceipt]:
     return [r for r in receipts if _taken_at(r) == newest[r.mlflow_trace_id]]
 
 
+def _shared_traces(receipts: Sequence[ScoreReceipt]) -> frozenset[str]:
+    """Trace ids that the receipts put under more than one capsule run."""
+    runs: dict[str, set[str]] = {}
+    for receipt in receipts:
+        runs.setdefault(receipt.mlflow_trace_id, set()).add(receipt.capsule_run_id)
+    return frozenset(trace for trace, ids in runs.items() if len(ids) > 1)
+
+
 def _outcome(
     receipts: Sequence[ScoreReceipt],
     digest: str,
     name: str,
     scorer_version: str,
     not_before: datetime | None,
+    shared: frozenset[str],
 ) -> tuple[bool | None, UnknownReason | None]:
     """A recorded failure wins; otherwise any gap makes the run unknown."""
     if not receipts:
@@ -145,6 +156,8 @@ def _outcome(
         if not_before is not None and _taken_at(receipt) < not_before:
             gaps.append("old_receipt")
             continue
+        if receipt.mlflow_trace_id in shared:
+            gaps.append("trace_reused")  # no ``continue``: its failures still count
         scores = [s for s in receipt.scores if s.name == name and s.valid]
         if not scores:
             gaps.append("no_score")
@@ -200,6 +213,9 @@ def score_window(
     no outcome; the runs among them that have this score are counted in
     ``scored_not_listed``. ``selection`` says how the runs were chosen.
 
+    A run whose trace also has a receipt for another run, listed or not, can fail
+    but not pass.
+
     A capsule of a replay that did not run the program again as it was is unknown.
 
     Raises:
@@ -225,6 +241,7 @@ def score_window(
     for receipt in receipts:
         by_run.setdefault(receipt.capsule_run_id, []).append(receipt)
 
+    shared = _shared_traces(receipts)
     runs: list[RunOutcome] = []
     seen: set[str] = set()
     unreadable: set[str] = set()
@@ -253,7 +270,7 @@ def score_window(
             reason = "replay_mode_unsupported"
         else:
             outcome, reason = _outcome(
-                by_run.get(run_id, []), digest, name, scorer_version, not_before
+                by_run.get(run_id, []), digest, name, scorer_version, not_before, shared
             )
         runs.append(
             RunOutcome(capsule=directory.name, run_id=run_id, outcome=outcome, reason=reason)

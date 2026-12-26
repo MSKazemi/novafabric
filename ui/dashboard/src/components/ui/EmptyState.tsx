@@ -42,7 +42,7 @@ export default function EmptyState({
   const inner = (
     <>
       {iconEl}
-      <p className="text-sm text-[var(--color-text-muted)]">{message}</p>
+      <p className="text-sm text-[var(--color-state-empty)]">{message}</p>
       {resolvedHint && (
         <p className="mt-2 text-xs text-[var(--color-text-faint)]">{resolvedHint}</p>
       )}

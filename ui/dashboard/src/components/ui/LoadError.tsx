@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { loadFailureHeadline, loadFailureReason } from '../../lib/loadFailure';
+import { loadFailureHeadline, loadFailureKind, loadFailureReason } from '../../lib/loadFailure';
 import Button from './primitives/Button';
 
 interface LoadErrorProps {
@@ -29,7 +29,9 @@ export default function LoadError({
 }: LoadErrorProps) {
   return (
     <div role="alert" className={`${variant === 'bordered' ? BOX : ''}text-xs leading-relaxed [overflow-wrap:anywhere]`}>
-      <p className="text-[var(--color-status-failure)]">{loadFailureHeadline(what, error, stale)}</p>
+      <p className={loadFailureKind(error) === 'denied' ? 'text-[var(--color-state-denied)]' : 'text-[var(--color-state-error)]'}>
+        {loadFailureHeadline(what, error, stale)}
+      </p>
       <p className="text-[var(--color-text-muted)]">{loadFailureReason(error)}</p>
       {note && <p className="text-[var(--color-text-muted)]">{note}</p>}
       {cli && (

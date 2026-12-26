@@ -229,9 +229,18 @@ def test_only_score_submit_has_the_score_panel() -> None:
     assert parity["nova score submit"] == {
         "status": "real-panel", "tab": "eval", "api": "/scores",
     }
-    # `eval score add` takes a card ref and `list` reads stored scores: no route for either.
-    for name in ("add", "list"):
-        assert parity[f"nova eval score {name}"]["status"] == "builder-only", name
+    # `eval score add` takes a card ref: no route for it.
+    assert parity["nova eval score add"]["status"] == "builder-only"
+
+
+def test_the_eval_tab_reads_are_classed_with_their_limit() -> None:
+    parity = _parity()
+    for name in ("card show", "card verify", "score list", "score config get",
+                 "score config list", "score config show"):
+        entry = parity[f"nova eval {name}"]
+        assert (entry["status"], entry["tab"]) == ("real-panel", "eval"), name
+        # The routes exist only with the server option, so the capability page says so.
+        assert "--console-read" in entry["limited"], name
 
 
 def test_inspect_shows_an_asset_not_a_run() -> None:

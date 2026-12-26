@@ -57,7 +57,7 @@ def test_fixture_shapes() -> None:
 
 
 def test_pack_version_and_new_rule_ids() -> None:
-    assert PACK_VERSION == "0.15.4"
+    assert PACK_VERSION == "0.15.5"
     assert {
         "aws-access-key-id",
         "aws-secret-access-key",

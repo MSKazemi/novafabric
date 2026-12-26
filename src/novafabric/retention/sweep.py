@@ -113,6 +113,10 @@ def load_bindings(policy_path: Path) -> list[RetentionBinding]:
     if not isinstance(data, dict):
         return []
     raw = data.get("bindings") or []
+    if not isinstance(raw, list):
+        raise ValueError(
+            f"malformed retention binding in {policy_path}: bindings is not a list"
+        )
     try:
         bindings = [RetentionBinding.model_validate(b) for b in raw]
     except ValidationError as exc:
@@ -625,7 +629,9 @@ def scan_capsules(
             data = _read_manifest(manifest_path)
             facts = _matched_facts(data, manifest)
         except _UNREADABLE_MANIFEST as exc:
-            log.warning("retention: skipping unreadable capsule %s: %s", manifest_path, exc)
+            # A name that is not UTF-8 cannot be written to a UTF-8 log as it is.
+            shown = f"{manifest_path}: {exc}".encode("utf-8", "backslashreplace")
+            log.warning("retention: skipping unreadable capsule %s", shown.decode("utf-8"))
             inventory.unreadable.append(
                 UnreadableCapsule(path=manifest_path.parent, reason=str(exc)[:200])
             )
@@ -648,7 +654,8 @@ def scan_capsules(
             path=item_dir,
             pii_subject_refs=refs,
             redaction_manifest_error=refs_error,
-            expired=(item_dir / EXPIRED_MARKER).exists(),
+            # Not followed: a linked marker is an entry of that name, as a .seal is.
+            expired=os.path.lexists(item_dir / EXPIRED_MARKER),
             **facts,
         )
         items.append(_with_other_manifest(item, item_dir))

@@ -258,6 +258,17 @@ def test_secret_in_the_proofs_own_fields_is_masked(tmp_path: Path) -> None:
     assert proof["residual_check"]["proof_strings_redacted"] == 1
 
 
+def test_every_string_masked_under_one_key_of_the_proof_is_counted(tmp_path: Path) -> None:
+    (tmp_path / "trace.jsonl").write_text("{}\n")
+    scanner = SecretScannerV0(capsule_dir=tmp_path, run_id=RUN_ID)
+    proof = scanner.scan_and_redact()
+    proof["masker_findings"] = [{"replacement": f"x {GITHUB_TOKEN}"} for _ in range(2)]
+
+    proof = scanner.residual_scan(proof)
+
+    assert proof["residual_check"]["proof_strings_redacted"] == 2
+
+
 # ── the manifest gate ────────────────────────────────────────────────────────
 
 

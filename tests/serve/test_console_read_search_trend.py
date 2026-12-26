@@ -225,6 +225,7 @@ def test_a_member_in_the_capsule_directory_is_read(home: Path) -> None:
 
     assert member["status"] == "ok"
     assert member["cost_by_currency"] == {"USD": 2.0}
+    assert "from_session_folder" not in member  # the run view opens this one
 
 
 def test_a_member_in_the_sessions_own_capsules_is_read(home: Path) -> None:
@@ -239,6 +240,69 @@ def test_a_member_in_the_sessions_own_capsules_is_read(home: Path) -> None:
     (member,) = _members(_client(home).post(SESSION_SHOW, json={"session_id": SESSION}))
 
     assert member["status"] == "ok"
+    assert member["from_session_folder"] is True
+
+
+@pytest.mark.parametrize("scope", ["admin", "read"])
+def test_a_copy_in_the_sessions_folder_is_told_apart_from_the_run_of_the_same_id(
+    home: Path, scope: str
+) -> None:
+    # The store holds another capsule under this id, and the run view opens that one.
+    _capsule(home / "capsules" / RUN, RUN, status="success")
+    directory = _session(RUN, "sha256:" + "0" * 64)
+    bundled = _capsule(directory / "capsules" / RUN, RUN, status="failure")
+    manifest = directory / "session.json"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace("sha256:" + "0" * 64, _digest(bundled)),
+        encoding="utf-8",
+    )
+
+    (member,) = _members(
+        _client(home, scope).post(SESSION_SHOW, json={"session_id": SESSION})
+    )
+
+    assert (member["status"], member["run_status"]) == ("ok", "failure")
+    assert member["from_session_folder"] is True
+
+
+@pytest.mark.parametrize("form", ["relative", "absolute"])
+def test_another_copy_of_the_run_id_is_not_read_as_the_recorded_one_changed(
+    home: Path, tmp_path: Path, form: str
+) -> None:
+    # The session records a capsule outside the stores, and `nova session show` reads it there.
+    recorded = _capsule(tmp_path / "outside", RUN, "as recorded")
+    _capsule(home / "capsules" / RUN, RUN, "another run", status="failure")
+    session_dir = Path(os.environ["NOVAFABRIC_HOME"]) / "sessions" / SESSION
+    location = str(recorded) if form == "absolute" else os.path.relpath(recorded, session_dir)
+    _session(RUN, f"{location}@{_digest(recorded)}")
+
+    response = _client(home).post(SESSION_SHOW, json={"session_id": SESSION})
+
+    (member,) = _members(response)
+    assert member["status"] == "missing"
+    assert "capsule_dir" not in member and "run_status" not in member
+    assert response.json()["result"]["stats"]["tampered"] == 0
+    assert any("recorded capsule location" in w for w in response.json()["warnings"])
+
+
+@pytest.mark.parametrize("form", ["relative", "absolute"])
+def test_the_recorded_copy_in_the_capsule_directory_that_changed_is_still_said_as_changed(
+    home: Path, form: str
+) -> None:
+    run = _capsule(home / "capsules" / RUN, RUN)
+    session_dir = Path(os.environ["NOVAFABRIC_HOME"]) / "sessions" / SESSION
+    # `nova session add` records the location relative to the session, from resolved paths.
+    location = (
+        str(run.resolve())
+        if form == "absolute"
+        else os.path.relpath(run.resolve(), session_dir.resolve())
+    )
+    _session(RUN, f"{location}@{_digest(run)}")
+    _capsule(run, RUN, status="failure")  # changed since it was added
+
+    (member,) = _members(_client(home).post(SESSION_SHOW, json={"session_id": SESSION}))
+
+    assert member["status"] == "tampered"
 
 
 @pytest.mark.parametrize("how", ["absolute", "relative", "run_id", "linked_run", "linked_file"])
@@ -610,6 +674,61 @@ def test_admin_keeps_the_whole_record(
     assert response.status_code == 200, response.text
     assert "@" in response.text and "/srv/team/secret-plan" in response.text
     assert response.json()["warnings"] == []
+
+
+def _view_named_by_an_address(home: Path) -> str:
+    _capsule(home / "capsules" / RUN, RUN)
+    path = Path.cwd() / ".novafabric" / "views" / "erin-example-com.json"
+    _view(path, "erin-example-com", "erin@example.com")
+    return "erin-example-com"
+
+
+def test_below_admin_a_view_read_does_not_repeat_a_withheld_name(home: Path) -> None:
+    stored = _view_named_by_an_address(home)
+    client = _client(home, "read")
+
+    listed = client.post(VIEW_LIST, json={})
+
+    assert listed.status_code == 200, listed.text
+    assert "erin" not in listed.text
+    (item,) = listed.json()["result"]
+    shown = item["view_id"]
+    assert shown.startswith("view-withheld-")
+    # The id that the list shows reads the view, and so does the stored one.
+    for ref in (shown, stored):
+        found = client.post(VIEW_SHOW, json={"name": ref})
+        assert found.status_code == 200, found.text
+        assert "erin" not in found.text
+        assert found.json()["result"]["view"]["view_id"] == shown
+        assert found.json()["result"]["path"] == "[REDACTED]"
+        trend = client.post(TREND_ROUTE, json={**TREND, "view": ref})
+        assert trend.status_code == 200, trend.text
+        assert "erin" not in trend.text
+        assert trend.json()["result"]["view"] == shown
+
+
+def test_below_admin_the_view_list_is_ordered_by_the_shown_ids(home: Path) -> None:
+    views = Path.cwd() / ".novafabric" / "views"
+    for view_id, name in (("aaa", "aaa"), ("erin-example-com", "erin@example.com"), ("mmm", "m")):
+        _view(views / f"{view_id}.json", view_id, name)
+
+    listed = _client(home, "read").post(VIEW_LIST, json={}).json()["result"]
+
+    ids = [item["view_id"] for item in listed]
+    assert ids == sorted(ids)
+    assert ids[:2] == ["aaa", "mmm"] and ids[2].startswith("view-withheld-")
+
+
+def test_admin_reads_a_view_under_its_stored_id(home: Path) -> None:
+    stored = _view_named_by_an_address(home)
+    client = _client(home)
+
+    assert client.post(VIEW_LIST, json={}).json()["result"][0]["view_id"] == stored
+    found = client.post(VIEW_SHOW, json={"name": stored}).json()["result"]
+    assert found["view"]["view_id"] == stored
+    assert found["path"].endswith("erin-example-com.json")
+    trend = client.post(TREND_ROUTE, json={**TREND, "view": stored})
+    assert trend.json()["result"]["view"] == stored
 
 
 def test_cleaning_keeps_what_identifies_a_session(home: Path) -> None:

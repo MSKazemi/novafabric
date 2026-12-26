@@ -80,7 +80,7 @@ const STACK = {
  * One titled list of records. With `named`, a stacked cell says which column it belongs to,
  * for tables whose cells do not say it themselves.
  */
-export function RecordTable({ title, columns, rows, total, empty, defects, command, filter, named = false }: {
+export function RecordTable({ title, columns, rows, total, empty, defects, command, filter, named = false, atLeast = false }: {
   title: string;
   columns: string[];
   /** Every row that may be shown; the first `ROW_LIMIT` are drawn. */
@@ -92,12 +92,14 @@ export function RecordTable({ title, columns, rows, total, empty, defects, comma
   /** A control that narrows the rows, under the title it belongs to. */
   filter?: ReactNode;
   named?: boolean;
+  /** The list was cut before it reached the page, so `total` is a lower bound. */
+  atLeast?: boolean;
 }) {
   const stack = named ? STACK.md : STACK.sm;
   const shown = rows.slice(0, ROW_LIMIT);
   return (
     <div className="space-y-1.5">
-      <h3 className="text-xs font-semibold text-[var(--color-text)]">{title} ({total.toLocaleString('en-US')})</h3>
+      <h3 className="text-xs font-semibold text-[var(--color-text)]">{title} ({atLeast ? 'at least ' : ''}{total.toLocaleString('en-US')})</h3>
       {filter}
       {shown.length === 0 ? (
         <p className="text-xs text-[var(--color-text-faint)]">{empty}</p>
@@ -126,7 +128,7 @@ export function RecordTable({ title, columns, rows, total, empty, defects, comma
       )}
       {total > shown.length && shown.length >= ROW_LIMIT && (
         <p className="text-[10px] text-[var(--color-text-faint)]">
-          Showing the first {ROW_LIMIT} of {total.toLocaleString('en-US')}. The command below prints all of them.
+          Showing the first {ROW_LIMIT} of {atLeast ? 'at least ' : ''}{total.toLocaleString('en-US')}. The command below prints all of them.
         </p>
       )}
       {defects.map((d) => (

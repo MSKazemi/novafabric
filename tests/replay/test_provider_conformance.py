@@ -109,6 +109,7 @@ def _capture(
         "AGENT_PLAN": json.dumps(plan),
         "AGENT_OUT": str(directory / "out.json"),
         "AGENT_OUTSIDE": str(directory / "outside.log"),
+        "AGENT_TOOL_LOG": str(directory / "tools.log"),
     }
     if registry:
         path = directory / "url_registry.yaml"
@@ -616,6 +617,122 @@ def test_gemini_async_stream_and_tool_calls_are_served_at_forensic(
     _assert_served(run, replay, model_calls=2)
     _assert_only_the_unanswered_tool_is_open(replay, "get_weather")
     _assert_no_key_in(GEMINI_KEY, run.capsule, tmp_path / "replays")
+
+
+# ── a tool body the workload really has ──────────────────────────────────────
+#
+# The workload's own ``get_weather`` writes one line to ``AGENT_TOOL_LOG`` each time its
+# body runs. NovaFabric writes nothing there, so the file says what ran live whatever the
+# replay report says, as the provider's request log does for model calls.
+
+TOOL_LOOP = {
+    "openai-compatible": ["tool_call", "tool_result"],
+    "gemini": ["function_call", "function_result"],
+}
+TOOL_RAN = "get_weather Paris\n"
+
+
+def _tool_loop(
+    directory: Path, provider: LoopbackProvider, surface: str, *, declared: bool,
+    level: str | None = None,
+) -> Run:
+    """Capture: the model asks for ``get_weather``, the workload runs it and sends the
+    result back, the model answers. *declared*: the function is a ``record.tool``."""
+    plan = [{"op": "tool_loop", "prompt": "tool", "declared": declared, "catch": True}]
+    exchanges = TOOL_LOOP[surface]
+    if surface == "gemini":
+        run = _gemini(directory, provider, plan, exchanges, level=level)
+    else:
+        pytest.importorskip("openai")
+        run = _capture(
+            directory, provider, OPENAI_AGENT_SOURCE, surface, plan, exchanges,
+            key=OPENAI_KEY, level=level,
+        )
+    # Positive control: the body ran once, and its result went back to the provider.
+    assert _sent(run.requests) == _pinned(surface, exchanges)
+    assert run.observed == [{"text": "Sunny in Paris."}]
+    assert _tool_runs(run) == TOOL_RAN
+    Path(run.env["AGENT_TOOL_LOG"]).unlink()
+    return run
+
+
+def _tool_runs(run: Run) -> str:
+    path = Path(run.env["AGENT_TOOL_LOG"])
+    return path.read_text() if path.exists() else ""
+
+
+@pytest.mark.parametrize("surface", list(TOOL_LOOP))
+def test_a_declared_tool_is_served_and_its_body_does_not_run(
+    provider: LoopbackProvider, tmp_path: Path, surface: str,
+) -> None:
+    run = _tool_loop(tmp_path, provider, surface, declared=True, level="forensic")
+    replay = _replay(run, tmp_path / "replays")
+    assert _tool_runs(run) == "", "the tool body ran during mocked replay"
+    _assert_served(run, replay, model_calls=2)
+    # Not ``faithful``: the file the body wrote at capture is not written again, and a
+    # served result does not stand in for comparing it. Nothing else is open.
+    fidelity = replay.result["fidelity"]
+    assert fidelity["verdict"] == "not_compared"
+    checks = {c["name"]: c for c in fidelity["checks"]}
+    assert [n for n, c in checks.items() if c["equal"] is False] == []
+    assert checks["file_effects"]["equal"] is None
+    assert checks["file_effects"]["uncompared_files"] == 1
+    assert "a served tool result may explain that" in checks["file_effects"]["note"]
+    assert replay.result["tool_calls_mocked"] == 1
+    assert replay.result["tool_calls_live"] == 0
+    assert "tool_calls_undeclared" not in replay.result["replay_contract"]
+
+
+@pytest.mark.parametrize("surface", list(TOOL_LOOP))
+def test_an_undeclared_tool_runs_live_and_the_replay_is_never_faithful(
+    provider: LoopbackProvider, tmp_path: Path, surface: str,
+) -> None:
+    """The limit of the zero above: replay serves only declared tools. This also shows the
+    tool log is written during a replay, so an empty one means something."""
+    run = _tool_loop(tmp_path, provider, surface, declared=False)
+    replay = _replay(run, tmp_path / "replays")
+    assert _tool_runs(run) == TOOL_RAN
+    _assert_served(run, replay, model_calls=2)  # the model calls are still not live
+    assert replay.result["replay_contract"]["tool_calls_undeclared"] == [
+        {"tool_name": "get_weather", "outcome": "ran_live", "count": 1}
+    ]
+    assert replay.result["fidelity"]["verdict"] == "not_compared"
+
+
+@pytest.mark.parametrize("surface", list(TOOL_LOOP))
+def test_a_declared_tool_without_a_recorded_result_is_refused_not_run(
+    provider: LoopbackProvider, tmp_path: Path, surface: str,
+) -> None:
+    """At the default capture level only digests of the result are kept."""
+    run = _tool_loop(tmp_path, provider, surface, declared=True)
+    replay = _replay(run, tmp_path / "replays")
+    assert _tool_runs(run) == "", "the tool body ran during mocked replay"
+    assert replay.live == []
+    assert replay.exit_code != 0
+    assert replay.observed == [{"error": "ReplayToolRecordNotServableError", "status": None}]
+    assert "tool_result_not_servable" in _divergences(replay)
+    assert replay.result["fidelity"]["verdict"] == "diverged"
+
+
+@pytest.mark.parametrize(("surface", "refused"), [("openai-compatible", True), ("gemini", False)])
+def test_refuse_undeclared_stops_the_tool_only_on_the_sdk_surface(
+    provider: LoopbackProvider, tmp_path: Path, surface: str, refused: bool,
+) -> None:
+    """``--refuse-undeclared`` covers the OpenAI and Anthropic SDKs. A Gemini reply is
+    served as wire bytes, so there the body still runs, and is named."""
+    run = _tool_loop(tmp_path, provider, surface, declared=False)
+    replay = _replay(run, tmp_path / "replays", flags=("--refuse-undeclared",))
+    assert replay.live == []
+    if refused:
+        assert _tool_runs(run) == ""
+        assert replay.exit_code == 2, replay.output
+        assert replay.result["error"]["type"] == "UndeclaredToolRefused"
+    else:
+        assert _tool_runs(run) == TOOL_RAN
+        assert replay.result["replay_contract"]["tool_calls_undeclared"] == [
+            {"tool_name": "get_weather", "outcome": "ran_live", "count": 1}
+        ]
+        assert replay.result["fidelity"]["verdict"] == "not_compared"
 
 
 # ── the capsule, sealed, exported and altered ────────────────────────────────

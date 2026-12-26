@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import json
+import traceback
 from pathlib import Path
 
+import pytest
 from _help_assert import assert_flag_in_help
 from typer.testing import CliRunner
 
@@ -393,6 +395,26 @@ def test_asset_comment_add_and_list(tmp_path: Path, monkeypatch) -> None:
     assert rows[0]["subject"] == _ASSET
     assert rows[0]["body"] == "needs eval"
     assert rows[0]["subject_kind"] == "asset"
+
+
+def test_an_invalid_asset_comment_row_is_not_quoted(tmp_path: Path, monkeypatch) -> None:
+    from novafabric.registry import asset_comments
+    from novafabric.registry.store import get_connection, init_schema
+
+    conn = get_connection(tmp_path / "r.db")
+    init_schema(conn)
+    conn.execute(
+        f"INSERT INTO {asset_comments.TABLE} (comment_id, subject, subject_kind, author,"
+        " created_at, body, in_reply_to, tombstone, redaction_applied)"
+        " VALUES ('case 4471', ?, 'asset', 'a', '2026-12-01T00:00:00Z', 'case 4471', NULL, 0, 0)",
+        (_ASSET,),
+    )
+    conn.commit()
+    with pytest.raises(ValueError) as caught:
+        asset_comments.read_comments(conn, _ASSET)
+    logged = "".join(traceback.format_exception(caught.value))
+    assert "4471" not in logged
+    assert "invalid Comment record (ValidationError)" in str(caught.value)
 
 
 def test_asset_comments_are_isolated_per_subject(tmp_path: Path, monkeypatch) -> None:

@@ -25,6 +25,7 @@ from novafabric.eval.regression_diff import (
 from novafabric.eval.score_store import scores_at
 from novafabric.eval.scores import (
     ScoreValueType,
+    caveats_of,
     effective_scores,
 )
 from novafabric.registry.service import (
@@ -373,6 +374,8 @@ def _read_outcomes(path: Path, metric: str) -> list[int]:
                 f"metric {metric!r} must be a boolean pass/fail score for --significance"
             )
         outcomes.append(1 if s.value else 0)
+    for note in caveats_of(scores):
+        typer.echo(f"Note ({path}): {note}", err=True)
     return outcomes
 
 

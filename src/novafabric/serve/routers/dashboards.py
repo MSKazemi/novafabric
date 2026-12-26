@@ -85,6 +85,7 @@ from novafabric.dashboards import (
     Dashboard,
     DashboardError,
     DashboardStore,
+    SchemaUnavailableError,
     Widget,
     load_dashboard,
     load_widget,
@@ -246,8 +247,21 @@ def _dashboard_summary(
     }
 
 
+def _validator_text(exc: DashboardError) -> str:
+    """The validator's sentence; a broken installation is logged, not quoted."""
+    if not isinstance(exc, SchemaUnavailableError):
+        return str(exc)
+    return client_error_text(
+        exc,
+        where="loading the dashboard schema",
+        message="the dashboard schema of this installation cannot be loaded",
+    )
+
+
 def _file_error(exc: DashboardError, path: FsPath) -> str:
     """*exc* naming the file and not its directory; an OS error is logged, not quoted."""
+    if isinstance(exc, SchemaUnavailableError):
+        return _validator_text(exc)
     if isinstance(exc.__cause__, OSError):
         return client_error_text(
             exc, where=f"reading {path.name}", message=f"cannot read {path.name}"
@@ -414,7 +428,7 @@ def _evaluate(store: DashboardStore, document: Any, kind: str | None) -> dict[st
         )
         normalized = item.to_json(max_bytes=MAX_DOCUMENT_BYTES)
     except DashboardError as exc:
-        raise _Refusal(str(exc)) from exc
+        raise _Refusal(_validator_text(exc)) from exc
     except RecursionError as exc:
         # A backstop: the parse already bounds the depth, but a caller deep in the
         # stack can still exhaust the validator or the indenting encoder.

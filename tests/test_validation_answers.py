@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
@@ -160,3 +163,134 @@ def test_every_app_bounds_its_answer(tmp_path: Path, app_name: str) -> None:
     response = client.post(path, json=payload, headers=H)
     assert response.status_code == 422, response.text[:300]
     assert len(response.content) < CEILING
+
+
+def _private_key_forms() -> dict[str, str]:
+    """One fresh Ed25519 private key, and an EC one, in the forms a person could paste."""
+    key = ed25519.Ed25519PrivateKey.generate()
+    seed = key.private_bytes(
+        serialization.Encoding.Raw,
+        serialization.PrivateFormat.Raw,
+        serialization.NoEncryption(),
+    )
+    pkcs8 = key.private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    sec1 = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    )
+    return {
+        "raw-base64": base64.b64encode(seed).decode(),
+        "raw-hex": seed.hex(),
+        "pkcs8-base64": base64.b64encode(pkcs8).decode(),
+        "pkcs8-hex": pkcs8.hex(),
+        "sec1-base64": base64.b64encode(sec1).decode(),
+        "jwk-text": json.dumps(_jwk(seed)),
+        "openssh-hex": _openssh_hex(key),
+        "body-as-text": json.dumps({"private_key": base64.b64encode(pkcs8).decode()}),
+    }
+
+
+def _openssh_hex(key: ed25519.Ed25519PrivateKey) -> str:
+    armoured = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.OpenSSH,
+        serialization.NoEncryption(),
+    )
+    return base64.b64decode(b"".join(armoured.splitlines()[1:-1])).hex()
+
+
+def _secret_part(secret: str) -> str:
+    """What must not come back: of JSON text, its key (the quotes of JSON text are escaped)."""
+    if not secret.startswith("{"):
+        return secret
+    body = json.loads(secret)
+    return str(body.get("d") or body["private_key"])
+
+
+def _jwk(seed: bytes) -> dict[str, str]:
+    d = base64.urlsafe_b64encode(seed).decode().rstrip("=")
+    return {"kty": "OKP", "crv": "Ed25519", "x": "x" * 43, "d": d}
+
+
+def _card_verify(tmp_path: Path, payload: Any) -> Any:
+    app = create_serve_app(
+        token=TOKEN,
+        capsule_dir=tmp_path,
+        db_path=tmp_path / "r.db",
+        console_read_enabled=True,
+    )
+    return TestClient(app).post("/api/console/read/eval-card-verify", json=payload, headers=H)
+
+
+@pytest.mark.parametrize(
+    "form", ["raw-base64", "raw-hex", "pkcs8-base64", "pkcs8-hex", "sec1-base64", "jwk-text"]
+)
+def test_a_private_key_pasted_where_a_public_one_is_asked_is_not_echoed(
+    tmp_path: Path, form: str
+) -> None:
+    secret = _private_key_forms()[form]
+    response = _card_verify(tmp_path, {"ref": "help@1.0.0", "trusted_key": secret})
+    assert response.status_code == 422, response.text[:300]
+    assert _secret_part(secret) not in response.text
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "trusted_key"]
+    assert error["msg"]
+
+
+@pytest.mark.parametrize("shape", ["object-in-the-field", "whole-body", "beside-a-missing-field"])
+def test_a_private_key_is_not_echoed_wherever_the_request_puts_it(
+    tmp_path: Path, shape: str
+) -> None:
+    seed = bytes(range(32))
+    jwk = _jwk(seed)
+    payload: Any = {
+        "object-in-the-field": {"ref": "help@1.0.0", "trusted_key": jwk},
+        "whole-body": jwk,
+        "beside-a-missing-field": {"trusted_key": base64.b64encode(seed).decode()},
+    }[shape]
+    response = _card_verify(tmp_path, payload)
+    assert response.status_code == 422, response.text[:300]
+    for secret in (jwk["d"], base64.b64encode(seed).decode()):
+        assert secret not in response.text
+
+
+@pytest.mark.parametrize(
+    "form",
+    ["pkcs8-base64", "pkcs8-hex", "sec1-base64", "jwk-text", "openssh-hex", "body-as-text"],
+)
+def test_a_recognisable_private_key_is_not_echoed_from_any_field(form: str) -> None:
+    secret = _private_key_forms()[form]
+    client = _client(bounded=True)
+    for payload in ({"items": secret}, {"counts": {"a": secret}}):
+        response = client.post("/x", json=payload)
+        assert response.status_code == 422
+        assert _secret_part(secret) not in response.text
+
+
+def test_a_jwk_object_with_a_private_part_is_not_echoed_from_any_field() -> None:
+    jwk = _jwk(bytes(range(32)))
+    response = _client(bounded=True).post("/x", json={"items": [jwk]})
+    assert response.status_code == 422
+    assert jwk["d"] not in response.text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a" * 64,  # a sha256 digest
+        "MCowBQYDK2VwAyEA" + "A" * 43 + "=",  # an Ed25519 public key
+        "not a key at all, only a long enough sentence of ordinary words",
+        json.dumps({"kty": "OKP", "crv": "Ed25519", "x": "x" * 43}),  # a public JWK
+    ],
+    ids=["digest", "public-key", "sentence", "public-jwk"],
+)
+def test_a_value_that_is_no_private_key_is_still_echoed(value: str) -> None:
+    payload = {"counts": {"a": value}}
+    ours = _client(bounded=True).post("/x", json=payload)
+    theirs = _client(bounded=False).post("/x", json=payload)
+    assert (ours.status_code, ours.content) == (theirs.status_code, theirs.content)

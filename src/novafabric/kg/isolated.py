@@ -239,13 +239,21 @@ class IsolatedKG:
             proc.kill()
             proc.wait()
 
-    def call(self, db_path: str | Path, op: str, args: dict[str, Any] | None = None) -> Any:
+    def call(
+        self,
+        db_path: str | Path,
+        op: str,
+        args: dict[str, Any] | None = None,
+        *,
+        wait_timeout: float | None = None,
+    ) -> Any:
         """Run *op* on the store at *db_path* in a worker and return its result.
 
         Blocking: call it off an event loop. An ``ingest`` can answer for only the
         first of its ``dirs``, to free its memory: ask again for the rest. If one of them
         ended the worker, the last item is about that one: it has ``left_out`` set and
-        the reason as ``error``.
+        the reason as ``error``. *wait_timeout* replaces how long to wait for the
+        operation ahead.
 
         Raises:
             KGUnavailableError: the knowledge graph is disabled, now or before.
@@ -255,7 +263,8 @@ class IsolatedKG:
             ImportError: Kuzu is not installed.
         """
         self._check_available()
-        if not self._slot.acquire(timeout=self._wait_timeout):
+        wait = self._wait_timeout if wait_timeout is None else wait_timeout
+        if not self._slot.acquire(timeout=max(wait, 0.0)):
             raise KGBusyError("another knowledge-graph operation is still running")
         try:
             self._check_available()  # the operation ahead may have disabled it

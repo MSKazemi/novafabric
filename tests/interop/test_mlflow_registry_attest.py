@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 import yaml
 
+from novafabric.evidence.intoto import dsse_sign
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.interop.mlflow_link import MlflowLinkError
 from novafabric.interop.mlflow_registry_attest import (
@@ -177,4 +179,33 @@ def test_an_envelope_without_a_signature_is_refused(tmp_path: Path) -> None:
     with pytest.raises(MlflowLinkError, match="not valid"):
         verify_model_version_attestation(
             {**envelope, "signatures": []}, capsule, signer.public_pem
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda p: p.update(weightsDigestVerified=True), id="weights-verified"),
+        pytest.param(lambda p: p.pop("weightsDigestVerified"), id="weights-unsaid"),
+        pytest.param(lambda p: p["registry"].pop("destination"), id="no-destination"),
+        pytest.param(lambda p: p["registry"].update(destination=""), id="empty-destination"),
+        pytest.param(lambda p: p["registry"].update(status="PENDING_REGISTRATION"), id="unready"),
+        pytest.param(lambda p: p.update(registry="http://h"), id="registry-not-a-mapping"),
+        pytest.param(lambda p: p["model"].update(version="champion"), id="alias-as-version"),
+        pytest.param(lambda p: p["model"].pop("name"), id="no-name"),
+        pytest.param(lambda p: p.update(capsuleRunId="other"), id="another-run"),
+    ],
+)
+def test_a_signed_statement_that_attest_would_not_make_is_refused(
+    tmp_path: Path, change: Any
+) -> None:
+    capsule, signer = _capsule(tmp_path), _signer(tmp_path)
+    envelope = attest_model_version(
+        capsule, "fraud model", "3", signer=signer, client=FakeRegistry()
+    )
+    statement = json.loads(base64.b64decode(envelope["payload"]))
+    change(statement["predicate"])
+    with pytest.raises(MlflowLinkError, match="not valid"):
+        verify_model_version_attestation(
+            dsse_sign(statement, signer), capsule, signer.public_pem
         )

@@ -232,7 +232,7 @@ def test_manifest_text_gives_each_file_its_size_and_placeholders(
     fake_home: Path, tmp_path: Path
 ) -> None:
     config = tmp_path / "server.yaml"
-    config.write_text(f"api_token: {BEARER}\nhost: 127.0.0.1\nlabel: {HOST_FQDN}\n")
+    config.write_text(f"scim_token: {BEARER}\nhost: {HOST_FQDN}\n")
     out = tmp_path / "bundle.tar.gz"
     build_support_bundle(out, config_path=config)
     contents, _ = _read(out)
@@ -254,7 +254,7 @@ def test_manifest_text_names_the_redaction_classes(fake_home: Path, tmp_path: Pa
     out = tmp_path / "bundle.tar.gz"
     build_support_bundle(out)
     text = _read(out)[0][MANIFEST_TEXT_MEMBER].decode()
-    assert "redaction ruleset v24" in text
+    assert "redaction ruleset v26" in text
     assert "a token alone in an http(s) URL" in text
     assert "ticket parameters in a URL query" in text
     assert "Authorization or Cookie header" in text
