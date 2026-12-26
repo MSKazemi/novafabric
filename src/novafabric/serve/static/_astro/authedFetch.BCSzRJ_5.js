@@ -1,0 +1,1 @@
+import{Kt as e,Qt as t,Xn as n,rn as r}from"./ui.Cm8Q5TMu.js";async function i(i,a){let{token:o,base:s}=t();if(!o)throw new e(401,`no token configured — connect first`);let c=await fetch(`${s}${i}`,n(o,a));if(c.status===401)throw await r(o,s);return c}export{i as t};

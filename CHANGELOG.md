@@ -11,6 +11,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.125.0] - 2026-12-26
+
+A correctness and security minor release with some behaviour changes; **read the upgrade notes before you
+upgrade.** The output of `nova lineage export-prov --format prov-n` has another form, `nova redact` stops after
+600 seconds, the MLflow publish and link functions follow no redirect and refuse Databricks, more secrets are
+masked, and the console gains a Drift view and four more checks of an uploaded file against a run. See
+[the release note](docs/releases/v0.125.0.md).
+
 ### Added
 
 - **A capsule imported over OTLP says what NovaFabric did not observe** (experimental).
@@ -21,6 +29,146 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **The [failing-trace-to-fix example](examples/mlflow-trace-to-fix/README.md) shows how far to trust
   the verdict it starts from** (experimental). Its report gives the grade `imported_unverified`, the
   store also holds the capsule of a correct run, and the link receipt is saved. MLflow is simulated.
+
+- **The console has a Drift view** (experimental): **Diff → Check for drift**, or **Diff › Drift** in
+  the command palette. It lists the drift alerts the server has recorded and writes the
+  `nova drift` lines that compare two runs, two periods or low-scoring runs, to copy. The server
+  computes no drift, and an empty list is not reported as "no drift". No new server route.
+
+- **The incident triage panel links the Integrity checks of each linked run.** *(experimental)* A
+  run that was refused, not found, not yet loaded or has no capsule on disk gets no link, and
+  nothing is verified until you press Verify there. Following a link from the panel and pressing
+  Back reopens the same incident.
+
+- **The Evidence tab can compare the media bindings of a run again (experimental).** On a server
+  started with `nova serve --experimental --console-read`, **Verify bindings** shows what
+  `nova provenance verify` shows. The command palette now opens **Media provenance** and **Consent
+  receipts** directly, and the Eval, consent and provenance checks show loading, refused, failed,
+  partial and not-available states in the same way as the rest of the console.
+
+- **Four checks of a file you hold against one run can be run on the server (experimental).** With
+  `nova serve --experimental --console-read`, an uploaded document and a `run_id` are checked by the same code as
+  `nova assure-baseline verify`, `eval suite-chain verify`, `safety-case verify` and `evidence runai verify` (the
+  run id is optional for the last). The routes are `POST /api/console/read/<name>`; the run is found by the
+  server's run resolver, read within size and time limits and not changed. See
+  [the API reference](docs/api-reference.md#checks-on-uploaded-files-experimental). The dashboard has no form for
+  them yet. The safety case check answers **413** for a case with an id over 256 characters or a path over
+  1024 characters.
+- **`nova safety-case verify` and `nova evidence runai verify` take `--json`.**
+- **`nova safety-case verify` hashes each artifact once**, also when several nodes of a case name it.
+- **`nova safety-case verify` no longer accepts a replay claim on a file that is no attestation.** A claim stored
+  SUPPORTED whose attestation file cannot be read as one is reported as stale (exit `7`), and so is a replay claim
+  of a capsule whose `capsule.yaml` is absent or blank.
+- **`nova safety-case verify` says how many artifacts it did not check.** Evidence that is not in the capsule was
+  never re-hashed; the verdict now counts it instead of saying the artifacts verified. A failure message quotes at
+  most the first 256 characters of an id or a path.
+
+- **An open run links to its evidence and to a comparison.** In the dashboard's Runs view,
+  **Evidence of this run** opens the Evidence view with the run ID filled in, and **Compare with
+  another run** opens the Diff tab with the run as run A. Back returns to the same run, view and
+  event. *(Experimental.)*
+
+- **The [tool-call binding report](docs/ops/k8s-tool-call-binding.md) gives audit coverage and source
+  digests (experimental, Python API).** Optional fields: `audit_coverage` counts the audit events
+  read, matched to a call, unmatched and unusable; `audit_log_sha256` and `otlp_trace_sha256` identify
+  the sources used. They are empty when the evidence does not verify. Saved reports without them still load.
+
+- **The [tool-call binding report](docs/ops/k8s-tool-call-binding.md) states its maturity.** An
+  optional `maturity` field, `experimental` today. Saved reports without it still load.
+
+- **The Langfuse live check runs one agent with both tools (experimental).** A tiny agent traced by
+  Langfuse's own SDK runs under `nova capture`, with no connector: the check `coexist` compares the
+  model and tool calls Langfuse lists with those of the capsule, verifies the capsule, repeats the
+  run with Langfuse unreachable, and states that neither record holds the other's id. It is part of
+  `integrations/langfuse/live/check.py`, which needs Docker; installing NovaFabric adds nothing.
+
+- **Experimental: a detached receipt for imported Langfuse scores.** `build_langfuse_receipt` states,
+  for each score of an exported file, how the capsule's score log holds it, with digests of the
+  record, the capsule and the file; `check_langfuse_receipt` checks it again without Langfuse.
+  Unsigned, Python API only; it names no dataset or experiment version
+  ([guide](docs/integrations/langfuse.md)).
+
+- **A completeness grade for MLflow model versions (experimental).**
+  `novafabric.interop.mlflow_registry.grade_registered_model` says whether a reference is
+  `source_linked` or `version_only` and lists what is missing, always including the weight digest and
+  evidence of execution. `attest_model_version` signs it as `provenanceCompleteness`, and
+  `verify_model_version_attestation` refuses another grade or a list that leaves those two out.
+
+- **`nova query` and `nova view run` say when a score figure hides a disagreement or an import**
+  (experimental). Over `score[<name>]` they note scores of one name that differ on the same subject,
+  and human scores imported from another tool, on stderr or in the `score_caveats` field of the query
+  JSON. No number or exit code changes. The query index is rebuilt once after the upgrade.
+
+### Changed
+
+- **Suggestion fields in the dashboard are comboboxes.** The ↑/↓ keys highlight a suggestion, Enter
+  takes it, Escape closes the list and a screen reader hears how many match. Tab now moves on to the
+  next control instead of into the list. The Runs filter suggestions use the same component.
+  New runtime dependency of the dashboard: `@radix-ui/react-popover` (MIT).
+- **`nova serve` sends the dashboard's `.js` and `.css` files gzip-compressed** (experimental) to a
+  browser that accepts it. `/api` answers are never compressed. No new dependency.
+
+- **The check of an Acta receipt with a verifier NovaFabric did not write has been run**
+  (experimental). On 2026-12-26, on main at `32371c5cee6`, `@veritasacta/verify` release 0.11.1, which
+  is by the draft's author, accepted the receipt and refused a changed payload, signature, `kid` and
+  another key ([guide](docs/acta-receipts.md#checking-with-another-verifier)).
+
+- **The Airflow operators report `ARCHIVED` only for a declared durable root** (experimental).
+  `NovaCaptureOperator` answers `ARCHIVED` only with `durable_capsule_root=True` and after the capsule
+  was flushed and read back. Otherwise it answers `UNKNOWN`, as on a Kubernetes `emptyDir`, so
+  `NovaVerifyOperator` with `require_archived=True` now fails there.
+
+- **A failed or refused read looks the same in more places of the console.** This covers the Evidence
+  list, the Diff run list, Replay's report and recorded replays, the Registry's asset detail, eval
+  history, approvals and trend, the unread part of a long run, and a linked run in triage. A refused
+  read says "Refused: …" instead of "Could not load …" or "Failed to load …".
+
+- **The retention preview shows its states like the rest of the console (experimental).** Loading, refused,
+  failed, partial and not-available look and read the same as on other screens, and a failed read has a
+  **Retry** button.
+
+- **Selected lineage query modes and NIS2 phases no longer have a tinted background.** The accent text on the
+  tint had less contrast; the accent border and the bar under the button still show which one is selected.
+
+- **More dashboard views show an empty, refused or failed state the same way.** This covers the main
+  screen of Admin, Alerts, Analytics, Cost, Holds, Home, Lineage, Policy, Reports, Risk, Spine and Storage.
+  A refused read says "Refused: …", and a price table that could not be read no longer also says
+  "no pricing entries". A failed action now reads "Error: …".
+
+- **The checks of an uploaded file limit every list and object, and say whether the signature matches your key
+  (experimental).** No list or object in a request or an uploaded file holds more than 10,000 items; over that
+  the answer is **413**. The signed payload inside the statement of `evidence-runai-verify` is read by the same
+  rules as the upload. `eval-dataset-version-verify` and `evidence-runai-verify` say in `warnings` whether what
+  was signed matches the key you sent. See
+  [the API reference](docs/api-reference.md#checks-on-uploaded-files-experimental).
+
+- **The dashboard API contract is 1.10** (v0.124.0 speaks 1.9). It adds the names of the four file
+  checks that `nova serve --console-read` mounts since v0.124.0: `console_read_assure_baseline_verify`,
+  `console_read_eval_suite_chain_verify`, `console_read_safety_case_verify` and
+  `console_read_evidence_runai_verify` (experimental). A dashboard of this contract does not report
+  a server on 1.9 as lacking them ([contract version](docs/api-reference.md#dashboard-api-contract-version)).
+
+- **`nova eval evidence-gate` no longer passes an imported capsule or a one-sided score config**
+  (experimental). A capsule that was imported (unless you pass `--accept-imported-capsules`) or a
+  score config pinned on one side only is `UNKNOWN`. The command exits 2 also when a side can be
+  loaded but not compared ([CLI reference](docs/cli-reference.md#nova-eval-evidence-gate-experimental)).
+
+- **`nova redact` and `nova serve`'s redact route now stop after 600 seconds** (works today) instead
+  of running as long as the run is large. At the limit nothing is rewritten, removed or unsealed:
+  the command exits `2` (the route answers `413`), so treat the run as not redacted. For a very
+  large run, pass `--time-limit SECONDS` or set `NOVAFABRIC_REDACT_TIME_LIMIT` (up to `86400`).
+  The scan at the end of a capture has no limit.
+- **A redaction scans all it reads before it writes anything.** Nothing is written when the scan
+  fails, or when a file it reads or the earlier redaction proof was changed, added or removed
+  meanwhile. The writes that follow are made
+  file by file: a full disk, a folder that cannot be written or Ctrl-C while they run can still
+  leave the capsule partly redacted with no new proof, and the command says so. Treat such a
+  capsule as not redacted and run it again.
+
+- **The standards evidence matrix names the edition, kind, scope and publisher link of each row**
+  ([matrix](docs/standards-evidence-matrix.md)).
+- **The dashboard guide says where each "About this console" value comes from**, and the upgrade guide
+  lists the dashboard API contract of recent releases ([upgrade guide](docs/ops/upgrade-guide.md)).
 
 ### Fixed
 
@@ -44,14 +192,247 @@ longer forwards the submitting shell's environment (ADR-0270).
   call records.** A crafted capsule with a very long timestamp, or one that is not text, could keep
   the MCP evidence server busy far past its call time limit.
 
-### Changed
+- **A `nova` that cannot be started no longer stops an Airflow task's command (experimental).**
+  When `nova` is on disk but cannot be executed, as after its Python was removed,
+  `NovaCaptureOperator` and the `airflow-dag` example now run the command uncaptured instead of
+  raising. `integrations/airflow/MATRIX.md` lists what the operators were tested for, by which
+  test or recorded run, and what is untested.
 
-- **Suggestion fields in the dashboard are comboboxes.** The ↑/↓ keys highlight a suggestion, Enter
-  takes it, Escape closes the list and a screen reader hears how many match. Tab now moves on to the
-  next control instead of into the list. The Runs filter suggestions use the same component.
-  New runtime dependency of the dashboard: `@radix-ui/react-popover` (MIT).
-- **`nova serve` sends the dashboard's `.js` and `.css` files gzip-compressed** (experimental) to a
-  browser that accepts it. `/api` answers are never compressed. No new dependency.
+- **The Art. 12 report no longer states an AI Act basis for `period_of_use` unless a remote
+  biometric identification system is declared.** The provision that row cites is a duty for those
+  systems only. For other reports, `requirements[].basis` is now the new value `not_stated`; with
+  `remote_biometric_identification=True` it stays `ai_act`. The row and its status are unchanged,
+  and reports written earlier still load. A consumer that validates `basis` against the previous
+  three values needs to accept the fourth.
+
+- **One damaged installed package no longer cuts the package list in `env.lock` short.** Reading the
+  packages stopped silently at the first distribution whose metadata could not be read. That one is
+  now left out, the others are listed, and a warning counts what is missing.
+- **A tool-capture hook that fails to install when its SDK is imported is no longer silent.** This
+  covers the OpenAI Agents SDK and LangChain tool hooks, with and without `--fast-emit`. The failure
+  is logged and counted as a lost tool-call record in `capture-health.json`.
+
+- **The console's "Troubleshoot locally" panel copies `nova doctor --troubleshoot`** (experimental).
+  The command it copied before, `nova doctor` with no flag, ran no check.
+
+- **The console no longer says "Not sealed" when `unseal-record.json` cannot be used.** Evidence →
+  Evidence of a run, the Seal tab check and the capsule explorer say "Not checked: the unseal record
+  cannot be used" and show the server's message. `POST /api/runs/{run_id}/verify` adds
+  `unseal_record_unusable: true` to that answer.
+- **The Seal tab check and the capsule explorer no longer say "Not sealed" for a seal that was
+  removed.** When the NovaSeal log holds the run's seal and no record explains why it is gone, they
+  report a failure: "A seal was logged for this run and is gone". The verify answer adds
+  `seal_logged_and_gone: true`.
+- **Every console screen now names each state of a missing seal.** A seal removed on purpose reads
+  "Unsealed", a kept seal that no record explains reads "A seal was removed and no record explains
+  it", and a finding that cannot tell reads "Cannot tell whether this run was sealed". Evidence of a
+  run also shows the server's reason when the log that could show a removal was not read.
+- **The "Verify receipts" button keeps the keyboard focus while the check runs.**
+
+- **The coverage report says when a capture may have a gap** (experimental).
+  `nova evidence completeness --coverage` listed nothing under `not_captured` for a capsule whose
+  `metadata.wire_capture` is `scoped-truncated`, although model and tool calls may be missing from it.
+
+- **The dashboard guide lists the console upload checks among the calls that write an audit record.**
+  Nothing about what is recorded has changed.
+
+- **A retention sweep goes on past a refused capsule folder that can be searched but not read.**
+  The item is recorded as `error` (`delete_check_failed`) and the sweep processes the rest.
+- **A refused or dry-run retry of an interrupted capsule delete sets aside only the folder it put
+  back.** If another folder has taken the capsule's name meanwhile, it stays where it is.
+
+- **More of `nova serve` reads only the run directory it resolved.** The knowledge-graph worker,
+  `POST /api/capsule-migrate`, the seal check, the safety case, the run comparison, the assurance check
+  and the list of recorded replays now read and list through the held directory. A request for a run
+  that changes while it is read is answered 409, and a bulk ingest counts that run as failed.
+
+- **A legal hold is placed or released only when the audit log can take the record.** Otherwise
+  `nova hold` exits 1 and the dashboard API answers 503, and nothing changes. A record lost after
+  the change is reported instead of a bare error. A seal bypass, a sign-in or a sign-out whose
+  dashboard record was not written now says `audit_recorded: false`, and a trace ingest no longer
+  fails after storing its data when its record cannot be written. While the audit log cannot be
+  written, new holds are refused too.
+
+- **`--runner kubernetes` asks the pod how a failed workload ended before it deletes the Job.** The
+  lookup ran after the delete, so the pod could already be gone and the exit code was then `1`. When no
+  pod can say, the capsule now records `status: aborted` with `error.type: OutcomeUnknown` and says that
+  exit code `1` is a placeholder, instead of `failure` as if the workload had exited 1. An evicted pod
+  is named as evicted, and a reply from `kubectl` that is not UTF-8 no longer ends the capture without a
+  capsule. Tested with a faked `kubectl`, not against a live cluster.
+- **The guides no longer let a Kubernetes run pass for a full capture.** They say that the runner records
+  no model or tool calls, that `env.lock` describes the machine that ran `nova` and not the pod, and that
+  `outputs/stdout.txt` holds the container's stdout and stderr together, only from the latest log file.
+
+- **`nova kg audit` no longer says that it checks for orphaned edges** (works today). It never
+  counted them, and the graph store does not let an edge exist without both of its nodes. The
+  help, the CLI reference and the console's audit panel now name only what is computed.
+
+- **`nova kg audit` now counts and checks the `USES_SERVER` and `ATTRIBUTED_TOOL` edges** (works
+  today). It left both out, so one of them with a call count of zero passed the audit. The command
+  and `GET /v1/kg/audit` report two more edge counts and two more entries in
+  `zero_call_count_edges`, and the console's edge total includes them.
+
+- **The Langfuse integration lists what was tested and what was not (experimental):**
+  [test matrix](docs/integrations/langfuse-test-matrix.md), with live checks for exports at once,
+  a run of 1,000 calls and a deleted trace.
+
+- **`nova serve` refuses an over-long id or capsule name sooner:** its length is checked before
+  anything else is done with it.
+
+- **The MCP `replay_support` tool (experimental) reads at most 512 KiB of `capsule.yaml`, and 1 MiB
+  each of `replay.yaml` and `env.lock`.** For a larger file every mode is `unknown`
+  (`input_too_large`), instead of a call that could run past its time limit. With a larger
+  `capsule.yaml` the seal is not checked either (`seal.state: not_checked`); `verify_capsule` checks
+  it. The other tools are unchanged.
+
+- **The MLflow comparison no longer gives a verdict on a call count that may be short** (experimental).
+  `nova evidence completeness --coverage --mlflow-run` and `compare_run` could report `same` or
+  `different` for `model_calls` and `tool_calls` when the capsule showed that calls may be missing: no
+  capture hook known to be active, a stream that may have a gap, a drop not known to be a loss, or an
+  OTLP import with skipped spans. Such an item now has the new state `inconclusive` with a `reason`, and
+  the comparison's `schema_version` is `0.2.0`. Code that switches on the state needs the new value, and
+  many comparisons of imported capsules will now be `inconclusive`.
+
+- **The MLflow publish and link functions (experimental) tell MLflow's HTTP client to follow no
+  redirect, and refuse Databricks.** This covers `publish_run`, `link_run` and `check_link`.
+  `publish_run` and `link_run` raise `MlflowLinkError` when MLflow reports a redirect answer to one
+  of their run calls; some other redirects end as a failure status, and `check_link` reports the
+  tags as `unavailable`. If your `tracking_uri` is an `http://` address that a proxy redirects to
+  `https://`, give the `https://` address. A `databricks` address, or a client whose `tracking_uri`
+  is one, now raises. `link_run` writes its tags at once even when MLflow's asynchronous logging is on. A
+  client or plugin that sends requests by other means is not covered: see
+  [redirects](docs/integrations/mlflow.md#redirects-are-not-followed).
+
+- **More printed commands can be pasted as they are.** The `nova backup verify` line after
+  `nova backup create` is quoted and not folded, and the `nova capsule delete` line that
+  `nova retention apply` prints for an unfinished delete runs also for a run id that starts with `-`.
+  The `nova pii erase` line in restore messages quotes the `<subject>` gap.
+
+- **A PROV export of a capsule whose lineage `artifact_ref` is not an object is refused with the line
+  named**, instead of ending in an `AttributeError`. `nova lineage export-prov` (both formats) says
+  which `lineage.jsonl` line and end it is and writes nothing; `POST /api/lineage/export-prov` answers
+  422 with the same text instead of 500.
+
+- **`nova lineage export-prov --format prov-n` follows the W3C PROV-N grammar.** The output form
+  changed: `wasGeneratedBy` and `used` lines now end in the `-` time marker (`used(id; activity, entity, -)`);
+  the `prov` prefix, which PROV-N predeclares and forbids declaring, is no longer declared; a name that
+  starts with `-` or `.`, or ends with `.`, has that character backslash-escaped; and an activity time
+  that is not a valid `xsd:dateTime` (such as month 13) is written as `-`. Update anything that matches
+  these lines as text. PROV-JSON is unchanged.
+
+- **The Ray Serve example starts when it runs under `uv run`** (experimental). Ray started each
+  replica with `uv run` too, so none started where `uv` was not on the path. The example now pins
+  Ray in its own `requirements.txt` (NovaFabric does not depend on Ray), and its
+  [README](examples/ray-serve-capture/README.md) records a run from a built wheel without a
+  network, with the latency figures.
+
+- **`nova redact` and `nova serve`'s redact route now also scan `tool-permission-events.jsonl`**
+  (works today). They scan a fixed set of record streams and capsule files and everything under
+  `inputs/` and `outputs/`, not every file of the capsule.
+- **A folder that cannot be read now stops a redaction** instead of being passed over: nothing is
+  written, `nova redact` exits `2` and the route answers `409`. At the end of a capture the proof
+  names the folder as skipped.
+- **A redaction that is refused no longer records redacted files** in its audit entry.
+
+- **A capsule whose `capsule.yaml` has a null or empty `run_id` is named by its directory.**
+  The run list showed it as `None`, and the runs index listed only the first such capsule and skipped
+  the rest as duplicates. A row already stored under `None` is replaced at the next index pass. The run
+  detail (dashboard and server), its file and redaction-proof views, replay results, `nova diff`, and the
+  EU AI Act, Annex IV and ISO 42001 exports name the same directory.
+
+- **Writing one capsule's scores from two places at once no longer adds a record twice.** Score
+  submission (`nova score submit`, `novafabric.scores.submit`, both HTTP routes, the MLflow and
+  Langfuse imports), `nova eval import-inspect` and `import_eval_archive` now take turns per
+  capsule. There is no turn on Windows, on NFS or where the filesystem refuses `flock` on a
+  directory, or between two copies of a sealed capsule. While a score is being written, a command
+  that changes the capsule's seal is refused and can be run again.
+  Over HTTP a submission waits 3 s for its turn and then answers `503` with `Retry-After`;
+  the CLI and the SDK wait 60 s.
+
+- **Replays of one recording no longer count as separate passes in a score window (experimental,
+  Python only).** A mocked replay serves the recorded responses, yet twenty replays of one run read as
+  `no-regression`. Listed runs that hold the same recording are now unknown (`recording_reused`) unless
+  they failed. See [one recording stands for one pass](docs/integrations/mlflow.md#regression-alarm-over-saved-receipts).
+
+- **A recurring stats error no longer keeps new runs out of the run list.** `nova serve` refreshes its
+  stats and its runs index in separate steps, so a failure of one does not skip the other. Each failure
+  is logged when it starts and when it changes, as `stats refresh failed` or
+  `runs index refresh failed`.
+
+- **The `nova kg ingest` line in the server log is quoted**, and the audit record of a refused
+  incident transition names no command, as there is none.
+
+### Security
+
+- **Evidence Bundle verification refuses a JSON object that names a key twice** (works today).
+  Two readers could keep different values, so what was verified might not be what another tool
+  shows. `nova verify`, the server routes and the
+  [browser verifier](docs/browser-verifier/README.md) now fail such a bundle. Bundles written by
+  earlier releases verify as before. The evidence detail route and the finance retention export no
+  longer read such a document either.
+
+- **`nova serve` records dashboard sign-ins and limits refused ones.** `session.sign_in`,
+  `session.sign_out` and `session.refused` go to the dashboard audit log, without anything that
+  was presented. After 10 refused sign-ins within 60 seconds from one address,
+  `POST /api/session` answers `429` with `Retry-After`; a fresh link still signs in. All loopback
+  addresses count as one, so another local user can block token sign-in from the same machine. Behind a
+  reverse proxy, name it in `FORWARDED_ALLOW_IPS`, or all clients share one limit.
+
+- **`nova serve` run delete, `nova capsule delete` and the retention purge now erase only the
+  directory they checked**, as `nova server` does. If it changes between the checks and the
+  delete, nothing is erased: the API answers `409 run_changed`, the command exits 1 and the
+  sweep records the capsule as skipped or failed. A linked entry in the capsule store is
+  refused rather than deleted.
+
+- **`nova pii erase`, the REST erasure routes and the erasure queue note an erasure in `dek.db` as they destroy the key**
+  (experimental), as a retention sweep does. The note goes when the `erasure.request` audit entry is written. When the
+  command is cut off or the log takes no entry, the next erasure or `nova retention apply` writes it, and `nova restore`
+  reads the note until then. When `dek.db` is locked right after the note of a removed row is written, the result says
+  that the copy stayed (`key_copies_may_remain`) and the command does not fail.
+- **The receipt and the audit entry name every destroyed key** (experimental): further keys of the subject, from copies in
+  `dek-row-backups/`, are in the new optional field `other_dek_fingerprints`, which `nova restore` and
+  `nova pii dek-rows` read.
+  See [`nova pii erase`](docs/cli-reference.md#nova-pii-erase-subject_id).
+
+- **`nova incident handover` also refuses a text that holds a telephone number** (experimental). It
+  names the field and never the value, and writes nothing. A number is recognised only in its written
+  forms (with `+`, grouped 3-3-4, an Italian mobile, or with a leading `0` or `00` and separators); a
+  bare run of digits passes, and so does 3-3-4 written with spaces alone.
+
+- **The knowledge graph's reader of capsule ZIPs now limits how much one archive unpacks to (works today).**
+  `CapsuleEventConsumer.iter_from_directory` (Python only) reads nothing of a capsule ZIP whose event files unpack
+  to more than 1 GiB together, and names the archive, its size and the limit in a warning. Other capsules in the
+  directory are still read. `nova kg ingest` reads capsule directories and is not affected. **To upgrade:** unpack a
+  capsule that is named and ingest its directory with `nova kg ingest`.
+
+- **The knowledge graph's reader of capsule ZIPs now limits the records of an event file (works
+  today).** `CapsuleEventConsumer.iter_from_directory` (Python only) leaves out a whole event file of
+  more than 100,000 lines, or of more than one line for every 8 bytes of the ZIP file where that is
+  more, and names it in a warning. **To upgrade:** unpack a capsule that is named and ingest its
+  directory with `nova kg ingest`.
+
+- **The masking limit for a quoted value that starts with `;` or `,` is stated in full.** The CLI
+  reference and the support bundle's `MANIFEST.txt` now say that a value such as `password="; hunter"`
+  stays readable in a line of text, because it holds no digit, and list where such a value is replaced
+  anyway. The masking rules are unchanged.
+
+- **A few more forms of a secret are masked** (ruleset `v27`, experimental). In support bundles,
+  `nova serve` records and SIEM exports: the rest of an `sk-` key split by apostrophes when `:` or
+  `=` follows it or more apostrophes stand in it, and a quoted value that starts with the other
+  quote (`token="'…"`), when four characters follow that quote with no space, quote or one of
+  `()[]{}<>;,+` among them (`token="'a,…"` stays readable). The audit log of `nova serve` also masks the value under a camel-case key
+  such as `accessToken`, `clientSecret` or `dbPass`. Capsules, bundles and records written before
+  are not changed. The guides state what is still not covered.
+
+- **A user and password written after `auth:` are masked** (ruleset `v27`, experimental). In support bundles,
+  `nova serve` log lines and SIEM exports, the password in a line such as `auth: <user>:<password>`
+  is replaced. Text such as `auth: ok` stays readable. The rule reads patterns and does not cover every
+  form (see the masking limits under `nova support-bundle` in the CLI reference), so review files before
+  you share them, also the ones made earlier.
+
+- **`nova verify-envelope` refuses an envelope that names a key twice** (works today). Two readers
+  could keep different values. It fails the check with exit code 1. A signed approval that does the
+  same is refused too, by `--approval` and by `nova incident handover`.
 
 ## [0.124.0] - 2026-12-26
 

@@ -54,7 +54,7 @@ distributions CI has actually applied it to:
 | Anything else (other Ubuntu or Debian releases, RHEL-family) | not tested; override `novafabric_os_packages` and `novafabric_python` at your own risk |
 
 The 2026-12-18 runs installed 0.111.0 (test VMs) and 0.114.0 (GitHub Actions). The script now
-installs 0.124.0 by default, and that default has not been run yet.
+installs 0.125.0 by default, and that default has not been run yet.
 
 The container is a systemd container, not a full VM: it shares the host kernel and cgroups
 and does not exercise the unit's sandboxing the way a real host does. To run the other

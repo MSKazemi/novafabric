@@ -3766,7 +3766,7 @@ wheels = [
 
 [[package]]
 name = "novafabric"
-version = "0.124.0"
+version = "0.125.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
