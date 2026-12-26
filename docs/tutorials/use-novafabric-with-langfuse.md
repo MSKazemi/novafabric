@@ -27,21 +27,20 @@ Activate the environment (`source .venv/bin/activate`) and stay in the repositor
 
 ## What works today
 
-Everything here is experimental. "Next release" means v0.124.0: until then it is only in a source
-checkout.
+Everything here is experimental.
 
 | Part | Where it is | Tested against Langfuse |
 |---|---|---|
 | Capture, seal and verify a run | released | not involved |
 | `export_capsule`: send one run's call metadata | released, since v0.121.0 | self-hosted 4.104.0 |
-| Retry queue and delivery receipt | next release | self-hosted 4.104.0 |
-| Prompt version from Langfuse SDK spans | next release | SDK 5.3.0, self-hosted 4.104.0 |
-| Scores from an exported file | next release | self-hosted 4.104.0 |
+| Retry queue and delivery receipt | released, since v0.124.0 | self-hosted 4.104.0 |
+| Prompt version from Langfuse SDK spans | released, since v0.124.0 | SDK 5.3.0, self-hosted 4.104.0 |
+| Scores from an exported file | released, since v0.124.0 | self-hosted 4.104.0 |
 | The example scripts used below | source checkout only | see step 6 |
 
 The Langfuse tests ran on 2026-12-24 with NovaFabric built from source, not with a released package.
-Without Langfuse, steps 1 to 6 were also run with the package code of v0.122.0; step 7 needs the next
-release.
+Without Langfuse, steps 1 to 6 were also run with the package code of v0.122.0; step 7 needs
+v0.124.0 or later.
 
 **Not tested:** Langfuse Cloud, any other Langfuse version, macOS and Windows.
 

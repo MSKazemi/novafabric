@@ -1153,7 +1153,7 @@ recorded without that content:
 call instead of serving an empty result. A JSON answer over the limit is relayed to the
 client as it arrives, chunked when the upstream declared no usable length.
 
-**Works today (from a checkout; not in a release yet):** when a client retries an
+**Works today (since v0.124.0):** when a client retries an
 `input_required` call with `inputResponses`, the message is forwarded unchanged, but the
 recorded request keeps only each input key and its `action`; what a person typed reads
 `(withheld)`. If that retry fails with a JSON-RPC error, the error can quote what was typed, so
@@ -1552,10 +1552,10 @@ nova mcp serve --scope DIR [--scope DIR ...] [--call-timeout SECONDS]
 | `--call-timeout SECONDS` | `60` | New in v0.111.0; not in v0.110.0. Wall-clock limit of one tool call (more than 0, at most 3600). A call over the limit is answered with a `timeout` error and its result is discarded; new tool calls get `busy` until it finishes. |
 
 ```bash
-# From a checkout of main
+# From a checkout of the repository
 uv run nova mcp serve --scope ~/.novafabric/capsules
 
-# For an MCP client, once a release includes the command (the `novafabric` console script)
+# For an MCP client, with the published package (the `novafabric` console script)
 uvx novafabric mcp serve --scope /abs/path/to/capsules
 ```
 

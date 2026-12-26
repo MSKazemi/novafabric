@@ -49,7 +49,7 @@ MATURITY = ("works today", "experimental", "planned", "future design")
 # The newest release section in CHANGELOG.md, which may not be published yet. Steps
 # marked ``unreleased`` describe behaviour on main after it; bump this (and clear those
 # flags) when the next release is cut.
-LAST_RELEASE = "v0.123.0"
+LAST_RELEASE = "v0.124.0"
 # Read from the scanner's source so the diagram cannot lag a rule change.
 RULE_PACK = re.findall(
     r'^PACK_VERSION = "([^"]+)"',

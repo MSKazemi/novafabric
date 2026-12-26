@@ -18,8 +18,8 @@ when you need to go back. Labels follow the
 
 ## This release: before, during, after, going back
 
-**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. The last
-published release is v0.122.0. From it there are two lists: this one and
+**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
+is v0.124.0 and the published one before it is v0.122.0. From that one there are two lists: this one and
 [the second one](#from-v01220-before-during-after-going-back). **Work through both.** The steps of the upgrade, with its
 **database migration**, are in the second. From an older release, read the entries in
 [§6](#6-version-specific-upgrade-notes) first.
@@ -163,7 +163,7 @@ Follow [During (from v0.122.0)](#during-from-v01220). It has **one database migr
 | An API key with an empty workspace name cannot be created any more (exit 1, or a 400). With `api_keys.enforce_workspace_binding` on (experimental), an existing one gets `403 workspace_binding_invalid`; v0.122.0 treated it as a key without a workspace. An unset variable in a script can cause this (`--workspace "$WS"`). | `nova server api-key list --json` shows no key with `"workspace": ""` or only spaces (the table shows such a name in quotes); replace one that it shows |
 | `nova restore` writes `registry.db` with mode 0600, also from an older backup set. It was 0644. With `--force`, the old file that it moves into `.pre-restore-…/` loses its group and other permissions too. If another user or a group reads the file, give access again after a restore. | `stat -c %a "$NOVAFABRIC_HOME/registry.db"` prints `600` after a restore |
 | The audit log has one more event type, `restore.key_replay`: `nova restore` writes one entry for each key in the restored `dek.db` that a crypto-shred or an erasure on record names, destroyed again or kept (experimental). A restore that cannot write it fails. See [Backup and restore](backup-restore.md). | your SIEM filters and alert rules |
-| `nova diff --cycles --assert-no-regressions` (experimental) exits 1 for more earlier failures that are not resolved: a case that goes from `fail` to `error` or back, one that is `not_run` in the later cycle, and one that is missing because the later cycle declares no evaluation results. v0.122.0 left them out of the gaps. | run the gate once on a known good pair of cycles |
+| `nova diff --cycles --assert-no-regressions` (experimental) exits 1 for more earlier failures that are not resolved: a case that goes from `fail` to `error` or back, one that is `not_run` in the later cycle, and one that is missing because the later cycle declares no evaluation results. v0.122.0 has no `--cycles` option (the comparison was Python only) and left them out of the gaps. | run the gate once on a known good pair of cycles |
 | `nova serve` (experimental): where the name of a saved view is cleaned for a role below `admin`, its id is shown as a stand-in, `view-withheld-…`, which works in requests only until the server restarts. Stored ids do not change. | scripts with a `read` or `operate` token that keep an id from a listing: `GET /api/views` |
 | `nova embodied sim2real verify` (experimental) exits 2 and prints `NOT CHECKED` when it compared nothing: no `run_id`, no matching checkpoint and no file given. It exited 0. | scripts that read the exit code pass `--policy`, `--env` or `--randomization` with the local file |
 | `nova provenance show`, `verify`, `output` and `watermark show` (experimental) exit 2 for a `media_provenance` or `watermark_presence` facet that is malformed. They exited 0 and reported no facet. | scripts that read the exit code |

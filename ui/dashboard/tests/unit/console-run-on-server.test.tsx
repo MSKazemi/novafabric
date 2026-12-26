@@ -89,7 +89,7 @@ describe('which forms offer Run', () => {
 
   it.each([
     ['a server started without the option', { state: 'not-enabled', flag: null }],
-    ['an older server', { state: 'not-served', serverVersion: '0.123.0', dashboardVersion: '0.125.0' }],
+    ['an older server', { state: 'not-served', serverVersion: '0.122.0', dashboardVersion: '0.125.0' }],
     ['a server whose capability list cannot be read', { state: 'unknown' }],
   ])('%s: no Run, the line that says so, and the form as it was', (_name, state) => {
     capability.state = state;
@@ -109,7 +109,7 @@ describe('which forms offer Run', () => {
     form('nova label get');
     expect(screen.getByTestId('run-unavailable').textContent).toContain('nova serve --experimental --console-read');
     cleanup();
-    capability.state = { state: 'not-served', serverVersion: '0.123.0', dashboardVersion: '0.125.0' };
+    capability.state = { state: 'not-served', serverVersion: '0.122.0', dashboardVersion: '0.125.0' };
     form('nova label get');
     expect(screen.getByTestId('run-unavailable').textContent).not.toContain('--console-read');
   });
