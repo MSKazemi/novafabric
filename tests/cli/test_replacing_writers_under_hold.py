@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from science.conftest import RUN_ID as SCIENCE_RUN_ID
+from science.conftest import make_capsule as make_science_capsule
 from typer.testing import CliRunner
 
 from novafabric.audit import AuditLog, resolve_audit_log_path
@@ -589,6 +591,7 @@ LINKED_OUTPUTS = [
         ["export-evidence", "SOURCE", "--key", "KEY", "--output"], "b.zip", id="evidence"
     ),
     pytest.param(["export-aibom", "SOURCE", "--output"], "bom.json", id="aibom"),
+    pytest.param(["export-rocrate", "SOURCE", "--output"], "run.crate.zip", id="rocrate"),
     pytest.param(["eval", "export-inspect", "SOURCE", "--output"], "log.json", id="inspect-json"),
     pytest.param(["eval", "export-inspect", "SOURCE", "--output"], "log.eval", id="inspect-eval"),
 ]
@@ -669,6 +672,48 @@ def test_a_link_outside_a_held_capsule_is_no_refusal(
     code, output = _run(capsule, *args, str(tmp_path / "way" / name))
     assert code == 0, output
     assert (tmp_path / "there" / name).is_file()
+
+
+@pytest.mark.parametrize("there", ["file", "elsewhere", "missing"])
+@pytest.mark.parametrize("suffix", [".science.rocrate.zip", ".fair-binding.json"])
+def test_the_science_crate_replaces_nothing_in_a_held_capsule(
+    capsule: Path, tmp_path: Path, suffix: str, there: str
+) -> None:
+    """``--out`` names the directory; the command chooses the two names in it.
+
+    A file there is kept by the hold. A link there is refused before that, held or not.
+    """
+    source = make_science_capsule(tmp_path / "science")
+    (tmp_path / "elsewhere").write_bytes(OLD)
+    name = capsule / f"{SCIENCE_RUN_ID}{suffix}"
+    if there == "file":
+        name.write_bytes(OLD)
+    else:
+        name.symlink_to(tmp_path / there)
+    before = _snapshot(capsule)
+    _hold(capsule)
+    args = ["export-rocrate-science", "--capsule", str(source), "--out", str(capsule)]
+    code, output = _run(capsule, *args)
+    expected = (2, "legal hold") if there == "file" else (1, "names a symbolic link")
+    assert code == expected[0] and expected[1] in output, (code, output)
+    assert name.is_symlink() == (there != "file")
+    assert _snapshot(capsule) == before  # the other of the two files was not written either
+    assert (tmp_path / "elsewhere").read_bytes() == OLD and not (tmp_path / "missing").exists()
+
+
+def test_the_science_crate_is_not_written_through_a_link_of_a_held_capsule(
+    capsule: Path, tmp_path: Path
+) -> None:
+    source = make_science_capsule(tmp_path / "science")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (capsule / "dir").symlink_to(outside)
+    _hold(capsule)
+    args = ["export-rocrate-science", "--capsule", str(source), "--out", str(capsule / "dir")]
+    code, output = _run(capsule, *args)
+    assert code == 2, output
+    assert "legal hold" in output
+    assert list(outside.iterdir()) == []
 
 
 def test_a_relative_output_without_a_working_directory_is_no_traceback(

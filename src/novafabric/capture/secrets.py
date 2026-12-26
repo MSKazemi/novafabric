@@ -35,6 +35,7 @@ from novafabric.capture._shell_words import (
     ShellWord,
     read_shell_word,
 )
+from novafabric.capture._structured_redaction import keep_structure
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
@@ -104,7 +105,16 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.15.2: no new rule; `named-secret-value` also reads a value after an arrow, `:=` or `==`
 #        (`:password => "…"`, `token := "…"`), and one in a PHP dump
 #        (`["password"]=> string(15) "…"`, `[password] => …`).
-PACK_VERSION = "0.15.2"
+# 0.15.3: no new rule; `named-secret-value` also reads the rest of a value whose start another
+#        rule took (`password=<hex>-<rest>`), and `bearer-token` the parts after a `:`
+#        (`Bearer <id>:<secret>`).
+# 0.15.4: `password-field`, the value under a quoted key that ends in `password`, `passwd`
+#        or `passphrase`, in JSON text and in a structure. `named-secret-value` also reads a
+#        value joined to its name by `_` when it starts with 16 hex digits or more and goes on
+#        after `-` or `:` (`password_<hex>-<secret>`), as a flattened key name is written.
+#        `aws-secret-access-key` reads the value of a pair that names it:
+#        `{"name": "AWS_SECRET_ACCESS_KEY", "value": …}`.
+PACK_VERSION = "0.15.4"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -173,6 +183,12 @@ _GAP_CHAR = r"[\s\\\"'`:=,\-|>*]"
 #: quotes this way.
 _GAP_UNICODE = r"\\u00(?:0[9aAdD]|2[27]|3[dDeE])"
 _AWS_NAME = r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
+#: The word of a `value` field after a field that holds the key name: `"name": …, "value": …`
+#: (JSON) and `name: …` / `value: …` (YAML). The colon must follow, so that no value that
+#: starts with the word is taken for it.
+_GAP_VALUE_KEY = (
+    r"(?:(?<=[\s\"'{,])|(?<=\\[nrt]))[vV]alue(?=(?:\\*+[\"'])?[ \t]{0,4}+:)"
+)
 # A look-ahead first, as in :func:`_guarded`: every name starts with one of the two.
 _AWS_SECRET = (
     r"(?=(?i:[as]))" + _AWS_NAME
@@ -183,7 +199,7 @@ _AWS_SECRET = (
     # characters follow it.
     + r"(?!-++[A-Za-z0-9/+])"
     + r"(?:\\[nrtf](?![A-Za-z0-9/+]{39}(?![A-Za-z0-9/+=]))"
-    + rf"|{_GAP_UNICODE}|{_GAP_CHAR}){{1,{_GAP_MAX}}}+"
+    + rf"|{_GAP_UNICODE}|{_GAP_CHAR}|{_GAP_VALUE_KEY}){{1,{_GAP_MAX}}}+"
     r"([A-Za-z0-9/+]{40})"
 )
 # A name followed by more than ``_GAP_MAX`` characters that could only be the gap
@@ -526,6 +542,13 @@ _SECRET_NAME = (
     r"(?i:pass(?:word|wd|phrase)|(?<!existing)secret(?:[_-]?key)?|(?:api|access)[_ -]?key"
     rf"|(?=t){_NOT_PAGING}token)"
 )
+#: `password_<hex>-<secret>`: an underscore joins the words of one identifier, so it is a
+#: separator only before a long hex run with more behind it. Without the rest, the run is
+#: masked by its shape or left as an id. The run may already be another rule's marker.
+_JOINED_VALUE = (
+    r"(?:[0-9a-fA-F]{16,128}+|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])"
+    rf"[\-:](?={_NAMED_CHAR}{{0,64}}?[A-Za-z0-9]{{4}})"
+)
 #: Lower-case words joined by `_` or `.` and without quotes are code (`x = some_name.attr`).
 _NOT_CODE = rf"(?![a-z0-9]{{0,64}}[_.][a-z0-9_.]{{0,128}}+(?!{_NAMED_CHAR}))"
 _NO_SECRET = (
@@ -544,7 +567,8 @@ _NAMED_HEAD = (
     # read: a stored line has one level more than the string whose digest is taken.
     r"(?:[ \t]{0,4}[:=][ \t]{0,4}\\*+[\"']"
     r"|=|:[ \t]{0,4}"
-    rf"|[ \t]{{1,4}}=[ \t]{{0,4}}{_NOT_CODE})"
+    rf"|[ \t]{{1,4}}=[ \t]{{0,4}}{_NOT_CODE}"
+    rf"|_(?={_JOINED_VALUE}))"
     + _NO_SECRET
 )
 _VALUE_START = (
@@ -584,6 +608,52 @@ _ARROW_NAMED_VALUE = (
     rf"(?:{_NAMED_HEAD}|{_ARROW_NAMED_HEAD})(?:\[REDACTED:|{_VALUE_START}))"
 )
 
+#: The name of another secret and its separator: where the rest of a value, and a further
+#: part of a token, stops, so that the value after that name keeps a name.
+_NEXT_NAME = _SECRET_NAME + r"""(?:\\*+["'])?[ \t]{0,4}[:=]"""
+#: What is left of a value when another rule took only its start. Four letters or digits in
+#: a row, so that punctuation and an ending such as ``-v2`` stay. So does what starts with ``@``:
+#: after a token that is the host of a URL (``x-access-token:<token>@host/repo``).
+_VALUE_REST = (
+    rf"(?!@)(?={_NAMED_CHAR}{{0,64}}?[A-Za-z0-9]{{4}})"
+    rf"((?:(?!{_NEXT_NAME}){_NAMED_CHAR})++)"
+)
+_VALUE_REST_RE = re.compile(_VALUE_REST)
+#: The same in a text where the start has already been replaced by its marker. One marker
+#: then stands for the whole value, as :func:`_mask_marked_values` writes it in a structure:
+#: a digest over the structure has to agree with the stored line.
+_MARKED_REST_RE = re.compile(
+    rf"{_NAME_START}(?:{_NAMED_HEAD}|{_ARROW_NAMED_HEAD})"
+    r"((?:\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])++" + _VALUE_REST + ")"
+)
+
+# `password-field`: the value under a quoted key, as JSON and a Python dictionary write it. A
+# structure redacted string by string reads the same key (:func:`_mask_password_field`), so a
+# digest over the structure agrees with the stored line. Only words for a password: under
+# `token`, `secret` or `api_key` a document often holds something else.
+_PASSWORD_WORD = r"(?i:pass(?:word|wd|phrase))"
+_PASSWORD_KEY_RE = re.compile(_PASSWORD_WORD + r"\Z")
+_MARKERS = r"(?:\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])++"
+# No quote, backslash or space, so the value ends where its string does and none is cut. The
+# same length and mix as a value after a name, or the rest of one that another rule started.
+_FIELD_CHAR = r"[^\"'\\\s]"
+_FIELD_VALUE = (
+    rf"(?!{_MARKERS}(?:\\*+[\"']|\Z))"  # masked already
+    + _NO_SECRET
+    # A percent-encoded URL, or a query that holds one: its own rules read it.
+    + rf"(?!{_FIELD_CHAR}{{0,64}}?%(?:25)*+3[Aa]%(?:25)*+2[Ff])"
+    + rf"(?:(?={_MARKERS})|(?={_FIELD_CHAR}{{0,64}}?[0-9])(?={_FIELD_CHAR}{{0,64}}?[A-Za-z]))"
+    + rf"{_FIELD_CHAR}{{8,}}+"
+)
+_PASSWORD_VALUE_RE = re.compile(_FIELD_VALUE)
+# The closing quote is written as the opening one is, and the object or list goes on.
+_PASSWORD_FIELD = (
+    r"(?=[pP])" + _PASSWORD_WORD
+    + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
+    + rf"({_FIELD_VALUE})"
+    + r"(?=\1\2(?:\s|\\++[rnt]){0,64}+[,}\]])"
+)
+
 # An opaque bearer token has no shape of its own. After an `Authorization` name any run
 # of 8 is one; anywhere else it needs 16 characters and a digit, which prose such as
 # "bearer authentication" has not. A word that names a value (`Bearer x2_password="…"`) is
@@ -596,7 +666,9 @@ _BEARER = (
     r"(?=" + _TOKEN68 + r"{16})(?=[A-Za-z._~+/\-]{0,256}+[0-9]))"
     # Words of a name, not an opaque token that runs into one: letters, then a few digits.
     r"(?!(?:[A-Za-z]{0,20}+[0-9]{0,4}+[_.\-]){0,6}[A-Za-z]{0,20}?[0-9]{0,4}" + _NAMED_VALUE + ")"
-    r"(" + _TOKEN68 + r"{8,}+={0,2})"
+    # Also the parts after a `:`, as in `<key id>:<secret>`.
+    r"(" + _TOKEN68 + r"{8,}+={0,2}"
+    r"(?::(?![A-Za-z0-9_.\-]{0,64}?" + _NEXT_NAME + r")" + _TOKEN68 + r"{4,}+={0,2})*+)"
 )
 
 _RULES: list[dict[str, Any]] = [
@@ -766,6 +838,9 @@ _RULES: list[dict[str, Any]] = [
      )},
     {"id": "encoded-url-password", "severity": "high", "secret_group": 2,
      "pattern": re.compile(_ENCODED_URL_PASSWORD)},
+    # After the rules that know a value, so that a known key keeps its own name.
+    {"id": "password-field", "severity": "medium", "secret_group": 3,
+     "pattern": re.compile(_PASSWORD_FIELD)},
     # Last: it reads a name only, so any rule that knows the value names it better.
     {"id": "named-secret-value", "severity": "medium",
      "secret_group": 1, "yields": True,
@@ -795,10 +870,11 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     "together-prefixed-key": (0, 13, 0),
     "named-secret-value": (0, 14, 0),
     **dict.fromkeys(("encoded-url-credential", "encoded-url-password"), (0, 15, 0)),
+    "password-field": (0, 15, 4),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 15, 2)
+_LAST_CHANGED_RULE = (0, 15, 4)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:
@@ -887,7 +963,8 @@ _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # model-calls.jsonl references by hash). They still apply to text artifacts, where
 # a false positive only masks a string. The fourth knows a name, not a key.
 _BINARY_EXCLUDED_RULES = frozenset(
-    {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value"}
+    {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
+     "password-field"}
 )
 # The rules allowed to DROP a file: on binary content, and on a file *name*. A path
 # like `outputs/media/<64-hex>` must never be dropped by the bare-hex Together rule.
@@ -929,7 +1006,7 @@ def _sha256(data: bytes) -> str:
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
-     "named-secret-value", "encoded-url-credential", "encoded-url-password"}
+     "named-secret-value", "password-field", "encoded-url-credential", "encoded-url-password"}
 )
 
 
@@ -1021,6 +1098,38 @@ def _fold_target(
 _PATH_FIELDS: frozenset[str] = frozenset({"ref", "target_ref"})
 
 
+_AWS_NAME_AT_END = re.compile(_AWS_NAME + r"\Z")
+
+
+def _naming(key: Any, previous: tuple[Any, Any] | None) -> str | None:
+    """What names the value under *key*: the key, or for a ``value`` field the AWS secret
+    key name that the field before it holds (``{"name": …, "value": …}``), as the rule
+    reads the stored line.
+    """
+    if not isinstance(key, str):
+        return None
+    if key in ("value", "Value") and previous is not None and previous[0] in ("name", "Name"):
+        held = previous[1]
+        if isinstance(held, str) and _AWS_NAME_AT_END.search(held):
+            return held
+    return key
+
+
+def _mask_password_field(
+    key: Any, value: Any, strategy_for: Callable[[str], str],
+    without: frozenset[str] = frozenset(),
+) -> Any:
+    """*value*, already redacted on its own, as ``password-field`` leaves it under *key*."""
+    rule_id = "password-field"
+    if (
+        rule_id in without
+        or not (isinstance(key, str) and isinstance(value, str) and _PASSWORD_KEY_RE.search(key))
+        or not _PASSWORD_VALUE_RE.fullmatch(value)
+    ):
+        return value
+    return _replacement(rule_id, strategy_for(rule_id), value)
+
+
 def _redact_strings(
     value: Any, *, anchored_only: bool = False, name: str | None = None,
     without: frozenset[str] = frozenset(),
@@ -1043,14 +1152,20 @@ def _redact_strings(
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         changed = 0
+        before: tuple[Any, Any] | None = None
         for k, v in value.items():
             new_k, ck = _redact_strings(k, without=without)
             new_v, cv = _redact_strings(
                 v,
                 anchored_only=anchored_only or k in _PATH_FIELDS,
-                name=k if isinstance(k, str) else None,
+                name=_naming(k, before),
                 without=without,
             )
+            before = (k, v)
+            if not (anchored_only or k in _PATH_FIELDS):
+                masked = _mask_password_field(k, new_v, lambda _id: "mask", without)
+                cv = int(masked != v)
+                new_v = masked
             # Two keys can mask to the same string: number them, never overwrite.
             base, n = new_k, 2
             while new_k in out:
@@ -1478,6 +1593,13 @@ def _left_by_others(
         at, end = m.span(1)
         before = bisect.bisect_right(starts, at)
         if before and reach[before - 1] > at:
+            # The start of the value is another's; what follows it is still part of it.
+            taken = reach[before - 1]
+            following = bisect.bisect_left(starts, taken)
+            limit = min(end, starts[following]) if following < len(starts) else end
+            rest = _VALUE_REST_RE.match(m.string, taken, limit) if taken < limit else None
+            if rest is not None:
+                yield rest
             continue
         if before < len(starts) and starts[before] < end:
             cut = pattern.match(m.string, m.start(), starts[before])
@@ -1551,7 +1673,10 @@ def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:
             + whole[m.end(group) - base :]
         )
 
-    return str(rule["pattern"].sub(_repl, text))
+    text = str(rule["pattern"].sub(_repl, text))
+    if rule.get("yields") and "[REDACTED:" in text:
+        text = _MARKED_REST_RE.sub(_repl, text)
+    return text
 
 
 def _redact_named(
@@ -2380,7 +2505,17 @@ def redact_record_line(line: str) -> str:
     For a writer whose capsule nothing scans afterwards (the standalone proxies).
     """
     originals: dict[str, str] = {}
-    return _unshield(redact_secrets_in_text(_shield_line(line, originals)), originals)
+    redacted = redact_structured_text("record.jsonl", _shield_line(line, originals))
+    return _unshield(redacted, originals)
+
+
+def redact_structured_text(name: str, text: str) -> str:
+    """:func:`redact_secrets_in_text` for the text of the YAML or JSON file *name*.
+
+    Where it takes only quotes, a masked value stays a string and the file still parses
+    (:func:`keep_structure`); otherwise the text redaction stands.
+    """
+    return keep_structure(name, text, redact_secrets_in_text(text))
 
 
 def redact_secrets_in_text(text: str, strategy: str = "mask") -> str:
@@ -2984,7 +3119,7 @@ class SecretScannerV0:
         # No finding means no rule matched, so redacting would scan it all again
         # to replace nothing.
         if findings:
-            content = self._redact_text(content)
+            content = keep_structure(ref, content, self._redact_text(content))
         redacted = _unshield(content, signatures).encode("utf-8")
         removed = 0
         if redacted != original:
@@ -3263,7 +3398,13 @@ class SecretScannerV0:
                     value = _redact_named(name, value, self._strategy_for)
                 return self._redact_text(value)
             if isinstance(value, dict):
-                return {_walk(k): _walk(v, k) for k, v in value.items()}
+                pairs = list(value.items())
+                return {
+                    _walk(k): _mask_password_field(
+                        k, _walk(v, _naming(k, pairs[i - 1] if i else None)), self._strategy_for
+                    )
+                    for i, (k, v) in enumerate(pairs)
+                }
             if isinstance(value, list):
                 return [_walk(v, value[i - 1] if i else None) for i, v in enumerate(value)]
             return value

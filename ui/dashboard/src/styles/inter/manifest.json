@@ -1,0 +1,41 @@
+{
+  "package": "@fontsource-variable/inter",
+  "version": "5.3.0",
+  "files": {
+    "inter-cyrillic-ext-wght400-700-normal.woff2": {
+      "source": "inter-cyrillic-ext-wght-normal.woff2",
+      "sourceSha256": "ca157063339ac4ad418f214f3abfed119b0798ab4d377386ce5c9e5a7a435ebd",
+      "sha256": "c335d37a2e465cc17e13f5510c57ccd85fb75dfca17cc308240b621cf8bdf0f6"
+    },
+    "inter-cyrillic-wght400-700-normal.woff2": {
+      "source": "inter-cyrillic-wght-normal.woff2",
+      "sourceSha256": "71d5ee93cc1e9f1d520a3a8b66456de18c7879d8df09d57fcd2eaff75fef0075",
+      "sha256": "dec85ab1dbb7309c2e545001ef328e5fda37f6e1486acc6ae4e65f4c444cd3af"
+    },
+    "inter-greek-ext-wght400-700-normal.woff2": {
+      "source": "inter-greek-ext-wght-normal.woff2",
+      "sourceSha256": "6e9e020a25f9b56d418f2c085b1d3c09725a4da23fe693a5b463064606732190",
+      "sha256": "15672f4848bb52414bb1c31fbb8f5139a19874965aeb0c50449ff9dc97b16120"
+    },
+    "inter-greek-wght400-700-normal.woff2": {
+      "source": "inter-greek-wght-normal.woff2",
+      "sourceSha256": "1be3448e292fbf05ffe176fe1e43f135013d50b1e7d324ad1a558f623d3bb6f6",
+      "sha256": "c6c85f94051ac1acc51adbc29b1f4af434d63fb2dd71e16d6de5ad3c136caef6"
+    },
+    "inter-vietnamese-wght400-700-normal.woff2": {
+      "source": "inter-vietnamese-wght-normal.woff2",
+      "sourceSha256": "5c66f9e07e90c6d4ac4922cc68d60de26c17b1858e677fb5e603fce3952b3ff2",
+      "sha256": "0e955ec1d8a92ba64e9f6a5559a915fcf84b40179bacd882e66c043a4fb2f545"
+    },
+    "inter-latin-ext-wght400-700-normal.woff2": {
+      "source": "inter-latin-ext-wght-normal.woff2",
+      "sourceSha256": "34b9c504cab7a73e37b746343a449132e56cf7b5481af2cb81dc74dcff25c956",
+      "sha256": "b3bc4e9c660f228f59098a0794b117b2e251c02f08861b8a161842576df0b5a4"
+    },
+    "inter-latin-wght400-700-normal.woff2": {
+      "source": "inter-latin-wght-normal.woff2",
+      "sourceSha256": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
+      "sha256": "c8d9cbc6b869375fc91c4e04ceced18c69853c1d1eb2a721702728cdb32e0865"
+    }
+  }
+}

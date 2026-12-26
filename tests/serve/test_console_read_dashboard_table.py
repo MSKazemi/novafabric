@@ -32,12 +32,18 @@ def _dashboard_table() -> dict[str, dict[str, Any]]:
     return data
 
 
+#: Parameters the console's form has no field for: the API takes them.
+API_ONLY = {"nova eval card verify": {"trusted_key"}, "nova memory trace": {"also"}}
+
+
 def _server_table() -> dict[str, dict[str, Any]]:
     """The same facts from the server: command -> its slug and parameter names."""
     return {
         operation.command: {
             "slug": operation.slug,
-            "params": sorted(operation.params.model_fields),
+            "params": sorted(
+                set(operation.params.model_fields) - API_ONLY.get(operation.command, set())
+            ),
         }
         for operation in OPERATIONS.values()
     }
@@ -79,6 +85,12 @@ def test_the_server_registry_is_not_empty() -> None:
     assert len(_dashboard_table()) >= 12
 
 
+def test_each_api_only_parameter_is_one_of_its_operation() -> None:
+    taken = {op.command: set(op.params.model_fields) for op in OPERATIONS.values()}
+    for command, params in API_ONLY.items():
+        assert params <= taken[command], command
+
+
 def test_an_operation_on_the_server_only_is_reported() -> None:
     server = _server_table()
     dashboard = dict(_dashboard_table())
@@ -113,8 +125,8 @@ def test_another_slug_or_parameter_name_is_reported() -> None:
     assert "parameters ['model'] in the dashboard, ['at', 'model_id'] on the server" in found[1]
 
 
-#: Commands that print that JSON with no switch: their ``--json`` names a file.
-PRINTS_JSON = {"nova trend"}
+#: Commands that print that JSON with no switch.
+PRINTS_JSON = {"nova trend", "nova eval card show", "nova eval score config get"}
 
 
 def test_each_entry_names_the_switch_that_makes_the_terminal_print_the_same() -> None:

@@ -119,7 +119,7 @@ describe('diagnoseContract', () => {
 
   it('a server started with --console-read is not a newer one', () => {
     const reads = ALL.filter((c) => c.startsWith('console_read_'));
-    expect(reads).toHaveLength(33);
+    expect(reads).toHaveLength(59);
     const d = diagnoseContract(ok({ capabilities: [...ALWAYS, ...reads] }));
     expect(d.unknownToDashboard).toEqual([]);
     expect(d.status).toBe('compatible');
@@ -146,7 +146,7 @@ describe('diagnoseContract', () => {
     expect(d.status).toBe('server-older');
     expect(d.missing).toEqual([]);
     expect(d.unreported).toEqual(ALL.filter((c) => CAPABILITY_SINCE[c] === '1.9'));
-    expect(d.unreported).toHaveLength(39);
+    expect(d.unreported).toHaveLength(65);
     // A name its contract does know is still missing.
     const less = diagnoseContract(ok({ ...old, capabilities: named.filter((c) => c !== 'holds') }));
     expect(less.missing).toEqual(['holds']);

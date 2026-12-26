@@ -14,11 +14,20 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 from novafabric.jobs.models import Job, JobState
 from novafabric.jobs.store import JobStoreError, _row_to_job
+from novafabric.registry.read_only import RowLimit, stored_rows
 
-__all__ = ["MAX_LIST_LIMIT", "JobsDbUnreadable", "read_job", "read_jobs"]
+__all__ = [
+    "MAX_LIST_LIMIT",
+    "JobsDbUnreadable",
+    "job_record",
+    "jobs_record",
+    "read_job",
+    "read_jobs",
+]
 
 #: The cap :meth:`JobStore.list_jobs` applies too.
 MAX_LIST_LIMIT = 1000
@@ -39,10 +48,35 @@ def _connect_ro(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _rows(db_path: Path, sql: str, params: tuple[object, ...]) -> list[Job]:
-    conn = _connect_ro(db_path)
+def job_record(job: Job) -> dict[str, Any]:
+    """One job as ``--json`` writes it."""
+    return job.model_dump(mode="json")
+
+
+def jobs_record(
+    db_path: Path, jobs: list[Job], *, truncated: bool = False, present: bool = True
+) -> dict[str, Any]:
+    """What ``nova jobs list --json`` prints; *present* is whether the database is there."""
+    return {
+        "store": "present" if present else "absent",
+        "path": str(db_path),
+        "count": len(jobs),
+        "truncated": truncated,
+        "jobs": [job_record(j) for j in jobs],
+    }
+
+
+def _rows(
+    db_path: Path,
+    which: str,
+    params: tuple[object, ...],
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
+) -> list[Job]:
+    own = conn is None
+    conn = _connect_ro(db_path) if conn is None else conn
     try:
-        return [_row_to_job(row) for row in conn.execute(sql, params).fetchall()]
+        return [_row_to_job(row) for row in stored_rows(conn, "jobs", which, params, limit)]
     except sqlite3.Error as exc:
         raise JobsDbUnreadable(
             f"cannot read the jobs in {db_path}: {type(exc).__name__}: {exc}"
@@ -54,7 +88,8 @@ def _rows(db_path: Path, sql: str, params: tuple[object, ...]) -> list[Job]:
             f"cannot read the jobs in {db_path}: a row does not parse ({type(exc).__name__})"
         ) from None
     finally:
-        conn.close()
+        if own:
+            conn.close()
 
 
 def read_jobs(
@@ -64,8 +99,13 @@ def read_jobs(
     kind: str | None = None,
     tenant_id: str | None = None,
     limit: int = 100,
+    conn: sqlite3.Connection | None = None,
+    row_limit: RowLimit | None = None,
 ) -> tuple[list[Job], bool]:
     """Jobs newest first, and whether more matched than *limit*.
+
+    *conn* is read in place of *db_path*, which then only names it in an error. *row_limit*
+    replaces *limit* and also bounds the bytes that are read.
 
     Raises:
         ValueError: *limit* is outside ``1..MAX_LIST_LIMIT``.
@@ -81,20 +121,27 @@ def read_jobs(
         if value is not None:
             clauses.append(f"{column} = ?")
             params.append(value)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    newest = "ORDER BY created_at DESC, job_id DESC"
+    if row_limit is not None:
+        jobs = _rows(db_path, f"{where}{newest}", tuple(params), conn, row_limit)
+        return jobs, row_limit.cut
     jobs = _rows(
         db_path,
-        f"SELECT * FROM jobs{where} ORDER BY created_at DESC, job_id DESC LIMIT ?",  # noqa: S608
+        f"{where}{newest} LIMIT ?",
         (*params, limit + 1),  # one extra row says whether the list is complete
+        conn,
     )
     return jobs[:limit], len(jobs) > limit
 
 
-def read_job(db_path: Path, job_id: str) -> Job | None:
+def read_job(
+    db_path: Path, job_id: str, *, conn: sqlite3.Connection | None = None
+) -> Job | None:
     """One job by id, or ``None`` when the store has no such job.
 
     Raises:
         JobsDbUnreadable: as for :func:`read_jobs`.
     """
-    found = _rows(db_path, "SELECT * FROM jobs WHERE job_id = ?", (job_id,))
+    found = _rows(db_path, "WHERE job_id = ?", (job_id,), conn)
     return found[0] if found else None

@@ -4,6 +4,7 @@ import react from '@astrojs/react';
 import sitemap from '@astrojs/sitemap';
 import tailwindcss from '@tailwindcss/vite';
 import { ajvStandalone } from './scripts/ajv-standalone.mjs';
+import { commandParity } from './scripts/command-parity.mjs';
 import { frontendDigest } from './scripts/frontend-digest.mjs';
 
 // The novafabric release this dashboard is built from (pyproject.toml `version`),
@@ -38,7 +39,18 @@ export default defineConfig({
     sitemap({ filter: (page) => !page.endsWith('/dashboard/') }),
   ],
   vite: {
-    plugins: [tailwindcss(), ajvStandalone()],
+    plugins: [tailwindcss(), ajvStandalone(), commandParity()],
+    build: {
+      rolldownOptions: {
+        output: {
+          // The shared components and icons in one chunk: a chunk for each cost about
+          // 18 KB of the total bundle budget, most of it compression lost to small files.
+          codeSplitting: {
+            groups: [{ name: 'ui', test: /[\\/]node_modules[\\/]lucide-react[\\/]|[\\/]src[\\/]components[\\/]ui[\\/]/ }],
+          },
+        },
+      },
+    },
     define: {
       __NOVA_BUILD_VERSION__: JSON.stringify(novafabricVersion()),
       __NOVA_BUILD_DIGEST__: JSON.stringify(buildDigest()),

@@ -26,8 +26,9 @@ for ``verify --strict``, where the caller asked for a gate. ``2`` is a usage err
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 import yaml
@@ -37,6 +38,9 @@ from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.capture.ui import KEYSTROKE_RESIDUAL_RISK
 from novafabric.cli._markup import safe
+
+if TYPE_CHECKING:
+    from novafabric.capture.ui import UiObservationsFacet
 
 app = typer.Typer(
     name="capture-ui",
@@ -78,6 +82,63 @@ def _capsule_manifest(capsule: Path) -> dict[str, Any]:
     return data
 
 
+def ui_show_record(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """What ``nova capture-ui show --json`` prints for a capsule's *manifest*."""
+    from novafabric.capture.ui import (
+        UiFacetError,
+        actions_from_capsule,
+        observations_from_capsule,
+    )
+
+    # A facet that is present but malformed is reported, never shown as absent; the
+    # other facet is still shown.
+    errors: list[str] = []
+    record: dict[str, Any] = {}
+    for key, read in (
+        ("ui_actions", actions_from_capsule),
+        ("ui_observations", observations_from_capsule),
+    ):
+        try:
+            facet = read(manifest)
+        except UiFacetError as exc:
+            errors.append(str(exc))
+            facet = None
+        record[key] = facet.model_dump(mode="json", exclude_none=True) if facet else None
+    record["honesty"] = HONESTY_LINE
+    if errors:
+        record["errors"] = errors
+    return record
+
+
+def ui_verify_record(
+    facet: UiObservationsFacet | None,
+    capsule_dir: Path,
+    *,
+    check: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """What ``nova capture-ui verify --json`` prints for the observations of a capsule.
+
+    *check* is called before each observation is resolved and may raise to stop.
+    """
+    if facet is None:
+        return {"ui_observations": None, "unresolved": []}
+    from novafabric.capture.ui import unresolved_observations
+
+    bad = []
+    for observation in facet.observations:
+        if check is not None:
+            check()
+        bad += unresolved_observations(
+            facet.model_copy(update={"observations": [observation]}), capsule_dir
+        )
+    return {
+        "observations": len(facet.observations),
+        "with_stored_bytes": sum(1 for o in facet.observations if o.blob_ref),
+        "unresolved": [o.content_hash for o in bad],
+        "honesty": HONESTY_LINE,
+    }
+
+
 @app.command("show")
 def show(
     capsule: Annotated[Path, typer.Option("--capsule", help="Capsule directory.")],
@@ -98,12 +159,15 @@ def show(
     from novafabric.capture.ui import (
         UiActionsFacet,
         UiFacetError,
-        UiObservationsFacet,
         actions_from_capsule,
         observations_from_capsule,
     )
 
     manifest = _capsule_manifest(capsule)
+    if json_out:
+        print(json.dumps(ui_show_record(manifest), indent=2))
+        raise typer.Exit(0)
+
     # A facet that is present but malformed is reported, never shown as absent; the
     # other facet is still shown.
     errors: list[str] = []
@@ -117,21 +181,6 @@ def show(
         observations = observations_from_capsule(manifest)
     except UiFacetError as exc:
         errors.append(str(exc))
-
-    if json_out:
-        payload: dict[str, Any] = {
-            "ui_actions": actions.model_dump(mode="json", exclude_none=True)
-            if actions
-            else None,
-            "ui_observations": observations.model_dump(mode="json", exclude_none=True)
-            if observations
-            else None,
-            "honesty": HONESTY_LINE,
-        }
-        if errors:
-            payload["errors"] = errors
-        print(json.dumps(payload, indent=2))
-        raise typer.Exit(0)
 
     for error in errors:
         err_console.print(f"[red]✗[/red] {safe(error)}; not shown")
@@ -224,30 +273,18 @@ def verify(
             err_console.print(f"[red]✗ cannot verify:[/red] {safe(exc)}")
         raise typer.Exit(2) from None
 
+    if json_out:
+        record = ui_verify_record(facet, capsule)
+        print(json.dumps(record, indent=2))
+        raise typer.Exit(1 if (strict and record["unresolved"]) else 0)
+
     if facet is None:
-        if json_out:
-            print(json.dumps({"ui_observations": None, "unresolved": []}, indent=2))
-        else:
-            console.print("No ui_observations facet to verify.")
-            console.print(f"[dim]{HONESTY_LINE}[/dim]")
+        console.print("No ui_observations facet to verify.")
+        console.print(f"[dim]{HONESTY_LINE}[/dim]")
         raise typer.Exit(0)
 
     bad = unresolved_observations(facet, capsule)
     stored = [o for o in facet.observations if o.blob_ref]
-
-    if json_out:
-        print(
-            json.dumps(
-                {
-                    "observations": len(facet.observations),
-                    "with_stored_bytes": len(stored),
-                    "unresolved": [o.content_hash for o in bad],
-                    "honesty": HONESTY_LINE,
-                },
-                indent=2,
-            )
-        )
-        raise typer.Exit(1 if (strict and bad) else 0)
 
     console.print(
         f"{len(facet.observations)} observation(s), {len(stored)} with stored bytes, "

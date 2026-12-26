@@ -80,6 +80,7 @@ from novafabric.capture.log_level import (
     from_otel_severity_text,
     severity_rank,
 )
+from novafabric.otel import genai_ingest
 from novafabric.otel.content_gate import (
     ContentDigester,
     NameScan,
@@ -259,6 +260,14 @@ def _protobuf_to_payload(data: bytes) -> dict[str, Any]:
             "OTLP/protobuf logs ingest requires the 'otlp' extra: "
             "pip install 'novafabric[otlp]' (adds opentelemetry-proto, Apache-2.0)."
         ) from exc
+    # An empty log record is two bytes and far more once decoded, so the count is taken
+    # from the wire. The bound of records below is applied to the decoded export.
+    genai_ingest._check_wire_counts(  # noqa: SLF001 — the trace route's counter
+        data,
+        ExportLogsServiceRequest.DESCRIPTOR,
+        genai_ingest.MAX_SPANS,
+        genai_ingest.MAX_ELEMENTS,
+    )
     req = ExportLogsServiceRequest()
     try:
         req.ParseFromString(data)
@@ -653,8 +662,10 @@ def ingest_otlp_logs_body(
             records = parse_otlp_logs_protobuf(body)
         else:
             try:
-                payload = json.loads(body)
-            except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+                payload = genai_ingest.load_otlp_json(body)
+            except OTLPIngestError:
+                raise  # over the bound, not bad JSON
+            except (ValueError, RecursionError) as exc:
                 raise OTLPLogsIngestError(f"invalid JSON body: {exc}") from without_document(exc)
             records = parse_otlp_logs_json(payload)
     except OTLPIngestError as exc:  # the value decoder shared with traces

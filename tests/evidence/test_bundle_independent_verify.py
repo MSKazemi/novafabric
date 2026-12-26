@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _golden_capsule import materialise
 from _sealed_capsule import seal_home, sealed_capsule
 from cryptography.hazmat.primitives import serialization
 from securesystemslib.dsse import Envelope
@@ -554,9 +556,16 @@ _PASS, _FAIL, _UNKNOWN, _UNTRUSTED = 0, 1, 2, 3
 
 def _follow_the_page(bundle: Path, work: Path, signer: bytes) -> int:
     """Run the page's two scripts as printed; its exit code is the first that is not 0."""
+    return _page_run(bundle, work, signer)[0]
+
+
+def _page_run(bundle: Path, work: Path, signer: bytes, **anchors: str) -> tuple[int, str]:
+    """As :func:`_follow_the_page`, with ``SEAL_CA``/``TSA_CA`` and what the scripts printed."""
+    env = {k: v for k, v in os.environ.items() if k not in ("SEAL_CA", "TSA_CA")} | anchors
+    printed = ""
     page = _PAGE.read_text(encoding="utf-8")
     here = work / "reader"
-    here.mkdir()
+    here.mkdir(parents=True)
     (here / "signer.pub.pem").write_bytes(signer)
     for name, pattern in (("check_layout.py", r"```python\n(.*?)```"),
                           ("check_signatures.sh", r"```bash\n(#!.*?)```")):
@@ -565,10 +574,13 @@ def _follow_the_page(bundle: Path, work: Path, signer: bytes) -> int:
         (here / name).write_text(block[1], encoding="utf-8")
     for argv in ([sys.executable, "-I", "check_layout.py", str(bundle), "checked"],
                  ["bash", "check_signatures.sh", "checked", "signer.pub.pem"]):
-        code = subprocess.run(argv, cwd=here, capture_output=True, check=False).returncode
-        if code:
-            return code
-    return _PASS
+        done = subprocess.run(
+            argv, cwd=here, env=env, capture_output=True, text=True, check=False
+        )
+        printed += done.stdout
+        if done.returncode:
+            return done.returncode, printed
+    return _PASS, printed
 
 
 @pytest.mark.parametrize(("case", "expected"), [
@@ -654,3 +666,319 @@ def test_the_page_commands_accept_a_carried_derived_file(
 ) -> None:
     signer = _read(carrying[0])["signatures/run.cert"]
     assert _follow_the_page(carrying[0], tmp_path, signer) == _PASS
+
+
+# -- golden bundles: written by released wheels (scripts/gen_golden_bundle.sh) --------
+
+_FIXTURES = Path(__file__).parents[1] / "fixtures"
+_GOLDEN = _FIXTURES / "golden-bundle" / "v0.122.0"
+_OLDER = _FIXTURES / "golden-bundle" / "v0.106.0"
+_SEAL_TRUST = _FIXTURES / "golden-capsule" / "v0.109.0-evidence-lab" / "trust"
+
+
+def _golden(out: Path, fixture: Path = _GOLDEN, **anchors: str) -> tuple[int, str]:
+    signer = (fixture / "signer.pub").read_bytes()
+    return _page_run(fixture / "bundle.zip", out, signer, **anchors)
+
+
+@pytest.mark.parametrize("fixture", [_GOLDEN, _OLDER], ids=lambda p: p.name)
+def test_a_golden_bundle_is_the_released_bytes(fixture: Path) -> None:
+    """A golden bundle is never rewritten to make a test pass."""
+    record = json.loads((fixture / "MANIFEST.json").read_text(encoding="utf-8"))
+    assert record["novafabric_version"] == fixture.name.removeprefix("v")
+    assert record["bundle_sha256"] == _sha256((fixture / "bundle.zip").read_bytes())
+
+
+def test_the_golden_bundle_passes_and_names_what_was_not_checked(tmp_path: Path) -> None:
+    code, printed = _golden(tmp_path)
+    assert code == _PASS
+    assert "NOT CHECKED: who holds its key (set SEAL_CA)" in printed
+    assert "NOT CHECKED: the timestamp token over run.intoto.json (set TSA_CA)" in printed
+    for unchecked in ("capsule.yaml against the sealed manifest", "log proof", "custody events"):
+        assert unchecked in printed
+    # The page shows exactly what a pass prints.
+    page = _PAGE.read_text(encoding="utf-8")
+    for line in printed.splitlines():
+        assert line in page, line
+
+
+def test_the_golden_bundle_passes_with_both_outside_certificates(tmp_path: Path) -> None:
+    code, printed = _golden(
+        tmp_path,
+        SEAL_CA=str(_SEAL_TRUST / "local-seal-ca.crt"),
+        TSA_CA=str(_GOLDEN / "tsa-ca.cer"),
+    )
+    assert code == _PASS
+    assert "certificate issued under SEAL_CA" in printed
+    assert "timestamp over run.intoto.json: OK under TSA_CA" in printed
+
+
+@pytest.mark.parametrize(("name", "ca", "code", "says"), [
+    ("SEAL_CA", _SEAL_TRUST / "other-local-ca.crt", _UNTRUSTED, "does not verify under SEAL_CA"),
+    ("TSA_CA", _SEAL_TRUST / "local-seal-ca.crt", _FAIL, "does not verify under TSA_CA"),
+])
+def test_the_golden_bundle_is_refused_under_a_wrong_certificate(
+    name: str, ca: Path, code: int, says: str, tmp_path: Path
+) -> None:
+    got, printed = _golden(tmp_path, **{name: str(ca)})
+    assert (got, says in printed) == (code, True)
+
+
+def test_a_golden_bundle_of_an_older_release_is_not_passed(tmp_path: Path) -> None:
+    code, printed = _golden(tmp_path, _OLDER)
+    assert (code, "older bundle" in printed) == (_UNKNOWN, True)
+
+
+def test_no_file_of_the_golden_bundle_can_be_changed_or_removed(tmp_path: Path) -> None:
+    files = _read(_GOLDEN / "bundle.zip")
+    signer = (_GOLDEN / "signer.pub").read_bytes()
+    passed = []
+    for index, name in enumerate(files):
+        changed = dict(files)
+        changed[name] = files[name][:-1] + bytes([files[name][-1] ^ 1]) if files[name] else b"x"
+        removed = {n: b for n, b in files.items() if n != name}
+        for kind, altered in (("changed", changed), ("removed", removed)):
+            work = tmp_path / f"{index}-{kind}"
+            work.mkdir()
+            bad = _write(work / "bad.zip", altered)
+            if _follow_the_page(bad, work, signer) == _PASS:
+                passed.append(f"{kind} {name}")
+    assert passed == []
+
+
+@pytest.mark.parametrize("name", ["SEAL_CA", "TSA_CA"])
+def test_a_certificate_with_nothing_to_check_is_not_a_pass(
+    name: str, produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    """The unsealed, untimestamped bundle: what was asked for cannot be answered."""
+    signer = _read(produced[0])["signatures/run.cert"]
+    code, _ = _page_run(
+        produced[0], tmp_path, signer, **{name: str(_GOLDEN / "tsa-ca.cer")}
+    )
+    assert code == _UNKNOWN
+
+
+# -- what only the holder of the signer's key could alter -----------------------------
+
+
+def _build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alter: Callable[[Path], None],
+    *, custody: bool = False,
+) -> tuple[Path, Any]:
+    """A bundle of a released, sealed capsule that *alter* changed first, signed by a fresh key.
+
+    The export's own seal checks are switched off: this is a signer who exports what
+    ``nova`` would refuse.
+    """
+    from novafabric.compliance.export import _seal_guard
+    from novafabric.evidence.bundle import EvidenceBundleBuilder
+    from novafabric.evidence.signing import LocalSigner, generate_keypair
+    from novafabric.trust.novaseal import capsule_verify
+
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    capsule = materialise(_SEAL_TRUST.parent, tmp_path / "golden") / "corrected"
+    alter(capsule)
+    sealed = (capsule / ".seal").is_dir()
+    monkeypatch.setattr(_seal_guard, "seal_is_valid_or_refuse", lambda *a, **k: sealed)
+    monkeypatch.setattr(_seal_guard, "files_outside_seal", lambda *a, **k: ())
+    monkeypatch.setattr(capsule_verify, "redaction_proof_not_covered", lambda *a, **k: False)
+    private, _ = generate_keypair(tmp_path / "keys")
+    signer = LocalSigner(private)
+    out = tmp_path / "bundle.zip"
+    EvidenceBundleBuilder(capsule, signer, out, with_custody=custody).build()
+    return out, signer
+
+
+def _openssl_sign(work: Path, key: str, message: bytes, *digest: str) -> bytes:
+    (work / "to-sign").write_bytes(message)
+    argv = (("dgst", "-sha256", "-sign", key, "-out", "made.sig", "to-sign") if digest else
+            ("pkeyutl", "-sign", "-inkey", key, "-rawin", "-in", "to-sign", "-out", "made.sig"))
+    _run("openssl", *argv, cwd=work)
+    return (work / "made.sig").read_bytes()
+
+
+def _edit_envelope(capsule: Path, **entry: str) -> None:
+    path = capsule / ".seal" / "manifest.dsse"
+    envelope = json.loads(path.read_bytes())
+    envelope["signatures"][0].update(entry)
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+
+
+def _break_seal_signature(capsule: Path) -> None:
+    envelope = json.loads((capsule / ".seal" / "manifest.dsse").read_bytes())
+    sig = base64.b64decode(envelope["signatures"][0]["sig"])
+    _edit_envelope(capsule, sig=base64.b64encode(sig[:-1] + bytes([sig[-1] ^ 1])).decode())
+
+
+def _change_sealed_file(capsule: Path) -> None:
+    with (capsule / "trace.jsonl").open("ab") as handle:
+        handle.write(b"\n")
+
+
+def _change_unsealed_scan_record(capsule: Path) -> None:
+    shutil.rmtree(capsule / ".seal")
+    path = capsule / "redaction-proof.json"
+    proof = json.loads(path.read_bytes())
+    proof["added_later"] = True
+    path.write_text(json.dumps(proof), encoding="utf-8")
+
+
+@pytest.mark.parametrize(("alter", "says"), [
+    (_change_sealed_file, "sealed file 'trace.jsonl'"),
+    (_break_seal_signature, "signature of the capsule's seal does not verify"),
+    (lambda capsule: _edit_envelope(capsule, keyid="0" * 64), "keyid of the seal"),
+], ids=["sealed-file", "seal-signature", "seal-keyid"])
+def test_the_page_checks_the_capsule_behind_the_exporters_signature(
+    alter: Callable[[Path], None], says: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle, signer = _build(tmp_path, monkeypatch, alter)
+    code, printed = _page_run(bundle, tmp_path / "work", signer.public_pem)
+    assert (code, says in printed) == (_FAIL, True), printed
+
+
+def test_the_page_reports_a_scan_record_that_disagrees_with_its_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note, not a failure: earlier versions of ``nova migrate`` left the old hash."""
+    bundle, signer = _build(tmp_path, monkeypatch, _change_unsealed_scan_record)
+    code, printed = _page_run(bundle, tmp_path / "work", signer.public_pem)
+    assert code == _PASS, printed
+    assert "NOTE: redaction-proof.json does not match its own chain_hash" in printed
+    assert "NOTE: the capsule carries no seal" in printed
+
+
+@pytest.mark.parametrize(("kind", "old_encoding"), [("ed25519", False), ("ec", True)])
+def test_the_page_reads_the_other_seal_forms(
+    kind: str, old_encoding: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An Ed25519 seal, and the pre-v0.103 bytes a seal was signed over."""
+    def reseal(capsule: Path) -> None:
+        algorithm = (("-newkey", "ed25519") if kind == "ed25519" else
+                     ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"))
+        _run("openssl", "req", "-x509", *algorithm, "-nodes", "-days", "2", "-subj",
+             "/CN=test sealer", "-keyout", "sealer.key", "-out", "sealer.crt", cwd=tmp_path)
+        der = _run("openssl", "x509", "-in", "sealer.crt", "-outform", "DER", cwd=tmp_path)
+        envelope = json.loads((capsule / ".seal" / "manifest.dsse").read_bytes())
+        payload = base64.b64decode(envelope["payload"])
+        name = envelope["payloadType"].encode()
+        message = (b"DSSEv1" + len(name).to_bytes(8, "little") + name
+                   + len(payload).to_bytes(8, "little") + payload
+                   if old_encoding else _pae(envelope["payloadType"], payload))
+        sig = _openssl_sign(tmp_path, "sealer.key", message, *(["ec"] if kind == "ec" else []))
+        _edit_envelope(capsule, sig=base64.b64encode(sig).decode(),
+                       cert=base64.b64encode(der).decode(), keyid=_sha256(der))
+        log = capsule / ".seal" / "log-entry.json"
+        entry = json.loads(log.read_bytes())
+        entry["entry"]["keyid"] = _sha256(der)
+        log.write_text(json.dumps(entry), encoding="utf-8")
+
+    bundle, signer = _build(tmp_path, monkeypatch, reseal)
+    code, printed = _page_run(
+        bundle, tmp_path / "work", signer.public_pem, SEAL_CA=str(tmp_path / "sealer.crt")
+    )
+    assert (code, "certificate issued under SEAL_CA" in printed) == (_PASS, True), printed
+
+
+def test_the_page_checks_the_seals_own_timestamp_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token over ``.seal/manifest.dsse``, from a throwaway local authority."""
+    for name in ("ca", "tsa"):
+        _run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN=test {name}",
+             "-keyout", f"{name}.key", "-out", f"{name}.csr", cwd=tmp_path)
+    (tmp_path / "ca.ext").write_text("basicConstraints=critical,CA:TRUE\n")
+    (tmp_path / "tsa.ext").write_text("extendedKeyUsage=critical,timeStamping\n")
+    _run("openssl", "x509", "-req", "-in", "ca.csr", "-signkey", "ca.key", "-days", "2",
+         "-extfile", "ca.ext", "-out", "ca.crt", cwd=tmp_path)
+    _run("openssl", "x509", "-req", "-in", "tsa.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+         "-set_serial", "2", "-days", "2", "-extfile", "tsa.ext", "-out", "tsa.crt", cwd=tmp_path)
+    (tmp_path / "tsa.cnf").write_text(
+        "[tsa]\ndefault_tsa = t\n[t]\nserial = serial\nsigner_cert = tsa.crt\n"
+        "signer_key = tsa.key\nsigner_digest = sha256\ndefault_policy = 1.2.3.4.1\n"
+        "digests = sha256\ness_cert_id_alg = sha256\n")
+    (tmp_path / "serial").write_text("01\n")
+
+    def stamp(capsule: Path) -> None:
+        envelope = str(capsule / ".seal" / "manifest.dsse")
+        _run("openssl", "ts", "-query", "-data", envelope, "-sha256", "-cert",
+             "-out", "seal.tsq", cwd=tmp_path)
+        _run("openssl", "ts", "-reply", "-config", "tsa.cnf", "-queryfile", "seal.tsq",
+             "-out", str(capsule / ".seal" / "manifest.dsse.tsr"), cwd=tmp_path)
+
+    bundle, signer = _build(tmp_path, monkeypatch, stamp)
+    code, printed = _page_run(
+        bundle, tmp_path / "work", signer.public_pem, TSA_CA=str(tmp_path / "ca.crt")
+    )
+    assert (code, "timestamp over manifest.dsse: OK under TSA_CA" in printed) == (_PASS, True)
+
+
+def _sign_again(bundle: Path, signer: Any, edit: Callable[[dict[str, Any]], None]) -> None:
+    """Rewrite *bundle* with a manifest *edit* that the members statement then signs."""
+    from novafabric.evidence.bundle import MEMBERS_STATEMENT_FILES, sign_members_statement
+
+    files = _read(bundle)
+    manifest = json.loads(files.pop("manifest.json"))
+    for member in MEMBERS_STATEMENT_FILES:
+        del files[member]
+    for field_, key in (("artifacts", "path"), ("attestations", "path"),
+                        ("signatures", "envelope_path")):
+        manifest[field_] = [
+            e for e in manifest[field_] if e[key] not in MEMBERS_STATEMENT_FILES
+        ]
+    edit(manifest)
+    files.update(sign_members_statement(
+        manifest,
+        {n: "sha256:" + hashlib.sha256(b).hexdigest() for n, b in files.items()},
+        signer,
+    ))
+    files["manifest.json"] = json.dumps(manifest).encode()
+    _write(bundle, files)
+
+
+def _set(*where: str | int, value: object) -> Callable[[dict[str, Any]], None]:
+    def edit(manifest: dict[str, Any]) -> None:
+        at: Any = manifest
+        for step in where[:-1]:
+            at = at[step]
+        at[where[-1]] = value
+
+    return edit
+
+
+@pytest.mark.parametrize(("edit", "says"), [
+    (_set("artifacts", 0, "size_bytes", value=1), "size of "),
+    (_set("attestations", 0, "sha256", value="sha256:" + "0" * 64), "attestations[] entry"),
+    (_set("attestations", 0, "subject_hashes", value=["0" * 64]), "attestations[] entry"),
+    (_set("schemas", 0, "sha256", value="sha256:" + "0" * 64), "schemas[]"),
+    (_set("manifest_dsse_tsr_sha256", value="sha256:" + "0" * 64), "manifest_dsse_tsr_sha256"),
+], ids=["size", "attestation-digest", "subject-hash", "schema-digest", "token-digest"])
+def test_the_page_checks_every_digest_the_manifest_states(
+    edit: Callable[[dict[str, Any]], None], says: str, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signed, but false: only comparing the stated value with the file finds it."""
+    bundle, signer = _build(tmp_path, monkeypatch, lambda capsule: None)
+    _sign_again(bundle, signer, edit)
+    code, printed = _page_run(bundle, tmp_path / "work", signer.public_pem)
+    assert (code, says in printed) == (_FAIL, True), printed
+
+
+@pytest.mark.parametrize(("forger", "code"), [(None, _PASS), ("broken", _FAIL),
+                                              ("other-key", _UNTRUSTED)])
+def test_the_page_checks_the_custody_signature(
+    forger: str | None, code: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle, signer = _build(tmp_path, monkeypatch, lambda capsule: None, custody=True)
+
+    def edit(manifest: dict[str, Any]) -> None:
+        mark = manifest["self_authentication"]["certification"]["signature"]
+        if forger == "broken":
+            mark["signature_b64"] = base64.b64encode(bytes(64)).decode()
+        elif forger == "other-key":
+            mark["public_key_pem"] = _other_public_key(tmp_path).decode()
+            acquired = manifest["chain_of_custody"]["acquisition"]["hash_at_acquisition"]
+            sig = _openssl_sign(tmp_path, "other.key", acquired.encode())
+            mark["signature_b64"] = base64.b64encode(sig).decode()
+
+    _sign_again(bundle, signer, edit)
+    assert _page_run(bundle, tmp_path / "work", signer.public_pem)[0] == code

@@ -46,8 +46,9 @@ Four decisions from the ADR shape the code, and each is load-bearing:
 override needs a project axis ``serve`` does not have yet (it arrives with
 ADR-0229); the ``rbac_store`` role-to-scope mapping is not consulted here, so a
 row in ``role_assignments`` grants nothing in ``serve``; and OQ-1 (a
-``read``/``read-content`` split), OQ-2 (scope on WebSocket subscriptions) and
-OQ-3 (``/metrics`` as its own scope) are all open.
+``read``/``read-content`` split), OQ-2 (WebSocket subscriptions in this table;
+their routes require ``read`` themselves, see :mod:`novafabric.serve.stream_auth`)
+and OQ-3 (``/metrics`` as its own scope) are all open.
 """
 
 from __future__ import annotations
@@ -195,8 +196,8 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 265 entries at the time of writing: 187 ``read``,
-# 33 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
+# router prefixes included. 291 entries at the time of writing: 212 ``read``,
+# 34 ``admin``, 31 ``operate``, 8 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
 # rule instead of guessing:
@@ -415,6 +416,32 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/console/read/safety-control-show"): Scope.read,
     ("POST", "/api/console/read/safety-signal-list"): Scope.read,
     ("POST", "/api/console/read/safety-tripwire-list"): Scope.read,
+    ("POST", "/api/console/read/annotate-queue-show"): Scope.read,
+    ("POST", "/api/console/read/comment-list"): Scope.read,
+    ("POST", "/api/console/read/eval-score-list"): Scope.read,
+    ("POST", "/api/console/read/experiment-list"): Scope.read,
+    ("POST", "/api/console/read/experiment-show"): Scope.read,
+    ("POST", "/api/console/read/experiment-compare"): Scope.read,
+    ("POST", "/api/console/read/jobs-list"): Scope.read,
+    ("POST", "/api/console/read/jobs-status"): Scope.read,
+    ("POST", "/api/console/read/preservation-reseal-verify"): Scope.read,
+    ("POST", "/api/console/read/preservation-ltv-verify"): Scope.read,
+    ("POST", "/api/console/read/ledger-status"): Scope.read,
+    ("POST", "/api/console/read/pii-status"): Scope.admin,
+    ("POST", "/api/console/read/capture-ui-show"): Scope.read,
+    ("POST", "/api/console/read/capture-ui-verify"): Scope.read,
+    ("POST", "/api/console/read/media-list"): Scope.read,
+    ("POST", "/api/console/read/provenance-show"): Scope.read,
+    ("POST", "/api/console/read/provenance-verify"): Scope.read,
+    ("POST", "/api/console/read/provenance-watermark-show"): Scope.read,
+    ("POST", "/api/console/read/memory-trace"): Scope.read,
+    ("POST", "/api/console/read/aibom-validate"): Scope.read,
+    ("POST", "/api/console/read/eval-card-show"): Scope.read,
+    ("POST", "/api/console/read/eval-card-verify"): Scope.read,
+    ("POST", "/api/console/read/eval-score-config-get"): Scope.read,
+    ("POST", "/api/console/read/eval-score-config-show"): Scope.read,
+    ("POST", "/api/console/read/prompt-list"): Scope.read,
+    ("POST", "/api/console/read/insights"): Scope.read,
     # ADR-0235/0236 Dashboards view: list/show/export the user's own widget
     # files and run a widget's stored, DSL-validated query. Nothing is written.
     # ADR-0232 D4: saved views are the ADR-0130 `nova view` files. Writes change
@@ -788,16 +815,16 @@ def build_authz_dependency(server_token: str) -> Callable[..., Any]:
         # one dependency legal on both kinds of route.
         scope = connection.scope
         if scope.get("type") != "http":
-            # ADR-0228 OQ-2: scope on a long-lived subscription is an open
-            # question — mid-stream revocation has no agreed semantics yet — so
-            # WebSockets keep exactly the guard they had. Each WebSocket route
-            # checks the Host header and the server token inline, before
-            # accept(): `/topology/stream` (create_app, `--topology`) and the
-            # TV-5 router's `/api/tv5/ws` (passed to create_app by `nova serve`
-            # via `extra_routers`); the `/{ws_path:path}` catch-all closes every
-            # other socket with 1011. Standing aside here is the deferral, not an
-            # oversight; tests/serve/test_websocket_routes_require_token.py pins
-            # that every mounted WebSocket route rejects a missing or wrong token.
+            # This table classifies HTTP routes (ADR-0228 OQ-2). Each WebSocket
+            # route checks for itself, before accept(): the Host header, the Origin
+            # of a browser, a token or single-use ticket whose token holds ``read``
+            # or more, and a limit of open streams per token; a socket is closed
+            # once its token or session ends (``serve.stream_auth``). Those routes
+            # are `/topology/stream` (create_app, `--topology`) and the TV-5
+            # router's `/api/tv5/ws` (passed to create_app by `nova serve` via
+            # `extra_routers`); the `/{ws_path:path}` catch-all closes every other
+            # socket with 1011. tests/serve/test_websocket_routes_require_token.py
+            # pins that every mounted WebSocket route rejects a missing or wrong token.
             return
 
         from novafabric._route_params import plain_template

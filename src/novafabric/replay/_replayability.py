@@ -129,10 +129,26 @@ class _GuardFailure:
 
 
 def _command(manifest: dict[str, Any]) -> list[str]:
-    raw = manifest.get("command") or []
+    """``capsule.yaml:command`` as an argv; empty when it is not one
+    (:func:`_command_unusable`)."""
+    raw = manifest.get("command")
     if isinstance(raw, str):
-        return [raw]
-    return [str(part) for part in raw]
+        return [raw] if raw else []
+    if not isinstance(raw, list):
+        return []
+    try:
+        return [str(part) for part in raw]
+    except ValueError:  # an integer too long to print (a YAML hex literal)
+        return []
+
+
+def _command_unusable(manifest: dict[str, Any]) -> bool:
+    """True for a ``command`` that is present and cannot be an argv: a number, a
+    boolean, a mapping, or a list holding an integer too long to print."""
+    raw = manifest.get("command")
+    if raw is None or isinstance(raw, str):
+        return False
+    return not isinstance(raw, list) or (bool(raw) and not _command(manifest))
 
 
 def _facet(manifest: dict[str, Any]) -> Any:
@@ -269,7 +285,8 @@ def _assess(manifest: dict[str, Any]) -> ReexecutionPlan | _GuardFailure | str:
             f"command to re-run{label}"
         )
     if not command:
-        return "this capsule records no command to re-run (capsule.yaml command is empty)"
+        why = "is not a list of arguments" if _command_unusable(manifest) else "is empty"
+        return f"this capsule records no command to re-run (capsule.yaml command {why})"
     if command[0].startswith(PLACEHOLDER_COMMAND_PREFIX):
         return f"this capsule records no command to re-run{label}"
     if any(_REDACTION_MARKER in part for part in command):

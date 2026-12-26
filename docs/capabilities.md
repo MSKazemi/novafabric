@@ -44,10 +44,10 @@ On such a server the Commands tab can run those commands, also the ones marked
 | [Registry & promotion](#registry--promotion) | 35 | 16 | 19 | 0 | 12 |
 | [Compliance & governance](#compliance--governance) | 50 | 40 | 10 | 0 | 0 |
 | [Sector & agent evidence](#sector--agent-evidence) | 32 | 15 | 17 | 0 | 0 |
-| [Data governance & retention](#data-governance--retention) | 30 | 12 | 18 | 0 | 0 |
+| [Data governance & retention](#data-governance--retention) | 30 | 13 | 17 | 0 | 0 |
 | [Server & operations](#server--operations) | 40 | 12 | 15 | 13 | 0 |
 | [Setup & diagnostics](#setup--diagnostics) | 5 | 3 | 0 | 2 | 0 |
-| **All** | 395 | 173 | 198 | 24 | 24 |
+| **All** | 395 | 174 | 197 | 24 | 24 |
 
 ## Capture & replay
 
@@ -492,7 +492,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova consent attest` | Sign an in-toto attestation over the capsule's consent receipts and withdrawals. | experimental | builder only | — | — |
 | `nova consent record` | Record a consent receipt into the capsule. | experimental | builder only | — | — |
 | `nova consent show` | Show stored consent receipts in stored order. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova consent verify` | Re-check every consent receipt offline (fail-closed). | experimental | builder only | — | — |
+| `nova consent verify` | Re-check every consent receipt offline (fail-closed). | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova consent verify-attestation` | Verify a consent attestation offline against the capsule (fail-closed). | experimental | builder only | — | — |
 | `nova consent withdraw` | Record that a stored consent was withdrawn. | experimental | builder only | — | — |
 
@@ -500,7 +500,9 @@ On such a server the Commands tab can run those commands, also the ones marked
 
 **Limited:** `nova erasure status` — The command refuses to run. The Compliance tab and this route show the erasure queue, as `nova pii erasure-queue list` does.
 
-**Limited:** `nova consent show` — The Evidence tab shows the consent receipts stored in a run, by its id. It checks nothing (nova consent verify and nova consent verify-attestation stay in the CLI): no receipt digest is computed again and no expiry is compared with the time of day. It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. It does not show the error name of a refused entry. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+**Limited:** `nova consent show` — The Evidence tab shows the consent receipts stored in a run, by its id. Showing them checks nothing: a server started with --console-read can check the receipts when asked (nova consent verify, experimental), and nova consent verify-attestation stays in the CLI, and no expiry is compared with the time of day. It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. It does not show the error name of a refused entry. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+
+**Limited:** `nova consent verify` — The Evidence tab checks the consent receipts of one run, by its id, when a person asks, on a server started with --console-read (experimental); without it the tab shows the command to copy. It shows the server's count and each receipt that is not intact. Intact means that the stored digest matches the receipt, its turn is in the conversation and no other receipt has its id; it says nothing about whether the consent was valid. A list that the server cuts is not counted. It does not take a path: a run is chosen by its id. There is no JSON output.
 
 ## Server & operations
 
@@ -573,7 +575,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 - **Registry & promotion:** `promote approve`, `promote keygen`, `promote propose`, `prompt compose`, `prompt diff`, `prompt get`, `prompt history`, `prompt list`, `prompt promote`, `prompt register`, `prompt tree`, `label approve-move`, `label get`, `label history`, `label list`, `label propose-move`, `label protect`, `label set`, `label status`
 - **Compliance & governance:** `incident handover`, `export-compliance genai-profile`, `export-compliance gpai53`, `export-compliance iso42001`, `export-compliance pmm`, `aibom validate`, `export-model-independence`, `export-retention`, `export-adverse-action`, `export-cat`
 - **Sector & agent evidence:** `a2a-card capture`, `a2a-card verify`, `a2a-objects map`, `a2a-objects roundtrip`, `passport issue`, `passport verify`, `hitl acted-as`, `hitl context verify`, `insurance coverage check`, `insurance insurability`, `insurance sla verify`, `science lab verify`, `science receipt build`, `science receipt verify`, `settlement chain`, `embodied sim2real verify`, `embodied trajectory verify`
-- **Data governance & retention:** `retention apply`, `retention explain`, `retention plan`, `retention status`, `capsule import-temporal`, `preservation ltv append`, `preservation ltv verify`, `preservation reseal record`, `preservation reseal verify`, `migrate-format`, `pii status`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent verify`, `consent verify-attestation`, `consent withdraw`
+- **Data governance & retention:** `retention apply`, `retention explain`, `retention plan`, `retention status`, `capsule import-temporal`, `preservation ltv append`, `preservation ltv verify`, `preservation reseal record`, `preservation reseal verify`, `migrate-format`, `pii status`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent verify-attestation`, `consent withdraw`
 - **Server & operations:** `server api-key create`, `server api-key revoke`, `server api-key rotate`, `server flush-jwks-cache`, `server issue-token`, `server list-scim-events`, `server revoke-token`, `server saml-metadata`, `server scim-map-group`, `server usage export`, `server usage reconcile`, `jobs cancel`, `jobs list`, `jobs status`, `db upgrade`
 
 ### CLI only

@@ -122,6 +122,10 @@ def events_tail_cmd(
     if not path.exists():
         typer.echo(f"Error: events log not found: {path}", err=True)
         raise typer.Exit(1)
+    # A device may never end (/dev/zero). A pipe does, so it is still read.
+    if path.is_char_device() or path.is_block_device():
+        typer.echo(f"Error: events log is a device, not a file: {path}", err=True)
+        raise typer.Exit(1)
 
     since_ts = None if since is None else _parse_since(since)
     records: list[tuple[dict[str, Any], str]] = []

@@ -73,13 +73,13 @@ def _policy(home: Path) -> None:
     (home / "registries" / "prod" / "retention-policy.yaml").write_text(_POLICY)
 
 
-def _nova(*args: str) -> None:
+def _nova(*args: str, exit_code: int = 0) -> None:
     result = CliRunner().invoke(app, list(args), catch_exceptions=False)
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == exit_code, result.output
 
 
-def _purge() -> None:
-    _nova("retention", "apply", "-r", "prod", "--yes")
+def _purge(exit_code: int = 0) -> None:
+    _nova("retention", "apply", "-r", "prod", "--yes", exit_code=exit_code)
 
 
 def _ledger(root: Path, hold_id: str, *, released_at: str | None = None) -> Path:
@@ -620,7 +620,7 @@ def test_a_graph_configured_elsewhere_in_the_store_is_left_out_too(
     for name in ("my.kuzu", "my.kuzu.wal", "ingest_tracker.db"):
         (folder / name).unlink()
     monkeypatch.setenv("NOVA_KG_PATH", str(folder / "my.kuzu"))
-    _purge()
+    _purge(exit_code=4)  # the configured graph is not there, so the erasure is incomplete
 
     result = restore_backup(archive, home=home, force=True)
 

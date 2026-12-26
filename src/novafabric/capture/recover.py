@@ -258,6 +258,7 @@ def _nothing_to_redact(run_id: str, capsule: Path) -> Outcome | None:
 
 def _held(run_id: str, capsule: Path, locations: HoldLocations) -> Outcome | None:
     """The ``held`` outcome when a legal hold or WORM lock covers *capsule*, or may do so."""
+    from novafabric.retention.binding_holds import BINDING_HOLD_PREFIX  # noqa: PLC0415
     from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
         DeleteBlockedError,
         check_rewritable,
@@ -266,7 +267,15 @@ def _held(run_id: str, capsule: Path, locations: HoldLocations) -> Outcome | Non
     try:
         check_rewritable(capsule, locations=locations, unfinished=True)
     except DeleteBlockedError as exc:
-        return Outcome(run_id, "held", f"{exc} The raw files were kept.")
+        how = ""
+        ids = exc.details.get("hold_ids")
+        if isinstance(ids, list) and ids and str(ids[0]).startswith(BINDING_HOLD_PREFIX):
+            how = (
+                " A killed capture has no manifest to match, so every retention binding "
+                "with legal_hold covers it. To recover it: stop deletes and retention runs, "
+                "set `enabled: false` on every such binding, run this again, then set them back."
+            )
+        return Outcome(run_id, "held", f"{exc} The raw files were kept.{how}")
     return None
 
 

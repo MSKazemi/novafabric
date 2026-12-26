@@ -42,7 +42,7 @@ from typing import Annotated, Any, Literal, TypeVar
 
 import typer
 import yaml
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from rich.console import Console
 
 from novafabric import _bounded_yaml
@@ -53,7 +53,9 @@ from novafabric.preservation.anchor import PreservationError, PreservationFacet
 from novafabric.preservation.reseal import (
     BrokenLtvChainError,
     BrokenResealRecordError,
+    LtvVerification,
     OriginalSignatureDroppedError,
+    ResealVerification,
     append_crypto_migration,
     append_ltv_renewal,
     crypto_migrations_from_facet,
@@ -244,8 +246,8 @@ def _write_output(facet: PreservationFacet, output: Path | None) -> None:
 
 
 def _stored_record(
-    loader: Callable[[PreservationFacet], list[T]], facet: PreservationFacet
-) -> list[T]:
+    loader: Callable[[PreservationFacet], T], facet: PreservationFacet
+) -> T:
     """Load a stored P3 list, mapping a malformed/tampered record to exit 1.
 
     :class:`OriginalSignatureDroppedError` passes through untouched: it has its
@@ -263,13 +265,36 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def reseal_verification_of(facet: PreservationFacet) -> ResealVerification:
+    """What ``reseal verify`` finds in *facet*.
+
+    Raises:
+        PreservationError: a stored re-seal event is malformed or dropped the signature.
+    """
+    return verify_crypto_migrations(crypto_migrations_from_facet(facet))
+
+
+def ltv_verification_of(facet: PreservationFacet) -> LtvVerification:
+    """What ``ltv verify`` finds in *facet*.
+
+    Raises:
+        PreservationError: a stored renewal is malformed.
+    """
+    return verify_ltv_chain(ltv_chain_from_facet(facet))
+
+
+def verification_record(verification: ResealVerification | LtvVerification) -> dict[str, Any]:
+    """What either ``verify`` prints with ``--json``."""
+    return {**verification.model_dump(mode="json"), "ok": verification.ok}
+
+
 def _emit_verification(
-    title: str, verification: BaseModel, ok: bool, findings: list[Any], json_out: bool
+    title: str, verification: ResealVerification | LtvVerification, json_out: bool
 ) -> int:
+    ok = verification.ok
+    findings: list[Any] = list(verification.findings)
     if json_out:
-        payload = verification.model_dump(mode="json")
-        payload["ok"] = ok
-        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+        typer.echo(json.dumps(verification_record(verification), indent=2, sort_keys=True))
     status = "[green]OK[/green]" if ok else "[red]BROKEN[/red]"
     err_console.print(f"{title} {status}", highlight=False)
     for f in findings:
@@ -442,15 +467,9 @@ def reseal_verify_cmd(
     """
 
     def body() -> int:
-        verification = verify_crypto_migrations(
-            _stored_record(crypto_migrations_from_facet, _load_facet(capsule, facet))
-        )
+        verification = _stored_record(reseal_verification_of, _load_facet(capsule, facet))
         return _emit_verification(
-            f"Re-seal record ({verification.event_count} events)",
-            verification,
-            verification.ok,
-            list(verification.findings),
-            json_out,
+            f"Re-seal record ({verification.event_count} events)", verification, json_out
         )
 
     _guarded(body, json_out=json_out)
@@ -569,15 +588,9 @@ def ltv_verify_cmd(
     """
 
     def body() -> int:
-        verification = verify_ltv_chain(
-            _stored_record(ltv_chain_from_facet, _load_facet(capsule, facet))
-        )
+        verification = _stored_record(ltv_verification_of, _load_facet(capsule, facet))
         return _emit_verification(
-            f"LTV renewal chain ({verification.renewal_count} renewals)",
-            verification,
-            verification.ok,
-            list(verification.findings),
-            json_out,
+            f"LTV renewal chain ({verification.renewal_count} renewals)", verification, json_out
         )
 
     _guarded(body, json_out=json_out)

@@ -97,17 +97,16 @@ export default function ObjectStoreCard({ serverReachable = true }: { serverReac
       </div>
 
       <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-        Content-addressable capsule storage with manifest chain (Iceberg-style), checkpoint compaction, NovaSeal write contract, and WORM backend adapters (S3/MinIO/Ceph/Azure/GCS) — ADR-0047, 0048, 0049.
+        Content-addressable capsule storage with manifest chain, checkpoint compaction, NovaSeal write contract, and WORM backend adapters (S3/MinIO/Ceph/Azure/GCS) — ADR-0047, 0048, 0049.
       </p>
 
       <div>
-        <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)] mb-1.5">Shipped</div>
+        <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)] mb-1.5">Experimental</div>
         <ul className="space-y-0.5">
           {[
-            'put_capsule p99 ≤ 350ms; 100K rebuild in 0.77s',
-            'WORM conformance suite (10/10): nova-worm-test CLI + signed JSON attestation',
-            'Local WAL + S3/MinIO/Ceph/Azure adapters; GCS stub',
-            'Manifest chain rebuild test passes',
+            'Local WAL for uploads that still await a seal',
+            'S3, MinIO and Ceph RGW adapters; Azure Blob and GCS from Python only',
+            'WORM conformance suite: nova-worm-test, in the separate nova-worm-conformance package',
           ].map((s, i) => (
             <li key={i} className="flex items-start gap-1.5 text-[11px] text-[var(--color-text-muted)]">
               <span className="shrink-0 mt-px text-[var(--color-status-success)]">✓</span>

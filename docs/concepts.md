@@ -689,7 +689,7 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (35 rules in pack 0.15.2; pack 0.14.0 added the value after a name such as `api_key=` or `password:`). Detected
+more vendor tokens (36 rules in pack 0.15.4; pack 0.14.0 added the value after a name such as `api_key=` or `password:`). Detected
 values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (keys
 without a known shape or a name before them, passwords of only letters, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an

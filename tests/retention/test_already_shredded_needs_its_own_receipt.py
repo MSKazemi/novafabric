@@ -168,3 +168,79 @@ def test_what_cannot_be_decided_is_not_claimed(home: Path, trouble: str) -> None
     pepper = {"no pepper": None, "other pepper": b"rotated"}.get(trouble, PEPPER)
     expected = ("skipped", "pii_pepper_unavailable") if trouble == "no pepper" else UNRESOLVED
     assert _said(_sweep(home, "alice", pepper=pepper)) == expected
+
+
+def _sweep_runs(
+    home: Path, *runs: str, by_id: bool = True, subject: str = "alice"
+) -> dict[str, RetentionActionRecord]:
+    """One sweep over the capsules *runs*, which all carry *subject*."""
+    created = datetime.now(timezone.utc) - timedelta(days=1)
+    items = [
+        SweepItem(
+            item_id=run,
+            created_at=created,
+            pii_subject_id=subject if by_id else None,
+            pii_subject_refs=[] if by_id else [subject_ref(PEPPER, subject)],
+        )
+        for run in runs
+    ]
+    store = DEKStore(home / "dek.db")
+    try:
+        records = SweepExecutor(
+            registry="reg", principal="test", audit_log=AuditLog(home / "audit.jsonl"),
+            dek_store=store, receipt_dir=home / "receipts", retention_months=0,
+            hold_check=lambda _: None, pepper=PEPPER,
+        ).execute(plan_sweep(items, [SHRED], HoldContext()), dry_run=False)
+    finally:
+        store.close()
+    return {record.item_id: record for record in records}
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["by-hmac", "by-id"])
+def test_every_capsule_of_a_shred_is_on_its_receipt_and_reads_as_shredded(
+    home: Path, by_id: bool
+) -> None:
+    done = _sweep_runs(home, "run-1", "run-2", "run-3", by_id=by_id)
+    ref = done["run-1"].erasure_receipt_ref
+    assert ref is not None
+    listed = json.loads(Path(ref).read_text())["capsule_ids_affected"]
+    assert listed == ["run-1", "run-2", "run-3"]
+    assert [_said(done[run]) for run in ("run-2", "run-3")] == [SHREDDED, SHREDDED]
+    assert [done[run].erasure_receipt_ref for run in ("run-2", "run-3")] == [ref, ref]
+    for run in ("run-2", "run-3", "run-1"):
+        again = _sweep_runs(home, run, by_id=by_id)[run]
+        assert (_said(again), again.erasure_receipt_ref) == (SHREDDED, ref)
+
+
+def test_a_sibling_by_id_reads_as_shredded_when_the_receipt_cannot_be_written(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_: object, **__: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("novafabric.retention.actions.atomic_write_bytes", full)
+    done = _sweep_runs(home, "run-1", "run-2")
+    assert _said(done["run-2"]) == SHREDDED
+    assert done["run-2"].erasure_receipt_ref == done["run-1"].erasure_receipt_ref
+
+
+def test_the_record_of_a_late_receipt_is_the_one_a_sibling_names(home: Path) -> None:
+    """Both files list the sibling; only the late one is named by a record of the shred."""
+    done = _sweep_runs(home, "run-1", "run-2")
+    first = home / "receipts" / "run-1.receipt.json"
+    late = home / "receipts" / "shred.01JABCDEFGHJKMNPQRSTVWXYZ0.receipt.json"
+    late.write_bytes(first.read_bytes())
+    assert done["run-2"].erasure_receipt_ref == str(first)
+    again = _sweep_runs(home, "run-2")["run-2"]
+    assert (_said(again), again.erasure_receipt_ref) == (SHREDDED, str(late))
+
+
+def test_a_receipt_of_the_erasure_queue_is_not_taken_for_a_sweep_receipt(home: Path) -> None:
+    """Its name is a request id, and no shred record owns it: a restore could not use it."""
+    store = DEKStore(home / "dek.db")
+    receipt = store.erase_subject("alice", ["run-1"], 0)
+    store.close()
+    queued = home / "receipts" / "01JABCDEFGHJKMNPQRSTVWXYZ0.receipt.json"
+    queued.write_text(receipt.model_dump_json(), encoding="utf-8")
+    record = _sweep_runs(home, "run-1")["run-1"]
+    assert _said(record) == ("applied", "no_dek") and record.erasure_receipt_ref is None

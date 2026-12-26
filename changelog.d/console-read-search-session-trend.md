@@ -9,4 +9,4 @@ section: Added
   looked for in the server's own stores and not at the location the session records, and linked session, view and
   capsule files are not followed. See `docs/api-reference.md`, "Console read operations".
   Below `admin`, the sessions and saved views that these and the session and view lists answer are cleaned of known
-  secrets, e-mail addresses and whole server paths.
+  secrets, e-mail addresses and absolute paths that the rules recognise.

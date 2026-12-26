@@ -77,7 +77,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -85,6 +85,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric.capture.media import iter_media_parts, media_max_bytes
+from novafabric.trust.provenance._facet import read_facet
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,8 @@ _MIN_BLOB_READ_BYTES = 64 * 1024 * 1024
 _MAX_SIDECAR_BYTES = 16 * 1024 * 1024
 #: Longest ``blob_ref`` echoed into ``blob_refs_refused`` (it is workload-written).
 _MAX_REF_ECHO = 200
+#: Longest refusal reason kept there. It names files, so it can be longer than a ref.
+_MAX_REASON_ECHO = 4096
 #: Most refused refs listed in one facet; the rest are only logged.
 _MAX_REFUSED_LISTED = 50
 #: The ``operation`` named in a ``_capsule_fs`` refusal.
@@ -458,10 +461,15 @@ def _blob_bytes_for(
         reason = str(exc) if isinstance(exc, CapsuleEntryError) else type(exc).__name__
         if isinstance(exc, ValueError):
             reason = "not a relative path inside the capsule"
-        refused.append(f"{blob_ref[:_MAX_REF_ECHO]} ({reason[:_MAX_REF_ECHO]})")
+        if len(reason) > _MAX_REASON_ECHO:
+            reason = type(exc).__name__
+        if len(blob_ref) > _MAX_REF_ECHO:
+            # Left out whole: the facet is cleaned for a reader later, and the start of
+            # an address or a key can pass the rules that would remove all of it.
+            blob_ref = f"(a reference of {len(blob_ref)} characters)"
+        refused.append(f"{blob_ref} ({reason})")
         logger.warning(
-            "c2pa_blob_ref_refused",
-            extra={"blob_ref": blob_ref[:_MAX_REF_ECHO], "reason": reason[:_MAX_REF_ECHO]},
+            "c2pa_blob_ref_refused", extra={"blob_ref": blob_ref, "reason": reason}
         )
         return None
 
@@ -536,6 +544,7 @@ def recheck_facet(
     facet: MediaProvenanceFacet,
     *,
     manifests: Mapping[str, Any] | None = None,
+    check: Callable[[], None] | None = None,
 ) -> tuple[MediaProvenanceFacet, list[str | None]]:
     """*facet* with every verdict compared again, and why any entry could not be.
 
@@ -543,7 +552,8 @@ def recheck_facet(
     present now. Each entry is rebound from the capsule's media and the manifest
     with the recorded digest (*manifests* adds to the sidecars). When that cannot
     be done the binding is not established, and the second value names the reason
-    (``None`` for a compared entry).
+    (``None`` for a compared entry). *check* is called before each entry and may
+    raise to stop.
     """
     documents = {**discover_sidecar_manifests(capsule_dir), **(manifests or {})}
     media_by_hash: dict[str, dict[str, Any]] = {}
@@ -558,6 +568,8 @@ def recheck_facet(
     reasons: list[str | None] = []
     refused: list[str] = []
     for recorded in facet.entries:
+        if check is not None:
+            check()
         found = media_by_hash.get(recorded.bound_content_hash)
         document = documents.get(recorded.bound_content_hash)
         fresh: MediaProvenanceEntry | None = None
@@ -600,17 +612,12 @@ def attach_facet(
 
 
 def facet_from_capsule(capsule: Mapping[str, Any]) -> MediaProvenanceFacet | None:
-    """Read the facet back, or ``None`` when the capsule carries none."""
-    facets = capsule.get("facets")
-    if not isinstance(facets, Mapping):
-        return None
-    body = facets.get(FACET_NAME)
-    if not isinstance(body, Mapping):
-        return None
-    try:
-        return MediaProvenanceFacet.model_validate(dict(body))
-    except ValueError:
-        return None
+    """Read the facet back, or ``None`` when the capsule carries none.
+
+    Raises:
+        ProvenanceFacetError: the capsule carries one that is malformed.
+    """
+    return read_facet(capsule, FACET_NAME, MediaProvenanceFacet)
 
 
 def output_entries(facet: MediaProvenanceFacet) -> list[MediaProvenanceEntry]:

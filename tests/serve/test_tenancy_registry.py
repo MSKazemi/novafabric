@@ -18,6 +18,8 @@ import inspect
 import json
 import re
 import sqlite3
+import sys
+import types
 from contextlib import closing
 from pathlib import Path
 
@@ -47,7 +49,8 @@ _KEK_TOKENS = ("TenantKeyRegistry", "TENANT_KEK", "tenant_keys", "per-tenant KEK
 #: Unsafe stores whose module names a tenant although no lookup is scoped by one. Each
 #: has a test of its own below, which fails if the tenant starts to separate anything.
 _TENANT_NAMED_NOT_SCOPED = {
-    "dek_store", "object_store_files", "replay_jobs", "workspace_store",
+    "capsule_tombstones", "cost_summary_read", "dek_store", "event_spool",
+    "metadata_run_delete", "object_store_files", "replay_jobs", "workspace_store",
 }
 
 
@@ -283,6 +286,7 @@ def test_the_refusal_names_runs_cache_not_only_the_obvious_two() -> None:
         "score_configs",
         "price_catalog",
         "sessions",
+        "experiment_store",
         "capsule_dir",
         "sigstore_bundle_store",
         "backup_sets",
@@ -378,6 +382,111 @@ def test_no_workspace_table_has_a_tenant_column() -> None:
 
     assert len(tables) >= 4, "the table definitions were not found"
     assert not [t for t in tables if "tenant" in t]
+
+
+# ---------------------------------------------------------------------------
+# Shared stores with no SQL table of their own, and reads and deletes that skip the
+# tenant of an aware store. The store guard finds none of these, so they are named here.
+# ---------------------------------------------------------------------------
+
+_DECLARED_BY_HAND = (
+    "bypass_notify_file",
+    "capsule_tombstones",
+    "content_digest_key",
+    "cost_summary_read",
+    "device_codes",
+    "erasure_receipts",
+    "event_spool",
+    "evidence_export_records",
+    "janusgraph_lineage",
+    "kuzu_lineage",
+    "metadata_run_delete",
+    "postgres_lineage",
+    "replay_events",
+    "server_capsule_store",
+    "signing_keys",
+    "webhook_delivery_queue",
+)
+
+
+@pytest.mark.parametrize("name", _DECLARED_BY_HAND)
+def test_a_shared_store_without_a_table_blocks_multi_tenant_mode(name: str) -> None:
+    assert name in blocking_stores()
+    assert f"  - {name}: " in str(MultiTenancyUnavailableError(blocking_stores()))
+    posture = tenancy_posture({})
+    assert posture["stores"][name]["tenancy"] == "unsafe"
+    assert name in posture["blocking"]
+
+
+def test_a_local_run_delete_takes_the_rows_of_every_tenant(tmp_path: Path) -> None:
+    from novafabric.metadata_store.sqlite import remove_run_rows
+
+    with closing(sqlite3.connect(tmp_path / "metadata.db")) as conn:
+        conn.execute("CREATE TABLE runs (tenant_id TEXT, run_id TEXT)")
+        conn.executemany("INSERT INTO runs VALUES (?, 'r1')", [("blue",), ("green",)])
+
+        remove_run_rows(conn, "r1")
+
+        assert conn.execute("SELECT count(*) FROM runs").fetchone() == (0,)
+
+
+def test_the_tombstone_folders_are_chosen_without_a_tenant(tmp_path: Path) -> None:
+    from novafabric.server.capsule_delete import _tombstone_dirs
+
+    assert list(inspect.signature(_tombstone_dirs).parameters) == ["capsule_dir"]
+    sibling, inside = _tombstone_dirs(tmp_path / "capsules")
+    assert sibling.parent == tmp_path
+    assert inside.is_relative_to(tmp_path / "capsules")
+
+
+def test_the_spool_is_checked_as_one_folder_for_every_tenant(tmp_path: Path) -> None:
+    """Events carry a tenant, and what a delete reports about the spool does not read it."""
+    from novafabric.retention.derived import _spool_holds_events
+
+    assert list(inspect.signature(_spool_holds_events).parameters) == ["directory"]
+    (tmp_path / "segment.jsonl").write_text('{"tenant_id": "blue"}\n', encoding="utf-8")
+    assert _spool_holds_events(tmp_path)
+
+
+def test_the_cost_summary_reads_a_run_without_a_tenant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``cost_events`` has a tenant column, and this route does not select by it."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.cost import clickhouse_store
+    from novafabric.serve.app import create_app
+
+    queries: list[str] = []
+
+    class _Client:
+        def query(self, sql: str, parameters: object = None) -> object:
+            queries.append(sql)
+            return types.SimpleNamespace(result_rows=[])
+
+    fake = types.ModuleType("clickhouse_connect")
+    fake.get_client = lambda **_: _Client()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "clickhouse_connect", fake)
+    monkeypatch.setattr(clickhouse_store, "require_clickhouse_connect", lambda: None)
+    monkeypatch.delenv(ENV_TENANCY_MODE, raising=False)
+    capsules = tmp_path / "runs"
+    capsules.mkdir()
+    token = "cost-token-0123456789abcdef"
+    app = create_app(token=token, capsule_dir=capsules, static_mounted_by_caller=True)
+    # Set after the app is built, so that it starts no background copy to the fake.
+    monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "http://localhost:8123/nova")
+
+    reply = TestClient(app).get(
+        "/api/runs/cost-summary",
+        params={"run_ids": "r1"},
+        headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
+    )
+
+    assert reply.status_code == 200, reply.text
+    asked = [sql for sql in queries if "cost_events" in sql]
+    assert asked, "the route did not read cost_events"
+    assert not [sql for sql in asked if "tenant" in sql]
 
 
 # ---------------------------------------------------------------------------

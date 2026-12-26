@@ -232,6 +232,16 @@ class LineageStore:
         self._migrate()
         self._conn.execute("PRAGMA foreign_keys = ON")
 
+    @classmethod
+    def over(cls, conn: sqlite3.Connection) -> LineageStore:
+        """A store that reads on the caller's connection, which has the lineage tables.
+
+        Nothing is created or set on *conn*. The caller closes it, not the store.
+        """
+        store = cls.__new__(cls)
+        store._conn = conn
+        return store
+
     def close(self) -> None:
         """Close the underlying SQLite connection. Idempotent."""
         self._conn.close()

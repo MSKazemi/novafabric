@@ -511,6 +511,7 @@ export default function RunsTab({
         <RunList
           visibleRuns={visibleRuns}
           loadedCount={runs.length}
+          unread={filterActive && !filtered.result}
           totalApprox={filterActive ? (filtered.result?.matched ?? 0) : totalApprox}
           selected={selected}
           onSelect={r => openRun(r)}

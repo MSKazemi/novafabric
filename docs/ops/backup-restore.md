@@ -546,13 +546,17 @@ published.
   [Decision log chain breaks](#decision-log-chain-breaks)). A record's erasure receipt must be a
   regular file named `<item_id>.receipt.json` for that record, or
   `shred.<record_id>.receipt.json` where a sweep could not safely use that name; a symbolic link
-  or another item's receipt makes the record unresolvable, and the step fails. So does a record with
-  reason `receipt_not_written`, until the next `nova retention apply` has written its receipt. A sweep that
-  was killed between destroying a key and writing its record leaves a note in `dek.db` and no record, so
-  the replay does not know of it: run `nova retention apply` once more, which records it, **before** you
-  restore. A restore over the home replaces that `dek.db`, and the note with it. When one sweep
+  or another item's receipt makes the record unresolvable, and the step fails (the one exception,
+  for a further capsule of one shred, is below). So does a record with
+  reason `receipt_not_written` whose receipt no `dek.db` note or file gives. A sweep that was killed
+  between destroying a key and writing its record leaves a note in `dek.db` and no record; the replay
+  reads it ([A shred that is not on record yet](#a-shred-that-is-not-on-record-yet)). When one sweep
   shreds a subject with several capsules, the later records (`already_shredded`) name the receipt of
   the first; they count as repeats when the record that owns the receipt is in the logs too.
+  When it is not, the receipt is read for such a record if it lists the record's capsule, has
+  the name of a capsule that it lists, and names a key of the restored store by its fingerprint.
+  A receipt written by v0.122.0 or earlier lists the first capsule only, so without the record of the
+  shred it proves nothing for the others, and the step fails.
   A subject captured again after its shred has a new key, which is **kept**: only a key with the
   fingerprint in the receipt, or one made before the time in the receipt, is destroyed. When neither
   can be shown, the key is kept and the step fails (see
@@ -817,7 +821,9 @@ path, regular files only, no path that is both a file and a directory) and requi
 listing. It then verifies every pinned head as an *ancestor* of the live
 chain and rebuilds the metadata DB from the chain (ADR-0175 path) into
 `nova-metadata-rebuild.db`; `--force` moves an older file of that name aside
-with the other data. It exits **2** when the bucket is unreachable at the first
+with the other data. The set holds no `dek.db`; the recorded crypto-shreds and erasures
+are replayed on one already in the home, with the same `restore.key_replay` entries as
+a local restore. It exits **2** when the bucket is unreachable at the first
 check, before anything is written. When the store is lost later (two runs in a
 row get no answer, or the login is refused; a damaged object fails only its own
 run, also next to another one), the steps that
@@ -910,20 +916,50 @@ when all of this holds:
   with a receipt of the same file name. The path can differ: a sweep that runs after a move logs
   the receipt where it is then.
 
+A receipt that lists several capsules is stored under the name of one of them. When the log lacks
+the record of the shred, a later record of another of those capsules is answered by that receipt
+only at its logged path or in the restored home, not from the present home, and only when the
+receipt names a key of the restored key store by its fingerprint. A capsule name can be in two
+deployments, so the list alone does not show whose shred it was.
+
+**Such a restore fails for a set taken after the shred**, also when the receipt is the right one:
+the set holds no key that the receipt names (it holds none of the subject, or a newer one). The step
+says `is of the shred of another capsule`, and every restore that reads this log fails the same way.
+In the restored home, with `NOVAFABRIC_HOME` set to it:
+
+1. `nova pii status <capsule>` (with `NOVA_PII_PEPPER`, if the capture used one) says whether the
+   home holds a key for the subject of the capsule. If it holds none, there is nothing to destroy.
+2. If it holds one, find out when the shred ran. The log only shows that it ran before the records
+   that the step names. A key from a set taken after the shred (`created_at` in its `manifest.json`)
+   is in use: keep it.
+3. Otherwise destroy it with `nova pii erase <subject> --retention-months 0`. Take the subject from
+   the capsule or your own records, not from that receipt.
+
 Otherwise the `crypto-shred-replay` step fails, with `record(s) unresolvable` or `does not name a
 key of the restored store`. The restore does not guess which key to destroy. So it also fails for
 a receipt without a fingerprint, for a set taken before the subject had a key, and for a subject
 that was shredded, captured again and shredded again after the set was taken: the second receipt
 names a key that the set does not hold, although the key it does hold was destroyed.
 
-**The restored home may then still hold the erased keys. Do not use it.** Copy the receipts from
+**The restored home may then still hold the erased keys. Do not use it.** If the home was moved,
+set `NOVAFABRIC_HOME` to the home the deployment uses now and run the same restore again with
+`--force`. Where that is not possible, copy the receipts from
 `evidence/erasure/` of the home that ran the sweep, and from no other home, into
 `evidence/erasure/` of the restored home, then run the same restore again with `--force`. Restore
 keeps receipts that are already there. A receipt that you copy there is trusted like one from the
 set, so check that it names the capsules of the failed records. When two shreds have a receipt of
 the same file name, find each record in the audit log by its id, and copy the file from the home
-that its `erasure_receipt_ref` names, or that home's new location. Where no copy of a receipt is
-left, nothing proves which key was destroyed: delete the restored home.
+that its `erasure_receipt_ref` names, or that home's new location. A record with reason
+`receipt_not_written` may have no file to copy: the `dek.db` of the home that ran the sweep holds the
+receipt until a later sweep has written it, so `NOVAFABRIC_HOME` must name that home. Where no copy
+of a receipt is left in either place, nothing proves which key was destroyed: delete the restored
+home.
+
+When the step says that `the erasure receipt that they name can be read but does not prove the
+shred of their capsule`, that receipt does not list the capsule, or it is named after a shred
+record that the logs do not connect to the record. Read the subject that it names. If that is the
+subject of those capsules, run `nova pii erase <subject> --retention-months 0` with
+`NOVAFABRIC_HOME` set to the restored home before anything reads it.
 
 **Receipts are not signed, and the checks above do not prove that one is genuine.** Anyone who can
 write into the present home, and can read a key store or a set, can put a receipt there that
@@ -945,8 +981,9 @@ capsule name. Then the restore also exits 0 while the key stays:
   deployment is installed at the same path, or its receipt was copied into the restored home, or
   `NOVAFABRIC_HOME` names it and the restored key store holds the key that the receipt names (a
   `dek.db` copied from one deployment to the other).
-- The record is that of a further capsule of the same sweep, and the other deployment is installed
-  at the same path and used another subject name.
+- The record is that of a further capsule of the same sweep, and the restored key store holds the
+  key that the other deployment's receipt names (a `dek.db` copied from one deployment to the
+  other).
 
 One deployment alone can meet this too: a subject is shredded, captured again (which makes a new
 key), backed up and shredded a second time, and the log loses the record of the second shred. If a
@@ -955,14 +992,69 @@ key ([A key that cannot be told from a newer one](#a-key-that-cannot-be-told-fro
 The second key still comes back, and the restore exits 0, when no such record is left, or when a
 receipt of the first shred is at the logged path outside the home being restored and is taken to be
 current (an earlier restore copied it back there, or the second shred could not write its receipt
-under the capsule's name). For a subject that the capsule's manifest names by id
-(`metadata.pii_subject_id`), a later sweep records `already_shredded` only for the capsule that the
-shred's receipt names. The other capsules of the same shred still record `no_dek`, and a sweep of
-v0.122.0 or earlier recorded `no_dek` for all of them. A `no_dek` record shows the restore nothing:
-where the log holds no other record of the lost shred, the restore exits 0 and the key comes back.
-Where a log may have lost entries, check the subject with `nova pii erase` again after the restore.
+under the capsule's name). The receipt of a shred lists every capsule of the subject that was due
+with it, so a later sweep records `already_shredded` for each of them. A receipt written by v0.122.0 or
+earlier lists the first capsule only: for the others, a later sweep records `no_dek` when the manifest
+names the subject by id (`metadata.pii_subject_id`), and `skipped` when it names it by HMAC. Neither
+record shows the restore anything: where the log holds no other record of the lost shred, the restore
+exits 0 and the key comes back. Where a log may have lost entries, check the subject with
+`nova pii erase` again after the restore.
 
 The restore cannot detect these cases.
+
+### A shred that is not on record yet
+
+**Status: experimental**, like the crypto-shred itself.
+
+A sweep writes a note into `dek.db` in the same step that deletes a key, and drops it when the
+receipt and the audit entry are written. A note that is still there means that the sweep was cut off
+or could not write one of them. `nova restore` reads the notes of the home being restored, of the
+`dek.db` files that earlier `--force` restores moved aside there (`.pre-restore-*/`), and of the home
+that `NOVAFABRIC_HOME` names:
+
+- Every note destroys again the key with the fingerprint in it, and no other, also when its shred is
+  logged and another file is at the logged receipt path. A legal hold stops this like any other
+  destruction.
+- A logged record whose receipt is missing takes it from the note of the same record id.
+- The notes are kept in the restored `dek.db`, so the next `nova retention apply` there records them.
+  From the present home only those for a record or a key of the restored data are taken.
+
+**The step fails when a `dek.db` among these cannot be read** and the restored key store holds a
+key: `<file> cannot be read ... a destroyed key may be back`. That covers a file without read
+permission, a store that another process holds locked, a corrupt or empty (0-byte) store, a path
+that is not a regular file, a link anywhere in the path that does not resolve (storage not mounted),
+a directory above it that cannot be searched, and a home that cannot be listed (its
+`.pre-restore-*/` stores cannot be found). Such a file may hold the only proof of a shred. What the
+logs and the other stores prove is replayed all the same. When the restored home holds no key, the
+file is only named.
+
+The same applies to the other files that the replay reads. The restore fails when an audit log (the
+current one, or one under `.pre-restore-*/external/audit/`) or the erasure queue `erasure.db`
+cannot be read, or is behind a link that does not resolve; a log that cannot be read before the
+restore starts is refused with nothing changed. Any other error during the replay is a failed step
+in the report, after the files are restored.
+
+**Do not change `NOVAFABRIC_HOME` or `NOVAFABRIC_AUDIT_LOG_PATH` to get past such a failure.** A
+restore that names another home can pass without reading this one, and leave the destroyed key in
+place.
+
+1. **Do not use the restored home.** Fix the access (permissions, mount the storage) or stop the
+   process that holds the file, then run the same restore again with `--force`.
+2. If a file cannot be recovered, take every subject that was shredded from your own records and run
+   `nova pii erase <subject> --retention-months 0` with `NOVAFABRIC_HOME` set to the restored home.
+3. Then, as a decision of yours, move that file aside under another name (for example
+   `dek.db.unrecovered`) and restore again. The file holds keys and subject names: keep it as
+   protected as `dek.db`, or delete it.
+
+A volume that is not mounted and leaves an **empty directory** behind looks like a home without a
+key store: nothing is named and nothing fails. Check that `NOVAFABRIC_HOME` shows its files before
+you restore.
+
+The step also fails when one note cannot be read and the restored key store holds a key: `note(s) of
+a shred that is not on record cannot be read`. Take the subject from your own records, run `nova pii
+erase <subject> --retention-months 0` with `NOVAFABRIC_HOME` set to the restored home, then delete
+the row from table `unrecorded_erasures` of each file the step names. The note lives only in those
+files, so a lost home loses it.
 
 ### A key that cannot be read
 

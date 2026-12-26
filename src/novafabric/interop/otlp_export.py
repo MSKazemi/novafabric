@@ -56,6 +56,7 @@ from novafabric.otel.genai_emitter import (
     StreamUnreadableError,
     emit_spans,
 )
+from novafabric.registry.runs_cache import run_id_of
 
 #: Most spans one request may hold; there is no batching.
 MAX_SPANS = 10_000
@@ -160,7 +161,7 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
             raise OtlpExportError(f"{capsule_dir} is not a capsule: no manifest")
     except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
         raise OtlpExportError(f"cannot read capsule {capsule_dir}: {exc}") from exc
-    return str(manifest.data.get("run_id", capsule_dir.name)), seal
+    return run_id_of(manifest.data, capsule_dir.name), seal
 
 
 def _label(value: str) -> str:

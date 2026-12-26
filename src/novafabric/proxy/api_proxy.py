@@ -112,6 +112,17 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 
+def _not_forwarded() -> tuple[type[Exception], ...]:
+    """What building or sending a forwarded request raises.
+
+    ``httpx.InvalidURL`` is not an ``HTTPError`` (a control character in the path), and
+    ``UnicodeError`` is a client's header that cannot be written.
+    """
+    import httpx
+
+    return (httpx.HTTPError, httpx.InvalidURL, UnicodeError)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -780,8 +791,6 @@ class ApiProxy:
         self, method: str, path: str, headers: dict[str, str], body: bytes,
     ) -> tuple[int, bytes, str | None, list[tuple[str, str]]]:
         """:meth:`_handle_request` plus the upstream response headers to relay."""
-        import httpx
-
         full_upstream = f"{self._upstream_url}{path if path.startswith('/') else '/' + path}"
         forward_headers = _filter_forwarded_headers(headers)
 
@@ -791,7 +800,7 @@ class ApiProxy:
                 resp = self._client.request(
                     method, full_upstream, headers=forward_headers, content=body or None,
                 )
-            except httpx.HTTPError as exc:
+            except _not_forwarded() as exc:
                 return 502, json.dumps({
                     "error": {"message": f"upstream unreachable: {failure_text(exc)}"}
                 }).encode(), "application/json", []
@@ -810,7 +819,7 @@ class ApiProxy:
                     content=body,
                     headers=forward_headers,
                 )
-        except httpx.HTTPError as exc:
+        except _not_forwarded() as exc:
             error_body = json.dumps({
                 "error": {
                     "type": type(exc).__name__,

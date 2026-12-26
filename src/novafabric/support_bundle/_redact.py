@@ -90,7 +90,12 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: ``clientAssertion`` as ``client_assertion``. It also masks a key body that stands between
 #: other text and an ``END`` line, as in an error message that quotes a key without its
 #: ``BEGIN`` line.
-REDACTION_RULESET_VERSION = "v22"
+#: v23 takes the next word into a password or secret value of fewer than four characters
+#: when that word holds a digit or a sign (``password=ab x9y8…``), and reads the parts of a
+#: ``Bearer`` credential after a ``:``.
+#: v24 masks a quoted value that starts with ``;`` also when a space follows or the line was
+#: cut off, and a single-quoted one that goes on after an apostrophe (``token='ab'cd'``).
+REDACTION_RULESET_VERSION = "v24"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -226,12 +231,40 @@ _SPACED_SECRET_RE = re.compile(
 
 #: v22: a quoted value that starts with ``;`` or ``,``. That quote often ends a string
 #: (``"token=";``), so the delimiter must be followed by more than a space or a quote, and the
-#: closing quote by a space, a delimiter or the end.
+#: closing quote by a space, a delimiter or the end. v24: after ``;`` spaces may follow when a
+#: digit stands before the closing quote, and a line that was cut off has no closing quote:
+#: there a run of 8 or more with a digit, up to the end of the line, is the value.
 _DELIMITED_SECRET_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
     rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
-    r"""(?=["'][,;](?![\s"']|\Z))"""
-    r"""(?="((?:[^"\\\r\n]|\\.)++)"(?![^\s,;)\]}&])|'((?:[^'\\\r\n]|\\.)++)'(?![^\s,;)\]}&]))""",
+    r"""(?=["'](?:[,;](?![\s"']|\Z)|;[ \t]++(?=[^"'\r\n0-9]*+[0-9])))"""
+    r"""(?="((?:[^"\\\r\n]|\\.)++)"(?![^\s,;)\]}&])|'((?:[^'\\\r\n]|\\.)++)'(?![^\s,;)\]}&])"""
+    r"""|["'](;[ \t]*+(?=[^\s"'0-9]{0,64}+[0-9])[^\s"'()\[\]{}<>;,]{8,}+)(?=[\r\n]|\Z))""",
+    re.IGNORECASE,
+)
+
+#: v24: a single-quoted value that goes on after an apostrophe (``token='ab'cd'``). Apart from
+#: the line rule, which ends at that apostrophe, so that this can only mask more. The rest
+#: holds no space: ``password='x'or token='y'`` keeps its second name.
+_APOSTROPHE_QUOTED_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
+    rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*'"""
+    r"""((?:[^'\\\r\n]|\\.)++(?:(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])(?:[^'\\\r\n\s&"]|\\.)++)++)""",
+    re.IGNORECASE,
+)
+
+#: v23: a password or a secret can hold a space. Without quotes only the first word is its
+#: value, and one of fewer than four characters is hardly all of it: the next word goes with
+#: it if it holds a digit or a sign, as no word of a sentence does, and is no name with a
+#: value of its own. Not for a token or a key, which holds no space.
+_SHORT_FIRST_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:password|passwd|passphrase|pwd|secret))"
+    r"""[A-Za-z0-9_.\-]*+(?:\\*+["'])?\s*+[=:][ \t]*+"""
+    # Not ``<``, ``=`` or ``>``: those are the rest of an arrow (``password => x``).
+    r"""([^\s"',;&\[\\<=>]{1,3}+(?:[ \t]++|\\t)"""
+    r"(?![-\[])(?![A-Za-z0-9_.\-]*+[=:])"
+    r"""(?=[A-Za-z.?!():\-]*+[^A-Za-z.?!():\-\s"',;])"""
+    r"""(?:[^\s"',;]|""" + _inner_apostrophe() + r"""){4,})""",
     re.IGNORECASE,
 )
 
@@ -455,7 +488,9 @@ _WEBHOOK_URL_RE = re.compile(
 #: v22: an apostrophe between two characters of the credential belongs to it (``ab'cd``).
 _BEARER_RE = re.compile(
     _unjoined("bearer", "[A-Za-z0-9_]")
-    + r"(bearer\s+)(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])){8,}",
+    + r"(bearer\s+)(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])){8,}"
+    # v23: and the parts after a ``:``, as in ``<key id>:<secret>``.
+    r"(?::(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])){4,})*",
     re.IGNORECASE,
 )
 
@@ -969,10 +1004,11 @@ def _named_spans(text: str) -> list[tuple[int, int]]:
     # Apart for the same reason: the quote may end a string, and a name may follow it.
     arrows = [
         m.span(m.lastindex or 0)
-        for pattern in (_SPACED_SECRET_RE, _DELIMITED_SECRET_RE)
+        for pattern in (_SPACED_SECRET_RE, _DELIMITED_SECRET_RE, _APOSTROPHE_QUOTED_RE)
         for m in pattern.finditer(text)
     ]
     spans += _arrow_value_spans(text, arrows)
+    spans += [m.span(1) for m in _SHORT_FIRST_WORD_RE.finditer(text)]
     spans += [m.span(1) for m in _HEADER_ARROW_RE.finditer(text)]
     spans += _secret_structure_spans(text) + _encoded_parameter_spans(text)
     return spans + _encoded_url_password_spans(text) + _url_password_spans(text)

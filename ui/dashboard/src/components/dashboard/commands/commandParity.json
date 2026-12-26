@@ -192,10 +192,13 @@
     "status": "real-panel",
     "tab": "evidence",
     "api": "/api/runs/",
-    "limited": "The Evidence tab shows the consent receipts stored in a run, by its id. It checks nothing (nova consent verify and nova consent verify-attestation stay in the CLI): no receipt digest is computed again and no expiry is compared with the time of day. It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. It does not show the error name of a refused entry. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
+    "limited": "The Evidence tab shows the consent receipts stored in a run, by its id. Showing them checks nothing: a server started with --console-read can check the receipts when asked (nova consent verify, experimental), and nova consent verify-attestation stays in the CLI, and no expiry is compared with the time of day. It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. It does not show the error name of a refused entry. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova consent verify": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "evidence",
+    "api": "/api/console/read/",
+    "limited": "The Evidence tab checks the consent receipts of one run, by its id, when a person asks, on a server started with --console-read (experimental); without it the tab shows the command to copy. It shows the server's count and each receipt that is not intact. Intact means that the stored digest matches the receipt, its turn is in the conversation and no other receipt has its id; it says nothing about whether the consent was valid. A list that the server cuts is not counted. It does not take a path: a run is chosen by its id. There is no JSON output."
   },
   "nova consent withdraw": {
     "status": "builder-only"

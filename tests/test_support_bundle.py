@@ -394,6 +394,9 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     for line in ("api_key=" + "NOTREAL0token1value", "password: " + "NOTREAL0token1value"):
         assert "NOTREAL" not in redact_line(line)
     assert redact_line("https://h/f?code=" + "short") == "https://h/f?code=short"
+    # A quoted password key is read by the line rule too (v8).
+    covered.add("password-field")
+    assert "NOTREAL" not in redact_line('{"password": "' + "NOTREAL0token1value" + '"}')
     for line in (
         "-----BEGIN " + "PRIVATE KEY-----\nMIIEsynthetic0NOTREAL",
         "eyJ" + "hbGciOiJub25l.eyJ" + "zdWIiOiJmYWtl.NOTREALsignature",

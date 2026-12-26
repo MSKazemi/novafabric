@@ -38,6 +38,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509 import load_der_x509_certificate, load_pem_x509_certificate
 
 from novafabric._decode_error import without_document
+from novafabric.trust.novaseal._quoted import MEDIA_TYPE, quoted
 
 if TYPE_CHECKING:
     from novafabric.trust.novaseal.signing_backend import SigningBackend
@@ -608,7 +609,8 @@ def _verify_envelope(
 
     if payload_type != PAYLOAD_TYPE:
         raise EnvelopeError(
-            f"Unexpected payloadType {payload_type!r}; expected {PAYLOAD_TYPE!r}"
+            "Unexpected payloadType "
+            f"{quoted(payload_type, MEDIA_TYPE)}; expected {PAYLOAD_TYPE!r}"
         )
 
     if expected_payload is not None and payload != expected_payload:

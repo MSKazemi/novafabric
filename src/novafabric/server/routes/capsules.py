@@ -114,7 +114,7 @@ from novafabric.server.quotas import enforce_storage_quota
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_files
 from novafabric.server.resource_schemas import BulkDeleteResponse, CapsuleDeleted
-from novafabric.server.route_audit import audited, note
+from novafabric.server.route_audit import UNAVAILABLE_CODE, UNWRITABLE, audited, note
 from novafabric.server.schemas import (
     LEGACY_CURSOR_HEADERS,
     CapsuleDetail,
@@ -801,6 +801,16 @@ def _delete_one(
     """The work of :func:`delete_capsule`."""
     if not capsule_delete.is_valid_run_id(run_id):
         raise BadRequestError("invalid run_id")
+    from novafabric.serve import audit
+
+    with _nothing_deleted_yet(run_id):
+        try:
+            audit.check_openable()
+        except (OSError, ValueError) as exc:
+            if StorageWriteError.of(exc) is not None:
+                raise  # a full or read-only volume has its own answer
+            logger.error("delete of %r refused, no audit log (%s)", run_id, type(exc).__name__)
+            return error_response(503, UNAVAILABLE_CODE, UNWRITABLE)
     if not capsule_is_there(capsule_dir / run_id, run_id):
         stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
         if stranded:
@@ -913,6 +923,7 @@ def _delete_one(
         return error_response(
             500, "audit_append_failed",
             f"the capsule was deleted, but its audit entry was not written: {reason}",
+            {"run_id": run_id, **partly},
         )
     return {"ok": True, "run_id": run_id, "audit": {"action": "capsule_delete"}, **partly}
 

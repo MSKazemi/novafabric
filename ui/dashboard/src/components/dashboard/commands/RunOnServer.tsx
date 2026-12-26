@@ -156,6 +156,12 @@ export default function RunOnServer({
         your token and changes nothing there. It shows what the command line above prints in a terminal.
       </p>
 
+      {operation.note && (
+        <p data-testid="run-operation-note" className="text-xs text-[var(--color-text-muted)] leading-relaxed">
+          {operation.note}
+        </p>
+      )}
+
       {stale && (
         <p data-testid="run-stale" className="text-xs text-[var(--color-state-partial)] leading-relaxed">
           The form changed after this run. The result below is of:{' '}

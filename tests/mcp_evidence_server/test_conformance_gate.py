@@ -228,7 +228,7 @@ def hostile(
     write_capsule(
         runs,
         "plain",
-        alias=f"token {SECRET}",
+        alias=SECRET,  # id-shaped, so returned: masked
         environment={"OPENAI_API_KEY": SECRET, "NOVA_CONFORMANCE_CANARY": ENV_CANARY},
         metadata={"note": PROMPT},
         inputs=[str(outside / "secret.txt")],
@@ -877,24 +877,27 @@ def test_a_value_within_the_budget_is_returned_whole(runs: Path) -> None:
     assert summary["fields"]["usage_totals"] == usage
 
 
+def _evidence_name(runs: Path, name: str) -> str:
+    """The one evidence file name a summary returns: free text, so masked then cut."""
+    write_capsule(runs, "edge", evidence_digests={name: {"sha256": "sha256:" + "0" * 64}})
+    summary = EvidenceScope.from_paths([runs]).get_capsule_summary("edge")
+    [shown] = summary["evidence_files"]["names"]
+    return str(shown)
+
+
 @pytest.mark.parametrize("offset", range(evidence_tools.MAX_STRING_CHARS - 64, 520, 5))
 def test_a_secret_across_the_string_cap_is_never_partly_returned(runs: Path, offset: int) -> None:
     padding = ("pad " * 200)[:offset]
-    write_capsule(runs, "edge", alias=padding + SECRET)
-    alias = EvidenceScope.from_paths([runs]).get_capsule_summary("edge")["fields"]["alias"]
-    assert len(alias) <= evidence_tools.MAX_STRING_CHARS
-    assert "sk-proj" not in alias
-    assert "A1b2" not in alias
+    shown = _evidence_name(runs, padding + SECRET)
+    assert len(shown) <= evidence_tools.MAX_STRING_CHARS
+    assert "sk-proj" not in shown
+    assert "A1b2" not in shown
 
 
 def test_a_scope_path_across_the_string_cap_is_replaced_not_cut(runs: Path) -> None:
     root = os.path.realpath(runs)
     padding = "p" * 490
-    write_capsule(runs, "edge", session_id=f"{padding}{root}/edge")
-    session_id = EvidenceScope.from_paths([runs]).get_capsule_summary("edge")["fields"][
-        "session_id"
-    ]
-    assert session_id == f"{padding}<scope 0>/edge"
+    assert _evidence_name(runs, f"{padding}{root}/edge") == f"{padding}<scope 0>/edge"
 
 
 # -- adversarial: seal failure modes -----------------------------------------

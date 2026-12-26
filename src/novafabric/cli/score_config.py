@@ -49,6 +49,7 @@ from novafabric.eval.score_config import (
 )
 from novafabric.eval.score_config_catalog import (
     ScoreConfigNotFoundError,
+    config_history,
     config_record,
     find_config_for_score,
     get_config,
@@ -210,8 +211,19 @@ def config_get(
 @config_app.command("show")
 def config_show(
     name: Annotated[str, typer.Argument(help="Metric name.")],
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit every version as JSON, newest first."),
+    ] = False,
 ) -> None:
     """Human-readable view of a config: shape, digest, and version history."""
+    if as_json:
+        try:
+            emit_json(json.dumps(config_history(name)))
+        except ScoreConfigNotFoundError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        return
     try:
         latest = get_config(name)
     except ScoreConfigNotFoundError as exc:

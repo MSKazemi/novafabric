@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://novafabric.dev/schemas/annex-iv-document.schema.json",
   "title": "AnnexIVDocument",
-  "description": "EU AI Act Annex IV technical documentation package (Regulation EU 2024/1689). 15 mandatory elements.",
+  "description": "EU AI Act Annex IV technical documentation package (Regulation EU 2024/1689). The 15 elements are NovaFabric's own checklist. Annex IV has 9 points: elements 1 to 9 follow them, 10 to 15 are NovaFabric's own.",
   "type": "object",
   "required": ["deployment_id", "generated_at", "elements"],
   "properties": {
@@ -42,7 +42,7 @@
       "minItems": 15,
       "maxItems": 15,
       "items": { "$ref": "#/$defs/AnnexIVElement" },
-      "description": "All 15 Annex IV elements"
+      "description": "All 15 elements of NovaFabric's checklist"
     }
   },
   "$defs": {
@@ -59,7 +59,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 15,
-          "description": "Annex IV element number 1-15"
+          "description": "Checklist element number 1-15"
         },
         "element_title": {
           "type": "string",

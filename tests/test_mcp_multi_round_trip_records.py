@@ -373,7 +373,9 @@ def test_an_unserializable_response_costs_neither_the_record_nor_the_call(
 
 # ── an unpatterned password, searched for in every file of the capsule ───────
 
-_TYPED = {"action": "accept", "content": {"password": PASSWORD, "pin": 918273645}}
+# Not under a `password` key: the pack reads that name, and these tests are about a value it does
+# not detect.
+_TYPED = {"action": "accept", "content": {"passcode": PASSWORD, "pin": 918273645}}
 
 
 def _login_rounds() -> list[dict[str, Any]]:

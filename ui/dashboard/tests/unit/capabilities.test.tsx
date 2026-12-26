@@ -254,11 +254,11 @@ describe('Capture tab: framework adapters', () => {
 });
 
 describe('Infra tab: collector card', () => {
-  it('lists novafabric-hpc-hub as future design, not shipped', async () => {
+  it('lists novafabric-hpc-hub as future design, not among what exists', async () => {
     render(<CollectorCard />);
     const future = screen.getByText(/Future design — not implemented/);
     expect(future.parentElement).toHaveTextContent('novafabric-hpc-hub');
-    expect(screen.getByText('Shipped').parentElement).not.toHaveTextContent('novafabric-hpc-hub');
+    expect(screen.getByText('Experimental').parentElement).not.toHaveTextContent('novafabric-hpc-hub');
     expect(await screen.findByText(/Collector status is not reported by this server/)).toBeInTheDocument();
   });
 });

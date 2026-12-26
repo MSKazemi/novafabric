@@ -125,6 +125,17 @@ class TestAgeParity:
 
 
 class TestAgeBehaviour:
+    def test_a_purge_does_not_call_an_age_graph_cleared(self, age_store, age_dsn) -> None:
+        """AGE edges do not say which run recorded them, so none is removed."""
+        from novafabric.lineage._postgres_erase import forget_runs
+
+        erased = forget_runs(
+            age_dsn, ["01RUNA"], statement_timeout_ms=5000, lock_timeout_ms=500
+        )
+
+        assert erased.in_doubt == {"01RUNA"}
+        assert age_store.blast_radius("01RUNB", max_depth=1)
+
     def test_unknown_run_returns_empty(self, age_store) -> None:
         assert age_store.provenance("nope", depth=5) == []
         assert age_store.blast_radius("nope", max_depth=5) == []

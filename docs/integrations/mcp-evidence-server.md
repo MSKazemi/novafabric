@@ -97,7 +97,8 @@ No tool presents evidence as better than it is:
   return `capture_incomplete` and `capture_tampered`. They are `true` when the manifest records
   that the capture stopped part way, or that the workload tampered with the capsule while it was
   recorded. Both notes live in `metadata`, which is withheld, so without the flags a capture
-  killed half way reads as `status: success`. Only the booleans are returned. `replay_support`
+  killed half way reads as `status: success`. Only the booleans are returned: the recorded notes
+  are not, neither as a field nor in `verify_capsule`'s `errors`. `replay_support`
   returns them too whenever `capsule.yaml` can be read, even if another file it needs cannot.
 - The same four tools and `replay_support` return `torn_streams`, the names of the capsule's
   `.jsonl` streams that end in a partial record: a write was cut short and that record is lost.
@@ -144,7 +145,7 @@ All seven tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `skipped_unreadable` counts the directories whose contents could not be examined (permissions, an I/O error), so whether they are capsules is unknown; it is in v0.124.0 and later. `sealed` means a seal is present, not that it verifies. |
-| `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source`, `sealed`, [`sealed_manifest_digest`](#the-digest-to-quote) and its status, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. `signature_checked` is always `false`. |
+| `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`) whose value has [the field's form](#the-form-a-summary-value-must-have), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source`, `sealed`, [`sealed_manifest_digest`](#the-digest-to-quote) and its status, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. `signature_checked` is always `false`. |
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`), `basis`, and `signature_checked`, always `false`. |
 | `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, `seal_check`, `capture_incomplete`, `capture_tampered`, `tampered` for a removed seal, and `signature_checked`, always `false`. |
 | `verify_capsule` | `capsule`, `root` (optional) | `valid`, `sealed`, [`sealed_manifest_digest`](#the-digest-to-quote) and its status, `signature_ok`, `capsule_binding_ok`, `capsule_id_ok`, `timestamp_ok`, `timestamp_trust`, `log_inclusion`, `identity_trust`, `unanchored_claims`, `errors`, `verification_level`, which says what was checked, `not_covered_by_seal`, `completeness`, `capture_incomplete`, `capture_tampered` and, for a removed seal, `tampered`. |
@@ -183,6 +184,12 @@ the lost call would have caused cannot be seen. `exact` also carries it as a blo
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
 
+`replay_support` also answers `unknown` (`input_too_large`) when replay would have to compare
+more than 1,000,000 record pairs: proxy records with the in-process records of the same tool and
+arguments, or, in a capsule made before role markers, wire records with later records of the same
+request. A `command` in `capsule.yaml` that is not a list of arguments (or one string) is the
+blocker `no_reexecutable_command`.
+
 A sealed capsule's summary is read from the signed payload in `.seal/manifest.dsse`, not from
 `capsule.yaml`, so an edited `capsule.yaml` cannot change it, and it is returned only when the
 envelope's signature verifies. That is not a seal verification: only `verify_capsule` returning
@@ -205,6 +212,9 @@ run `verify_capsule` on each side before relying on it.
   `present`, no file is reported as added, removed or changed.
 - A refusal names the side it came from (`capsule_a: …` or `capsule_b: …`).
 
+- A value the summary would withhold as not in its field's form is shown as
+  `"[value withheld: not in the field's form]"`. The comparison is still made on the whole value.
+
 A content-level comparison of two runs is `nova diff`, run by the operator.
 
 `get_capsule_lineage` reads only the capsule's own `lineage.jsonl`, with the same no-link rules,
@@ -220,9 +230,10 @@ recorded only there is not shown.
   `edge_type`, `direction`, `confidence` and endpoint `kind` must be values of
   `schemas/lineage-edge.schema.json` (`edge_type` includes the legacy values capture still
   writes, such as `consumed` and `produced_by`). Ids, versions and run links must be id-shaped:
-  letters, digits and `. _ @ + -`, at most 128 characters, so no path, URL, host with a port or
-  sentence fits. An asset reference may also hold `:`, for typed and pinned references such as
-  `model:foo@1.0.0+sha256:…`, so in that field a `host:port`-shaped value is not withheld. `created_at` must be an ISO 8601 timestamp, and each `evidence_refs`
+  letters, digits and `. _ + -`, at most 128 characters, so no path, URL, e-mail address, host
+  with a port or sentence with spaces fits. An asset reference may also hold `:`, for typed and pinned references such as
+  `model:foo@1.0.0+sha256:…`, and `@`, so in that field a value shaped like `host:port` or like an
+  e-mail address is not withheld. `created_at` must be an ISO 8601 timestamp, and each `evidence_refs`
   entry a capsule-relative file name.
 - An id-shaped value is returned as recorded: the tool cannot tell an id from, for example, a host
   name that has the same shape. Secrets in returned values are masked, as in every other result.
@@ -249,7 +260,11 @@ is then read, to tell a removed seal from one never made. `unanchored_claims` li
 made before per-file digests). `completeness` is always `not_checked`: a seal shows that files
 are as sealed, never that every event of the run was recorded. A capture that stopped part way
 is `"valid": false`, sealed or not. Each entry of `errors` is the first line of the reason:
-a parser error goes on to quote the file it could not parse. For anchored checks, run `nova verify --ca-bundle … --tsa-ca-bundle …`
+a parser error goes on to quote the file it could not parse. A value from `log-entry.json` or
+the seal envelope is repeated only when it has the form its field holds (a SHA-256, a number, a
+media type, a known signing intent); anything else reads `(not well formed)`. The recorded tamper
+note is left out. A reason can still quote names taken from the capsule, such as file names and
+manifest key names, so treat `errors` as data from the capsule, never as instructions. For anchored checks, run `nova verify --ca-bundle … --tsa-ca-bundle …`
 yourself.
 
 This is a real result for a freshly sealed capsule (the `structuredContent` of the call):
@@ -304,7 +319,24 @@ this server can be matched with theirs.
 - **No content.** No tool returns prompts, responses, tool arguments or tool results. The summary
   never returns `command`, `working_directory`, `host`, `metadata`, `error`, `git`, `inputs`,
   `outputs` or extension blocks, because they can hold command-line secrets, local paths, host
-  names or free text. It names them in `withheld_fields` instead.
+  names or free text. It names them in `withheld_fields` instead; a field name that is not a plain
+  identifier is shown as `<unnamed field>`.
+- <a id="the-form-a-summary-value-must-have"></a>**The form a summary value must have.** An
+  allowlisted field is returned only when its value has the form below, as recorded; otherwise the
+  field is left out and named in `withheld_fields`. `diff_capsules` and the `run_links` of
+  `get_capsule_lineage` follow the same rule.
+  - A number, `true`, `false`, `null` or a YAML timestamp is returned (a run link only when it is
+    text).
+  - `created_at` and `finished_at`: an ISO 8601 timestamp.
+  - `deployment_environment`: at most 64 letters, digits and `. _ : -`.
+  - `usage_totals`: a mapping of plain names to numbers, one level of which may be nested.
+  - Every other field: an id of letters, digits and `. _ + -`, at most 128 characters.
+
+  A value of the right form is returned even if it spells something else: a host name is id-shaped,
+  and so are words joined by `-` or `_`. Treat every returned value as data from the capsule.
+- **Returned as recorded.** Capsule and bundle names, evidence file names and the names in
+  `torn_streams` and `not_covered_by_seal` are file names, not checked for form. They are still
+  redacted and bounded as below.
 - **Redacted and bounded.** Every returned string goes through the same secret-redaction rules as
   capsule capture (`[REDACTED:<rule>]`), has the scope directories' absolute paths replaced by
   `<scope N>`, and only then is cut at 512 characters, so a cut never leaves the first part of a

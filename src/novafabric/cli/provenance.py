@@ -28,8 +28,9 @@ declared (the NF-156 exit-code lesson).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 import typer
 import yaml
@@ -43,6 +44,10 @@ from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.trust.provenance._honesty import HONESTY_LINE
 
+if TYPE_CHECKING:
+    from novafabric.trust.provenance.c2pa_bind import MediaProvenanceFacet
+    from novafabric.trust.provenance.watermark import WatermarkPresenceFacet
+
 app = typer.Typer(
     name="provenance",
     help=(
@@ -51,6 +56,8 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
 )
+
+_FacetT = TypeVar("_FacetT")
 
 console = Console(emoji=False)
 err_console = Console(emoji=False, stderr=True)
@@ -80,6 +87,19 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
         err_console.print(f"[red]{safe(_MANIFEST_NAME)} is not a mapping.[/red]")
         raise typer.Exit(2)
     return data
+
+
+def _recorded_facet(
+    capsule_dir: Path, read: Callable[[Mapping[str, Any]], _FacetT | None]
+) -> _FacetT | None:
+    """What *read* finds in the manifest; exit 2 when the facet there is malformed."""
+    from novafabric.trust.provenance._facet import ProvenanceFacetError
+
+    try:
+        return read(_read_manifest(capsule_dir))
+    except ProvenanceFacetError as exc:
+        err_console.print(f"[red]{safe(exc)}[/red]")
+        raise typer.Exit(2) from exc
 
 
 def _write_manifest(
@@ -281,6 +301,45 @@ _STORED_NOTE = (
 )
 
 
+def provenance_show_record(facet: MediaProvenanceFacet | None) -> dict[str, Any]:
+    """What ``nova provenance show --json`` prints."""
+    if facet is None:
+        return {"media_provenance": None}
+    return {**facet.model_dump(mode="json", exclude_none=True), "verdicts_rechecked": False}
+
+
+def provenance_verify_record(
+    facet: MediaProvenanceFacet | None, not_rechecked: Sequence[str | None] = ()
+) -> dict[str, Any]:
+    """What ``nova provenance verify --json`` prints for a facet compared again."""
+    from novafabric.trust.provenance.c2pa_bind import unverified_bindings
+
+    if facet is None:
+        return {"media_provenance": None, "verified": []}
+    return {
+        "entries": len(facet.entries),
+        "unestablished": len(unverified_bindings(facet)),
+        "verified": [
+            {
+                "bound_content_hash": e.bound_content_hash,
+                "direction": e.direction,
+                "bound_against": e.bound_against,
+                "not_rechecked": why,
+                **e.verified.model_dump(mode="json"),
+            }
+            for e, why in zip(facet.entries, not_rechecked, strict=True)
+        ],
+        "honesty": HONESTY_LINE,
+    }
+
+
+def watermark_show_record(facet: WatermarkPresenceFacet | None) -> dict[str, Any]:
+    """What ``nova provenance watermark show --json`` prints."""
+    if facet is None:
+        return {"watermark_presence": None}
+    return facet.model_dump(mode="json")
+
+
 @app.command("show")
 def show(
     capsule: Annotated[Path, typer.Option("--capsule", help="Capsule directory.")],
@@ -299,19 +358,15 @@ def show(
 
     capsule_dir = _capsule_dir(capsule)
     require_readable_seal(capsule_dir, code=2)
-    facet = facet_from_capsule(_read_manifest(capsule_dir))
-
-    if facet is None:
-        if json_out:
-            print(json.dumps({"media_provenance": None}, indent=2))
-        else:
-            console.print("No media_provenance facet in this capsule.")
-            console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
-        raise typer.Exit(0)
+    facet = _recorded_facet(capsule_dir, facet_from_capsule)
 
     if json_out:
-        body = facet.model_dump(mode="json", exclude_none=True)
-        print(json.dumps({**body, "verdicts_rechecked": False}, indent=2))
+        print(json.dumps(provenance_show_record(facet), indent=2))
+        raise typer.Exit(0)
+
+    if facet is None:
+        console.print("No media_provenance facet in this capsule.")
+        console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     console.print(
@@ -379,11 +434,11 @@ def verify(
 
     capsule_dir = _capsule_dir(capsule)
     sound = require_readable_seal(capsule_dir, code=2, deciding=strict)
-    facet = facet_from_capsule(_read_manifest(capsule_dir))
+    facet = _recorded_facet(capsule_dir, facet_from_capsule)
 
     if facet is None:
         if json_out:
-            print(json.dumps({"media_provenance": None, "verified": []}, indent=2))
+            print(json.dumps(provenance_verify_record(None), indent=2))
         else:
             console.print("No media_provenance facet to verify.")
             console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
@@ -394,26 +449,7 @@ def verify(
     )
     unestablished = unverified_bindings(facet)
     if json_out:
-        print(
-            json.dumps(
-                {
-                    "entries": len(facet.entries),
-                    "unestablished": len(unestablished),
-                    "verified": [
-                        {
-                            "bound_content_hash": e.bound_content_hash,
-                            "direction": e.direction,
-                            "bound_against": e.bound_against,
-                            "not_rechecked": why,
-                            **e.verified.model_dump(mode="json"),
-                        }
-                        for e, why in zip(facet.entries, not_rechecked, strict=True)
-                    ],
-                    "honesty": HONESTY_LINE,
-                },
-                indent=2,
-            )
-        )
+        print(json.dumps(provenance_verify_record(facet, not_rechecked), indent=2))
         raise typer.Exit(1 if (strict and (unestablished or not sound)) else 0)
 
     for entry, why in zip(facet.entries, not_rechecked, strict=True):
@@ -497,20 +533,17 @@ def watermark_show(
                 command="nova provenance watermark show",
             )
     else:
-        facet = facet_from_capsule(_read_manifest(capsule_dir))
-
-    if facet is None:
-        if json_out:
-            print(json.dumps({"watermark_presence": None}, indent=2))
-        else:
-            console.print(
-                "No watermark-presence claim recorded. No claim is not a claim of absence."
-            )
-            console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
-        raise typer.Exit(0)
+        facet = _recorded_facet(capsule_dir, facet_from_capsule)
 
     if json_out:
-        print(json.dumps(facet.model_dump(mode="json"), indent=2))
+        print(json.dumps(watermark_show_record(facet), indent=2))
+        raise typer.Exit(0)
+
+    if facet is None:
+        console.print(
+            "No watermark-presence claim recorded. No claim is not a claim of absence."
+        )
+        console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     console.print(
@@ -544,7 +577,7 @@ def output(
 
     capsule_dir = _capsule_dir(capsule)
     require_readable_seal(capsule_dir, code=2)
-    facet = facet_from_capsule(_read_manifest(capsule_dir))
+    facet = _recorded_facet(capsule_dir, facet_from_capsule)
     entries = output_entries(facet) if facet is not None else []
 
     if json_out:

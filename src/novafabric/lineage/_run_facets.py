@@ -209,8 +209,9 @@ def build_run_facets(
     set is stable. Raises :class:`FacetValidationError` if any facet is malformed.
     """
     from novafabric.evidence.merkle import capsule_merkle_root
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
 
-    run_id = str(manifest.get("run_id", capsule_dir.name))
+    run_id = run_id_of(manifest, capsule_dir.name)
     capsule_hash = capsule_merkle_root(capsule_dir)
 
     facets: dict[str, Any] = {

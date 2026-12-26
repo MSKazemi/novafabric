@@ -126,6 +126,19 @@ def test_an_oversize_blob_is_refused_not_read_whole(
     assert facet.blob_refs_refused and "larger than 4 bytes" in facet.blob_refs_refused[0]
 
 
+def test_a_long_refused_reference_is_left_out_whole(tmp_path: Path) -> None:
+    capsule = _capsule_without_blob(tmp_path)
+    ref = "../" + "x" * 180 + " jane.roe@example.org"  # a cut at 200 is inside the address
+    _set_blob_ref(capsule, ref)
+
+    facet = build_facet(capsule)
+
+    assert facet is not None and facet.blob_refs_refused is not None
+    assert facet.blob_refs_refused == [
+        f"(a reference of {len(ref)} characters) (not a relative path inside the capsule)"
+    ]
+
+
 def test_a_missing_blob_is_not_a_refusal(tmp_path: Path) -> None:
     capsule = _capsule_without_blob(tmp_path)
     _set_blob_ref(capsule, f"outputs/{IMAGE_HEX}.png")  # recorded, never stored

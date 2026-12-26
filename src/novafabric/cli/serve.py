@@ -808,10 +808,12 @@ def _stdout_is_terminal() -> bool:
 def _build_tv5_router(token: str) -> tuple[Any, Any]:
     """Build the TV-5 3D topology router (``/api/tv5/*``) and its layout pipeline.
 
-    The TV-5 WebSocket (``/api/tv5/ws``) checks the Host header and the token
-    inline before ``accept()``: the app-level authorization dependency stands
-    aside for WebSockets (ADR-0228 OQ-2). Pass the router to
-    ``create_app(extra_routers=...)`` so the WebSocket catch-all cannot shadow it.
+    The TV-5 WebSocket (``/api/tv5/ws``) checks the Host header, the Origin and,
+    with the app's :class:`~novafabric.serve.stream_auth.StreamAuth`, a token or
+    ticket that holds ``read`` or more, inline before ``accept()``: the app-level
+    authorization dependency stands aside for WebSockets (ADR-0228 OQ-2). Pass the
+    router to ``create_app(extra_routers=...)`` so the WebSocket catch-all cannot
+    shadow it.
     """
     import logging as _logging
 

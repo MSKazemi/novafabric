@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, TypeGuard
 
+from novafabric.trust.novaseal._quoted import NOT_WELL_FORMED, SHA256_HEX, quoted
 from novafabric.trust.novaseal.envelope import (
     EnvelopeError,
     SigningIntent,
@@ -98,6 +99,9 @@ LOG_INCLUSION_PROOF = "carried-proof"
 LOG_INCLUSION_NOT_CHECKED = "not-checked"
 #: The log metadata is inconsistent with the capsule or with the log.
 LOG_INCLUSION_FAILED = "failed"
+
+#: The labels a verification error repeats: the intents that can be signed.
+_INTENT = re.compile("|".join(re.escape(intent.value) for intent in SigningIntent))
 
 # ``VerificationResult.sealer_log`` — what the verifier's Merkle log(s) said about
 # this capsule's entry (ADR-0297 Amendment 2).
@@ -655,8 +659,9 @@ def verify_seal_dir(
             signing_intent, signing_intent_status = reading.intent, reading.status
             if reading.status == "mismatch":
                 errors.append(
-                    f"Signing intent label {reading.label!r} contradicts the signed intent "
-                    "— the unsigned label was altered after signing (ADR-0309)"
+                    f"Signing intent label {quoted(reading.label, _INTENT)} contradicts "
+                    "the signed intent — the unsigned label was altered after signing "
+                    "(ADR-0309)"
                 )
         except EnvelopeError as exc:
             errors.append(f"Signature verification failed: {exc}")
@@ -1073,7 +1078,7 @@ def _parse_log_record(
     if payload_capsule_id is not None and entry.get("capsule_id") != payload_capsule_id:
         return _failed(
             "log-entry.json names a different capsule than the signed payload "
-            f"({entry.get('capsule_id')!r} != {payload_capsule_id!r})"
+            f"({quoted(entry.get('capsule_id'), SHA256_HEX)} != {payload_capsule_id!r})"
         )
 
     # ADR-0313: the root version selects the tree construction; absent means v1.
@@ -1132,7 +1137,8 @@ def _check_carried_proof(record: _LogRecord, proof: object) -> _Inclusion | None
     if not proof_ok:
         return _failed(
             f"Merkle inclusion proof failed for leaf_index={record.leaf_index} "
-            f"(the carried proof does not recompute root {record.root_hash})"
+            "(the carried proof does not recompute root "
+            f"{record.root_hash if SHA256_HEX.fullmatch(record.root_hash) else NOT_WELL_FORMED})"
         )
     return None
 

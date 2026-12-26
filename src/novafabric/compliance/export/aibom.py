@@ -32,7 +32,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import reprlib
 import uuid
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -120,15 +122,57 @@ def _as_strings(value: Any) -> list[str]:
 BOM_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl")
 
 
-def _objects(value: Any, where: str, errors: list[str]) -> list[dict[str, Any]]:
+#: A validation error repeats this much of a value of the document.
+_SHOWN_CHARS = 200
+#: Validation errors given; the further ones are only counted.
+_SHOWN_ERRORS = 100
+
+_REPR = reprlib.Repr()
+_REPR.maxstring = _REPR.maxother = _SHOWN_CHARS
+
+
+class _Errors(list[str]):
+    """The first errors found in a document, and how many more it has.
+
+    Bounded as they are found: a small document can have one for each of its bytes.
+    """
+
+    dropped = 0
+
+    def append(self, message: str) -> None:
+        if len(self) < _SHOWN_ERRORS:
+            super().append(message)
+        else:
+            self.dropped += 1
+
+    def extend(self, messages: Iterable[str]) -> None:
+        for message in messages:
+            self.append(message)
+
+    def shown(self) -> list[str]:
+        more = [f"{self.dropped} more error(s) are not shown"] if self.dropped else []
+        return [*self, *more]
+
+
+def _no_check() -> None:
+    return None
+
+
+def _objects(
+    value: Any, where: str, errors: list[str], check: Callable[[], None]
+) -> list[dict[str, Any]]:
     """The objects in the list *value*; anything of another type is added to *errors*."""
     if not isinstance(value, list):
         errors.append(f"{where} must be a list")
         return []
-    errors.extend(
-        f"{where}[{i}] must be an object" for i, v in enumerate(value) if not isinstance(v, dict)
-    )
-    return [v for v in value if isinstance(v, dict)]
+    found = []
+    for i, v in enumerate(value):
+        check()
+        if isinstance(v, dict):
+            found.append(v)
+        else:
+            errors.append(f"{where}[{i}] must be an object")
+    return found
 
 
 class AIBOMExporter:
@@ -177,7 +221,9 @@ class AIBOMExporter:
             )
 
         manifest = self._load_manifest(capsule_dir)
-        run_id = manifest.get("run_id", "unknown")
+        from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+        run_id = run_id_of(manifest, capsule_dir.name, absent="unknown")
 
         capsule_digest = self._capsule_digest(capsule_dir) if citations else None
         inclusion_proof = self._inclusion_proof(manifest) if citations else None
@@ -617,19 +663,23 @@ class AIBOMExporter:
         return [reference]
 
     @staticmethod
-    def validate(payload: dict[str, Any]) -> list[str]:
+    def validate(
+        payload: dict[str, Any], *, check: Callable[[], None] = _no_check
+    ) -> list[str]:
         """Structurally validate a CycloneDX 1.7 ML-BOM (NF-056 R1/R2/R5/R6).
 
         Returns a list of human-readable error strings; an empty list means the BOM
         passes the NovaFabric structural + binding checks. This is a dependency-free
         check of the required fields (not a full upstream-schema validation, which would
-        require the optional ``cyclonedx-python-lib``).
+        require the optional ``cyclonedx-python-lib``). *check* is called for each item of
+        a list, and may raise to stop.
         """
-        errors: list[str] = []
+        errors = _Errors()
         if payload.get("bomFormat") != "CycloneDX":
             errors.append("bomFormat must be 'CycloneDX'")
         if payload.get("specVersion") != "1.7":
-            errors.append(f"specVersion must be '1.7' (got {payload.get('specVersion')!r})")
+            got = _REPR.repr(payload.get("specVersion"))
+            errors.append(f"specVersion must be '1.7' (got {got})")
         serial = payload.get("serialNumber", "")
         if not isinstance(serial, str) or not serial.startswith("urn:uuid:"):
             errors.append("serialNumber must be a 'urn:uuid:' URN")
@@ -639,41 +689,55 @@ class AIBOMExporter:
         if not isinstance(metadata, dict):
             errors.append("metadata must be an object")
             metadata = {}
-        for prop in _objects(metadata.get("properties", []), "metadata.properties", errors):
+        for prop in _objects(
+            metadata.get("properties", []), "metadata.properties", errors, check
+        ):
+            check()
             marker = prop.get("value")
             if prop.get("name") == "novafabric:tlp" and (
                 not isinstance(marker, str) or marker not in TLP_MARKERS
             ):
-                errors.append(f"invalid novafabric:tlp marker {marker!r}")
+                errors.append(f"invalid novafabric:tlp marker {_REPR.repr(marker)}")
 
         components = payload.get("components", [])
         if not isinstance(components, list):
             errors.append("components must be a list")
-            return errors
+            return errors.shown()
 
         for i, comp in enumerate(components):
+            check()
             if not isinstance(comp, dict):
                 errors.append(f"components[{i}] must be an object")
                 continue
-            ref = comp.get("bom-ref") or f"#{i}"
+            ref = str(comp.get("bom-ref") or f"#{i}")
+            if len(ref) > _SHOWN_CHARS:
+                ref = ref[:_SHOWN_CHARS] + "..."
             if not comp.get("name"):
                 errors.append(f"component {ref}: missing name")
             if not comp.get("bom-ref"):
                 errors.append(f"component {ref}: missing bom-ref")
             if comp.get("type") == "machine-learning-model":
-                for h in _objects(comp.get("hashes", []), f"component {ref}: hashes", errors):
+                for h in _objects(
+                    comp.get("hashes", []), f"component {ref}: hashes", errors, check
+                ):
+                    check()
                     if h.get("alg") not in ("SHA-256", "SHA-512", "SHA-384"):
-                        errors.append(f"component {ref}: unsupported hash alg {h.get('alg')!r}")
+                        alg = _REPR.repr(h.get("alg"))
+                        errors.append(f"component {ref}: unsupported hash alg {alg}")
             for external in _objects(
-                comp.get("externalReferences", []), f"component {ref}: externalReferences", errors
+                comp.get("externalReferences", []),
+                f"component {ref}: externalReferences",
+                errors,
+                check,
             ):
+                check()
                 if (
                     external.get("type") == "evidence"
                     and str(external.get("url", "")).startswith("capsule://")
                     and not external.get("hashes")
                 ):
                     errors.append(f"component {ref}: evidence reference has no digest")
-        return errors
+        return errors.shown()
 
     def _component_to_cdx(self, comp: AIBOMComponent) -> dict[str, Any]:
         out: dict[str, Any] = {

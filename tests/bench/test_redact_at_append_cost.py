@@ -125,6 +125,7 @@ _ANCHORS = (
     r"|(?i:secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key|authorization|bearer|access_token)"
     r"|(?i:key|token|secret|password|sig|signature|code|x-amz-credential)(?:=|%(?:25)*3[dD])"
     r"|(?i:pass(?:word|wd|phrase)|secret|token|key)[ \t]{0,4}[:=]"
+    r"|(?i:pass(?:word|wd|phrase))\\{0,8}[\"']"
     r"|://[^\s/?#\"<>\\]*[:@]|%(?:25)*3[aA](?:%(?:25)*2[fF]|/){2}"
     r"|[A-Za-z0-9]{32}"
 )
@@ -171,6 +172,7 @@ _POSITIVES = {
     "encoded-url-credential": ("http" + "s%3A%2F%2Fh%2Fcb%3Fapi-key%3DZq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
     "encoded-url-password": ("redi" + "s%3A%2F%2Fu%3AZq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui%40h%2F0"),
     "named-secret-value": ("client_" + "secret: Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
+    "password-field": ('{"pass' + 'word": "Zq7Rt9Lm2Nb4Vc6Xz8Qw1"}'),
 }
 
 

@@ -68,7 +68,9 @@ def migrate_capsule_cmd(
     1.0.0 and appends a migration_source lineage edge to the copy. The
     original source directory is not modified, and --output must be outside it.
     A sealed source's seal does not cover the copy: the command warns, and
-    `nova verify` fails on the copy. Only 0.1.0 (what every writer
+    `nova verify` fails on the copy. redaction-proof.json gets a new chain_hash
+    only if the old one checked out; otherwise it is copied unchanged, with a
+    warning. Only 0.1.0 (what every writer
     stamps today) is accepted; any other source version exits 1.
 
     A source holding a symbolic link is refused (exit 1, no output): a

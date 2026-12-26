@@ -65,7 +65,7 @@ def test_the_value_after_a_secret_name_is_masked(before: str, value: str, after:
         "next_token=tok12345678", '"x" nextPageToken: tok12345678', "Next page token: tok12345678",
         "continuation_token='tok_hop1'", "existingSecret=nova-pg-1",
         "password=hunter2", "password=correcthorsebattery", "token: 123456789012",
-        '{"password": "' + PASSWORD + '"}', "password=[REDACTED:github-token]",
+        '{"api_key": "' + PASSWORD + '"}', "password=[REDACTED:github-token]",
         "tokenizer=bert12345", "the token expires in 3600s", "secretary: room12345",
     ],
 )

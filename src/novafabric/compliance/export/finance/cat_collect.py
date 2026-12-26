@@ -388,9 +388,12 @@ def _collect_trail(capsule_dir: Path) -> TrailFacts:
     digests = _evidence_digests(manifest)
     scan = _Scan()
     sup: list[str] = []
-    run_id = scan.text(
-        manifest.get("run_id") or manifest.get("capsule_id"), "capsule.yaml", "run_id", sup
-    )
+    named = manifest.get("run_id") or manifest.get("capsule_id")
+    if isinstance(named, int | bytes):  # str() of these can fail, or name nothing
+        from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+        named = run_id_of({"run_id": named}, capsule_dir.name)
+    run_id = scan.text(named, "capsule.yaml", "run_id", sup)
     status = scan.text(manifest.get("status"), "capsule.yaml", "status", sup)
     events = _manifest_events(manifest, status)
     streams: list[StreamFacts] = []

@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_required_capsule_file, read_required_capsule_member
+from novafabric.registry.runs_cache import run_id_of
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .models import CompletenessSummaryEntry
@@ -167,11 +168,11 @@ def build_capsule_ref(
         raise CapsuleManifestError(f"{manifest_path} is not valid YAML") from exc
     if not isinstance(manifest, dict):
         raise CapsuleManifestError(f"{manifest_path} is not a YAML mapping")
-    capsule_id = (
-        manifest.get("capsule_id") or manifest.get("run_id") or capsule_dir.name
+    capsule_id = run_id_of(
+        {"run_id": manifest.get("capsule_id") or manifest.get("run_id")}, capsule_dir.name
     )
     return EvidenceSourceRef(
-        capsule_id=str(capsule_id),
+        capsule_id=capsule_id,
         content_digest="sha256:" + h.hexdigest(),
         seal_envelope_path=seal_envelope_path,
         verified_at=verified_at,

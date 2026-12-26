@@ -140,7 +140,7 @@ cannot serve sample data: sample mode exists only in the dashboard.
 
 The Commands tab has one form for each `nova` command. It writes a command line that you copy and run in
 your own terminal. It runs nothing, with one exception: on a server started with `--console-read`, the forms
-of thirty-three read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
+of fifty-nine read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
 *(experimental)*.
 
 - **A missing value blocks Copy.** While a required argument, a required option or the command to capture
@@ -1612,7 +1612,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | List registered assets | `nova list [--type] [--status]` | ✅ Registry tab | A status filter and a name/type/version search narrow the loaded rows in the browser; they do not pass `type`/`status` to `/api/assets`. |
 | Get a single asset | `nova inspect <name@version>` | ✅ Registry tab → click row | Eval results for the selected asset are lazy-fetched. `GET /api/assets/{name}/{version}` resolves a reference as the command does and refuses an unknown version with the same message. |
 | Lineage queries | `nova lineage provenance / blast-radius / replay-chain` | ✅ Lineage tab | DAG render via React Flow + dagre, bounded per zoom level with a scoped-neighbourhood view and a table alternative (see [Lineage explorer](#lineage-explorer-zoom-levels-scoped-neighbourhoods-and-a-table-view-experimental), experimental). Click (or double-click) a node to see incoming/outgoing edges. **v0.12.6:** interactive QueryPanel — type a ref, pick mode (provenance / blast-radius / replay-chain), hit Run; results appear as a sortable table; CLI equivalent preview updates live. **v0.12.7:** ref input autocompletes `name@version` (provenance/blast-radius) or `run_id` (replay-chain) from loaded data. **v0.12.9 (DU-3):** when a node is selected, a breadcrumb row above the graph shows the full ancestry chain (root → … → parent → **selected**); each ancestor is clickable. **v0.13.4:** `zoomOnDoubleClick` disabled; double-clicking a node selects it (identical to single-click) instead of triggering zoom-to-fit. When a reload fails (a new **Show** limit, **refresh**, or the global refresh), the last edges stay on screen under a "Reload failed … may not match the current settings" warning. |
-| Cluster-scale infrastructure status | *(no single command — consult each Phase 0–6 component separately)* | ✅ Infra tab (v0.12.6) | 10 component cards: NovaSeal, Collector, Object Store, Metadata DB, Lineage at Scale, Parent/Child Capsule, Server Mode, Eval Suites, Policy Gates, Run Capsule — each with a `shipped / partial / placeholder / planned` status badge plus the relevant CLI commands. Lets operators confirm which Phase 0–6 components are active without leaving the dashboard. |
+| Cluster-scale infrastructure status | *(no single command — consult each Phase 0–6 component separately)* | ✅ Infra tab (v0.12.6) | 10 component cards: NovaSeal, Collector, Object Store, Metadata DB, Lineage at Scale, Parent/Child Capsule, Server Mode, Eval Suites, Policy Gates, Run Capsule — each with a dashboard-coverage badge (`dashboard UI` / `partial UI` / `CLI only`) and the relevant CLI commands. The static cards do not report whether a component is running. |
 | CLI command reference with live preview | *(all `nova` sub-commands)* | ✅ Commands tab | **v0.8:** 13 command builders for core capture, registry, and replay. **v0.12.6:** expanded to 35 hand-curated builders across 4 journey tracks. **v0.60.0:** now mirrors the **complete** CLI — every `nova` command (395 today) has a fillable form. Hand-curated builders still provide richer copy for the most-used commands; the rest are auto-generated from the live Typer app (`ui/dashboard/scripts/gen-command-registry.py` → `generatedCommands.ts`), so the tab stays in sync as commands are added/removed (guarded by `tests/serve/test_command_registry_coverage.py`). Fields, choices, defaults and flags come from the CLI's own parameter metadata. Each builder renders a live command preview with a copy button; a filter box and per-group counts navigate the full surface. Copy-only (Layer C, ADR-0027) — the dashboard never executes commands. |
 | Structural diff | `nova diff <run-a> <run-b>` | ✅ Diff tab | **Experimental:** aligned A/B comparison with the first divergent step and a copy-the-CLI button ([details](#aligned-comparison-and-first-divergence-experimental)). Aligned with `diff-report.schema.json`; renders environment / model_calls / tool_calls / outputs sections. **v0.9 additions:** 'Compare against…' in CapsuleInspector, word-level diff for model responses, mutation badge on tool call pairs. **v0.12 addition (C-4):** Multi-select checkboxes in RunsTab — check any 2 rows, click "Compare selected ⊕", jumps directly to Diff tab with both IDs pre-filled and diff auto-triggered; no copy-paste. See [ADR-0036](./decisions.md). **v0.12.7:** both run A and run B inputs autocomplete from the loaded runs list. **v0.12.9 (DU-4):** navigating away and back restores the previous two-run comparison. **Changed in v0.114.0:** only the two run ids are kept in `sessionStorage`, and the comparison is asked from the server again ([details](#aligned-comparison-and-first-divergence-experimental)). **v0.13.3 (C-5):** Checkbox cap lifted 2→5; selecting 3–5 runs triggers N-run mode — first run is the baseline, N-1 parallel diffs fire via `runMultiDiff`, results shown as stacked collapsible `MultiDiffCard` panels with change-count badges. URL format migrated from `?run_a=&run_b=` to `?run_ids=a,b,c` (old params still parsed for backward compat). |
 | Read evidence bundle | *(no read-only command — open the ZIP)* | ✅ Evidence tab (v0.9) | Lists all bundles from the evidence directory (`$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence/`), shows DSSE statement, ZIP download; the Verify button shows the server verifier's verdict (below). See [ADR-0037](./decisions.md). |
@@ -2036,12 +2036,12 @@ A short list, for completeness — the dashboard is not strictly a subset:
   |---|---|---|
   | metadata store · evidence fabric · cost store · object capsule store | **aware** | each carries a real tenant discriminator — RLS + `begin_tenant_context()`, a `tenant` column, a `tenant_id` column, and the `capsules/<tenant>/…` object key respectively |
   | TSA nonce store · collector health file | **agnostic** | neither holds anything of a caller: a random number and a time, and process figures of the whole deployment |
-  | capsule directory · object store files read by the storage routes · runs index · knowledge graph · lineage store · audit log · events log · dashboard audit log · issued tokens · asset registry · asset labels · protected labels · annotation queues · score configs · price catalog · sessions · incidents · legal holds · erasure queue · redaction subject index · tool permission index · entity review queue · entity aliases · saved views · dashboards · topology store · scores · evidence bundle folder · promotion proposals and approvals · Sigstore bundles · API keys · promotion policies · role assignments · content search index · query row cache · backup sets · ratchet state · seal log · KG ingest tracker · recorded replays · WORM locks · OTLP resend index · subject keys · replay jobs · 3D topology snapshots · exports folder · OTLP log files · S3 capsule store · organizations and workspaces · SCIM users and groups · offline token records and revocations · webhooks · usage ledger | **unsafe** | no route can scope them by tenant, so they cannot answer "show me only tenant X" |
+  | capsule directory · object store files read by the storage routes · runs index · knowledge graph · lineage store · audit log · events log · dashboard audit log · issued tokens · asset registry · asset labels · protected labels · annotation queues · score configs · eval cards · price catalog · sessions · incidents · legal holds · erasure queue · redaction subject index · tool permission index · entity review queue · entity aliases · saved views · dashboards · topology store · scores · evidence bundle folder · promotion proposals and approvals · Sigstore bundles · API keys · promotion policies · role assignments · content search index · query row cache · backup sets · ratchet state · seal log · KG ingest tracker · recorded replays · experiments · WORM locks · OTLP resend index · subject keys · replay jobs · 3D topology snapshots · exports folder · OTLP log files · S3 capsule store · organizations and workspaces · SCIM users and groups · offline token records and revocations · webhooks · usage ledger · server capsule store · delete tombstones · erasure receipt files · run delete from the local metadata store · cost summary by run · KuzuDB, PostgreSQL and JanusGraph lineage · event spool · bypass notification file · evidence export records, replay progress, device sign-in codes and webhook deliveries held by a server process · signing key · content digest key | **unsafe** | no route can scope them by tenant, so they cannot answer "show me only tenant X" |
 
   Because stores are unsafe — including the runs index behind `/api/runs` — **multi-tenant mode is refused rather than served**. Setting `NOVAFABRIC_SERVE_TENANCY=multi` makes `nova serve` exit before binding a socket, naming every blocking store and why (a direct `create_app()` call raises the same message):
 
   ```
-  NOVAFABRIC_SERVE_TENANCY=multi was requested, but 54 store(s) behind the serve
+  NOVAFABRIC_SERVE_TENANCY=multi was requested, but 72 store(s) behind the serve
   and server routes cannot answer a tenant-scoped question:
     - annotation_queues: no tenant field, so
       /api/console/read/annotate-queue-list would span every tenant
@@ -2130,7 +2130,7 @@ These attempts are not recorded, on purpose:
 - **Revoking a token or a role** (`revoke_token`, `revoke_role`) goes ahead without the check, so that access can be taken away while the log is broken.
 - **Issuing a token or a viewer credential** (`issue_token`, `issue_topology_credential`) hands nothing out when the record cannot be written: the answer is `503` and the token is withdrawn.
 - **Signing out** ends the session whether or not the revoked viewer tokens can be recorded.
-- **Deleting a run** answers `500` with `audit_append_failed` when the capsule was deleted and its record was not written.
+- **Deleting a run** answers `500` with `audit_append_failed` when the capsule was deleted and its record was not written. The text also names the stores that may still hold the run.
 
 A seal bypass is recorded in the seal's own chained log before it takes effect; a failed dashboard record of it is only logged by the server.
 
@@ -2488,19 +2488,38 @@ the commands print it as stored. A deciding turn that you type yourself is still
 
 What differs from the CLI:
 
-- **The page checks nothing**, and shows none of the values the commands work out. For a decision:
+- **The tables check nothing**, and show none of the values the commands work out. The one check the
+  page offers is for the consent receipts (below). For a decision:
   whether the turn is in the thread, whether the context root matches the shown items, whether an
   item was rendered after the decision, a second receipt for the same turn and whether the decider
   wrote the turn. For a handoff: whether the turn is in the thread, the signature check, the key
   binding and the run binding.
-- **Whether a consent is in force today is not said**, by the page or by `consent show`: no
-  receipt digest is computed again and no expiry is compared with the time.
-- `nova consent verify`, `nova consent verify-attestation` and `nova hitl context verify` stay in
-  the CLI; the page shows each command to copy. `consent record`, `consent withdraw` and
-  `consent attest` write, and are not offered.
+- **Whether a consent is in force today is not said**, by the page, by `consent show` or by the check:
+  no expiry is compared with the time.
+- `nova consent verify-attestation` needs a file and `nova hitl context verify` is run from the Commands
+  tab; this page shows each command to copy. `consent record`, `consent withdraw` and `consent attest`
+  write: the page shows them to copy, under **Commands that change records**, and runs none of them.
+  `attest` needs your private key.
 - The added fields that `--json` prints, and the error name of a refused entry, are not shown.
 - The page never refuses a run for its seal, and the commands do not check it.
 - At most 200 rows of each list and 20 shown items of each receipt are drawn.
+
+**Check the consent receipts** *(experimental)*. On a server started with
+`nova serve --experimental --console-read`, a run that stored consent receipts has a **Verify receipts**
+button under them. The server then does what `nova consent verify` does, and reads only:
+
+- The result is **All N receipts intact**, with how many were withdrawn, or how many of the N are not
+  intact, each named with its reason: the stored digest does not match the receipt, its turn is not in
+  the conversation, or another receipt has the same id.
+- **Intact** says those three things and nothing more. It does not say that the consent was freely
+  given, informed, lawful or in force.
+- When the server cuts a long list, the page does not give a total. It says how many defects it can
+  see at least, or that the server found none.
+- An answer the page cannot read, or one that contradicts itself, is shown as an error, not as a result.
+- Without `--console-read` there is no button: the page says so, and the command stays there to copy.
+- The check reads the run with your token. When the server refuses, the page says so.
+
+The check is offered also for a list of receipts that the page cannot draw.
 
 #### Trust and liability
 
@@ -2602,33 +2621,23 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 
 ## Infrastructure tab (v0.12.6)
 
-The **Infra** sidebar entry (under the Platform group) shows the operational status of all ten Phase 0–6 cluster-scale components as card tiles:
+The **Infra** sidebar entry (under the Platform group) has one card per component: what it does, its
+maturity and the CLI commands for it.
 
-| Component | Status | CLI to verify |
+| Card | Maturity | A CLI command |
 |---|---|---|
-| Run Capsule (Phase 0 / v0.1) | `shipped` | `nova validate <run-capsule-dir>` |
-| NovaSeal v0.1 (Phase 0) | `shipped` | `nova verify <capsule>` |
-| Event Envelope v1 (Phase 1) | `shipped` | `nova validate <capsule>` |
-| Collector tier (Phase 2) | `shipped` | `nova collector rebuild` (Python side) · `novafabric-collector --config <yaml>` (Go gateway, after `go build`) |
-| Parent/Child Capsule (Phase 3) | `shipped` | `nova run show <parent-capsule-dir> --with-children` |
-| Object Capsule Store (Phase 4) | `shipped` | `nova storage validate` / `nova storage inspect` |
-| Metadata DB (Phase 5) | `shipped` | `nova db upgrade` |
-| Lineage at Scale (Phase 6) | `shipped` | `nova lineage provenance <ref>` |
-| Server Mode (v0.7) | `shipped` | `nova server start` |
-| Eval Suites (v0.9) | `shipped` | `nova eval run <capsule>` |
+| Run Capsule + Capture | works today (runners and proxies experimental) | `nova capture <command>` |
+| Parent / Child Capsules | experimental | `nova run show <parent-capsule-dir> --with-children` |
+| NovaSeal Cryptographic Core | experimental | `nova verify <capsule>` |
+| Metadata DB (Postgres) | experimental | `nova db migrate-to-postgres` |
+| Lineage at Scale | experimental | `nova lineage provenance <ref>` |
+| Server Mode | experimental | `nova server start` |
+| Policy + Approval Gates | works today (WORM adapters experimental) | `nova policy test` |
+| Standard Eval Suites | works today (only the smoke suite runs as installed) | `nova eval run` |
+| Collector, Docker Runner, Object Capsule Store | experimental | `nova storage inspect` (object store) |
 
-Badge colours: **shipped** (green), **partial UI** (amber), **CLI only** (neutral text with a border), **planned** (faint). Each card shows the CLI command(s) for that component so operators can investigate from the terminal without navigating away.
-
-> **Corrected 2026-08-01.** This table previously named three commands that do not
-> exist: `nova store status` (the group is `nova storage`, exposing `validate` and
-> `inspect`), `nova db status` (`nova db` exposes `upgrade` and `migrate-to-postgres`
-> only), and `nova eval <name@version>` (`nova eval` is a command group; the runner is
-> `nova eval run`). The Collector row was also ambiguous: `novafabric-collector` is the
-> **Go** gateway binary (source at `collector/cmd/novafabric-collector`, needs
-> `go build` first — it is not a Python console script and is not on `PATH` after a
-> `pip`/`uv` install); the Python-side surface is `nova collector rebuild`. All ten
-> component statuses themselves are unchanged and correct — only the verification
-> commands were wrong.
+Each badge says what the dashboard offers for a card, not how mature the component is: **dashboard UI**
+(green), **partial UI** (amber) or **CLI only** (neutral text with a border).
 
 The **Collector** card's own detail list separates what ships from what does not:
 `novafabric-hpc-hub` is listed under **Future design — not implemented**, because the binary is a
@@ -3171,11 +3180,17 @@ address (`?tab=commands&cmdview=coverage&cov=cli`), so a filtered view can be sh
 you to copy. A form whose command a server can also run says so in its row: "Runs on a server started
 with --console-read (experimental)".
 
-**Run on the server (experimental).** Thirty-three read commands can run on the server and show their result
+**Run on the server (experimental).** Fifty-nine read commands can run on the server and show their result
 below the form: `nova label get`, `label list`, `label history`, `label status`, `prompt get`,
 `prompt history`, `prompt diff`, `annotate queue list`, `eval score config list`, `pricing show`,
-`session list`, `view list`, `consent verify`, `hitl context verify`, `model chain verify`, `science lab verify`, `science receipt verify`, `embodied trajectory verify`, `science instrument show`, `science lab show`, `embodied odd show`, `embodied sim2real show`, `embodied sim2real verify`, `embodied teleop list`, `embodied timing show`, `safety control show`, `safety signal list`, `safety tripwire list`, `search`, `session show`, `view show`, `trend` and
-`mcp card show`. All other commands stay copy only. For a command that reads a run, pick the run in the **capsule** field or type
+`session list`, `view list`, `consent verify`, `hitl context verify`, `model chain verify`, `science lab verify`, `science receipt verify`, `embodied trajectory verify`, `science instrument show`, `science lab show`, `embodied odd show`, `embodied sim2real show`, `embodied sim2real verify`, `embodied teleop list`, `embodied timing show`, `safety control show`, `safety signal list`, `safety tripwire list`, `search`, `session show`, `view show`, `trend`,
+`preservation reseal verify`, `preservation ltv verify`, `ledger status`, `pii status`,
+`mcp card show`, `annotate queue show`, `comment list`, `eval score list`, `experiment list`, `experiment show`,
+`experiment compare`, `jobs list`, `jobs status`, `capture-ui show`, `capture-ui verify`, `media list`,
+`provenance show`, `provenance verify`, `provenance watermark show`, `memory trace`, `aibom validate`,
+`eval card show`, `eval card verify`, `eval score config get`, `eval score config show`, `prompt list` and
+`insights`. Run on `eval card verify` checks no signature: the form sends no public key (the API takes one).
+All other commands stay copy only. For a command that reads a run, pick the run in the **capsule** field or type
 its id: the field suggests the newest 200 runs the server lists, and the server takes no directory. When that list
 cannot be read, the form says so.
 
@@ -3186,7 +3201,8 @@ cannot be read, the form says so.
   no Run button and makes no claim.
 - **What it sends.** Only the values the operation takes, to `POST /api/console/read/<name>` (see
   [Console read operations](api-reference.md#console-read-operations-experimental)). It reads only; nothing
-  is written on the server. It runs with the rights of your token (scope `read`).
+  is written on the server. It runs with the rights of your token (scope `read`; `pii status` needs
+  `admin`, and with another token the form says that the server refused).
 - **A value the server does not take.** A path option such as `--pricing-catalog` or `--session-dir`, and a
   switch that changes something such as `--rebuild-index`, exist only in the terminal. When one is set, Run
   is off and the form names the option. Clear it, or copy the command.

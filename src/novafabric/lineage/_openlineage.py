@@ -336,7 +336,9 @@ def build_events_from_capsule(
     manifest, reason = _load_manifest(capsule_dir)
     if reason is not None:
         return []
-    run_id: str = manifest["run_id"]
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+    run_id = run_id_of(manifest, capsule_dir.name)
     command: list[str] = manifest.get("command", []) or []
     started_at: str = manifest.get("created_at", "")
     finished_at: str = manifest.get("finished_at", "")

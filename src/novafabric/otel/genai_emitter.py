@@ -450,7 +450,9 @@ def emit_spans(
         except Exception:  # noqa: BLE001 - fail-open
             manifest = {}
 
-    run_id = str(manifest.get("run_id", capsule_dir.name))
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+    run_id = run_id_of(manifest, capsule_dir.name)
     trace_id, agent_span_id = run_span_ids(run_id)
     agent_name = str(manifest.get("agent_name") or manifest.get("model") or "agent")
 

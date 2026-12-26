@@ -88,7 +88,7 @@ export default function CaptureTab() {
         </p>
         <div>
           <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)] mb-2">Starter Dockerfile</div>
-          <pre className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs font-mono text-[var(--color-text)] overflow-x-auto leading-relaxed">{`FROM python:3.11-slim
+          <pre className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs font-mono text-[var(--color-text)] overflow-x-auto leading-relaxed">{`FROM python:3.12-slim
 RUN pip install novafabric
 WORKDIR /app
 COPY . .`}</pre>
@@ -142,19 +142,19 @@ COPY . .`}</pre>
           />
         </div>
         <p className="text-[11px] text-[var(--color-text-faint)] italic">
-          PARTIALLY_COMPLETE state is supported for straggler workers. Dashboard hierarchy view is planned for a future release — use the Runs tab to inspect individual capsules.
+          PARTIALLY_COMPLETE state is supported for straggler workers. The Runs tab loads this tree for a run ID.
         </p>
       </Section>
 
       {/* What capture records */}
       <Section title="What nova capture records">
         <ul className="space-y-1 text-sm text-[var(--color-text-muted)]">
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> All LLM model calls (request + response, streaming deltas merged)</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> All tool/function calls and results (MCP + function calling)</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Full OTel GenAI semconv trace (span hierarchy, timing, token counts)</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Environment snapshot (Python version, packages, GPU/CPU info)</li>
+          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> LLM model calls made through hooked Python libraries (request + response)</li>
+          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> MCP tool calls and results</li>
+          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> OTel-shaped trace; model calls carry OTel GenAI attributes such as token counts</li>
+          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Environment snapshot (Python version, packages, CPU and memory)</li>
           <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Secret scanning + redaction (redaction-proof.json)</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Exit code, stdout/stderr digest, wall-clock timing</li>
+          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Exit code, stdout and stderr, wall-clock timing</li>
           <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Providers: OpenAI, Anthropic, Bedrock, Ollama + aiohttp / urllib3 wire-level</li>
           <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> NovaSeal signature (DSSE + RFC 3161 timestamp) — opt-in via config (ADR-0041)</li>
         </ul>

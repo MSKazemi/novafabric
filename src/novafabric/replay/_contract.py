@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -627,6 +627,10 @@ class NestedCoverage:
     by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: ids of tool records certain to be served when the replayed call is made.
     served: frozenset[str] = frozenset()
+    #: :meth:`_outermost_served` answers, for ids in ``by_id`` only.
+    _answers: dict[str, tuple[bool, dict[str, Any] | None]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def covering(self, record: Any) -> dict[str, Any] | None:
         """The outermost ancestor of *record* that will be served, or ``None``.
@@ -636,18 +640,38 @@ class NestedCoverage:
         whatever lies above the break."""
         if not isinstance(record, dict):
             return None
-        found: dict[str, Any] | None = None
-        seen: set[str] = set()
         within = nested_within(record)
-        while within is not None:
-            parent = self.by_id.get(within)
-            if parent is None or within in seen:
-                return None
-            seen.add(within)
-            if within in self.served:
-                found = parent
-            within = nested_within(parent)
-        return found
+        if within is None:
+            return None
+        return self._outermost_served(within)[1]
+
+    def _outermost_served(self, within: str) -> tuple[bool, dict[str, Any] | None]:
+        """``(chain is whole, outermost served record)`` from *within* upwards.
+
+        Each id's answer is remembered, so a deep chain is walked once and not
+        once from every record under it."""
+        path: list[tuple[str, dict[str, Any]]] = []
+        seen: set[str] = set()
+        answer: tuple[bool, dict[str, Any] | None] = (True, None)
+        step: str | None = within
+        while step is not None:
+            known = self._answers.get(step)
+            if known is not None:
+                answer = known
+                break
+            parent = self.by_id.get(step)
+            if parent is None or step in seen:
+                answer = (False, None)
+                break
+            seen.add(step)
+            path.append((step, parent))
+            step = nested_within(parent)
+        for step, parent in reversed(path):
+            whole, found = answer
+            if whole and found is None and step in self.served:
+                answer = (True, parent)
+            self._answers[step] = answer
+        return answer
 
     def is_covered(self, record: Any) -> bool:
         return self.covering(record) is not None
@@ -783,7 +807,7 @@ def not_served_tool_calls(
         counts[surface] = counts.get(surface, 0) + 1
         names.setdefault(surface, set()).add(str(record.get("tool_name")))
         listed = reasons.setdefault(surface, [])
-        if reason not in listed:
+        if len(listed) < MAX_LISTED_NOT_SERVED_REASONS and reason not in listed:
             listed.append(reason)
     return {
         surface: {
@@ -910,25 +934,41 @@ def interceptable_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str,
     call is never expected to consume two records.
     """
     candidates = [r for r in tool_calls if is_interceptable_tool_call(r)]
-    hook_records = [r for r in candidates if not _is_proxy_record(r)]
-    absorbed: set[int] = set()
+    # Hook records by signature, so that each record's arguments are hashed once
+    # and a proxy record is compared only with the calls it could be a twin of.
+    hooks: dict[tuple[Any, str], list[dict[str, Any]]] = {}
+    if any(_is_proxy_record(r) for r in candidates):
+        for record in candidates:
+            if not _is_proxy_record(record):
+                hooks.setdefault(_signature(record), []).append(record)
     dropped: set[int] = set()
     for idx, rec in enumerate(candidates):
         if not _is_proxy_record(rec):
             continue
-        signature = (rec.get("tool_name"), normalized_arg_hash(rec.get("arguments")))
-        for h_idx, hook in enumerate(hook_records):
-            if h_idx in absorbed:
-                continue
-            if (
-                (hook.get("tool_name"), normalized_arg_hash(hook.get("arguments")))
-                == signature
-                and _nests(hook, rec)
-            ):
-                absorbed.add(h_idx)
+        twins = hooks.get(_signature(rec), [])
+        for position, hook in enumerate(twins):
+            if _nests(hook, rec):
+                del twins[position]  # one hook record absorbs one twin
                 dropped.add(idx)
                 break
     return [r for i, r in enumerate(candidates) if i not in dropped]
+
+
+def _signature(record: dict[str, Any]) -> tuple[Any, str]:
+    return record.get("tool_name"), normalized_arg_hash(record.get("arguments"))
+
+
+def proxy_pairs(tool_calls: list[dict[str, Any]]) -> int:
+    """The most record pairs :func:`interceptable_tool_calls` can compare: proxy
+    records times hook records, per tool name and arguments."""
+    candidates = [r for r in tool_calls if is_interceptable_tool_call(r)]
+    if not any(_is_proxy_record(r) for r in candidates):
+        return 0
+    proxies: Counter[tuple[Any, str]] = Counter()
+    hooks: Counter[tuple[Any, str]] = Counter()
+    for record in candidates:
+        (proxies if _is_proxy_record(record) else hooks)[_signature(record)] += 1
+    return sum(count * hooks[signature] for signature, count in proxies.items())
 
 
 MatchHow = Literal["id", "signature", "redacted-signature"]

@@ -12,4 +12,6 @@ section: Fixed
 - **The run list keeps a capsule whose manifest has a value it cannot index.** Such a run is now
   listed with status `unreadable` and no counts, and the server log names the field. The same
   holds for bytes (`!!binary`) and very long numbers, on every path that writes the run list; run
-  pages and the EU AI Act export answer for such a run, and the export record names the field.
+  pages and the EU AI Act export answer for such a run, and the export record names the field. A capsule
+  holding a decimal number of more than 4,300 digits is still left out of the run list, and the server
+  log says why.

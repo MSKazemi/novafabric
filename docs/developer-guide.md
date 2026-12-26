@@ -939,8 +939,8 @@ that refuses to report good news gets switched off.
 Any new backing store must declare its tenancy in `STORE_TENANCY`
 (`src/novafabric/serve/tenancy.py`). `tests/serve/test_tenancy_store_guard.py` fails when a module
 that `serve` or `server` imports, directly or through other modules, defines a SQL table and is not
-declared. It cannot see a store made of plain files, so declare that one yourself. The three classes
-are:
+declared. It cannot see a store made of plain files or held in memory, nor a route that reads or
+deletes an `aware` store without its tenant, so declare those yourself. The three classes are:
 
 | Class | Means |
 |---|---|

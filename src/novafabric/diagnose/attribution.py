@@ -497,7 +497,9 @@ def attribute_failure(
     # Absent: CapsuleNotFoundError. Present but unusable or not a YAML mapping:
     # CapsuleRequiredFileError. Never a verdict on an unreadable manifest.
     manifest = _load_manifest(capsule_dir)
-    run_id = str(manifest.get("run_id", capsule_dir.name))
+    from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+    run_id = run_id_of(manifest, capsule_dir.name)
     status = str(manifest.get("status", "unknown"))
 
     skipped: dict[str, int] = {}

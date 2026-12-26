@@ -148,7 +148,9 @@ class NISTAIRMFReporter:
                 verification.
         """
         manifest = self._load_manifest(capsule_dir)
-        run_id = manifest.get("run_id", "unknown")
+        from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+        run_id = run_id_of(manifest, capsule_dir.name, absent="unknown")
         asset_id = manifest.get("asset_id")
 
         metrics: list[RMFMetric] = []

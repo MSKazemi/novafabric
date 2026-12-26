@@ -201,6 +201,11 @@ class SweepItem(BaseModel):
     #: ``nova capsule delete`` uses). A purge skips it unless the sweep opts in.
     sealed: bool = False
     expired: bool = False
+    #: What ``capsule.yaml`` says when ``capsule.json`` is there too and is the one swept.
+    #: A binding's ``legal_hold`` holds the capsule when either one matches.
+    other_manifest: SweepItem | None = None
+    #: Why that second manifest cannot be read: every binding hold then covers the item.
+    other_manifest_error: str | None = None
 
 
 class SweepOptions(BaseModel):

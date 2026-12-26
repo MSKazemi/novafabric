@@ -7,17 +7,17 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **265 HTTP routes** and **2 WebSocket routes**: 211 in
+The `nova serve` dashboard server exposes **291 HTTP routes** and **2 WebSocket routes**: 211 in
 the generated tables, 16 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
-2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 33 in
+2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 59 in
 [Console read operations](#console-read-operations-experimental), and the 3 TV-5 HTTP routes plus both WebSockets in
 [Conditional routes](#conditional-routes-tv-5-and-websockets-experimental). That is every route
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`; `--console-read` adds
 `/api/console/read/*`. The authorization table
-classifies all 265 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 291 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -397,7 +397,9 @@ else: a field it does not know (`dry_run`, say) is refused with **422** and noth
 runs off the event loop, one at a time per run: a second request for a run whose redaction is still
 running answers **409** and scans nothing. A run over a `--max-diff-*` limit is refused with **413**,
 which names the file and the limit; a local server has these limits only when you set them
-([the limits](#long-runs-paging-and-the-comparison-limits)). A redaction takes
+([the limits](#long-runs-paging-and-the-comparison-limits)). The limits do not count the files under
+`inputs/` and `outputs/`, which are scanned whatever their size, so they do not bound how long a redaction
+takes. A redaction takes
 [time in proportion to the size of the run](benchmarks.md#redacting-a-run-of-tiny-values).
 
 ### Request body size (works today)
@@ -695,6 +697,32 @@ tab offers **Run on the server** in the form of a command whose capability is li
 | `POST` | `/api/console/read/view-show` | `read` | `name` (id or name) | `nova view show --json` |
 | `POST` | `/api/console/read/trend` | `read` | `metric`, optional `group_by`, `since`, `until`, `stat`, `view` | `nova trend` |
 | `POST` | `/api/console/read/mcp-card-show` | `read` | optional `base_url` (`http` or `https`) | `nova mcp card show --json` |
+| `POST` | `/api/console/read/annotate-queue-show` | `read` | `queue_ref` (id or name) | `nova annotate queue show --json` |
+| `POST` | `/api/console/read/comment-list` | `read` | `subject` (a run id, `asset://…`, or `sha256:…`), `run_id` with a digest, optional `all_records` | `nova comment list --json` |
+| `POST` | `/api/console/read/eval-score-list` | `read` | `run_id`, optional `source` | `nova eval score list --json` |
+| `POST` | `/api/console/read/experiment-list` | `read` | none | `nova experiment list --json` |
+| `POST` | `/api/console/read/experiment-show` | `read` | `experiment_id` | `nova experiment show --json` |
+| `POST` | `/api/console/read/experiment-compare` | `read` | `baseline`, `candidate`, optional `metric`, `p0`, `p1`, `alpha`, `beta` | `nova experiment compare --json` |
+| `POST` | `/api/console/read/jobs-list` | `read` | optional `state`, `kind`, `tenant`, `limit` (1–1000, default 100) | `nova jobs list --json` |
+| `POST` | `/api/console/read/jobs-status` | `read` | `job_id` | `nova jobs status --json` |
+| `POST` | `/api/console/read/preservation-reseal-verify` | `read` | `run_id` | `nova preservation reseal verify --json` |
+| `POST` | `/api/console/read/preservation-ltv-verify` | `read` | `run_id` | `nova preservation ltv verify --json` |
+| `POST` | `/api/console/read/ledger-status` | `read` | `run_id` | `nova ledger status --format json` |
+| `POST` | `/api/console/read/pii-status` | `admin` | `run_id` | `nova pii status --json` |
+| `POST` | `/api/console/read/capture-ui-show` | `read` | `run_id` | `nova capture-ui show --json` |
+| `POST` | `/api/console/read/capture-ui-verify` | `read` | `run_id` | `nova capture-ui verify --json` |
+| `POST` | `/api/console/read/media-list` | `read` | `run_id` | `nova media list --json` |
+| `POST` | `/api/console/read/provenance-show` | `read` | `run_id` | `nova provenance show --json` |
+| `POST` | `/api/console/read/provenance-verify` | `read` | `run_id` | `nova provenance verify --json` |
+| `POST` | `/api/console/read/provenance-watermark-show` | `read` | `run_id` | `nova provenance watermark show --json` |
+| `POST` | `/api/console/read/memory-trace` | `read` | `run_id`, `key`, optional `also` (at most 32 run ids) | `nova memory trace -o json` |
+| `POST` | `/api/console/read/aibom-validate` | `read` | `run_id` | `nova aibom validate --json` |
+| `POST` | `/api/console/read/eval-card-show` | `read` | `ref` (`<card_id>@<version>`) | `nova eval card show` |
+| `POST` | `/api/console/read/eval-card-verify` | `read` | `ref`, optional `trusted_key` (PEM text) | `nova eval card verify --json` |
+| `POST` | `/api/console/read/eval-score-config-get` | `read` | `ref` (name, `name@version` or `sha256:…`) | `nova eval score config get` |
+| `POST` | `/api/console/read/eval-score-config-show` | `read` | `name` | `nova eval score config show --json` |
+| `POST` | `/api/console/read/prompt-list` | `read` | optional `prompt_id`, `status` | `nova prompt list --json` |
+| `POST` | `/api/console/read/insights` | `read` | optional `top` (0–500, default 10) | `nova insights --output json` |
 
 The body is a JSON object with the parameters, `{}` when there are none, of at most 64 KiB. The answer is
 `{"operation", "result", "truncated", "warnings"}`, where `result` is what the command prints.
@@ -719,12 +747,55 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   day or week of the calendar is **422**.
 - **A view is looked for by name in at most 500 view files**, in file-name order. One that is further on is **404**,
   and the answer says to ask by its file name.
+- **Queues, comments, scores, experiments and jobs.** The server reads its own stores. `annotate next` claims an
+  item, so it has no operation. A comment or score log over 16 MiB, or an experiment record over 16 MiB, is **413**;
+  so is a comparison of experiments with more than 500 items, or one whose runs have more than 64 MiB of score logs
+  together. A comparison reads the scores of each run once. To name a run's comments by its run id, or to check the
+  seal of a sealed run, every file is read, so a run over 256 MiB is **413**. `eval-score-list` and `comment-list`
+  answer with a warning when the seal of the run does not verify. An experiment names its runs by location:
+  `experiment-compare` reads a run only when that location is the run of the same name in the server's capsule
+  directory, and is **422** otherwise. A linked experiment file is not followed.
 - **The server card** describes the `server.yaml` of the server, with its authentication type and OIDC issuer.
 - **A run is named by its id.** `run_id` is found in the server's capsule directory the way every run route finds it:
   **400** for a value that is not one path segment, **403** for a capsule that holds a symbolic link or a special file
   or that resolves outside the directories the server reads, **404** when there is no such run. A `capsule.yaml` that
   cannot be used is **422**; one over the server's read limit for your token is **413**. Seals are not checked, as
-  these commands do not check them.
+  these commands do not check them; `comment-list`, `eval-score-list` and the run records named below are the exception.
+- **What three of them answer for a run.** `preservation reseal verify` and `preservation ltv verify` check the
+  run's `facets.preservation`: a run without one is **404**, and a stored record that cannot be parsed is **422**
+  (the command says what is wrong with it). `ledger status` lists the streams that have a sidecar chain, `[]` when
+  there is none; it checks no signature, and a run whose streams and chains are together over 64 MiB is **413**.
+- **`pii status` needs `admin`.** It tells which subject HMACs of a run have a key, since when and in which tenant.
+  It reads the server's `dek.db` and `NOVA_PII_PEPPER`. It makes no copy of the key store: when only a copy could
+  read it (a write-ahead log left without its index) the answer is **503**.
+- **Run records.** `capture-ui-show`, `capture-ui-verify`, `media-list`, `provenance-show`,
+  `provenance-verify`, `provenance-watermark-show`, `memory-trace` and `aibom-validate` are **experimental** and
+  read one run. A linked file in the run is not followed. A run that the command would not report on is **422**, and
+  `aibom-validate` answers **404** for a run without `aibom.json`. `provenance-show`, `provenance-verify`,
+  `provenance-watermark-show`, `media-list` and `memory-trace` warn when the seal of the run does not verify. A log or
+  set of manifests over 16 MiB, a run over 256 MiB where stored bytes are re-hashed, or more than 500 observations
+  or manifests to check, is **413**. `memory-trace` compares `key` with the recorded keys and nothing else, so it
+  may look like a path; `also` names further runs, each resolved as `run_id` is. A `facets.media_provenance` or
+  `facets.watermark_presence` that is there and is malformed is **422**, not `null`, and so is a `facets` that is not
+  a mapping. Below `admin`, a key added to a
+  media part that names a secret (`api_key`, `token`) shows no value. `aibom-validate` gives at most 100 errors and
+  says how many more there are. One document is validated at a time; another `aibom-validate` call meanwhile is
+  **429** with `Retry-After`.
+- **Eval cards.** `eval-card-verify` is **experimental** and never reads a key of the server. With `trusted_key`,
+  one PEM Ed25519 public key of at most 4 KiB, `signature_ok` says only whether the private half of that key signed
+  the card, not who holds it. Without it, `key` is `none` and `signature_ok` and `ok` are `null`: nothing is
+  checked. A private key is refused, and the **422** does not repeat it. The dashboard's form sends no key.
+  `eval-card-show` is **experimental** too; a card or score config stored in over 4 MiB is **413**.
+- **Score configs and prompts.** `eval-score-config-get`, `eval-score-config-show` and `prompt-list` are
+  **experimental**. `prompt-list` holds no prompt text. A prompt whose stored record is over 4 MiB, or lacks its
+  `content_hash`, `version` or `created_at`, is left out, with a warning.
+- **Insights.** `insights` is **experimental**. It reports on the lineage graph in the server's registry, without
+  the command's `--out` and `--cost-db`. A graph over 2,000 nodes, 8,000 edges or 16 MiB of records, or one whose
+  centrality would take over 8 million steps (nodes times nodes plus edges), is **413**: run the command in a
+  terminal. One report is built at a time; another `insights` call meanwhile is **429** with `Retry-After`.
+- **Run records, eval cards, score configs and insights below `admin`.** Their text is cleaned as described below. A card that
+  something was withheld from shows `[REDACTED]` for its `signature`, and its check for the `digest`; a score
+  config for its `content_digest`; a graph node for its `node_id`, which is a digest of its ref.
 - **Limits.** Each list in a result stops at 500 rows, and the lists together at about 4 MiB; `truncated` is then
   `true`. A result that is not a list and is over 4 MiB, or a prompt version that is stored in more, is **413**. One
   operation that takes over 10 seconds, or that waits 2 seconds for a locked registry, is **504**.
@@ -735,11 +806,22 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   Over 64 MiB that is refused with **503**, and a copy stops when the 10 seconds are over. A copy left by a killed
   process is removed when the same user's next one is made, once it is an hour old.
 - **Errors.** What does not exist is **404**. A stored record that cannot be used is **422**; the command says which.
-  The text names no path; the server log has the details under the reference in it.
+  The text names no path; the server log has the details under the reference in it. For an experiment record the log
+  has the class of the error and, for a damaged record, its file name, not what the record holds.
 - **Server paths.** A credential below `admin` gets an absolute path shortened in `evidence_ref` and `policy_ref`
   (`label-status`) and `source` (`pricing-show`), and only the last component and the digest of a `capsule_ref`
   (`session-list`, `session-show`), and `capsule_dir` (`session-show`) and `path` (`view-show`) shortened like the
   other paths; a warning says so.
+- **Evaluation, review and job records below `admin`.** In `annotate-queue-list`, `annotate-queue-show`,
+  `comment-list`, `eval-score-list`, `eval-score-config-list`, `experiment-list`, `experiment-show`,
+  `experiment-compare`, `hitl-context-verify`, `jobs-list`, `jobs-status`, `preservation-reseal-verify` and
+  `preservation-ltv-verify`, every text of the record is cleaned in
+  the same way as for sessions and saved views, below. No key is left out, and under `metadata`, `query`,
+  `extensions`, `payload` and `result` a value under a key that names a secret is redacted too. A record that
+  something was withheld from shows `[REDACTED]` for its own `content_hash` or `content_digest`. The `error` of a job
+  reads `[REDACTED]`: it can be a traceback, which these rules do not clean reliably. In the report of a replay job
+  (`result.report`), what comes from the run (errors, reasons, warnings, check details) reads `[REDACTED]` too; types,
+  kinds, verdicts, counts and digests stay.
 - **Sessions and saved views below `admin`.** In `session-list`, `session-show`, `view-list`, `view-show`, the
   `filters` of a `trend` of a saved view, and `GET /api/views`, text that a user wrote is cleaned for a credential below
   `admin`: a secret that the redaction rules know, and the value under a `metadata` or `query` key that names one, is
@@ -748,10 +830,11 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   `GET /api/views` offers no Runs-view form for a view whose filter was changed, and answers **504** when the cleaning
   takes longer than 10 seconds. A view's `view_hash` reads `[REDACTED]` when anything the hash covers was changed or
   left out (also in the display preferences, which the list does not show), so that it cannot confirm a guess. `admin` gets the record as it is stored. **Cleaning catches known shapes
-  only**: a secret, a name or a location written in another way is shown, and so are view and session ids.
+  only**: a secret, a name or a location written in another way is shown, and so are view and session ids. A path with
+  a space in it can keep what follows the space.
 - **Everything else is returned as it is stored.** That includes a prompt's `template`, `variables` and `config`, so a
-  prompt matches its `content_hash`, and other texts that users write: the reason of a label move, notes and commit
-  messages. **A path that somebody wrote in one of them is shown to a `read` token.**
+  prompt matches its `content_hash`, and other texts that users write: the reason of a label move, and the notes and
+  commit messages of labels and prompts. **A path that somebody wrote in one of them is shown to a `read` token.**
 - **Not audited.** A read writes no audit record, and neither does a **401**. A credential without the
   scope is **403** and writes `authz.denied`, as on every route.
 
@@ -947,7 +1030,7 @@ and counts the records as rejected (`partialSuccess`).
 |---|---|---|
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
 | `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). A body over 16 MiB is a 413; more than 100,000 spans, or 1,000,000 list items (attributes, events, links and the rest), is a 400, and nothing is written (experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written. A request sent again gets the capsules it already made, with `received_again` (experimental). `schema_urls_unknown` and `schema_url_missing_spans`, present only when there is something to say, name the `schemaUrl` values the mapping does not know and count the spans that state none (experimental). The route has no rate limit; [what bounds it](operator-guide.md#request-bodies-in-hand-nova-serve). See "One capsule per trace" and "A request that is sent again" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
-| `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. Both OTLP routes take `Content-Encoding: gzip` (one member; experimental): the cap applies to the decompressed bytes too, and another encoding is a 415 that names it. A resource, scope or log record entry that is not an object is a 400, and nothing is stored (works today). |
+| `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. Both OTLP routes take `Content-Encoding: gzip` (one member; experimental): the cap applies to the decompressed bytes too, and another encoding is a 415 that names it. A resource, scope or log record entry that is not an object is a 400, and nothing is stored (works today). A JSON body of more than 1,250,000 objects and arrays, or a protobuf one of more than 1,000,000 list items, is a 400 before it is parsed or decoded; the trace route has the same JSON bound (experimental). |
 | `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
@@ -1932,7 +2015,9 @@ request body is recorded. In the dashboard audit log the caller's subject is mas
 - The SCIM routes are not refused: their log is a table of the database the change itself is written
   to, and an identity provider's de-provisioning must not wait for it.
 - `DELETE /v0/capsules/{run_id}` and the bulk delete keep their own answers for an unwritten entry
-  (`audit_append_failed`, `audit_unavailable`).
+  (`audit_append_failed`, `audit_unavailable`). The single delete answers 503 `audit_unavailable`
+  before doing anything when the log cannot be opened, and its 500 `audit_append_failed` names what
+  the delete left in `error.details` (`run_id`, `not_erased`, `residue`).
 
 **Refused and failed calls.** For asset, capsule upload, evidence and replay calls, a call that the
 handler refuses is recorded with `result: error` and the error code, never the message. Score

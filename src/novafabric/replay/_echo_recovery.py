@@ -178,16 +178,20 @@ def _readings(echo: Any, record: dict[str, Any]) -> Iterator[Any]:
     yield from _texts(content)
 
 
-def _first_echo(
-    call_id: str, model_calls: list[dict[str, Any]]
-) -> tuple[Any, Any] | None:
+def _first_echoes(model_calls: list[dict[str, Any]]) -> dict[str, tuple[Any, Any]]:
+    """``call id -> (echo, model_call_id)`` of the first request that carries it.
+
+    Built once: searching the requests again for every tool record costs their
+    product, which a capsule of a few megabytes turns into minutes.
+    """
+    found: dict[str, tuple[Any, Any]] = {}
     for model in model_calls:
         if not isinstance(model, dict):
             continue
-        echoes = tool_result_messages(model.get("gen_ai.request.messages"))
-        if echoes and call_id in echoes:
-            return echoes[call_id], model.get("model_call_id")
-    return None
+        echoes = tool_result_messages(model.get("gen_ai.request.messages")) or {}
+        for call_id, echo in echoes.items():
+            found.setdefault(call_id, (echo, model.get("model_call_id")))
+    return found
 
 
 def _has_request_messages(model_calls: list[dict[str, Any]]) -> bool:
@@ -205,13 +209,13 @@ def _not_recovered(record: dict[str, Any], marker: str, why: str) -> dict[str, A
 
 
 def _recover(
-    record: dict[str, Any], model_calls: list[dict[str, Any]], has_requests: bool,
+    record: dict[str, Any], echoes: dict[str, tuple[Any, Any]], has_requests: bool,
     pack: str | None,
 ) -> dict[str, Any]:
     call_id = _call_id(record)
     if call_id is None:
         return record
-    found = _first_echo(call_id, model_calls)
+    found = echoes.get(call_id)
     if found is None:
         if not has_requests:
             return _not_recovered(record, ECHO_NO_REQUESTS, ECHO_NO_REQUESTS_REASON)
@@ -257,6 +261,7 @@ def recover_tool_results_from_echo(
         _call_id(r) for r in tool_calls if isinstance(r, dict) and _call_id(r) is not None
     )
     has_requests = _has_request_messages(model_calls)
+    echoes: dict[str, tuple[Any, Any]] | None = None
     out: list[dict[str, Any]] = []
     for record in tool_calls:
         if (
@@ -264,7 +269,9 @@ def recover_tool_results_from_echo(
             and _eligible(record)
             and counts.get(_call_id(record)) == 1
         ):
-            out.append(_recover(record, model_calls, has_requests, pack))
+            if echoes is None:
+                echoes = _first_echoes(model_calls)
+            out.append(_recover(record, echoes, has_requests, pack))
         else:
             out.append(record)
     return out

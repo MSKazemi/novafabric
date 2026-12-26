@@ -125,6 +125,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import MAX_JSONL_LINE_BYTES
 from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     known_finish_reason,
@@ -161,6 +162,7 @@ from novafabric.otel.genai_emitter import (
     SEVERITY_NUMBER_ATTR,
     SEVERITY_TEXT_ATTR,
 )
+from novafabric.otel.genai_messages import MessageFields
 from novafabric.otel.langfuse_spans import says_it_failed
 from novafabric.otel.langfuse_spans import translate_attributes as translate_langfuse
 from novafabric.otel.openinference import (
@@ -213,6 +215,14 @@ MAX_SPANS = 100_000
 #: values holds fewer. The server route has this bound and no setting; a Python caller can
 #: pass ``max_elements``.
 MAX_ELEMENTS = 1_000_000
+#: Most objects and arrays one OTLP/JSON body may hold (experimental), counted in the text
+#: before it is parsed: ``{}`` is two bytes there and some seventy once parsed, and
+#: :data:`MAX_ELEMENTS` is applied to the parsed export. 16 MiB of items with a value
+#: holds fewer. The server routes have this bound and no setting.
+MAX_JSON_CONTAINERS = 1_250_000
+#: A string, or the opening of an object or array. The closing quote is optional, so an
+#: unterminated string is read once and not again from every quote inside it.
+_STRING_OR_OPENING = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+"?|[\[{]', re.DOTALL)
 #: Deeper than protobuf decodes: what nests below is not counted before the decoder refuses it.
 _MAX_WIRE_DEPTH = 200
 _READ_CHUNK = 1024 * 1024
@@ -521,6 +531,29 @@ def read_otlp_export(path: Path, *, max_bytes: int = MAX_OTLP_TRACES_BYTES) -> b
             size += len(chunk)
     _check_size(size, max_bytes, Path(path).name)
     return b"".join(chunks)
+
+
+def load_otlp_json(body: bytes) -> Any:
+    """``json.loads`` of an OTLP/JSON request body, bounded in what it can allocate.
+
+    Raises :class:`OTLPIngestError` past :data:`MAX_JSON_CONTAINERS` objects and arrays,
+    before anything is parsed, and :class:`ValueError` for a body that is not JSON.
+    """
+    # Decoded as json.loads decodes: in UTF-16 the bytes of a quote and a backslash do
+    # not stand where the characters do.
+    text = body.decode(json.detect_encoding(body), "surrogatepass")
+    # Brackets inside strings count only here, so most bodies are not scanned.
+    if text.count("{") + text.count("[") > MAX_JSON_CONTAINERS:
+        found = 0
+        for match in _STRING_OR_OPENING.finditer(text):
+            if text[match.start()] != '"':
+                found += 1
+                if found > MAX_JSON_CONTAINERS:
+                    raise OTLPIngestError(
+                        f"export carries more than {MAX_JSON_CONTAINERS} objects and arrays, "
+                        "the limit of one export; send it in smaller batches"
+                    )
+    return json.loads(text)
 
 
 def _utf8_text(text: str) -> str:
@@ -832,8 +865,8 @@ def _too_many_spans(max_spans: int) -> OTLPIngestError:
 
 def _too_many_elements(max_elements: int) -> OTLPIngestError:
     return OTLPIngestError(
-        f"export carries more than {max_elements} elements (resource and scope blocks, spans, "
-        "attributes, events, links and array values), the limit of one export; "
+        f"export carries more than {max_elements} elements (resource and scope blocks, spans "
+        "or log records, attributes, events, links and array values), the limit of one export; "
         "send it in smaller batches"
     )
 
@@ -1629,7 +1662,9 @@ def ingest_otlp_json(
     mode = resolve_content_mode(content)
     # a malformed payload fails before the key is read
     spans = _fold_ids(_parse_export(payload, max_spans, max_elements))
-    return _map_spans(spans, mode, resolve_digester(digest_key), NameScan())
+    return _map_spans(
+        spans, mode, resolve_digester(digest_key), NameScan(), MessageFields(max_elements)
+    )
 
 
 def _fold_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1856,9 +1891,10 @@ def ingest_otlp_json_by_trace(
         trace_id = span["trace_id"] if span["trace_id"].strip("0") else ""
         groups.setdefault(trace_id, []).append(span)
     names = NameScan()  # one total for the request, however many capsules it makes
+    messages = MessageFields(max_elements)  # likewise
     if sum(1 for trace_id in groups if trace_id) > MAX_SPLIT_TRACES:
-        return [_map_spans(spans, mode, digester, names)]
-    return [_map_spans(group, mode, digester, names) for group in groups.values()]
+        return [_map_spans(spans, mode, digester, names, messages)]
+    return [_map_spans(group, mode, digester, names, messages) for group in groups.values()]
 
 
 def _keep_finish_reasons(
@@ -1889,8 +1925,31 @@ def _listed(spans: list[dict[str, Any]], key: str) -> int:
     return sum(len(value) for s in spans if isinstance(value := s["raw"].get(key), list))
 
 
+
+#: Left for what is added to a record after its message fields: digests and extensions.
+_LINE_ROOM_BYTES = 1024 * 1024
+
+
+def _messages_that_fit(
+    event: dict[str, Any], unmapped: dict[str, Any], messages: MessageFields
+) -> dict[str, Any]:
+    """The record's message fields, or none when the line would pass what readers take.
+
+    The fields repeat what the attributes already hold, so a large record is left as sent.
+    """
+    fields = messages.of(event)
+    if not fields:
+        return fields
+    line = json.dumps({**event, **fields, "otlp.unmapped": unmapped})
+    return fields if len(line) <= MAX_JSONL_LINE_BYTES - _LINE_ROOM_BYTES else {}
+
+
 def _map_spans(
-    spans: list[dict[str, Any]], mode: ContentMode, digester: ContentDigester, names: NameScan
+    spans: list[dict[str, Any]],
+    mode: ContentMode,
+    digester: ContentDigester,
+    names: NameScan,
+    messages: MessageFields,
 ) -> GenAIIngestResult:
     """Map parsed *spans*, which become one capsule, to their capsule events."""
     result = GenAIIngestResult(
@@ -2023,6 +2082,8 @@ def _map_spans(
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
         _keep_finish_reasons(event, unmapped, gate, result)
+        if kind == "model" and not gate.withhold:
+            event.update(_messages_that_fit(event, unmapped, messages))
         if airflow:
             fields = _AIRFLOW_NAMES | {k: name for k, (name, _) in _AIRFLOW_NUMBERS.items()}
             event.setdefault("extensions", {})[AIRFLOW_EXTENSION_KEY] = {

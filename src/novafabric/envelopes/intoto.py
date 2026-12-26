@@ -47,6 +47,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
 )
 from novafabric.evidence.intoto import INTOTO_STATEMENT_TYPE
+from novafabric.registry.runs_cache import run_id_of
 
 CAPSULE_PREDICATE_TYPE = "novafabric.dev/capsule/v1"
 CAPSULE_MAPPING_VERSION = "capsule-predicate/1"
@@ -109,8 +110,9 @@ def _read_run_id(capsule_dir: Path) -> str:
             rel=exc.rel,
             reason=str(exc),
         ) from exc
-    run_id = manifest.data.get("run_id") if manifest is not None else None
-    return str(run_id) if run_id else ""
+    if manifest is None or not manifest.data.get("run_id"):
+        return ""
+    return run_id_of(manifest.data, capsule_dir.name)
 
 
 def _refuse_unsealed_substitutes(capsule_dir: Path) -> None:

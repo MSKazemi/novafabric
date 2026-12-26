@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import sqlite3
@@ -19,6 +20,13 @@ import yaml
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
+    Ed25519PrivateKey,
+)
+from cryptography.hazmat.primitives.serialization import (  # noqa: E402
+    Encoding,
+    PublicFormat,
+)
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import BaseModel, ConfigDict  # noqa: E402
 from typer import Typer  # noqa: E402
@@ -38,12 +46,26 @@ from novafabric.serve.routers import console_read as routes  # noqa: E402
 TOKEN = "t" * 32
 #: The run whose capsule the run operations read.
 RUN = "01HZZZZZZZZZZZZZZZZZZZZZZA"
+#: Two experiments over one dataset, the runs of their two items, and two jobs.
+BASELINE, CANDIDATE = "01J000000000000000000000E1", "01J000000000000000000000E2"
+JOB = "job-a"
 CONVERSATION = Path(__file__).resolve().parents[1] / "fixtures" / "conversation"
 #: A second and a third run, whose model calls the search and the trend read.
 MORE_RUNS = ("01HZZZZZZZZZZZZZZZZZZZZZZB", "01HZZZZZZZZZZZZZZZZZZZZZZC")
 #: The session whose turns are those two runs.
 SESSION = "01HZZZZZZZZZZZZZZZZZZZZZS1"
 CARD_URL = "https://nova.example.com"
+#: A memory item that two runs write and one reads.
+MEMORY_KEY = "user_prefs"
+#: A signed eval card, and the public key of the test key that signed it.
+CARD = "judge@1.0.0"
+CARD_SEED = b"\x01" * 32
+CARD_PUBLIC_KEY = (
+    Ed25519PrivateKey.from_private_bytes(CARD_SEED)
+    .public_key()
+    .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    .decode()
+)
 #: Three days that hold the calls of :data:`MORE_RUNS`.
 WINDOW = {"since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"}
 #: The four operations at a time; repeated here so a change of the limit is seen.
@@ -84,6 +106,32 @@ PARAMS: dict[str, dict[str, Any]] = {
     "safety.tripwire.list": {"run_id": RUN},
     "science.lab.verify": {"run_id": RUN},
     "science.receipt.verify": {"run_id": RUN},
+    "annotate.queue.show": {"queue_ref": "alpha"},
+    "comment.list": {"subject": RUN},
+    "eval.score.list": {"run_id": RUN},
+    "experiment.list": {},
+    "experiment.show": {"experiment_id": BASELINE},
+    "experiment.compare": {"baseline": BASELINE, "candidate": CANDIDATE},
+    "jobs.list": {},
+    "jobs.status": {"job_id": JOB},
+    "preservation.reseal.verify": {"run_id": RUN},
+    "preservation.ltv.verify": {"run_id": RUN},
+    "ledger.status": {"run_id": RUN},
+    "pii.status": {"run_id": RUN},
+    "capture-ui.show": {"run_id": RUN},
+    "capture-ui.verify": {"run_id": RUN},
+    "media.list": {"run_id": RUN},
+    "provenance.show": {"run_id": RUN},
+    "provenance.verify": {"run_id": RUN},
+    "provenance.watermark.show": {"run_id": RUN},
+    "memory.trace": {"run_id": RUN, "key": MEMORY_KEY, "also": [MORE_RUNS[0]]},
+    "aibom.validate": {"run_id": RUN},
+    "eval.card.show": {"ref": CARD},
+    "eval.card.verify": {"ref": CARD, "trusted_key": CARD_PUBLIC_KEY},
+    "eval.score.config.get": {"ref": "helpful"},
+    "eval.score.config.show": {"name": "helpful"},
+    "prompt.list": {},
+    "insights": {},
 }
 
 #: The command line that prints the same, below its own Typer app.
@@ -164,16 +212,65 @@ COMMANDS: dict[str, tuple[str, list[str]]] = {
     ),
     "science.lab.verify": ("science.lab_app", ["verify", "--capsule", "{run}", "--json"]),
     "science.receipt.verify": ("science.receipt_app", ["verify", "--capsule", "{run}", "--json"]),
+    "annotate.queue.show": ("annotate.queue_app", ["show", "alpha", "--json"]),
+    "comment.list": ("comment.app", ["list", "--subject", "{run}", "--json"]),
+    "eval.score.list": ("eval_card.score_app", ["list", "--capsule", "{run}", "--json"]),
+    "experiment.list": ("experiment.experiment_app", ["list", "--json"]),
+    "experiment.show": ("experiment.experiment_app", ["show", BASELINE, "--json"]),
+    "experiment.compare": (
+        "experiment.experiment_app",
+        ["compare", BASELINE, CANDIDATE, "--json"],
+    ),
+    "jobs.list": ("background_jobs.app", ["list", "--json"]),
+    "jobs.status": ("background_jobs.app", ["status", JOB, "--json"]),
+    "preservation.reseal.verify": (
+        "preservation.preservation_app",
+        ["reseal", "verify", "--capsule", "{run}", "--json"],
+    ),
+    "preservation.ltv.verify": (
+        "preservation.preservation_app",
+        ["ltv", "verify", "--capsule", "{run}", "--json"],
+    ),
+    "ledger.status": ("ledger.ledger_app", ["status", "{run}", "--format", "json"]),
+    "pii.status": ("pii_erase.app", ["status", "{run}", "--json"]),
+    "capture-ui.show": ("capture_ui.app", ["show", "--capsule", "{run}", "--json"]),
+    "capture-ui.verify": ("capture_ui.app", ["verify", "--capsule", "{run}", "--json"]),
+    "media.list": ("media.media_app", ["{run}", "--json"]),
+    "provenance.show": ("provenance.app", ["show", "--capsule", "{run}", "--json"]),
+    "provenance.verify": ("provenance.app", ["verify", "--capsule", "{run}", "--json"]),
+    "provenance.watermark.show": (
+        "provenance.app",
+        ["watermark", "show", "--capsule", "{run}", "--json"],
+    ),
+    "memory.trace": (
+        "memory.memory_app",
+        ["trace", "{run}", "--key", MEMORY_KEY, "-o", "json",
+         "--also-capsule", "{capsules}/" + MORE_RUNS[0]],
+    ),
+    "aibom.validate": ("aibom.aibom_app", ["validate", "{run}/aibom.json", "--json"]),
+    "eval.card.show": ("eval_card.card_app", ["show", CARD]),
+    "eval.card.verify": (
+        "eval_card.card_app",
+        ["verify", CARD, "--trusted-key", "{key}", "--json"],
+    ),
+    "eval.score.config.get": ("score_config.config_app", ["get", "helpful"]),
+    "eval.score.config.show": ("score_config.config_app", ["show", "helpful", "--json"]),
+    "prompt.list": ("prompt.prompt_app", ["list", "--json"]),
+    "insights": ("main.app", ["insights", "--output", "json"]),
 }
 
 #: Commands that print their answer and then exit with a finding: a difference (1),
 #: a chain with no recorded head (3).
-EXIT_CODES = {"prompt.diff": 1, "model.chain.verify": 3}
+EXIT_CODES = {"prompt.diff": 1, "model.chain.verify": 3, "aibom.validate": 1}
 
 #: A clean chain with no recorded head (ADR-0152).
 MODEL_CHAIN = Path(__file__).parent.parent / "fixtures" / "model-chain" / "valid" / "capsule.yaml"
 #: A declared lab experiment (ADR-0147) and a reproducibility receipt that verifies.
 SCIENCE = Path(__file__).parent.parent / "fixtures" / "science-provenance"
+#: A preservation facet whose re-seal and renewal records verify (ADR-0165).
+PRESERVATION = Path(__file__).parent.parent / "fixtures" / "preservation"
+#: Test value: the key of the subject HMACs of the run's redaction manifest.
+PEPPER = "pepper-of-this-test"
 #: A declared sensor-to-actuation chain that walks clean (ADR-0162).
 EMBODIED = Path(__file__).parent.parent / "fixtures" / "embodied" / "valid-odd-trajectory-facet.json"
 
@@ -275,6 +372,27 @@ LISTS = {
     "embodied.odd.show": "odd.excursions",
     "science.lab.show": "instrument_provenance",
     "science.instrument.show": "instrument_provenance",
+    "annotate.queue.show": "items",
+    "comment.list": None,
+    "eval.score.list": None,
+    "experiment.list": None,
+    "experiment.show": "runs",
+    "experiment.compare": "per_item",
+    "jobs.list": "jobs",
+    "preservation.reseal.verify": "scheme_migrations",
+    "ledger.status": "streams",
+    "pii.status": "subjects",
+    "capture-ui.show": "ui_actions.actions",
+    "capture-ui.verify": "unresolved",
+    "media.list": None,
+    "provenance.show": "entries",
+    "provenance.verify": "verified",
+    "provenance.watermark.show": "entries",
+    "memory.trace": "writers",
+    "aibom.validate": "errors",
+    "eval.score.config.show": None,
+    "prompt.list": None,
+    "insights": "top_hubs",
 }
 
 ALL = sorted(OPERATIONS)
@@ -292,12 +410,15 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "NOVAFABRIC_DB_PATH",
         "NOVAFABRIC_CAPSULE_DIR",
         "NOVAFABRIC_SERVE_TENANCY",
+        "NOVAFABRIC_EXPERIMENTS_DIR",
+        "NOVAFABRIC_JOBS_DB",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home / "nova"))
     monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(home / "nova" / "audit.jsonl"))
+    monkeypatch.setenv("NOVA_PII_PEPPER", PEPPER)
     monkeypatch.chdir(project)
     return home
 
@@ -317,6 +438,9 @@ def _fill() -> None:
     set_label("triage", "production", "1", asset_type="prompt")
     set_label("triage", "production", "2", asset_type="prompt")
     set_label("triage", "staging", "2", asset_type="prompt")
+    register_prompt_version("summarise", "Shorten {x}", ["x"], {})
+    _cards()
+    _lineage()
     for description in ("first", "second"):
         register_config("helpful", ScoreValueType.BOOLEAN, description)
     for name in ("alpha", "beta"):
@@ -341,6 +465,130 @@ def _fill() -> None:
         "    pricing: {input: {amount: 2, unit: per_1m}}\n",
         encoding="utf-8",
     )
+    _review()
+
+
+def _cards() -> None:
+    """A signed judge card, and its public key in the project directory."""
+    from novafabric.eval.card import Calibration, EvalCard, JudgeModel, sign_card
+    from novafabric.eval.registry import register_card
+    from novafabric.eval.scores import ScoreSource
+    from novafabric.trust.keyring import fingerprint_of
+
+    key = Ed25519PrivateKey.from_private_bytes(CARD_SEED)
+    card = EvalCard(
+        card_id="judge",
+        name="Helpfulness",
+        version="1.0.0",
+        source=ScoreSource.JUDGE,
+        judge_model=JudgeModel(name="acme/model-1", endpoint_ref="local"),
+        prompt_version="triage@1",
+        rubric="Is the answer helpful?",
+        dataset_version="golden@1",
+        calibration=Calibration(human_agreement=0.9, n=100, metric="kappa"),
+    )
+    register_card(sign_card(card, key, fingerprint_of(key.public_key())))
+    Path("card-key.pem").write_text(CARD_PUBLIC_KEY, encoding="utf-8")
+
+
+def _lineage() -> None:
+    """One run that consumed two prompts, one of them also consumed by another run."""
+    from novafabric.lineage._store import LineageStore
+    from novafabric.lineage._types import LineageEdge
+
+    with LineageStore() as store:
+        for run_id, prompt in ((RUN, "triage@1"), (RUN, "triage@2"), (MORE_RUNS[0], "triage@1")):
+            store.insert_edge(
+                LineageEdge(
+                    edge_type="consumed",
+                    source={"kind": "run", "run_id": run_id},
+                    target={"kind": "asset", "registry": "local", "asset_ref": f"prompt:{prompt}"},
+                    confidence="high",
+                    capsule_run_id=run_id,
+                )
+            )
+
+
+def _review() -> None:
+    """Queue items, scores, comments, experiments and jobs: two of each."""
+    from novafabric.capsule.comments import Comment, append_comment, capsule_subject_digest
+    from novafabric.eval.annotation_store import enqueue_item
+    from novafabric.jobs.store import JobStore, default_jobs_db_path
+
+    for char in "ab":
+        enqueue_item("alpha", f"sha256:{char * 64}", "span", str(_run_dir()))
+        _score(_run_dir(), name=f"metric-{char}", value=True)
+    digest = capsule_subject_digest(_run_dir())  # after every other file of the run
+    for body in ("first", "second"):
+        append_comment(
+            _run_dir() / "comments.jsonl",
+            Comment(subject=digest, subject_kind="capsule", author="alice", body=body),
+        )
+    _experiment(BASELINE, passed=True, runs="C1 C2")
+    _experiment(CANDIDATE, passed=False, runs="C3 C4")
+    for job_id in (JOB, "job-b"):
+        JobStore(default_jobs_db_path()).enqueue(
+            "replay",
+            {"run_id": RUN, "mode": "dry_run", "capsule_dir": str(_run_dir())},
+            job_id=job_id,
+        )
+
+
+def _score(capsule: Path, *, name: str, value: bool, source: str = "code") -> str:
+    from novafabric.eval.scores import Score, ScoreSource, ScoreValueType, append_score
+
+    score = Score(
+        subject="sha256:" + "a" * 64,
+        name=name,
+        value=value,
+        value_type=ScoreValueType.BOOLEAN,
+        source=ScoreSource(source),
+        evaluator_id="t",
+        eval_card_digest="sha256:" + "b" * 64,
+    )
+    append_score(capsule / "scores.jsonl", score)
+    return score.score_id
+
+
+def _experiment(experiment_id: str, *, passed: bool, runs: str) -> None:
+    """A stored experiment over two items, each with its run in the capsule directory."""
+    from novafabric.eval.experiment import (
+        DatasetRef,
+        Experiment,
+        ExperimentTarget,
+        ItemRun,
+        finalize_experiment,
+        save_experiment,
+    )
+
+    items = []
+    for number, tail in enumerate(runs.split(), start=1):
+        directory = _run_dir().with_name(f"01J000000000000000000000{tail}")
+        directory.mkdir(parents=True)
+        # A whole manifest, dated before the window the trend is asked for.
+        (directory / "capsule.yaml").write_text(
+            json.dumps(
+                {"run_id": directory.name, "created_at": "2025-06-01T00:00:00Z", "status": "success"}
+            ),
+            encoding="utf-8",
+        )
+        score_id = _score(directory, name="exact_match", value=passed)
+        items.append(
+            ItemRun(item_id=f"item-{number}", capsule_ref=str(directory), score_ids=[score_id])
+        )
+    record = Experiment(
+        experiment_id=experiment_id,
+        dataset_ref=DatasetRef(
+            name="d", version="1", dataset_hash="sha256:" + "c" * 64,
+            split_hash="sha256:" + "d" * 64,
+        ),
+        target=ExperimentTarget(kind="agent", ref="agent@1"),
+        runs=items,
+        aggregate=[],
+        status="running",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    save_experiment(finalize_experiment(record))
 
 
 def _capsules() -> Path:
@@ -435,8 +683,23 @@ def _capsule() -> None:
     embodied["sim2real"]["deployment_run_id"] = f"run:{outcome.capsule['run_id']}"
     outcome.capsule["facets"]["embodied"] = embodied
     outcome.capsule["facets"]["frontier_safety"] = _safety_facet()
+    preservation = json.loads(
+        (PRESERVATION / "valid-reseal-ltv-chain.json").read_text(encoding="utf-8")
+    )
+    second = dict(
+        preservation["crypto_migration"][0],
+        from_alg="ml-dsa-65",
+        to_alg="ml-dsa-87",
+        resealed_at="2030-06-01T00:00:00Z",
+        renewal_timestamp_ref="sha256:" + "a" * 64,
+    )
+    preservation["crypto_migration"].append(second)
+    outcome.capsule["facets"]["preservation"] = preservation
     directory = _run_dir()
     directory.mkdir(parents=True)
+    _ledger(directory)
+    _pii(directory)
+    _media_records(outcome.capsule, directory)
     (directory / "capsule.yaml").write_text(json.dumps(outcome.capsule), encoding="utf-8")
     for purpose in ("dpv:ServiceProvision", "dpv:ResearchAndDevelopment"):
         result = CliRunner().invoke(
@@ -445,6 +708,120 @@ def _capsule() -> None:
              "--purpose", purpose, "--scope", "dpv:Store", "--given-at", "2026-07-16T00:00:00Z"],
         )  # fmt: skip
         assert result.exit_code == 0, result.output
+
+
+def _ledger(directory: Path) -> None:
+    """Two evidence streams with their sidecar chains; the model calls name two media parts."""
+    from novafabric.trust.ledger._chain import write_chain
+
+    calls = "".join(
+        json.dumps({"model_call_id": f"call-{n}", "gen_ai.request.messages": [
+            {"role": "user", "content": [{"type": "image", "media": _media(n)}]}
+        ]}) + "\n"
+        for n in (1, 2)
+    )  # fmt: skip
+    for stream, text in (("model-calls", calls), ("tool-calls", '{"n": 1}\n{"n": 2}\n')):
+        (directory / f"{stream}.jsonl").write_text(text, encoding="utf-8")
+        write_chain(directory, stream)
+
+
+def _digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def _media(number: int) -> dict[str, Any]:
+    return {
+        "type": "image",
+        "media_type": "image/png",
+        "content_hash": _digest(f"picture {number}".encode()),
+        "byte_size": 9,
+    }
+
+
+def _media_records(capsule: dict[str, Any], directory: Path) -> None:
+    """GUI evidence, provenance claims, memory operations and an AI-BOM with errors."""
+    from novafabric.capture.ui import UiRecorder, attach_facet
+
+    recorder = UiRecorder(salt="00" * 16, capture_raw=False)
+    for target in ("css:#one", "css:#two", "css:#three"):
+        recorder.record_action("click", target_ref=target, at="2026-07-15T09:00:00Z")
+    attach_facet(capsule, recorder.actions_facet())
+    (directory / "outputs").mkdir(exist_ok=True)
+    (directory / "outputs" / "screen.png").write_bytes(b"screen")
+    seen = [("outputs/screen.png", _digest(b"screen")), ("outputs/gone-1", _digest(b"1")),
+            ("outputs/gone-2", _digest(b"2"))]  # fmt: skip
+    capsule["facets"]["ui_observations"] = {
+        "schema_version": "0.1.0",
+        "dropped": 0,
+        "observations": [
+            {"obs_seq": n, "kind": "screenshot", "content_hash": digest, "byte_size": 6,
+             "at": "2026-07-15T09:00:00Z", "blob_ref": ref}
+            for n, (ref, digest) in enumerate(seen)
+        ],
+    }  # fmt: skip
+    hashes = [_media(n)["content_hash"] for n in (1, 2)]
+    capsule["facets"]["media_provenance"] = {
+        "schema_version": "0.1.0",
+        "media_parts_scanned": 2,
+        "manifests_found": 2,
+        "entries": [
+            {"bound_content_hash": digest, "direction": "input", "manifest_kind": "c2pa",
+             "manifest_digest": _digest(b"manifest"), "bound_against": "recorded_hash",
+             "verified": {"active_manifest_ok": True, "hard_binding_ok": True}}
+            for digest in hashes
+        ],
+    }  # fmt: skip
+    capsule["facets"]["watermark_presence"] = {
+        "schema_version": "0.1.0",
+        "media_parts_scanned": 2,
+        "entries": [
+            {"bound_content_hash": digest, "method": "declared", "present": None,
+             "source_of_claim": "c2pa_manifest"}
+            for digest in hashes
+        ],
+    }  # fmt: skip
+    _memory(directory, [("write", RUN), ("write", "run-b" * 6), ("read", "run-c")])
+    (directory / "aibom.json").write_text(
+        json.dumps({"bomFormat": "other", "specVersion": "1.6"}), encoding="utf-8"
+    )
+
+
+def _memory(directory: Path, operations: list[tuple[str, str]]) -> None:
+    lines = [
+        {"run_id": run_id, "capsule_id": directory.name, "operation": operation,
+         "memory_key": MEMORY_KEY, "timestamp_utc": f"2026-07-15T09:00:0{n}Z"}
+        for n, (operation, run_id) in enumerate(operations)
+    ]  # fmt: skip
+    (directory / "memory_operations.jsonl").write_text(
+        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+    )
+
+
+def _pii(directory: Path) -> None:
+    """A redaction manifest of two subjects, each with a key in this home's ``dek.db``."""
+    import hashlib
+    import hmac
+
+    from novafabric.pii.dek import open_dek_store
+
+    store = open_dek_store()
+    entries = []
+    for subject in ("subject-one", "subject-two"):
+        store.get_or_create_dek(subject)
+        digest = hmac.new(PEPPER.encode(), subject.encode(), hashlib.sha256).hexdigest()
+        entries.append(
+            {
+                "field_path": "model_calls[0].messages[0].content",
+                "detection_rule_id": "EMAIL",
+                "legal_basis": "gdpr-art17",
+                "redacted_at_utc": "2026-07-15T09:00:00Z",
+                "subject_id_hmac": f"sha256:{digest}",
+            }
+        )
+    store.close()
+    (directory / "redaction_manifest.json").write_text(
+        json.dumps({"capsule_id": RUN, "entries": entries}), encoding="utf-8"
+    )
 
 
 def _client(home: Path, token: str = TOKEN, **options: Any) -> TestClient:
@@ -485,6 +862,7 @@ def _printed(op_id: str) -> Any:
         app,
         [
             a.replace("{run}", str(_run_dir())).replace("{capsules}", str(_capsules()))
+            .replace("{key}", "card-key.pem")
             for a in arguments
         ],
     )
@@ -508,7 +886,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_the_tables_of_this_file_name_every_operation() -> None:
     assert set(PARAMS) == set(COMMANDS) == set(OPERATIONS)
-    assert len(OPERATIONS) == 33
+    assert len(OPERATIONS) == 59
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -519,14 +897,14 @@ def test_an_operation_answers_what_its_command_prints(client: TestClient, op_id:
     body = response.json()
     assert body["result"], "the stores hold nothing for this operation"
     printed = _printed(op_id)
-    if op_id == "trend":  # each says when it was made
+    if op_id == "experiment.compare":  # each comparison has its own id and time
+        for found in (body["result"], printed):
+            assert found.pop("created_at")
+            assert found["significance"].pop("created_at")
+            assert found["significance"].pop("diff_id")
+    if op_id in ("trend", "pii.status"):  # each says when it was made
         assert body["result"].pop("generated_at") and printed.pop("generated_at")
-    assert body == {
-        "operation": op_id,
-        "result": printed,
-        "truncated": False,
-        "warnings": [],
-    }
+    assert body == {"operation": op_id, "result": printed, "truncated": False, "warnings": []}
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -550,12 +928,21 @@ def test_a_store_that_does_not_exist_is_not_created(
     assert not (home / "nova").exists()
     missing = (
         "label.get", "prompt.get", "prompt.history", "prompt.diff", "pricing.show",
-        "session.show", "view.show", "trend",
+        "session.show", "view.show", "trend", "eval.card.show", "eval.card.verify",
+        "eval.score.config.get", "eval.score.config.show",
     )  # fmt: skip
-    if op_id in (*missing, "consent.verify", "hitl.context.verify", "model.chain.verify") or (
-        op_id.startswith(("science.", "embodied.", "safety."))
+    runs = ("consent.verify", "hitl.context.verify", "model.chain.verify", "comment.list")
+    records = ("annotate.queue.show", "eval.score.list", "experiment.show", "experiment.compare")
+    if op_id in (*missing, *runs, *records, "jobs.status") or (
+        op_id.startswith(
+            ("science.", "embodied.", "safety.", "preservation.", "ledger.", "pii.",
+             "capture-ui.", "media.", "provenance.", "memory.", "aibom.")
+        )
     ):
         assert response.status_code == 404, response.text
+    elif op_id == "jobs.list":  # as the command: it says that there is no database
+        assert response.json()["result"] == _printed(op_id)
+        assert response.json()["result"]["store"] == "absent"
     else:
         assert response.status_code == 200, response.text
         found = response.json()["result"]
@@ -563,6 +950,9 @@ def test_a_store_that_does_not_exist_is_not_created(
             return
         if op_id == "search":
             assert found["items"] == []
+            return
+        if op_id == "insights":  # the report of an empty graph
+            assert found["health"]["node_count"] == 0 and found["top_hubs"] == []
             return
         assert found == [] or not any(v for k, v in found.items() if k != "asset_name")
 
@@ -573,7 +963,8 @@ def test_a_token_without_the_scope_is_refused(
 ) -> None:
     path = OPERATIONS[op_id].path
     read = _client(home, _mint("read"))
-    assert _post(read, op_id).status_code == 200
+    admin_only = OPERATIONS[op_id].scope is Scope.admin
+    assert _post(read, op_id).status_code == (403 if admin_only else 200)
     assert client.post(path, json=PARAMS[op_id], headers={"Authorization": ""}).status_code == 401
 
     monkeypatch.setitem(authz.ROUTE_SCOPES, ("POST", path), Scope.admin)
@@ -594,7 +985,12 @@ def test_an_unknown_parameter_is_refused(client: TestClient, op_id: str) -> None
 
 @pytest.mark.parametrize("op_id", [i for i in ALL if PARAMS[i] and i != "eval.score.config.list"])
 def test_a_value_that_looks_like_a_path_is_refused(client: TestClient, op_id: str) -> None:
-    texts = [name for name, value in PARAMS[op_id].items() if isinstance(value, str)]
+    texts = [
+        name
+        for name, value in PARAMS[op_id].items()
+        # A memory key is compared with the recorded keys and nothing else: "/a" is one.
+        if isinstance(value, str) and name != "key"
+    ]
     for name in texts:
         for value in ("../x", "a/../b", "/etc/passwd", "~/x", "a\\..\\b", "x:/etc", "x\0", "."):
             response = _post(client, op_id, {**PARAMS[op_id], name: value})
@@ -606,8 +1002,11 @@ def test_the_parameters_have_no_path() -> None:
     assert names == {
         "asset", "label", "ref", "prompt_id", "ref_a", "ref_b", "all_versions", "model_id", "at",
         "run_id", "direction", "action", "framework", "type",
-        "text", "limit", "since", "until", "status", "stream", "session_id", "name",
-        "metric", "group_by", "stat", "view", "base_url",
+        "queue_ref", "subject", "all_records", "source", "experiment_id", "baseline",
+        "candidate", "metric", "p0", "p1", "alpha", "beta", "state", "kind", "tenant", "limit",
+        "job_id",
+        "text", "since", "until", "status", "stream", "session_id", "name",
+        "group_by", "stat", "view", "base_url", "key", "also", "trusted_key", "top",
     }  # fmt: skip
 
 

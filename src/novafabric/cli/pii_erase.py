@@ -47,7 +47,7 @@ from novafabric.pii.dek import (
     unreadable_keys_notice,
 )
 from novafabric.pii.erasure_audit import audit_erasure
-from novafabric.pii.status import PIIStatusError, build_pii_status
+from novafabric.pii.status import PIIStatusError, build_pii_status, with_not_erased
 
 console = Console(emoji=False)
 #: Human-readable lines go to stderr: stdout is the receipt JSON when no --output.
@@ -92,7 +92,7 @@ def _find_capsule_ids_for_subject(subject_id: str, capsule_dir: Path) -> list[st
         try:
             text = read_capsule_member_or_none(manifest_path, operation="nova pii erase")
             data = json.loads(text) if text else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
             continue
@@ -162,7 +162,9 @@ def erase_cmd(
     (`nova hold create` or POST /api/holds, any registry), the DEK is kept and an
     ErasureHeldReceipt names the holds and the held capsules; exit 3. One DEK
     protects all of a subject's capsules and holds are registry-global, so
-    nothing is erased while a hold is active. There is no override. Every
+    nothing is erased while a hold is active. A retention binding with legal_hold: true
+    keeps the key too, while a capsule it matches carries the subject, or may. There is no
+    override. Every
     outcome is appended to the audit log as an erasure.request event
     (subject hash only).
 
@@ -389,10 +391,7 @@ def status_cmd(
             Path(report.capsule_dir), "nova pii status", manifest_optional=True
         )
 
-    if any(s.dek_state == "erased" for s in report.subjects):
-        from novafabric.retention.derived import not_erased
-
-        report = report.model_copy(update={"not_erased": not_erased() or None})
+    report = with_not_erased(report)
 
     if json_output:
         unset = {"not_erased"} if report.not_erased is None else None

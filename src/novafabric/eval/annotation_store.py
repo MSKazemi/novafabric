@@ -103,6 +103,7 @@ __all__ = [
     "list_items",
     "list_queues",
     "queue_progress",
+    "queue_record",
     "queue_summaries",
     "skip_item",
     "submit_item",
@@ -466,7 +467,9 @@ def _capsule_facts(capsule_dir: Path) -> tuple[str, list[str], list[str]]:
     except _yaml.YAMLError:
         manifest = None
     if isinstance(manifest, dict):
-        run_id = str(manifest.get("run_id") or capsule_dir.name)
+        from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
+
+        run_id = run_id_of(manifest, capsule_dir.name)
         meta = manifest.get("metadata")
         raw_tags = (meta or {}).get("tags") if isinstance(meta, dict) else None
         if isinstance(raw_tags, list):
@@ -593,11 +596,15 @@ def list_items(
     queue_ref: str | None = None,
     state: ItemState | None = None,
     db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
 ) -> list[QueueItem]:
-    """List items (oldest first — ULIDs are time-ordered), optionally filtered."""
-    conn = get_read_connection(db_path)
-    try:
-        _ensure_tables(conn)
+    """List items (oldest first — ULIDs are time-ordered), optionally filtered.
+
+    The first ones with *limit*.
+    """
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
         clauses: list[str] = []
         params: list[str] = []
         if queue_ref is not None:
@@ -608,13 +615,34 @@ def list_items(
             clauses.append("state = ?")
             params.append(state.value)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = conn.execute(
-            f"SELECT item_json FROM annotation_items {where} ORDER BY item_id",  # noqa: S608
-            params,
-        ).fetchall()
+        rows = stored_rows(
+            conn, "annotation_items", f"{where} ORDER BY item_id", tuple(params), limit
+        )
         return [_row_to_item(r) for r in rows]
-    finally:
-        conn.close()
+
+
+def queue_record(
+    queue_ref: str,
+    db_path: Path | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    limit: RowLimit | None = None,
+) -> dict[str, Any]:
+    """One queue as ``nova annotate queue show --json`` prints it: it, progress and items.
+
+    Only the first items with *limit*; ``progress`` counts all of them.
+
+    Raises:
+        QueueNotFoundError: no queue has this id or name.
+    """
+    with reading(conn, lambda: _open_to_read(db_path)) as conn:
+        queue = _get_queue(conn, queue_ref)
+        items = list_items(queue.queue_id, conn=conn, limit=limit)
+        return {
+            **json.loads(queue.model_dump_json(exclude_none=True)),
+            "progress": queue_progress(queue.queue_id, conn=conn),
+            "items": [json.loads(i.model_dump_json(exclude_none=True)) for i in items],
+        }
 
 
 def get_item(item_id: str, db_path: Path | None = None) -> QueueItem:

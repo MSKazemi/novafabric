@@ -34,6 +34,7 @@ from novafabric.cost.pricing_catalog import measured_tokens
 from novafabric.eval.score_store import broken_seal_message, score_store, stored_score_keys
 from novafabric.eval.scores import SCORES_FILENAME
 from novafabric.lineage._types import node_ref_from_edge_dict
+from novafabric.registry.runs_cache import run_id_of
 
 _OPERATION = "nova export --html"
 
@@ -242,7 +243,7 @@ def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> 
         manifest = {}
 
     header: dict[str, Any] = {
-        "run_id": str(manifest.get("run_id", capsule_dir.name)),
+        "run_id": run_id_of(manifest, capsule_dir.name),
         "capture_mode": str(manifest.get("capture_mode", "unknown")),
         "started_at": str(manifest.get("created_at", "")),
         "finished_at": str(manifest.get("finished_at", "")),

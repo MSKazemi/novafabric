@@ -57,7 +57,7 @@ def test_fixture_shapes() -> None:
 
 
 def test_pack_version_and_new_rule_ids() -> None:
-    assert PACK_VERSION == "0.15.2"
+    assert PACK_VERSION == "0.15.4"
     assert {
         "aws-access-key-id",
         "aws-secret-access-key",
@@ -227,7 +227,8 @@ def test_a_match_on_one_line_of_a_binary_is_reported_once(tmp_path: Path) -> Non
 def test_drop_eligible_rules_are_exactly_the_anchored_ones() -> None:
     """Adding a rule forces a decision on whether it may delete a binary."""
     assert _BINARY_EXCLUDED_RULES == {
-        "cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value"
+        "cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
+        "password-field",
     }
     assert {str(r["id"]) for r in _DROP_RULES} == set(_BY_ID) - _BINARY_EXCLUDED_RULES
 

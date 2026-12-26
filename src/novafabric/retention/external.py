@@ -3,7 +3,8 @@
 Experimental. Covers the PostgreSQL metadata store, for the tenant named in
 :data:`TENANT_ENV`; the KuzuDB lineage file of ``nova lineage consume``; and, only when
 :data:`SHARED_LINEAGE_ENV` is ``1``, the lineage tables of a PostgreSQL registry and a
-JanusGraph lineage graph.
+JanusGraph lineage graph. A metadata database that no lineage setting names is also
+read for lineage of the run, which is then reported and not removed.
 
 The capsule is going whatever these stores do, so nothing here raises: a store
 that is busy, unreachable or refuses is simply not reported as cleared, and
@@ -20,6 +21,7 @@ lineage store.
 
 from __future__ import annotations
 
+import getpass
 import logging
 import os
 from collections.abc import Callable, Collection, Iterable
@@ -98,8 +100,32 @@ def _is_metadata_database(dsn: str) -> bool:
     if os.environ.get("NOVAFABRIC_METADATA_BACKEND", "").lower() != "postgres" or not metadata:
         return False
     one, other = conninfo_to_dict(dsn), conninfo_to_dict(metadata)
-    keys = ("host", "hostaddr", "port", "dbname", "service")
-    return all(one.get(k) == other.get(k) for k in keys)
+    keys = ("host", "hostaddr", "port", "service")
+    same_server = all(one.get(k) == other.get(k) for k in keys)
+    return same_server and _database_name(one) == _database_name(other)
+
+
+def _database_name(given: Any) -> str:
+    """The database libpq connects to: without a name, the one of the user."""
+    env = os.environ.get
+    name = given.get("dbname") or env("PGDATABASE") or given.get("user") or env("PGUSER")
+    return str(name or getpass.getuser())
+
+
+def metadata_database_beside_lineage() -> str:
+    """The configured metadata database when no lineage setting names it; else empty.
+
+    It can hold lineage tables too, and no lineage removal then looks into it.
+    """
+    env = os.environ
+    dsn = env.get("NOVAFABRIC_METADATA_DSN", "")
+    if env.get("NOVAFABRIC_METADATA_BACKEND", "").lower() != "postgres" or not dsn:
+        return ""
+    try:
+        named = any(_is_metadata_database(other) for other in postgres_lineage_dsns())
+    except Exception:  # noqa: BLE001 — a DSN that cannot be read names no database
+        named = False
+    return "" if named else dsn
 
 
 def janusgraph_url() -> str:
@@ -168,6 +194,8 @@ class ExternalStores:
         self._locations = locations
         self._failures: dict[str, int] = {}
         self._queued: dict[str, _Queued] = {}
+        #: The run ids to look for beside the metadata store, for each deleted run.
+        self._lookups: dict[str, set[str]] = {}
         self._cleared: dict[str, list[str]] = {}
         self._found: dict[str, list[str]] = {}
         #: The shared lineage stores that the running purge asked to remove.
@@ -177,6 +205,7 @@ class ExternalStores:
         """Whether there is a store to purge. Opens nothing."""
         return (
             self._metadata_target() is not None
+            or bool(metadata_database_beside_lineage())
             or (_purges_shared_lineage() and bool(postgres_lineage_dsns() or janusgraph_url()))
             or any(path.exists() for path in kuzu_lineage_paths())
         )
@@ -190,9 +219,9 @@ class ExternalStores:
         return self._cleared.get(run_id, [])
 
     def found(self, run_id: str) -> list[str]:
-        """Stores no setting names, found by :meth:`purge`, that may hold *run_id*.
+        """Stores that :meth:`purge` found may hold *run_id* and did not clear.
 
-        For ``not_erased``: they were not cleared.
+        For ``not_erased``: no setting names them as a place to remove it from.
         """
         return self._found.get(run_id, [])
 
@@ -207,6 +236,14 @@ class ExternalStores:
         self._locations.add_store(capsule_path.parent)
         self._queued[run_id] = _Queued(capsule_path, run_id_known)
 
+    def look_up(self, run_id: str, run_ids: Iterable[str]) -> None:
+        """Have :meth:`purge` look for *run_ids* when *run_id* is deleted; remove nothing.
+
+        Also for a run that is not queued with :meth:`add`: :meth:`found` then tells
+        what may still hold one of *run_ids*.
+        """
+        self._lookups[run_id] = set(run_ids)
+
     def purge(self, deleted: Iterable[str]) -> None:
         """Remove the queued runs that are in *deleted*, and forget the other queued ones.
 
@@ -218,13 +255,24 @@ class ExternalStores:
         reached are cleared, and the others are not.
         """
         queued, self._queued = self._queued, {}
-        wanted = {i: queued[i] for i in deleted if i in queued}
-        for run_id in wanted:
+        lookups, self._lookups = self._lookups, {}
+        ids = list(deleted)
+        wanted = {i: queued[i] for i in ids if i in queued}
+        looked = {i: lookups[i] for i in ids if i in lookups}
+        for run_id in {*wanted, *looked}:
             self._cleared.pop(run_id, None)  # an earlier delete of the same id
             self._found.pop(run_id, None)
-        runs = self._free(wanted) if wanted and self.present() else {}
-        if not runs:
+        if not (wanted or looked) or not self.present():
             return
+        try:
+            runs = self._free(wanted) if wanted else {}
+            if runs:
+                self._clear(runs)
+        finally:  # an interrupt ends the clearing, not the naming of what may stay
+            self._look_beside_metadata(looked)
+
+    def _clear(self, runs: dict[str, _Queued]) -> None:
+        """Remove *runs*, which nothing protects, from each store."""
         self._purge_lineage(KUZU_LINEAGE, self._purge_kuzu, runs)
         self._asked = []
         try:
@@ -235,6 +283,35 @@ class ExternalStores:
         for run_id in runs:
             if self._try(POSTGRES_METADATA, lambda i=run_id: self._purge_metadata(i)):  # type: ignore[misc]
                 self._mark(POSTGRES_METADATA, [run_id], runs)
+
+    def _look_beside_metadata(self, looked: dict[str, set[str]]) -> None:
+        """Report PostgreSQL lineage for the runs the metadata database may hold it for.
+
+        *looked* has the run ids to look for, for each deleted run. One that cannot be
+        looked for counts as held, also when an interrupt ends the look.
+        """
+        dsn = metadata_database_beside_lineage()
+        if not dsn or not looked:
+            return
+        run_ids = sorted(set().union(*looked.values()))
+        may = set(run_ids)
+
+        def _look() -> bool:
+            from novafabric.lineage import _postgres_erase  # noqa: PLC0415
+
+            may.intersection_update(
+                _postgres_erase.may_hold_runs(
+                    _bounded_dsn(dsn), run_ids, statement_timeout_ms=_STATEMENT_TIMEOUT_MS
+                )
+            )
+            return True
+
+        try:
+            self._try("postgresql-metadata-lineage", _look)
+        finally:
+            for run_id, named in looked.items():
+                if named & may:
+                    self._found.setdefault(run_id, []).append(POSTGRES_LINEAGE)
 
     def _purge_lineage(
         self, store: str, purge: Callable[[list[str]], set[str]], runs: dict[str, _Queued]
@@ -373,7 +450,9 @@ class ExternalStores:
         if refused:
             log.warning("%s: %d run(s) have unknown edges and stay", KUZU_LINEAGE, len(refused))
         # A file that a setting names and that is not here may be on another host.
-        if not found or any(path not in found for path in paths[1:]):
+        # Only the built-in default, which no setting names, may be absent.
+        default = None if os.environ.get("NOVA_KUZU_PATH") else paths[0]
+        if not found or any(path not in found and path != default for path in paths):
             return set()
         return set(run_ids) - refused
 

@@ -100,6 +100,7 @@ from typing import Any, TypeVar, Union, cast
 
 from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric._sqlite_util import connect_sqlite, ensure_wal
+from novafabric.trust.novaseal._quoted import quoted
 from novafabric.trust.novaseal.log_location import (
     refuse_address_without_scheme,
     shown_location,
@@ -354,7 +355,7 @@ def _check_root_version(value: object) -> int:
     supported = isinstance(value, int) and not isinstance(value, bool)
     if not supported or value not in SUPPORTED_ROOT_VERSIONS:
         raise UnsupportedRootVersionError(
-            f"unsupported root_version {value!r} (supported: "
+            f"unsupported root_version {quoted(value)} (supported: "
             f"{sorted(SUPPORTED_ROOT_VERSIONS)}, ADR-0313)"
         )
     return value

@@ -281,12 +281,15 @@ def test_summary_returns_allowlisted_fields_and_names_the_rest(tmp_path: Path, r
 
 
 def test_summary_masks_secrets_and_clips_long_strings(runs: Path) -> None:
-    write_capsule(runs, "r1", alias=f"key {SECRET}", session_id="s" * 5000)
-    fields = EvidenceScope.from_paths([runs]).get_capsule_summary("r1")["fields"]
-    assert SECRET not in fields["alias"]
-    assert "[REDACTED:" in fields["alias"]
-    assert len(fields["session_id"]) <= evidence_tools.MAX_STRING_CHARS
-    assert fields["session_id"].endswith("[truncated]")
+    write_capsule(
+        runs, "r1", alias=SECRET, evidence_digests={"s" * 5000: {"sha256": "sha256:" + "0" * 64}}
+    )
+    summary = EvidenceScope.from_paths([runs]).get_capsule_summary("r1")
+    assert SECRET not in summary["fields"]["alias"]
+    assert "[REDACTED:" in summary["fields"]["alias"]
+    [name] = summary["evidence_files"]["names"]
+    assert len(name) <= evidence_tools.MAX_STRING_CHARS
+    assert name.endswith("[truncated]")
 
 
 def test_summary_bounds_nesting_and_serialises_yaml_timestamps(runs: Path) -> None:

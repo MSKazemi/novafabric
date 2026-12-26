@@ -10,7 +10,8 @@ run this pipeline per item, so their semantics cannot drift (serve's
 3. **legal holds always win** — any unreleased hold in any registry's
    ``holds.jsonl`` refuses with ``legal_hold_active``; there is no force
    override (parity with serve and ``retention/sweep.py`` D4). Honest limit:
-   holds are registry-global today, so one active hold blocks all deletion;
+   holds are registry-global today, so one active hold blocks all deletion. A
+   retention binding with ``legal_hold: true`` refuses the capsules it matches;
    (checks 3-6 and the retention window are :func:`check_deletable`);
 4. WORM refusal — an unexpired ``LocalWormAdapter`` lock on the directory name or
    on the manifest's ``run_id`` refuses with ``worm_hold``, and so does any unexpired
@@ -268,6 +269,15 @@ def is_valid_run_id(run_id: str) -> bool:
     return is_safe_path_segment(run_id) and run_id.rstrip(" .").casefold() != STORE_STATE_DIRNAME
 
 
+def _is_one_name(name: str) -> bool:
+    """True when *name* is one entry of a directory: safe to look up, run id or not.
+
+    Narrower than :func:`is_valid_run_id` on purpose: a folder somebody named
+    ``lit..run`` is still a capsule, and what holds it must be found.
+    """
+    return name not in ("", ".", "..") and Path(name).name == name
+
+
 def capsule_exists(capsule_dir: Path, run_id: str) -> bool:
     """True when the capsule directory (source of truth) holds this run.
 
@@ -315,6 +325,25 @@ def active_hold_ids(
     return _store_active_hold_ids(extra_roots=_hold_roots(capsule_dir, locations))
 
 
+def binding_holds(
+    capsule_dir: Path, run_id: str, *, locations: HoldLocations | None = None
+) -> list[str]:
+    """Holds that ``legal_hold`` retention bindings place on the capsule *run_id*.
+
+    Of every registry (:func:`novafabric.retention.binding_holds.holds_on_capsule`).
+
+    Raises:
+        DeleteBlockedError: ``retention_policy_unavailable`` (fail closed).
+    """
+    from novafabric.retention.binding_holds import holds_on_capsule  # noqa: PLC0415
+
+    if not _is_one_name(run_id):
+        return []
+    return holds_on_capsule(
+        capsule_dir / run_id, extra_roots=_hold_roots(capsule_dir, locations)
+    )
+
+
 def worm_locked_until(
     capsule_dir: Path, run_id: str, *, locations: HoldLocations | None = None
 ) -> datetime | None:
@@ -359,7 +388,7 @@ def active_worm_hold(
             details={"worm_db": str(exc.path), "reason": exc.reason},
         ) from exc
     # An id that is not one path segment is never looked up on disk.
-    path = capsule_dir / run_id if is_valid_run_id(run_id) else None
+    path = capsule_dir / run_id if _is_one_name(run_id) else None
     # WormEntry.locked_until is tz-aware by model contract.
     return worm_hold(locks, run_id, path, now=datetime.now(timezone.utc))
 
@@ -376,7 +405,7 @@ def computed_age_days(run_dir: Path) -> int | None:
 
     try:
         manifest = read_capsule_manifest(run_dir, operation="capsule delete")
-    except (CapsuleManifestError, CapsuleEntryError, OSError) as exc:
+    except (CapsuleManifestError, CapsuleEntryError, OSError, RecursionError) as exc:
         logger.warning("capsule delete: cannot read the manifest of %s: %s", run_dir, exc)
         return None
     if manifest is None:
@@ -541,6 +570,13 @@ def check_deletable(
             code="legal_hold_active",
             details={"hold_ids": holds[:3]},
         )
+    if bound := binding_holds(capsule_dir, run_id, locations=locations):
+        raise DeleteBlockedError(
+            f"Deletion blocked by the legal hold of retention binding(s): "
+            f"{', '.join(bound[:3])}.",
+            code="legal_hold_active",
+            details={"hold_ids": bound[:3]},
+        )
     lock = active_worm_hold(capsule_dir, run_id, locations=locations)
     if lock is not None:
         raise _worm_refusal(run_id, lock)
@@ -591,6 +627,8 @@ def check_rewritable(
     manifest to name the run, every lock would hold the capsule. Capture names the
     directory after the run, so only a lock on that name counts.
     """
+    if capsule.name in ("", ".."):  # ``.``: holds and locks are looked up by the name
+        capsule = Path(os.path.realpath(capsule))
     if locations is None:
         from novafabric._paths import default_capsule_dir
         from novafabric.retention.holds import HoldLocations
@@ -602,6 +640,13 @@ def check_rewritable(
             f"Change blocked by {len(holds)} active legal hold(s): {', '.join(holds[:3])}.",
             code="legal_hold_active",
             details={"hold_ids": holds[:3]},
+        )
+    if bound := binding_holds(capsule.parent, capsule.name, locations=locations):
+        raise DeleteBlockedError(
+            f"Change blocked by the legal hold of retention binding(s): "
+            f"{', '.join(bound[:3])}.",
+            code="legal_hold_active",
+            details={"hold_ids": bound[:3]},
         )
     try:
         lock = active_worm_hold(capsule.parent, capsule.name, locations=locations)

@@ -35,11 +35,12 @@ from novafabric.capsule.comments import (
     CommentThreadCycleError,
     SubjectKind,
     append_comment,
-    apply_tombstones,
     capsule_subject_digest,
+    comment_record,
     gate_comment_body,
     read_comments,
     resolve_thread,
+    select_comments,
 )
 from novafabric.cli._capsule_check import require_readable_capsule, require_readable_seal
 from novafabric.cli._sealed_output import sealed_default_refusal
@@ -299,15 +300,10 @@ def comment_list_cmd(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
-    if show_all:
-        selected = comments
-    else:
-        selected = [c for c in apply_tombstones(comments) if c.subject == digest]
+    selected = select_comments(comments, digest, show_all=show_all)
 
     if json_output:
-        typer.echo(
-            json.dumps([json.loads(c.model_dump_json(exclude_none=True)) for c in selected])
-        )
+        typer.echo(json.dumps([comment_record(c) for c in selected]))
         return
     if not selected:
         typer.echo("(no comments)")

@@ -39,6 +39,7 @@ from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._lines import split_lines
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
+from novafabric.registry.runs_cache import run_id_of
 
 SYSTEM_CARD_PREDICATE_TYPE = "https://novafabric.io/system-card/v0"
 
@@ -78,7 +79,7 @@ class SystemCardGenerator:
         card: dict[str, Any] = {
             "schema_version": "0.1.0",
             "card_type": "system-audit",
-            "run_id": manifest.get("run_id", "unknown"),
+            "run_id": run_id_of(manifest, capsule_dir.name, absent="unknown"),
             # Capture never writes `model` into capsule.yaml, so the card said "unknown" for
             # every captured run; the models the run actually called are read from
             # model-calls.jsonl (review compliance-privacy-23).

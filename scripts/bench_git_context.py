@@ -1,8 +1,9 @@
 """Measure what ``NOVAFABRIC_CAPTURE_GIT=on`` adds to the start of a workload.
 
 ``nova capture`` asks git about the working directory before it starts the command, and
-waits for the answer. This script times exactly that call, ``git_context()``, in throwaway
-repositories it makes itself. Prints one JSON object.
+waits for the answer. This script times that call, ``git_context()``, and the start of a
+workload under ``nova capture`` with the switch off and on, in throwaway repositories it
+makes itself. Prints one JSON object.
 
     python scripts/bench_git_context.py
     python scripts/bench_git_context.py --files 1000 --calls 50
@@ -11,7 +12,9 @@ Cases, for each number of tracked files (1 KiB each, 100 to a directory):
 
 * ``off``: the switch is not set;
 * ``clean``: nothing changed since the commit;
-* ``touched``: every file has a new time but the same content, so git reads them all.
+* ``touched``: every file has a new time but the same content, so git reads them all;
+* ``start``: nothing changed; the time from launching ``nova capture`` to the first line of
+  its workload, off and on in turn. ``added`` is the difference within each pair.
 
 ``hanging_git`` uses a stand-in git that never answers: it shows what the time limit
 costs at most. Every answer is checked, and a wrong one stops the measurement.
@@ -28,15 +31,21 @@ import logging
 import math
 import os
 import platform
+import shutil
 import statistics
 import subprocess
+import sys
+import sysconfig
 import tempfile
 import time
 from pathlib import Path
 
+from novafabric import _bounded_yaml
 from novafabric.capture.git_context import GIT_CAPTURE_ENV, TIME_LIMIT_S, git_context
 
 _OLD = 1_000_000_000  # long before the index is written, so git trusts the recorded times
+# The workload of a start measurement: note when it began. CLOCK_MONOTONIC is system-wide.
+_STAMP = "import time; t = time.monotonic(); import sys; open(sys.argv[1], 'w').write(repr(t))"
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -70,12 +79,65 @@ def _measure(repo: Path, calls: int, *, answer: bool) -> dict[str, float | int]:
         times.append((time.perf_counter() - began) * 1000)
         if (facts is not None) != answer or (facts and facts["dirty"]):
             raise SystemExit(f"unexpected answer, measurement stopped: {facts}")
-    times.sort()
+    return {"calls": calls, **_spread(times)}
+
+
+def _spread(times: list[float], prefix: str = "") -> dict[str, float]:
+    ordered = sorted(times)
     return {
-        "calls": calls,
-        "median_ms": round(statistics.median(times), 3),
-        "p95_ms": round(times[math.ceil(0.95 * calls) - 1], 3),  # nearest rank
-        "max_ms": round(times[-1], 3),
+        f"{prefix}median_ms": round(statistics.median(ordered), 3),
+        f"{prefix}p95_ms": round(ordered[math.ceil(0.95 * len(ordered)) - 1], 3),  # nearest rank
+        f"{prefix}max_ms": round(ordered[-1], 3),
+    }
+
+
+def _nova() -> str:
+    """The ``nova`` installed beside this interpreter."""
+    beside = Path(sysconfig.get_path("scripts")) / "nova"
+    found = str(beside) if beside.is_file() else shutil.which("nova")
+    if found is None:
+        raise SystemExit("`nova` not found beside this interpreter or on PATH")
+    return found
+
+
+def _start(nova: str, repo: Path, scratch: Path, *, on: bool) -> float:
+    """Milliseconds from launching ``nova capture`` to its workload's first line."""
+    env = {name: value for name, value in os.environ.items() if name != GIT_CAPTURE_ENV}
+    if on:
+        env[GIT_CAPTURE_ENV] = "on"
+    stamp, runs = scratch / "stamp", scratch / "runs"
+    command = [nova, "capture", "--output-dir", str(runs), "--",
+               sys.executable, "-c", _STAMP, str(stamp)]
+    began = time.monotonic()
+    done = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True, timeout=300)
+    if done.returncode != 0:
+        raise SystemExit(f"nova capture exited {done.returncode}: {done.stderr[-2000:]}")
+    (manifest,) = runs.glob("*/capsule.yaml")
+    facts = _bounded_yaml.safe_load(manifest.read_text(encoding="utf-8")).get("git")
+    if (facts is not None) != on or (facts and facts["dirty"]):
+        raise SystemExit(f"unexpected git object, measurement stopped: {facts}")
+    started = (float(stamp.read_text()) - began) * 1000
+    shutil.rmtree(runs)
+    stamp.unlink()
+    return started
+
+
+def _measure_starts(nova: str, repo: Path, scratch: Path, pairs: int) -> dict[str, float | int]:
+    """*pairs* off/on starts, the order swapped from pair to pair, after one that is dropped."""
+    off: list[float] = []
+    on: list[float] = []
+    for number in range(pairs + 1):
+        order = (False, True) if number % 2 == 0 else (True, False)
+        seen = {switch: _start(nova, repo, scratch, on=switch) for switch in order}
+        if number:
+            off.append(seen[False])
+            on.append(seen[True])
+    added = [b - a for a, b in zip(off, on, strict=True)]
+    return {
+        "pairs": pairs,
+        **_spread(off, "off_"),
+        **_spread(on, "on_"),
+        **_spread(added, "added_"),
     }
 
 
@@ -94,17 +156,25 @@ def main() -> None:
                         help="timed calls per case (default: 30)")
     parser.add_argument("--hanging-calls", type=_positive, default=3,
                         help="timed calls with a git that never answers (default: 3)")
+    parser.add_argument("--starts", type=_positive, default=30,
+                        help="off/on pairs of `nova capture` per repository (default: 30)")
     args = parser.parse_args()
 
     logging.disable(logging.WARNING)  # the hanging case warns each time, as it should
     # Neither this shell's git variables nor the user's git settings take part.
-    for name in [name for name in os.environ if name.startswith("GIT_")]:
+    for name in [n for n in os.environ if n.startswith(("GIT_", "NOVA_", "NOVAFABRIC_"))]:
         del os.environ[name]
+    nova = _nova()
     load_before = os.getloadavg()
     cases: dict[str, dict[str, float | int]] = {}
     with tempfile.TemporaryDirectory(prefix="nova-bench-git-") as directory:
         top = Path(directory)
-        os.environ["HOME"] = os.environ["XDG_CONFIG_HOME"] = directory
+        # Nothing of the user's is read or written, the capsules of the starts included.
+        for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                     "NOVAFABRIC_HOME"):
+            os.environ[name] = directory
+        scratch = top / "scratch"
+        scratch.mkdir()
         for files in args.files:
             repo = top / f"repo-{files}"
             if repo.exists():
@@ -115,6 +185,7 @@ def main() -> None:
             os.environ[GIT_CAPTURE_ENV] = "on"
             git_context(repo)  # one call that does not count
             cases[f"clean/{files}"] = _measure(repo, args.calls, answer=True)
+            cases[f"start/{files}"] = _measure_starts(nova, repo, scratch, args.starts)
             for path in paths:
                 os.utime(path, (_OLD + 1, _OLD + 1))
             cases[f"touched/{files}"] = _measure(repo, args.calls, answer=True)

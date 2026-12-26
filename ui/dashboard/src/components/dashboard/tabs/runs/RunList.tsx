@@ -32,6 +32,8 @@ export interface RunListProps {
   visibleRuns: RunSummary[];
   /** Total runs loaded client-side (pre-sort), for empty-state wording + Cmp gating. */
   loadedCount: number;
+  /** A filter is applied and its read failed or is still out. */
+  unread?: boolean;
   totalApprox: number;
   selected: RunSummary | null;
   onSelect: (r: RunSummary) => void;
@@ -88,6 +90,7 @@ function gateTitle(gate: ActionAvailability, purpose: string): string {
 export default function RunList({
   visibleRuns,
   loadedCount,
+  unread,
   totalApprox,
   selected,
   onSelect,
@@ -198,7 +201,8 @@ export default function RunList({
       )}
 
       {visibleRuns.length === 0 ? (
-        loadedCount === 0
+        // A filtered read without an answer proves nothing about which runs match.
+        unread ? null : loadedCount === 0
           ? <EmptyState
               message="No capsules yet."
               cliCommand="nova capture <cmd>"

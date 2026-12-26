@@ -26,6 +26,7 @@ import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTr
 import { isCookieSession, queryString, withBearer } from './bearer';
 import { bodyMessage } from './bodyMessage';
 import { DIFF_PAGE_ITEMS } from './diffPage';
+import { readFilterRuns } from './readFilterRuns';
 import { forgetInputs, forgetWork } from './signOutMemory';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -2134,7 +2135,14 @@ export const api = {
     if (q.since) params.since = q.since;
     if (q.until) params.until = q.until;
     if (q.limit) params.limit = q.limit;
-    return request<FilterRunsResult>('/api/filter/runs', params, signal);
+    return request<unknown>('/api/filter/runs', params, signal)
+      // A body that is not JSON is an unreadable answer, not an unreachable server.
+      .catch((e: unknown) => { if (e instanceof SyntaxError) return null; throw e; })
+      .then((body) => {
+        const read = readFilterRuns(body);
+        if (read) return read;
+        throw new ServeApiError(200, 'the server\'s answer to this filter could not be read. Check that the dashboard and the server are the same version.');
+      });
   },
   suggestFilterValues: (dimension: string) =>
     request<FilterSuggestResult>('/api/filter/suggest', { dimension }),

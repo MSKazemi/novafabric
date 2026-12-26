@@ -127,7 +127,9 @@ test('a verify command takes a run from the server list and shows Failed with it
     '/api/version': { body: WITH_READS },
     '/api/console/read/consent-verify': { body: CONSENT },
   });
-  await openForm(page, 'nova consent verify');
+  // The command is on the Evidence tab, so its Coverage row links there; the form keeps its own address.
+  await gotoDashboard(page, `tab=commands&cmd=${encodeURIComponent('nova consent verify')}`);
+  await expect(page.getByRole('heading', { name: 'nova consent verify', exact: true })).toBeVisible();
   const capsule = page.locator('#cmd-field-capsule');
   await capsule.focus();
   await page.getByRole('list', { name: 'Suggestions' }).getByRole('button').first().click();
@@ -183,7 +185,7 @@ test('the Coverage view marks the forms that can run', async ({ page }) => {
   await mockApi(page);
   await gotoDashboard(page, 'tab=commands&cmdview=coverage&covq=--console-read');
   // The header row and the forms that can run.
-  await expect(page.getByRole('row')).toHaveCount(22);
+  await expect(page.getByRole('row')).toHaveCount(45);
   await expect(page.getByRole('row', { name: /nova label get\b/ })).toContainText('Runs on a server');
 });
 

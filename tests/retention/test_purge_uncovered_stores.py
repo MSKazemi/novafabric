@@ -25,6 +25,7 @@ _SETTINGS = (
     "NOVAFABRIC_SERVER_BACKEND",
     "NOVAFABRIC_POSTGRES_DSN",
     "NOVA_DSN",
+    "NOVA_KG_PATH",
     "NOVA_KUZU_PATH",
     "NOVA_KUZU_DB_PATH",
     "NOVA_LINEAGE_BACKEND",
@@ -125,6 +126,8 @@ def test_capsule_delete_with_the_default_store_exits_zero(
         ("NOVAFABRIC_SERVER_BACKEND", "Postgres", "postgresql-lineage"),
         ("NOVAFABRIC_POSTGRES_DSN", "postgresql://db/nova", "postgresql-lineage"),
         ("NOVA_DSN", "postgresql://db/nova", "postgresql-lineage"),
+        ("NOVA_KG_PATH", "/not-mounted/kg.kuzu", "knowledge-graph"),
+        ("NOVA_KUZU_PATH", "/data/lineage.kuzu", "kuzudb-lineage"),
         ("NOVA_KUZU_DB_PATH", "/data/lineage.kuzu", "kuzudb-lineage"),
         ("NOVA_LINEAGE_BACKEND", "kuzudb", "kuzudb-lineage"),
         ("NOVA_LINEAGE_BACKEND", "janusgraph", "janusgraph-lineage"),
@@ -146,10 +149,40 @@ def test_each_configured_backend_is_named(
     assert not_erased() == [store]
 
 
+def test_a_graph_of_nova_kg_path_that_is_here_is_not_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Present: the delete purges it, so there is nothing to report.
+    (tmp_path / "kg.kuzu").write_bytes(b"graph")
+    monkeypatch.setenv("NOVA_KG_PATH", str(tmp_path / "kg.kuzu"))
+
+    assert not_erased() == []
+
+
+def test_a_graph_already_named_is_named_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOVA_KG_PATH", "/not-mounted/kg.kuzu")
+
+    assert not_erased(kept=["knowledge-graph"]) == ["knowledge-graph"]
+
+
+def test_capsule_delete_with_a_missing_graph_is_reported_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _setup(tmp_path, monkeypatch, _PURGE)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_BACKEND", raising=False)
+    monkeypatch.setenv("NOVA_KG_PATH", str(tmp_path / "not-mounted" / "kg.kuzu"))
+    _date_manifest(capsule)
+
+    res = _run("capsule", "delete", "cap-old", "-r", "prod", "--age-days", "400")
+
+    assert res.exit_code == 4, res.output
+    assert not capsule.exists()
+    assert "knowledge-graph" in (tmp_path / "audit.jsonl").read_text()
+
+
 def test_sqlite_settings_name_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOVAFABRIC_BACKEND", "sqlite")
     monkeypatch.setenv("NOVA_LINEAGE_BACKEND", "sqlite")
-    monkeypatch.setenv("NOVA_KUZU_PATH", "absent.kuzu")
 
     assert not_erased() == []
 

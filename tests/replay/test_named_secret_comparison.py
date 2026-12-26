@@ -79,7 +79,7 @@ KNOWN = {
 _NOT_AFTER_A_NAME = {
     "private-key", "bearer-token", "url-access-token", "url-credential", "url-password",
     "url-token-userinfo", "aws-secret-access-key", "named-secret-value",
-    "encoded-url-credential", "encoded-url-password",
+    "encoded-url-credential", "encoded-url-password", "password-field",
 }
 
 
@@ -220,8 +220,8 @@ def test_the_rules_of_an_older_pack() -> None:
     assert set(_RULE_SINCE) <= {str(r["id"]) for r in _RULES}
     assert rules_newer_than(PACK_VERSION) == frozenset()
     encoded = {"encoded-url-credential", "encoded-url-password"}
-    assert rules_newer_than("0.14.1") == encoded
-    assert rules_newer_than(OLD) == {"named-secret-value"} | encoded
+    assert rules_newer_than("0.14.1") == encoded | {"password-field"}
+    assert rules_newer_than(OLD) == {"named-secret-value", "password-field"} | encoded
     assert "github-token" in rules_newer_than("0.6.0")
     for unknown in (None, "", "latest", "0.13", 13, "0.13.2-rc1", "9" * 5000 + ".0.0"):
         assert rules_newer_than(unknown) == frozenset()
@@ -261,12 +261,14 @@ def test_an_equal_digest_is_not_called_other_arguments(pack: str) -> None:
         ("0.14.0", "/x?u=a%2F" + KNOWN["aws-access-key-id"]),
         ("0.15.0", r"/x?u=a\0" + KNOWN["aws-access-key-id"]),
         ("0.15.1", ":password => '" + PASSWORD + "'"),
+        ("0.15.2", "Bearer " + "0123456789abcdef" + ":" + PASSWORD),
+        ("0.15.3", "password_" + "0123456789abcdef" + "-" + PASSWORD),
     ],
 )
 def test_a_digest_taken_before_a_rule_read_more_is_not_called_other_arguments(
     older: str, text: str
 ) -> None:
-    """Packs 0.14.1, 0.15.1 and 0.15.2 have no new rule, but read a secret in more places: the
+    """Packs 0.14.1, 0.15.1 to 0.15.4 have no new rule, but read a secret in more places: the
     pack before kept it in the digest."""
     arguments = {"url": text}
     record = _digest_only({}, older)
@@ -304,7 +306,7 @@ def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> Non
         digests = [StreamDigest(digest, redacted=True) for digest in (one, other)]
         return _stream_check("stdout_sha256", *digests, *proofs).equal
 
-    for older in ("0.14.0", "0.15.0", "0.15.1"):
+    for older in ("0.14.0", "0.15.0", "0.15.1", "0.15.2"):
         assert equal(older, "x", "y") is None
         assert equal(older, "x", "x") is True
     assert equal(PACK_VERSION, "x", "y") is False

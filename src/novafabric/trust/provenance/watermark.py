@@ -63,6 +63,7 @@ from novafabric.compliance.export.art50_marking import (
     SYNTHID_PRESENCE_LABEL,
     verify_synthid_assertion,
 )
+from novafabric.trust.provenance._facet import read_facet
 from novafabric.trust.provenance.c2pa_bind import normalise_content_hash
 
 SCHEMA_VERSION = "0.1.0"
@@ -284,17 +285,12 @@ def attach_facet(
 
 
 def facet_from_capsule(capsule: Mapping[str, Any]) -> WatermarkPresenceFacet | None:
-    """Read the facet back, or ``None`` when the capsule carries none."""
-    facets = capsule.get("facets")
-    if not isinstance(facets, Mapping):
-        return None
-    body = facets.get(FACET_NAME)
-    if not isinstance(body, Mapping):
-        return None
-    try:
-        return WatermarkPresenceFacet.model_validate(dict(body))
-    except ValueError:
-        return None
+    """Read the facet back, or ``None`` when the capsule carries none.
+
+    Raises:
+        ProvenanceFacetError: the capsule carries one that is malformed.
+    """
+    return read_facet(capsule, FACET_NAME, WatermarkPresenceFacet)
 
 
 def unclaimed(facet: WatermarkPresenceFacet) -> list[WatermarkPresenceEntry]:

@@ -36,6 +36,7 @@ from collections.abc import Callable, Iterable
 from contextlib import nullcontext, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from novafabric._safe_path import atomic_write_bytes, safe_child
@@ -48,6 +49,7 @@ from novafabric.pii.dek import (
     ErasureReceipt,
     active_erasure_holds,
 )
+from novafabric.retention.binding_holds import BINDING_HOLD_PREFIX
 from novafabric.retention.derived import (
     RunIdDirs,
     drop_derived_rows,
@@ -219,12 +221,14 @@ class SweepExecutor:
         self._shred_unreadable: list[str] = []
         self._shred_due: set[str] = set()
         self._shredded_this_pass: dict[str, str] = {}
+        #: ``(capsule, subject)`` -> receipt of the shred of this pass that covered the capsule.
+        self._covered_this_pass: dict[tuple[str, str], str] = {}
         #: Items whose crypto-shred was not done in this pass; see :meth:`_check_earlier`.
         self._shred_not_done: set[str] = set()
         #: Records whose receipt is written: with the audit entry, nothing is left to do.
         self._receipt_written: set[str] = set()
-        #: ``(capsule, subject HMAC)`` -> receipt with the name of its record; read once.
-        self._named_receipts: dict[str, dict[str, Path]] | None = None
+        #: capsule -> subject -> the newest sweep receipt that lists it; read once.
+        self._named_receipts: dict[str, dict[str, tuple[float, bool, Path]]] | None = None
         #: After :meth:`execute`: the shreds of earlier sweeps that this one put on record.
         self.recorded_late: list[RetentionActionRecord] = []
         #: After :meth:`execute`: the items whose key is gone and whose receipt is not written.
@@ -329,6 +333,7 @@ class SweepExecutor:
         self.key_text_left = []
         self.unusable_notes = []
         self._named_receipts = None
+        self._covered_this_pass = {}
         if not dry_run:
             self._record_earlier_shreds()
         waiting: list[RetentionActionRecord] = []  # in order, not yet in the audit log
@@ -542,13 +547,15 @@ class SweepExecutor:
             )
 
     def _delete_refusal(self, decision: PlannedDecision) -> str | None:
-        """Why the other delete paths would refuse this purge, or ``None``.
+        """Why the other delete paths would refuse this purge or shred, or ``None``.
 
         The planner reads only its own registry's policies and WORM databases, but a
         capsule belongs to no registry. This adds the checks of
         ``DELETE /v0/capsules``: WORM locks, ``deletion_mode`` and
         ``retention_days`` of every registry. It only ever refuses more.
         """
+        if decision.action is RetentionAction.CRYPTO_SHRED:
+            return self._shred_binding_refusal(decision.item)
         path = decision.item.path
         if decision.action is not RetentionAction.PURGE or path is None or not path.is_dir():
             return None
@@ -590,6 +597,39 @@ class SweepExecutor:
             reason = f"delete_check_failed: {exc}"
         self._refused += 1
         return reason
+
+    def _shred_binding_refusal(self, item: SweepItem) -> str | None:
+        """The binding holds on *item* and on the other capsules of its subject.
+
+        The key store asks again about every capsule of the store before the key goes.
+        """
+        def marked(one: SweepItem) -> set[str]:
+            other = one.other_manifest
+            return self._subject_marks(one) | (self._subject_marks(other) if other else set())
+
+        marks = marked(item)
+        if not marks:
+            return None
+        held: dict[str, None] = {}
+        why = None
+        try:
+            for one in [item, *self._shred_siblings]:
+                if one.path is None or (one is not item and not marks & marked(one)):
+                    continue
+                held.update(
+                    dict.fromkeys(
+                        capsule_delete.binding_holds(
+                            one.path.parent, one.path.name, locations=self._hold_roots
+                        )
+                    )
+                )
+        except capsule_delete.DeleteBlockedError as exc:
+            why = str(exc)  # it starts with its code
+        if held:
+            why = f"legal_hold_active: {', '.join(list(held)[:3])}"
+        if why is not None:
+            self._refused += 1
+        return why
 
     # ------------------------------------------------------------------
     # Actions (each dispatches to an existing mechanism)
@@ -983,6 +1023,10 @@ class SweepExecutor:
     ) -> RetentionActionRecord:
         item_id = decision.item.item_id
         done: list[RetentionActionRecord] = []
+        # One key covers every capsule of its subject. The receipt lists them, so that a later
+        # record of any of them can name it: a restore learns the subject from a receipt only.
+        due = [d.item for d in self._due_shreds().values()]
+        siblings = {s.item_id for s in self._carrying(due, decision.item, [subject_id])}
 
         def before_destroy(_: ErasureReceipt) -> tuple[str, str]:
             self._check_earlier(decision, [subject_id])
@@ -996,7 +1040,7 @@ class SweepExecutor:
         try:
             result = store.erase_subject(
                 subject_id=subject_id,
-                capsule_ids=[item_id],
+                capsule_ids=[item_id, *sorted(siblings)],
                 retention_months=self._retention_months,
                 hold_roots=self._hold_roots,
                 before_destroy=before_destroy,
@@ -1007,7 +1051,9 @@ class SweepExecutor:
             # Already shredded or never registered: idempotent no-op (D2). A receipt of this
             # capsule that names the subject shows the first, and a restore needs it: it
             # skips ``no_dek``.
-            receipt = self._own_receipt(decision.item, subject_id.__eq__)
+            receipt = self._covered_this_pass.get((item_id, subject_id)) or self._own_receipt(
+                decision.item, subject_id.__eq__
+            )
             if receipt is None:
                 return self._record(decision, SweepOutcome.APPLIED, reason="no_dek")
             return self._record(
@@ -1024,11 +1070,16 @@ class SweepExecutor:
             return record
         receipt_ref = self._write_receipt(item_id, result)
         if isinstance(result, ErasureHeldReceipt):
+            bound = [
+                h.hold_id for h in result.holds if h.hold_id.startswith(BINDING_HOLD_PREFIX)
+            ]
             # Never APPLIED: a restore replays applied shreds as evidenced erasures.
             return self._record(
                 decision,
                 SweepOutcome.SKIPPED,
-                reason="legal_hold_active",
+                reason=(
+                    f"legal_hold_active: {', '.join(bound[:3])}" if bound else "legal_hold_active"
+                ),
                 erasure_receipt_ref=receipt_ref,
             )
         return self._record(
@@ -1068,6 +1119,9 @@ class SweepExecutor:
                 self.receipts_missing.append(record.item_id)
         if problem is None:
             self._receipt_written.add(record.record_id)
+        if ref is not None:
+            for capsule in receipt.capsule_ids_affected:
+                self._covered_this_pass[(capsule, receipt.subject_id)] = ref
         if self._pepper is not None and ref is not None:
             from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
 
@@ -1095,7 +1149,8 @@ class SweepExecutor:
 
         *is_subject* says whether a subject id is that subject. The receipt with the item's
         name can be of another one, whose capsule had the name before. One that cannot be
-        read, or that was made with another pepper, shows nothing.
+        read, or that was made with another pepper, shows nothing. Else the newest receipt
+        of a sweep that lists the capsule: of one that destroyed a key covering several.
         """
         path = self._receipt_path(item.item_id)
         with suppress(OSError):
@@ -1103,17 +1158,36 @@ class SweepExecutor:
             if there and is_subject(there.subject_id):
                 return path
         if self._named_receipts is None:
-            self._named_receipts = {}
-            folder = self._receipt_dir
-            for path in sorted(folder.glob(shred_receipt_name("*"))) if folder else []:
-                receipt = None
-                with suppress(OSError):  # one that cannot be read shows nothing
-                    receipt = None if path.is_symlink() else _receipt_at(path)
-                if receipt is not None:
-                    for capsule in receipt.capsule_ids_affected:
-                        self._named_receipts.setdefault(capsule, {})[receipt.subject_id] = path
+            self._named_receipts = self._read_sweep_receipts()
         named = self._named_receipts.get(item.item_id, {})
-        return next((path for subject, path in named.items() if is_subject(subject)), None)
+        return next((found[2] for subject, found in named.items() if is_subject(subject)), None)
+
+    def _read_sweep_receipts(self) -> dict[str, dict[str, tuple[float, bool, Path]]]:
+        """capsule -> subject -> ``(erased at, named after a record, path)`` of the receipts.
+
+        Only those that a sweep wrote: they have the name of a record, or of a capsule they
+        list. A receipt of the erasure queue has neither; no shred record owns it, so a
+        restore could not use a record that names it.
+        """
+        found: dict[str, dict[str, tuple[float, bool, Path]]] = {}
+        folder = self._receipt_dir
+        for path in sorted(folder.glob("*.receipt.json")) if folder else []:
+            receipt = None
+            with suppress(OSError):  # one that cannot be read shows nothing
+                receipt = None if path.is_symlink() else _receipt_at(path)
+            if receipt is None:
+                continue
+            of_record = fnmatchcase(path.name, shred_receipt_name("*"))
+            stem = path.name.removesuffix(".receipt.json")
+            if not of_record and stem not in receipt.capsule_ids_affected:
+                continue
+            # At one time, the one with the record's name: it is what the record names.
+            entry = (receipt.erased_at.timestamp(), of_record, path)
+            for capsule in receipt.capsule_ids_affected:
+                subjects = found.setdefault(capsule, {})
+                if subjects.get(receipt.subject_id, entry) <= entry:
+                    subjects[receipt.subject_id] = entry
+        return found
 
     def _record_earlier_shreds(self) -> None:
         """Put on record the keys that earlier sweeps destroyed without saying so.

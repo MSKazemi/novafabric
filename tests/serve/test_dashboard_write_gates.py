@@ -110,9 +110,17 @@ RAW_WRITES: dict[str, str] = {
 #: The one call whose route is chosen when it runs. The server has no route with a
 #: parameter for it: each read operation is a route of its own, the scope checked is that
 #: route's, and a path without one is denied. So the call needs no gate only while every
-#: route it can reach needs ``read``.
+#: route it can reach needs ``read``, or is listed here.
 CONSOLE_READ = "/api/console/read/{}"
 _CONSOLE_READS = CONSOLE_READ.removesuffix("{}")
+
+#: Read operations that need more than ``read``: path -> (scope, why the call has no gate).
+CONSOLE_READ_ABOVE_READ: dict[str, tuple[Scope, str]] = {
+    f"{_CONSOLE_READS}pii-status": (
+        Scope.admin,
+        "tells about people; Run shows the server's refusal in words to other credentials",
+    ),
+}
 
 _READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 _METHOD = re.compile(r"\bmethod\s*:\s*(?:(['\"`])(\w+)\1|(\S+))")
@@ -264,6 +272,7 @@ def problems(
                     f"{write.name}: reaches {write.verb} {path}, which needs {scope.value}"
                     for path, scope in behind.items()
                     if scope is not Scope.read
+                    and CONSOLE_READ_ABOVE_READ.get(path, (None, ""))[0] is not scope
                 ]
                 continue
         known = scopes.get((write.verb, write.path))
@@ -380,7 +389,8 @@ def test_the_console_read_call_reaches_the_read_operations_and_nothing_else(
     # That an operation changes nothing is not visible from its scope: it is tested for
     # each one in test_console_read.py, which fails for an operation it does not name.
     operations = {("POST", op.path): op.scope for op in OPERATIONS.values()}
-    assert operations == dict.fromkeys(operations, Scope.read)
+    above = {("POST", path): scope for path, (scope, _) in CONSOLE_READ_ABOVE_READ.items()}
+    assert operations == {**dict.fromkeys(operations, Scope.read), **above}
     assert _console_read_routes() == operations
     app = create_app(token="t" * 32, capsule_dir=tmp_path, console_read_enabled=True)
     mounted = {
@@ -461,4 +471,5 @@ def test_an_entry_nothing_needs_any_more_fails() -> None:
 
 
 def test_every_listed_call_has_a_reason() -> None:
-    assert all(reason.strip() for reason in (*UNGATED.values(), *RAW_WRITES.values()))
+    above = (why for _, why in CONSOLE_READ_ABOVE_READ.values())
+    assert all(reason.strip() for reason in (*UNGATED.values(), *RAW_WRITES.values(), *above))

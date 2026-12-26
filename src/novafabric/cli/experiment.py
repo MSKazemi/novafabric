@@ -410,6 +410,7 @@ def experiment_list_cmd(
     from novafabric.eval.experiment import (
         ExperimentError,
         default_experiments_dir,
+        experiment_record,
         list_experiments,
     )
 
@@ -424,11 +425,7 @@ def experiment_list_cmd(
     except ExperimentError as exc:
         _fail(str(exc))
     if as_json:
-        typer.echo(
-            json.dumps(
-                [e.model_dump(mode="json", exclude_none=True) for e in experiments], indent=2
-            )
-        )
+        typer.echo(json.dumps([experiment_record(e) for e in experiments], indent=2))
         return
     if not experiments:
         console.print("No experiments recorded.")
@@ -461,14 +458,18 @@ def experiment_show_cmd(
     as_json: Annotated[bool, typer.Option("--json", help="Emit the raw JSON record.")] = False,
 ) -> None:
     """Show one experiment record (per-item runs + aggregate)."""
-    from novafabric.eval.experiment import ExperimentError, load_experiment
+    from novafabric.eval.experiment import (
+        ExperimentError,
+        experiment_record,
+        load_experiment,
+    )
 
     try:
         experiment = load_experiment(experiment_id, experiments_dir)
     except ExperimentError as exc:
         _fail(str(exc))
     if as_json:
-        typer.echo(json.dumps(experiment.model_dump(mode="json", exclude_none=True), indent=2))
+        typer.echo(json.dumps(experiment_record(experiment), indent=2))
         return
     _print_summary(experiment)
     for run in experiment.runs:

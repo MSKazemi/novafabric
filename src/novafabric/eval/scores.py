@@ -34,13 +34,14 @@ The signed *eval card* that a score references lives in ``eval/card.py`` (NF-002
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Iterable, Iterator, Literal
+from typing import Any, Iterable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -209,6 +210,17 @@ class Score(BaseModel):
         return self
 
 
+def score_records(
+    scores: Iterable[Score], source: ScoreSource | None = None
+) -> list[dict[str, Any]]:
+    """*scores*, only those of *source* when one is named, as ``--json`` writes them."""
+    return [
+        json.loads(s.model_dump_json(exclude_none=True))
+        for s in scores
+        if source is None or s.source is source
+    ]
+
+
 def imported_human_note(count: int) -> str:
     """What a report says about *count* human scores that were imported."""
     return (
@@ -246,6 +258,18 @@ def read_scores(path: str | Path, *, capsule_member: bool = False) -> list[Score
     return parse_scores(text, p)
 
 
+class ScoreRecordError(ValueError):
+    """A line of a score log is not a score.
+
+    The message quotes what is wrong in it; ``record`` is the file name only, for a
+    caller that must not repeat what the log holds.
+    """
+
+    def __init__(self, message: str, *, record: str) -> None:
+        super().__init__(message)
+        self.record = record
+
+
 def parse_scores(text: str, p: Path) -> list[Score]:
     """The records of score log *text*, read from *p* (named in errors)."""
     scores: list[Score] = []
@@ -262,7 +286,9 @@ def parse_scores(text: str, p: Path) -> list[Score]:
         except Exception as exc:  # noqa: BLE001 - re-raise with file context
             if unterminated and line_no == len(lines) and _skip_partial_final_line(p, line):
                 continue
-            raise ValueError(f"{p}:{line_no}: invalid Score record: {exc}") from exc
+            raise ScoreRecordError(
+                f"{p}:{line_no}: invalid Score record: {exc}", record=p.name
+            ) from exc
     return scores
 
 

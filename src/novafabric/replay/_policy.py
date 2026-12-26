@@ -253,18 +253,16 @@ class PolicyEvaluator:
         """``allow: false`` overrides naming a tool the capsule recorded on a
         transport replay cannot intercept (not MCP ``tools/call``, not
         ``record.tool``): replay cannot stop it running live (ADR-0306 Q5)."""
-        out: list[dict[str, Any]] = []
-        for name, override in sorted(self._overrides.items()):
-            if override.allow:
-                continue
-            transports = sorted({
-                str(tc.get("transport", "unknown"))
-                for tc in tool_calls
-                if tc.get("tool_name") == name and tool_surface(tc) is None
-            })
-            if transports:
-                out.append({"tool_name": name, "transports": transports})
-        return out
+        denied = {name for name, override in self._overrides.items() if not override.allow}
+        transports: dict[str, set[str]] = {}
+        for tc in tool_calls if denied else []:
+            name = tc.get("tool_name")
+            if isinstance(name, str) and name in denied and tool_surface(tc) is None:
+                transports.setdefault(name, set()).add(str(tc.get("transport", "unknown")))
+        return [
+            {"tool_name": name, "transports": sorted(found)}
+            for name, found in sorted(transports.items())
+        ]
 
     def override_report(self, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """``replay_contract.tool_overrides`` (ADR-0306 D11): one entry per

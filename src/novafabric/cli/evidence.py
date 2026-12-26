@@ -112,10 +112,13 @@ _OutOpt = Annotated[
 def _run_id(capsule_dir: Path) -> str:
     """The ``run_id`` of ``capsule.yaml``; the folder name, with a note, when it names none."""
     from novafabric._bounded_yaml import YamlLimitError  # noqa: PLC0415
-    from novafabric.kg.capsule_ingest import recorded_run_id  # noqa: PLC0415
+    from novafabric.kg.capsule_ingest import _manifest, recorded_run_id  # noqa: PLC0415
 
     try:
-        run_id = recorded_run_id(capsule_dir)
+        manifest = _manifest(capsule_dir)
+        # ``!!binary``: its str() is b'...', which names no run.
+        binary = isinstance(manifest, dict) and isinstance(manifest.get("run_id"), bytes)
+        run_id = None if binary else recorded_run_id(capsule_dir)
     except YamlLimitError:  # refused as a manifest: it names no run here
         run_id = None
     if run_id is None:

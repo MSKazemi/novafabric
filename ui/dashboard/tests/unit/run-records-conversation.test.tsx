@@ -138,17 +138,21 @@ describe('the stored records', () => {
     expect(mock.getRunManifest).toHaveBeenCalledTimes(1);
   });
 
-  it('says that the page checks nothing, shows the verify commands, and no command that writes', async () => {
+  it('says which checks the page does not make, and shows the commands for them', async () => {
     await show(run(FULL));
-    expect(region().textContent).toContain('This page checks nothing');
+    expect(region().textContent).toContain('This page does not check a signed attestation');
+    // Copy only says why.
+    expect(region().textContent).toContain('needs two files, which the page does not take');
     expect(commandText('consent-verify')).toBe('nova consent verify --capsule ~/runs/R1');
     expect(commandText('context-verify')).toBe('nova hitl context verify --capsule ~/runs/R1');
     expect(commandText('consent-verify-attestation')).toBe(
       "nova consent verify-attestation --capsule ~/runs/R1 --attestation '<attestation>' --public-key <public_key>",
     );
-    for (const word of ['consent record', 'consent withdraw', 'consent attest ', '--force-unseal']) {
-      expect(region().textContent).not.toContain(word);
+    // A command that changes records is text to copy: no control here runs one.
+    for (const control of within(region()).queryAllByRole('button')) {
+      expect(control.textContent).not.toMatch(/record|withdraw|attest/i);
     }
+    expect(region().textContent).not.toContain('--force-unseal');
     // No result of a check is drawn.
     for (const word of ['MATCH', 'DANGLING', 'Dangling', 'reference_only', 'key_binding', 'bound', 'valid']) {
       expect(screen.getAllByRole('table').map((t) => t.textContent).join(' ')).not.toContain(word);

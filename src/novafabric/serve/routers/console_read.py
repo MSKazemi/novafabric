@@ -45,11 +45,15 @@ from novafabric.serve.body_limits import read_body_capped
 from novafabric.serve.console_read import (
     MAX_RESPONSE_BYTES,
     OPERATIONS,
+    KeyStoreBusyError,
     ReadLimitError,
     ReadNotFoundError,
     ReadOperation,
     ReadStores,
     ReadTooLargeError,
+    ReadUnusableError,
+    RedactionLimitError,
+    StreamsLimitError,
 )
 from novafabric.serve.diff_slots import DiffSlots
 from novafabric.serve.documented_refusals import documented_refusals
@@ -156,8 +160,13 @@ def _answer(op: ReadOperation, stores: ReadStores, params: BaseModel, full: bool
         raise  # the run resolver's own 400, 403, 404 or 409
     except ReadLimitError as exc:
         raise _too_large(op, "capsule.yaml of this run is over this server's read limit") from exc
+    except StreamsLimitError as exc:
+        raise _too_large(op, "the evidence streams of this run are over the read limit") from exc
+    except RedactionLimitError as exc:
+        why = "redaction_manifest.json of this run is over the read limit"
+        raise _too_large(op, why) from exc
     except ReadTooLargeError as exc:
-        raise _too_large(op) from exc
+        raise _too_large(op, str(exc)) from exc
     except SnapshotTooLargeError as exc:
         text = client_error_text(
             exc,
@@ -166,9 +175,22 @@ def _answer(op: ReadOperation, stores: ReadStores, params: BaseModel, full: bool
             f"try again, or use `{op.command}`",
         )
         raise HTTPException(status_code=503, detail=text) from exc
+    except KeyStoreBusyError as exc:
+        text = client_error_text(
+            exc,
+            where=where,
+            message=f"{op.id}: the key store is being written to, or a write to it was "
+            f"cut off; try again, or use `{op.command}`",
+        )
+        raise HTTPException(status_code=503, detail=text) from exc
     except ReadNotFoundError as exc:
         text = client_error_text(exc, where=where, message=f"{op.id}: {exc}")
         raise HTTPException(status_code=404, detail=text) from exc
+    except ReadUnusableError as exc:
+        text = client_error_text(
+            exc, where=where, message=f"{op.id}: {exc}; `{op.command}` says more"
+        )
+        raise HTTPException(status_code=422, detail=text) from exc
     except _unusable_record() as exc:
         text = client_error_text(
             exc,
@@ -204,19 +226,28 @@ def _unusable_record() -> tuple[type[Exception], ...]:
     return (ValueError, RecursionError, PromptIntegrityError)
 
 
+def _busy(detail: str) -> HTTPException:
+    return HTTPException(status_code=429, detail=detail, headers={"Retry-After": "1"})
+
+
 def _endpoint(
     op: ReadOperation, stores: ReadStores, slots: DiffSlots
 ) -> Callable[..., Awaitable[Response]]:
+    own = DiffSlots()  # the one place of an operation that runs alone
+
     async def endpoint(request: Request, params: BaseModel) -> Response:
+        only = own.take(1) if op.alone else None
+        if op.alone and only is None:
+            raise _busy("a report of this kind is being built; try again")
         slot = slots.take(MAX_IN_PROGRESS)
         if slot is None:
-            raise HTTPException(
-                status_code=429,
-                detail=f"{MAX_IN_PROGRESS} console reads are in progress; try again",
-                headers={"Retry-After": "1"},
-            )
+            if only is not None:
+                only.release()
+            raise _busy(f"{MAX_IN_PROGRESS} console reads are in progress; try again")
         timed = replace(stores, deadline=time.monotonic() + op.timeout_seconds)
         work = asyncio.to_thread(_answer, op, timed, params, full_paths(request))
+        if only is not None:
+            work = only.hold(work)
         try:
             async with asyncio.timeout(op.timeout_seconds):
                 body = await slot.hold(work)
@@ -271,7 +302,10 @@ def build_console_read_router(
                 **documented_refusals(401, 403, 413, 422),
                 **(documented_refusals(400, 409) if "capsule_dir" in op.stores else {}),
                 404: _described("What the parameters name does not exist."),
-                429: _described("Too many console reads are in progress."),
+                429: _described(
+                    "Too many console reads are in progress"
+                    + (", or this one already is." if op.alone else ".")
+                ),
                 503: _described("A database is damaged, or in use and too large to copy."),
                 504: _described("The operation is over its time limit, or a database is locked."),
             },

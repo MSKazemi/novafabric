@@ -76,7 +76,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
 from novafabric._safe_path import in_store_tombstones
 from novafabric.capture._ulid import new_ulid
-from novafabric.capture.secrets import redact_secrets_in_text
+from novafabric.capture.secrets import redact_structured_text
 from novafabric.storage._postgres import dsn_secrets
 from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
 from novafabric.trust.novaseal.envelope import EnvelopeError, create_envelope
@@ -432,7 +432,8 @@ def create_backup(
             redacted_config = "config.redacted.yaml"
             redacted_path = stage / redacted_config
             redacted_path.write_text(
-                redact_secrets_in_text(config_src.read_text()), encoding="utf-8"
+                redact_structured_text(config_src.name, config_src.read_text()),
+                encoding="utf-8",
             )
             members.append(
                 _member(redacted_path, redacted_config, kind="config", role="config")

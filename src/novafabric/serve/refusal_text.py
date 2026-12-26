@@ -20,6 +20,21 @@ _UNREADABLE = {
 _PATH_DETAILS = frozenset({"worm_db", "policy", "policies", "reason"})
 
 
+#: The same codes when a command would replace a file of a capsule.
+_UNCHANGEABLE = {
+    "retention_policy_unavailable": "Change blocked: a retention policy cannot be read.",
+    "worm_state_unavailable": "Change blocked: a WORM database cannot be read.",
+}
+
+
+def change_refusal(exc: Any, *, where: str) -> str:
+    """The client text of a ``DeleteBlockedError`` that keeps a capsule as it is."""
+    message = _UNCHANGEABLE.get(exc.code)
+    if message is None:
+        return str(exc)
+    return client_error_text(exc, where=where, message=message)
+
+
 def score_refusal(exc: Exception, *, run_id: str) -> str:
     """The client text for a refused score submission."""
     message = getattr(exc, "public_message", str(exc))
