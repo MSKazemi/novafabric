@@ -9,6 +9,7 @@ import { BADGE_COLOR, StatRow } from './badges';
 import { DataStateBadge } from '../../triage/StateBadge';
 import { useAnswerOrder, useOutage } from '../../../../lib/useOutage';
 import { isRefusal } from '../../../../lib/freshness';
+import EmptyState from '../../../ui/EmptyState';
 
 type CollectorData = Awaited<ReturnType<typeof api.collectorStatus>>;
 
@@ -198,14 +199,14 @@ export default function CollectorCard({ serverReachable = true }: { serverReacha
                 {stale ? 'Unknown — not detected at the last successful check' : 'Collector not detected'}
               </span>
             </div>
-            <p className="text-[11px] text-[var(--color-text-faint)] leading-relaxed">
+            <EmptyState variant="line" message={<>
               No health file was found. To show a status, have your own tooling write a JSON object
               with <code className="font-mono text-[10px]">spool_lag</code>,{' '}
               <code className="font-mono text-[10px]">signing_p99_ms</code>,{' '}
               <code className="font-mono text-[10px]">events_per_sec</code>,{' '}
               <code className="font-mono text-[10px]">last_heartbeat</code> and{' '}
               <code className="font-mono text-[10px]">version</code> to one of:
-            </p>
+            </>} className="leading-relaxed" />
             <ul className="space-y-1 text-[11px] text-[var(--color-text-muted)]">
               <li><code className="font-mono text-[10px]">$NOVA_COLLECTOR_HEALTH_FILE</code> (when set)</li>
               <li><code className="font-mono text-[10px]">~/.novafabric/collector-health.json</code></li>

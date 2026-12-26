@@ -5,6 +5,7 @@ import { api } from '../../../../lib/api';
 import { CliRefRow, Panel, RegistryDb, SectionHeading, WriteConfirmDialog } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 export default function IngestCapsulePanel() {
   const inputClass =
@@ -107,7 +108,7 @@ export default function IngestCapsulePanel() {
           />
         )}
         {msg && <p className="text-xs text-[var(--color-status-success)] font-mono">{msg}</p>}
-        {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+        {err && <ErrorBox size="compact" message={err} />}
         <CliRefRow cmd="nova ingest-capsule <run_id>" label="CLI reference" />
         <CliRefRow cmd="nova ingest-capsule --all" label="CLI reference, all runs" />
       </div>

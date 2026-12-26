@@ -4,6 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, pathWord } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 // ---------- NIST AI RMF report panel (nova export-nist-rmf — cap-009) ----------
 
@@ -75,9 +76,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
       </p>
 
       {error && current && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result && current && (

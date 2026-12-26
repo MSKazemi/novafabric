@@ -6,6 +6,7 @@
 import type { AssetDiffResult } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
+import LoadError from '../../../ui/LoadError';
 
 export default function CompareVersionsDialog({
   assetName,
@@ -90,7 +91,7 @@ export default function CompareVersionsDialog({
 
         {/* Error */}
         {error && (
-          <p className="text-[11px] text-[var(--color-status-failure)]">{error}</p>
+          <LoadError what="the comparison" error={error} />
         )}
 
         {/* Diff result */}

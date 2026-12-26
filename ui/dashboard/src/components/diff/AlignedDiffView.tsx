@@ -34,6 +34,7 @@ import PairDetail, { type StreamRecords } from './PairDetail';
 import RecordLink, { type OpenInvestigation } from './RecordLink';
 import TimelineView from './TimelineView';
 import { VerdictBadge } from './VerdictBadge';
+import EmptyState from '../ui/EmptyState';
 
 /**
  * Aligned A/B comparison (issue #270, first slice): the server's model-call and
@@ -204,9 +205,9 @@ function StreamTable({
           )}
           {items.length === 0 && (
             <tr>
-              <td colSpan={stream === 'tool_calls' ? 6 : 5} className="py-2 text-[var(--color-text-muted)]">
-                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : part && part.differencesNotLoaded > 0 ? `No difference among the calls shown; ${part.differencesNotLoaded} in the calls that are not loaded.` : part && unknownNotLoaded > 0 ? 'No difference among the calls shown; some calls that are not loaded could not be compared.' : inconclusive ? 'No difference listed for this stream; the comparison is partial.' : runsDiffer ? 'Every call in this stream is unchanged.' : 'No differences in this stream.'}
-              </td>
+              <td colSpan={stream === 'tool_calls' ? 6 : 5} className="py-2">
+                <EmptyState variant="line" message={<>{rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : part && part.differencesNotLoaded > 0 ? `No difference among the calls shown; ${part.differencesNotLoaded} in the calls that are not loaded.` : part && unknownNotLoaded > 0 ? 'No difference among the calls shown; some calls that are not loaded could not be compared.' : inconclusive ? 'No difference listed for this stream; the comparison is partial.' : runsDiffer ? 'Every call in this stream is unchanged.' : 'No differences in this stream.'}</>} />
+                </td>
             </tr>
           )}
           {shown.map(item => {

@@ -785,8 +785,8 @@ under `ui/dashboard/src/components/`. The last column lists the other words that
 | Name | Shown today by | Other words, and why they stay |
 |---|---|---|
 | `loading` | `ui/Skeleton.tsx` | plain "Loading…" text in many views instead of the skeleton |
-| `empty` | `ui/EmptyState.tsx` | own "No …" lines, for example in `dashboard/tabs/compliance/SubjectProofPanel.tsx` and `capsule/ConversationThread.tsx` |
-| `error` | `ui/LoadError.tsx`; `LoadFailedNotice` in `ui/SuggestionsNotice.tsx` when the view works without the read | own lines with the same words, counted per file by the guard below. Kept: "Error: …" of `ErrorBox` in `dashboard/helpers.tsx`, for an action that failed and for a table that could not load (`ui/DataTable.tsx`) |
+| `empty` | `ui/EmptyState.tsx` (`variant="line"` for one sentence inside a card or a table) | "No …" sentences that are not an empty state (a verdict, a help line), each listed with its reason in the guard below |
+| `error` | `ui/LoadError.tsx` (a read); `LoadFailedNotice` in `ui/SuggestionsNotice.tsx` when the view works without the read; `ErrorBox` in `dashboard/helpers.tsx` (an action; `size="compact"` beside a form, `size="line"` in a row) | kept: "Error: …" of the full-size `ErrorBox`, for an action that failed and for a table that could not load (`ui/DataTable.tsx`) |
 | `denied` | `ui/LoadError.tsx` (a read), `ui/ActionGateNote.tsx` (an action) | kept: "Refused" and "Refused by the server" say the server answered no; "Not permitted" says the control was disabled before anything was sent |
 | `partial` | `ui/PartNotice.tsx`, `ui/TruncationNotice.tsx` | kept: "incomplete" for something that did not finish: a capture, an erasure, the runs index, a record of the EU AI Act export |
 | `stale` | `ui/LoadError.tsx` with `stale` ("Stale: could not refresh …"), `dashboard/triage/StateBadge.tsx`, `ui/FreshnessIndicator.tsx`, `ui/PollFreshnessIndicator.tsx` | kept: "update failed" and "offline" in the two freshness indicators, because they say why the data is stale |
@@ -796,10 +796,14 @@ under `ui/dashboard/src/components/`. The last column lists the other words that
 | `unknown` | `ui/primitives/StatusMark.tsx` (neutral tone) | kept: "not recorded" says why it is unknown; a bare dash in a table cell, where a word in every cell would hide the values; "n/a" on the Trust Radar, which means not applicable |
 | `proven` | `dashboard/trust/checks.ts` ("Passed"), `ui/primitives/StatusMark.tsx` (success tone) | kept: "verified", the word of `nova verify` and the Verify button, which names the check that was made |
 
-A view does not draw its own failed, stale or empty state: `tests/unit/shared-states-guard.test.ts` fails when
-one does. Its `REMAINING` list holds the places from before the rule, and a count there can only go down.
-`LoadError` takes the error or the sentence a hook made of it; pass `readFailureText(e)`, not `e.message`, so
-that a refusal reads as refused.
+A view does not draw its own failed, error, empty or partial state: `tests/unit/shared-states-guard.test.ts`
+fails when one does. Its `NOT_A_STATE` list holds text that looks like a state to the guard and is something
+else, each with the reason; do not add a state of a view there. A list shown in part uses `ui/PartNotice.tsx`
+or `ui/TruncationNotice.tsx`; the guard sees a notice that starts with "Partial", says "may be partial", or is
+drawn on a `truncated`, `complete` or `incomplete` flag, not one in other words. A "(partial)" added to a line
+of counts stays in that line. A feature the server does not offer uses
+`ui/FeatureUnavailable.tsx`. `LoadError` takes the error or the sentence a hook made of it; pass
+`readFailureText(e)`, not `e.message`, so that a refusal reads as refused.
 
 "Capture incomplete" is not `partial`: it says that the capture stopped early, whatever the screen shows of it.
 A signature, the trust in its signer and the completeness of a capture stay three separate statements.

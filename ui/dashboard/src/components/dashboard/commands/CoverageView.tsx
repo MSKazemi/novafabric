@@ -18,6 +18,7 @@ import {
   type ClassFilter,
   type CoverageRow,
 } from './coverage';
+import EmptyState from '../../ui/EmptyState';
 
 const CLASS_FILTERS: readonly ClassFilter[] = ['all', 'screen', 'form', 'cli', 'unclassified'];
 
@@ -167,16 +168,18 @@ export default function CoverageView({ onOpenForm }: { onOpenForm: (command: str
       </p>
 
       {shown.length === 0 ? (
-        <div className="rounded-lg border border-[var(--color-border)] p-4 text-sm text-[var(--color-text-muted)]">
-          No command matches these filters.{' '}
-          <button
+        <EmptyState
+          message="No command matches these filters."
+          action={
+            <button
             type="button"
             onClick={showAll}
             className="text-[var(--color-accent)] underline underline-offset-2"
           >
             Show all commands
           </button>
-        </div>
+          }
+        />
       ) : (
         // Below `sm` each row is a small block. The roles keep it a table for a screen reader.
         <table

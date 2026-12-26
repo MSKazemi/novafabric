@@ -22,6 +22,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
 import SavedViewDetails, { idWithheld } from './SavedViewDetails';
+import PartNotice from '../../../ui/PartNotice';
 
 /** The shape the pre-D4 local views stored (E2). */
 export interface LocalRunsView {
@@ -234,7 +235,7 @@ export default function RunsSavedViewsBar({
       </div>
       {shown && <SavedViewDetails view={shown} id={detailsId} />}
       {server.kind === 'ok' && server.more && (
-        <p role="note" className="text-[10px] text-[var(--color-status-pending)]">Partial: {server.more}.</p>
+        <PartNotice role="note" testId="saved-views-part" shown="Partial:">{server.more}.</PartNotice>
       )}
       {server.kind === 'unavailable' && (
         <p className="text-[10px] text-[var(--color-text-faint)]" data-testid="views-local-fallback">

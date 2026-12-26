@@ -16,6 +16,8 @@ import Combobox from '../../../ui/Combobox';
 import SegmentedControl from '../../../ui/primitives/SegmentedControl';
 import UnusableCapsulesNotice from '../../../ui/UnusableCapsulesNotice';
 import { activeTerm, completeTerm, FILTER_SCOPES, SCOPE_LABEL, type FilterScope } from './viewState';
+import { ErrorBox } from '../../helpers';
+import PartNotice from '../../../ui/PartNotice';
 
 export interface FilterBarProps {
   /** The applied filter (from the URL). */
@@ -151,9 +153,7 @@ export default function FilterBar({
       </div>
 
       {error && (
-        <p id={errorId} role="alert" className="text-[10px] text-[var(--color-status-failure)] break-words">
-          {error}
-        </p>
+        <ErrorBox size="line" message={error} id={errorId} className="block" />
       )}
 
       {value && result && !error && (
@@ -163,15 +163,19 @@ export default function FilterBar({
             {result.truncated && ' — partial list, narrow the filter to see the rest'}
           </p>
           {!result.complete && result.incomplete_reasons.length > 0 && (
-            <div role="note" className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_40%,transparent)] bg-[var(--color-pending-tint)] px-2 py-1 text-[10px] text-[var(--color-text-muted)]">
-              <p className="font-medium">This result may be partial:</p>
-              <ul className="list-disc pl-4">
-                {result.incomplete_reasons.slice(0, 5).map(r => <li key={r}>{r}</li>)}
-                {result.incomplete_reasons.length > 5 && (
-                  <li>…and {result.incomplete_reasons.length - 5} more</li>
-                )}
-              </ul>
-            </div>
+            <PartNotice
+              role="note"
+              testId="filter-part"
+              shown="This result may be partial:"
+              details={
+                <ul className="list-disc pl-4">
+                  {result.incomplete_reasons.slice(0, 5).map(r => <li key={r}>{r}</li>)}
+                  {result.incomplete_reasons.length > 5 && (
+                    <li>…and {result.incomplete_reasons.length - 5} more</li>
+                  )}
+                </ul>
+              }
+            />
           )}
           <UnusableCapsulesNotice block={result.unusable_capsules} />
           <div className="flex items-center gap-1.5 min-w-0">

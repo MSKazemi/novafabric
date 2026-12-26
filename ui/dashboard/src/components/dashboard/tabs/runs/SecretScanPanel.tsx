@@ -202,9 +202,7 @@ export default function SecretScanPanel({
           Findings ({totalFindings})
         </h3>
         {totalFindings === 0 ? (
-          <p className="text-xs text-[var(--color-text-muted)]">
-            {partial ? 'The proof records no finding. It does not speak for the whole capsule.' : 'No secrets detected in this capsule.'}
-          </p>
+          <EmptyState variant="line" message={partial ? 'The proof records no finding. It does not speak for the whole capsule.' : 'No secrets detected in this capsule.'} />
         ) : (
           <ul className="space-y-3">
             {proof.findings.map(f => (

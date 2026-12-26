@@ -36,6 +36,8 @@ import {
   SERIES_COLORS,
 } from './model';
 import { novaCommand } from '../../../lib/shell';
+import EmptyState from '../../ui/EmptyState';
+import PartNotice from '../../ui/PartNotice';
 
 const labelClass = 'text-2xs font-mono uppercase tracking-wider text-[var(--color-text-faint)]';
 
@@ -209,11 +211,11 @@ function WidgetBody({ data }: { data: WidgetDataResponse }) {
 
   if (data.rows.length === 0) {
     return (
-      <p role="note" className="text-xs text-[var(--color-text-muted)]" data-testid="widget-empty">
+      <EmptyState variant="line" role="note" testId="widget-empty" message={<>
         No rows matched this widget&apos;s query in the window
         {' '}<span className="font-mono">{data.time_window.since ?? 'all time'} → {data.time_window.until ?? 'now'}</span>.
         {' '}That is no data — not a zero.
-      </p>
+      </>} />
     );
   }
 
@@ -383,16 +385,16 @@ export default function WidgetCard({
               <span>{data.index.capsule_count} capsules indexed</span>
             </div>
             {data.truncated && (
-              <p role="note" className="text-[var(--color-status-pending)]">
+              <PartNotice role="note" testId="widget-part" shown="Partial:">
                 {data.truncated_reasons?.length
-                  ? `Partial: ${data.truncated_reasons.join('; ')}.`
-                  : <>Partial: more rows exist than are shown. Narrow the widget&apos;s query or raise its limit.</>}
-              </p>
+                  ? `${data.truncated_reasons.join('; ')}.`
+                  : <>more rows exist than are shown. Narrow the widget&apos;s query or raise its limit.</>}
+              </PartNotice>
             )}
             {data.tree_scope && !data.tree_scope.complete && (
-              <p role="note" className="text-[var(--color-status-pending)]">
-                Partial {data.tree_scope.scope} scope: {data.tree_scope.incomplete_reasons.join('; ') || 'expansion cut short'}
-              </p>
+              <PartNotice role="note" testId="widget-scope-part" shown={`Partial ${data.tree_scope.scope} scope:`}>
+                {data.tree_scope.incomplete_reasons.join('; ') || 'expansion cut short'}
+              </PartNotice>
             )}
             <UnusableCapsulesNotice block={data.unusable_capsules} />
             <p className="font-mono overflow-x-auto whitespace-nowrap">$ {data.cli_equivalent}</p>

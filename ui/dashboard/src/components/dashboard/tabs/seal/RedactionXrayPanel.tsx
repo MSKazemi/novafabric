@@ -16,6 +16,7 @@ import ToggleButton from '../../../ui/primitives/ToggleButton';
 import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import EmptyState from '../../../ui/EmptyState';
 
 const STATE_TONE: Record<FieldState, BadgeTone> = {
   clear: 'neutral',
@@ -52,9 +53,7 @@ const ORDER: FieldState[] = [
 function CoverageMeter({ report }: { report: XRayReport }) {
   if (report.coverage === null) {
     return (
-      <p className="text-2xs text-[var(--color-text-faint)]">
-        No sensitive surface detected — coverage is undefined rather than 100%.
-      </p>
+      <EmptyState variant="line" message="No sensitive surface detected — coverage is undefined rather than 100%." />
     );
   }
   const pct = Math.round(report.coverage * 100);
@@ -179,10 +178,7 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
           </div>
 
           {report.fields.length === 0 ? (
-            <p className="text-[11px] text-[var(--color-text-faint)] italic py-2">
-              No scan metadata for this capsule — it was captured without the masking
-              pipeline. &ldquo;Nothing was scanned&rdquo; is a real answer, not an error.
-            </p>
+            <EmptyState variant="line" message="No scan metadata for this capsule — it was captured without the masking pipeline. “Nothing was scanned” is a real answer, not an error." className="italic py-2" />
           ) : (
             <div className="max-h-72 overflow-y-auto rounded border border-[var(--color-border)]">
               {shown.map((field) => (

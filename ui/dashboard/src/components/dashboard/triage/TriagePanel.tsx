@@ -29,6 +29,7 @@ import { isUnavailable, unavailableProps, useCapabilityState, type CapabilitySta
 import { writeUrlParams } from '../../../lib/useUrlState';
 import OpenIncidentFromAlert from './OpenIncidentFromAlert';
 import { investigationHref, type InvestigationLinkContext, type InvestigationTarget } from '../../../lib/investigationContext';
+import EmptyState from '../../ui/EmptyState';
 
 /** At most this many linked runs are loaded; the rest are listed by id only. */
 export const MAX_LOADED_RUNS = 5;
@@ -420,14 +421,9 @@ export default function TriagePanel({
               ) — file granularity; no record inside the file is named.
             </p>
           ) : model.verify.kind === 'failed-recorded' ? (
-            <p className="mt-2 text-[var(--color-text-muted)]">
-              No first divergence was recorded with this alert (the seal may predate per-file digests, the
-              failure may be in the signature or log rather than a file, or the alert predates this field).
-            </p>
+            <EmptyState variant="line" message="No first divergence was recorded with this alert (the seal may predate per-file digests, the failure may be in the signature or log rather than a file, or the alert predates this field)." className="mt-2" />
           ) : model.runIds.length >= 2 ? (
-            <p className="mt-2 text-[var(--color-text-muted)]">
-              No diff is stored for these runs. Open them in Diff, or run the diff command below.
-            </p>
+            <EmptyState variant="line" message="No diff is stored for these runs. Open them in Diff, or run the diff command below." className="mt-2" />
           ) : null}
         </section>
 

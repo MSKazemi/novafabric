@@ -10,6 +10,7 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { DataStateBadge } from '../../triage/StateBadge';
 import { useAnswerOrder, useOutage } from '../../../../lib/useOutage';
 import { isRefusal } from '../../../../lib/freshness';
+import EmptyState from '../../../ui/EmptyState';
 
 type BackupData = Awaited<ReturnType<typeof api.backupStatus>>;
 
@@ -116,9 +117,9 @@ function BackupCardBody({ serverReachable }: { serverReachable: boolean }) {
           </p>
         </div>
       ) : backups.length === 0 ? (
-        <p className="text-[11px] text-[var(--color-text-faint)]">
+        <EmptyState variant="line" message={<>
           No backup archives found in <code className="font-mono">{data.directory}</code>.
-        </p>
+        </>} />
       ) : (
         <div className="space-y-2">
           <div className="text-[10px] text-[var(--color-text-faint)] font-mono">

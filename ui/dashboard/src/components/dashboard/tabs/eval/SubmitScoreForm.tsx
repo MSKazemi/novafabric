@@ -7,6 +7,7 @@ import { useMutation } from '../../../../lib/useMutation';
 import ActionButton from '../../../ui/ActionButton';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { ErrorBox } from '../../helpers';
 
 const FIELD = `${FIELD_EDGE} px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`;
 const LABEL = 'flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]';
@@ -121,7 +122,7 @@ export default function SubmitScoreForm() {
       </div>
       <ActionGateNote availability={gate} />
       {submit.error && (
-        <p role="alert" className="text-xs text-[var(--color-status-failure)]">{submit.error}</p>
+        <ErrorBox size="compact" message={submit.error} />
       )}
       {submit.result && (
         <p className="text-xs text-[var(--color-text-muted)]">

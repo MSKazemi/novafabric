@@ -260,7 +260,7 @@ describe('RunRecordsPanel: frontier safety', () => {
   it('draws only the first rows of a long list and says so', async () => {
     await show(run({ control_decisions: Array.from({ length: ROW_LIMIT + 2 }, () => decision()) }));
     expect(bodyRows('Control-protocol decisions')).toHaveLength(ROW_LIMIT);
-    expect(screen.getByText(`Showing the first ${ROW_LIMIT} of ${ROW_LIMIT + 2}. The command below prints all of them.`)).toBeInTheDocument();
+    expect(screen.getByTestId('records-part')).toHaveTextContent(`Showing the first ${ROW_LIMIT} of ${ROW_LIMIT + 2}. The command below prints all of them.`);
   });
 
   it('starts the filters again for the next run', async () => {

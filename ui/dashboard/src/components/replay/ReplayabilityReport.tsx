@@ -7,6 +7,7 @@ import { useId } from 'react';
 import Badge from '../ui/primitives/Badge';
 import LoadError from '../ui/LoadError';
 import type { ReplayabilitySummary, ReplayabilityView } from '../../lib/api';
+import EmptyState from '../ui/EmptyState';
 
 const VERDICT: Record<ReplayabilitySummary['replayable'], { tone: 'success' | 'pending' | 'danger'; text: string }> = {
   full: { tone: 'success', text: 'a strict mocked replay would serve every recorded call' },
@@ -135,11 +136,9 @@ export function SummaryBlock({ summary }: { summary: ReplayabilitySummary }) {
           </ul>
         </div>
       ) : (
-        <p className="text-xs text-[var(--color-text-muted)]">
-          {summary.nothing_recorded
+        <EmptyState variant="line" message={summary.nothing_recorded
             ? 'No reasons: nothing was recorded. A replay does not check that the workload makes no call.'
-            : 'No reasons: every recorded call is servable.'}
-        </p>
+            : 'No reasons: every recorded call is servable.'} />
       )}
     </div>
   );

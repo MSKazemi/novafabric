@@ -7,6 +7,7 @@ import { READ_OPERATIONS, readOperationOf, type ReadOperationEntry } from './con
 import RunOnServer from './RunOnServer';
 import RunIdInput from './RunIdInput';
 import { useCapabilityState, type CapabilityState } from '../../../lib/featureGate';
+import { ErrorBox } from '../helpers';
 
 const JOURNEY_BADGE: Record<Journey, string> = {
   debug:  'text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]',
@@ -136,7 +137,7 @@ function CommandForm({
       )}
 
       {error && (
-        <p role="alert" className="text-xs text-[var(--color-status-failure)] leading-relaxed">{error}</p>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {/* Fields */}

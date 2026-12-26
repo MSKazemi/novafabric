@@ -17,6 +17,7 @@ import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from '.
 import { WINDOW_ABOVE, uniqueKeys } from './rowFind';
 import type { TracePart } from './tracePart';
 import WindowedRows from './WindowedRows';
+import EmptyState from '../ui/EmptyState';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -426,9 +427,7 @@ export default function ConversationThread({ modelCalls, toolCalls, part, sync }
     return (
       <div>
         {notes}
-        <div className="p-8 text-center">
-          <p className="text-sm text-[var(--color-text-muted)]">No model or tool calls recorded in this capsule.</p>
-        </div>
+        <EmptyState message="No model or tool calls recorded in this capsule." />
       </div>
     );
   }

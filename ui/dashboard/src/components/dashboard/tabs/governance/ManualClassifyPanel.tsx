@@ -8,6 +8,7 @@ import { EU_TIER_CONFIG, NIST_IMPACT_CONFIG } from './tiers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { ErrorBox } from '../../helpers';
 
 export default function ManualClassifyPanel() {
   const [name, setName] = useState('');
@@ -172,9 +173,7 @@ export default function ManualClassifyPanel() {
       <ActionGateNote availability={gate} />
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result && (

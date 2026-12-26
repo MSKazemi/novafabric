@@ -9,6 +9,7 @@ import CostToolsPanel from '../CostToolsPanel';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import LoadError from '../../ui/LoadError';
 import { readFailureText } from '../../../lib/capabilityState';
+import PartNotice from '../../ui/PartNotice';
 
 // DB-COST-1 — Cost report tab (v0.19.0, cap-002 / ADR-0066)
 // Stub-aware: degrades gracefully when NOVA_CLICKHOUSE_URL is unset.
@@ -144,17 +145,17 @@ function ReportPanel({ report }: { report: CostReport }) {
       )}
 
       {unreadable ? (
-        <p role="status" data-testid="cost-incomplete" className="text-xs text-[var(--color-status-warning)]">
-          Partial total: the model calls of {unreadable} run(s) could not be read and may not
+        <PartNotice role="status" testId="cost-incomplete" shown="Partial total:">
+          the model calls of {unreadable} run(s) could not be read and may not
           be counted.
-        </p>
+        </PartNotice>
       ) : null}
 
       {notes?.unreadable_runs_checked === false && (
-        <p role="status" data-testid="cost-unchecked" className="text-xs text-[var(--color-status-warning)]">
-          These totals may be partial: the server could not check for runs whose model calls
+        <PartNotice role="status" testId="cost-unchecked" shown="These totals may be partial:">
+          the server could not check for runs whose model calls
           could not be read.
-        </p>
+        </PartNotice>
       )}
 
       {/* An unpriced call contributes $0.00 to the total. That is not a

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { ROW_LIMIT } from '../../lib/mediaProvenance';
 import CopyButton from '../ui/CopyButton';
 import StatusMark from '../ui/primitives/StatusMark';
+import PartNotice from '../ui/PartNotice';
 
 export const Lines = ({ children }: { children: ReactNode }) => <div className="space-y-0.5">{children}</div>;
 export const Faint = ({ children }: { children: ReactNode }) => <span className="block text-[var(--color-text-faint)]">{children}</span>;
@@ -127,9 +128,9 @@ export function RecordTable({ title, columns, rows, total, empty, defects, comma
         </table>
       )}
       {total > shown.length && shown.length >= ROW_LIMIT && (
-        <p className="text-[10px] text-[var(--color-text-faint)]">
-          Showing the first {ROW_LIMIT} of {atLeast ? 'at least ' : ''}{total.toLocaleString('en-US')}. The command below prints all of them.
-        </p>
+        <PartNotice testId="records-part" shown={`Showing the first ${ROW_LIMIT} of ${atLeast ? 'at least ' : ''}${total.toLocaleString('en-US')}.`}>
+          The command below prints all of them.
+        </PartNotice>
       )}
       {defects.map((d) => (
         <p key={d} className="text-[10px] text-[var(--color-status-failure)]">{d}</p>

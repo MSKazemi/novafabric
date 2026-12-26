@@ -4,6 +4,8 @@ import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { ErrorBox } from '../../helpers';
+import PartNotice from '../../../ui/PartNotice';
 
 export default function MCPRiskReportPanel() {
   const [manifestJson, setManifestJson] = useState('{\n  "name": "my-server",\n  "version": "1.0.0",\n  "tools": []\n}');
@@ -65,9 +67,7 @@ export default function MCPRiskReportPanel() {
         {loading ? '…' : 'Generate Report'}
       </button>
       {err && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {err}
-        </div>
+        <ErrorBox size="compact" message={err} />
       )}
       {result && !result.ok && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
@@ -88,7 +88,7 @@ export default function MCPRiskReportPanel() {
             )}
           </div>
           {result.incomplete?.map((reason, i) => (
-            <p key={i} className="text-[10px] text-[var(--color-status-warning)]">Partial scan: {reason}</p>
+            <PartNotice key={i} testId="mcp-risk-part" shown="Partial scan:">{reason}</PartNotice>
           ))}
           {(result.total_findings ?? 0) === 0 && !result.incomplete?.length ? (
             <p className="text-[10px] text-[var(--color-status-success)]">✓ No risks detected</p>

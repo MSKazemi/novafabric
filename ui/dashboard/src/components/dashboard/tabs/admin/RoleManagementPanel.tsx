@@ -5,6 +5,7 @@ import { api, type RolesListResult } from '../../../../lib/api';
 import { Panel, RegistryDb, SectionHeading, WriteConfirmDialog } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 const ROLES = ['reader', 'writer', 'admin', 'auditor'] as const;
 type RoleValue = (typeof ROLES)[number];
@@ -137,7 +138,7 @@ export default function RoleManagementPanel({
             {assigning ? 'Assigning…' : 'Assign'}
           </button>
           {assignMsg && <p className="text-xs text-[var(--color-status-success)] font-mono">{assignMsg}</p>}
-          {assignErr && <p className="text-xs text-[var(--color-status-failure)] font-mono">{assignErr}</p>}
+          {assignErr && <ErrorBox size="compact" message={assignErr} />}
         </form>
 
         {/* Revoke */}
@@ -174,7 +175,7 @@ export default function RoleManagementPanel({
             {revoking ? 'Revoking…' : 'Revoke'}
           </button>
           {revokeMsg && <p className="text-xs text-[var(--color-status-success)] font-mono">{revokeMsg}</p>}
-          {revokeErr && <p className="text-xs text-[var(--color-status-failure)] font-mono">{revokeErr}</p>}
+          {revokeErr && <ErrorBox size="compact" message={revokeErr} />}
         </form>
       </div>
       {confirming === 'assign' && (

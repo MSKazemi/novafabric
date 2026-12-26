@@ -29,6 +29,7 @@ import {
   type SearchForm,
 } from './contentSearch';
 import SealInvalidBadge from './SealInvalidBadge';
+import PartNotice from '../../../ui/PartNotice';
 
 /** What one search gave, and for which form it was. */
 export type SearchOutcome =
@@ -134,9 +135,9 @@ function Answer({ asked, page, onOpenRun }: { asked: SearchForm; page: ContentSe
       {shown === 0 ? (
         <EmptyState variant="inline" message={page.incomplete ? 'No match in the indexed text.' : 'No run matches.'} />
       ) : page.truncated ? (
-        <p className="text-xs text-[var(--color-status-pending)]">
-          More runs match than the {limit} shown. Raise the limit (at most {MAX_LIMIT}) or narrow the search: there is no next page.
-        </p>
+        <PartNotice testId="content-search-part" shown={`More runs match than the ${limit} shown.`}>
+          Raise the limit (at most {MAX_LIMIT}) or narrow the search: there is no next page.
+        </PartNotice>
       ) : (
         <p className="text-xs text-[var(--color-text-muted)]">{plural(shown, 'run matches.', 'runs match.')}</p>
       )}

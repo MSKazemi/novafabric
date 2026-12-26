@@ -15,6 +15,8 @@ import ScanCoverage, { scanIsPartial } from '../../trust/ScanCoverage';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
+import EmptyState from '../../../ui/EmptyState';
+import LoadError from '../../../ui/LoadError';
 
 function TreeNodeRow({ node, depth }: { node: CapsuleTreeNode; depth: number }) {
   return (
@@ -85,7 +87,7 @@ export function CapsuleTreePanel({ runIds }: { runIds: string[] }) {
           {busy ? 'Loading…' : 'Load tree'}
         </button>
       </div>
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <LoadError what="the run tree" error={err} />}
       {data && (
         <div className="space-y-2">
           <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">
@@ -178,7 +180,7 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
         ))}
         <span className="text-[var(--color-text-faint)]">(none checked = no filter)</span>
       </div>
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <LoadError what="the lineage edges" error={err} />}
       {data && (
         <div className="space-y-2">
           <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">
@@ -187,9 +189,7 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
           <SealStatusNotice source={data} />
           <SkippedLineageNote count={data.skipped_lines} />
           {data.edges.length === 0 ? (
-            <p className="text-xs text-[var(--color-text-muted)]">
-              {data.skipped_lines ? 'No lineage edges to show for this run.' : 'No lineage edges recorded for this run.'}
-            </p>
+            <EmptyState variant="line" message={data.skipped_lines ? 'No lineage edges to show for this run.' : 'No lineage edges recorded for this run.'} />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-[10px] font-mono text-[var(--color-text-muted)]">
@@ -309,14 +309,11 @@ export function ScanSecretsPanel({ runIds }: { runIds: string[] }) {
         </button>
       </div>
       {err && (
-        <div className="text-xs font-mono space-y-1">
-          <p className="text-[var(--color-status-failure)]">{err}</p>
-          {notFound && (
-            <p className="text-[var(--color-text-faint)]">
-              No redaction-proof.json for this capsule — run <code>nova redact &lt;capsule&gt;</code> first.
-            </p>
-          )}
-        </div>
+        <LoadError
+          what="the redaction proof"
+          error={err}
+          note={notFound ? <>No redaction-proof.json for this capsule — run <code>nova redact &lt;capsule&gt;</code> first.</> : undefined}
+        />
       )}
       {data && (
         <div className="space-y-3">

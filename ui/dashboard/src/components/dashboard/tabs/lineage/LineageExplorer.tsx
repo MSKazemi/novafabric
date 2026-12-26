@@ -43,6 +43,7 @@ import LineagePath from './LineagePath';
 import { shownSummary } from '../../../../lib/lineageOutline';
 import LineageOverviewGraph, { plural } from './LineageOverviewGraph';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import PartNotice from '../../../ui/PartNotice';
 
 type ViewMode = 'graph' | 'table' | 'outline';
 
@@ -404,10 +405,10 @@ export default function LineageExplorer({
         {filtered ? '; search or edge-type filter applied' : ''}.
       </p>
       {truncated && (
-        <p role="status" className={NOTICE_WARN}>
-          The store holds older edges that were not loaded. Neighbourhoods and counts here cover the loaded edges only;
+        <PartNotice role="status" testId="lineage-edges-part" shown="The store holds older edges that were not loaded.">
+          Neighbourhoods and counts here cover the loaded edges only;
           raise <strong>Show</strong> above or use the CLI command for the whole store.
-        </p>
+        </PartNotice>
       )}
       {focus && scope && !scope.found && (
         <p role="status" className={NOTICE_WARN}>

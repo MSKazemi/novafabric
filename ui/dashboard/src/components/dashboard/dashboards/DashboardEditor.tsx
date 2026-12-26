@@ -30,6 +30,7 @@ import Select from '../../ui/primitives/Select';
 import Textarea from '../../ui/primitives/Textarea';
 import { KNOWN_CHARTS } from './model';
 import { EMPTY_WIDGET_FIELDS, composeWidgetText, lineDiff, type DiffLine, type WidgetFields } from './editorModel';
+import { ErrorBox } from '../helpers';
 
 type Mode = 'json' | 'guided';
 
@@ -346,12 +347,7 @@ export default function DashboardEditor({ initialText = '', onSaved, onClose }: 
         </p>
 
         {requestError && (
-          <div
-            role="alert"
-            className="rounded border border-[color-mix(in_oklab,var(--color-status-failure)_35%,transparent)] bg-[var(--color-danger-tint)] px-3 py-2 text-xs text-[var(--color-status-failure)] break-words"
-          >
-            {requestError}
-          </div>
+          <ErrorBox size="compact" message={requestError} />
         )}
 
         {verdict && !stale && !verdict.ok && (

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { ErrorBox } from '../../helpers';
 
 // ---------- RO-Crate export panel (nova export-rocrate) ----------
 
@@ -86,9 +87,7 @@ export default function RoCrateExportPanel({ runIds }: { runIds: string[] }) {
       </p>
 
       {error && current && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result && current && (

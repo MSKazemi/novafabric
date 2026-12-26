@@ -42,6 +42,7 @@ import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib
 import {
   LINKABLE_VIEWS, parseDate, parseScope, parseSort, parseStatus, parseView, type FilterScope,
 } from './runs/viewState';
+import PartNotice from '../../ui/PartNotice';
 
 /** A run known only by id (deep link) until the list or detail fetch fills it in. */
 function stubRun(run_id: string): RunSummary {
@@ -492,13 +493,11 @@ function RunsView({
         />
         {overview.column}
         {truncation && !filterActive && (
-          <p
-            role="status"
-            data-testid="runs-truncation"
-            className="shrink-0 border-b border-[var(--color-border)] px-3 py-1.5 text-[11px] text-[var(--color-status-pending)]"
-          >
-            Partial list: {truncation.reason}. To see every run, {truncation.remedy}.
-          </p>
+          <div className="shrink-0 border-b border-[var(--color-border)] px-3 py-1.5">
+            <PartNotice role="status" testId="runs-truncation" shown="Partial list:">
+              {truncation.reason}. To see every run, {truncation.remedy}.
+            </PartNotice>
+          </div>
         )}
         {/* A failed "Load more" (or reload) kept the list as it was and said nothing, so the
             click looked ignored and the loaded page read as all there is. */}

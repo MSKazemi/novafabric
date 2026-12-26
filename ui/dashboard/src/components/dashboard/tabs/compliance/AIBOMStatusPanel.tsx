@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { api } from '../../../../lib/api';
 import { isRefusal } from '../../../../lib/freshness';
+import { ErrorBox } from '../../helpers';
 
 // ---------- AIBOM status panel (nova aibom status — cap-008) ----------
 
@@ -60,9 +61,7 @@ export default function AIBOMStatusPanel() {
       </div>
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result && (

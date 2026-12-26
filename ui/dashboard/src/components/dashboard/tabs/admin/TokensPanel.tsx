@@ -6,6 +6,7 @@ import { api, type TokenRecord } from '../../../../lib/api';
 import { ConfirmDialog } from './helpers';
 import Modal from '../../../ui/primitives/Modal';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { ErrorBox } from '../../helpers';
 
 export function IssueTokenDialog({
   onClose,
@@ -113,7 +114,7 @@ export function IssueTokenDialog({
               />
             </div>
             {error && (
-              <p className="text-xs text-[var(--color-status-failure)] font-mono">{error}</p>
+              <ErrorBox size="compact" message={error} />
             )}
             <div className="flex gap-2 justify-end">
               <button
@@ -204,7 +205,7 @@ export function TokenRow({
               {revoking ? 'revoking…' : 'revoke'}
             </button>
             {error && (
-              <span className="ml-2 text-[10px] text-[var(--color-status-failure)] font-mono">{error}</span>
+              <ErrorBox size="line" message={error} className="ml-2" />
             )}
           </>
         )}

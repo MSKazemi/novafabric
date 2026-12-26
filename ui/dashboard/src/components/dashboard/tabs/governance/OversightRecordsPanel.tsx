@@ -8,6 +8,7 @@ import { shownRef, shownText } from '../../../../lib/shownText';
 import ActionButton from '../../../ui/ActionButton';
 import EmptyState from '../../../ui/EmptyState';
 import LoadError from '../../../ui/LoadError';
+import PartNotice from '../../../ui/PartNotice';
 
 const short = (digest: string) => (digest.length > 19 ? `${digest.slice(0, 19)}…` : digest);
 
@@ -52,9 +53,7 @@ function Records({ title, columns, rows, total, defects }: {
         </div>
       )}
       {total > rows.length && (
-        <p className="text-[10px] text-[var(--color-text-faint)]">
-          Showing the first {ROW_LIMIT} of {total}. The CLI lists all of them.
-        </p>
+        <PartNotice testId="oversight-part" shown={`Showing the first ${ROW_LIMIT} of ${total}.`}>The CLI lists all of them.</PartNotice>
       )}
       {defects.map((d) => (
         <p key={d} className="text-[10px] font-mono text-[var(--color-status-failure)]">{d}</p>

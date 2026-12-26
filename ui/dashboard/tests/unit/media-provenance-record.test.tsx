@@ -330,7 +330,7 @@ describe('RunRecordsPanel: media provenance', () => {
     read();
     const table = await screen.findByRole('table', { name: 'Manifests bound to content' });
     expect(within(table).getAllByRole('row')).toHaveLength(ROW_LIMIT + 1);
-    expect(screen.getByText(`Showing the first ${ROW_LIMIT} of ${ROW_LIMIT + 3}. The command below prints all of them.`)).toBeInTheDocument();
+    expect(screen.getByTestId('records-part')).toHaveTextContent(`Showing the first ${ROW_LIMIT} of ${ROW_LIMIT + 3}. The command below prints all of them.`);
     expect(screen.getByTestId('provenance-verdict')).toHaveTextContent(`All ${ROW_LIMIT + 3} bindings matched when recorded`);
   });
 

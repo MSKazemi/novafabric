@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
 import { Panel, SectionHeading } from './helpers';
 import { shellQuote } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 export default function NewRunIdPanel() {
   const [runId, setRunId] = useState<string | null>(null);
@@ -57,7 +58,7 @@ export default function NewRunIdPanel() {
             </div>
           )}
         </div>
-        {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+        {err && <ErrorBox size="compact" message={err} />}
       </div>
     </Panel>
   );

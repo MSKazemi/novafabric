@@ -36,6 +36,7 @@ import { callOutcome, durationText } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
 import { loadedCount, type TracePart } from './tracePart';
 import StatusMark from '../ui/primitives/StatusMark';
+import EmptyState from '../ui/EmptyState';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -409,11 +410,7 @@ export default function AgentSwimlane({ modelCalls, toolCalls, part, sync }: Age
     return (
       <div>
         {notes}
-        <div className="p-8 text-center">
-          <p className="text-sm text-[var(--color-text-muted)]">
-            No model or tool calls with timestamps recorded in this capsule.
-          </p>
-        </div>
+        <EmptyState message="No model or tool calls with timestamps recorded in this capsule." />
       </div>
     );
   }
@@ -438,9 +435,9 @@ export default function AgentSwimlane({ modelCalls, toolCalls, part, sync }: Age
       </div>
 
       {!hasMixedAgents && (
-        <p className="text-[10px] text-[var(--color-text-faint)] px-2 mb-2 italic">
+        <EmptyState variant="line" message={<>
           No agent attribution found — add <code className="font-mono">nova.agent.id</code> to model/tool call records or emit agent system prompts for automatic inference.
-        </p>
+        </>} className="px-2 mb-2 italic" />
       )}
 
       {/* Legend */}

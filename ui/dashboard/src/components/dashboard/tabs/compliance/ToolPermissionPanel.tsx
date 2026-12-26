@@ -4,6 +4,8 @@ import type { ToolPermissionEventRecord } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import EmptyState from '../../../ui/EmptyState';
+import { ErrorBox } from '../../helpers';
 
 // ---------- Tool Permission Events panel ----------
 
@@ -88,9 +90,7 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       {error && current && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {events !== null && current && (
@@ -102,9 +102,7 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
             {escalated > 0 && <span className="text-[var(--color-status-pending)]">{escalated} escalated</span>}
           </div>
           {events.length === 0 ? (
-            <p className="text-xs text-[var(--color-text-faint)] italic py-3 text-center">
-              No tool permission events recorded for this capsule.
-            </p>
+            <EmptyState variant="line" message="No tool permission events recorded for this capsule." className="italic py-3 text-center" />
           ) : (
             <div className="max-h-72 overflow-y-auto space-y-1 pr-1">
               {events.map((ev) => (

@@ -1,5 +1,6 @@
 import { clsx } from 'clsx';
 import { shortId } from '../../lib/shortId';
+import EmptyState from '../ui/EmptyState';
 
 interface RawSpan {
   span_id?: string;
@@ -157,7 +158,7 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
     : null;
 
   if (diffs.length === 0 && unplaced === 0 && !unreadNote) {
-    return <p className="text-sm text-[var(--color-text-muted)] p-4">No trace data available for one or both runs.</p>;
+    return <EmptyState variant="line" className="p-4" message="No trace data available for one or both runs." />;
   }
 
   return (

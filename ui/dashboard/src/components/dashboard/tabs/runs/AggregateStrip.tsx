@@ -21,6 +21,7 @@ import ToggleButton from '../../../ui/primitives/ToggleButton';
 import SealCountNotice from '../../../ui/SealCountNotice';
 import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import EmptyState from '../../../ui/EmptyState';
 
 type Metric = 'runs' | 'failed' | 'p95';
 
@@ -156,7 +157,7 @@ function Strip({
       )}
 
       {!refused && data && data.buckets.length === 0 && !error && (
-        <p className="text-[10px] text-[var(--color-text-faint)]">No runs in this window.</p>
+        <EmptyState variant="line" message="No runs in this window." />
       )}
 
       {!refused && metric === 'p95' && smallSample.length > 0 && (

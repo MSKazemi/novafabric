@@ -10,6 +10,7 @@ import { api } from '../../../../lib/api';
 import type { RegistrationSuggestion } from '../../../../lib/api';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import EmptyState from '../../../ui/EmptyState';
 
 // C-2 — Compact banner shown when there are unregistered detections alongside existing assets.
 export function SuggestionsBanner({
@@ -76,7 +77,7 @@ export function SuggestionsEmptyState({
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-8 space-y-4">
       <div className="text-center space-y-1">
-        <p className="text-sm text-[var(--color-text-muted)]">No assets registered.</p>
+        <EmptyState variant="line" message="No assets registered." />
         {hasSuggestions && (
           <p className="text-xs text-[var(--color-text-faint)]">
             {suggestions!.length} unregistered asset{suggestions!.length > 1 ? 's' : ''} detected in recent runs

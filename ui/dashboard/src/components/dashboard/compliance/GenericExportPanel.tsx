@@ -18,6 +18,8 @@ import {
   type ExportRunResult,
 } from './exportApi';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import { ErrorBox } from '../helpers';
+import LoadError from '../../ui/LoadError';
 
 export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
   const [kinds, setKinds] = useState<ExportKindSpec[] | null>(null);
@@ -138,9 +140,7 @@ export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       {catalogError && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {catalogError}
-        </div>
+        <LoadError what="the export formats" error={catalogError} />
       )}
 
       {kinds && (
@@ -236,9 +236,7 @@ export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
           )}
 
           {error && (
-            <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-              {error}
-            </div>
+            <ErrorBox size="compact" message={error} />
           )}
 
           {result?.ok && (

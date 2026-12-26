@@ -5,6 +5,7 @@ import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import { novaCommand, orPlaceholder, pathWord } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 // ---------- Annex IV export panel ----------
 
@@ -101,9 +102,7 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       {error && current && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result && current && madeFor && (

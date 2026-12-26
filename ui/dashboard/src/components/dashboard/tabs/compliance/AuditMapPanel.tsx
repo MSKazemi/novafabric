@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { api } from '../../../../lib/api';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { ErrorBox } from '../../helpers';
 
 // ---------- Audit Control Map panel (nova audit map --profile) ----------
 
@@ -58,7 +59,7 @@ export default function AuditMapPanel() {
           {loading ? 'loading…' : 'Show map'}
         </button>
       </div>
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <ErrorBox size="compact" message={err} />}
       {result && (
         <div className="space-y-2">
           <div className="flex gap-4 text-[10px] font-mono text-[var(--color-text-muted)]">
