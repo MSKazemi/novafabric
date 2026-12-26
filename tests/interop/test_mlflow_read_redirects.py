@@ -82,7 +82,7 @@ class Untouched:
 
 
 @pytest.mark.parametrize("act", CALLS)
-@pytest.mark.parametrize("uri", DATABRICKS)
+@pytest.mark.parametrize("uri", [*DATABRICKS, "uc:databricks-uc"])
 def test_a_databricks_address_is_refused_before_a_client_is_made(
     capsule: Path, monkeypatch: pytest.MonkeyPatch, uri: str, act: Any
 ) -> None:
@@ -102,6 +102,29 @@ def test_a_databricks_address_is_refused_before_a_client_is_made(
 @pytest.mark.parametrize("act", CALLS)
 def test_a_client_made_for_databricks_is_refused(capsule: Path, act: Any) -> None:
     client = Untouched("databricks://profile")
+
+    with pytest.raises(MlflowLinkError, match="Databricks"):
+        act(capsule, None, client)
+
+    assert client.asked == []
+
+
+class TrackingOnly(Untouched):
+    """A wrapper that says only where it tracks: it has no ``_registry_uri``."""
+
+    def __init__(self, uri: str) -> None:
+        self.tracking_uri = uri
+        self.asked: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return super().__getattr__(name)
+
+
+@pytest.mark.parametrize("act", [_read, _check, _attest])
+def test_a_wrapper_that_tracks_on_databricks_is_refused(capsule: Path, act: Any) -> None:
+    client = TrackingOnly("databricks")
 
     with pytest.raises(MlflowLinkError, match="Databricks"):
         act(capsule, None, client)
