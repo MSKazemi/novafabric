@@ -16,6 +16,7 @@
  */
 import { useId, useState, type MouseEvent } from 'react';
 import Badge from '../ui/primitives/Badge';
+import LoadError from '../ui/LoadError';
 import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView } from '../../lib/api';
 import { applyInvestigation, isValidRunId } from '../../lib/investigationContext';
 import { diffHref, type DiffPair } from '../../lib/diffUrlState';
@@ -444,9 +445,7 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
         <p className="text-xs text-[var(--color-text-muted)]">This server does not report recorded replays.</p>
       )}
       {!loading && view?.recorded_replays_error && (
-        <p role="alert" className="text-xs text-[var(--color-status-failure)]">
-          Could not list recorded replays: {view.recorded_replays_error}. Whether any exist is unknown.
-        </p>
+        <LoadError what="the recorded replays" error={view.recorded_replays_error} note="Whether any exist is unknown." />
       )}
       {!loading && replays && replays.length === 0 && !view?.recorded_replays_error && notScanned === 0 && (
         <p className="text-xs text-[var(--color-text-muted)]">

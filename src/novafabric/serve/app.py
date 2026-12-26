@@ -2536,11 +2536,20 @@ def create_app(
         from novafabric.serve.new_run_tracker import NewRunTracker  # noqa: PLC0415
 
         _tracker = NewRunTracker()
-        _failures = _RefreshFailureLog("stats refresh")
+        # Two steps, each with its own failure log: a stats error that keeps
+        # recurring must not leave the runs index stale, or the reverse.
+        _stats_failures = _RefreshFailureLog("stats refresh")
+        _index_failures = _RefreshFailureLog("runs index refresh")
         while not stop.is_set():
             try:
                 data = _compute_stats()
                 _stats_cache.set(data)
+                _stats_failures.succeeded()
+            except Exception as exc:  # noqa: BLE001 — the loop must keep running
+                # A silent `pass` left the SSE stream and runs index stale with no
+                # trace (review serve-11).
+                _stats_failures.failed(exc)
+            try:
                 # Scale-S3: incremental index update via CapsuleWatcher.
                 _get_watcher().poll_once()
                 # Watermark-based new-run detection: per-tick cost is bounded
@@ -2553,11 +2562,9 @@ def create_app(
                         _run_bus.publish(r)
                 finally:
                     _conn.close()
-                _failures.succeeded()
+                _index_failures.succeeded()
             except Exception as exc:  # noqa: BLE001 — the loop must keep running
-                # A silent `pass` left the SSE stream and runs index stale with no
-                # trace (review serve-11).
-                _failures.failed(exc)
+                _index_failures.failed(exc)
             if stop.wait(2.0):  # poll every 2 s for SSE freshness; wake early on stop
                 break
 

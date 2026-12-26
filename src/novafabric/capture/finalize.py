@@ -58,9 +58,11 @@ from novafabric.capture.event_recorder import suppressed_capture
 from novafabric.capture.secrets import (
     ResidualSecretError,
     SecretScannerV0,
+    mask_secret_flag_values,
     merge_scan_results,
     recompute_chain_hash,
     redact_secrets_in_text,
+    scan_text_rule_ids,
 )
 from novafabric.capture.tamper import record_planted_entries_in_manifest
 
@@ -336,6 +338,9 @@ def write_redacted_manifest(
     run once more over the masker output (folded into the same ``capsule-yaml``
     target), so they keep the last word. Returns ``(manifest, proof)``.
 
+    What the final manifest gate would refuse is withheld here, before the first
+    write, and the refusal is left on *writer* for :func:`finalize_capsule`.
+
     The file written here is not yet the final manifest: it carries
     ``metadata.capture_incomplete`` (:data:`CAPTURE_INCOMPLETE_KEY`) until
     :func:`finalize_capsule` replaces it, so a capture stopped in between leaves a
@@ -350,6 +355,13 @@ def write_redacted_manifest(
         )
         proof = extend_masker_results(proof, mf, me)
         manifest, rt, rf = scanner.redact_manifest(manifest)
+        proof = scanner.fold_rescan(proof, rt, rf)
+    try:
+        scanner.assert_manifest_clean(manifest)
+    except ResidualSecretError as exc:
+        writer.manifest_refusal = exc
+        manifest, rt, rf = scanner.redact_manifest(_withhold_refused(manifest))
+        # Also moves the target's after-hash off the bytes that held the value.
         proof = scanner.fold_rescan(proof, rt, rf)
     writer.write_text("capsule.yaml", _fast_yaml.dump(_marked_incomplete(manifest)))
     return manifest, proof
@@ -492,6 +504,9 @@ def _finalize_capsule(
     # capsule is NOT sealed — sealing would sign the leak. Fail closed: the
     # manifest is redacted before it is written, and the run is reported.
     try:
+        refusal = getattr(writer, "manifest_refusal", None)
+        if refusal is not None:  # withheld before the first write: still not sealed
+            raise refusal
         manifest_text = scanner.assert_manifest_clean(manifest)
     except ResidualSecretError as exc:
         logger.error("novafabric.secrets: %s; capsule left unsealed", exc)
@@ -500,7 +515,7 @@ def _finalize_capsule(
             "was NOT sealed.",
             file=sys.stderr,
         )
-        manifest, _, _ = scanner.redact_manifest(manifest)
+        manifest = _withhold_refused(scanner.redact_manifest(manifest)[0])
         writer.write_text("capsule.yaml", _fast_yaml.dump(manifest))
         return FinalizeResult(
             manifest=manifest,
@@ -559,6 +574,31 @@ def _redact_mapping(value: Any) -> Any:
     return value
 
 
+def _withhold_refused(value: Any) -> Any:
+    """*value* with every entry the manifest gate would refuse replaced by a marker.
+
+    The gate reads each string on its own and the YAML text. Some rules need the key
+    that names a value, so they match in the text, where redaction, which works on one
+    string at a time, may not have: what the gate cannot accept is not written at all.
+    """
+    if isinstance(value, str):
+        rules = scan_text_rule_ids(value)
+        return f"[REDACTED:{rules[0]}]" if rules else value
+    if isinstance(value, list):
+        return [_withhold_refused(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out: dict[Any, Any] = {}
+    for key, item in value.items():
+        key, item = _withhold_refused(key), _withhold_refused(item)
+        try:
+            rules = scan_text_rule_ids(_fast_yaml.dump({key: item}))
+        except Exception:  # noqa: BLE001 -- cannot be checked, and this path never raises
+            rules = ["unreadable"]
+        out[key] = f"[REDACTED:{rules[0]}]" if rules else item
+    return out
+
+
 def _with_finalization_error(manifest: dict[str, Any], reason: str) -> dict[str, Any]:
     """*manifest* with ``metadata.finalization_error``, redacted with the built-in rules
     (an exception message is not trusted, and neither is the rest of the manifest)."""
@@ -566,7 +606,10 @@ def _with_finalization_error(manifest: dict[str, Any], reason: str) -> dict[str,
     metadata = dict(out.get("metadata") or {})
     metadata[FINALIZATION_ERROR_KEY] = reason
     out["metadata"] = metadata
-    redacted: dict[str, Any] = _redact_mapping(out)
+    command = out.get("command")
+    if isinstance(command, list) and all(isinstance(a, str) for a in command):
+        out["command"] = mask_secret_flag_values(command)  # a flag and its value
+    redacted: dict[str, Any] = _withhold_refused(_redact_mapping(out))
     return redacted
 
 

@@ -12,6 +12,7 @@ import { useMutation } from '../../../../lib/useMutation';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { Badge, type BadgeTone } from '../../../ui/primitives';
 import PanelScaffold from '../../PanelScaffold';
+import ToggleButton from '../../../ui/primitives/ToggleButton';
 import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
@@ -150,30 +151,20 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
 
           {/* Legend doubles as the state filter */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
+            <ToggleButton
               onClick={() => setFilter('all')}
-              aria-pressed={filter === 'all'}
-              className={`text-2xs px-1.5 py-px rounded border transition-colors ${
-                filter === 'all'
-                  ? 'border-[var(--color-accent)] text-[var(--color-accent)]'
-                  : 'border-[var(--color-border)] text-[var(--color-text-faint)] hover:text-[var(--color-text)]'
-              }`}
+              pressed={filter === 'all'}
+              className="text-2xs px-1.5 py-px"
             >
               all {report.fields.length}
-            </button>
+            </ToggleButton>
             {ORDER.filter((s) => (report.counts[s] ?? 0) > 0).map((state) => (
-              <button
+              <ToggleButton
                 key={state}
-                type="button"
                 onClick={() => setFilter(filter === state ? 'all' : state)}
-                aria-pressed={filter === state}
+                pressed={filter === state}
                 title={STATE_HINT[state]}
-                className={`flex items-center gap-1 text-2xs px-1.5 py-px rounded border transition-colors ${
-                  filter === state
-                    ? 'border-[var(--color-accent)]'
-                    : 'border-[var(--color-border)] hover:border-[var(--color-border-strong)]'
-                }`}
+                className="flex items-center gap-1 text-2xs px-1.5 py-px"
               >
                 <span
                   aria-hidden="true"
@@ -183,7 +174,7 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
                 <span className="font-mono tabular-nums text-[var(--color-text-faint)]">
                   {report.counts[state]}
                 </span>
-              </button>
+              </ToggleButton>
             ))}
           </div>
 

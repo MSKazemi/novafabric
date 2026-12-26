@@ -8,6 +8,8 @@ import { DiffSection } from '../../replay/ReplayViewer';
 import TraceDiffGraph from '../../diff/TraceDiffGraph';
 import AlignedDiffView from '../../diff/AlignedDiffView';
 import PartNotice from '../../ui/PartNotice';
+import LoadError from '../../ui/LoadError';
+import { readFailureText } from '../../../lib/capabilityState';
 import Button from '../../ui/primitives/Button';
 import { DIFF_PAGE_ITEMS, MAX_PAGE_ITEMS, joinDiffPages, joinRunPages, nextOffset, pageOf } from '../../../lib/diffPage';
 import { focusEventsViewWhenShown } from '../../replay/ReplayProvenance';
@@ -504,10 +506,9 @@ function DiffView({ initialIds, onOpenInvestigation }: {
     }).catch((e: unknown) => {
       // A refused, expired or failed list load is said, never left as an empty
       // picker (#270). A refusal also drops a list loaded before it.
-      // A 404 here is not "a run in this comparison", so only a refusal is reworded.
-      const { kind, detail } = classifyRunLookupError(e);
-      if (kind === 'denied') setRuns(null);
-      setRunsError(`Could not load the run list: ${kind === 'denied' ? refusalText(detail, 'the runs list') : detail}`);
+      // A 404 here is not "a run in this comparison", so the run wording is not used.
+      if (classifyRunLookupError(e).kind === 'denied') setRuns(null);
+      setRunsError(readFailureText(e));
     });
   // Re-run when the set of IDs changes (join gives a stable string key), or on Retry
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -705,7 +706,7 @@ function DiffView({ initialIds, onOpenInvestigation }: {
         </div>
       </form>
 
-      {runsError && <ErrorBox message={runsError} onRetry={() => setRunsTick(t => t + 1)} />}
+      {runsError && <LoadError what="the run list" error={runsError} onRetry={() => setRunsTick(t => t + 1)} variant="bordered" />}
 
       {pairs.length > 0 && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">

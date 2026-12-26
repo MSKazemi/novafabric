@@ -7,6 +7,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../../../lib/api';
 import { isRefusal } from '../../../../lib/freshness';
+import { readFailureText } from '../../../../lib/capabilityState';
 import type { EvalHistoryEntry } from '../../EvalSparkline';
 
 export interface SparklineHistoryState {
@@ -39,7 +40,7 @@ export function useSparklineHistory(): SparklineHistoryState {
       .catch((e: unknown) => {
         // An earlier history stays on screen, marked by the error beside it; a refused read removes it.
         if (isRefusal(e)) setSparklineHistory(({ [assetId]: _refused, ...rest }) => rest);
-        setSparklineErrors((prev) => ({ ...prev, [assetId]: e instanceof Error ? e.message : String(e) }));
+        setSparklineErrors((prev) => ({ ...prev, [assetId]: readFailureText(e) }));
       });
   }, []);
 

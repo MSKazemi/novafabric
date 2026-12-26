@@ -632,6 +632,11 @@ def _(live: Live) -> None:
     said = live.nova("attest_model", sealed, name, "2", live.relay.url, live.work / "attest-keys")
     expect((said["model"], said["registry"]["sourceRunId"], said["sealStatus"]),
            ({"name": name, "version": "2"}, runs[1], "valid"), "the signed statement")
+    # The whole list: MLflow gave the run but no logged model, and never gives the last two.
+    expect(said["provenanceCompleteness"],
+           {"grade": "source_linked",
+            "missing": ["logged_model_id", "weights_digest", "execution_evidence"]},
+           "the completeness grade of the signed statement")
 
     expect(state(alias), ("same", "same", "1"), "nothing changed")
     champion("2")
@@ -800,34 +805,40 @@ def _(live: Live) -> None:
     made = json.loads(_run([live.python, str(HERE / "evaluate.py"), live.experiment],
                            env=env, timeout=180, cwd=live.work).splitlines()[-1])
     capsule = live.capsules["ok"]
-    for name, value in (("right", True), ("wrong", False)):
-        receipt = live.nova("scores", capsule, made[name], tracking_uri=live.relay.url)
+    (right,), (wrong,) = made["right"], made["wrong"]
+    for trace_id, name, value in ((right, "right", True), (wrong, "wrong", False)):
+        receipt = live.nova("scores", capsule, trace_id, tracking_uri=live.relay.url)
         (score,) = receipt["scores"]
         expect((score["name"], score["value"], score["source_type"]),
                ("exact_match", value, "CODE"), f"the {name} answer")
         expect((score["grade"], score["scorer_version"], receipt["dataset_revision"]),
                ("imported_unverified", "unknown", "unknown"), "what MLflow does not record")
     expect(live.nova("check_scores", receipt, live.relay.url)["state"], "current", "unchanged")
-    (feedback,) = [a for a in live.trace(made["wrong"])["trace_info"]["assessments"]
+    (feedback,) = [a for a in live.trace(wrong)["trace_info"]["assessments"]
                    if "feedback" in a]
-    live.api("PATCH", f"3.0/mlflow/traces/{made['wrong']}/assessments/{feedback['assessment_id']}",
+    live.api("PATCH", f"3.0/mlflow/traces/{wrong}/assessments/{feedback['assessment_id']}",
              {"assessment": {"assessment_id": feedback["assessment_id"],
-                             "trace_id": made["wrong"], "feedback": {"value": True}},
+                             "trace_id": wrong, "feedback": {"value": True}},
               "update_mask": "feedback"})
     found = live.nova("check_scores", receipt, live.relay.url)
     expect((found["state"], found["changed"]), ("stale", [score["assessment_id"]]), "a new value")
 
 
-@check("alarm", "scores of an MLflow evaluation feed the alarm; a run without one stops a pass")
+@check("alarm", "scores of an MLflow evaluation feed the alarm; a run without one, or a shared "
+                "trace, stops a pass")
 def _(live: Live) -> None:
     env = {**live.env, "MLFLOW_TRACKING_URI": live.url}
-    made = json.loads(_run([live.python, str(HERE / "evaluate.py"), live.experiment],
-                           env=env, timeout=180, cwd=live.work).splitlines()[-1])
     names, baseline = list(live.capsules), [1] * 20
+    made = json.loads(_run([live.python, str(HERE / "evaluate.py"), live.experiment,
+                            str(len(names))], env=env, timeout=180, cwd=live.work).splitlines()[-1])
+    for traces in made.values():
+        expect(len(set(traces)), len(names), "one trace per run")
 
-    # One evaluation stands for several runs: a receipt binds the trace the caller names.
-    def alarm(answer: str, scored: list[str], listed: list[str], left_out: int) -> dict[str, Any]:
-        receipts = [live.nova("scores", live.capsules[name], made[answer],
+    # One evaluated row stands for one run; ``shared`` puts the first row under every run.
+    def alarm(answer: str, scored: list[str], listed: list[str], left_out: int,
+              shared: bool = False) -> dict[str, Any]:
+        receipts = [live.nova("scores", live.capsules[name],
+                              made[answer][0 if shared else names.index(name)],
                               tracking_uri=live.relay.url, scorer_versions={"exact_match": "v1"})
                     for name in scored]
         return live.nova("alarm", [str(live.capsules[name]) for name in listed], receipts,
@@ -839,6 +850,9 @@ def _(live: Live) -> None:
     expect((found["outcomes"], found["alarm"]["verdict"], found["alarm"]["fired"]),
            ([0] * len(names), "regression", True), "failed scores")
     expect(alarm("right", names, names, 0)["alarm"]["verdict"], "no-regression", "all passed")
+    found = alarm("right", names, names, 0, shared=True)
+    expect((found["reasons"], found["alarm"]["verdict"]),
+           (["trace_reused"] * len(names), "inconclusive"), "one trace for every run")
     found = alarm("right", names[:-1], names, 0)
     expect((found["reasons"], found["alarm"]["verdict"]),
            ([None] * (len(names) - 1) + ["no_receipt"], "inconclusive"), "a run without a score")

@@ -1,9 +1,10 @@
 /**
  * Diff → Drift: from the command palette to the copied line that measures a change between two
- * runs, with the keyboard only; the actions and time of that task; one alerts read and no write;
- * no sideways scroll and no serious axe finding at 1440 and 390 px in both themes.
+ * runs, with the keyboard only; the actions and time of that task before the screen (the command
+ * form, which is still there) and on it; no write; no sideways scroll and no serious axe finding
+ * at 1440 and 390 px in both themes.
  */
-import { test, expect, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { test, expect, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { dirname, join } from 'node:path';
 import { gotoDashboard, mockApi, urlParam } from './fixtures/dashboard';
@@ -31,16 +32,17 @@ async function open(page: Page, query: string) {
   await gotoDashboard(page, query);
 }
 
-/** Press Tab until `target` has the focus; every press is one action of the task. */
-async function reach(page: Page, target: Locator, max = 80): Promise<number> {
+/** Press `key` until `target` has the focus; every press is one action of the task. */
+async function reach(page: Page, target: Locator, key: 'Tab' | 'Shift+Tab' = 'Tab', max = 600): Promise<number> {
   for (let presses = 1; presses <= max; presses += 1) {
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(key);
     if (await target.evaluate((el) => el === document.activeElement).catch(() => false)) return presses;
   }
-  throw new Error(`${String(target)} not reached with Tab in ${max} stops`);
+  throw new Error(`${String(target)} not reached with ${key} in ${max} stops`);
 }
 
-test('keyboard only: palette to the copied line that measures two runs', async ({ page, context }) => {
+/** One task from Home: counts each key press and each typed value, and the time they took. */
+async function task(page: Page, context: BrowserContext) {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const writes: string[] = [];
   page.on('request', (r) => {
@@ -50,28 +52,72 @@ test('keyboard only: palette to the copied line that measures two runs', async (
   await open(page, 'tab=home');
   const started = Date.now();
   let actions = 0;
-  const press = async (key: string) => { await page.keyboard.press(key); actions += 1; };
-  const type = async (text: string) => { await page.keyboard.type(text); actions += 1; };
+  return {
+    writes,
+    press: async (key: string) => { await page.keyboard.press(key); actions += 1; },
+    type: async (text: string) => { await page.keyboard.type(text); actions += 1; },
+    reach: async (target: Locator, key?: 'Tab' | 'Shift+Tab') => { actions += await reach(page, target, key); },
+    copied: () => page.evaluate(() => navigator.clipboard.readText()),
+    result: () => `${actions} actions, ${((Date.now() - started) / 1000).toFixed(1)}s`,
+  };
+}
+
+const VALUES = { capsules: './capsules', baseline: 'run-001', candidate: 'run-002', threshold: '0.2' };
+
+test('keyboard only, before the screen: palette to the command form line', async ({ page, context }) => {
+  const t = await task(page, context);
+  await t.press('Control+k');
+  await t.type('nova drift collect');
+  await expect(page.getByRole('option', { selected: true })).toHaveAccessibleName(/^nova drift collect Form/);
+  await t.press('Enter');
+  await expect(page.getByRole('heading', { level: 2, name: 'nova drift collect' })).toBeVisible();
+
+  // The form has one field per option of the command: the reader has to know these five and `--json`.
+  for (const [option, value] of [
+    ['capsules', VALUES.capsules], ['emit', 'fingerprint'], ['threshold', VALUES.threshold],
+    ['run', VALUES.candidate], ['baseline-run', VALUES.baseline],
+  ] as const) {
+    await t.reach(page.locator(`#cmd-field-${option}`));
+    await t.type(value);
+  }
+  await t.reach(page.locator('#cmd-field-json'));
+  await t.press('Space');
+  await t.reach(page.getByRole('button', { name: 'Copy command to clipboard' }), 'Shift+Tab');
+  await t.press('Enter');
+  await expect.poll(t.copied).toContain('--json');
+  const line = await t.copied();
+  for (const part of [
+    '--capsules ./capsules', '--emit fingerprint', '--threshold 0.2', '--run run-002', '--baseline-run run-001',
+  ]) expect(line).toContain(part);
+  // The form cannot write the file the second command reads: the reader adds it by hand.
+  expect(line).not.toContain('fingerprint.json');
+  console.log(`a line that measures two runs, before the screen: ${t.result()}`);
+  expect(t.writes).toEqual([]);
+});
+
+test('keyboard only: palette to the copied line that measures two runs', async ({ page, context }) => {
+  const t = await task(page, context);
   const field = (name: string) => page.getByLabel(name, { exact: true });
 
-  await press('Control+k');
-  await type('Diff › Drift');
+  await t.press('Control+k');
+  await t.type('Diff › Drift');
   await expect(page.getByRole('option', { selected: true })).toContainText('Diff › Drift');
-  await press('Enter');
+  await t.press('Enter');
   await expect(page.locator('#main-content')).toBeFocused();
   await expect(page.getByRole('list', { name: 'Recorded drift alerts' })).toContainText('Drift recorded');
 
   for (const [name, value] of [
-    ['Baseline run', 'run-001'], ['Candidate run', 'run-002'], ['Capsule directory', './capsules'], ['Threshold', '0.2'],
+    ['Baseline run', VALUES.baseline], ['Candidate run', VALUES.candidate],
+    ['Capsule directory', VALUES.capsules], ['Threshold', VALUES.threshold],
   ] as const) {
-    actions += await reach(page, field(name));
-    await type(value);
+    await t.reach(field(name));
+    await t.type(value);
   }
-  actions += await reach(page, page.getByRole('button', { name: `Copy ${LINE}` }));
-  await press('Enter');
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(LINE);
-  console.log(`a line that measures two runs: ${actions} actions, ${((Date.now() - started) / 1000).toFixed(1)}s`);
-  expect(writes).toEqual([]);
+  await t.reach(page.getByRole('button', { name: `Copy ${LINE}` }));
+  await t.press('Enter');
+  await expect.poll(t.copied).toBe(LINE);
+  console.log(`a line that measures two runs, on the screen: ${t.result()}`);
+  expect(t.writes).toEqual([]);
 });
 
 test('the Diff view leads to drift and back, and choosing Diff again leaves it', async ({ page }) => {

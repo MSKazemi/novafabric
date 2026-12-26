@@ -7,6 +7,7 @@ import { readFailureText } from '../../../lib/capabilityState';
 import { askIndexed, queryFailureText } from '../../../lib/queryFailure';
 import AggregateRefusal from '../AggregateRefusal';
 import TabShell from './TabShell';
+import ToggleButton from '../../ui/primitives/ToggleButton';
 import ChartCard from '../../ui/ChartCard';
 import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
@@ -476,18 +477,14 @@ export default function AnalyticsTab() {
       actions={
         <div className="flex items-center gap-1">
           {RANGE_DAYS.map((d) => (
-            <button
+            <ToggleButton
               key={d}
               onClick={() => setDays(d)}
-              aria-pressed={days === d}
-              className={`rounded border px-2 py-1 text-[10px] font-mono ${
-                days === d
-                  ? 'border-[var(--color-accent)] text-[var(--color-accent)]'
-                  : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-border-strong)]'
-              }`}
+              pressed={days === d}
+              className="px-2 py-1 text-[10px] font-mono"
             >
               {d}d
-            </button>
+            </ToggleButton>
           ))}
           <button
             onClick={() => setShowTable((s) => !s)}

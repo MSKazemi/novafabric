@@ -50,7 +50,7 @@ jobs:
             select: against_a_real_local_mlflow
           - suite: mlflow-sync
             package: mlflow
-            path: tests/interop/test_mlflow_sync.py
+            path: tests/interop/test_mlflow_sync.py tests/interop/test_mlflow_sync_redirects.py
             select: against_a_real_local_mlflow
           - suite: mlflow-lookup
             package: mlflow

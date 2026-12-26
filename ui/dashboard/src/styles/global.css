@@ -102,7 +102,7 @@ textarea:focus-visible {
   /*
    * "This one is selected": one bar on the bottom edge, drawn from the ARIA state, so what a
    * screen reader hears and what the eye sees cannot differ, and a new toggle needs its state and
-   * no class. The bar is out of the flow (nothing moves) and is a border in the text colour:
+   * no class. A new on/off button is ui/primitives/ToggleButton.tsx, which sets the state. The bar is out of the flow (nothing moves) and is a border in the text colour:
    * forced colors drop shadows and backgrounds, but keep borders. In this layer, so that a
    * control's own `absolute` still wins. tests/unit/selected-state.test.ts finds a selected
    * look without a state.

@@ -18,6 +18,7 @@ from novafabric.capture.run_settings import read_run_settings
 
 if TYPE_CHECKING:
     from novafabric.capture._content_policy import RunContentPolicy
+    from novafabric.capture.secrets import ResidualSecretError
 
 _SEPARATORS = (",", ":")
 
@@ -101,6 +102,9 @@ class CapsuleWriter:
         self._omissions_lock = CaptureLock()
         # The capture variables this run keeps to (capture/run_settings.py).
         self.run_settings = read_run_settings()
+        # The manifest gate's refusal of what was withheld from capsule.yaml
+        # (capture/finalize.py): the capsule is then not sealed.
+        self.manifest_refusal: ResidualSecretError | None = None
 
     @property
     def content_policy(self) -> RunContentPolicy:

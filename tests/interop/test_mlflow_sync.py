@@ -519,7 +519,8 @@ def test_mlflow_neither_prints_its_address_nor_reports_usage(
     _publish(capsule, client)
 
     writes = {"create_run"} if fails == "create_run" else {"create_run", "set_terminated"}
-    assert {m for m, held in client.held.items() if held == ["true", "true"]} == writes
+    assert writes <= set(client.held)
+    assert all(held == ["true", "true"] for held in client.held.values())
     assert [os.environ.get(key) for key in QUIET] == [before, before]
 
 

@@ -20,6 +20,7 @@ import Drawer from '../../ui/primitives/Drawer';
 import Badge from '../../ui/primitives/Badge';
 import StatusMark from '../../ui/primitives/StatusMark';
 import CopyButton from '../../ui/CopyButton';
+import LoadError from '../../ui/LoadError';
 import { DEADLINE_NOTE, renderCommand, type TriageModel } from './triageModel';
 import EvidenceLinks from './EvidenceLinks';
 import { RUN_VIEW_GATE } from './evidenceRefs';
@@ -334,10 +335,11 @@ export default function TriagePanel({
                     </div>
                     {s.state === 'loading' && <p className="text-[var(--color-text-faint)]">Loading run…</p>}
                     {s.state === 'error' && (
-                      <p className="text-[var(--color-status-failure)]">
-                        Could not load this run{s.httpStatus ? ` (HTTP ${s.httpStatus})` : ''}: {s.message}. Nothing is shown
-                        in its place — {runLoadFailureReason(s.httpStatus)}
-                      </p>
+                      <LoadError
+                        what="this run"
+                        error={Object.assign(new Error(s.message), { status: s.httpStatus })}
+                        note={`${s.httpStatus ? `HTTP ${s.httpStatus}. ` : ''}Nothing is shown in its place — ${runLoadFailureReason(s.httpStatus)}`}
+                      />
                     )}
                     {s.state === 'ok' && (
                       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[var(--color-text-muted)]">

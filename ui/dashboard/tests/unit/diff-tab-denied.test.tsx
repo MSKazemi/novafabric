@@ -84,7 +84,7 @@ describe('DiffTab run list failures', () => {
     listRunsMock.mockRejectedValue(httpError(403, "scope 'read' required"));
     render(<DiffTab />);
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent("Could not load the run list: Access refused (scope 'read' required)");
+    expect(alert).toHaveTextContent("Refused: the run listRefused by the server (HTTP 403): scope 'read' required");
     expect(screen.queryByText('Suggested pairs')).toBeNull();
     expect(screen.queryByText('Recent runs')).toBeNull();
   });
@@ -93,9 +93,9 @@ describe('DiffTab run list failures', () => {
     listRunsMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     listRunsMock.mockResolvedValueOnce({ runs: [RUN('R1', '2026-12-01'), RUN('R2', '2026-12-02')] });
     render(<DiffTab />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the run list: Failed to fetch');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the run listFailed to fetch');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading the run list' }));
     await screen.findByText('Recent runs');
     expect(listRunsMock).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(/Could not load the run list/)).toBeNull();

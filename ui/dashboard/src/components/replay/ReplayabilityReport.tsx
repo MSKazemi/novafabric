@@ -5,6 +5,7 @@
  */
 import { useId } from 'react';
 import Badge from '../ui/primitives/Badge';
+import LoadError from '../ui/LoadError';
 import type { ReplayabilitySummary, ReplayabilityView } from '../../lib/api';
 
 const VERDICT: Record<ReplayabilitySummary['replayable'], { tone: 'success' | 'pending' | 'danger'; text: string }> = {
@@ -158,16 +159,12 @@ export default function ReplayabilityReport({ view, loading, error, onRetry }: R
       <h3 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Replayability report</h3>
       {loading && <p role="status" aria-live="polite" className="text-xs text-[var(--color-text-muted)]">Classifying the capsule…</p>}
       {!loading && error && (
-        <div role="alert" className="text-xs text-[var(--color-status-failure)] space-y-2">
-          <p>Could not load the replayability report: {error}. Servability is unknown; the commands below still work.</p>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
-          >
-            Retry
-          </button>
-        </div>
+        <LoadError
+          what="the replayability report"
+          error={error}
+          note="Servability is unknown; the commands below still work."
+          onRetry={onRetry}
+        />
       )}
       {!loading && !error && view && (
         <>

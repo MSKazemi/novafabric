@@ -543,7 +543,7 @@ def verify_key(
     conn = _get_conn(db_path)
     try:
         row = conn.execute(
-            "SELECT secret_sha256, owner, roles, workspace, expires_at, "
+            "SELECT key_id, secret_sha256, owner, roles, workspace, expires_at, "
             "revoked_at, last_used_at, rotate_expires_at "
             "FROM api_keys WHERE key_id = ?",
             (key_id,),
@@ -559,6 +559,8 @@ def verify_key(
             return None
         if row["revoked_at"] is not None:
             return None
+        # Logged from the row: the public id as stored, not a piece of the presented text.
+        stored_id = row["key_id"]
         now = datetime.now(timezone.utc)
         # The second is a rotated predecessor's: valid only until the overlap window elapses.
         for column in ("expires_at", "rotate_expires_at"):
@@ -566,17 +568,19 @@ def verify_key(
                 if row[column] is not None and now >= _stored_time(row[column]):
                     return None
             except (ValueError, TypeError):
-                logger.warning("API key %s refused: its stored %s cannot be read", key_id, column)
+                logger.warning(
+                    "API key %s refused: its stored %s cannot be read", stored_id, column
+                )
                 return None
 
         for column in ("owner", "workspace", "roles"):
             if isinstance(row[column], bytes):
-                logger.warning("API key %s refused: its stored %s is not text", key_id, column)
+                logger.warning("API key %s refused: its stored %s is not text", stored_id, column)
                 return None
         try:
             roles = _stored_roles(key_id, row["roles"])
         except StoredRecordError:
-            logger.warning("API key %s refused: its stored roles cannot be read", key_id)
+            logger.warning("API key %s refused: its stored roles cannot be read", stored_id)
             return None
 
         _maybe_touch_last_used(

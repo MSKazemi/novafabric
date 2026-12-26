@@ -11,6 +11,7 @@ import ConfirmDialog from '../../ConfirmDialog';
 import { validTargetsFor } from './lifecycle';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { LoadFailedNotice } from '../../../ui/SuggestionsNotice';
+import LoadError from '../../../ui/LoadError';
 import { novaCommand } from '../../../../lib/shell';
 
 export function RegisterDialog({
@@ -124,9 +125,7 @@ export function EvalDialog({
             <p className="text-[10px] text-[var(--color-text-faint)]">Loading history…</p>
           )}
           {!historyLoading && historyError && (
-            <p role="alert" data-testid="eval-history-error" className="text-[10px] text-[var(--color-status-failure)]">
-              {historyError}
-            </p>
+            <div data-testid="eval-history-error"><LoadError what="the eval history" error={historyError} /></div>
           )}
           {!historyLoading && !historyError && history !== null && history.length === 0 && (
             <p className="text-[10px] text-[var(--color-text-faint)]">

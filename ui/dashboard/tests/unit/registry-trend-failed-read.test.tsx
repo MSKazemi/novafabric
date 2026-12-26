@@ -60,6 +60,11 @@ describe('AssetList trend cell', () => {
     expect(onRetrySparkline).toHaveBeenCalledWith('a-1');
   });
 
+  it('words a refused trend read as refused', () => {
+    list({ sparklineErrors: { 'a-1': 'Refused by the server (HTTP 403): no scope' } });
+    expect(retry()).toHaveAttribute('title', 'Refused: the eval history: Refused by the server (HTTP 403): no scope');
+  });
+
   it('marks an earlier trend as not current', () => {
     list({ sparklineHistory: { 'a-1': HISTORY }, sparklineErrors: { 'a-1': '503' } });
     expect(retry()).toHaveTextContent('not current, retry');

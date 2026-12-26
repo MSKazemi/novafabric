@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../../../lib/api';
 import type { AssetDetail } from '../../../../lib/api';
+import { readFailureText } from '../../../../lib/capabilityState';
 
 export interface AssetDetailState {
   /** Set only for the asset asked for, never for a previous selection. */
@@ -24,7 +25,7 @@ export function useAssetDetail(assetId: string | null, revision: number): AssetD
     let stale = false;
     api.getAsset(assetId)
       .then((detail) => { if (!stale) setAnswer({ id: assetId, detail, error: null }); })
-      .catch((e: Error) => { if (!stale) setAnswer({ id: assetId, detail: null, error: e.message }); });
+      .catch((e: unknown) => { if (!stale) setAnswer({ id: assetId, detail: null, error: readFailureText(e) }); });
     return () => { stale = true; };
   }, [assetId, revision]);
 

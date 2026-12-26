@@ -25,7 +25,8 @@ and name the stores in ``stores``. What every operation keeps to:
   logged or repeated in a refusal;
 * its parameters are a closed model: no path, URL, write flag, identity or private key.
   A run is named by id only, which the server's run resolver turns into a directory;
-* each file has a size cap, checked before it is parsed, and the lists in it a count cap;
+* each file has a size cap, checked before it is parsed; no list or object in it holds more
+  than :data:`MAX_ITEMS` items, and a check may hold its own lists to fewer;
 * JSON is read strictly: UTF-8, no repeated key, no ``NaN``, a bounded nesting;
 * it says nothing was compared, or refuses, rather than answer as if something was.
 """
@@ -69,6 +70,7 @@ __all__ = [
     "UPLOAD_OPERATIONS",
     "BoundRun",
     "UploadOperation",
+    "MAX_ITEMS",
     "strict_json",
     "upload_index",
 ]
@@ -80,7 +82,6 @@ _ENVELOPE_BYTES: Final = 32 * 1024
 _MAX_PUBLIC_KEY: Final = 4 * 1024
 _MAX_RUNS: Final = 5_000
 _MAX_WORST: Final = 100
-_MAX_OUTCOMES: Final = 10_000
 _MAX_CALLS: Final = 1_000
 _MAX_ROWS: Final = 5_000
 _MAX_CASE_NODES: Final = 1_000
@@ -94,6 +95,8 @@ _MAX_RUN_ENTRIES: Final = 10_000
 #: What a recorded tool call is compared by. Another key would be left out, so that two
 #: calls that differ only in it would be answered as equivalent.
 _CALL_KEYS: Final = frozenset({"name", "arguments"})
+#: The most items of one list or object in a request or an uploaded file, of every route.
+MAX_ITEMS: Final = 10_000
 #: How many values of a document are walked between two looks at the deadline.
 _CHECK_EVERY: Final = 1024
 
@@ -121,6 +124,7 @@ def strict_json(
         ValueError: not UTF-8, not JSON, a repeated key, ``NaN``, an infinity or a lone
             surrogate. It can quote the document: a caller must not repeat or log it.
         ReadUnusableError: a name or a text of the document holds a private key.
+        ReadTooLargeError: a list or an object holds more than :data:`MAX_ITEMS` items.
         RecursionError: nested past the limit.
     """
     value = json.loads(
@@ -137,6 +141,8 @@ def strict_json(
         seen += 1
         if not seen % _CHECK_EVERY:
             check()
+        if isinstance(node, (dict, list)) and len(node) > MAX_ITEMS:
+            raise ReadTooLargeError(f"a list or an object holds more than {MAX_ITEMS} items")
         if isinstance(node, dict):
             pending.extend(node.keys())
             pending.extend(node.values())
@@ -425,15 +431,10 @@ def _a2a_card_verify(files: Mapping[str, bytes], params: A2ACardParams, check: C
 
 
 def _assure_alarm_check(files: Mapping[str, bytes], params: AlarmParams, check: Check) -> Answer:
-    from novafabric.assure.alarm import (  # noqa: PLC0415
-        alarm_record,
-        evaluate_document,
-        window_outcomes,
-    )
+    from novafabric.assure.alarm import alarm_record, evaluate_document  # noqa: PLC0415
 
+    # The outcomes are two lists of the document: MAX_ITEMS each.
     document = _object(files["window"], check)
-    for outcomes in window_outcomes(document):
-        _refuse_over(len(outcomes), _MAX_OUTCOMES, "outcomes")
     check()
     alarm = evaluate_document(
         document, drift_flags=params.drift_flags, p0=params.p0, p1=params.p1
@@ -489,8 +490,8 @@ def _mcp_card_validate(
     return Answer(server_card_check(strict_json(files["card"], check=check)))
 
 
-def _key_sentence(pem: str) -> str:
-    """Which key the signatures were checked against: the caller's own."""
+def _key_name(pem: str) -> str:
+    """The caller's own key, named by the digest of its raw bytes."""
     from cryptography.hazmat.primitives.serialization import (  # noqa: PLC0415
         Encoding,
         PublicFormat,
@@ -499,10 +500,7 @@ def _key_sentence(pem: str) -> str:
     key = _ed25519_key(pem)
     assert key is not None  # the parameter model holds it
     public = key.public_bytes(Encoding.Raw, PublicFormat.Raw)
-    return (
-        "signatures are checked against the key you supplied "
-        f"(sha256:{hashlib.sha256(public).hexdigest()}); who holds it is not checked"
-    )
+    return f"the key you supplied (sha256:{hashlib.sha256(public).hexdigest()})"
 
 
 def _dataset_version_verify(
@@ -516,18 +514,27 @@ def _dataset_version_verify(
     raw = files["chain"]
     strict_json(raw, check=check)
     key = None
-    warnings = ("no public key was supplied: no signature is checked",)
     if params.public_key is not None:
         key = _ed25519_key(params.public_key)
         assert key is not None  # the parameter model holds it
-        warnings = (_key_sentence(params.public_key),)
     entries = parse_chain(raw)
     check()
     report = verify_chain(entries, ref=params.ref, public_key=key, check=check)
+    if params.public_key is None:
+        warning = "no public key was supplied: no signature is checked"
+    else:
+        # Said of the signatures only, and read from every finding, before the list is cut.
+        unmatched = {"empty_chain", "unsigned_entry", "bad_signature"}
+        named = _key_name(params.public_key)
+        warning = (
+            f"the chain is not shown to be signed by {named}"
+            if any(finding.code in unmatched for finding in report.findings)
+            else f"every signature matches {named}; who holds it is not checked"
+        )
     record = report.model_dump(mode="json")
     truncated = len(record["findings"]) > MAX_LISTED_ROWS
     record["findings"] = record["findings"][:MAX_LISTED_ROWS]
-    return Answer(record, truncated, warnings)
+    return Answer(record, truncated, (warning,))
 
 
 def _replay_equivalence_check(
@@ -766,9 +773,18 @@ def _evidence_runai_verify(
         workload_export=files["workloads"],
         audit_export=files["audit"],
         capsule_dir=run.directory if run is not None else None,
+        # The signed payload is a document of the upload too: the same rules hold for it.
+        check_payload=lambda payload: strict_json(payload, check=check),
     )
     check()
-    return Answer(verification_record(result), warnings=(_key_sentence(params.public_key),))
+    named = _key_name(params.public_key)
+    # Every other verdict is reached only after the signature was verified with the key.
+    warning = (
+        f"the statement is not shown to be signed by {named}"
+        if "signature_or_statement_invalid" in result.reasons
+        else f"the statement's signature matches {named}; who holds it is not checked"
+    )
+    return Answer(verification_record(result), warnings=(warning,))
 
 
 def _upload(

@@ -5,6 +5,7 @@ import {
   type BadgeTone, type ButtonSize, type ButtonVariant, type IconName, type Segment,
 } from '../../src/components/ui/primitives';
 import StatusMark, { type StatusTone } from '../../src/components/ui/primitives/StatusMark';
+import ToggleButton from '../../src/components/ui/primitives/ToggleButton';
 import { each, noop, type GalleryStates } from './state';
 
 const BADGES: Record<BadgeTone, string> = {
@@ -165,6 +166,11 @@ export const PRIMITIVES: Record<string, GalleryStates> = {
     filled: { show: <Textarea aria-label="Reason" defaultValue={'Asked for by the auditor.\nSecond line.'} /> },
     invalid: { show: <Textarea aria-label="Reason" defaultValue="?" invalid /> },
     disabled: { show: <Textarea aria-label="Reason" defaultValue="Asked for by the auditor." disabled /> },
+  },
+  'primitives/ToggleButton.tsx': {
+    off: { show: <ToggleButton pressed={false}>7d</ToggleButton> },
+    on: { show: <ToggleButton pressed>7d</ToggleButton> },
+    'on, disabled': { show: <ToggleButton pressed disabled>7d</ToggleButton> },
   },
   'primitives/Toolbar.tsx': {
     plain: { show: <Toolbar><Button>Refresh</Button><Button>Export</Button></Toolbar> },

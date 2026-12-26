@@ -115,6 +115,8 @@ def _request_parameters(op: UploadOperation, body: bytes, check: Callable[[], No
         envelope = strict_json(body, check=check)
         if not isinstance(envelope, dict):
             raise ValueError
+    except ReadTooLargeError as exc:  # its sentence is ours
+        raise _refusal(413, op, str(exc)) from None
     except ReadUnusableError as exc:  # its sentence is ours
         raise _refusal(422, op, str(exc)) from None
     except (ValueError, RecursionError):

@@ -17,6 +17,7 @@ import { clsx } from 'clsx';
 import { api, type AnalyticsSummary } from '../../../../lib/api';
 import { isRefusal } from '../../../../lib/freshness';
 import AggregateRefusal from '../../AggregateRefusal';
+import ToggleButton from '../../../ui/primitives/ToggleButton';
 import SealCountNotice from '../../../ui/SealCountNotice';
 import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
@@ -102,21 +103,14 @@ function Strip({
         </span>
         <span role="group" aria-label="Aggregate metric" className="flex gap-1">
           {METRICS.map(m => (
-            <button
+            <ToggleButton
               key={m.id}
-              type="button"
               onClick={() => setMetric(m.id)}
               disabled={refused}
               title={disabledReason ?? `Show ${m.label} per day`}
-              aria-pressed={metric === m.id}
-              className={clsx(
-                'px-1.5 py-px rounded border text-[10px] font-mono',
-                metric === m.id && !refused
-                  ? 'border-[var(--color-accent)] text-[var(--color-accent)]'
-                  : 'border-[var(--color-border)] text-[var(--color-text-muted)]',
-                'disabled:opacity-40 disabled:cursor-not-allowed',
-              )}
-            >{m.label}</button>
+              pressed={metric === m.id}
+              className="px-1.5 py-px text-[10px] font-mono disabled:opacity-40 disabled:cursor-not-allowed"
+            >{m.label}</ToggleButton>
           ))}
         </span>
         {data?.totals && !refused && (

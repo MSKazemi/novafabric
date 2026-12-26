@@ -141,6 +141,8 @@ write_receipt(receipt, "link-receipt.json", capsule_dir=capsule)
 
 Publishing needs `mlflow` installed (`pip install mlflow`); NovaFabric does not depend on it.
 `MLFLOW_TRACKING_URI` is not read: you name the destination.
+`link_run` and `check_link` follow no [redirect](#redirects-are-not-followed) and refuse
+Databricks.
 *Since v0.124.0.* A `tracking_uri` that MLflow rejects, such as one without `http://`, raises
 `MlflowLinkError`, here and in the functions below that take one; `lookup_run` reports it in `status`.
 
@@ -301,6 +303,42 @@ outcome of the job**: the outcome stays in the capsule.
 | `write_failed` | The run could not be created, or the answer was lost. Publishing again is safe if the server keeps tags, see below. |
 | `terminate_failed` | Created but not closed. Publishing again closes it. Look at the run first, see below. |
 | `readback_failed`, `readback_mismatch` | Created, but not confirmed. Look at the run before publishing again, see below. |
+
+### Redirects are not followed
+
+`publish_run`, `link_run` and `check_link` tell MLflow's HTTP client to follow no redirect while
+they call the server. So what that client sends, such as your MLflow credential, a netrc login, the
+workspace name or the tags, does not reach the target of a redirect. This covers the client these
+functions make for an `http://` or `https://` `tracking_uri`, and an `mlflow.tracking.MlflowClient`
+you pass for such an address. A client of your own, or a tracking store plugin, that sends requests
+by other means is not covered.
+
+What you see when the server, or a proxy in front of it, answers with a redirect:
+
+| Where the 3xx answer comes | Result |
+|---|---|
+| To a call that reads or writes a run, in `publish_run` or `link_run`, dry runs included | `MlflowLinkError`, which names the HTTP status. It also says what was already written |
+| The same, with a JSON body | A failure status: MLflow 3.19.0 does not report the HTTP status of such an answer |
+| To MLflow's check of the server, made when `MLFLOW_WORKSPACE` is set | A failure status, such as `run_unavailable` |
+| To a proxy's `CONNECT` request, on the way to an `https://` server | A failure status, such as `run_unavailable` |
+| To `check_link` | `tag_state` is `unavailable` |
+
+A common cause is a proxy that redirects `http://` to `https://`. Give the final address as
+`tracking_uri`, for example `https://mlflow.example.org` instead of `http://mlflow.example.org`.
+MLflow sends its first request to the address you give, so with `http://` that request has already
+crossed the network unencrypted when the redirect arrives.
+
+**Databricks is refused.** `publish_run` and `link_run` raise `MlflowLinkError` for a `databricks`
+or `databricks://profile` tracking URI, dry runs included, and all three do so for a client whose
+`tracking_uri` is one: MLflow can send those requests with the Databricks SDK, which may follow
+redirects whatever NovaFabric sets. These functions have not been tested against Databricks.
+**A wrapper around a client is recognised only if it has that `tracking_uri` attribute.** Do not
+pass a Databricks client in a wrapper without it: redirects may then be followed.
+
+While they call the server, these functions set `MLFLOW_ALLOW_HTTP_REDIRECTS=false` and
+`MLFLOW_ENABLE_ASYNC_LOGGING=false` for the whole process, and then put your settings back. So
+`link_run` writes its tags before it returns even if you turned asynchronous logging on, and MLflow
+calls that other threads make meanwhile follow no redirect and are not queued by default.
 
 **Seal before you publish.** The digest covers every file in the capsule except `scores.jsonl`
 and `comments.jsonl`, the seal included. Sealing a published capsule changes its digest, so the

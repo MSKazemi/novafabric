@@ -15,7 +15,7 @@ REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check p
   publishers at once and a lost answer all leave one run
 - registered models: a version and an alias, a moved alias, a deleted version and a model made again,
   also from the same run; a reference recorded in an unsealed capsule, and a signed statement about a
-  sealed one
+  sealed one that names what the registry did not give (its completeness grade)
 - run comparison: outcome, tool calls and model calls, with one trace in another experiment, and a
   trace whose spans are gone
 - trace export: experiment, nesting, times, names, tokens and errors; the same trace sent again,

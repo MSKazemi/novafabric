@@ -78,13 +78,13 @@ describe('ApprovalsDialog', () => {
   });
 
   it('a failed read shows the error and no count', () => {
-    dialog({ error: 'Could not load approvals: 500 Internal Server Error' });
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not load approvals: 500 Internal Server Error');
+    dialog({ error: '500 Internal Server Error' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load the approvals500 Internal Server Error');
     expect(screen.queryByText(/approvals? recorded \//)).toBeNull();
   });
 
   it('while loading, an earlier error is not shown', () => {
-    dialog({ loading: true, error: 'Could not load approvals: boom' });
+    dialog({ loading: true, error: 'boom' });
     expect(screen.getByText('Loading approvals…')).toBeInTheDocument();
     expect(screen.queryByTestId('approvals-load-error')).toBeNull();
   });
@@ -95,7 +95,7 @@ describe('useRegistryActions approvals', () => {
     getApprovals.mockRejectedValueOnce(new Error('500 Internal Server Error'));
     const { result } = hook();
     await act(async () => { await result.current.onApprovalOpen(asset); });
-    expect(result.current.approvalsError).toBe('Could not load approvals: 500 Internal Server Error');
+    expect(result.current.approvalsError).toBe('500 Internal Server Error');
     expect(result.current.approvals).toEqual([]);
     expect(result.current.approvalsLoading).toBe(false);
   });
@@ -109,7 +109,7 @@ describe('useRegistryActions approvals', () => {
     await act(async () => { await result.current.onApprovalOpen(asset); });
     // RegistryTab renders the dialog only when approvalsSupported is true.
     expect(result.current.approvalsSupported).toBe(true);
-    expect(result.current.approvalsError).toBe('Could not load approvals: network down');
+    expect(result.current.approvalsError).toBe('network down');
   });
 
   it('reopening after a failure clears the error on success', async () => {

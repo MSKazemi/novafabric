@@ -97,6 +97,12 @@ class FakeHost:
         self.running = False
         self.captured = False
         self.lists_runs = True
+        # nova serve adds a later capture to its runs index in a background pass: the
+        # number of list reads that still answer without it, and what that list says.
+        self.index_lag = 0
+        self.stale_reads = 0
+        self.list_status = 200
+        self.clock = 0.0  # seconds the smoke has waited; sleeping only advances this
         self.password_in_logs = False
         self.env_text = ""
 
@@ -196,6 +202,8 @@ class FakeHost:
             self.captured = True
             run_id = self.run_ids[min(len(self.captured_ids), len(self.run_ids) - 1)]
             self.captured_ids.append(run_id)
+            # the first capture is listed at once: the runs index is still empty
+            self.stale_reads = self.index_lag if len(self.captured_ids) > 1 else 0
             return smoke.Result(0, self.capture_out.format(run_id=run_id), "")
         if args[:5] == ("exec", "-T", "nova", "nova", "verify"):
             return smoke.Result(0, self.verify_out, "")
@@ -224,8 +232,15 @@ class FakeHost:
         assert path == "/api/runs"
         if token != TOKEN:
             return self.unauth_status if token is None else 401, ""
-        runs = [{"run_id": r} for r in self.captured_ids] if self.lists_runs else []
-        return 200, json.dumps({"runs": runs})
+        indexed = self.captured_ids
+        if self.stale_reads > 0:
+            self.stale_reads -= 1
+            indexed = indexed[:-1]
+        runs = [{"run_id": r} for r in indexed] if self.lists_runs else []
+        return self.list_status, json.dumps({"runs": runs})
+
+    def sleep(self, seconds: float) -> None:
+        self.clock += seconds
 
     def compose_calls(self) -> list[tuple[str, ...]]:
         return [c[2:] for c in self.calls if c[:2] == ("docker", "compose")]
@@ -234,6 +249,8 @@ class FakeHost:
 def _run(bundle: Path, host: FakeHost, tmp_path: Path, **kw: Any) -> tuple[int, str, Any]:
     out = io.StringIO()
     kw.setdefault("run", host.run)
+    kw.setdefault("sleep", host.sleep)
+    kw.setdefault("monotonic", lambda: host.clock)
     s = smoke.Smoke(
         bundle=bundle, workdir=tmp_path / "work", http=host.http,
         out=lambda line: print(line, file=out), **kw,
@@ -515,6 +532,36 @@ def test_a_capsule_the_dashboard_does_not_list_fails(bundle: Path, tmp_path: Pat
     assert rc == 1
     assert _failed(out) == ["verify"]
     assert "is not listed by GET /api/runs" in out
+    assert host.clock == smoke.LIST_WAIT_SECONDS  # waited the whole bound, no longer
+
+
+def test_a_run_list_that_fails_is_not_retried(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    health_and_auth = smoke.Smoke.health_and_auth
+
+    def then_the_list_breaks(self: Any, name: str, token: str) -> None:
+        health_and_auth(self, name, token)
+        host.list_status = 500
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(smoke.Smoke, "health_and_auth", then_the_list_breaks)
+        rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["verify"]
+    assert "is not listed by GET /api/runs (500)" in out
+    assert host.clock == 0
+
+
+def test_an_upgrade_waits_for_the_runs_index_to_list_a_new_capture(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    host.index_lag = 3
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle)
+    assert rc == 0, out
+    assert "PASS  upgrade-verify " in out
+    assert "PASS  rollback-verify " in out
+    assert 0 < host.clock < smoke.LIST_WAIT_SECONDS
 
 
 def test_a_token_that_changes_across_a_restart_fails(bundle: Path, tmp_path: Path) -> None:

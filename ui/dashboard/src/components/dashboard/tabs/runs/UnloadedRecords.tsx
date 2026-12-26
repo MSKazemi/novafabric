@@ -4,6 +4,7 @@
  * is whole.
  */
 import type { FullCapsule } from '../../../../lib/api';
+import LoadError from '../../../ui/LoadError';
 import Button from '../../../ui/primitives/Button';
 import { readUpTo, unloadedLists } from './runPages';
 import type { RunRest } from './useRunDetail';
@@ -28,7 +29,7 @@ export default function UnloadedRecords({ capsule, rest }: { capsule: FullCapsul
       </p>
       {rest.seeking && <p>The linked event is not among them yet; reading on to find it.</p>}
       {rest.error !== null && (
-        <p role="alert" className="text-[var(--color-status-failure)]">Could not load more: {rest.error}</p>
+        <LoadError what="more records of this run" error={rest.error} />
       )}
       {rest.changed && (
         <p role="alert">The run changed while it was read, so its parts do not fit together. Read it again from the start.</p>

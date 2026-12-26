@@ -114,7 +114,7 @@ describe('reading a long run in parts', () => {
       return part(1_500, page);
     });
     render(<Detail runId="LONG" />);
-    expect(await screen.findByText('Could not load more: connection lost')).toHaveAttribute('role', 'alert');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load more records of this runconnection lost');
     expect(held()).toBe('1000');
     fail = false;
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Load 500 more/ })); });
@@ -195,7 +195,7 @@ describe('reading a long run in parts', () => {
       return part(TOTAL, page);
     });
     render(<Detail runId="LONG" reading={{ hold: true, seek: 'tool:T12400' }} />);
-    expect(await screen.findByText('Could not load more: connection lost')).toBeTruthy();
+    expect(await screen.findByText('Could not load more records of this run')).toBeTruthy();
     expect(asked()).toHaveLength(2);
   });
 

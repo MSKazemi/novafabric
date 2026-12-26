@@ -85,6 +85,7 @@ export function selectedWithoutState(src: string): Finding[] {
     const is = (roles: RegExp) => !!role && roles.test(text(role));
     const current = attr(el, 'aria-current')?.value;
     return !!attr(el, 'aria-pressed')
+      || text(el.openingElement.name) === 'ToggleButton' // its required `pressed` becomes aria-pressed
       || !!attr(el, 'aria-expanded')
       || (!!attr(el, 'aria-current') && !(current && /['"](step|location|date|time)['"]/.test(text(current))))
       || (!!attr(el, 'aria-checked') && is(/\bradio\b/))
@@ -134,6 +135,7 @@ describe('scanner self-test', () => {
 
   it.each([
     ['a state', '<button aria-pressed={on} className={on ? ON : ""} />'],
+    ['the shared toggle, which sets the state itself', '<ToggleButton pressed={active} className={active ? ON : ""} />'],
     ['a radio', '<button role="radio" aria-checked={on} className={on ? ON : ""} />'],
     ['a tab', '<button role="tab" aria-selected={on} className={on ? ON : ""} />'],
     ['a role chosen by a condition', '<button role={radio ? "radio" : "tab"} aria-selected={radio ? undefined : on} className={on ? ON : ""} />'],

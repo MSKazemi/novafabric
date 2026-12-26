@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _client_paths import MARK, watched
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
@@ -29,11 +30,16 @@ from novafabric.eval.integrity.suite_chain import (  # noqa: E402
     provenance_of_bytes,
     verify_suite_chain,
 )
+from novafabric.evidence.intoto import (  # noqa: E402
+    DSSE_PAYLOAD_TYPE,
+    dsse_sign,
+    dsse_sign_payload,
+)
 from novafabric.evidence.runai import derive_runai_evidence  # noqa: E402
 from novafabric.evidence.signing import LocalSigner, generate_keypair  # noqa: E402
 from novafabric.safetycase import verifier  # noqa: E402
 from novafabric.safetycase.compiler import SafetyCaseCompiler  # noqa: E402
-from novafabric.safetycase.models import BackingState, Evidence  # noqa: E402
+from novafabric.safetycase.models import BackingState, Evidence, SafetyCase  # noqa: E402
 from novafabric.safetycase.verifier import verify_exit_code, verify_safety_case  # noqa: E402
 from novafabric.serve import console_upload  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
@@ -375,6 +381,70 @@ def test_the_run_is_required(server: _Server, op_id: str) -> None:
     assert "run_id" in response.json()["detail"]
 
 
+def _naming(server: _Server, op_id: str, value: str) -> dict[str, Any]:
+    """The body of *op_id* with *value* written where each of its documents names a thing."""
+    documents = {name: json.loads(raw) for name, raw in server.files[op_id].items()}
+    changed: dict[str, Any] = {}
+    if op_id == "assure-baseline.verify":
+        documents["pin"]["baseline_id"] = documents["pin"]["note"] = value
+    elif op_id == "eval.suite-chain.verify":
+        documents["document"]["tasks"][0]["ref"] = value  # the path of the task's file
+    elif op_id == "safety-case.verify":
+        for node in documents["case"]["nodes"]:
+            if node["node_type"] == "evidence":
+                node["artifact_ref"]["path_in_bundle"] = value
+        case = SafetyCase.model_validate(documents["case"]).with_case_hash()
+        documents["case"] = case.to_record()
+    else:
+        for name, key in (("workloads", "workloads"), ("audit", "audit_logs")):
+            documents[name]["note"] = value
+            for row in documents[name][key]:
+                row["note"] = value
+            (server.tmp / f"named-{name}.json").write_bytes(_json(documents[name]))
+        key_file, _ = generate_keypair(server.tmp / "named-keys")
+        signer = LocalSigner(key_file)
+        # Derived from the changed exports, so that the check reads them whole.
+        documents["statement"] = derive_runai_evidence(
+            server.tmp / "named-workloads.json",
+            server.tmp / "named-audit.json",
+            signer=signer,
+            capsule_dir=server.run,
+            **RUNAI_SCOPE,
+        )
+        documents["statement"]["signatures"][0]["keyid"] = value
+        changed["public_key"] = signer.public_pem.decode()
+    for name, document in documents.items():
+        raw = _json(document)
+        assert MARK.encode() in raw, f"{name} names no place"
+        changed[name] = _b64(raw)
+    return server.body(op_id, **changed)
+
+
+@pytest.mark.parametrize("kind", ["path", "file-url", "url"])
+@pytest.mark.parametrize("op_id", RUN_BOUND)
+def test_a_path_or_a_url_in_a_run_bound_upload_is_not_followed(
+    server: _Server, op_id: str, kind: str
+) -> None:
+    secret = server.tmp / f"{MARK}.json"
+    secret.write_text(CANARY + "-inside", encoding="utf-8")
+    value = {
+        "path": str(secret),
+        "file-url": secret.as_uri(),
+        "url": f"https://{MARK}.invalid/card.json",
+    }[kind]
+    bodies = [_naming(server, op_id, value), server.body(op_id, run_id=value)]
+    if op_id == "evidence.runai.verify":
+        bodies.append(server.body(op_id, public_key=value))
+
+    with watched() as openings:
+        for body in bodies:
+            response = server.post(op_id, body)
+            assert response.status_code in (200, 422), response.text
+            assert CANARY + "-inside" not in response.text
+
+        assert openings == []
+
+
 # ---------------------------------------------------------------------------
 # Bounds
 # ---------------------------------------------------------------------------
@@ -486,6 +556,90 @@ def test_more_rows_than_the_cap_are_refused(server: _Server, name: str) -> None:
     body = server.body("evidence.runai.verify", **{name: _b64(_json({key: [0] * 5001}))})
 
     assert server.post("evidence.runai.verify", body).status_code == 413
+
+
+@pytest.mark.parametrize("op_id", RUN_BOUND)
+def test_no_list_of_a_file_holds_more_than_ten_thousand_items(
+    server: _Server, op_id: str
+) -> None:
+    for name in UPLOAD_OPERATIONS[op_id].files:
+        body = server.body(op_id, **{name: _b64(_json({"a": [{"b": [0] * 10_001}]}))})
+        response = server.post(op_id, body)
+        assert response.status_code == 413, response.text
+        assert "holds more than 10000 items" in response.json()["detail"]
+
+
+def _statement_of(server: _Server, change: Callable[[dict[str, Any]], bytes | None]) -> Any:
+    """A Run:ai body whose statement is the server's, changed, and signed by a new key."""
+    envelope = json.loads(server.files["evidence.runai.verify"]["statement"])
+    statement = json.loads(base64.b64decode(envelope["payload"]))
+    payload = change(statement)
+    key_file, _ = generate_keypair(server.tmp / "payload-keys")
+    signer = LocalSigner(key_file)
+    signed = (
+        dsse_sign(statement, signer)
+        if payload is None
+        else dsse_sign_payload(payload, DSSE_PAYLOAD_TYPE, signer)
+    )
+    return server.body(
+        "evidence.runai.verify",
+        statement=_b64(_json(signed)),
+        public_key=signer.public_pem.decode(),
+    )
+
+
+def _caveats(count: int) -> Callable[[dict[str, Any]], None]:
+    def change(statement: dict[str, Any]) -> None:
+        statement["predicate"]["caveats"] = ["c"] * count
+
+    return change
+
+
+def _subjects(statement: dict[str, Any]) -> None:
+    statement["subject"] = statement["subject"] + [{}] * 10_000
+
+
+@pytest.mark.parametrize("change", [_caveats(10_001), _subjects], ids=["caveats", "subjects"])
+def test_the_item_count_is_held_inside_the_signed_payload_too(
+    server: _Server, change: Callable[[dict[str, Any]], None]
+) -> None:
+    response = server.post("evidence.runai.verify", _statement_of(server, change))
+
+    assert response.status_code == 413, response.text
+    assert "holds more than 10000 items" in response.json()["detail"]
+
+
+def test_a_payload_that_is_not_strict_json_is_not_read_around_the_count(
+    server: _Server,
+) -> None:
+    def repeated(statement: dict[str, Any]) -> bytes:
+        _caveats(10_001)(statement)
+        return b'{"_type": "x", ' + _json(statement)[1:]  # the last of the two is kept
+
+    result = server.post("evidence.runai.verify", _statement_of(server, repeated)).json()["result"]
+
+    assert result == {"check": "invalid", "reasons": ["signature_or_statement_invalid"]}
+
+
+def test_the_command_reads_a_payload_of_any_item_count(server: _Server) -> None:
+    body = _statement_of(server, _caveats(10_001))
+    paths = {}
+    for name in ("statement", "workloads", "audit"):
+        paths[name] = server.tmp / f"long-{name}.json"
+        paths[name].write_bytes(base64.b64decode(body[name]))
+    pubkey = server.tmp / "long.pub"
+    pubkey.write_text(body["public_key"])
+
+    done = CliRunner().invoke(
+        nova,
+        [
+            "evidence", "runai", "verify", str(paths["statement"]), "--pubkey", str(pubkey),
+            "--workloads", str(paths["workloads"]), "--audit", str(paths["audit"]),
+            "--capsule", str(server.run), "--json",
+        ],
+    )
+
+    assert json.loads(done.stdout)["reasons"] == ["derivation_mismatch"], done.output
 
 
 def _case_with(server: _Server, change: Callable[[dict[str, Any]], None]) -> Any:
@@ -632,7 +786,7 @@ def test_the_runai_key_is_named_and_nothing_is_called_trusted_or_pass(server: _S
     response = server.post("evidence.runai.verify")
 
     warnings = response.json()["warnings"]
-    assert any("the key you supplied (sha256:" in text for text in warnings)
+    assert any("signature matches the key you supplied (sha256:" in text for text in warnings)
     assert "PASS" not in response.text and "trusted" not in response.text
 
 
@@ -664,6 +818,11 @@ def test_another_key_makes_the_statement_invalid(server: _Server) -> None:
     result = server.post("evidence.runai.verify", body).json()["result"]
 
     assert result == {"check": "invalid", "reasons": ["signature_or_statement_invalid"]}
+    warnings = server.post("evidence.runai.verify", body).json()["warnings"]
+    assert not any("matches the key you supplied" in text for text in warnings)
+    assert any(
+        "not shown to be signed by the key you supplied (sha256:" in text for text in warnings
+    )
 
 
 # ---------------------------------------------------------------------------
