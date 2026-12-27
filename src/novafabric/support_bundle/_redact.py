@@ -111,7 +111,10 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: split by an apostrophe also when the rest is short and holds a digit, starts with ``-`` or
 #: ``_``, or the apostrophe is written ``\\'``.
 #: v29 takes up to four apostrophes in a row inside a ``Bearer`` credential (``ab''cd``).
-REDACTION_RULESET_VERSION = "v29"
+#: v30 masks an ``sk-`` key split by an apostrophe also when the rest is a few letters (not an
+#: English ending such as ``'s``) or the first part is long, and one word of 8 or more that
+#: stands after ``;`` in a quoted value of a token or a key, without a digit.
+REDACTION_RULESET_VERSION = "v30"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -335,6 +338,17 @@ _PASSWORD_SEMICOLON_RE = re.compile(
     rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
     rf"""(?="({_SEMICOLON_START}[^"\r\n()\[\]{{}}<>=+\\]*+)(?:"(?![^\s,;)\]}}&.:|>])|(?=[\r\n]|\Z))"""
     rf"""|'({_SEMICOLON_START}[^'\r\n()\[\]{{}}<>=+\\]*+)(?:'(?![^\s,;)\]}}&.:|>])|(?=[\r\n]|\Z)))""",
+    re.IGNORECASE,
+)
+
+#: v30: after a token or a key, one word of 8 or more that closes the quoted value. Such a value
+#: holds no space, which ``"; and "`` or ``"; print("`` in code do.
+_WORD_AFTER_SEMICOLON = r"""(?:;(?:[ \t]|\\++t)*+)[^\s"'()\[\]{}<>;,=+\\]{8,}+"""
+_ONE_WORD_SEMICOLON_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
+    rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
+    rf"""(?="({_WORD_AFTER_SEMICOLON})"(?![^\s,;)\]}}&.:|>])"""
+    rf"""|'({_WORD_AFTER_SEMICOLON})'(?![^\s,;)\]}}&.:|>]))""",
     re.IGNORECASE,
 )
 
@@ -745,6 +759,9 @@ _BEARER_RE = re.compile(
 #: key is taken. v27: also over more apostrophes, as they stand or as a shell writes one
 #: inside single quotes, and whatever follows the key (``…: rejected``). v28: also written
 #: ``\\'``, and a rest that starts with ``-`` or ``_``, or a shorter one that holds a digit.
+#: v30: the first part may be long (the key was split in its middle), and a shorter rest of
+#: letters counts after a first part that ends in a letter or a digit, unless it is what an
+#: English word takes after an apostrophe (``sk-learn's``). ``'sk-'prod`` names a prefix.
 _APOSTROPHE = r"""(?:\\{0,4}+'(?:"'"')?)"""
 _NO_SECRET_NAME_HERE = (
     r"(?!(?=[A-Za-z0-9_\-]*?(?i:" + _DENY_FRAGMENTS + r"))"
@@ -753,15 +770,19 @@ _NO_SECRET_NAME_HERE = (
 #: ``'sk-'environment=prod``: ``sk-`` closed by its own quote, then a word without a digit that
 #: has a value of its own. That is a prefix named in a text, not a key.
 _NOT_A_QUOTED_PREFIX = r"""(?!(?<='sk-)'[A-Za-z_\-]*+[\\"']*+\s*+[=:>\[\]])"""
+_SPLIT_KEY_MIDDLE = rf"(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}" + _NO_SECRET_NAME_HERE
 _SPLIT_KEY_RE = re.compile(
     _unjoined("sk-", r"[A-Za-z0-9_\-]")
     + "sk-"
     + _NOT_A_QUOTED_PREFIX
-    + rf"[A-Za-z0-9_\-]{{0,19}}+{_APOSTROPHE}(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}"
-    + _NO_SECRET_NAME_HERE
+    + r"[A-Za-z0-9_\-]*+"
+    + rf"(?:{_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
     + r"(?:(?=[_\-]{0,16}+[A-Za-z0-9])[A-Za-z0-9_\-]{8,}+"
     + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
     + rf"(?:{_APOSTROPHE}{_NO_SECRET_NAME_HERE}[A-Za-z0-9_\-]++)*+"
+    + rf"|(?<=[A-Za-z0-9]){_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
+    + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z]))(?=[_\-]{0,6}+[A-Za-z])"
+    + r"[A-Za-z_\-]{1,7}+(?![A-Za-z0-9_\-]))"
 )
 
 #: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or
@@ -1273,6 +1294,7 @@ def _named_spans(text: str) -> list[tuple[int, int]]:
             _SPACED_SECRET_RE,
             _DELIMITED_SECRET_RE,
             _PASSWORD_SEMICOLON_RE,
+            _ONE_WORD_SEMICOLON_RE,
             _APOSTROPHE_QUOTED_RE,
         )
         for m in pattern.finditer(text)

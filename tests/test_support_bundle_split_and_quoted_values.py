@@ -106,6 +106,32 @@ def test_a_split_key_with_a_short_or_signed_rest_is_masked(line: str) -> None:
 @pytest.mark.parametrize(
     "line",
     [
+        "sk-ab'abcd",
+        "sk-ab'Q was rejected",
+        "api_key='sk-ab'abcd'",
+        "sk-proj-ab'aBcDeFg",
+        "sk-ab'cd'efgh",
+        "sk-abcdefghijklmnopqrstuv'wxyz",
+    ],
+)
+def test_a_split_key_with_a_short_rest_of_letters_is_masked(line: str) -> None:
+    for masked in (redact_line(line), mask_record_text(line)):
+        assert REDACTED in masked
+        assert "sk-" not in masked
+        assert "abcd'" not in masked and "BcDe" not in masked and "efgh" not in masked
+
+
+def test_a_split_key_with_a_long_first_part_is_masked_whole() -> None:
+    _assert_masked(f"sk-proj-abcdefghijklmno'{_X}")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "sk-learn's-style API",
+        "they'll say sk-ab'll do",
+        "--prefix 'sk-proj-'prod",
+        "keys = ['sk-a', 'sk-b']",
         "see the sk-learn's guide",
         "sk-learn's `fit` and sk-image's",
         "the sk-'word' prefix",
@@ -362,17 +388,41 @@ def test_a_string_that_ends_after_a_password_name_is_unchanged(line: str) -> Non
 @pytest.mark.parametrize(
     "line",
     [
-        f"token=';\t{_WORD}'",
-        f'secret_sep = "; {_WORD}"',
-        f'--token="; {_WORD}"',
+        'token="; hunter"',
+        'token="; two words here"',
+        'sep_token = "; and "',
+        'stop_token = "; otherwise "',
         f'api_key="; {_WORD}',
+        'echo "token="; continue',
         f'password=", {_X}"',
-        f'token=";{_X}".',
     ],
 )
 def test_the_delimiter_first_forms_the_rules_do_not_cover(line: str) -> None:
     """Pinned so the documented limit stays true: ``"; word"`` is also ordinary code."""
     assert redact_line(line) == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'token="; {_WORD}"',
+        f"api_key='; {_WORD}'",
+        f"token=';\t{_WORD}'",
+        f'secret_sep = "; {_WORD}"',
+        f'--token="; {_WORD}"',
+        f'client_secret = ";{_WORD}".',
+        f'token=";{_X}".',
+        f'token="; {_WORD}", "n": 1',
+    ],
+)
+def test_one_word_after_a_semicolon_is_masked_without_a_digit(line: str) -> None:
+    _assert_masked_word(line)
+
+
+def _assert_masked_word(line: str) -> None:
+    for masked in (redact_line(line), mask_record_text(line)):
+        assert _WORD not in masked and _X not in masked
+        assert REDACTED in masked
 
 
 @pytest.mark.parametrize(
@@ -400,16 +450,16 @@ def test_the_manifest_and_the_reference_state_the_delimiter_limit() -> None:
     text = " ".join(MASKING_LIMIT_LINES)
     reference = " ".join((_ROOT / "docs" / "cli-reference.md").read_text("utf-8").split())
     assert "starts with ; and then a space" in text
-    assert "unless it holds a digit" in text
+    assert "shorter than eight characters or holds a space" in text
     for phrase in (
-        "replaced only when a digit stands in it before the next quote character",
+        "one word of eight characters or more",
         '`token="; hunter"` stays readable',
     ):
         assert phrase in reference
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v29"
+    assert REDACTION_RULESET_VERSION == "v30"
 
 
 @pytest.mark.parametrize(

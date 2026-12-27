@@ -12910,6 +12910,11 @@ a digit, when it starts with `-` or `_`, and when the apostrophe is written `\'`
 (`sk-ab'abcd`, as in `sk-learn's`).
 From `v29` (experimental) a `Bearer` credential is also read over up to four apostrophes in a row (`ab''cd`, as
 YAML writes one inside single quotes).
+From `v30` (experimental) the rest of an `sk-` key split by an apostrophe is also replaced when it is one to seven
+letters after a first part that ends in a letter or a digit (`sk-ab'abcd`), except `s`, `t`, `d`, `m`, `ll`, `re` and
+`ve` (`sk-learn's`), and when the part before the apostrophe is long. After a token or key name, a quoted value that
+is `;`, any spaces and then one word of eight characters or more is replaced without a digit
+(`token="; examplevalue"`).
 In audit records a value is also replaced under a camel-case key such as `accessToken`, `clientSecret` or `dbPass`.
 A line with `\/`, as JSON and PHP write a slash, is also read with `/`; when that reading finds a secret, the line
 is shown that way.
@@ -12918,9 +12923,10 @@ Three forms are not covered: a value that holds a space and is written without q
 nothing between them (`passwordX`, `-pX`) is not recognised. After a flag, a first word shorter than four characters
 is not replaced either (`--password ab cd` stays as written).
 The third form is a value in plain quotes that starts with `;` or `,`, after a token or key name in a line of text.
-When a space or a tab follows the `;`, it is replaced only when a digit stands in it before the next quote character
-of either kind, so `token="; hunter"` stays readable, as do `token="; it's9"` and, also after a password name, every
-such value that starts with `,` and a space. The same shape is ordinary text and code (`sep_token = "; and "`), which
+When a space or a tab follows the `;`, it is replaced when a digit stands in it before the next quote character
+of either kind, or when it is one word of eight characters or more with the closing quote right after it (`v30`).
+So `token="; hunter"` and `token="; two words"` stay readable, as do `token="; it's9"` and, also after a password name,
+every such value that starts with `,` and a space. The same shape is ordinary text and code (`sep_token = "; and "`), which
 is why no digit-free value of a token or a key is taken. A value that starts with `;` or `,` also needs a closing quote
 followed by a space, one of `,;)]}&` or the end of the line (`token=";x9y8".` stays readable), and stays readable when
 a quote follows that first character. A line cut off before the closing quote is covered only for a value that starts
