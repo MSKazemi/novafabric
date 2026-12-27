@@ -32,8 +32,13 @@ The rules every tool follows:
 * **No content.** No tool returns prompt, response, tool-argument or tool-result
   content. The summary returns an allowlist of manifest fields
   (:data:`SUMMARY_FIELDS`), each only when its value has the field's form
-  (:func:`_in_form`), and names the fields it withheld. File names, and the names
-  a verification error quotes, are returned as recorded. Every returned
+  (:func:`_in_form`), and names the fields it withheld.
+* **No author's prose.** Whoever made a capsule or a bundle chose its file names,
+  run ids and quoted values. A file name is returned only in the form of a name
+  (:data:`~novafabric.trust.novaseal._quoted.NAME_PATH`, no space) and a signed run
+  id only when id-shaped; otherwise :data:`NOT_IN_FORM` stands in its place. An
+  error line or seal note repeats such a value only on the same terms. Capsule and
+  bundle names are returned as recorded: a client passes them back. Every returned
   string passes the ADR-0009 secret-redaction rule pack and has the scope
   directories' absolute paths replaced by ``<scope N>`` *before* it is
   length-capped, so a cap never cuts a secret or a path in two.
@@ -583,6 +588,58 @@ _ENDPOINT_CHECKS: Final[dict[str, Callable[[object], str | None]]] = {
 
 #: Returned by ``diff_capsules`` in place of a value the summary would withhold.
 NOT_IN_FORM: Final[str] = "[value withheld: not in the field's form]"
+
+
+def _shown_name(name: str) -> str:
+    """A file name the author chose, or :data:`NOT_IN_FORM` when it could be prose."""
+    from novafabric.trust.novaseal._quoted import NAME_PATH  # noqa: PLC0415
+
+    return name if NAME_PATH.fullmatch(name) else NOT_IN_FORM
+
+
+def _file_list(names: list[str]) -> dict[str, Any]:
+    """:func:`_name_list` of file names, each in place but only in a name's form."""
+    listed = _name_list(names)
+    listed["names"] = [_shown_name(name) for name in listed["names"]]
+    return listed
+
+
+#: The removed-seal findings whose every variable part is in NovaFabric's own form: the
+#: run id it names, and the folder a seal was renamed to (anyone can name a folder).
+_KEPT_SEAL: Final[str] = r"\.seal\.unsealed-\d{8}T\d{6}Z(?:-\d+)?"
+_KEPT_SEALS: Final[str] = rf"{_KEPT_SEAL}(?:, {_KEPT_SEAL})*"
+_PLAIN_REMOVED_SEAL: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(
+        rf"run {_TOKEN.pattern} was sealed \(the NovaSeal log holds its seal\), but \.seal/ is "
+        r"gone and no unseal record explains it: this is tampering, not an unseal\. The "
+        r"capsule's evidence (?:still matches|does not match) what was sealed\."
+    ),
+    re.compile(
+        r"capsule is unsealed, and unseal-record\.json does not explain the removed seal at "
+        rf"{_KEPT_SEALS}/"
+    ),
+    re.compile(
+        rf"capsule is not sealed, {_KEPT_SEALS}/ is a kept seal, and unseal-record\.json "
+        r"cannot be used \(\w+\)"
+    ),
+)
+#: Returned for any other finding, such as one that quotes a name not in its form.
+REMOVED_SEAL_WITHHELD: Final[str] = (
+    "capsule is not sealed, and the sign of a removed seal (tampering or damage) has a "
+    "detail that is withheld here; run nova verify on the capsule"
+)
+
+
+def _removed_seal_line(why: str) -> str:
+    """The first line of a removed-seal finding, or :data:`REMOVED_SEAL_WITHHELD`."""
+    from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED  # noqa: PLC0415
+
+    line = why.split("\n", 1)[0]
+    if line == CANNOT_TELL_SEALED or any(p.fullmatch(line) for p in _PLAIN_REMOVED_SEAL):
+        return line
+    return REMOVED_SEAL_WITHHELD
+
+
 #: Strings :func:`_bounded` itself writes in place of a value.
 _MARKERS: Final[frozenset[str]] = frozenset(
     {TOO_LARGE, HUGE_NUMBER, "[nested value omitted]", "nan", "inf", "-inf"}
@@ -784,7 +841,7 @@ def _tampered_flag(directory: Path, *, find_removal: bool = True) -> dict[str, A
         flags["tampered"] = True
     torn = torn_jsonl_streams(directory)
     if torn:
-        flags["torn_streams"] = torn
+        flags["torn_streams"] = [_shown_name(name) for name in torn]
     return flags
 
 
@@ -1404,7 +1461,7 @@ class EvidenceScope:
             names = sorted(_text(key) for key in digests)
             evidence_files = {
                 "count": len(names),
-                "names": names[:MAX_ITEMS],
+                "names": [_shown_name(name) for name in names[:MAX_ITEMS]],
                 "truncated": len(names) > MAX_ITEMS,
             }
         return self._clean(
@@ -1560,9 +1617,9 @@ class EvidenceScope:
                 },
                 "evidence_files": {
                     "recorded": {"a": recorded_a, "b": recorded_b},
-                    "only_a": _name_list(files_only_a),
-                    "only_b": _name_list(files_only_b),
-                    "digest_differs": _name_list(digest_differs),
+                    "only_a": _file_list(files_only_a),
+                    "only_b": _file_list(files_only_b),
+                    "digest_differs": _file_list(digest_differs),
                     "same_count": same_count,
                 },
             }
@@ -1754,7 +1811,11 @@ class EvidenceScope:
 
         if seal_mode is None:
             removed = _removed_seal(directory)
-            why = "capsule is not sealed (no .seal/ directory)" if removed is None else removed
+            why = (
+                "capsule is not sealed (no .seal/ directory)"
+                if removed is None
+                else _removed_seal_line(removed)
+            )
             return self._clean(
                 {
                     **base,
@@ -1763,8 +1824,7 @@ class EvidenceScope:
                     "sealed": False,
                     **_digest_fields(directory, None, removed=removed is not None),
                     "valid": False,
-                    # First line only, as below: a finding can quote a record's parser error.
-                    "errors": [why.split("\n", 1)[0], *incomplete],
+                    "errors": [why, *incomplete],
                 }
             )
         if not stat.S_ISDIR(seal_mode):
@@ -1792,7 +1852,7 @@ class EvidenceScope:
         errors.extend(line for line in incomplete if line not in errors)
         flags["capture_tampered"] = report.capture_tampered is not None
         uncovered = (
-            _name_list(list(report.binding.unlisted)) if report.binding.digests_present else None
+            _file_list(list(report.binding.unlisted)) if report.binding.digests_present else None
         )
         return self._clean(
             {
@@ -1867,8 +1927,14 @@ class EvidenceScope:
         return found[0], bundle, handle
 
     def verify_bundle(self, bundle: object, root: object = None) -> dict[str, Any]:
-        """Verify one Evidence Bundle offline, with the ``nova verify`` recipe. Fails closed."""
+        """Verify one Evidence Bundle offline, with the ``nova verify`` recipe. Fails closed.
+
+        ``run_ids``, ``unsigned_members``, ``seal_notes`` and ``errors`` repeat a value
+        the bundle's author chose only in its form; a run id or member name outside it
+        is :data:`NOT_IN_FORM` at its place in the list.
+        """
         from novafabric.diff._engine import ReadLimits  # noqa: PLC0415
+        from novafabric.evidence.bundle import seal_notes_of  # noqa: PLC0415
         from novafabric.serve.evidence_verify import (  # noqa: PLC0415
             evidence_trust_anchors,
             verify_bundle_handle,
@@ -1899,8 +1965,17 @@ class EvidenceScope:
                     f"the bundle cannot be verified ({type(exc).__name__})",
                 ) from None
         report = check.fields()
-        unsigned = _name_list(sorted(report.pop("unsigned_members")))
-        errors = [*check.outcome.problems(), *check.timestamp_errors]
+        unsigned = _file_list(sorted(report.pop("unsigned_members")))
+        report["run_ids"] = [_token(run_id) or NOT_IN_FORM for run_id in report["run_ids"]]
+        report["seal_notes"] = [
+            note
+            for predicate in check.outcome.signatures.run_predicates
+            for note in seal_notes_of(predicate, quote_free_text=False)
+        ]
+        errors = [
+            *check.outcome.problems(quote_free_text=False),
+            *check.timestamp_errors,
+        ]
         return self._clean(
             {
                 "root": index,

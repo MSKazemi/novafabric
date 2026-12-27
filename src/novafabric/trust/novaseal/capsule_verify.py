@@ -310,8 +310,8 @@ class CapsuleVerification:
 
         *quote_free_text* False leaves out the free text of the capsule, for a
         caller that returns no capsule content: the recorded tamper note, a
-        ``log-entry.json`` id that is not a SHA-256, and what
-        :meth:`CapsuleBinding.failure_reasons` leaves out."""
+        ``log-entry.json`` id that is not a SHA-256, the name of a planted link or
+        special file, and what :meth:`CapsuleBinding.failure_reasons` leaves out."""
         errors = list(self.result.errors)
         errors.extend(self.binding.failure_reasons(quote_free_text=quote_free_text))
         if not self.capsule_id_ok:
@@ -331,7 +331,13 @@ class CapsuleVerification:
             errors.append(
                 capture_tampered_error(self.capture_tampered if quote_free_text else None)
             )
-        errors.extend(special_entry_errors(self.special_entries))
+        special = self.special_entries
+        if not quote_free_text:  # "<rel> (<kind>)": a planted entry can have any name
+            special = tuple(
+                f"{own_file(rel)} ({kind}"
+                for rel, _, kind in (entry.rpartition(" (") for entry in special)
+            )
+        errors.extend(special_entry_errors(special))
         if self.capture_incomplete:
             errors.append(incomplete_capsule_message("marker"))
         return errors

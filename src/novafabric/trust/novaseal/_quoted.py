@@ -37,6 +37,19 @@ MEDIA_TYPE: Final[re.Pattern[str]] = re.compile(r"(?:application|text)/[A-Za-z0-
 FILE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
+#: A path of id-like segments. It has no space, so it cannot be a sentence; words
+#: joined by ``-``, ``_`` or ``.`` still pass.
+NAME_PATH: Final[re.Pattern[str]] = re.compile(r"/?[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?")
+WITHHELD_NAME: Final[str] = "<withheld name>"
+
+
+def shown_name(value: object) -> str:
+    """*value* when it is a name in :data:`NAME_PATH`'s form, else :data:`WITHHELD_NAME`."""
+    if isinstance(value, str) and NAME_PATH.fullmatch(value):
+        return value
+    return WITHHELD_NAME
+
+
 UNNAMED_FIELD: Final[str] = "<unnamed field>"
 UNNAMED_FILE: Final[str] = "<unnamed file>"
 

@@ -343,9 +343,16 @@ this server can be matched with theirs.
 
   A value of the right form is returned even if it spells something else: a host name is id-shaped,
   and so are words joined by `-` or `_`. Treat every returned value as data from the capsule.
-- **Returned as recorded.** Capsule and bundle names, evidence file names and the names in
-  `torn_streams` and `not_covered_by_seal` are file names, not checked for form. They are still
-  redacted and bounded as below.
+- **Names the author chose.** Evidence file names, the names in `torn_streams`,
+  `not_covered_by_seal` and `unsigned_members`, and the signed `run_ids` of a bundle are chosen by
+  whoever made the capsule or bundle. A file name is returned only in the form of a path of letters,
+  digits and `. _ + -` (no spaces), and a run id only when id-shaped; otherwise
+  `[value withheld: not in the field's form]` stands at its place in the list, so counts and
+  positions do not change. The `errors` of `verify_bundle` and `verify_capsule` and the
+  `seal_notes` repeat such a value only on the same terms (`<withheld name>`, `<unnamed file>`).
+  A file whose name has a space or a non-ASCII letter is therefore withheld too: run `nova verify`
+  or `nova diff` to read it. Capsule and bundle names are returned as recorded, because you pass
+  them back as arguments. All of these are still redacted and bounded as below.
 - **Redacted and bounded.** Every returned string goes through the same secret-redaction rules as
   capsule capture (`[REDACTED:<rule>]`), has the scope directories' absolute paths replaced by
   `<scope N>`, and only then is cut at 512 characters, so a cut never leaves the first part of a
