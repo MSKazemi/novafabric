@@ -1,0 +1,107 @@
+"""``POST /v0/assets`` parses and registers its spec off the event loop, one at a time.
+
+PyYAML takes seconds for each MiB and writing a large spec to the registry takes seconds
+more, so either of them on the loop stops every other request of the server.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from novafabric.registry import service  # noqa: E402
+from novafabric.server.app import create_app  # noqa: E402
+from novafabric.server.config import ServerConfig  # noqa: E402
+from novafabric.spec import validator  # noqa: E402
+
+
+def _spec(name: str) -> str:
+    return (
+        'novafabric_spec_version: "1"\nasset_type: prompt\n'
+        f'name: {name}\nversion: "1.0.0"\nstatus: development\n'
+        'spec:\n  template: "Analyze this input."\n'
+    )
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    config = ServerConfig(db_path=str(tmp_path / "server.db"), insecure_no_auth=True)
+    with TestClient(create_app(config)) as c:
+        yield c
+
+
+def _register(client: TestClient, name: str) -> Any:
+    return client.post("/v0/assets", json={"spec_yaml": _spec(name)})
+
+
+@pytest.mark.parametrize(
+    ("module", "function"),
+    [(validator, "validate_spec"), (service, "register_asset")],
+    ids=["parse", "register"],
+)
+def test_the_slow_work_is_off_the_event_loop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, module: Any, function: str
+) -> None:
+    real: Callable[..., Any] = getattr(module, function)
+    on_the_loop: list[bool] = []
+
+    def watched(*args: Any, **kwargs: Any) -> Any:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_the_loop.append(False)
+        else:
+            on_the_loop.append(True)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, function, watched)
+
+    answer = _register(client, "one-prompt")
+
+    assert answer.status_code == 201, answer.text
+    assert on_the_loop == [False]
+
+
+def test_one_spec_is_parsed_at_a_time(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each parse of a large spec holds much memory, so they must not add up.
+    real = validator.validate_spec
+    lock = threading.Lock()
+    now = [0]
+    most = [0]
+
+    def slow(path: Path) -> Any:
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.2)
+        with lock:
+            now[0] -= 1
+        return real(path)
+
+    monkeypatch.setattr(validator, "validate_spec", slow)
+
+    with ThreadPoolExecutor(3) as pool:
+        answers = list(pool.map(lambda n: _register(client, f"prompt-{n}"), range(3)))
+
+    assert [a.status_code for a in answers] == [201, 201, 201]
+    assert most == [1]
+
+
+def test_a_refused_spec_is_still_answered_with_why(client: TestClient) -> None:
+    answer = client.post("/v0/assets", json={"spec_yaml": "asset_type: [unclosed"})
+
+    assert answer.status_code == 422, answer.text
+    assert "spec validation failed: YAML parse error" in answer.text

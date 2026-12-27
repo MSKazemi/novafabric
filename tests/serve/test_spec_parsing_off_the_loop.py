@@ -1,7 +1,7 @@
-"""The spec routes parse their YAML off the event loop, and one spec at a time.
+"""The routes that take YAML parse it off the event loop, and one document at a time.
 
-PyYAML takes seconds for each MiB, so a large spec parsed on the loop stops every other
-request of the server.
+PyYAML takes seconds for each MiB, and writing a large spec to the registry takes seconds
+more, so either of them on the loop stops every other request of the server.
 """
 
 from __future__ import annotations
@@ -20,7 +20,9 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.registry import service  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.serve.routers import query_panel  # noqa: E402
 from novafabric.spec import validator  # noqa: E402
 
 TOKEN = "spec-parsing-token-0123456789abcdef"
@@ -106,6 +108,57 @@ def test_one_spec_is_parsed_at_a_time(
 
     assert [a.json()["valid"] for a in answers] == [True, True, True]
     assert most == [1]
+
+
+def _on_the_loop(monkeypatch: pytest.MonkeyPatch, module: Any, function: str) -> list[bool]:
+    """Where each call of *function* ran: ``True`` when it held the event loop."""
+    real = getattr(module, function)
+    seen: list[bool] = []
+
+    def watched(*args: Any, **kwargs: Any) -> Any:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            seen.append(False)
+        else:
+            seen.append(True)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, function, watched)
+    return seen
+
+
+@pytest.mark.parametrize("route", ["register", "register-from-yaml"])
+def test_the_spec_is_registered_off_the_event_loop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    seen = _on_the_loop(monkeypatch, service, "register_asset")
+
+    answer = _post(client, route, "one-prompt")
+
+    assert answer.json()["ok"] is True, answer.text
+    assert seen == [False]
+
+
+@pytest.mark.parametrize(
+    "q", ["select: [count()]", '{"select": ["count()"]}'], ids=["yaml", "json"]
+)
+def test_the_query_document_is_parsed_off_the_event_loop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, q: str
+) -> None:
+    seen = _on_the_loop(monkeypatch, query_panel, "_parse_query_document")
+
+    answer = client.post("/api/query", headers=HEADERS, json={"q": q})
+
+    assert answer.status_code == 200, answer.text
+    assert seen == [False]
+
+
+def test_a_refused_query_document_is_still_answered_with_why(client: TestClient) -> None:
+    answer = client.post("/api/query", headers=HEADERS, json={"q": "select: [unclosed"})
+
+    assert answer.status_code == 422, answer.text
+    assert "not valid JSON/YAML" in answer.text
 
 
 def test_an_over_long_role_subject_is_refused(client: TestClient) -> None:
