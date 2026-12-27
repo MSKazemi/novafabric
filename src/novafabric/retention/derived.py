@@ -33,7 +33,6 @@ import contextlib
 import logging
 import os
 import re
-import shlex
 import shutil
 import sqlite3
 import time
@@ -48,6 +47,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._command_line import nova_command
 from novafabric._paths import (
     default_replays_dir,
     evidence_dir,
@@ -1121,8 +1121,8 @@ def scrub_advice(failure: str) -> str:
     """What clears the database of *failure*, one of :func:`scrub`'s messages."""
     path = Path(failure.partition(": ")[0])
     known = (registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path())
-    named = "" if path in known else f" --db-path {shlex.quote(str(path))}"
-    return f"run `nova search --reindex --all{named}`"
+    named = None if path in known else ("--db-path", path)
+    return f"run `{nova_command('nova search', options=['--reindex', '--all', named])}`"
 
 
 def scrub_note() -> bytes | None:
