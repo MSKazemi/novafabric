@@ -4859,7 +4859,8 @@ changed a file (the proof records the last run only), when the redacted value wa
 Commands that rewrite a listed file take turns, by a lock on the capsule directory. Where it cannot be
 locked (Windows, some network filesystems), or another holds it for over 10 seconds, the command goes
 on unlocked: do not run two such writers on one capsule at once there, or a file can be left that no
-entry matches.
+entry matches. It is the lock a score submission or import holds on the capsule, so such a command
+waits, up to the same 10 seconds, while another one is adding scores.
 
 **Sealed capsules.** The seal holds one SHA-256 per evidence file, so a capsule with a `.seal/`
 directory is refused (exit `2`) and nothing is changed. `POST /api/runs/{run_id}/redact` answers

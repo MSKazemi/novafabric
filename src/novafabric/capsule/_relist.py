@@ -30,6 +30,7 @@ from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._capsule_manifest import parse_manifest_bytes
 from novafabric._oneline import visible
 
+from ._dir_lock import directory_key, held_directories
 from ._manifest_write import (
     MANIFEST_NAME,
     ManifestWriteError,
@@ -59,9 +60,10 @@ def relist_lock(capsule_dir: Path) -> Iterator[None]:
 
     Without it, one writer checks a file between another's append and its new entry,
     and neither lists the file that results. The lock is on the capsule directory, so
-    no file is added to it. Not re-entrant. Where the directory cannot be locked
-    (Windows, some filesystems), or another holds it past the wait, the block runs
-    unlocked.
+    no file is added to it. It is the same lock as
+    :func:`~novafabric.eval.score_store.score_turn`, and a thread that has either takes
+    this one without waiting. Where the directory cannot be locked (Windows, some
+    filesystems), or another holds it past the wait, the block runs unlocked.
     """
     try:
         import fcntl  # noqa: PLC0415 - not on Windows
@@ -71,10 +73,16 @@ def relist_lock(capsule_dir: Path) -> Iterator[None]:
         yield
         return
     try:
+        key = directory_key(fd)
+        held = held_directories()
+        if key in held:  # flock on a second descriptor would wait for this thread
+            yield
+            return
         deadline = time.monotonic() + _LOCK_WAIT_S
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.add(key)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
@@ -87,7 +95,10 @@ def relist_lock(capsule_dir: Path) -> Iterator[None]:
                 time.sleep(0.01)
             except OSError:  # no directory locks on this filesystem
                 break
-        yield
+        try:
+            yield
+        finally:
+            held.discard(key)  # not there on entry, so only what was added here
     finally:
         os.close(fd)
 

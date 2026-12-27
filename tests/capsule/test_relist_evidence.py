@@ -21,8 +21,10 @@ from novafabric.capsule._relist import (
     MAX_SHOWN_SKIPS,
     RelistError,
     explained_by_redaction,
+    listed_digests,
     matching_entries,
     relist,
+    relist_lock,
     shown_skips,
     stale_entries,
 )
@@ -30,6 +32,8 @@ from novafabric.capsule_migration._converter import CapsuleMigrator
 from novafabric.capture.finalize import evidence_digests
 from novafabric.capture.secrets import recompute_chain_hash
 from novafabric.cli.main import app
+from novafabric.eval.score_store import ScoreTurnBusyError, score_turn
+from novafabric.eval.scores import Score, ScoreSource, ScoreValueType, append_score
 from novafabric.evidence.c2pa_exporter import C2PAManifestExporter, ListedEvidenceError
 from novafabric.registry.service import record_asset_consumption
 
@@ -330,3 +334,76 @@ def test_writers_of_one_listed_file_take_turns(tmp_path: Path) -> None:
             writer.join()
 
         assert stale_entries(capsule) == ()
+
+
+def _score() -> Score:
+    return Score(
+        subject="sha256:" + "a" * 64,
+        name="quality",
+        value=1.0,
+        value_type=ScoreValueType.NUMERIC,
+        source=ScoreSource.CODE,
+        evaluator_id="ev",
+        eval_card_digest="sha256:" + "c" * 64,
+    )
+
+
+def _scored_capsule(tmp_path: Path) -> Path:
+    capsule = _capsule(tmp_path)
+    (capsule / "scores.jsonl").write_text("")
+    _list_again(capsule)
+    assert "scores.jsonl" in listed_digests(capsule)
+    return capsule
+
+
+@pytest.mark.parametrize("outer", [score_turn, relist_lock], ids=["turn", "relist"])
+def test_an_append_under_a_lock_does_not_wait_for_itself(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outer: Any,
+) -> None:
+    """The score turn and the relist lock are one lock on the capsule directory."""
+    pytest.importorskip("fcntl")
+    monkeypatch.setattr("novafabric.capsule._relist._LOCK_WAIT_S", 0.2)
+    capsule = _scored_capsule(tmp_path)
+
+    with outer(capsule):
+        append_score(capsule / "scores.jsonl", _score())
+        append_score(capsule / "scores.jsonl", _score())
+
+    assert "lists it again" in caplog.text  # the log is captured
+    assert "writing unlocked" not in caplog.text
+    assert stale_entries(capsule) == ()
+    assert len((capsule / "scores.jsonl").read_text().splitlines()) == 2
+
+
+def test_the_capsule_lock_is_re_entered_by_its_own_thread_only(tmp_path: Path) -> None:
+    pytest.importorskip("fcntl")
+    capsule = _scored_capsule(tmp_path)
+
+    def other_thread_gets_a_turn() -> bool:
+        got: list[bool] = []
+
+        def take() -> None:
+            try:
+                with score_turn(capsule, wait_s=0.1):
+                    got.append(True)
+            except ScoreTurnBusyError:
+                got.append(False)
+
+        writer = threading.Thread(target=take)
+        writer.start()
+        writer.join()
+        return got == [True]
+
+    with relist_lock(capsule):
+        with score_turn(capsule, wait_s=0.1):
+            assert not other_thread_gets_a_turn()
+        # Leaving the inner one does not give up the outer one.
+        assert not other_thread_gets_a_turn()
+    assert other_thread_gets_a_turn()
+
+    with pytest.raises(RuntimeError), score_turn(capsule), relist_lock(capsule):
+        raise RuntimeError("a write failed")
+    assert other_thread_gets_a_turn()
