@@ -1197,7 +1197,8 @@ with `nova lineage emit-openlineage <capsule>`, which exits `1` on a missed dead
 The deadline does not bound:
 
 - resolving the host name, where the timeouts of the system resolver apply;
-- connecting, when the name resolves to several addresses: each gets up to the deadline.
+- connecting, when the name resolves to several addresses: each gets up to the deadline;
+- a TLS handshake: only the socket timeout ends it, after at most another deadline.
 
 This enables integration with data-catalog tools such as Marquez, Atlan, and
 OpenMetadata — so NovaFabric's run-level provenance can join the broader

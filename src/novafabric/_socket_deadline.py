@@ -3,7 +3,8 @@
 What a deadline built here does not bound: resolving the host name (the OS
 resolver's own timeouts apply), and a connect still in progress, which only the
 caller's socket ``timeout`` ends, once per address the name resolves to. A socket
-that connects after the deadline is cut off at once.
+that connects after the deadline is cut off at once. A TLS handshake is ended by
+the socket ``timeout`` only too.
 """
 
 from __future__ import annotations
