@@ -1101,9 +1101,9 @@ def _policy_refusal(denied: PolicyDeniedError) -> str:
         f"(decision_id={denied.decision_id})\n"
         'nova replay asks the policy about subject.user "cli" with no roles, and no option '
         "supplies one. Replay without --allow-mutating, --allow-external-side-effects and "
-        "--allow-unknown-mutation, or set NOVAFABRIC_POLICY_BUNDLE_PATH to a copy of the "
-        "built-in bundle whose novafabric.defaults.replay_mutating policy allows this "
-        "(needs opa)."
+        "--allow-unknown-mutation, or use a policy bundle (NOVAFABRIC_POLICY_BUNDLE_PATH: "
+        "a copy of the built-in one) whose novafabric.defaults.replay_mutating policy "
+        "allows this; a bundle needs opa on PATH."
     )
 
 

@@ -13574,8 +13574,9 @@ for its action:
 | `budget_gate.rego` | no command, and no action is mapped to it |
 
 So an expired dataset licence, a detected regression or a cost ceiling does **not** block
-`nova promote` or any other command today. An `evaluate()` call with action
-`regression_gate` or `budget_gate` is refused with `no policy registered for action`. To use
+`nova promote` or any other command today. `OpaEngine.evaluate()` refuses the action
+`regression_gate` or `budget_gate` with `no policy registered for action`; without `opa`, the
+engine `get_policy_engine()` returns allows it, so do not gate on that call. To use
 either, evaluate the file yourself: with `opa eval`, or by passing its source as
 `policy_source` to `OpaEngine.evaluate()`, and act on the answer in your own pipeline.
 

@@ -1592,7 +1592,7 @@ MCP call live.
 The safety-ladder flags classify the capsule's recorded tool calls for the
 `--dry-run` report, and any write-permitting rung (`--allow-mutating`,
 `--allow-external-side-effects` or `--allow-unknown-mutation`) adds an audited
-`replay_mutating` policy gate before the replay starts; a deny refuses the replay. With `opa` installed the built-in policy always denies, because `nova replay` sends no role: see [the policy gate](cli-reference.md#policy-and-governance-v08). Inside the replayed process they gate only the intercepted tool
+`replay_mutating` policy gate before the replay starts; a deny refuses the replay. With `opa` installed the built-in policy always denies, because `nova replay` sends no role: see [the policy gate](cli-reference.md#nova-replay-capsule). Inside the replayed process they gate only the intercepted tool
 surfaces (MCP, `record.tool` and, experimental, Google ADK tools through the tool
 plugin, and OpenAI Agents and LangChain tools through their `wrap_tools`) — an unmatched call under `--permissive`, and a `replay.yaml`
 `allow: true` override — and never stop a tool replay does not intercept:
