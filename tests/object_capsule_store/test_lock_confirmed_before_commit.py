@@ -315,6 +315,128 @@ def test_azure_confirms_only_a_locked_long_enough_policy(
     assert AzureWormAdapter("c", client=client).confirm_lock("k", _DAYS) is confirmed
 
 
+# ---------------------------------------------------------------------------
+# Azure: retention enforced by a container-level policy
+# ---------------------------------------------------------------------------
+
+
+class _AzureContainer:
+    """An in-memory ``ContainerClient``. Every blob shows the policy set on the fake."""
+
+    def __init__(
+        self, mode: str | None = None, days: int | None = None, error: Exception | None = None
+    ) -> None:
+        self.blobs: dict[str, bytes] = {}
+        self.mode = mode
+        self.days = days
+        self.error = error
+
+    def props(self) -> SimpleNamespace:
+        if self.error is not None:
+            raise self.error
+        expiry = None if self.days is None else _now() + timedelta(days=self.days)
+        return SimpleNamespace(
+            creation_time=_now(),
+            immutability_policy=SimpleNamespace(policy_mode=self.mode, expiry_time=expiry),
+        )
+
+    def get_blob_client(self, key: str) -> SimpleNamespace:
+        def upload_blob(data: bytes, **kwargs: Any) -> dict[str, Any]:
+            if key in self.blobs and not kwargs.get("overwrite", False):
+                raise RuntimeError("ErrorCode:BlobAlreadyExists")
+            self.blobs[key] = data
+            return {"version_id": "v1"}
+
+        return SimpleNamespace(
+            upload_blob=upload_blob,
+            get_blob_properties=self.props,
+            exists=lambda: key in self.blobs,
+            download_blob=lambda: SimpleNamespace(readall=lambda: self.blobs[key]),
+        )
+
+    def list_blobs(self, name_starts_with: str) -> list[SimpleNamespace]:
+        return [SimpleNamespace(name=k) for k in self.blobs if k.startswith(name_starts_with)]
+
+
+def _azure(container: _AzureContainer, flag: bool) -> AzureWormAdapter:
+    return AzureWormAdapter("c", client=container, container_policy_retention=flag)
+
+
+def test_azure_container_policy_is_refused_by_default_and_names_the_flag(
+    mem_wal: LocalWal,
+) -> None:
+    pytest.importorskip("azure.storage.blob")
+    store = _store(_azure(_AzureContainer(), flag=False), _Signer(), mem_wal)
+
+    for _attempt in range(2):
+        with pytest.raises(WormPolicyViolation, match="container_policy_retention=True"):
+            store.put_capsule("acme", "run-1", _CONTENT)
+
+    assert store.list_capsules("acme", "run-1") == []
+
+
+def test_azure_container_policy_opt_in_commits_and_says_not_verified(
+    mem_wal: LocalWal, caplog: pytest.LogCaptureFixture
+) -> None:
+    pytest.importorskip("azure.storage.blob")
+    adapter = _azure(_AzureContainer(), flag=True)
+    store = _store(adapter, _Signer(), mem_wal)
+
+    with caplog.at_level("WARNING"):
+        first = store.put_capsule("acme", "run-1", _CONTENT)
+        reused = store.put_capsule("acme", "run-2", _CONTENT)
+    result = adapter.put_object("other", b"x", compute_sha256(b"x"), _DAYS)
+
+    assert first.status is ReceiptStatus.OK
+    assert reused.status is ReceiptStatus.OK
+    assert result.lock_verified is False
+    assert result.accepted_unverified is True
+    assert result.locked_until_ms is None
+    assert adapter.confirm_lock(_KEY, _DAYS) is None
+    assert f"the lock of {_KEY} was NOT verified per object" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("mode", "days"),
+    [
+        ("Locked", 1),
+        ("Locked", -1),
+        ("Unlocked", _DAYS + 1),
+        ("Mutable", _DAYS + 1),
+        ("Locked", None),
+    ],
+    ids=["short", "expired", "unlocked", "mutable-with-expiry", "no-expiry"],
+)
+def test_azure_opt_in_still_refuses_a_bad_blob_policy(mode: str, days: int | None) -> None:
+    pytest.importorskip("azure.storage.blob")
+    adapter = _azure(_AzureContainer(mode, days), flag=True)
+
+    result = adapter.put_object("k", b"x", compute_sha256(b"x"), _DAYS)
+
+    assert result.lock_verified is False
+    assert result.accepted_unverified is False
+    assert adapter.confirm_lock("k", _DAYS) is False
+
+
+@pytest.mark.parametrize("mode", [None, "Mutable"])
+def test_azure_opt_in_accepts_a_blob_with_no_lock_of_its_own(mode: str | None) -> None:
+    adapter = _azure(_AzureContainer(mode), flag=True)
+
+    assert adapter.confirm_lock("k", _DAYS) is None
+    assert _azure(_AzureContainer(mode), flag=False).confirm_lock("k", _DAYS) is False
+
+
+def test_azure_opt_in_still_refuses_a_failed_read() -> None:
+    pytest.importorskip("azure.storage.blob")
+    adapter = _azure(_AzureContainer(error=RuntimeError("denied")), flag=True)
+
+    result = adapter.put_object("k", b"x", compute_sha256(b"x"), _DAYS)
+
+    assert result.accepted_unverified is False
+    with pytest.raises(RuntimeError):
+        adapter.confirm_lock("k", _DAYS)
+
+
 @pytest.mark.parametrize("unlocked", [(), (_KEY,)], ids=["locked", "unlocked"])
 def test_wrapping_adapters_pass_the_question_on(unlocked: tuple[str, ...]) -> None:
     inner = _Locking(*unlocked)

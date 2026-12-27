@@ -42,7 +42,9 @@ Retention lock:
     could not confirm: a new upload reporting ``lock_verified=False``, or an
     existing data object or sibling for which ``WormAdapter.confirm_lock``
     answers ``False``.  Both raise ``WormPolicyViolation``.  An adapter that
-    does not report locks (``None``) is not affected.
+    does not report locks (``None``) is not affected.  An upload marked
+    ``accepted_unverified``, which an adapter does only when the operator
+    configured it to, is committed although its lock was not verified.
 
 OTel trace propagation:
     Propagates OpenTelemetry trace context from the upstream Event Envelope v1
@@ -271,7 +273,7 @@ class ObjectCapsuleStore:
         # Idempotent: skip if already uploaded (FR-08).
         # ----
         if not self._adapter.object_exists(data_key):
-            _require_verified_put(self._adapter.put_object(
+            self._require_verified_put(self._adapter.put_object(
                 key=data_key,
                 data=content_bytes,
                 sha256_hex=sha256,
@@ -341,7 +343,7 @@ class ObjectCapsuleStore:
             # digest-checked in step 2 of this call (or uploaded by it), so it
             # is not hashed a second time here.
             if not self._adapter.object_exists(data_key):
-                _require_verified_put(*self._adapter.apply_identical(
+                self._require_verified_put(*self._adapter.apply_identical(
                     key_a=data_key,
                     data_a=content_bytes,
                     sha256_a=sha256,
@@ -351,7 +353,7 @@ class ObjectCapsuleStore:
                     retention_days=self._retention_days,
                 ))
             else:
-                _require_verified_put(self._adapter.put_object(
+                self._require_verified_put(self._adapter.put_object(
                     key=novaseal_key,
                     data=novaseal_payload,
                     sha256_hex=novaseal_sha256,
@@ -398,11 +400,33 @@ class ObjectCapsuleStore:
         ``None`` from the adapter, which does not report locks, passes.
         """
         if self._adapter.confirm_lock(key, self._retention_days) is False:
-            raise WormPolicyViolation(
+            raise self._lock_refusal(
+                key,
                 f"{key} is already stored, but a retention lock lasting "
                 f"{self._retention_days} days from when it was stored could not be "
-                "confirmed; nothing was committed"
+                "confirmed",
             )
+
+    def _require_verified_put(self, *results: WormPutResult) -> None:
+        """Raise ``WormPolicyViolation`` for an upload whose lock could not be confirmed.
+
+        Some adapters raise for this themselves; one that reports
+        ``lock_verified=False`` instead must not be committed either, unless it marks
+        the object ``accepted_unverified``.
+        """
+        for result in results:
+            if result.lock_verified is False and not result.accepted_unverified:
+                raise self._lock_refusal(
+                    result.key,
+                    f"{result.key} was uploaded, but its retention lock could not be "
+                    "confirmed",
+                )
+
+    def _lock_refusal(self, key: str, reason: str) -> WormPolicyViolation:
+        hint = self._adapter.lock_refusal_hint(key)
+        return WormPolicyViolation(
+            f"{reason}; nothing was committed" + (f". {hint}" if hint else "")
+        )
 
     def _check_existing_sibling(self, key: str, capsule_sha256: str) -> None:
         """Raise ``CapsuleIntegrityError`` unless *key* holds a seal of this capsule.
@@ -709,7 +733,7 @@ class ObjectCapsuleStore:
             }, separators=(",", ":")).encode("utf-8")
             novaseal_sha256 = compute_sha256(novaseal_payload)
             if not sibling_exists:
-                _require_verified_put(self._adapter.put_object(
+                self._require_verified_put(self._adapter.put_object(
                     key=novaseal_key,
                     data=novaseal_payload,
                     sha256_hex=novaseal_sha256,
@@ -903,20 +927,6 @@ class ObjectCapsuleStore:
         """Age in seconds of the oldest capsule waiting for a signature, or None."""
         uploaded_at = self._wal.oldest_pending_uploaded_at()
         return None if uploaded_at is None else age_seconds(uploaded_at)
-
-
-def _require_verified_put(*results: WormPutResult) -> None:
-    """Raise ``WormPolicyViolation`` for an upload whose lock the adapter could not confirm.
-
-    Some adapters raise for this themselves; one that reports ``lock_verified=False``
-    instead must not be committed either.
-    """
-    for result in results:
-        if result.lock_verified is False:
-            raise WormPolicyViolation(
-                f"{result.key} was uploaded, but its retention lock could not be "
-                "confirmed; nothing was committed"
-            )
 
 
 def _leaf_from_record(record: dict[str, str]) -> NovaSealLeaf:

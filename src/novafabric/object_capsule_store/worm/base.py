@@ -57,6 +57,10 @@ class WormPutResult:
     #: holds until ``locked_until_ms``. ``False``: it looked and could not confirm
     #: one. ``None``: this adapter does not report it.
     lock_verified: bool | None = None
+    #: Additive. ``True``: the operator configured the adapter to accept this object
+    #: without a lock on the object itself. Nothing was verified for it, so
+    #: ``lock_verified`` stays ``False``, but the store may commit it.
+    accepted_unverified: bool = False
 
 
 class WormAdapter(ABC):
@@ -210,13 +214,21 @@ class WormAdapter(ABC):
         Returns ``True``: the backend shows a lock that is in force and lasts at least
         *retention_days* from when it recorded the object (:func:`lock_covers`).
         ``False``: it looked and could not confirm one, and nothing is committed.
-        ``None`` (this default): the adapter does not report locks, and the object is
-        reused without one. A read that fails raises; it is never an answer.
+        ``None`` (this default): there is no per-object answer, because the adapter
+        does not report locks or was configured to accept this object without one, and
+        the object is reused. A read that fails raises; it is never an answer.
 
         An adapter that locks objects must override this, and one that wraps another
         adapter must pass the call on.
         """
         return None
+
+    def lock_refusal_hint(self, key: str) -> str:
+        """A sentence that names a way out when *key* is refused for its lock, or ``""``.
+
+        The store adds it to the error. One that wraps another adapter passes it on.
+        """
+        return ""
 
 
 # ---------------------------------------------------------------------------

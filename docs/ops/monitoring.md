@@ -478,7 +478,10 @@ go away by themselves, such as access denied to one object, or a damaged wrapped
 key under Azure Key Vault or GCP KMS. `put_capsule()` raises
 `CapsuleIntegrityError` when what is already at the key is not the capsule or its
 seal, and `WormPolicyViolation` when the retention lock of either cannot be
-confirmed. A drain leaves a row with an unconfirmed lock pending, uncounted.
+confirmed. A drain leaves a row with an unconfirmed lock pending, uncounted. On
+Azure Blob with only a container-level immutability policy, set
+`container_policy_retention=True` on the adapter
+([developer guide](../developer-guide.md)); pending rows then drain.
 
 The NovaSeal leaf of a row is saved in the WAL before anything is committed, and
 used again, so a failing upload or commit does not sign the row again. With a

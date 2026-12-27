@@ -2268,10 +2268,26 @@ Nothing is committed when a retention lock cannot be confirmed: an upload that r
 `lock_verified=False`, or an object already stored for which `WormAdapter.confirm_lock` answers
 `False`, raises `WormPolicyViolation`. The S3 family, GCS and Azure adapters confirm a lock that is
 in force and lasts for `retention_days` from when the object was stored (within an hour), so bytes
-whose lock has expired, or is shorter than the retention now configured, are refused. An Azure
-container-level immutability policy does not show on a blob and is refused too. The default
+whose lock has expired, or is shorter than the retention now configured, are refused. The default
 `confirm_lock` returns `None` (the adapter reports no locks) and the object is reused without one; a
 custom adapter that locks objects must override it, and one that wraps another must pass it on.
+
+**Azure with a container-level policy.** Such a policy does not show on a blob, so it is refused by
+default. If your container has a locked time-based immutability policy that enforces retention, you
+must say so:
+
+```python
+adapter = make_adapter(
+    "azure_blob", container_name=name, connection_string=conn,
+    container_policy_retention=True,
+)
+```
+
+A blob that shows no policy of its own is then accepted, but **nothing is verified for it**: the
+container's policy is not read, so a missing, unlocked, short or expired container policy is not
+detected. Put results keep `lock_verified=False` (with `accepted_unverified=True`) and each such
+object is logged as not verified. A failed read, and a blob policy that is not `Locked` or ends too
+soon, are still refused.
 
 Install with `pip install novafabric[ocs-compress]`.
 

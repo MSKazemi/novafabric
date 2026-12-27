@@ -204,6 +204,9 @@ class JurisdictionRoutingAdapter(WormAdapter):
     def confirm_lock(self, key: str, retention_days: int) -> bool | None:
         return self._backend_for_key(key).confirm_lock(key, retention_days)
 
+    def lock_refusal_hint(self, key: str) -> str:
+        return self._backend_for_key(key).lock_refusal_hint(key)
+
     def delete_object(self, key: str) -> None:
         self._backend_for_key(key).delete_object(key)
 

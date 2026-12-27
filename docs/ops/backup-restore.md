@@ -219,7 +219,9 @@ server's container). The set records the `pg_dump` version used at backup time.
 Capsule objects live in a content-addressed WORM store. Durability comes from
 the bucket, not from copies: enable **versioning + Object Lock** (S3),
 immutability policies (Azure/GCS), and cross-region replication per your DR
-tier. Two properties matter for restore:
+tier. (On Azure, the object capsule store's adapter accepts a container-level
+policy only with `container_policy_retention=True`.) Two properties matter for
+restore:
 
 - The store is **rebuildable**: the manifest chain lets NovaFabric re-index
   objects after a metadata-DB restore (`nova rebuild-metadata-db` /

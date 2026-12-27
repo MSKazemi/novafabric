@@ -395,3 +395,6 @@ class EncryptingAdapter(WormAdapter):
 
     def confirm_lock(self, key: str, retention_days: int) -> bool | None:
         return self._inner.confirm_lock(key, retention_days)
+
+    def lock_refusal_hint(self, key: str) -> str:
+        return self._inner.lock_refusal_hint(key)

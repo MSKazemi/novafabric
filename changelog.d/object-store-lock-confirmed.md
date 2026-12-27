@@ -12,7 +12,12 @@ section: Fixed
   `WormAdapter.confirm_lock`) behave as before; a custom adapter that locks objects must override
   it, and one that wraps another adapter must pass the call on.
 
-  Before you upgrade: on Azure Blob, a container-level immutability policy does not show on a blob,
-  so such a setup now refuses every `put_capsule`; the blob itself must show a `Locked` policy.
+  **Before you upgrade, if you use Azure Blob with a container-level immutability policy:** that
+  policy does not show on a blob, so you must now pass `container_policy_retention=True` to
+  `AzureWormAdapter` (or `make_adapter("azure_blob", …)`), or every `put_capsule` is refused. With
+  the flag a blob that shows no policy of its own is accepted without per-object verification: the
+  container's policy is not read, results keep `lock_verified: false` (with the new
+  `WormPutResult.accepted_unverified`) and each object is logged as not verified. A failed read, or
+  a blob policy that is not `Locked` or ends too soon, is still refused.
   Storing the same bytes again is refused when the stored object's lock has expired, or is shorter
   than the retention now configured.
