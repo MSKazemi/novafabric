@@ -27,6 +27,11 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
+from novafabric.capture.hooks._sdk_streams import REFUSAL_EXT
+from novafabric.capture.hooks._tool_call_refs import (
+    OTHER_TOOL_CALLS_EXT,
+    TOOL_CALLS_DROPPED_EXT,
+)
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
 from novafabric.diff._assets import compare_assets, compare_skill_files
@@ -48,6 +53,7 @@ from novafabric.diff._withheld import (
     NOT_COMPARABLE_OTHER_KEY,
     NOT_COMPARABLE_UNAVAILABLE,
     NOT_RECORDED,
+    TOOL_CALLS_NOT_RECORDED,
     error_not_compared,
     error_note,
     stream_not_compared,
@@ -746,6 +752,41 @@ def compare_content_digests(
     return usable_a != usable_b, None
 
 
+def _asked_for_unrecorded_calls(record: dict[str, Any]) -> bool:
+    """A choice that stopped to call a tool and holds no ``Message.tool_calls``."""
+    choices = record.get("gen_ai.response.choices")
+    return any(
+        isinstance(choice, dict)
+        and choice.get("finish_reason") == "tool_calls"
+        and isinstance(message := choice.get("message"), dict)
+        and not message.get("tool_calls")
+        for choice in (choices if isinstance(choices, list) else [])
+    )
+
+
+def _compare_beside_choices(a: dict[str, Any], b: dict[str, Any]) -> tuple[bool, bool]:
+    """``(changed, not_recorded)`` for what a reply holds outside its choices.
+
+    Refusal texts, and the custom and legacy function calls. ``not_recorded``: a call
+    was dropped, or one side asked for a call that only the other side recorded (a
+    capsule written before such calls were kept), so equality cannot be established.
+    """
+    dropped = bool(_extension(a, TOOL_CALLS_DROPPED_EXT) or _extension(b, TOOL_CALLS_DROPPED_EXT))
+    if _withholds_content(a) or _withholds_content(b):
+        return False, dropped  # compared by keyed digest only
+    changed = values_differ(_extension(a, REFUSAL_EXT), _extension(b, REFUSAL_EXT))
+    calls_a, calls_b = _extension(a, OTHER_TOOL_CALLS_EXT), _extension(b, OTHER_TOOL_CALLS_EXT)
+    if values_differ(calls_a, calls_b):
+        if any(
+            not calls and _asked_for_unrecorded_calls(record)
+            for record, calls in ((a, calls_a), (b, calls_b))
+        ):
+            dropped = True
+        else:
+            changed = True
+    return changed, dropped
+
+
 def _content_fields(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """Report fields for the content-digest comparison of one pair (empty when none)."""
     verdict = compare_content_digests(a, b)
@@ -958,6 +999,10 @@ class DiffEngine:
                 # OTLP ingest keeps keyed digests in place of withheld content:
                 # compared only under one key, else reported as not comparable.
                 content = _content_fields(a, b)
+                beside_changed, calls_not_recorded = _compare_beside_choices(a, b)
+                resp_changed = resp_changed or beside_changed
+                if calls_not_recorded:
+                    content.setdefault("content_not_comparable", TOOL_CALLS_NOT_RECORDED)
                 changed = (
                     req_changed
                     or resp_changed

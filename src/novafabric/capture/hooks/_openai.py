@@ -46,8 +46,12 @@ from novafabric.capture.hooks._sdk_streams import (
 )
 from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
+    note_other_tool_calls,
+    openai_custom_calls,
+    openai_legacy_function_call,
     openai_tool_call_refs_with_dropped,
     parse_tool_arguments,
+    responses_custom_calls,
 )
 from novafabric.capture.record_roles import sdk_call_scope, stamp_logical_record
 from novafabric.cost.usage_types import usage_from_openai, usage_from_openai_responses
@@ -449,6 +453,7 @@ class OpenAIHook:
         if status_detail is not None:
             extensions[RESPONSE_STATUS_EXT] = status_detail
         note_dropped_tool_calls(record, dropped)
+        note_other_tool_calls(record, [[0, call] for call in responses_custom_calls(response)])
         attach_stream_info(record, stream_info)
         note_not_streamed(record, kwargs)
         attach_stream_fragments(record, accumulator)
@@ -479,6 +484,7 @@ class OpenAIHook:
         finish_reasons: list[str | None] = []
         raw_finish_reasons: list[str] = []
         refusals: list[list[Any]] = []
+        other_calls: list[list[Any]] = []
         dropped = 0
         for c in getattr(response, "choices", []):
             msg = c.message
@@ -503,6 +509,10 @@ class OpenAIHook:
             refusal = getattr(msg, "refusal", None)
             if isinstance(refusal, str) and refusal:
                 refusals.append([c.index, refusal])
+            other_calls.extend(
+                [c.index, call]
+                for call in (*openai_custom_calls(msg), *openai_legacy_function_call(msg))
+            )
             choices.append(choice)
             finish_reasons.append(choice["finish_reason"])
             if raw_finish is not None:
@@ -540,6 +550,7 @@ class OpenAIHook:
         record.setdefault("extensions", {})[API_SURFACE_EXT] = OPENAI_CHAT_SURFACE
         if refusals:
             record["extensions"][REFUSAL_EXT] = refusals
+        note_other_tool_calls(record, other_calls)
         note_dropped_tool_calls(record, dropped)
         attach_stream_info(record, stream_info)
         note_not_streamed(record, kwargs)

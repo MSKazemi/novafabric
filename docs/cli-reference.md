@@ -2556,6 +2556,12 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   whose content was withheld is compared by its keyed digests instead.
 - A model-call pair whose `gen_ai.response.finish_reasons` differ (recorded on both sides) has
   `response_changed`.
+- A refusal text (`io.novafabric.refusal`), an OpenAI custom tool call and the legacy
+  `function_call` (both in `io.novafabric.other_tool_calls`, with name and input) are part of the
+  reply: a difference, or one side only, is `response_changed`.
+- A pair that dropped a tool call (`io.novafabric.tool_calls_dropped`), or where one side asked
+  for a call that only the other side recorded, has `content_not_comparable: "tool calls not
+  recorded"`. With nothing else different, `--assert-no-regressions` exits **`2`**.
 - A boolean is never equal to a number (`false` is not `0`) in arguments, results, messages,
   parameters and asset spec fields. `1` and `1.0` stay equal.
 - When a capture did not finish (`metadata.capture_incomplete`, or record streams with no

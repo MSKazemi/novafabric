@@ -193,7 +193,7 @@ class OpenAIChatStreamAccumulator:
             state = self._choices.setdefault(
                 index,
                 {"role": "assistant", "content": [], "refusal": [], "tool_calls": {},
-                 "finish_reason": None},
+                 "function_call": {"name": "", "arguments": []}, "finish_reason": None},
             )
             delta = _get(choice, "delta")
             if _get(delta, "role"):
@@ -225,6 +225,16 @@ class OpenAIChatStreamAccumulator:
                 if isinstance(_get(function, "arguments"), str):
                     slot["arguments"].append(_get(function, "arguments"))
                     strings.append((index, position, _get(function, "arguments")))
+                custom = _get(call, "custom")
+                if _get(custom, "name") and not slot.get("custom_name"):
+                    slot["custom_name"] = _get(custom, "name")
+                if isinstance(_get(custom, "input"), str):
+                    slot.setdefault("input", []).append(_get(custom, "input"))
+            legacy = _get(delta, "function_call")
+            if _get(legacy, "name") and not state["function_call"]["name"]:
+                state["function_call"]["name"] = _get(legacy, "name")
+            if isinstance(_get(legacy, "arguments"), str):
+                state["function_call"]["arguments"].append(_get(legacy, "arguments"))
             if _get(choice, "finish_reason"):
                 state["finish_reason"] = _get(choice, "finish_reason")
         self._fragments.add(strings)
@@ -245,6 +255,14 @@ class OpenAIChatStreamAccumulator:
             calls = [
                 types.SimpleNamespace(
                     id=slot["id"],
+                    type="custom",
+                    custom=types.SimpleNamespace(
+                        name=slot["custom_name"], input="".join(slot.get("input", []))
+                    ),
+                )
+                if slot.get("custom_name")
+                else types.SimpleNamespace(
+                    id=slot["id"],
                     type="function",
                     function=types.SimpleNamespace(
                         name=slot["name"], arguments="".join(slot["arguments"])
@@ -252,12 +270,16 @@ class OpenAIChatStreamAccumulator:
                 )
                 for _, slot in sorted(state["tool_calls"].items())
             ]
+            legacy = state["function_call"]
             choices.append(types.SimpleNamespace(
                 index=index,
                 message=types.SimpleNamespace(
                     role=state["role"],
                     content="".join(state["content"]) if state["content"] else None,
                     tool_calls=calls or None,
+                    function_call=types.SimpleNamespace(
+                        name=legacy["name"], arguments="".join(legacy["arguments"])
+                    ) if legacy["name"] else None,
                     refusal="".join(state["refusal"]) or None,
                 ),
                 finish_reason=state["finish_reason"],
@@ -410,6 +432,8 @@ class OpenAIResponsesStreamAccumulator:
         self._text: list[str] = []
         self._refusal: list[str] = []
         self._items: list[Any] = []
+        #: ``custom_tool_call`` items, apart: replay's fragments describe function calls.
+        self._custom_items: list[Any] = []
         self._item_indexes: list[int] = []
         self._text_indexes: set[int] = set()
         self._fragments = StreamFragments()
@@ -445,6 +469,8 @@ class OpenAIResponsesStreamAccumulator:
             if _get(item, "type") == "function_call":
                 self._items.append(item)
                 self._item_indexes.append(int(_get(event, "output_index") or 0))
+            elif _get(item, "type") == "custom_tool_call":
+                self._custom_items.append(item)
 
     def fragments_extension(self) -> dict[str, Any]:
         if self.final is not None:
@@ -476,6 +502,7 @@ class OpenAIResponsesStreamAccumulator:
         if parts:
             output.append(types.SimpleNamespace(type="message", role="assistant", content=parts))
         output.extend(self._items)
+        output.extend(self._custom_items)
         return types.SimpleNamespace(
             id=_get(self._seed, "id"),
             model=_get(self._seed, "model"),

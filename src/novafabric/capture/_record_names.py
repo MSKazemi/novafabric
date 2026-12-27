@@ -51,7 +51,7 @@ KNOWN_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "langchain_result_kind", "langchain_tool_call_id", "langchain_tool_class",
     "langchain_tool_seam", "logical_call_id", "mcp_digest_key_id", "mcp_input_key",
     "mcp_protocol_version", "mcp_tool_definition_digest", "mlflow", "model_identity",
-    "nested_records", "not_servable_reason",
+    "nested_records", "not_servable_reason", "other_tool_calls",
     "ollama.chunks", "ollama.final", "ollama.thinking", "openai_agents_call_id",
     "openai_agents_tool_class", "openai_agents_tool_seam", "provider_finish_reasons",
     "pydantic_ai_tool_call_id", "pydantic_ai_toolset_class", "ray",

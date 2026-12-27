@@ -321,7 +321,7 @@ def format_text(report: DiffReport) -> str:
 
     not_comparable = content_not_comparable_messages(report)
     if not_comparable:
-        lines.append("Content not compared (keyed digests):")
+        lines.append("Content not compared:")
         for message in not_comparable:
             lines.append(f"  ? {message}")
     if report.not_recorded:

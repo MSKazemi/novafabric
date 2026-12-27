@@ -554,6 +554,21 @@
           "type": "string",
           "description": "ADR-0304 (additive, optional). The SDK surface an SDK hook captured the call on: 'openai.chat.completions', 'openai.responses' or 'anthropic.messages'. Absent on records captured before ADR-0304, which mean Chat Completions (OpenAI) or Messages (Anthropic)."
         },
+        "io.novafabric.other_tool_calls": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "description": "Additive, optional. The calls of a reply that are not Message.tool_calls, as [choice index, {type, name, input | arguments}]: type 'custom' (an OpenAI custom tool call, free-text input) or 'function_call' (the legacy function_call, arguments as an object). Call ids are not kept. Replay does not serve them."
+        },
         "io.novafabric.stream_complete": {
           "type": "boolean",
           "description": "ADR-0304 (additive, optional). false: the record was folded from a stream that did not run to its end -- abandoned by the workload, or failed part-way (then the record also carries status 'error' and io.novafabric.sdk_error; an api-proxy record carries status 'error' and an UpstreamError error instead); it holds what was delivered. nova api-proxy also writes false for a relayed stream the client hung up on. Absent: the stream ran to its end, or the call was not streamed."

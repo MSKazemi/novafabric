@@ -119,7 +119,7 @@ def test_api_diff_says_records_are_missing(tmp_path: Path) -> None:
     response = client.get(
         "/api/diff",
         params={"run_a": "run-a", "run_b": "run-b"},
-        headers={"Authorization": f"Bearer {TOKEN}"},
+        headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"},
     )
 
     assert response.status_code == 200, response.text
