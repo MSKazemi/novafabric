@@ -153,7 +153,8 @@ def mcp_proxy_cmd(
             help=(
                 "HTTP mode: timeout in seconds for each upstream read, not the whole call "
                 f"(default: {DEFAULT_UPSTREAM_TIMEOUT_S:g}). "
-                "Connecting gives up after at most 5s per address."
+                "Connecting gives up after at most 5s per address; a message that "
+                "expects no reply waits at most 60s."
             ),
         ),
     ] = None,
