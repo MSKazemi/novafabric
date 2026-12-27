@@ -18,6 +18,9 @@ from novafabric._capsule_fs import iter_capsule_dirs, read_capsule_text_or_none
 from novafabric._lines import parse_jsonl_text, split_lines
 from novafabric.capture.record_roles import read_logical_model_calls
 
+#: Fewest calls of a tool before it is suggested, over everything that was scanned.
+_MIN_TOOL_CALLS = 2
+
 _SEMVER_RE = re.compile(
     r"^v?\d+\.\d+(\.\d+)?(-[a-zA-Z0-9.]+)?(\+[a-zA-Z0-9.]+)?$"
 )
@@ -101,10 +104,11 @@ class SuggestionEngine:
         self, capsule_dir: Path, db_path: Path | None = None
     ) -> list[RegistrationSuggestion]:
         """Return suggestions for one capsule, filtered against the registry."""
-        results: list[RegistrationSuggestion] = []
-        results.extend(self._analyze_models(capsule_dir))
-        results.extend(self._analyze_tools(capsule_dir))
-        results.extend(self._analyze_agent(capsule_dir))
+        results = self._observed(capsule_dir)
+        results = [
+            s for s in results
+            if s.asset_type != "tool" or s.call_count >= _MIN_TOOL_CALLS
+        ]
         if db_path is not None:
             results = [
                 s for s in results
@@ -132,7 +136,8 @@ class SuggestionEngine:
         for cdir in capsule_dirs:
             if refuse_damaged:
                 _refuse_damaged_model_calls(cdir)
-            for s in self.analyze(cdir, db_path=None):
+            # No per-capsule threshold: one call in each of many runs counts.
+            for s in self._observed(cdir):
                 # Two dated releases of one model share a name, not a version.
                 key = (s.asset_type, s.detected_name, s.detected_version)
                 if key in merged:
@@ -150,7 +155,10 @@ class SuggestionEngine:
                 else:
                     merged[key] = s
 
-        results = list(merged.values())
+        results = [
+            s for s in merged.values()
+            if s.asset_type != "tool" or s.call_count >= _MIN_TOOL_CALLS
+        ]
         if db_path is not None:
             results = [
                 s for s in results
@@ -159,6 +167,14 @@ class SuggestionEngine:
         return sorted(results, key=lambda s: (-s.confidence, -s.call_count))
 
     # ------------------------------------------------------------------ private
+
+    def _observed(self, capsule_dir: Path) -> list[RegistrationSuggestion]:
+        """Everything one capsule shows, before any threshold or registry filter."""
+        return [
+            *self._analyze_models(capsule_dir),
+            *self._analyze_tools(capsule_dir),
+            *self._analyze_agent(capsule_dir),
+        ]
 
     def _analyze_models(self, capsule_dir: Path) -> list[RegistrationSuggestion]:
         path = capsule_dir / "model-calls.jsonl"
@@ -209,8 +225,6 @@ class SuggestionEngine:
 
         out = []
         for tool_name, meta in info.items():
-            if meta["count"] < 2:
-                continue
             out.append(
                 RegistrationSuggestion(
                     asset_type="tool",

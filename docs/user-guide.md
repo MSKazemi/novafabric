@@ -2430,7 +2430,8 @@ nova suggest-register --auto --min-confidence 0.8 --skip-types agent
 nova suggest-register 01HXAY7M5JZ8R7K4P9DPBYK2WX
 ```
 
-**Confidence levels:** models = 100% (every observed call), tools = 80% (min 2 calls),
+**Confidence levels:** models = 100% (every observed call), tools = 80% (min 2 calls,
+added up over the scanned capsules),
 agents = 70%. Post-capture, a one-line hint is printed when unregistered assets are
 detected. Disable with `NOVAFABRIC_SUGGEST=0`.
 

@@ -8981,7 +8981,7 @@ capture first, then let NovaFabric propose what to register from observed eviden
 | `--skip-types` | Comma-separated asset types to skip (e.g. `prompt,agent`). |
 | `--runs-dir` | Base directory containing capsule runs. |
 
-**Confidence scoring:** models = 1.0 (every observed call), tools = 0.8 (min 2 calls), agents = 0.7.
+**Confidence scoring:** models = 1.0 (every observed call), tools = 0.8 (min 2 calls), agents = 0.7. The 2 calls are counted in the capsule you name, or added up over the 10 most recent capsules when you name none; `Calls` is that total.
 
 **Post-capture hint:** after every successful `nova capture`, a one-line hint is printed when
 unregistered assets are detected. Disable with `NOVAFABRIC_SUGGEST=0`.
