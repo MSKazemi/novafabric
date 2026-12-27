@@ -25,6 +25,18 @@ describe('developer guide: design tokens and state names', () => {
     );
   });
 
+  it('gives a reason for every other word a state keeps', () => {
+    const rows = [...states.matchAll(/^\| `([\w-]+)` \|([^|]*)\|([^|]*)\|$/gm)];
+    expect(rows).toHaveLength(11);
+    for (const [row, name = '', shownBy = '', other = ''] of rows) {
+      if (other.trim()) expect(other.trim(), row).toMatch(/^kept: /);
+      // A word the component shows in place of the name is an other word too.
+      for (const [, word = ''] of shownBy.matchAll(/\("([^"]+)"/g)) {
+        if (!word.toLowerCase().includes(name)) expect(other, row).toContain(`"${word}"`);
+      }
+    }
+  });
+
   it('names only component files that exist', () => {
     const files = [...states.matchAll(/`((?:ui|dashboard|capsule|diff)\/[\w./-]+\.tsx?)`/g)].map((m) => m[1]!);
     expect(files.length).toBeGreaterThan(0);

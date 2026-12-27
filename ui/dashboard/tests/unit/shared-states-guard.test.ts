@@ -20,7 +20,8 @@
  * other words, an error in a sentence of its own, a part notice in other words and on another flag, and a
  * "(partial)" added to a line of counts.
  *
- * It also guards the words that docs/developer-guide.md "State names" replaced by a fixed name. KEPT
+ * It also guards the words that docs/developer-guide.md "State names" replaced by a fixed name, in the
+ * components, in `src/lib` and in the reasons of the command coverage table (all put words on screen). KEPT
  * counts the places where one of them means something else, per file, with the reason.
  */
 import { parse } from '@babel/parser';
@@ -221,9 +222,14 @@ const REPLACED: Array<[word: string, pattern: RegExp, name: string]> = [
   ['truncated', /\b[Tt]runcated\b/g, 'partial'],
   ['inferred', /\b[Ii]nferred\b/g, 'derived'],
   ['n/a', /(?<![\w/])[Nn]\/[Aa](?![\w/])/g, 'unknown'],
+  // Also in the shared components, where the check for a view's own state does not look.
+  ['refresh failed', /\b[Rr]efresh\s+failed\b/g, 'stale'],
   // Only as a label of its own: "recorded" in a sentence says what a run holds.
-  ['recorded', /^\s*recorded\s*(?=$|\/)/g, 'captured'],
+  ['recorded', /^\s*[Rr]ecorded\s*(?=$|\/)/g, 'captured'],
 ];
+
+/** The attributes and keys whose text is a label of its own. */
+const LABEL_KEY = /^(label|word|source|shown|title)$/;
 
 /** A capture, an erasure or an index that did not finish is not a view that shows a part. */
 const UNFINISHED = 'something that did not finish, not a view that shows a part';
@@ -237,6 +243,8 @@ const KEPT: Record<string, { words: Record<string, number>; reason: string }> = 
   'dashboard/tabs/runs/ExplorerPanels.tsx': capture(1),
   'dashboard/tabs/runs/RunList.tsx': capture(1),
   'dashboard/trust/checks.ts': capture(1),
+  '../lib/runEvidence.ts': capture(1),
+  '../lib/assureVerdict.ts': { words: { incomplete: 1 }, reason: 'a value of the server report that is compared, not shown' },
   'dashboard/tabs/compliance/PiiErasePanel.tsx': { words: { incomplete: 2 }, reason: `an erasure: ${UNFINISHED}` },
   'ui/NotErasedNotice.tsx': { words: { incomplete: 2 }, reason: `an erasure: ${UNFINISHED}` },
   'dashboard/onboarding/OnboardingPanel.tsx': { words: { incomplete: 1 }, reason: `the runs index: ${UNFINISHED}` },
@@ -249,9 +257,34 @@ const KEPT: Record<string, { words: Record<string, number>; reason: string }> = 
 /** `cost-incomplete`, `capture_incomplete`: a test id, a key or a marker, not words on a screen. */
 const IDENTIFIER = /^[a-z0-9]+([-_.][a-z0-9]*)+$/i;
 
+/** The literals an expression can show, where it stands as a label. */
+function shownNodes(e: Node): Node[] {
+  switch (e.type) {
+    case 'StringLiteral': return [e];
+    case 'TemplateLiteral': return [(e.quasis as Node[])[0]!];
+    case 'JSXExpressionContainer': return shownNodes(node(e.expression));
+    case 'ConditionalExpression': return [...shownNodes(node(e.consequent)), ...shownNodes(node(e.alternate))];
+    case 'LogicalExpression': return shownNodes(node(e.right));
+    default: return [];
+  }
+}
+
+/** The literals under `n` that are a whole label: all an element says, or a `label`-like value. */
+function labelsIn(n: Node): Node[] {
+  if (n.type === 'JSXElement' || n.type === 'JSXFragment') {
+    // Beside other text it is a word of a sentence, not a label.
+    const [first, second] = (n.children as Node[]).filter((c) => !(c.type === 'JSXText' && (c.value as string).trim() === ''));
+    return first?.type === 'JSXExpressionContainer' && !second ? shownNodes(first) : [];
+  }
+  if (n.type !== 'JSXAttribute' && n.type !== 'ObjectProperty') return [];
+  const key = node(n.type === 'JSXAttribute' ? n.name : n.key);
+  return LABEL_KEY.test((key.name ?? key.value) as string) && isNode(n.value) ? shownNodes(n.value) : [];
+}
+
 function replacedWords(source: string): Record<string, string[]> {
   const ast = parse(source, { sourceType: 'module', plugins: ['typescript', 'jsx'] }) as unknown as Node;
   const found: Record<string, string[]> = {};
+  const labels = new Set<Node>();
   const read = (text: string, n: Node, label: boolean) => {
     if (IDENTIFIER.test(text)) return;
     for (const [word, pattern] of REPLACED) {
@@ -260,20 +293,29 @@ function replacedWords(source: string): Record<string, string[]> {
     }
   };
   const visit = (n: Node): void => {
+    labelsIn(n).forEach((l) => labels.add(l));
     if (n.type === 'JSXText') read(n.value as string, n, true);
-    else if (n.type === 'StringLiteral') read(n.value as string, n, false);
-    else if (n.type === 'TemplateElement') read((n.value as { cooked: string }).cooked, n, false);
-    else if (n.type === 'JSXAttribute' && node(n.name).name === 'source' && isNode(n.value)) {
-      const v = n.value as Node;
-      if (v.type === 'StringLiteral') read(v.value as string, v, true);
-    }
+    else if (n.type === 'StringLiteral') read(n.value as string, n, labels.has(n));
+    else if (n.type === 'TemplateElement') read((n.value as { cooked: string }).cooked, n, labels.has(n));
     childrenOf(n).forEach(visit);
   };
   visit(ast);
   return found;
 }
 
+/** The source to read: of the command coverage file, only the reasons, which the table shows. */
+function screenSource(file: string, text: string): string {
+  if (!file.endsWith('.json')) return text;
+  const reasons = Object.values(JSON.parse(text) as Record<string, { reason?: string }>).map((e) => e.reason ?? '');
+  return `export default ${JSON.stringify(reasons)};`;
+}
+
 describe('the guard finds a replaced state word', () => {
+  it('in a reason of the command coverage table, not in a note no screen shows', () => {
+    const source = screenSource('commandParity.json', '{"a":{"reason":"Unverified here.","limited":"n/a"}}');
+    expect(Object.keys(replacedWords(source))).toEqual(['unverified']);
+  });
+
   it.each([
     ['unverified', '<Badge>unverified</Badge>'],
     ['incomplete', "<p>{`Comparison incomplete: ${why}`}</p>"],
@@ -282,6 +324,10 @@ describe('the guard finds a replaced state word', () => {
     ['n/a', "<td>{v ?? 'N/A'}</td>"],
     ['recorded', '<strong>recorded / derived</strong>'],
     ['recorded', '<Field source="recorded" />'],
+    ['recorded', '<Badge label="Recorded" />'],
+    ['recorded', "<span>{fresh ? 'recorded' : 'derived'}</span>"],
+    ['recorded', "<Tags items={[{ word: 'recorded' }]} />"],
+    ['refresh failed', '<p>Refresh\n failed ({reason}).</p>'],
   ])('%s: %s', (word, jsx) => {
     expect(Object.keys(replacedWords(`export const V = () => ${jsx};`))).toEqual([word]);
   });
@@ -290,6 +336,7 @@ describe('the guard finds a replaced state word', () => {
     '<p data-testid="cost-incomplete">{capture_incomplete}</p>',
     '<p>UNVERIFIED; run it in a terminal. Nothing was recorded.</p>',
     "<p>{event.provenance === 'recorded' ? 'not recorded' : 'in /n/a/path'}</p>",
+    "<p>No {loaded ? 'loaded' : 'recorded'} parent links it.</p>",
   ])('and not: %s', (jsx) => {
     expect(replacedWords(`export const V = () => ${jsx};`)).toEqual({});
   });
@@ -297,13 +344,15 @@ describe('the guard finds a replaced state word', () => {
 
 describe('views say a state with its fixed name', () => {
   it('uses a replaced word only where KEPT gives the reason', () => {
-    const all = (readdirSync(ROOT, { recursive: true }) as string[])
-      .map((f) => f.replaceAll('\\', '/'))
-      .filter((f) => /\.tsx?$/.test(f) && !GENERATED.test(f))
-      .sort();
+    const sources = (dir: string) => (readdirSync(join(ROOT, dir), { recursive: true }) as string[])
+      .map((f) => join(dir, f).replaceAll('\\', '/'))
+      .filter((f) => /\.tsx?$/.test(f) && !GENERATED.test(f) && !f.endsWith('.gen.ts'));
+    const all = [...sources(''), ...sources('../lib'), 'dashboard/commands/commandParity.json'].sort();
+    expect(all).toContain('../lib/pollFreshness.ts');
     const problems = all.flatMap((f) => {
-      const source = readFileSync(join(ROOT, f), 'utf8');
-      const mayHold = /unverified|incomplete|truncated|inferred|n\/a|recorded/i.test(source);
+      const text = readFileSync(join(ROOT, f), 'utf8');
+      const source = screenSource(f, text);
+      const mayHold = /unverified|incomplete|truncated|inferred|n\/a|recorded|refresh\s+failed/i.test(source);
       if (!mayHold && !KEPT[f]) return [];
       const found = replacedWords(source);
       return REPLACED.flatMap(([word, , name]) => {
