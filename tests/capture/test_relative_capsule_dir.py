@@ -211,6 +211,8 @@ _RENAME = _TOOL + """
 import subprocess, sys
 if os.environ.get("IS_CHILD"):
     ping()
+    # A capture proxy started here reads the variable: it must name the capsule.
+    assert os.path.isdir(os.environ["NOVAFABRIC_CAPSULE_DIR"])
 else:
     here = os.getcwd()
     os.rename(here, here + "-moved")

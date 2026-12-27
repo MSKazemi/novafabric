@@ -50,6 +50,9 @@ HOOK_LOADER: str = textwrap.dedent("""\
             if _named and _os.path.basename(_named) == _os.path.basename(_capsule_dir):
                 if not _os.path.isdir(_capsule_dir) and _os.path.isdir(_named):
                     _capsule_dir = str(_P(_named).absolute())
+                    # A child that reads the variable (a capture proxy) must not
+                    # record into, and so recreate, the old path.
+                    _os.environ["NOVAFABRIC_CAPSULE_DIR"] = _capsule_dir
                 try:
                     from novafabric._capsule_fs import alias_capsule_root as _acr
                 except ImportError:  # an older NovaFabric than this loader
