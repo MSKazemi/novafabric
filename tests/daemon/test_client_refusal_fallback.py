@@ -1,14 +1,14 @@
-"""H4: a daemon that *refuses* a run must never block the user's workload.
+"""H4: a daemon that does not take a run must never block the user's workload.
 
-The daemon answers ``{"event": "error", ...}`` only before it forks a worker
-(``busy``, ``bad-op``, ``uid-denied``), so the workload has not started and the
-client can safely run it directly via ``nova capture --no-daemon``. A daemon
-that vanishes *after* accepting the run is different: the workload may already
-be running, so the client must not start a second copy.
+A worker runs nothing until the client sends ``start``, which the client does only
+after ``ready``. Until then a refusal, a silence or a lost connection is followed by
+a direct ``nova capture --no-daemon``. A daemon that vanishes *after* ``start`` is
+different: the workload may be running, so the client must not start a second copy.
 """
 
 from __future__ import annotations
 
+import os
 import signal
 import socket
 import threading
@@ -23,10 +23,17 @@ class _ExecSentinel(Exception):
     pass
 
 
-def _serve_once(daemon_sock: socket.socket, reply: dict[str, object] | None) -> threading.Thread:
+def _serve_once(
+    daemon_sock: socket.socket, reply: dict[str, object] | None, *, ready: bool = False
+) -> threading.Thread:
+    """Take one request; with *ready*, take the ``start`` too before replying."""
+
     def _run() -> None:
         read_frame(daemon_sock)
         recv_fds(daemon_sock, 3)
+        if ready:
+            write_frame(daemon_sock, {"event": "ready"})
+            assert read_frame(daemon_sock) == {"op": "start"}
         if reply is not None:
             write_frame(daemon_sock, reply)
         daemon_sock.close()
@@ -36,7 +43,9 @@ def _serve_once(daemon_sock: socket.socket, reply: dict[str, object] | None) -> 
     return thread
 
 
-def _run_main(monkeypatch: pytest.MonkeyPatch, reply: dict[str, object] | None) -> tuple[object, dict[str, object]]:
+def _run_main(
+    monkeypatch: pytest.MonkeyPatch, reply: dict[str, object] | None, *, ready: bool = False
+) -> tuple[object, dict[str, object]]:
     client_sock, daemon_sock = socket.socketpair()
     monkeypatch.setattr(client, "try_connect", lambda: client_sock)
     called: dict[str, object] = {}
@@ -47,7 +56,7 @@ def _run_main(monkeypatch: pytest.MonkeyPatch, reply: dict[str, object] | None) 
         raise _ExecSentinel
 
     monkeypatch.setattr(client.os, "execvp", fake_execvp)
-    thread = _serve_once(daemon_sock, reply)
+    thread = _serve_once(daemon_sock, reply, ready=ready)
     outcome: object
     try:
         outcome = client.main(["python", "agent.py"])
@@ -75,9 +84,9 @@ def test_uid_denied_warning_names_the_socket_override(monkeypatch, capsys):
 
 
 def test_daemon_vanishing_mid_run_does_not_rerun_workload(monkeypatch, capsys):
-    # EOF after the request was accepted: the workload may be running, so a
-    # second copy would duplicate its side effects. Surface failure instead.
-    outcome, called = _run_main(monkeypatch, None)
+    # EOF after `start`: the workload may be running, so a second copy would
+    # duplicate its side effects. Surface failure instead.
+    outcome, called = _run_main(monkeypatch, None, ready=True)
     assert outcome == 1
     assert called == {}
     assert "novacap:" in capsys.readouterr().err
@@ -88,12 +97,15 @@ def test_receive_error_mid_run_does_not_rerun_workload(monkeypatch):
     monkeypatch.setattr(client, "try_connect", lambda: client_sock)
     called: dict[str, object] = {}
     monkeypatch.setattr(client.os, "execvp", lambda f, a: called.setdefault("exec", a))
+    frames = iter([{"event": "ready"}])
 
-    def boom(_sock: socket.socket) -> None:
+    def read(_sock: socket.socket) -> dict[str, object]:
+        for frame in frames:
+            return frame
         raise ConnectionResetError("peer reset")
 
-    monkeypatch.setattr(client, "_read_frame", boom)
-    thread = _serve_once(daemon_sock, None)
+    monkeypatch.setattr(client, "_read_frame", read)
+    thread = _serve_once(daemon_sock, None, ready=True)
     assert client.main(["python", "agent.py"]) == 1
     thread.join(timeout=5)
     client_sock.close()
@@ -103,6 +115,79 @@ def test_receive_error_mid_run_does_not_rerun_workload(monkeypatch):
 def test_run_via_daemon_restores_signal_handlers(monkeypatch):
     before_int = signal.getsignal(signal.SIGINT)
     before_term = signal.getsignal(signal.SIGTERM)
-    _run_main(monkeypatch, {"event": "exit", "code": 0})
+    _run_main(monkeypatch, {"event": "exit", "code": 0}, ready=True)
     assert signal.getsignal(signal.SIGINT) is before_int
     assert signal.getsignal(signal.SIGTERM) is before_term
+
+
+def test_a_daemon_lost_before_it_is_ready_is_passed_over(monkeypatch, capsys):
+    outcome, called = _run_main(monkeypatch, None)
+    assert outcome == "exec"
+    assert called["args"] == ["nova", "capture", "--no-daemon", "python", "agent.py"]
+    assert "connection closed" in capsys.readouterr().err
+
+
+def test_a_silent_daemon_is_passed_over_and_never_told_to_start(monkeypatch, capsys):
+    """A stopped daemon takes the connection and says nothing."""
+    client_sock, daemon_sock = socket.socketpair()
+    monkeypatch.setattr(client, "try_connect", lambda: client_sock)
+    monkeypatch.setattr(client, "READY_TIMEOUT_S", 0.2)
+
+    def fake_execvp(file: str, args: list[str]) -> None:
+        raise _ExecSentinel
+
+    monkeypatch.setattr(client.os, "execvp", fake_execvp)
+    with daemon_sock:
+        with pytest.raises(_ExecSentinel):
+            client.main(["python", "agent.py"])
+        # The daemon wakes up: it finds the request, then a closed connection, no `start`.
+        assert read_frame(daemon_sock) is not None
+        for fd in recv_fds(daemon_sock, 3):
+            os.close(fd)
+        assert read_frame(daemon_sock) is None
+    assert "did not answer" in capsys.readouterr().err
+
+
+def test_ctrl_c_while_waiting_runs_nothing(monkeypatch):
+    client_sock, daemon_sock = socket.socketpair()
+    monkeypatch.setattr(client, "try_connect", lambda: client_sock)
+
+    def interrupted(_sock: socket.socket) -> None:
+        raise KeyboardInterrupt
+
+    def never(*_args: object) -> None:
+        raise AssertionError("the workload must not run")
+
+    monkeypatch.setattr(client, "_await_ready", interrupted)
+    monkeypatch.setattr(client.os, "execvp", never)
+    with daemon_sock:
+        assert client.main(["python", "agent.py"]) == 130
+
+
+def test_an_ignored_signal_is_reported_and_not_forwarded(monkeypatch):
+    client_sock, daemon_sock = socket.socketpair()
+    monkeypatch.setattr(client, "try_connect", lambda: client_sock)
+    seen: dict[str, object] = {}
+
+    def serve() -> None:
+        seen["request"] = read_frame(daemon_sock)
+        for fd in recv_fds(daemon_sock, 3):
+            os.close(fd)
+        write_frame(daemon_sock, {"event": "ready"})
+        read_frame(daemon_sock)
+        seen["handler"] = signal.getsignal(signal.SIGINT)
+        write_frame(daemon_sock, {"event": "exit", "code": 0})
+
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    thread = threading.Thread(target=serve)
+    try:
+        thread.start()
+        assert client.main(["true"]) == 0
+        thread.join(timeout=5)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        client_sock.close()
+        daemon_sock.close()
+    request = seen["request"]
+    assert isinstance(request, dict) and int(signal.SIGINT) in request["ignored_signals"]
+    assert seen["handler"] is signal.SIG_IGN

@@ -106,6 +106,8 @@ def _run_worker_in_process(monkeypatch, request):
     monkeypatch.setattr(worker_mod, "recv_fds", lambda *a: [0, 1, 2])
     monkeypatch.setattr(worker_mod.os, "dup2", lambda src, target: None)
     monkeypatch.setattr(worker_mod, "_apply_env", lambda env: applied.update(env=env))
+    monkeypatch.setattr(worker_mod, "_adopt_signals", lambda ignored: None)
+    monkeypatch.setattr(worker_mod, "_await_start", lambda conn: True)
     monkeypatch.setattr(worker_mod, "_start_cancel_watcher", lambda *a: None)
     monkeypatch.setattr(worker_mod, "CaptureOrchestrator", _Orchestrator)
     monkeypatch.setattr(worker_mod, "write_frame", lambda *a: None)
@@ -169,3 +171,48 @@ def test_only_a_second_signal_frame_kills_during_finalisation(
         done.set()
         a.close()
         b.close()
+
+
+@pytest.mark.parametrize("reply", [{"op": "start"}, None, {"op": "signal", "signum": 2}])
+def test_only_start_lets_the_run_begin(reply):
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        if reply is None:
+            ours.shutdown(socket.SHUT_WR)  # the client stopped waiting
+        else:
+            write_frame(ours, reply)
+        assert worker_mod._await_start(theirs) is (reply == {"op": "start"})
+
+
+def test_a_client_that_has_gone_starts_nothing():
+    ours, theirs = socket.socketpair()
+    ours.close()
+    with theirs:
+        assert worker_mod._await_start(theirs) is False
+
+
+@pytest.fixture
+def _restored_signals():
+    names = (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM)
+    previous = {sig: signal.getsignal(sig) for sig in names}
+    yield
+    for sig, handler in previous.items():
+        signal.signal(sig, handler)
+
+
+def test_the_run_takes_the_callers_signals_not_the_daemons(_restored_signals):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # a daemon started in the background
+    worker_mod._adopt_signals([])
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    worker_mod._adopt_signals([int(signal.SIGINT), int(signal.SIGHUP)])
+    assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    assert signal.getsignal(signal.SIGQUIT) is signal.SIG_DFL
+
+
+def test_a_cancel_uses_a_signal_the_run_does_not_ignore(_restored_signals):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    assert worker_mod._deliverable(int(signal.SIGTERM)) == int(signal.SIGHUP)
+    assert worker_mod._deliverable(int(signal.SIGINT)) == int(signal.SIGINT)

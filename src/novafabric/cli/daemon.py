@@ -16,7 +16,7 @@ from rich.console import Console
 
 from novafabric._paths import daemon_run_dir, daemon_socket_path
 from novafabric.cli._markup import safe
-from novafabric.daemon.client import SOCKET_TIMEOUT_S, connect
+from novafabric.daemon.client import SOCKET_TIMEOUT_S, answers, connect
 from novafabric.daemon.server import _SO_PEERCRED, _UCRED, CaptureDaemon, DaemonSocketError
 
 app = typer.Typer(help="Control the warm capture daemon (resident emitter).")
@@ -25,23 +25,15 @@ console = Console(emoji=False)
 
 def _not_answering() -> str:
     return (
-        f"a capture daemon holds {daemon_socket_path()} but is not answering: it took no "
-        f"connection in {SOCKET_TIMEOUT_S:g} seconds"
+        f"a capture daemon holds {daemon_socket_path()} but is not answering: nothing "
+        f"came back in {SOCKET_TIMEOUT_S:g} seconds"
     )
 
 
 def _socket_alive() -> bool:
-    """Whether a daemon takes connections; BlockingIOError when one is there but does not."""
+    """Whether a daemon answers; BlockingIOError when one is there but does not."""
     path = daemon_socket_path()
-    if not path.exists():
-        return False
-    try:
-        connect(str(path)).close()
-        return True
-    except BlockingIOError:
-        raise
-    except OSError:
-        return False
+    return path.exists() and answers(str(path))
 
 
 def _listener_pid() -> int | None:
@@ -110,6 +102,13 @@ def start(
         daemon.bind()
     except DaemonSocketError as exc:
         typer.echo(f"capture daemon not started: {exc}", err=True)
+        raise typer.Exit(1) from None
+    except OSError as exc:
+        typer.echo(
+            f"capture daemon not started: cannot listen on {daemon_socket_path()}: "
+            f"{exc.strerror or exc}",
+            err=True,
+        )
         raise typer.Exit(1) from None
     run_dir = daemon_run_dir()
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

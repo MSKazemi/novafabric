@@ -2149,10 +2149,17 @@ Hard rules when editing here:
   `CaptureOrchestrator` unchanged so a daemon capsule stays structurally identical
   to a direct one. `tests/daemon/test_fidelity_e2e.py` enforces this — keep it green.
 
+The frames of one run, in order: the client's request (`op` is `CAPTURE_OP`) and the
+three stdio descriptors; the worker's `ready` (or `error`, and it exits); the
+client's `start`; any `signal` frames; the worker's `exit`. The worker must run
+nothing before `start`: the client's direct fallback depends on it. A change to what
+the request means needs a new `CAPTURE_OP`, so that a daemon of another version
+refuses the run instead of half-honouring it.
+
 To extend the protocol (e.g. a new `op`), add it in `server._handle` (the parent
 reads the first frame and decides whether to fork) and mirror any client-side
-framing in `client.py`. Liveness probes are a bare connect that the parent reads as
-`None` and closes — they must never fork.
+framing in `client.py`. A bare connect (read as `None`) and a `ping` (answered with
+`pong`) must never fork.
 
 ---
 

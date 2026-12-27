@@ -24,6 +24,7 @@ def test_worker_runs_command_and_writes_capsule(tmp_path, monkeypatch):
     )
     devnull = os.open(os.devnull, os.O_RDWR)
     send_fds(parent_sock, [devnull, devnull, devnull])
+    write_frame(parent_sock, {"op": "start"})  # read once the worker has said `ready`
 
     pid = os.fork()
     if pid == 0:  # child: behave like the daemon's worker
@@ -44,6 +45,7 @@ def test_worker_runs_command_and_writes_capsule(tmp_path, monkeypatch):
     assert os.WIFEXITED(status)
     assert os.WEXITSTATUS(status) == 0
 
+    assert read_frame(parent_sock) == {"event": "ready"}
     msg = read_frame(parent_sock)
     parent_sock.close()
     assert msg is not None

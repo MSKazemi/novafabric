@@ -1366,8 +1366,9 @@ Run `nova daemon start` under a process supervisor (systemd, a Slurm Prolog, or
 a Kubernetes DaemonSet). The socket is created mode 0600 under a 0700 directory,
 owned by the agent UID; connections from other UIDs are rejected
 (`SO_PEERCRED`). There is no network listener. `start` exits `1`, changing
-nothing, if the socket's directory is not private to you or something other than
-your own socket is at the socket path.
+nothing, if the socket's directory is not private to you, something other than
+your own socket is at the socket path, the path is longer than a unix socket
+allows (107 bytes), or another daemon is starting or running on it.
 
 `nova daemon stop` signals the process listening on the socket, identified by the
 socket's peer credentials. A `run/capture.pid` left by a daemon that was killed
@@ -1375,9 +1376,10 @@ or crashed is removed and nothing is signalled, since the kernel may have given
 that PID to an unrelated process. Releases up to v0.110.0 sent SIGTERM to the
 PID in the pidfile whether or not a daemon was behind it.
 
-A daemon that holds the socket but takes no connection for 10 seconds is reported as
-not answering (works today): `start` does not replace it and `stop` signals nothing,
-both with exit `1`. `nova capture` and `novacap` then run the workload themselves.
+A daemon that holds the socket but does not answer for 10 seconds is reported as
+not answering: `start` does not replace it and exits `1`. `stop` signals nothing and
+exits `1` when the daemon does not even take the connection. `nova capture` and
+`novacap` then run the workload themselves.
 
 ### novacap \<cmd...\>
 
@@ -1393,11 +1395,11 @@ passed through to the terminal; they never did.
 novacap python agent.py
 ```
 
-If no daemon is reachable, or the daemon refuses the run (`busy`, `bad-op`,
-`uid-denied`), `novacap` falls back to `nova capture --no-daemon` with a
-one-line stderr warning. A daemon that stops *after* it took the connection is not
-noticed: `novacap` then waits, as it does for a long workload. A daemon lost *after*
-accepting a run exits 1 without re-running the workload. Ctrl-C, or `novacap`
+If no daemon is reachable, the daemon refuses the run (`busy`, `bad-op`,
+`uid-denied`), or it does not say within 10 seconds that it is ready, `novacap` falls
+back to `nova capture --no-daemon` with a one-line stderr warning. The workload starts
+only after `novacap` has that answer, so it never runs twice. A daemon lost after the
+run started exits 1 without re-running the workload. Ctrl-C, or `novacap`
 itself being killed or disconnected, cancels the run: the daemon worker passes
 the signal to the workload, which gets 10 s to exit before SIGKILL, and the
 worker itself is killed only after 15 s, so it is always there to stop the

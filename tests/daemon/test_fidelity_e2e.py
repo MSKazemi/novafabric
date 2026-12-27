@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -109,3 +111,82 @@ def test_daemon_capsule_matches_direct(tmp_path):
     assert direct_norm["exit_code"] == daemon_norm["exit_code"] == 0
     assert direct_norm["model_call_count"] == daemon_norm["model_call_count"]
     assert direct_norm["working_directory"] == daemon_norm["working_directory"]
+
+
+def _short_home() -> tempfile.TemporaryDirectory:
+    # A unix socket path has about 100 bytes; pytest's tmp_path can be longer.
+    return tempfile.TemporaryDirectory(prefix="nfd")
+
+
+def _start_daemon(
+    env: dict[str, str], cwd: Path, **kwargs: object
+) -> tuple[subprocess.Popen, Path]:
+    sock = Path(env["NOVAFABRIC_HOME"]) / "run" / "capture.sock"
+    log = cwd / "daemon.log"
+    with log.open("wb") as handle:
+        daemon = subprocess.Popen(
+            ["nova", "daemon", "start"], env=env, cwd=str(cwd),
+            stdout=handle, stderr=subprocess.STDOUT, **kwargs,  # type: ignore[call-overload]
+        )
+    _wait_for_socket(sock, daemon, log)
+    return daemon, sock
+
+
+def _stop_daemon(daemon: subprocess.Popen) -> None:
+    daemon.send_signal(signal.SIGCONT)
+    daemon.terminate()
+    try:
+        daemon.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        daemon.kill()
+        daemon.wait(timeout=10)
+
+
+@pytest.mark.skipif(not _HAVE_CLI, reason="nova/novacap console scripts not installed")
+def test_a_daemon_that_ignores_sigint_still_lets_the_run_be_interrupted(tmp_path: Path) -> None:
+    """A daemon started in the background inherits an ignored SIGINT."""
+    with _short_home() as home:
+        env = {**os.environ, "NOVAFABRIC_HOME": home}
+        env.pop("NOVAFABRIC_CAPTURE_SOCKET", None)
+        daemon, _ = _start_daemon(
+            env, tmp_path,
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN),
+        )
+        try:
+            client = subprocess.Popen(
+                ["novacap", "sh", "-c", "touch started; sleep 60"], env=env, cwd=str(tmp_path),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                # The test runner itself may have been started with SIGINT ignored.
+                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+            )
+            deadline = time.monotonic() + 60
+            while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            client.send_signal(signal.SIGINT)
+            assert client.wait(timeout=60) == 130
+        finally:
+            _stop_daemon(daemon)
+        assert len(list(Path(home).glob("capsules/*/capsule.yaml"))) == 1
+
+
+@pytest.mark.skipif(not _HAVE_CLI, reason="nova/novacap console scripts not installed")
+def test_a_stopped_daemon_neither_holds_nor_repeats_the_workload(tmp_path: Path) -> None:
+    with _short_home() as home:
+        env = {**os.environ, "NOVAFABRIC_HOME": home}
+        env.pop("NOVAFABRIC_CAPTURE_SOCKET", None)
+        daemon, _ = _start_daemon(env, tmp_path)
+        try:
+            daemon.send_signal(signal.SIGSTOP)
+            # Files, not pipes: the stopped daemon holds the descriptors in its queue.
+            with (tmp_path / "client.log").open("wb") as log:
+                done = subprocess.run(
+                    ["novacap", "sh", "-c", "echo x >> ran"], env=env, cwd=str(tmp_path),
+                    stdout=log, stderr=log, timeout=90,
+                )
+            assert done.returncode == 0
+            assert "did not answer" in (tmp_path / "client.log").read_text()
+            daemon.send_signal(signal.SIGCONT)  # it now reads the abandoned request
+            time.sleep(3)
+        finally:
+            _stop_daemon(daemon)
+        assert (tmp_path / "ran").read_text() == "x\n"

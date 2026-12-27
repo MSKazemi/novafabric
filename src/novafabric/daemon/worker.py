@@ -32,6 +32,46 @@ from novafabric.runners._types import process_exit_status
 #: supervising it (review capture-runners-03).
 _GRACE_KILL_S = INTERRUPT_GRACE_S + 5.0
 
+#: How long a ready worker waits for the client's ``start``, which follows at once.
+START_TIMEOUT_S = 30.0
+
+
+def _await_start(conn: socket.socket) -> bool:
+    """Say ``ready`` and wait for ``start``; False means the workload must not run.
+
+    A client that stopped waiting (a stalled daemon) has closed the connection and
+    runs the command itself, so running it here would run it twice.
+    """
+    try:
+        conn.settimeout(START_TIMEOUT_S)
+        write_frame(conn, {"event": "ready"})
+        msg = read_frame(conn)
+        conn.settimeout(None)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(msg, dict) and msg.get("op") == "start"
+
+
+def _adopt_signals(ignored: object) -> None:
+    """Give the run the caller's signal dispositions, not the daemon's.
+
+    A daemon started in the background ignores SIGINT. A worker that kept that could
+    not be interrupted, and handed the same to the workload.
+    """
+    numbers = {n for n in ignored if isinstance(n, int)} if isinstance(ignored, list) else set()
+    for name in ("SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"):
+        sig = getattr(signal, name)
+        default = signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL
+        signal.signal(sig, signal.SIG_IGN if sig in numbers else default)
+
+
+def _deliverable(signum: int) -> int:
+    """*signum*, or one the worker does not ignore: a cancel must still reach the run."""
+    for candidate in (signum, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signal.getsignal(candidate) is not signal.SIG_IGN:
+            return int(candidate)
+    return signum
+
 
 def _apply_env(env: dict[str, str]) -> None:
     os.environ.clear()
@@ -91,7 +131,7 @@ def _start_cancel_watcher(
             connected = msg is not None
             if deadline is None:
                 try:
-                    os.killpg(os.getpgrp(), _requested_signal(msg))
+                    os.killpg(os.getpgrp(), _deliverable(_requested_signal(msg)))
                 except OSError:
                     return
                 deadline = time.monotonic() + _GRACE_KILL_S
@@ -135,6 +175,7 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
             os.close(src)
 
     _apply_env(env)
+    _adopt_signals(request.get("ignored_signals"))
     try:
         os.chdir(cwd)
         # The worker runs no maskers; the client runs such a run itself (ADR-0135).
@@ -145,6 +186,8 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
         # Refused before the workload starts: the client falls back to
         # `nova capture --no-daemon`, as for any other refusal.
         write_frame(conn, {"event": "error", "reason": refusal})
+        return 1
+    if not _await_start(conn):
         return 1
     os.setpgrp()  # isolate the workload's process group for clean cancellation
 

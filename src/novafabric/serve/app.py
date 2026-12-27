@@ -15551,15 +15551,14 @@ def create_app(
         """Report whether the warm capture daemon socket is alive (read-only)."""
         try:
             from novafabric._paths import daemon_socket_path
-            from novafabric.daemon.client import connect
+            from novafabric.daemon.client import answers
 
             path = daemon_socket_path()
             alive = False
             if path.exists():
                 try:
                     # In a thread: a daemon that does not answer must not hold the server.
-                    (await asyncio.to_thread(connect, str(path))).close()
-                    alive = True
+                    alive = await asyncio.to_thread(answers, str(path))
                 except OSError:
                     alive = False
             shown = shown_path(path, full=full_paths(request))

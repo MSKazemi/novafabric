@@ -75,6 +75,7 @@ import socket  # noqa: E402
 import pytest  # noqa: E402
 
 from novafabric.cli import daemon as daemon_cli  # noqa: E402
+from novafabric.daemon import client  # noqa: E402
 
 
 @pytest.fixture()
@@ -156,6 +157,26 @@ def test_stop_refuses_when_the_daemon_pid_is_not_visible(tmp_path, monkeypatch, 
     _exited_cleanly(result, 1)
     assert kills == []
     assert "not visible" in result.stdout
+
+
+def test_status_does_not_call_a_silent_listener_running(tmp_path, monkeypatch):
+    """A stopped daemon's socket still takes connections."""
+    run_dir = _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(client, "SOCKET_TIMEOUT_S", 0.2)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(run_dir / "capture.sock"))
+        listener.listen(4)
+        result = runner.invoke(app, ["daemon", "status"])
+    _exited_cleanly(result, 0)
+    assert "not answering" in result.output
+
+
+def test_start_with_a_long_home_says_what_to_do(tmp_path, monkeypatch):
+    monkeypatch.delenv("NOVAFABRIC_CAPTURE_SOCKET", raising=False)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / ("h" * 120)))
+    result = runner.invoke(app, ["daemon", "start"])
+    _exited_cleanly(result, 1)
+    assert "NOVAFABRIC_CAPTURE_SOCKET" in result.output
 
 
 def test_listener_pid_is_none_without_a_socket(tmp_path, monkeypatch):

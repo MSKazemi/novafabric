@@ -10,12 +10,16 @@ client runs it through ``nova capture --no-daemon``, which applies the maskers
 (ADR-0135).
 
 Never-block contract (ADR-0092): whenever the daemon cannot take a run — no
-socket, unreachable, or it *refuses* the run (``busy``, ``bad-op``,
+socket, unreachable, silent, or it *refuses* the run (``busy``, ``bad-op``,
 ``uid-denied``) — the client runs the workload directly via
-``nova capture --no-daemon``. A refusal always arrives before the daemon forks a
-worker, so the fallback can never start a second copy of the workload. A daemon
-that disappears *after* accepting a run is reported as a failure (exit 1) and the
-workload is not re-run, because it may already have side effects.
+``nova capture --no-daemon``.
+
+A run starts in two steps, so that this can never start a second copy of the
+workload: the worker answers ``ready`` and runs nothing until the client sends
+``start``. A client that gives up before that runs the command itself, and the
+daemon, even one that wakes up later, finds the connection closed. A daemon that
+disappears *after* ``start`` is reported as a failure (exit 1) and the workload is
+not re-run, because it may already have side effects.
 
 The client checks who it is talking to before it sends anything: the request
 carries the caller's whole environment and its stdin/stdout/stderr. A socket
@@ -34,16 +38,27 @@ import struct
 import sys
 from typing import Any
 
-PROTO_VERSION = 1
+PROTO_VERSION = 2
+#: Same value as ``novafabric.daemon.CAPTURE_OP`` (this module stays stdlib-only).
+CAPTURE_OP = "capture-2"
 _HEADER = struct.Struct(">I")
 _UCRED = struct.Struct("iII")  # pid, uid, gid (Linux ``struct ucred``)
 _TIMEVAL = struct.Struct("ll")  # seconds, microseconds
 #: Longest wait, in seconds, for the daemon to take the connection or part of a request.
 SOCKET_TIMEOUT_S = 10.0
+#: Longest wait, in seconds, for the daemon to say that it can run a request.
+READY_TIMEOUT_S = 10.0
+_NO_ANSWER = "no-answer"
+#: Signals whose "ignored" state a run takes from its caller, as a direct capture does.
+_CALLER_SIGNALS = tuple(
+    sig
+    for name in ("SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM")
+    if (sig := getattr(signal, name, None)) is not None
+)
 
 
 class DaemonRefused(Exception):
-    """The daemon declined the run before forking a worker (workload not started)."""
+    """The daemon will not or did not take the run; the workload has not started."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -121,6 +136,34 @@ def try_connect() -> socket.socket | None:
         return None
 
 
+def answers(path: str) -> bool:
+    """Whether a daemon at *path* answers; False when nothing listens there.
+
+    A connection alone proves little: a stopped process still has a socket that
+    takes connections.
+
+    Raises:
+        BlockingIOError: something listens there and did not answer in
+            :data:`SOCKET_TIMEOUT_S`.
+    """
+    try:
+        sock = connect(path)
+    except BlockingIOError:
+        raise
+    except OSError:
+        return False
+    with sock:
+        try:
+            sock.settimeout(SOCKET_TIMEOUT_S)
+            _write_frame(sock, {"op": "ping"})
+            reply = _read_frame(sock)
+        except (OSError, ValueError) as exc:
+            raise BlockingIOError(f"no answer from {path}") from exc
+    if reply is None:
+        raise BlockingIOError(f"no answer from {path}")
+    return True  # any answer: a daemon that does not know `ping` refuses it
+
+
 def peer_uid(sock: socket.socket) -> int | None:
     """UID of the process serving *sock* (``SO_PEERCRED``), or ``None`` if unknown.
 
@@ -185,6 +228,11 @@ def _warn(message: str) -> None:
 
 
 def _refusal_message(reason: str) -> str:
+    if reason == _NO_ANSWER:
+        return (
+            f"capture daemon did not answer in {READY_TIMEOUT_S:g} seconds; "
+            "running the workload directly via `nova capture --no-daemon`"
+        )
     message = (
         f"capture daemon refused the run ({reason}); "
         "running it directly via `nova capture --no-daemon`"
@@ -197,23 +245,48 @@ def _refusal_message(reason: str) -> str:
     return message
 
 
+def _ignored_signals() -> list[int]:
+    return [int(sig) for sig in _CALLER_SIGNALS if signal.getsignal(sig) == signal.SIG_IGN]
+
+
 def _send_request(sock: socket.socket, command: list[str]) -> None:
     request = {
-        "op": "capture",
+        "op": CAPTURE_OP,
         "proto": PROTO_VERSION,
         "argv": command,
         "cwd": os.getcwd(),
         "env": dict(os.environ),
+        "ignored_signals": _ignored_signals(),
     }
     _write_frame(sock, request)
     socket.send_fds(sock, [b"\x00"], [0, 1, 2])  # stdin/stdout/stderr
 
 
-def _await_exit(sock: socket.socket) -> int:
-    """Read frames until the run ends and return its exit code.
+def _await_ready(sock: socket.socket) -> None:
+    """Wait for the worker to say that it can run the request.
 
-    Raises :class:`DaemonRefused` when the daemon declined the run. Returns 1
-    (and never re-runs) when the daemon goes away after accepting it.
+    Nothing has run yet, so every other outcome raises :class:`DaemonRefused` and the
+    caller may run the workload itself. SIGINT and SIGTERM act as usual here: a
+    client that ends closes the connection, and the worker then runs nothing.
+    """
+    try:
+        sock.settimeout(READY_TIMEOUT_S)
+        msg = _read_frame(sock)
+        sock.settimeout(None)
+    except TimeoutError:
+        raise DaemonRefused(_NO_ANSWER) from None
+    except (OSError, ValueError) as exc:
+        raise DaemonRefused(f"connection lost: {exc}") from None
+    if msg is None:
+        raise DaemonRefused("connection closed")
+    if msg.get("event") != "ready":
+        raise DaemonRefused(str(msg.get("reason") or "unspecified"))
+
+
+def _await_exit(sock: socket.socket) -> int:
+    """Tell a ready worker to start, then wait for the exit code of the run.
+
+    Returns 1 (and never re-runs) when the daemon goes away from here on.
     """
 
     def _forward(signum: int, _frame: object) -> None:
@@ -222,11 +295,23 @@ def _await_exit(sock: socket.socket) -> int:
         except OSError:
             pass
 
-    previous = {
-        signal.SIGINT: signal.signal(signal.SIGINT, _forward),
-        signal.SIGTERM: signal.signal(signal.SIGTERM, _forward),
-    }
+    # An ignored signal stays ignored, as it would be in `nova capture` itself.
+    forwarded = [
+        sig for sig in (signal.SIGINT, signal.SIGTERM) if signal.getsignal(sig) != signal.SIG_IGN
+    ]
+    previous: dict[signal.Signals, Any] = {}
     try:
+        # Held back until `start` is sent: a signal frame must not arrive in its place.
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, forwarded)
+        try:
+            for sig in forwarded:
+                previous[sig] = signal.signal(sig, _forward)
+            _write_frame(sock, {"op": "start"})
+        except OSError as exc:
+            _warn(f"lost the capture daemon as the run started ({exc}); not re-running it")
+            return 1
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         while True:
             try:
                 msg = _read_frame(sock)
@@ -236,17 +321,16 @@ def _await_exit(sock: socket.socket) -> int:
             if msg is None:
                 _warn("capture daemon closed the connection mid-run; not re-running the workload")
                 return 1
-            if msg.get("event") == "error":
-                raise DaemonRefused(str(msg.get("reason") or "unspecified"))
             if msg.get("event") == "exit":
                 return int(msg.get("code", 1))
     finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def _run_via_daemon(sock: socket.socket, command: list[str]) -> int:
     _send_request(sock, command)
+    _await_ready(sock)
     return _await_exit(sock)
 
 
@@ -264,28 +348,37 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if has_project_masking_config():
         os.execvp("nova", build_fallback_argv(command))
-    sock = try_connect()
-    if sock is None:
-        os.execvp("nova", build_fallback_argv(command))  # pragma: no cover
-    owner = peer_uid(sock)
-    if owner != os.getuid():
-        # Checked before the first byte: the request carries the environment
-        # (tokens, keys) and this terminal's stdio descriptors.
-        _warn(_foreign_daemon_message(owner))
-        _close_quietly(sock)
-        os.execvp("nova", build_fallback_argv(command))
+    sock: socket.socket | None = None
     try:
-        _send_request(sock, command)
-    except (OSError, ValueError):  # pragma: no cover - request never delivered
-        _close_quietly(sock)
-        os.execvp("nova", build_fallback_argv(command))
-    try:
-        return _await_exit(sock)
-    except DaemonRefused as refused:
-        _warn(_refusal_message(refused.reason))
-        _close_quietly(sock)
-        os.execvp("nova", build_fallback_argv(command))
-    raise AssertionError("unreachable: os.execvp never returns")  # pragma: no cover
+        sock = try_connect()
+        if sock is None:
+            os.execvp("nova", build_fallback_argv(command))  # pragma: no cover
+        owner = peer_uid(sock)
+        if owner != os.getuid():
+            # Checked before the first byte: the request carries the environment
+            # (tokens, keys) and this terminal's stdio descriptors.
+            _warn(_foreign_daemon_message(owner))
+            _close_quietly(sock)
+            os.execvp("nova", build_fallback_argv(command))
+        try:
+            _send_request(sock, command)
+            _await_ready(sock)
+        except DaemonRefused as refused:
+            _warn(_refusal_message(refused.reason))
+            _close_quietly(sock)
+            os.execvp("nova", build_fallback_argv(command))
+        except (OSError, ValueError) as exc:
+            _warn(
+                f"could not send the run to the capture daemon ({exc}); running the "
+                "workload directly via `nova capture --no-daemon`"
+            )
+            _close_quietly(sock)
+            os.execvp("nova", build_fallback_argv(command))
+    except KeyboardInterrupt:  # Ctrl-C before the run started: nothing ran
+        if sock is not None:
+            _close_quietly(sock)
+        return 130
+    return _await_exit(sock)
 
 
 if __name__ == "__main__":

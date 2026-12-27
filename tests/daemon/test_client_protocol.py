@@ -26,9 +26,11 @@ def test_run_via_daemon_returns_exit_code():
 
     def fake_daemon():
         req = read_frame(daemon_sock)
-        assert req["op"] == "capture"
+        assert req["op"] == "capture-2"
         assert req["argv"] == ["echo", "hi"]
         recv_fds(daemon_sock, 3)  # consume the passed stdio fds
+        write_frame(daemon_sock, {"event": "ready"})
+        assert read_frame(daemon_sock) == {"op": "start"}
         write_frame(daemon_sock, {"event": "exit", "code": 7})
 
     t = threading.Thread(target=fake_daemon)
