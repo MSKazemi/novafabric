@@ -7,6 +7,8 @@ nothing are listed for manual completion — never fabricated. Output is always 
 """
 from __future__ import annotations
 
+import pytest
+
 from novafabric.compliance.export.public._public_sector import (
     PUBLIC_SECTOR_REQUIRED,
     PublicSectorDisclosure,
@@ -80,3 +82,26 @@ def test_no_reauthor_or_assertion_or_verdict_field():
         "system_card_body", "authority_assertion", "verdict", "lawful", "compliant", "grade",
     ):
         assert forbidden not in PublicSectorDisclosure.model_fields
+
+
+@pytest.mark.parametrize(
+    ("value", "said"),
+    [
+        ("sha256:abc", "not a string"),
+        ("", "not a string"),
+        ({"run1": "d1"}, "not an object"),
+        (3, "not a number"),
+        (True, "not a boolean"),
+        (None, "not null"),
+        (["capsule://root/run1#d1", 2], "item 2 is a number"),
+        ([["capsule://root/run1#d1"]], "item 1 is a list"),
+    ],
+)
+def test_capsule_refs_that_are_not_a_list_of_strings_are_refused(value, said):
+    with pytest.raises(ValueError, match=f"capsule_refs must be a list of strings.*{said}"):
+        build_public_sector_disclosure(capsule_refs=value)
+
+
+def test_a_tuple_of_refs_is_a_list():
+    rec = build_public_sector_disclosure(capsule_refs=("c1", "c2"))
+    assert rec.capsule_refs == ["c1", "c2"]

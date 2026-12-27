@@ -7746,6 +7746,12 @@ nova export-public-disclosure disclosure.json --json
 
 - `<document>` — JSON: `{authority_ref, agent_ref, decision_scope, human_oversight_ref, capsule_refs[], system_card_ref?}`
 
+`capsule_refs` must be a list of strings. A string, an object, a number, `null` or a list holding
+something else is refused: exit `2` and no record. Leave the key out, or give `[]`, when there is no
+run to cite; it is then listed in `manual_completion_required`. `POST
+/api/compliance/export/public-disclosure` answers HTTP 400 for an object or a list holding something
+else, and 422 for a string or a number.
+
 ---
 
 ### nova export-foia \<document\>
@@ -16003,6 +16009,14 @@ nova export-examiner iso42001 --data-dir ~/.novafabric/capsules/ \
 `--output PATH` / `-o` are required; `--control` / `-c` selects ISO 42001 clauses (repeatable;
 default: every supported clause). Dates are read as UTC, and a date-only `START` and `END` are both
 inside the period: a capsule created at any time on the `END` date is included.
+
+`--data-dir` is the directory that holds the capsule directories, not one capsule directory.
+
+**No capsule in the period.** A wrong `--data-dir`, or a period that holds nothing, is refused: the
+command exits `1`, writes nothing (a file already at `--output` is left as it is) and names the period,
+plus the capsules that could not be placed in it. `POST /api/compliance/examiner/iso42001` answers
+HTTP 422 with the same facts. Its default period is the 365 days before the request, so send
+`period` for older runs.
 
 **Output:** ZIP containing `iso42001-evidence.json`, `control-narratives.json`, `capsule-index.json`, and `README.txt`.
 Each clause is keyed by its ISO/IEC 42001 clause number; its `title` is a short NovaFabric summary of the

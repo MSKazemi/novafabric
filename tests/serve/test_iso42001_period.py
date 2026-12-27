@@ -61,10 +61,23 @@ def test_an_explicit_period_is_used(
 ) -> None:
     client, run_id = client_and_run
     resp = client.post("/api/compliance/examiner/iso42001", headers=HEADERS,
-                       json={"run_id": run_id, "period": "2026-01-01/2026-06-30"})
+                       json={"run_id": run_id, "period": "2020-01-01/2099-06-30"})
     assert resp.status_code == 200, resp.text
     ((start, end),) = periods
-    assert (start.date().isoformat(), end.date().isoformat()) == ("2026-01-01", "2026-06-30")
+    assert (start.date().isoformat(), end.date().isoformat()) == ("2020-01-01", "2099-06-30")
+
+
+def test_a_period_with_no_run_is_refused_and_names_no_path(
+    client_and_run: tuple[TestClient, str], tmp_path: Path
+) -> None:
+    client, run_id = client_and_run
+    resp = client.post("/api/compliance/examiner/iso42001", headers=HEADERS,
+                       json={"run_id": run_id, "period": "2001-01-01/2001-12-31"})
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert "no capsule in the audit period 2001-01-01 to 2001-12-31" in detail
+    assert "size_bytes" not in resp.json()
+    assert str(tmp_path) not in resp.text
 
 
 @pytest.mark.parametrize("period", ["2026", "2026-07-01/2026-01-01", "x/y"])

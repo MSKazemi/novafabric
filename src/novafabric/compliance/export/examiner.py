@@ -763,6 +763,10 @@ class CapsuleIndexTooLargeError(Exception):
         self.limit = limit
 
 
+class NoCapsulesInPeriodError(ValueError):
+    """The audit period holds no capsule, so there is nothing to give as evidence."""
+
+
 class ISO42001Exporter:
     """ISO/IEC 42001:2023 AI Management System evidence package exporter.
 
@@ -772,6 +776,9 @@ class ISO42001Exporter:
     - ``control-narratives.json``  — plain-language narratives per clause
     - ``capsule-index.json``       — index of capsules in the audit period
     - ``README.txt``               — human-readable instructions
+
+    A period with no capsule is refused: the package would mark every clause
+    ``documented`` with no evidence behind it.
 
     A capsule that cannot be placed in the period (no usable ``created_at`` or
     manifest) is not in the index. Every such capsule is named in the optional
@@ -835,6 +842,8 @@ class ISO42001Exporter:
             Path to the written ZIP file.
 
         Raises:
+            NoCapsulesInPeriodError: no capsule of ``data_dir`` is in the audit period.
+                Nothing is written.
             CapsuleSealInvalidError: an in-period capsule carries a ``.seal`` that fails
                 verification. Nothing is written.
         """
@@ -846,6 +855,16 @@ class ISO42001Exporter:
 
         check_export_target(output_path)
         in_period, self.omitted = self._scan_period()
+        # A wrong data directory or period used to write a package that called every
+        # clause documented. Like the BagIt and PCCP exports, refuse without a capsule.
+        if not in_period:
+            why = (
+                f"no capsule in the audit period {self.period_start.date()} to "
+                f"{self.period_end.date()}, so there is nothing to give as evidence"
+            )
+            if self.omitted:
+                why += f". {self.omission_summary()}"
+            raise NoCapsulesInPeriodError(why)
         all_seals_valid_or_refuse(child for child, _data, _when in in_period)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)

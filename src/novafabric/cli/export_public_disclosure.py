@@ -7,7 +7,8 @@ public body (never a NovaFabric assertion), ``system_card_ref`` binds an E7 syst
 listed for manual completion, never fabricated. NovaFabric never registers/publishes/transmits — the
 output is a DRAFT the public body submits.
 
-Exit codes: 0 — rendered; 2 — the input is missing or malformed.
+Exit codes: 0 — rendered; 2 — the input is missing or malformed, or a field has the wrong
+type (``capsule_refs`` must be a list of strings).
 """
 from __future__ import annotations
 

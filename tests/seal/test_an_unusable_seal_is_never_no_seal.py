@@ -25,7 +25,7 @@ from novafabric._capsule_manifest import (
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.cli._capsule_check import capsule_problem
 from novafabric.cli.main import app
-from novafabric.compliance.export.examiner import ISO42001Exporter
+from novafabric.compliance.export.examiner import ISO42001Exporter, NoCapsulesInPeriodError
 from novafabric.envelopes.intoto import UnsealedManifestError, _refuse_unsealed_substitutes
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.interop.proof_card import build_proof_card
@@ -207,10 +207,13 @@ def test_the_audit_period_package_names_it_without_a_manifest(
         period_start=datetime(2020, 1, 1, tzinfo=timezone.utc),
         period_end=datetime(2100, 1, 1, tzinfo=timezone.utc),
     )
+    # It is the only capsule, so there is no evidence to package: the refusal names it.
     with unusable_seal(capsule, kind):
-        exporter.export(output_path=tmp_path / "period.zip")
+        with pytest.raises(NoCapsulesInPeriodError, match=RUN):
+            exporter.export(output_path=tmp_path / "period.zip")
         omitted = [entry["capsule_id"] for entry in exporter.omitted]
     assert omitted == [RUN]
+    assert not (tmp_path / "period.zip").exists()
 
 
 @KINDS

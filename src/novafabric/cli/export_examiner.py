@@ -254,7 +254,10 @@ def export_iso42001(
 ) -> None:
     """Export an ISO/IEC 42001 AI Management System evidence package.
 
-    Scope: single capsule.
+    --data-dir is the directory that holds the capsule directories. If no capsule
+    in it is inside --period, nothing is written (exit 1).
+
+    Scope: the capsules of one audit period.
 
     \b
     Examples:
@@ -265,7 +268,10 @@ def export_iso42001(
     data_dir = data_dir.resolve()
     try:
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
-        from novafabric.compliance.export.examiner import ISO42001Exporter
+        from novafabric.compliance.export.examiner import (
+            ISO42001Exporter,
+            NoCapsulesInPeriodError,
+        )
     except ImportError as exc:
         console.print(f"[red]✗[/red] examiner module not available: {safe(exc)}")
         raise typer.Exit(code=1) from exc
@@ -294,6 +300,13 @@ def export_iso42001(
         # An in-period capsule whose seal fails is evidence of tampering: exit 2, no
         # package written.
         raise typer.BadParameter(str(exc)) from exc
+    except NoCapsulesInPeriodError as exc:
+        console.print(f"[red]✗[/red] ISO 42001 export failed: {safe(exc)}.")
+        console.print(
+            "Nothing was written. Check --period, and that --data-dir is the directory "
+            f"holding the capsule directories: {safe(data_dir)}"
+        )
+        raise typer.Exit(code=1) from exc
     except Exception as exc:
         console.print(f"[red]✗[/red] ISO 42001 export failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc

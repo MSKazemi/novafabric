@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from novafabric.compliance.export.examiner import (
     BagItExporter,
     ISO42001Exporter,
+    NoCapsulesInPeriodError,
     PCCPExporter,
 )
 
@@ -579,14 +580,10 @@ class TestISO42001Exporter:
             period_start=datetime(2027, 1, 1, tzinfo=timezone.utc),
             period_end=datetime(2027, 12, 31, tzinfo=timezone.utc),
         )
-        out = exporter.export(output_path=tmp_path / "iso42001-empty.zip")
-
-        with zipfile.ZipFile(out) as zf:
-            index = json.loads(zf.read("capsule-index.json"))
-
-        # capsule created_at 2026-03-01 is outside 2027 window
-        run_ids = [entry["run_id"] for entry in index]
-        assert CAPSULE_ID not in run_ids
+        # capsule created_at 2026-03-01 is outside the 2027 window, the only capsule
+        with pytest.raises(NoCapsulesInPeriodError):
+            exporter.export(output_path=tmp_path / "iso42001-empty.zip")
+        assert not (tmp_path / "iso42001-empty.zip").exists()
 
     def test_audit_period_in_evidence_json(
         self, tmp_path: Path, capsule_dir: Path
@@ -623,14 +620,18 @@ class TestISO42001Exporter:
             period_start=datetime(2026, 6, 30, tzinfo=timezone.utc),
             period_end=datetime(2026, 6, 30, tzinfo=timezone.utc),
         )
+        if not included:
+            with pytest.raises(NoCapsulesInPeriodError):
+                exporter.export(output_path=tmp_path / "iso.zip")
+            return
         out = exporter.export(output_path=tmp_path / "iso.zip")
 
         with zipfile.ZipFile(out) as zf:
             index = json.loads(zf.read("capsule-index.json"))
 
-        assert [e["run_id"] for e in index] == (["run-end"] if included else [])
+        assert [e["run_id"] for e in index] == ["run-end"]
 
-    def test_empty_data_dir_produces_empty_index(self, tmp_path: Path) -> None:
+    def test_empty_data_dir_is_refused(self, tmp_path: Path) -> None:
         empty_dir = tmp_path / "empty"
         empty_dir.mkdir()
 
@@ -639,12 +640,9 @@ class TestISO42001Exporter:
             period_start=datetime(2026, 1, 1, tzinfo=timezone.utc),
             period_end=datetime(2026, 12, 31, tzinfo=timezone.utc),
         )
-        out = exporter.export(output_path=tmp_path / "iso42001-empty.zip")
-
-        with zipfile.ZipFile(out) as zf:
-            index = json.loads(zf.read("capsule-index.json"))
-
-        assert index == []
+        with pytest.raises(NoCapsulesInPeriodError):
+            exporter.export(output_path=tmp_path / "iso42001-empty.zip")
+        assert not (tmp_path / "iso42001-empty.zip").exists()
 
 
 # ---------------------------------------------------------------------------

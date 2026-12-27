@@ -287,6 +287,32 @@ class TestRunExport:
         assert res.status_code == 400
         assert "disclosure_label" in res.json()["detail"]
 
+    @pytest.mark.parametrize(
+        ("value", "status", "said"),
+        [
+            (["capsule://r/run1#d1"], 200, ""),
+            ([], 200, ""),
+            ('["capsule://r/run1#d1"]', 200, ""),  # JSON text of a list
+            ({"run1": "d1"}, 400, "capsule_refs must be a list of strings, not an object"),
+            (["c1", 2], 400, "item 2 is a number"),
+            ("sha256:abc", 422, "not valid JSON"),
+            ('"sha256:abc"', 422, "must be a JSON array or object"),
+            (7, 422, "must be a JSON array or object"),
+        ],
+    )
+    def test_public_disclosure_takes_only_a_list_of_capsule_refs(
+        self, client: TestClient, value: object, status: int, said: str
+    ) -> None:
+        res = client.post(
+            "/api/compliance/export/public-disclosure",
+            json={"capsule_refs": value},
+            headers=AUTH_HEADERS,
+        )
+        assert res.status_code == status, res.text
+        if status != 200:
+            assert said in res.json()["detail"]
+            assert "document" not in res.json()
+
     def test_json_field_rejects_non_json_422(self, client: TestClient) -> None:
         res = client.post(
             "/api/compliance/export/rai-scorecard",

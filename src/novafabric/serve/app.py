@@ -8403,6 +8403,7 @@ def create_app(
                 BagItExporter,
                 CapsuleIndexTooLargeError,
                 ISO42001Exporter,
+                NoCapsulesInPeriodError,
                 PCCPExporter,
             )
         except ImportError as exc:
@@ -8500,9 +8501,23 @@ def create_app(
                         ),
                         max_index_bytes=_byte_limit(bounds),
                     )
-                    out = await off_loop.one_at_a_time(
-                        iso_exp.export, output_path=Path(tmp) / "iso42001.zip"
-                    )
+                    try:
+                        out = await off_loop.one_at_a_time(
+                            iso_exp.export, output_path=Path(tmp) / "iso42001.zip"
+                        )
+                    except NoCapsulesInPeriodError as exc:
+                        left_out = iso_exp.omission_summary()
+                        raise HTTPException(
+                            status_code=422,
+                            detail=(
+                                "Not done: no capsule in the audit period "
+                                f"{period_start.date()} to {period_end.date()}, so there is "
+                                "nothing to give as evidence. "
+                                + (f"{left_out}. " if left_out else "")
+                                + "For another period, send `period` or run "
+                                "`nova export-examiner iso42001 --period`."
+                            ),
+                        ) from exc
                     size = out.stat().st_size
                 note = (
                     "ISO 42001 evidence package generated. "

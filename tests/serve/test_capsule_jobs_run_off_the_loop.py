@@ -49,7 +49,13 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None, int]] = [
     ("POST", "/api/compliance/export/hipaa-proof", RUN, 200),
     ("POST", "/api/compliance/export/c2pa", RUN, 200),
     ("POST", "/api/compliance/examiner/pccp", RUN, 200),
-    ("POST", "/api/compliance/examiner/iso42001", RUN, 200),
+    # A period: the manifests are dated, and the default is the trailing year.
+    (
+        "POST",
+        "/api/compliance/examiner/iso42001",
+        {**RUN, "period": "2026-01-01/2026-12-31"},
+        200,
+    ),
     ("POST", "/api/compliance/audit/report", RUN, 200),
     ("POST", "/api/compliance/audit/bundle", {}, 200),
     ("POST", "/api/lineage/export-prov", RUN, 200),
