@@ -8681,8 +8681,10 @@ atomic completion marker: it lists every member's `capsule_id`, `content_hash`, 
 integrity **and completeness** offline. Source capsules are never modified.
 One packed member is in memory at a time, so memory does not grow with each capsule. Every
 member is checked, packed and hashed before anything is written, then packed again as it is
-written. A capsule that changes in between fails the export (exit 1): no manifest is written, blobs
-already written stay, and you can run it again (works today).
+written. If a capsule that still has to be written changes in between, the export fails (exit 1): no
+manifest is written, blobs already written stay, and you can run it again. A capsule whose blob is
+already at the destination is not packed again, so a later change to it does not fail the export
+(works today).
 If the destination already holds a manifest listing a member the new batch does not, it is first
 copied to `export-manifest.<sha256>.json` beside it, so the earlier batch still verifies. A `--dest`
 with a URL scheme other than `s3://` or `file:` is refused (exit 1). Both work today.
