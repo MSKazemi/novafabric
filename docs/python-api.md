@@ -164,6 +164,9 @@ wrote every call into `capsule_dir` itself, so a second call overwrote
   scoped-truncated` and `capture-health.json` counts one dropped record for the
   hook, however many calls were made. Framework adapters behave the same.
   `KeyboardInterrupt`, `SystemExit` and a strict-mode refusal are still raised.
+  The same marks are made when a hook catches the import error of its own
+  installed library, or finds nothing in it to patch, and when a plugin hook does
+  not install.
 - Thread-safe: each call writes to its own capsule directory.
 
 > The capsule this produces has the same shape as one produced by

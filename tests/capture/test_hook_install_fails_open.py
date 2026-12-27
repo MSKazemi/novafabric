@@ -249,3 +249,64 @@ def test_urllib_hook_installed_half_way_leaves_the_redirect_method_alone(
     hook.uninstall()
 
     assert urllib.request.HTTPRedirectHandler.redirect_request is redirect
+
+
+def test_a_plugin_that_does_not_install_marks_the_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Plugin:
+        def __init__(self, writer: object, parent_span_id: str) -> None:
+            pass
+
+        def install(self) -> None:
+            raise TypeError(_DETAIL)
+
+        def uninstall(self) -> None:
+            pass
+
+    found = DiscoveredHook(info=HookPluginInfo(name="p"), cls=Plugin, entry_point_value="x")
+    monkeypatch.setattr(
+        "novafabric.capture.hooks._plugin.discover_plugin_hooks", lambda: [found]
+    )
+
+    token = hooks.install_all(_writer(tmp_path, "run"), _SPAN)
+
+    assert hooks.wire_capture_state(token) == "scoped-truncated"
+
+
+@pytest.mark.parametrize(("installed", "state"), [(True, "scoped-truncated"), (False, "installed")])
+def test_an_import_error_the_hook_catches_itself_marks_the_capture(
+    installed: bool, state: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only for the installed SDK: a module of the workload's own with that name is left."""
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "half_sdk.py").write_text("raise ImportError('missing dependency')\n")
+    (lib / "half_hook.py").write_text(
+        "class Hook:\n"
+        "    def __init__(self, writer, parent_span_id):\n"
+        "        pass\n\n"
+        "    def install(self):\n"
+        "        try:\n"
+        "            import half_sdk  # noqa: F401\n"
+        "        except ImportError:\n"
+        "            return\n\n"
+        "    def uninstall(self):\n"
+        "        pass\n"
+    )
+    monkeypatch.syspath_prepend(str(lib))
+    importlib.invalidate_caches()
+    monkeypatch.setattr(
+        hooks, "_BUILT_IN_HOOKS", (("half_sdk", "half_hook", "Hook"), *hooks._BUILT_IN_HOOKS)
+    )
+    monkeypatch.setitem(hooks._PATCHED_METHOD, "half_sdk", ("half_sdk", "Client", "send"))
+    monkeypatch.setattr(
+        hooks, "_in_distribution", lambda sdk, file: installed and sdk == "half_sdk"
+    )
+
+    try:
+        token = hooks.install_all(_writer(tmp_path, "run"), _SPAN)
+
+        assert hooks.wire_capture_state(token) == state
+    finally:
+        sys.modules.pop("half_hook", None)

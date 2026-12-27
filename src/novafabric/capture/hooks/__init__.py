@@ -501,14 +501,18 @@ def _install_plugins(parent_span_id: str) -> None:
         discover_plugin_hooks,
         install_discovered_plugins,
     )
+    from novafabric.capture.workload_hooks import PLUGIN
 
     for found in discover_plugin_hooks():
         writer = _lifecycle.LayerWriter()
-        for hook in install_discovered_plugins(
+        installed = install_discovered_plugins(
             writer=writer,  # type: ignore[arg-type]
             parent_span_id=parent_span_id,
             discovered=[found],
-        ):
+        )
+        if not installed:  # logged there; the captures of this layer lack its records
+            _failed_hooks.add(PLUGIN)
+        for hook in installed:
             _installed.append(hook)
             _plugin_writers.append((hook, writer))
 
@@ -674,6 +678,9 @@ def _install_hooks(parent_span_id: str) -> None:
             hook_module = importlib.import_module(hook_module_path)
             hook_cls = getattr(hook_module, hook_class_name)
             _install_listed(hook_cls(writer=writer, parent_span_id=parent_span_id))
+            if _left_unpatched(sdk_module):
+                _failed_hooks.add(sdk_module)
+                _warn_hook_failed(sdk_module, SdkNotPatched(sdk_module))
         except ConcurrentCaptureRefused:
             raise
         except Exception as exc:  # noqa: BLE001 -- only this library's recording is lost
@@ -781,8 +788,11 @@ def _note_unpatched(
     capture.gap = True
     _ensure_recorder(capture.writer)  # with --fast-emit the first hook makes it
     _adopt_recorder(capture)
-    # The hooks with no method to check are the tool-call sinks.
-    tools = sdk_module == "mcp" or sdk_module not in _PATCHED_METHOD
+    from novafabric.capture.workload_hooks import PLUGIN
+
+    # The hooks with no method to check are the tool-call sinks. What a plugin records is
+    # not known: its loss is counted once, as a model call.
+    tools = sdk_module == "mcp" or sdk_module not in (*_PATCHED_METHOD, PLUGIN)
     stream = TOOL_CALLS_STREAM if tools else MODEL_CALLS_STREAM
     note_capture_failure(sdk_module, stream, error or SdkNotPatched(sdk_module))
 
@@ -816,13 +826,17 @@ def _is_the_sdk(sdk_module: str, module: ModuleType) -> bool:
     It has the class the hook patches, or, for an SDK that moved that class, its file is
     in the installed distribution.
     """
-    import importlib.metadata  # only here: it is slow to import, at every start
-    from pathlib import Path
-
     where, class_name, _method = _PATCHED_METHOD[sdk_module]
     if isinstance(getattr(sys.modules.get(where), class_name, None), type):
         return True
-    file = getattr(module, "__file__", None)
+    return _in_distribution(sdk_module, getattr(module, "__file__", None))
+
+
+def _in_distribution(sdk_module: str, file: object) -> bool:
+    """Whether *file* is in the installed distribution of *sdk_module*."""
+    import importlib.metadata  # only here: it is slow to import, at every start
+    from pathlib import Path
+
     if not isinstance(file, str):
         return False
     top = sdk_module.partition(".")[0]
@@ -831,6 +845,24 @@ def _is_the_sdk(sdk_module: str, module: ModuleType) -> bool:
     except importlib.metadata.PackageNotFoundError:
         return False
     return Path(file).resolve().is_relative_to(installed.resolve())
+
+
+def _left_unpatched(sdk_module: str) -> bool:
+    """Whether the hook just installed for *sdk_module* patched nothing of the real SDK.
+
+    A hook catches the ImportError of its own SDK and returns, so nothing is raised. A
+    module of the workload's own that only has the name does not count.
+    """
+    if sdk_module not in _PATCHED_METHOD or _is_patched(sdk_module):
+        return False
+    module = sys.modules.get(sdk_module)
+    if module is not None:
+        return _is_the_sdk(sdk_module, module)
+    try:  # its import failed, so only its spec says where it is
+        spec = importlib.util.find_spec(sdk_module)
+    except (ImportError, ValueError):
+        return False
+    return spec is not None and _in_distribution(sdk_module, spec.origin)
 
 
 def _is_patched(sdk_module: str) -> bool:
@@ -1018,10 +1050,16 @@ def install_all_deferred(
             try:
                 if _is_sdk_available(sdk_module):
                     _install_listed(make())
+                    if _left_unpatched(sdk_module):
+                        _note_unpatched(sdk_module, capture)
             except Exception as exc:  # noqa: BLE001 -- the workload goes on without this hook
                 _note_unpatched(sdk_module, capture, exc)
 
     _install_plugins(parent_span_id)
+    from novafabric.capture.workload_hooks import PLUGIN
+
+    if PLUGIN in _failed_hooks:
+        _note_unpatched(PLUGIN, capture)
 
 
 def _adopt_recorder(capture: _lifecycle.LiveCapture) -> None:
