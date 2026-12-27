@@ -375,7 +375,10 @@ def replay_cmd(
     the recorded one (model and messages): a changed one is the divergence
     model_request_mismatch (the response is still served; the replay ends
     failed), and one that cannot be compared gives not_compared. Messages that
-    differ only in dates or times of day are noted, not failed (a heuristic).
+    differ only in dates or times of day are noted, not failed (a heuristic),
+    unless the request is exactly another recorded one that was answered
+    differently. Where calls in flight together cannot be told apart, the
+    served_call_identity check is null and the verdict is not faithful.
     --allow-request-changes reports changes without failing or changing the
     verdict. The replay directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.

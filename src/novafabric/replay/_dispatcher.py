@@ -2310,19 +2310,22 @@ class MockModelDispatcher:
         outcome = "not_checked" if fields is None else "mismatched" if fields else "matched"
         another = ambiguous = False
         try:
-            if fields:
+            if fields is not None:
                 recorded = self._recorded_requests.get(queue)
                 if recorded is None:
                     recorded = RecordedRequests(self._queues[queue], queue)
                     self._recorded_requests[queue] = recorded
-                equal, alike = recorded.lookup(request)
-                others = [i for i in equal if i != idx]
-                # The exact content of another record outranks "only the clock moved".
-                another = bool(others)
-                ambiguous = another and recorded.answered_differently(idx, others)
-                if not another and differs_only_in_time(record, request, queue, fields):
-                    outcome = TIME_ONLY_OUTCOME
-                    ambiguous = recorded.unordered(idx, alike)
+                if not fields:
+                    ambiguous = recorded.indistinct(idx, request)
+                else:
+                    equal, alike = recorded.lookup(request)
+                    # The exact content of a record answered differently outranks
+                    # "only the clock moved".
+                    another = recorded.answered_differently(idx, equal)
+                    ambiguous = another
+                    if not another and differs_only_in_time(record, request, queue, fields):
+                        outcome = TIME_ONLY_OUTCOME
+                        ambiguous = recorded.unordered(idx, alike)
         except Exception:  # noqa: BLE001 -- then it stays a mismatch
             pass
         self._events.emit(
@@ -2346,8 +2349,8 @@ class MockModelDispatcher:
             detail = f"{', '.join(fields)} differ"
         if another:
             detail += (
-                "; the request equals another recorded one, so calls made in parallel "
-                "may be getting each other's replies"
+                "; the request equals another recorded one, which was answered "
+                "differently"
             )
         error = ReplayModelRequestMismatchError(
             f"call #{idx + 1} to {surface} differs from the recorded request: {detail}; "

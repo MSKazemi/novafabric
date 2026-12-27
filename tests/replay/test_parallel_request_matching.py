@@ -16,6 +16,7 @@ from novafabric.replay._contract import ReplayEventLog, read_events
 from novafabric.replay._dispatcher import MockModelDispatcher
 from novafabric.replay._fidelity import _served_identity_check
 from novafabric.replay._request_compare import RecordedRequests
+from novafabric.replay._served_answer import served_answer
 
 _runner = CliRunner()
 
@@ -45,12 +46,13 @@ def _sent(prompt: str) -> dict[str, Any]:
 
 
 def _events(
-    tmp_path: Path, records: list[dict[str, Any]], prompts: list[str]
+    tmp_path: Path, records: list[dict[str, Any]], prompts: list[str | dict[str, Any]]
 ) -> list[dict[str, Any]]:
     log = tmp_path / "events.jsonl"
     dispatcher = MockModelDispatcher(records, events=ReplayEventLog(log))
     for idx, prompt in enumerate(prompts):
-        dispatcher._check_request("openai", idx, records[idx], _sent(prompt))
+        sent = prompt if isinstance(prompt, dict) else _sent(prompt)
+        dispatcher._check_request("openai", idx, records[idx], sent)
     return [e for e in read_events(log) if e.get("event") in ("model_request", "divergence")]
 
 
@@ -102,6 +104,111 @@ def test_time_only_calls_made_one_after_another_are_not_ambiguous(tmp_path: Path
     ]
     events = _events(tmp_path, records, ["status at 11:00", "status at 11:05"])
     assert _outcomes(events) == [("time_only", False), ("time_only", False)]
+
+
+def test_rolling_times_with_identical_replies_stay_time_only(tmp_path: Path) -> None:
+    records = [
+        _record("status at 10:00:01", "ok", ident="a", start=0, end=1),
+        _record("status at 10:00:02", "ok", ident="b", start=2, end=3),
+    ]
+    # The first request reads as the second record does, which answered the same.
+    events = _events(tmp_path, records, ["status at 10:00:02", "status at 10:00:03"])
+    assert _outcomes(events) == [("time_only", False), ("time_only", False)]
+    assert [e for e in events if e["event"] == "divergence"] == []
+
+
+def test_the_same_request_in_flight_twice_with_two_answers_is_ambiguous(
+    tmp_path: Path,
+) -> None:
+    records = [
+        _record("pick one", "two", ident="b", start=1, end=2),
+        _record("pick one", "one", ident="a", start=0, end=5),
+    ]
+    events = _events(tmp_path, records, ["pick one", "pick one"])
+    assert _outcomes(events) == [("matched", True), ("matched", True)]
+    check = _served_identity_check(events)
+    assert check is not None and check.equal is None
+
+
+def test_the_same_request_one_after_another_is_not_ambiguous(tmp_path: Path) -> None:
+    records = [
+        _record("pick one", "one", ident="a", start=0, end=1),
+        _record("pick one", "two", ident="b", start=2, end=3),
+    ]
+    events = _events(tmp_path, records, ["pick one", "pick one"])
+    assert _outcomes(events) == [("matched", False), ("matched", False)]
+
+
+@pytest.mark.parametrize(("sent", "ambiguous"), [((1.0, 0.0), False), ((0.0, 1.0), True)])
+def test_a_recorded_temperature_tells_two_calls_apart(
+    tmp_path: Path, sent: tuple[float, float], ambiguous: bool
+) -> None:
+    records = [
+        _record("pick one", "hot", ident="b", start=1, end=2),
+        _record("pick one", "cold", ident="a", start=0, end=5),
+    ]
+    records[0]["gen_ai.request.temperature"] = 1.0
+    records[1]["gen_ai.request.temperature"] = 0.0
+    events = _events(
+        tmp_path, records, [{**_sent("pick one"), "temperature": t} for t in sent]
+    )
+    assert _outcomes(events) == [("matched", ambiguous), ("matched", ambiguous)]
+
+
+def _with(path: str, value: Any) -> dict[str, Any]:
+    record = _record("p", "same", ident="a")
+    message = record["gen_ai.response.choices"][0]["message"]
+    if path.startswith("message."):
+        message[path.removeprefix("message.")] = value
+    elif path.startswith("io.novafabric."):
+        record["extensions"] = {path: value}
+    else:
+        record[path] = value
+    return record
+
+
+def _call(ident: str, argument: str) -> list[dict[str, Any]]:
+    return [{"id": ident, "name": "get", "arguments": {"id": argument}}]
+
+
+def _failed(request: str) -> dict[str, Any]:
+    return {
+        "request_id": request, "body": {"request_id": request, "code": "busy"},
+        "message": f"busy (request {request})",
+    }
+
+
+@pytest.mark.parametrize(("path", "one", "other"), [
+    ("io.novafabric.refusal", "no to A", "no to B"),
+    ("io.novafabric.ollama.thinking", "about A", "about B"),
+    ("io.novafabric.content_blocks",
+     [{"at": 0, "block": {"type": "thinking", "thinking": "A"}}],
+     [{"at": 0, "block": {"type": "thinking", "thinking": "B"}}]),
+    ("io.novafabric.provider_finish_reasons", ["end_turn"], ["max_tokens"]),
+    ("io.novafabric.added_later", "A", "B"),
+    ("message.tool_calls", _call("call_aaaaaa", "customer-1"),
+     _call("call_bbbbbb", "customer-2")),
+])
+def test_what_replay_serves_tells_two_answers_apart(
+    path: str, one: Any, other: Any
+) -> None:
+    assert served_answer(_with(path, one)) != served_answer(_with(path, other))
+
+
+@pytest.mark.parametrize(("path", "one", "other"), [
+    ("gen_ai.response.id", "chatcmpl-000001", "chatcmpl-000002"),
+    ("duration_ms", 10, 20),
+    ("nova.streaming", {"streamed": True, "chunk_count": 2, "first_token_ms": 5},
+     {"streamed": True, "chunk_count": 2, "first_token_ms": 9}),
+    ("io.novafabric.ollama.final",
+     {"total_duration": 1, "created_at": "a", "done_reason": "stop"},
+     {"total_duration": 2, "created_at": "b", "done_reason": "stop"}),
+    ("io.novafabric.sdk_error", _failed("req_aaaaaa"), _failed("req_bbbbbb")),
+    ("message.tool_calls", _call("call_aaaaaa", "customer-1"),
+     _call("call_bbbbbb", "customer-1")),
+])
+def test_what_every_call_has_of_its_own_does_not(path: str, one: Any, other: Any) -> None:
+    assert served_answer(_with(path, one)) == served_answer(_with(path, other))
 
 
 def test_the_lookup_reads_the_model_and_the_system_argument() -> None:

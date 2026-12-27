@@ -986,8 +986,11 @@ matcher is indexed by name and argument hash, so a lookup does not scan the
 capsule.
 
 **An MCP record answers only calls on its own server** (experimental). The server is
-the name it gave the session (`serverInfo.name`; in records, `mcp.server_name`), the same
-for in-process and `nova mcp-proxy` records. A call on a server with a name is served that
+the name it gave the session (`serverInfo.name` of the handshake or of a `tools/list`
+answer; in records, `mcp.server_name`), the same for in-process and `nova mcp-proxy`
+records. A name that only a call's result carries (a gateway passing on a server behind
+it) does not replace the session's name; it is recorded when the session has none, and a
+replay then has no name to compare. A call on a server with a name is served that
 server's records, else records that name none; when only another server's record is left,
 the call is **unmatched**. A server renamed between capture and replay is therefore
 unmatched too. Two limits:
@@ -1388,10 +1391,12 @@ month on its own, a date inside a hyphenated or underscored name
 **Several calls that differ only in dates** (experimental). The tolerance never
 chooses between records:
 
-- A sent request that equals **another** record of the same queue exactly is not
-  "time values only": it is the divergence `model_request_mismatch`. The response
-  at its position is still the one served. Parallel calls keyed by date that
-  finished out of call order end this way.
+- A sent request that equals **another** record of the same queue exactly, where
+  that record was answered differently, is not "time values only": it is the
+  divergence `model_request_mismatch`, and the `served_call_identity` check is
+  `null`. The response at its position is still the one served. Parallel calls
+  keyed by date that finished out of call order end this way. Where the two
+  answers are the same, the request is noted as time values only.
 - A sent request that equals no record, while the record at its position and
   another with a different request differ only in times, were in flight together
   at capture and were answered differently, is noted as time values only, and
@@ -1399,7 +1404,20 @@ chooses between records:
   because it is not known which answer belongs to this call. Calls made one after
   another are not affected.
 - Under `--allow-request-changes`, a request that equals another record with a
-  different answer also makes `served_call_identity` `null`.
+  different answer is not a failure, and `served_call_identity` is still `null`.
+
+**Several calls that asked the same** (experimental). Records that hold the same
+model and messages, were in flight together at capture and were answered
+differently cannot be told apart by their order, so `served_call_identity` is
+`null`. A recorded sampling parameter (such as `temperature`) that the sent request
+matches, and the other record does not, settles it. Tool definitions are not
+recorded, so calls that differ only in the tools offered count as the same. Calls
+served on the generic wire surface are not checked for this.
+
+Two records were **answered differently** when anything replay serves from them
+differs: the reply, its refusal, reasoning or other kept blocks, finish reason,
+token counts, stream layout or recorded error. Ids the provider made up, timestamps
+and timings are not counted.
 
 **Reported as changes,** although the program did not change:
 
