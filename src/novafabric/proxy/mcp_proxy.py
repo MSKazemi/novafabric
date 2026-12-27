@@ -46,6 +46,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import socket
 import subprocess
 import threading
 import time
@@ -72,6 +73,7 @@ from novafabric.mcp.exchanges import (
 )
 from novafabric.proxy import _bounded
 from novafabric.proxy._bounded import Answer, BoundedMessage
+from novafabric.proxy._hangup import HangupWatch, UpstreamAbort
 from novafabric.proxy._relay import (
     HandlerSink,
     QuietHangUp,
@@ -915,8 +917,9 @@ _MCP_PROXY_SET_HEADERS = frozenset({"content-type", "accept", "accept-encoding",
 #: Default limit on each upstream read of the HTTP proxy. A tool can work for a long
 #: time without sending a byte, so this is far above the usual request timeout.
 DEFAULT_UPSTREAM_TIMEOUT_S = 3600.0
-#: Longest wait for a client to take bytes; not raised with the upstream limit.
-_CLIENT_WRITE_TIMEOUT_S = 60.0
+#: Longest wait for a client, or the upstream, to take bytes; not raised with the
+#: read limit.
+_WRITE_TIMEOUT_S = 60.0
 
 
 class MCPHttpProxy:
@@ -955,6 +958,7 @@ class MCPHttpProxy:
         self._flights: dict[int, _Flight] = {}
         self._flight_lock = threading.Lock()
         self._stopped = False
+        self._hangups = HangupWatch()
 
     def _timeout(self) -> "httpx.Timeout":
         import httpx
@@ -962,6 +966,7 @@ class MCPHttpProxy:
         return httpx.Timeout(
             self._upstream_timeout_s,
             connect=min(self._upstream_timeout_s, _CONNECT_TIMEOUT_S),
+            write=min(self._upstream_timeout_s, _WRITE_TIMEOUT_S),
         )
 
     def serve_one_request_for_test(self, request_body: bytes) -> tuple[int, bytes, str | None]:
@@ -1034,6 +1039,7 @@ class MCPHttpProxy:
 
     def _relay(
         self, request_body: bytes, request_headers: dict[str, str] | None, sink: ResponseSink,
+        *, client: socket.socket | None = None,
     ) -> None:
         """Forward one POST, relaying an SSE answer to the client as it arrives.
 
@@ -1042,6 +1048,7 @@ class MCPHttpProxy:
         arrives instead. A ``tools/call`` is recorded once the
         stream ends, from what reached the client, before the client is told the
         stream is complete; a failure to record never cuts the client's stream.
+        A hang-up on *client* ends the upstream request, however silent it is.
         If the matching JSON-RPC response arrived, the record is that response
         however the stream ended. If it did not, the record is an error: the
         upstream failed (``UpstreamError``) or the client hung up
@@ -1078,12 +1085,17 @@ class MCPHttpProxy:
         client_gone = False
         closed = False  # the proxy was stopped, and has recorded this request
         failure: Exception | None = None
+        abort = UpstreamAbort()
         try:
-            with httpx.stream(
-                "POST", self._upstream_url, content=request_body,
-                headers=self._upstream_headers(request_headers),
-                timeout=self._timeout(),
-            ) as response:
+            with (
+                self._hangups.watching(client, abort),
+                httpx.Client(timeout=self._timeout()) as upstream,
+                upstream.stream(
+                    "POST", self._upstream_url, content=request_body,
+                    headers=self._upstream_headers(request_headers),
+                    extensions={"trace": abort.trace},
+                ) as response,
+            ):
                 status = response.status_code
                 content_type = (
                     response.headers.get("content-type", "application/json").split(";")[0].strip()
@@ -1131,13 +1143,23 @@ class MCPHttpProxy:
             failure = exc
         except Exception as exc:  # noqa: BLE001 - recorded and logged, never silent
             failure = exc
-            _log.warning("mcp-proxy: relay to %s failed: %s: %s",
-                         redacted_url(self._upstream_url), type(exc).__name__, failure_text(exc))
+            if not abort.aborted:
+                _log.warning("mcp-proxy: relay to %s failed: %s: %s",
+                             redacted_url(self._upstream_url), type(exc).__name__,
+                             failure_text(exc))
         if closed:
             # Cut short, like the connection when the process ends: never marked complete.
-            if not streaming:
+            if not streaming and not abort.aborted:
                 sink.start(503, None, [], 0)
             return
+        if abort.aborted:
+            # Whatever ending the request made the upstream read raise is not its failure.
+            client_gone, failure = True, None
+            if read_later and not streaming:
+                # As for an upstream that gave no answer: the offers stay as they were.
+                with self._flight_lock:
+                    self._flights.pop(id(flight), None)
+                return
         failed_with = failure_text(failure) if failure is not None else None
 
         if failure is not None and not streaming:
@@ -1165,8 +1187,9 @@ class MCPHttpProxy:
         elif streaming and failed_with is not None:
             no_response = ("error", "UpstreamError", failed_with)
         elif client_gone:
+            when = "mid-stream" if streaming else "before the response"
             no_response = ("error", "ClientDisconnected",
-                           "the client closed the connection mid-stream")
+                           f"the client closed the connection {when}")
         elif streaming:
             no_response = ("error", "NoResponse",
                            "the stream ended without the response to this request")
@@ -1199,8 +1222,9 @@ class MCPHttpProxy:
                 except Exception as exc:  # noqa: BLE001 - the client's response comes first
                     _log.warning("mcp-proxy: could not record a call: %r", exc)
         if not streaming:
-            sink.start(status, content_type, relay_headers, len(whole))
-            sink.write(whole)
+            if not client_gone:
+                sink.start(status, content_type, relay_headers, len(whole))
+                sink.write(whole)
         elif failure is None and not client_gone:
             sink.end()
 
@@ -1440,8 +1464,9 @@ class MCPHttpProxy:
                 proxy_self._relay(
                     body, hdrs,
                     HandlerSink(self, write_timeout_s=min(
-                        proxy_self._upstream_timeout_s, _CLIENT_WRITE_TIMEOUT_S
+                        proxy_self._upstream_timeout_s, _WRITE_TIMEOUT_S
                     )),
+                    client=self.connection,
                 )
 
             def log_message(self, fmt: str, *args: Any) -> None:  # noqa: N802

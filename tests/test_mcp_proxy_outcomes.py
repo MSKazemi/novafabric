@@ -224,7 +224,7 @@ def test_an_http_answer_without_a_response_is_not_a_success(
 
         def __exit__(self, *exc: object) -> None: ...
 
-    with patch("httpx.stream", return_value=_Stream()):
+    with patch("httpx.Client.stream", return_value=_Stream()):
         proxy._relay(json.dumps(CALL).encode(), {}, _Sink())
     [record] = _records(tmp_path)
     assert record["status"] == "error"

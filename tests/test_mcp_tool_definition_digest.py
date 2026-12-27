@@ -530,7 +530,7 @@ def test_a_listing_is_answered_before_it_is_read(sse: bool, tmp_path: Path) -> N
         note(ticket, result)
 
     with (
-        patch("httpx.stream", return_value=stream),
+        patch("httpx.Client.stream", return_value=stream),
         patch.object(proxy._state.offers, "note", noted),
     ):
         proxy._relay(json.dumps({"jsonrpc": "2.0", "id": 1, **LIST}).encode(), None, sink)

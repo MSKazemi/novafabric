@@ -576,7 +576,7 @@ def listener(tmp_path: Path) -> Iterator[Callable[..., tuple[int, list[bytes]]]]
     forwarded: list[bytes] = []
     started: list[MCPHttpProxy] = []
 
-    def _upstream(method: str, url: str, **kwargs: Any) -> Any:
+    def _upstream(client: httpx.Client, method: str, url: str, **kwargs: Any) -> Any:
         forwarded.append(kwargs["content"])
         return contextlib.nullcontext(httpx.Response(200, json={}))
 
@@ -596,7 +596,7 @@ def listener(tmp_path: Path) -> Iterator[Callable[..., tuple[int, list[bytes]]]]
         started.append(proxy)
         return int(proxy._server.server_address[1]), forwarded
 
-    with patch("httpx.stream", _upstream):
+    with patch("httpx.Client.stream", _upstream):
         yield _start
     for proxy in started:
         proxy._server.shutdown()

@@ -2206,7 +2206,8 @@ capsule directory is allocated automatically under `.novafabric/runs/`.
 upstream HTTP MCP server. An SSE answer is relayed to the client as it arrives
 (progress notifications included); a JSON answer is sent whole. Each upstream read
 has an idle limit of one hour (`--upstream-timeout` sets it); connecting gives up
-after at most 5 s per address. Only POST is
+after at most 5 s per address, and a client that hangs up ends its upstream
+request. Only POST is
 proxied: a GET for a server-initiated stream, or a DELETE ending a session, gets
 `501`.
 

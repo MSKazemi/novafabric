@@ -179,7 +179,7 @@ def _relay(tmp_path: Path, body: bytes, content_type: str) -> _Sink:
         writer=_writer(tmp_path), parent_span_id="0" * 16,
     )
     sink = _Sink()
-    with patch("httpx.stream", return_value=_Upstream(body, content_type)):
+    with patch("httpx.Client.stream", return_value=_Upstream(body, content_type)):
         proxy._relay(_call({}), {}, sink)
     return sink
 

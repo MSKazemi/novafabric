@@ -1208,9 +1208,10 @@ status `timeout` (`UpstreamTimeout`) when a streamed answer sent nothing for the
 failed), `ClientDisconnected` (the client hung up), `NoResponse` (the answer held no
 response) or `HttpError` (an HTTP error status with no JSON-RPC body). The limit is
 an idle limit per read, not a limit on the call, and defaults to one hour: a tool
-can work silently for that long. A call whose client gave up while the upstream was
-silent stays open, and is recorded when the upstream answers, when the limit passes
-or when the proxy is stopped. Only POST is proxied: a GET (a server-initiated stream) or
+can work silently for that long. Writing to the upstream or to the client gives up
+after at most 60 s. A client that closes its connection (or only its sending side)
+ends the upstream request within a second, however silent the upstream is, and a
+`tools/call` without its response is recorded as `ClientDisconnected`. Only POST is proxied: a GET (a server-initiated stream) or
 DELETE (ending a session) gets `501`. A request body over 32 MiB is refused with
 `413`, and an unusable `Content-Length` with `400`.
 
