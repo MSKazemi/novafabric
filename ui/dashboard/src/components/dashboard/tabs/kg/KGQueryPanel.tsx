@@ -4,13 +4,13 @@ import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { inputClass, labelClass } from './shared';
+import PartNotice from '../../../ui/PartNotice';
 
 export default function KGQueryPanel() {
   const [agentId, setAgentId] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{
-    ok: boolean; agent_id?: string; models?: string[]; tools?: string[]; error?: string;
-  } | null>(null);
+  // The answer, or only the reason when the request itself failed.
+  const [result, setResult] = useState<Partial<Awaited<ReturnType<typeof api.kgQuery>>> | null>(null);
 
   const handleQuery = useCallback(async () => {
     if (!agentId.trim()) return;
@@ -68,11 +68,17 @@ export default function KGQueryPanel() {
           {result.ok ? (
             <>
               <div className="text-[var(--color-status-success)]">Agent: {result.agent_id}</div>
-              <div>Models: {result.models?.join(', ') || '(none)'}</div>
-              <div>Tools: {result.tools?.join(', ') || '(none)'}</div>
+              {result.truncated && (
+                <PartNotice role="note" testId="kg-query-part" shown="Partial:">
+                  this agent has more models, tools or MCP servers than the server sends.
+                </PartNotice>
+              )}
+              {/* Each list is cut on its own, so an empty one is complete. */}
+              <div>Models: {result.models?.map((m) => m.model_id).join(', ') || '(none)'}</div>
+              <div>Tools: {result.tools?.map((t) => t.tool_id).join(', ') || '(none)'}</div>
             </>
           ) : (
-            <span className="text-[var(--color-status-failure)]">✗ {result.error}</span>
+            <span className="text-[var(--color-status-failure)]">✗ {result.error ?? 'No knowledge graph yet.'}</span>
           )}
         </div>
       )}

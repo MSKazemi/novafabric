@@ -2299,17 +2299,17 @@ export const api = {
   // `kind` (run|asset|artifact) pins the start node like the CLI's --kind; without it the
   // store resolves the ref to whichever node kind matches first.
   provenance: (ref: string, depth = 5, edge_type?: string, kind?: string) =>
-    request<{ ref: string; depth: number; ancestors: LineageRecord[] }>(
+    request<{ ref: string; depth: number; ancestors: LineageRecord[]; truncated?: boolean; nodes_truncated?: boolean }>(
       `/api/lineage/provenance/${encodeURIComponent(ref)}`,
       { depth, ...(edge_type && edge_type !== 'all' ? { edge_type } : {}), ...(kind ? { kind } : {}) },
     ),
   blastRadius: (ref: string, depth = 5, edge_type?: string, kind?: string) =>
-    request<{ ref: string; depth: number; descendants: LineageRecord[] }>(
+    request<{ ref: string; depth: number; descendants: LineageRecord[]; truncated?: boolean; nodes_truncated?: boolean }>(
       `/api/lineage/blast-radius/${encodeURIComponent(ref)}`,
       { depth, ...(edge_type && edge_type !== 'all' ? { edge_type } : {}), ...(kind ? { kind } : {}) },
     ),
   replayChain: (run_id: string) =>
-    request<{ run_id: string; chain: LineageRecord[] }>(`/api/lineage/replay-chain/${encodeURIComponent(run_id)}`),
+    request<{ run_id: string; chain: LineageRecord[]; truncated?: boolean }>(`/api/lineage/replay-chain/${encodeURIComponent(run_id)}`),
   edges: (limit = 100) => request<LineageEdgesPage>('/api/lineage/edges', { limit: String(limit) }),
   /** One page of the comparison's pairs; its counts and verdict are of the whole comparison. */
   diff: (run_a: string, run_b: string, offset = 0) =>
@@ -2429,7 +2429,7 @@ export const api = {
 
   // ---------- time-travel lineage (DD-6) ----------
   timeTravelLineage: (ref: string, at: string, depth = 5) =>
-    request<{ ref: string; at: string; depth: number; supported: boolean; known?: boolean; ancestors: TimeTravelEdge[] }>(
+    request<{ ref: string; at: string; depth: number; supported: boolean; known?: boolean; ancestors: TimeTravelEdge[]; truncated?: boolean }>(
       `/api/lineage/time-travel/${encodeURIComponent(ref)}`,
       { at, depth },
     ),
@@ -2631,8 +2631,8 @@ export const api = {
   kgAgentEdges: (agent_id: string) =>
     request<{
       agent_id: string;
-      models: Array<{ model_id: string; call_count: number; verified_count: number; confidence: number }>;
-      tools: Array<{ tool_id: string; call_count: number; verified_count: number; confidence: number }>;
+      models: Array<{ model_id: string; provider: string; call_count: number; confidence: number }>;
+      tools: Array<{ tool_id: string; tool_name: string; call_count: number; confidence: number }>;
       mcp_servers: Array<{ server_id: string; server_name: string; call_count: number }>;
       /** Sent only when a list is cut at the server's row limit. */
       truncated?: boolean;
@@ -2741,9 +2741,15 @@ export const api = {
       '/api/kg/ingest-all', capsule_base ? { capsule_base } : {}
     ),
   kgQuery: (agent_id: string) =>
-    request<{ ok: boolean; agent_id: string; models: string[]; tools: string[]; error?: string }>(
-      '/v1/kg/query', { agent_id }
-    ),
+    request<{
+      ok: boolean;
+      agent_id: string;
+      models: Array<{ model_id: string; provider: string; call_count: number; confidence: number }>;
+      tools: Array<{ tool_id: string; tool_name: string; call_count: number; confidence: number }>;
+      /** Sent only when one of the agent's lists, MCP servers included, is cut. */
+      truncated?: boolean;
+      error?: string;
+    }>('/v1/kg/query', { agent_id }),
   kgAudit: () => request<KgAudit>('/v1/kg/audit'),
   kgEntityQueueList: () =>
     request<{ ok: boolean; count: number; items: Array<Record<string, unknown>> }>(

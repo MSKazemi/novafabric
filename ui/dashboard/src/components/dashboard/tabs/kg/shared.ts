@@ -34,7 +34,6 @@ export interface KGTopology {
 
 export interface KGEdge {
   call_count: number;
-  verified_count: number;
   confidence: number;
 }
 

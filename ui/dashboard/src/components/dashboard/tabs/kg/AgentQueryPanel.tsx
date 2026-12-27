@@ -35,7 +35,6 @@ function EdgeTable<T extends KGEdge>({
           <tr className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] border-b border-[var(--color-border)]">
             <th className="text-left px-3 py-1.5">{title}</th>
             <th className="text-right px-3 py-1.5">calls</th>
-            <th className="text-right px-3 py-1.5">verified</th>
             <th className="text-right px-3 py-1.5">confidence</th>
           </tr>
         </thead>
@@ -44,7 +43,6 @@ function EdgeTable<T extends KGEdge>({
             <tr key={i} className="border-b border-[var(--color-border)] last:border-b-0">
               <td className="px-3 py-1.5 text-[var(--color-text)]">{String(row[refKey])}</td>
               <td className="px-3 py-1.5 text-right text-[var(--color-text-muted)]">{row.call_count.toLocaleString()}</td>
-              <td className="px-3 py-1.5 text-right text-[var(--color-text-muted)]">{row.verified_count.toLocaleString()}</td>
               <td className="px-3 py-1.5 text-right text-[var(--color-text-muted)]">{row.confidence.toFixed(2)}</td>
             </tr>
           ))}

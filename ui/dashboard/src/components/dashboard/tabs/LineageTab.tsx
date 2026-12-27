@@ -14,6 +14,7 @@ import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import LoadError from '../../ui/LoadError';
+import PartNotice from '../../ui/PartNotice';
 import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 import { novaCommand, orPlaceholder, pathWord, placeholder } from '../../../lib/shell';
 import { readFailureText } from '../../../lib/capabilityState';
@@ -37,6 +38,8 @@ interface TimeTravelResult {
   label: string;
   supported: boolean;
   known: boolean;
+  /** Why this is not the whole answer; null when it is. */
+  cut: string | null;
 }
 
 interface StandardResult {
@@ -44,9 +47,27 @@ interface StandardResult {
   ref: string;
   records: LineageRecord[];
   label: string;
+  cut: string | null;
 }
 
 type QueryResult = StandardResult | TimeTravelResult;
+
+/** The greatest depth the lineage routes take. */
+const MAX_DEPTH = 20;
+
+/** Why a provenance or blast-radius answer is not the whole one; null when it is. */
+function depthCut(r: { depth: number; truncated?: boolean; nodes_truncated?: boolean }): string | null {
+  if (r.nodes_truncated) return 'the server’s row limit cut this answer; a greater depth does not add to it.';
+  if (!r.truncated) return null;
+  return r.depth < MAX_DEPTH
+    ? `there are more beyond depth ${r.depth}. Raise the max depth to see them.`
+    : `there are more beyond depth ${MAX_DEPTH}, the greatest this query takes.`;
+}
+
+/** A cut answer counts only what was sent, so it is a lower bound. */
+function counted(n: number, noun: string, cut: string | null): string {
+  return `${cut ? 'at least ' : ''}${n} ${noun}${n !== 1 ? 's' : ''}`;
+}
 
 function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () => void; assets: AssetSummary[]; runIds: string[]; edgeTypeFilter?: string }) {
   const [mode, setMode] = useState<QueryMode>('provenance');
@@ -71,22 +92,28 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
     try {
       if (mode === 'provenance') {
         const r = await api.provenance(trimmed, Number(depth) || 5, edgeTypeFilter);
-        setResult({ mode, ref: trimmed, records: r.ancestors, label: `${r.ancestors.length} ancestor${r.ancestors.length !== 1 ? 's' : ''}` });
+        const cut = depthCut(r);
+        setResult({ mode, ref: trimmed, records: r.ancestors, cut, label: counted(r.ancestors.length, 'ancestor', cut) });
       } else if (mode === 'blast-radius') {
         const r = await api.blastRadius(trimmed, Number(depth) || 5, edgeTypeFilter);
-        setResult({ mode, ref: trimmed, records: r.descendants, label: `${r.descendants.length} descendant${r.descendants.length !== 1 ? 's' : ''}` });
+        const cut = depthCut(r);
+        setResult({ mode, ref: trimmed, records: r.descendants, cut, label: counted(r.descendants.length, 'descendant', cut) });
       } else if (mode === 'replay-chain') {
         const r = await api.replayChain(trimmed);
-        setResult({ mode, ref: trimmed, records: r.chain, label: `${r.chain.length} replay${r.chain.length !== 1 ? 's' : ''}` });
+        const cut = r.truncated ? 'the chain goes on past what is shown.' : null;
+        setResult({ mode, ref: trimmed, records: r.chain, cut, label: counted(r.chain.length, 'replay', cut) });
       } else {
         // time-travel
         const atIso = at.includes('T') ? at : `${at}T00:00:00Z`;
         const r = await api.timeTravelLineage(trimmed, atIso, Number(depth) || 5);
+        // The route does not say which of its two limits cut the answer.
+        const cut = r.truncated ? 'the depth limit or the server’s edge limit cut this answer.' : null;
         setResult({
           mode: 'time-travel',
           ref: trimmed,
           records: r.ancestors,
-          label: `${r.ancestors.length} edge${r.ancestors.length !== 1 ? 's' : ''} at ${at}`,
+          cut,
+          label: `${counted(r.ancestors.length, 'edge', cut)} at ${at}`,
           supported: r.supported,
           // Absent from an older server: assume the ref is known.
           known: r.known !== false,
@@ -224,13 +251,23 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
           )}
           {(result.mode !== 'time-travel' || result.supported) && (
             <>
-              <div className="text-[10px] text-[var(--color-text-faint)]">
-                {result.label} for <span className="font-mono text-[var(--color-text)]">{result.ref}</span>
-              </div>
-              {result.records.length === 0 ? (
-                <div className="text-xs text-[var(--color-text-faint)] italic px-2 py-3 text-center">
-                  {result.mode === 'time-travel' && !result.known ? 'Unknown ref: it is not in the lineage graph.' : <>No {mode === 'provenance' ? 'ancestors' : mode === 'blast-radius' ? 'descendants' : mode === 'time-travel' ? 'edges' : 'replays'} found.</>}
+              {!(result.cut && result.records.length === 0) && (
+                <div className="text-[10px] text-[var(--color-text-faint)]">
+                  {result.label} for <span className="font-mono text-[var(--color-text)]">{result.ref}</span>
                 </div>
+              )}
+              {result.cut && (
+                <PartNotice role="note" testId="lineage-query-part" shown="Partial:">
+                  {result.cut}
+                </PartNotice>
+              )}
+              {result.records.length === 0 ? (
+                // A cut answer proves nothing about what it left out: no "none found" then.
+                !result.cut && (
+                  <div className="text-xs text-[var(--color-text-faint)] italic px-2 py-3 text-center">
+                    {result.mode === 'time-travel' && !result.known ? 'Unknown ref: it is not in the lineage graph.' : <>No {mode === 'provenance' ? 'ancestors' : mode === 'blast-radius' ? 'descendants' : mode === 'time-travel' ? 'edges' : 'replays'} found.</>}
+                  </div>
+                )
               ) : (
                 <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
                   {(result.mode === 'time-travel'
