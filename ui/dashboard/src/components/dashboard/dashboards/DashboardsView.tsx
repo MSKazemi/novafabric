@@ -255,37 +255,51 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
 
   const { dashboards, widgets, invalid_files: invalid } = data;
   const nothing = dashboards.length === 0 && widgets.length === 0;
+  const listPart = data.truncated && (
+    <PartNotice role="note" testId="dashboards-list-part" shown="Partial:">
+      {data.truncated_reasons?.join('; ') ?? 'not every file is listed'}.
+    </PartNotice>
+  );
+  const addButton = (
+    <Button variant="primary" onClick={() => void openEditor()} aria-haspopup="dialog">
+      Add or import…
+    </Button>
+  );
 
   if (nothing) {
     return (
       <div className="mx-auto w-full max-w-xl space-y-4">
-        <section aria-labelledby="dashboards-empty-title" data-testid="dashboards-empty">
-          <EmptyState
-            variant="fill"
-            className="rounded-lg border border-dashed border-[var(--color-border)] bg-[var(--color-bg-sunken)] py-12"
-            icon={<Icon name="dashboards" />}
-            message={
-              <span id="dashboards-empty-title" className="font-medium text-[var(--color-text)]">
-                {invalid.length > 0 ? 'No dashboard or widget file passed validation.' : 'No dashboards or widgets installed yet.'}
-              </span>
-            }
-            hint={
-              <>
-                Widgets and dashboards are portable JSON files under{' '}
-                <code className="font-mono">$NOVAFABRIC_HOME/dashboards</code>. Add one here, or install files from the CLI with{' '}
-                <code className="px-1.5 py-0.5 rounded bg-[var(--color-bg-raised)] font-mono text-[var(--color-text)] break-all">
-                  nova dashboard apply ./my.widget.json
-                </code>
-                .
-              </>
-            }
-            action={
-              <Button variant="primary" onClick={() => void openEditor()} aria-haspopup="dialog">
-                Add or import…
-              </Button>
-            }
-          />
-        </section>
+        {/* A cut list proves nothing about the files it left out: no "none installed" then. */}
+        {listPart ? (
+          <>
+            {listPart}
+            {addButton}
+          </>
+        ) : (
+          <section aria-labelledby="dashboards-empty-title" data-testid="dashboards-empty">
+            <EmptyState
+              variant="fill"
+              className="rounded-lg border border-dashed border-[var(--color-border)] bg-[var(--color-bg-sunken)] py-12"
+              icon={<Icon name="dashboards" />}
+              message={
+                <span id="dashboards-empty-title" className="font-medium text-[var(--color-text)]">
+                  {invalid.length > 0 ? 'No dashboard or widget file passed validation.' : 'No dashboards or widgets installed yet.'}
+                </span>
+              }
+              hint={
+                <>
+                  Widgets and dashboards are portable JSON files under{' '}
+                  <code className="font-mono">$NOVAFABRIC_HOME/dashboards</code>. Add one here, or install files from the CLI with{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-[var(--color-bg-raised)] font-mono text-[var(--color-text)] break-all">
+                    nova dashboard apply ./my.widget.json
+                  </code>
+                  .
+                </>
+              }
+              action={addButton}
+            />
+          </section>
+        )}
         <RefusedFiles files={invalid} />
         {editor && (
           <DashboardEditor
@@ -307,9 +321,7 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[16rem_minmax(0,1fr)] gap-4">
       <nav aria-label="Dashboards and widgets" className="space-y-4 min-w-0">
-        <Button variant="primary" onClick={() => void openEditor()} aria-haspopup="dialog">
-          Add or import…
-        </Button>
+        {addButton}
         {dashboards.length > 0 && (
           <div>
             <h3 className={sectionLabel}>Dashboards ({dashboards.length})</h3>
@@ -351,11 +363,7 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
             </ul>
           </div>
         )}
-        {data.truncated && (
-          <PartNotice role="note" testId="dashboards-list-part" shown="Partial:">
-            {data.truncated_reasons?.join('; ') ?? 'not every file is listed'}.
-          </PartNotice>
-        )}
+        {listPart}
         <RefusedFiles files={invalid} />
       </nav>
 
