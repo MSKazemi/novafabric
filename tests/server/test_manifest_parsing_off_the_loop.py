@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import io
 import threading
-import time
 import zipfile
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +23,11 @@ from _manifest_loop_watch import (  # noqa: E402
     LARGE,
     OTHER_RUN_ID,
     RUN_ID,
+    HeldParse,
     around_parses,
+    done_within,
+    large_parses_at_once,
     manifest_text,
-    on_event_loop,
     record_parses,
     run_get_routes,
     url_of,
@@ -33,6 +35,10 @@ from _manifest_loop_watch import (  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.server.app import create_app  # noqa: E402
+from novafabric.server.capsule_store import (  # noqa: E402
+    CapsuleStoreBusyError,
+    FilesystemCapsuleStore,
+)
 from novafabric.server.config import ServerConfig  # noqa: E402
 
 #: GET routes of one run that still parse its manifest on the event loop. Take a route
@@ -96,27 +102,12 @@ def test_large_manifests_are_parsed_one_at_a_time(
     run_ids = [f"01KE000000000000000000001{n}" for n in range(3)]
     for run_id in run_ids:
         _write(store, run_id, padding=LARGE)
-    lock = threading.Lock()
-    now = [0]
-    most = [0]
-    on_loop: list[bool] = []
-
-    def slow(_stream: Any) -> None:
-        on_loop.append(on_event_loop())
-        with lock:
-            now[0] += 1
-            most[0] = max(most[0], now[0])
-        time.sleep(0.2)
-        with lock:
-            now[0] -= 1
-
-    around_parses(monkeypatch, slow)
+    most = large_parses_at_once(monkeypatch)
 
     with ThreadPoolExecutor(3) as pool:
         answers = list(pool.map(lambda r: client.get(f"/v0/capsules/{r}"), run_ids))
 
     assert [a.status_code for a in answers] == [200, 200, 200]
-    assert not any(on_loop)
     assert most == [1]
 
 
@@ -146,6 +137,55 @@ def test_a_small_capsule_is_answered_while_a_large_one_is_parsed(
     assert small.status_code == 200, small.text
     assert large.result().status_code == 200
     assert gave_up and not any(gave_up)
+
+
+class _SlottedStore:
+    """The filesystem store with the download limit of the S3 one."""
+
+    def __init__(self, root: Path) -> None:
+        self._inner = FilesystemCapsuleStore(root)
+        self._slots = threading.BoundedSemaphore(16)
+
+    def materialize(self, run_id: str) -> AbstractContextManager[Path]:
+        if not self._slots.acquire(blocking=False):
+            raise CapsuleStoreBusyError("every download slot is taken")
+        return self._lend(self._inner.materialize(run_id))
+
+    @contextmanager
+    def _lend(self, lease: AbstractContextManager[Path]) -> Iterator[Path]:
+        try:
+            with lease as cdir:
+                yield cdir
+        finally:
+            self._slots.release()
+
+
+def test_large_reads_that_wait_leave_download_slots_free(
+    client: TestClient, store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(store, RUN_ID, padding=LARGE)
+    _write(store, OTHER_RUN_ID)
+    client.app.state.capsule_store = _SlottedStore(store)  # type: ignore[attr-defined]
+    held = HeldParse(monkeypatch)
+
+    def read() -> Any:
+        return client.get(f"/v0/capsules/{RUN_ID}")
+
+    with ThreadPoolExecutor(16) as pool:
+        first = pool.submit(read)
+        assert held.started.wait(30)
+        others = [pool.submit(read) for _ in range(15)]
+        try:
+            refused = done_within(others, 7)
+            small = client.get(f"/v0/capsules/{OTHER_RUN_ID}")
+        finally:
+            held.release.set()
+    answers = [f.result() for f in [first, *others]]
+
+    assert small.status_code == 200, small.text
+    assert [a.status_code for a in refused] == [503] * 7
+    assert all(a.headers["retry-after"] for a in refused)
+    assert sorted(a.status_code for a in answers) == [200] * 9 + [503] * 7
 
 
 def test_no_get_route_of_a_run_parses_its_manifest_on_the_loop(

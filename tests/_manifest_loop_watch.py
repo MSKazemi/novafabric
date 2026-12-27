@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -46,9 +47,13 @@ def holds_marker(stream: object) -> bool:
     return isinstance(stream, bytes) and MARKER.encode() in stream
 
 
+#: The threads that read capsules without a request.
+BACKGROUND_THREADS = ("nova-serve-stats-refresh", "nova-capsule-watcher")
+
+
 def in_request_thread() -> bool:
-    """True in a thread the server hands a request's work to, not in a background one."""
-    return threading.current_thread().name == "AnyIO worker thread"
+    """True in a thread a request's work runs in, not in a background one."""
+    return threading.current_thread().name not in BACKGROUND_THREADS
 
 
 def on_event_loop() -> bool:
@@ -76,6 +81,56 @@ def record_parses(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     parses: list[bool] = []
     around_parses(monkeypatch, lambda _stream: parses.append(on_event_loop()))
     return parses
+
+
+def _of_a_large_request(stream: Any) -> bool:
+    return len(stream) > LARGE and in_request_thread()
+
+
+def large_parses_at_once(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """In ``[0]``, the most parses of a large marked manifest requests had running."""
+    lock = threading.Lock()
+    now = [0]
+    most = [0]
+
+    def slow(stream: Any) -> None:
+        if not _of_a_large_request(stream):
+            return
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.2)
+        with lock:
+            now[0] -= 1
+
+    around_parses(monkeypatch, slow)
+    return most
+
+
+class HeldParse:
+    """Holds the first parse of a large marked manifest until :attr:`release` is set."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.texts: list[str] = []
+        around_parses(monkeypatch, self._hold)
+
+    def _hold(self, stream: Any) -> None:
+        if not _of_a_large_request(stream):
+            return
+        self.texts.append(stream if isinstance(stream, str) else stream.decode())
+        if len(self.texts) == 1:
+            self.started.set()
+            self.release.wait(40)
+
+
+def done_within(futures: list[Any], count: int, seconds: float = 15) -> list[Any]:
+    """The results of the *futures* done once *count* are, or after *seconds*."""
+    deadline = time.monotonic() + seconds
+    while sum(f.done() for f in futures) < count and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return [f.result() for f in futures if f.done()]
 
 
 def run_get_routes(app: Any) -> list[str]:
