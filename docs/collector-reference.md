@@ -166,8 +166,9 @@ input price. `nova cost estimate` reads the capsule, which has both.
 ### Events stored up to v0.122.0
 
 Both accumulators read the flat fields only. Each envelope was stored under the tenant `default`,
-at the time of ingestion, without its model, tool or tokens, and without a warning. So its calls
-and cost are missing from every report, `default` holds events of other tenants, and a selection by
+at the time of ingestion, without its model, tool or tokens, and without a warning. So its tokens
+and cost are missing from every report (a model call among them can show only as a call of the model
+`(unknown)`, with no tokens), `default` holds events of other tenants, and a selection by
 time or tenant (a report, an export, a deletion) takes the wrong rows. The `run_id` and
 `event_type` are right. These rows are not changed for you.
 

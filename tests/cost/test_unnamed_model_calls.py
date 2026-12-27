@@ -217,6 +217,7 @@ def test_clickhouse_cli_rows_name_the_unnamed_calls() -> None:
 
 
 def test_the_accumulator_report_keeps_model_calls_without_a_model() -> None:
+    pytest.importorskip("clickhouse_connect")
     from novafabric.evidence_fabric import clickhouse_accumulator as cha
 
     client = MagicMock()
