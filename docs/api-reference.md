@@ -947,8 +947,8 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 
 *Status: **experimental**, under the same flag, `--console-read`.* Fourteen commands that read a document you hold
 answer for an uploaded copy of it. Ten name no run and read no store of the server. Four check the document against
-one run of the server's capsule directory, which `run_id` names. The dashboard has no form for them yet: call the
-route.
+one run of the server's capsule directory, which `run_id` names. The form of each of these commands in the dashboard's
+[Commands tab](dashboard.md#checks-of-a-file-you-hold-experimental) takes the files, or call the route.
 
 | Method | Path | Scope | Files (most bytes) and other parameters | The same as |
 |---|---|---|---|---|

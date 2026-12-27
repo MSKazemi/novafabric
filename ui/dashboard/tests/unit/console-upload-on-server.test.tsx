@@ -26,7 +26,8 @@ vi.mock('@/lib/api', async (orig) => {
 
 import CommandBuilder from '@/components/dashboard/commands/CommandBuilder';
 import { COMMANDS, type CommandDef } from '@/components/dashboard/commands/commandRegistry';
-import { UPLOAD_OPERATIONS, readOperationOf } from '@/components/dashboard/commands/consoleRead';
+import { readOperationOf } from '@/components/dashboard/commands/consoleRead';
+import { UPLOAD_OPERATIONS } from '@/components/dashboard/commands/consoleUpload';
 import { ServeApiError } from '@/lib/api';
 
 const byName = (name: string): CommandDef => COMMANDS.find((c) => c.name === name)!;

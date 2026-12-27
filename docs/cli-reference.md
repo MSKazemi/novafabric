@@ -14594,7 +14594,7 @@ make serve-topology-only
 | Flag | Default | Purpose |
 |---|---|---|
 | `--topology` | off | Enable topology endpoints + SPA. Automatically implies `--tv5`. Requires `--experimental`. |
-| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): sixty-six commands that only read, such as `nova label list` and `nova prompt history`, and [ten checks of a file you upload](api-reference.md#checks-on-uploaded-files-experimental). See [the API reference](api-reference.md#console-read-operations-experimental). |
+| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): sixty-six commands that only read, such as `nova label list` and `nova prompt history`, and [fourteen checks of a file you upload](api-reference.md#checks-on-uploaded-files-experimental). See [the API reference](api-reference.md#console-read-operations-experimental). |
 | `--topology-louvain-resolution FLOAT` | `1.0` (env `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution for the topology view: lower merges into fewer, larger clusters; higher splits further. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — material that is missing, unreadable, not PEM, encrypted or not a pair refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
 

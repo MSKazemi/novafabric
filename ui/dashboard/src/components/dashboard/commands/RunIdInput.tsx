@@ -7,7 +7,7 @@ import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import { SuggestInput } from '../../ui/SuggestInput';
 import SuggestionsNotice from '../../ui/SuggestionsNotice';
 
-export default function RunIdInput({ id, value, onChange }: { id: string; value: string; onChange: (v: string) => void }) {
+export default function RunIdInput({ id, value, onChange, optional = false }: { id: string; value: string; onChange: (v: string) => void; optional?: boolean }) {
   // The newest runs; an older id can still be typed.
   const runs = useRunIdSuggestions(200);
   return (
@@ -17,7 +17,7 @@ export default function RunIdInput({ id, value, onChange }: { id: string; value:
         value={value}
         onChange={onChange}
         suggestions={runs.values}
-        placeholder="Pick a run or type its id (required)"
+        placeholder={`Pick a run or type its id (${optional ? 'optional' : 'required'})`}
         className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-raised)] px-3 py-1.5 text-sm font-mono text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] focus:outline-none`}
       />
       <SuggestionsNotice what="run ids" suggestions={runs} />

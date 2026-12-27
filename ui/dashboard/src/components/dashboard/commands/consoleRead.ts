@@ -42,6 +42,7 @@ export type ReadFailure =
   | 'busy'
   | 'timed-out'
   | 'unavailable'
+  | 'not-sent'
   | 'error';
 
 export type ReadOutcome =
@@ -79,9 +80,25 @@ export const FAILURE_TEXT: Record<ReadFailure, { title: string; next: string }> 
     title: 'This server cannot run this command.',
     next: 'Copy it and run it in a terminal.',
   },
+  'not-sent': {
+    title: 'Nothing was sent.',
+    next: 'Choose another file and run it again.',
+  },
   error: {
     title: 'The command failed on the server.',
     next: 'Run it again. If it fails again, copy the command and run it in a terminal to see the full error.',
+  },
+};
+
+/** Where the words above would mislead about a check of files. */
+export const UPLOAD_FAILURE_TEXT: Partial<typeof FAILURE_TEXT> = {
+  'too-large': {
+    title: 'Too large for the server to check.',
+    next: 'Copy the command and run it in a terminal.',
+  },
+  refused: {
+    title: 'The server refused the request.',
+    next: 'Check the files and the values, then run it again. The command in a terminal says what is wrong.',
   },
 };
 

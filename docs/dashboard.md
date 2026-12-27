@@ -141,7 +141,8 @@ cannot serve sample data: sample mode exists only in the dashboard.
 The Commands tab has one form for each `nova` command. It writes a command line that you copy and run in
 your own terminal. It runs nothing, with one exception: on a server started with `--console-read`, the forms
 of sixty-six read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
-*(experimental)*.
+*(experimental)*, and so can the forms of fourteen
+[checks of a file you hold](#checks-of-a-file-you-hold-experimental) *(experimental)*.
 
 - **A missing value blocks Copy.** While a required argument, a required option or the command to capture
   is empty, the preview shows it in its place as `‹name›` (`‹value›` after an option), **Copy** is off and
@@ -1114,8 +1115,9 @@ server's list was cut.
 The other `nova evidence` commands are under **Commands that run in a terminal**, each **Copy only**
 with its reason: `sample-index`, `export-selection`, `bind-custody`, `attest-replay` and `runai import`
 sign with a private key on the host, and `verify-sample`, `check-admissibility` and `runai verify` need
-a file you hold, which no screen of the console uploads (`nova serve` has an experimental
-[upload route](api-reference.md#checks-on-uploaded-files-experimental) for `runai verify`).
+a file you hold, which this screen does not upload. On a server started with `--console-read`, the form of
+`evidence runai verify` in the Commands tab takes the files and
+[runs the check](#checks-of-a-file-you-hold-experimental) *(experimental)*.
 
 ### Shared investigation context: the same run in Runs, Evidence and Lineage *(experimental — issue #255)*
 
@@ -3485,6 +3487,26 @@ cannot be read, the form says so.
   a value the server refused (with the server's reason), a result that is too large, a busy server, a
   timeout, and a server that cannot run the command. None of them is shown as an empty result.
   **Cancel** stops a run; the answer of a cancelled run is not shown, even when it arrives later.
+
+#### Checks of a file you hold *(experimental)*
+
+Fourteen commands read a document you hold: `a2a-card verify`, `assure-alarm check`, `assure-impact report`,
+`assure-run check`, `passport verify`, `mcp card validate`, `eval dataset-version verify`,
+`replay-equivalence check`, `insurance sla verify`, `insurance coverage check`, `assure-baseline verify`,
+`eval suite-chain verify`, `safety-case verify` and `evidence runai verify`. On a server started with
+`--console-read`, their forms have a file chooser beside each file field and **Run on the server**.
+
+- **What is sent.** The bytes of the chosen files (a public key as its text) and the values the check takes,
+  to the [upload routes](api-reference.md#checks-on-uploaded-files-experimental). No path is sent: a browser
+  gives a file's name, never where it is. The command line names the chosen file, so **Copy** gives the command
+  to run from that file's folder.
+- **What is not sent.** A file over its size cap, or files over their cap together, keep **Run** off. A file
+  that holds the text `PRIVATE KEY` is not sent at all: the form says so when **Run** is pressed. The server
+  holds the same two rules.
+- **A run is named by id.** `assure-baseline verify`, `eval suite-chain verify`, `safety-case verify` and
+  `evidence runai verify` can check the file against a run the server holds; pick it in the field the form
+  names (`--run` or `--capsule`).
+- **Nothing of a file is stored** by the server. Its audit log keeps the size and SHA-256 of each file.
 
 ## Live data, freshness and limits (experimental)
 
