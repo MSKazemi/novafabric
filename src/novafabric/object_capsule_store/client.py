@@ -78,7 +78,11 @@ from novafabric.object_capsule_store.exceptions import (
 from novafabric.object_capsule_store.local_wal import DEFAULT_MAX_WAL_ATTEMPTS, LocalWal
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
 from novafabric.object_capsule_store.models import CapsuleReceipt, ReceiptStatus, WalEntry
-from novafabric.object_capsule_store.novaseal_client import NovaSealClient, NovaSealLeaf
+from novafabric.object_capsule_store.novaseal_client import (
+    LOG_REF_KEYS,
+    NovaSealClient,
+    NovaSealLeaf,
+)
 from novafabric.object_capsule_store.wal_drainer import (
     DEFAULT_INTERVAL_S,
     DEFAULT_MAX_BACKOFF_S,
@@ -139,9 +143,11 @@ class ObjectCapsuleStore:
         # Serialises drains: a manual drain_wal() racing the background drainer
         # would sign the same row twice and append two chain commits for it.
         self._drain_lock = threading.Lock()
-        # Both guarded by _drain_lock. The last row a limited drain tried, so the
-        # next one goes on from there; and the leaves the WAL could not take.
+        # All guarded by _drain_lock. Where limited drains are in their round over
+        # the pending rows (the last row tried, and the newest row of the round);
+        # and the leaves the WAL could not take.
         self._drain_after_id = 0
+        self._drain_upto_id = 0
         self._unsaved_leaves: dict[int, NovaSealLeaf] = {}
         self._drainer_guard = threading.Lock()
         self._drainer: WalDrainer | None = None
@@ -553,9 +559,9 @@ class ObjectCapsuleStore:
 
         Args:
             limit: Try at most this many entries (``None``: all pending, oldest
-                   first). With a limit, a drain goes on after the last entry an
-                   earlier one tried and wraps to the oldest, so entries that
-                   keep failing cannot hold back the ones behind them.
+                   first). Drains with a limit work in rounds over the entries
+                   waiting when the round began, then start again at the oldest,
+                   so entries that keep failing cannot hold back the others.
 
         Returns:
             Number of entries successfully drained.
@@ -587,8 +593,7 @@ class ObjectCapsuleStore:
         drained = 0
         no_answers = 0
         with self._drain_lock:
-            after_id = 0 if limit is None else self._drain_after_id
-            for row_id, entry in self._wal.pending_entries(limit=limit, after_id=after_id):
+            for upto_id, row_id, entry in self._next_rows(limit):
                 if should_stop is not None and should_stop():
                     break
                 attempted += 1
@@ -597,7 +602,7 @@ class ObjectCapsuleStore:
                     break
                 # NovaSeal being down is not about this row: try it again first.
                 if limit is not None and outcome != "unavailable":
-                    self._drain_after_id = row_id
+                    self._drain_after_id, self._drain_upto_id = row_id, upto_id
                 if outcome == "drained":
                     drained += 1
                 no_answers = no_answers + 1 if outcome == "no_answer" else 0
@@ -606,6 +611,34 @@ class ObjectCapsuleStore:
                 ):
                     break
         return DrainResult(attempted=attempted, drained=drained)
+
+    def _next_rows(self, limit: int | None) -> list[tuple[int, int, WalEntry]]:
+        """The rows of one pass, as ``(last row id of their round, row_id, entry)``.
+
+        A limited pass takes what is left of the running round and fills up from
+        the next one. A round ends at the newest row there was when it began, so
+        rows that arrive later cannot keep it from ending and starting over.
+        """
+        if limit is None:
+            return [(0, row_id, entry) for row_id, entry in self._wal.pending_entries()]
+        rows = []
+        if self._drain_upto_id:
+            rows = [
+                (self._drain_upto_id, row_id, entry)
+                for row_id, entry in self._wal.pending_entries(
+                    limit=limit, after_id=self._drain_after_id, upto_id=self._drain_upto_id
+                )
+            ]
+        if len(rows) < limit:
+            newest = self._wal.newest_pending_id()
+            taken = {row_id for _, row_id, _ in rows}
+            fresh = [
+                (newest, row_id, entry)
+                for row_id, entry in self._wal.pending_entries(limit=limit, upto_id=newest)
+                if row_id not in taken
+            ]
+            rows += fresh[: limit - len(rows)]
+        return rows
 
     def _drain_one(self, row_id: int, entry: WalEntry) -> _DrainOutcome:
         """Sign and commit one WAL row.
@@ -630,7 +663,9 @@ class ObjectCapsuleStore:
                 self._check_existing_sibling(novaseal_key, entry.capsule_sha256)
             # A requeued or once-signed row may be listed already: the capsule was
             # stored again, or an earlier attempt committed it and could not say so.
-            if (entry.requeued or entry.signed_leaf) and self._is_committed(entry):
+            if (entry.requeued or entry.signed_leaf) and self._chain.has_put(
+                entry.tenant, entry.run_id, entry.capsule_uri
+            ):
                 self._wal.mark_drained(row_id)
                 return "drained"
             leaf = self._leaf_for(row_id, entry)
@@ -702,30 +737,29 @@ class ObjectCapsuleStore:
         )
         return "wal_failed"
 
-    def _is_committed(self, entry: WalEntry) -> bool:
-        """Whether the chain of the row's run already lists its capsule."""
-        return any(
-            commit.operation == "put" and commit.capsule_uri == entry.capsule_uri
-            for commit in self._chain.read_chain(
-                entry.tenant, entry.run_id, verify_integrity=False
-            )
-        )
-
     def _leaf_for(self, row_id: int, entry: WalEntry) -> NovaSealLeaf:
-        """The row's NovaSeal leaf: the saved one, or a new one, saved before use.
+        """The row's NovaSeal leaf: an earlier one, or a new one, saved before use.
 
         Saving comes before the upload and the commit, so a WAL that cannot be
-        written stops the row here, and no attempt after the first signs it again.
+        written stops the row here, and later attempts use the same leaf. A leaf
+        made under another signing key, or that the Merkle log no longer holds,
+        is dropped and the row signed again.
         """
-        saved = entry.signed_leaf
-        if saved is not None:
-            return NovaSealLeaf(
-                leaf_hash=saved["leaf_hash"],
-                signed_at=saved["signed_at"],
-                dsse_envelope_bytes=saved["dsse_envelope"].encode("utf-8"),
-            )
-        leaf = self._unsaved_leaves.get(row_id) or self._novaseal.sign(entry.capsule_sha256)
+        # One in memory is newer than the saved one: the WAL did not take it.
+        leaf = self._unsaved_leaves.get(row_id)
+        saved = False
+        if leaf is None and entry.signed_leaf is not None:
+            leaf, saved = _leaf_from_record(entry.signed_leaf), True
+        is_current = getattr(self._novaseal, "is_current", None)
+        if leaf is not None and is_current is not None and not is_current(leaf):
+            self._unsaved_leaves.pop(row_id, None)
+            leaf, saved = None, False
+        if leaf is not None and saved:
+            return leaf
+        if leaf is None:
+            leaf = self._novaseal.sign(entry.capsule_sha256)
         record = {
+            **(leaf.log_ref or {}),
             "leaf_hash": leaf.leaf_hash,
             "signed_at": leaf.signed_at,
             "dsse_envelope": leaf.dsse_envelope_bytes.decode("utf-8"),
@@ -837,6 +871,17 @@ class ObjectCapsuleStore:
         """Age in seconds of the oldest capsule waiting for a signature, or None."""
         uploaded_at = self._wal.oldest_pending_uploaded_at()
         return None if uploaded_at is None else age_seconds(uploaded_at)
+
+
+def _leaf_from_record(record: dict[str, str]) -> NovaSealLeaf:
+    """A leaf as :meth:`ObjectCapsuleStore._leaf_for` saved it in the WAL."""
+    log_ref = {k: record[k] for k in LOG_REF_KEYS if k in record}
+    return NovaSealLeaf(
+        leaf_hash=record["leaf_hash"],
+        signed_at=record["signed_at"],
+        dsse_envelope_bytes=record["dsse_envelope"].encode("utf-8"),
+        log_ref=log_ref if len(log_ref) == len(LOG_REF_KEYS) else None,
+    )
 
 
 # ---------------------------------------------------------------------------

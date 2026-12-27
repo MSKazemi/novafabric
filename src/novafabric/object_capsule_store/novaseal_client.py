@@ -34,6 +34,9 @@ from novafabric.object_capsule_store.exceptions import NovaSealUnavailable
 
 log = logging.getLogger(__name__)
 
+#: Where a leaf sits in the Merkle log and which key made it.
+LOG_REF_KEYS = ("log_index", "log_hash", "keyid")
+
 
 @dataclass
 class NovaSealLeaf:
@@ -42,6 +45,7 @@ class NovaSealLeaf:
     leaf_hash: str         # SHA-256 hex of the Merkle log leaf entry
     signed_at: str         # ISO-8601 UTC
     dsse_envelope_bytes: bytes
+    log_ref: dict[str, str] | None = None  # LOG_REF_KEYS; None if the log reports none
 
 
 class NovaSealClient:
@@ -89,7 +93,25 @@ class NovaSealClient:
             leaf_hash=leaf_hash,
             signed_at=signed_at,
             dsse_envelope_bytes=bundle.dsse_envelope,
+            log_ref=_log_ref(bundle.log_entry),
         )
+
+    def is_current(self, leaf: NovaSealLeaf) -> bool:
+        """Whether *leaf* was made by the current key and the log still holds it.
+
+        ``True`` when this cannot be told (the leaf or the signer reports nothing).
+
+        Raises:
+            NovaSealUnavailable: the certificate or the log cannot be read.
+        """
+        holds = getattr(self._novaseal, "holds_leaf", None)
+        ref = leaf.log_ref
+        if ref is None or holds is None:
+            return True
+        try:
+            return bool(holds(int(ref["log_index"]), ref["log_hash"], ref["keyid"]))
+        except Exception as exc:
+            raise NovaSealUnavailable(cause=str(exc)) from exc
 
     def sign_bytes(self, data: bytes) -> bytes:
         """Convenience: serialise *data* bytes as a NovaSeal DSSE envelope.
@@ -110,6 +132,19 @@ class NovaSealClient:
             "dsse_envelope": leaf.dsse_envelope_bytes.decode("utf-8"),
         }
         return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+
+def _log_ref(log_entry: dict[str, object]) -> dict[str, str] | None:
+    """:data:`LOG_REF_KEYS` of a Merkle log entry, or ``None`` if it lacks one."""
+    entry = log_entry.get("entry")
+    values = (
+        log_entry.get("leaf_index"),
+        log_entry.get("leaf_hash"),
+        entry.get("keyid") if isinstance(entry, dict) else None,
+    )
+    if any(value is None for value in values):
+        return None
+    return dict(zip(LOG_REF_KEYS, map(str, values), strict=True))
 
 
 class NovaSealDisabledClient:

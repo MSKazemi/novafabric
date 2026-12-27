@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import datetime
 import sqlite3
+from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from novafabric.object_capsule_store.backend_router import InMemoryWormAdapter
 from novafabric.object_capsule_store.client import ObjectCapsuleStore
@@ -15,10 +21,12 @@ from novafabric.object_capsule_store.exceptions import (
 )
 from novafabric.object_capsule_store.local_wal import LocalWal
 from novafabric.object_capsule_store.novaseal_client import (
+    NovaSealClient,
     NovaSealDisabledClient,
     NovaSealLeaf,
 )
 from novafabric.object_capsule_store.worm.base import WormPutResult
+from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
 _MAX_ATTEMPTS = 2
 
@@ -416,4 +424,86 @@ def test_a_requeued_capsule_that_was_stored_again_is_listed_once() -> None:
     assert store.drain_wal() == 1
     assert store.list_capsules("t", "r") == [uri]
     assert store.pending_signature_count() == 0
+    wal.close()
+
+
+def test_new_rows_do_not_keep_a_failed_row_from_being_retried() -> None:
+    adapter, wal = _Flaky(), LocalWal(":memory:")
+    (first,) = _pending(adapter, wal, b"first")
+    store = _store(adapter, wal)
+    adapter.broken = {first: ConnectionError("down")}
+    assert store.drain_wal(limit=2) == 0
+    adapter.broken = {}
+
+    for i in range(3):  # as many new rows as a pass takes, every time
+        _pending(adapter, wal, b"a%d" % i, b"b%d" % i)
+        store.drain_wal(limit=2)
+
+    assert first in store.list_capsules("t", "r")
+    wal.close()
+
+
+def test_an_unreadable_older_commit_does_not_dead_letter_a_retried_row() -> None:
+    adapter, wal = _Flaky(), LocalWal(":memory:")
+    *_, third = _pending(adapter, wal, b"1", b"2", b"3")
+    store = _store(adapter, wal)
+    assert store.drain_wal(limit=2) == 2
+    adapter._store[adapter.list_objects("_capsule_log/t/r/")[0]] = b"not json"
+    adapter.put_error = WormPolicyViolation("denied")
+    assert store.drain_wal() == 0
+    adapter.put_error = None
+
+    assert store.drain_wal() == 1
+    assert store.dead_lettered_count() == 0
+    assert store._chain.has_put("t", "r", third)
+    wal.close()
+
+
+def _sealer(directory: Path, log: Path) -> NovaSeal:
+    """A real local-key NovaSeal; the key in *directory* is made on first use."""
+    key_path, cert_path = directory / "seal.key", directory / "seal.crt"
+    if not key_path.exists():
+        directory.mkdir(parents=True, exist_ok=True)
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "wal-drain-test")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256())
+        )
+        key_path.write_bytes(key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ))
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    config = KeyConfig(profile="local", key_path=str(key_path), cert_path=str(cert_path))
+    return NovaSeal(config=config, tsa_url="", db_path=str(log))
+
+
+@pytest.mark.parametrize(
+    ("key", "log", "leaves"),
+    [("first", "first.db", 1), ("first", "other.db", 1), ("other", "first.db", 2)],
+    ids=["same-key-and-log", "other-log", "other-key"],
+)
+def test_a_saved_leaf_is_used_only_while_key_and_log_hold_it(
+    tmp_path: Path, key: str, log: str, leaves: int
+) -> None:
+    adapter, wal = _Flaky(), LocalWal(":memory:")
+    (uri,) = _pending(adapter, wal, b"payload")
+    adapter.put_error = WormPolicyViolation("denied")
+    with _sealer(tmp_path / "first", tmp_path / "first.db") as sealer:
+        ObjectCapsuleStore(adapter, NovaSealClient(sealer), wal).drain_wal()
+    adapter.put_error = None
+
+    with _sealer(tmp_path / key, tmp_path / log) as sealer:
+        store = ObjectCapsuleStore(adapter, NovaSealClient(sealer), wal)
+        assert store.drain_wal() == 1
+        assert store.list_capsules("t", "r") == [uri]
+        assert sealer._merkle.tree_size() == leaves
     wal.close()

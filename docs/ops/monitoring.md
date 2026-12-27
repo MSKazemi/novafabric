@@ -449,9 +449,10 @@ the wait grows exponentially, with random jitter, from `interval_s` up to
 `drain_wal(limit=N)` still drains by hand, and two drains on one store never
 overlap.
 
-A tick, or `drain_wal(limit=N)`, goes on after the last row the previous one tried
-and wraps to the oldest, so rows that keep failing do not hold back the rows
-behind them. `drain_wal()` without a limit tries every row, oldest first. After a
+Ticks and `drain_wal(limit=N)` work through the pending rows in rounds: a round
+covers the rows that were waiting when it began, and the next one starts again at
+the oldest. So rows that keep failing do not hold back the others, and newly
+arriving rows do not keep a failed row from being retried. `drain_wal()` without a limit tries every row, oldest first. After a
 failure, capsules can therefore be committed in another order than they were
 uploaded. Many rows with no answer in one block (one jurisdiction's backend down,
 for example) are passed two per tick.
@@ -479,7 +480,11 @@ key under Azure Key Vault or GCP KMS. `put_capsule()` raises
 seal.
 
 The NovaSeal leaf of a row is saved in the WAL before anything is committed, and
-used again, so a failing upload or commit does not sign the row again. A failed
+used again, so a failing upload or commit does not sign the row again. With a
+`NovaSeal` signer, a saved leaf is dropped, and the row signed again, when the
+signing certificate changed or the Merkle log no longer holds that leaf (another
+log, or one restored from a backup). A `novaseal.json` already uploaded is never
+replaced, so it keeps the signature it was written with, as after `put_capsule()`. A failed
 WAL write ends the pass. A leaf that the WAL did not take is kept in memory, so the
 same store object does not sign that row again, and a row that was committed but
 could not be marked is found in the chain and not committed again.

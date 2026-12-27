@@ -349,6 +349,19 @@ class NovaSeal:
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
+    def holds_leaf(self, leaf_index: int, leaf_hash: str, keyid: str) -> bool:
+        """Whether *keyid* is the current key and the log has *leaf_hash* at *leaf_index*.
+
+        For a caller that kept a :class:`SealBundle` and wants to use it later: the
+        key or the log can have been changed, or the log restored, meanwhile.
+        """
+        if keyid != _keyid_from_cert(self._cert_path):
+            return False
+        try:
+            return self._merkle.get_leaf_hash(leaf_index) == leaf_hash
+        except MerkleError:
+            return False
+
     def seal(
         self,
         capsule_manifest: dict[str, object],

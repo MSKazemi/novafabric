@@ -13,5 +13,6 @@ section: Fixed
   `register_wal_signature_gauges` adds `nova_object_store_dead_lettered_signatures`. If an outage
   already dead-lettered rows, call `requeue_dead_lettered()` once.
 - **Rows that keep failing no longer hold back the rows behind them**, a drain that cannot write
-  the WAL stops without committing, and a row's NovaSeal signature is saved and used again instead
-  of being made again. The WAL gains two columns, added when it is opened.
+  the WAL stops without committing, and a row's NovaSeal signature is saved and used again, while
+  the signing certificate and Merkle log still match it, instead of being made again. The WAL gains
+  two columns, added when it is opened.

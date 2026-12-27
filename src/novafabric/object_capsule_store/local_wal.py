@@ -195,26 +195,34 @@ class LocalWal:
     # -----------------------------------------------------------------------
 
     def pending_entries(
-        self, limit: int | None = None, *, after_id: int = 0
+        self, limit: int | None = None, *, after_id: int = 0, upto_id: int | None = None
     ) -> list[tuple[int, WalEntry]]:
         """Return undrained WAL entries as ``(row_id, WalEntry)`` tuples, oldest first.
 
         Args:
             limit: Return at most this many entries (``None``: all of them).
-            after_id: Start after this row id and wrap to the oldest (0: from
-                      the oldest).
+            after_id: Only rows with a higher id.
+            upto_id: Only rows with this id or a lower one (``None``: no bound).
 
         Raises:
             ValueError: if *limit* is not ``None`` and below 1.
         """
-        return self._entries(0, limit, after_id)
+        return self._entries(0, limit, after_id, upto_id)
+
+    def newest_pending_id(self) -> int:
+        """The highest row id still waiting, or 0 when none is."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MAX(id) FROM wal_entries WHERE drained = 0"
+            ).fetchone()
+        return int(row[0] or 0)
 
     def poisoned_entries(self) -> list[tuple[int, WalEntry]]:
         """Return dead-lettered entries as ``(row_id, WalEntry)`` tuples, oldest first."""
         return self._entries(_DRAINED_POISONED, None)
 
     def _entries(
-        self, state: int, limit: int | None, after_id: int = 0
+        self, state: int, limit: int | None, after_id: int = 0, upto_id: int | None = None
     ) -> list[tuple[int, WalEntry]]:
         # *state* is a module constant, written into the SQL so that the partial
         # index ``idx_wal_undrained`` still serves the pending query.
@@ -222,15 +230,18 @@ class LocalWal:
             SELECT id, capsule_uri, capsule_sha256, tenant, run_id, uploaded_at,
                    compression_dict_id, stats_json, requeued, signed_leaf_json
             FROM wal_entries
-            WHERE drained = {state:d}
-            ORDER BY id <= {after_id:d}, id
+            WHERE drained = {state:d} AND id > ?
             """
-        params: tuple[int, ...] = ()
+        params: tuple[int, ...] = (after_id,)
+        if upto_id is not None:
+            sql += " AND id <= ?"
+            params += (upto_id,)
+        sql += " ORDER BY id"
         if limit is not None:
             if limit < 1:
                 raise ValueError(f"limit must be >= 1 or None, got {limit!r}")
             sql += " LIMIT ?"
-            params = (limit,)
+            params += (limit,)
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
         result = []
