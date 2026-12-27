@@ -9294,7 +9294,9 @@ entry (`capsule.import`).
 
 **Idempotent by content address:** a member whose `run_id` already exists
 locally with byte-identical content (same deterministic re-pack hash) is
-skipped, so re-running an import is a no-op and an interrupted import resumes.
+skipped, so re-running an import changes no capsule and an interrupted import resumes.
+A skipped capsule is indexed again (without `--no-reindex`), which finishes an import that
+stopped between storing and indexing; the receipt counts it under `reindex` (works today).
 **Collisions are never overwritten:** same `run_id` with different local
 content is reported per-member with both hashes (exit 5); delete the local
 capsule with existing retention tooling and re-import to replace it — there is
