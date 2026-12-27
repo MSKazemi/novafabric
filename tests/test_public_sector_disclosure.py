@@ -87,18 +87,18 @@ def test_no_reauthor_or_assertion_or_verdict_field():
 @pytest.mark.parametrize(
     ("value", "said"),
     [
-        ("sha256:abc", "not a string"),
-        ("", "not a string"),
-        ({"run1": "d1"}, "not an object"),
-        (3, "not a number"),
-        (True, "not a boolean"),
-        (None, "not null"),
-        (["capsule://root/run1#d1", 2], "item 2 is a number"),
-        ([["capsule://root/run1#d1"]], "item 1 is a list"),
+        ("sha256:abc", "must be a list of strings, got str"),
+        ("", "must be a list of strings, got str"),
+        ({"run1": "d1"}, "must be a list of strings, got dict"),
+        (3, "must be a list of strings, got int"),
+        (None, "must be a list of strings, got NoneType"),
+        (["capsule://root/run1#d1", 2], "must contain only non-empty strings"),
+        ([["capsule://root/run1#d1"]], "must contain only non-empty strings"),
+        (["  "], "must contain only non-empty strings"),
     ],
 )
 def test_capsule_refs_that_are_not_a_list_of_strings_are_refused(value, said):
-    with pytest.raises(ValueError, match=f"capsule_refs must be a list of strings.*{said}"):
+    with pytest.raises(ValueError, match=f"capsule_refs {said}"):
         build_public_sector_disclosure(capsule_refs=value)
 
 

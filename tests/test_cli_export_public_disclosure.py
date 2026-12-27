@@ -88,7 +88,7 @@ def test_capsule_refs_of_the_wrong_type_exit_two_without_a_record(tmp_path, valu
         app, ["export-public-disclosure", str(_write(tmp_path, doc)), "--json"]
     )
     assert result.exit_code == 2, result.output
-    assert "capsule_refs must be a list of strings" in " ".join(result.stderr.split())
+    assert "Invalid document: capsule_refs must" in " ".join(result.stderr.split())
     assert result.stdout == ""
 
 

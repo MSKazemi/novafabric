@@ -8,7 +8,7 @@ listed for manual completion, never fabricated. NovaFabric never registers/publi
 output is a DRAFT the public body submits.
 
 Exit codes: 0 — rendered; 2 — the input is missing or malformed, or a field has the wrong
-type (``capsule_refs`` must be a list of strings).
+type (``capsule_refs`` must be a list of non-empty strings).
 """
 from __future__ import annotations
 

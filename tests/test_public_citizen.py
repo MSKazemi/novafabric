@@ -125,3 +125,11 @@ def test_a_digit_run_that_fails_the_luhn_check_is_not_a_card():
         decision_ref="d", factors=["tracking id 1234 5678 9012 3456"], human_involvement="human_reviewed"
     )
     assert rec.factors
+
+
+@pytest.mark.parametrize("value", ["age", {"age": "40"}, 3, None, ["income low", 2], [" "]])
+def test_factors_that_are_not_a_list_of_strings_are_refused(value):
+    with pytest.raises(ValueError, match="factors must"):
+        build_citizen_explanation(
+            decision_ref="d", human_involvement="human_reviewed", factors=value
+        )

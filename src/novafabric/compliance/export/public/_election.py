@@ -21,6 +21,7 @@ from enum import Enum
 
 from pydantic import BaseModel
 
+from .._refs import require_str_list
 from ..provenance import EvidenceSource
 
 
@@ -50,7 +51,8 @@ def build_election_disclosure(
 
     Requires ``content_ref``, ``provenance_receipt_ref``, and a valid ``disclosure_label`` (one of
     the three :class:`DisclosureLabel` values). Makes no lawfulness/deception determination — it
-    binds the provenance receipt and records the label, nothing more. ``capsule_refs`` order kept.
+    binds the provenance receipt and records the label, nothing more. ``capsule_refs`` must be a
+    list of non-empty strings (``ValueError`` otherwise); its order is kept.
     """
     if not content_ref:
         raise ValueError("content_ref is required")
@@ -68,5 +70,5 @@ def build_election_disclosure(
         content_ref=content_ref,
         provenance_receipt_ref=provenance_receipt_ref,
         disclosure_label=label.value,
-        capsule_refs=list(capsule_refs),
+        capsule_refs=require_str_list("capsule_refs", capsule_refs),
     )

@@ -21,6 +21,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel
 
+from .._refs import require_str_list
 from ..provenance import EvidenceSource
 
 #: Required fields for a public-sector disclosure record (per NF-373).
@@ -48,41 +49,6 @@ class PublicSectorDisclosure(BaseModel):
     manual_evidence_source: EvidenceSource = EvidenceSource.unverifiable
 
 
-def _kind(value: object) -> str:
-    """What *value* is, in JSON's words; the value itself is never repeated."""
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "a boolean"
-    if isinstance(value, int | float):
-        return "a number"
-    if isinstance(value, str):
-        return "a string"
-    if isinstance(value, dict):
-        return "an object"
-    if isinstance(value, list | tuple):
-        return "a list"
-    return f"a {type(value).__name__}"
-
-
-def _ref_list(name: str, value: object) -> list[str]:
-    """*value* as a list of references.
-
-    ``list()`` of a string is its characters and of an object its keys, so either would be
-    recorded as that many references to sealed runs.
-    """
-    if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence):
-        raise ValueError(f"{name} must be a list of strings, not {_kind(value)}")
-    refs: list[str] = []
-    for position, item in enumerate(value, 1):
-        if not isinstance(item, str):
-            raise ValueError(
-                f"{name} must be a list of strings; item {position} is {_kind(item)}"
-            )
-        refs.append(item)
-    return refs
-
-
 def build_public_sector_disclosure(
     *,
     authority_ref: str | None = None,
@@ -100,9 +66,9 @@ def build_public_sector_disclosure(
     present, binds the E7 card by digest — its body is never re-authored here.
 
     Raises:
-        ValueError: ``capsule_refs`` is not a list of strings.
+        ValueError: ``capsule_refs`` is not a list of non-empty strings.
     """
-    refs = _ref_list("capsule_refs", capsule_refs)
+    refs = require_str_list("capsule_refs", capsule_refs)
     values: dict[str, object] = {
         "authority_ref": authority_ref,
         "agent_ref": agent_ref,

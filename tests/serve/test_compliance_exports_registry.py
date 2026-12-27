@@ -293,8 +293,8 @@ class TestRunExport:
             (["capsule://r/run1#d1"], 200, ""),
             ([], 200, ""),
             ('["capsule://r/run1#d1"]', 200, ""),  # JSON text of a list
-            ({"run1": "d1"}, 400, "capsule_refs must be a list of strings, not an object"),
-            (["c1", 2], 400, "item 2 is a number"),
+            ({"run1": "d1"}, 400, "capsule_refs must be a list of strings, got dict"),
+            (["c1", 2], 400, "capsule_refs must contain only non-empty strings"),
             ("sha256:abc", 422, "not valid JSON"),
             ('"sha256:abc"', 422, "must be a JSON array or object"),
             (7, 422, "must be a JSON array or object"),
@@ -312,6 +312,43 @@ class TestRunExport:
         if status != 200:
             assert said in res.json()["detail"]
             assert "document" not in res.json()
+
+    @pytest.mark.parametrize(
+        ("kind", "key", "body"),
+        [
+            (
+                "election-disclosure",
+                "capsule_refs",
+                {
+                    "content_ref": "c",
+                    "provenance_receipt_ref": "p",
+                    "disclosure_label": "ai_generated",
+                },
+            ),
+            ("foia", "record_index", {"decision_ref": "d"}),
+            (
+                "citizen-explanation",
+                "factors",
+                {"decision_ref": "d", "human_involvement": "human_reviewed"},
+            ),
+        ],
+    )
+    def test_a_list_field_takes_only_a_list_of_strings(
+        self, client: TestClient, kind: str, key: str, body: dict[str, str]
+    ) -> None:
+        url = f"/api/compliance/export/{kind}"
+        for value, said in (
+            ({"a": "b"}, f"{key} must be a list of strings, got dict"),
+            (["x", 2], f"{key} must contain only non-empty strings"),
+        ):
+            res = client.post(url, json={**body, key: value}, headers=AUTH_HEADERS)
+            assert res.status_code == 400, res.text
+            assert said in res.json()["detail"]
+            assert "document" not in res.json()
+
+        res = client.post(url, json={**body, key: ["first", "second"]}, headers=AUTH_HEADERS)
+        assert res.status_code == 200, res.text
+        assert res.json()["document"][key] == ["first", "second"]
 
     def test_json_field_rejects_non_json_422(self, client: TestClient) -> None:
         res = client.post(

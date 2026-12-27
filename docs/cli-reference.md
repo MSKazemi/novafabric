@@ -7746,11 +7746,12 @@ nova export-public-disclosure disclosure.json --json
 
 - `<document>` — JSON: `{authority_ref, agent_ref, decision_scope, human_oversight_ref, capsule_refs[], system_card_ref?}`
 
-`capsule_refs` must be a list of strings. A string, an object, a number, `null` or a list holding
-something else is refused: exit `2` and no record. Leave the key out, or give `[]`, when there is no
+`capsule_refs` must be a list of non-empty strings. A string, an object, a number, `null` or a list
+holding something else is refused: exit `2` and no record. Leave the key out, or give `[]`, when there is no
 run to cite; it is then listed in `manual_completion_required`. `POST
 /api/compliance/export/public-disclosure` answers HTTP 400 for an object or a list holding something
 else, and 422 for a string or a number.
+The API reads `null` or a blank string as the key left out.
 
 ---
 
@@ -7765,6 +7766,10 @@ nova export-foia foia.json --json
 ```
 
 - `<document>` — JSON: `{decision_ref, record_index[], redactions[{digest, exemption_ref}]}`
+
+`record_index` must be a list of non-empty strings; anything else is refused (exit `2`; HTTP 400 or
+422 from `POST /api/compliance/export/foia`).
+The API reads `null` or a blank string as the key left out.
 
 ---
 
@@ -7794,6 +7799,10 @@ nova export-citizen-explanation cit.json --json
 
 - `<document>` — JSON: `{decision_ref, factors[], human_involvement, contest_channel_ref?, logic_summary_ref?}`
 
+`factors` must be a list of non-empty strings; anything else is refused (exit `2`; HTTP 400 or 422
+from `POST /api/compliance/export/citizen-explanation`).
+The API reads `null` or a blank string as the key left out.
+
 ---
 
 ### nova export-public-incident \<document\>
@@ -7819,6 +7828,10 @@ nova export-election-disclosure elec.json --json
 ```
 
 - `<document>` — JSON: `{content_ref, provenance_receipt_ref, disclosure_label, capsule_refs[]}`
+
+`capsule_refs` must be a list of non-empty strings; anything else is refused (exit `2`; HTTP 400 or
+422 from `POST /api/compliance/export/election-disclosure`).
+The API reads `null` or a blank string as the key left out.
 
 ---
 

@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel
 
+from .._refs import require_str_list
 from ..provenance import EvidenceSource
 
 
@@ -75,11 +76,12 @@ def build_foia_export(
 ) -> FOIAExport:
     """Assemble a DRAFT FOIA/public-records export from supplied refs and redaction claims.
 
-    ``record_index`` order is preserved. Each redaction is a salted ``digest`` plus the claimed
+    ``record_index`` must be a list of non-empty strings (``ValueError`` otherwise); its order is
+    preserved. Each redaction is a salted ``digest`` plus the claimed
     ``exemption_ref``; the withheld content is never included. ``custody_digest`` binds the export
     contents to ``decision_ref`` deterministically.
     """
-    index = list(record_index)
+    index = require_str_list("record_index", record_index)
     red = [
         r if isinstance(r, FOIARedaction) else FOIARedaction.model_validate(r)
         for r in redactions

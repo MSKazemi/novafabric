@@ -72,3 +72,12 @@ def test_no_lawfulness_or_verdict_field():
 
 def test_disclosure_label_enum_values():
     assert {m.value for m in DisclosureLabel} == {"ai_generated", "ai_assisted", "synthetic_media"}
+
+
+@pytest.mark.parametrize("value", ["sha256:abc", {"run1": "d1"}, 3, None, ["c1", 2], [""]])
+def test_capsule_refs_that_are_not_a_list_of_strings_are_refused(value):
+    with pytest.raises(ValueError, match="capsule_refs must"):
+        build_election_disclosure(
+            content_ref="c", provenance_receipt_ref="r",
+            disclosure_label="ai_generated", capsule_refs=value,
+        )

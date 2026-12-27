@@ -26,6 +26,7 @@ from enum import Enum
 
 from pydantic import BaseModel
 
+from .._refs import require_str_list
 from ..provenance import EvidenceSource
 from ._sensitive import mentions_model_internals, mentions_raw_identifier
 
@@ -62,7 +63,8 @@ def build_citizen_explanation(
     """Assemble a citizen decision-explanation record.
 
     Requires ``decision_ref`` and a valid ``human_involvement`` (one of the three
-    :class:`HumanInvolvement` values). Rejects (``ValueError``) any ``factor`` that exposes model
+    :class:`HumanInvolvement` values). ``factors`` must be a list of non-empty strings. Rejects
+    (``ValueError``) any ``factor`` that exposes model
     internals or a raw sensitive identifier — such content never enters a public explanation.
     """
     if not decision_ref:
@@ -77,7 +79,7 @@ def build_citizen_explanation(
             f"unknown human_involvement {human_involvement!r}; expected one of: {allowed}"
         ) from exc
 
-    factor_list = list(factors)
+    factor_list = require_str_list("factors", factors)
     disallowed = disallowed_factor_content(factor_list)
     if disallowed:
         raise ValueError(
