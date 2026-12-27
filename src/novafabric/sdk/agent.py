@@ -179,6 +179,9 @@ def agent(
                     # An async function behind a plain decorator (or an async
                     # ``__call__``) is not a coroutine function to ``inspect``: what
                     # comes back has not run, so the capture stays open for the await.
+                    # A returned Task or Future is not followed: asking how it ended
+                    # (``exception()``) silences asyncio's never-retrieved report, and
+                    # one that never ends would leave no capsule and the hooks on.
                     if inspect.iscoroutine(result):
                         handed_over = True
                         scope = capture.detach_scope()
