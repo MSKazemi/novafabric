@@ -40,7 +40,7 @@ from novafabric.compliance.audit import (
     ProfileValidationError,
     load_profile,
 )
-from novafabric.compliance.audit.models import AuditReport
+from novafabric.compliance.audit.models import COVERED_MEANING, AuditReport
 
 console = Console(emoji=False)
 
@@ -237,6 +237,7 @@ def _print_coverage_table(report: AuditReport) -> None:
             str(len(cov.capsule_ids)),
         )
     console.print(table)
+    console.print(f"[dim]{safe(COVERED_MEANING)}[/dim]", soft_wrap=True)
     if any(cov.evidence_not_captured for cov in report.coverages):
         console.print(
             "[dim]Not captured by this version: tool-permission-events.jsonl has no "
@@ -268,6 +269,11 @@ def audit_map(
 
     Built-in profiles: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001,
     scientific-reproducibility.
+    "covered" means a supporting record exists, not that the obligation is met.
+    Controls about accuracy, evaluation or improvement need a score or eval result
+    in a capsule to be covered, and do not count failed model calls; controls about
+    erasure, minimisation or accuracy of personal data are at most partial.
+
     Exits 1 if any required control has no evidence, or if a scanned capsule
     carries a .seal that fails verification (a ``seal_invalid`` finding: edited
     after sealing or a damaged seal). A capsule with no .seal is an
@@ -357,6 +363,7 @@ def audit_report(
             f"{report.partial_controls} partial, "
             f"{report.missing_controls} missing, "
             f"{report.not_captured_controls} not captured by this version",
+            f"Meaning: {COVERED_MEANING}",
             "",
         ]
         for finding in report.findings:
@@ -429,6 +436,7 @@ def audit_verify(
         f"  Score    : {report.overall_score * 100:.1f}%  "
         f"({report.covered_controls}/{report.total_controls} controls covered)"
     )
+    console.print(f"  Meaning  : {safe(COVERED_MEANING)}", soft_wrap=True)
     if report.sealed_capsule_count is not None:
         seal_claim = (
             f"{report.sealed_capsule_count} of {report.capsule_count} capsules with a seal "
@@ -523,6 +531,7 @@ def audit_bundle(
         f"     Score: {report.overall_score * 100:.1f}%  "
         f"({report.covered_controls}/{report.total_controls} controls covered)"
     )
+    console.print(f"     {safe(COVERED_MEANING)}", soft_wrap=True)
 
 
 @app.command("coverage")
@@ -578,6 +587,7 @@ def audit_coverage(
         f"{report.missing_controls} missing  "
         f"/ {report.total_controls} total controls"
     )
+    console.print(f"  {safe(COVERED_MEANING)}", soft_wrap=True)
 
     _print_findings(report)
 

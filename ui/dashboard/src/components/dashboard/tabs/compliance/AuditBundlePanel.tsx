@@ -71,6 +71,9 @@ export default function AuditBundlePanel() {
           })}
         />
       )}
+      {result?.status_meaning && (
+        <p className="text-[10px] text-[var(--color-text-faint)]">{result?.status_meaning}</p>
+      )}
       {result && (
         <div className="flex items-center gap-3 rounded border border-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_5%,transparent)] px-3 py-2">
           <span className="text-[var(--color-status-success)] text-sm">↓</span>

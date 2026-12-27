@@ -16,6 +16,7 @@ export default function AuditMapPanel() {
     framework: string;
     control_count: number;
     checkers: Array<Record<string, unknown>>;
+    status_meaning?: string;
   } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -67,6 +68,9 @@ export default function AuditMapPanel() {
             <span>{result.framework}</span>
             <span>{result.control_count} controls</span>
           </div>
+          {result.status_meaning && (
+            <p className="text-[10px] text-[var(--color-text-faint)]">{result.status_meaning}</p>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-[10px] font-mono border-collapse">
               <thead>

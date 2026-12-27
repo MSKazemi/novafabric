@@ -197,8 +197,9 @@ def test_control_with_all_evidence_is_covered(tmp_path: Path) -> None:
 
     # GDPR-ART17-ERASURE requires pii_scan — which is present in full_capsule
     art17 = next(c for c in report.coverages if c.control_id == "GDPR-ART17-ERASURE")
-    assert art17.status == "covered"
-    assert art17.coverage_score == 1.0
+    # a manifest is a supporting record; it does not show an erasure
+    assert art17.status == "partial"
+    assert art17.coverage_score == 0.5
 
 
 def test_control_without_evidence_is_missing(tmp_path: Path) -> None:

@@ -1240,7 +1240,11 @@ must be required (the default): a control with no requirements, or whose require
 none of its evidence is found.) `weight` must be a finite number greater than 0. A stream-backed type needs at least one record (a non-empty JSON object
 line) in its file: size alone is not evidence, and every capture creates `tool-calls.jsonl` empty. Note that `tool_permissions` and
 `policy_events` read `tool-permission-events.jsonl`, which `nova capture` does not write
-today. Which files count also depends on the capsule's seal (see
+today. A control may also set `asks_about: evaluation` (accuracy, testing, performance,
+improvement) or `asks_about: data_outcome` (erasure, minimisation, accuracy of personal data)
+when a record of a run cannot show what it asks; either keeps it from being `covered` on such a
+record alone ([rules](cli-reference.md#what-covered-means)). Set it from the control's own
+wording. Which files count also depends on the capsule's seal (see
 [`nova audit map`](cli-reference.md#nova-audit-map)). When no scanned capsule carries that file, those requirements are listed under
 `evidence_not_captured` instead of `evidence_missing`: a control made only of them is reported
 `not_applicable` and excluded from the score, and a control that also has captured evidence is at

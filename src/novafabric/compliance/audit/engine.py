@@ -24,8 +24,14 @@ from typing import TYPE_CHECKING, Any
 
 from ulid import ULID
 
-from novafabric._capsule_fs import open_capsule_member_or_none
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    list_capsule_dir_names,
+    open_capsule_file,
+    open_capsule_member_or_none,
+)
 from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON, incomplete_capsule_kind
+from novafabric.capture.record_roles import classify_model_calls, role_projection
 from novafabric.compliance.capture_coverage import evidence_is_uncaptured, not_captured_note
 from novafabric.trust.novaseal.capsule_verify import PRE_DIGEST_SEAL_NOTE
 from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
@@ -97,6 +103,84 @@ def _has_record(capsule_dir: Path, name: str, max_record_bytes: int | None = Non
 
 def _check_model_calls(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     return _has_record(capsule_dir, "model-calls.jsonl", max_record_bytes)
+
+
+#: ``status`` values of a model-call record that got no usable reply.
+_FAILED_CALL_STATUSES = frozenset({"error", "timeout", "denied"})
+
+
+def _check_answered_model_calls(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
+    """At least one model call that did not fail.
+
+    One SDK call leaves its own record and one per HTTP attempt. Only the record that
+    counts as the call decides: an HTTP 200 under a call whose stream then broke is
+    not an answer.
+    """
+    roles_read: list[dict[str, Any]] = []
+    answered: list[bool] = []
+    for record in _records(capsule_dir, "model-calls.jsonl", max_record_bytes):
+        roles_read.append(role_projection(record))
+        answered.append(
+            str(record.get("status")) not in _FAILED_CALL_STATUSES and not record.get("error")
+        )
+    if all(answered) or not any(answered):
+        return any(answered)
+    roles = classify_model_calls(roles_read)
+    return any(ok and role.counts for ok, role in zip(answered, roles, strict=True))
+
+
+def _has_score(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
+    """A score in the capsule's own ``scores.jsonl`` that was not withdrawn or replaced."""
+    from novafabric.eval.scores import SCORES_FILENAME, Score  # noqa: PLC0415
+
+    live: set[str] = set()
+    replaced: set[str] = set()
+    for record in _records(capsule_dir, SCORES_FILENAME, max_record_bytes):
+        try:
+            score = Score.model_validate(record)
+        except ValueError:  # pydantic's ValidationError is one
+            continue
+        if score.supersedes is not None:
+            replaced.add(score.supersedes)
+        if not score.withdrawn:
+            live.add(score.score_id)
+    return bool(live - replaced)
+
+
+def _is_eval_result(capsule_dir: Path, rel: str, max_record_bytes: int | None) -> bool:
+    """A non-empty JSON object at *rel*. A link is never followed."""
+    try:
+        with open_capsule_file(capsule_dir, rel, operation="compliance export") as handle:
+            data = handle.read(-1 if max_record_bytes is None else max_record_bytes + 1)
+    except (CapsuleEntryError, OSError, ValueError):
+        return False
+    if max_record_bytes is not None and len(data) > max_record_bytes:
+        raise AuditRecordTooLargeError(rel, max_record_bytes)
+    try:
+        document = json.loads(data.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(document, dict) and bool(document)
+
+
+def evaluation_record_files(
+    capsule_dir: Path, max_record_bytes: int | None = None
+) -> list[str]:
+    """The capsule files that hold evaluation evidence: scores and eval results."""
+    from novafabric.eval.scores import SCORES_FILENAME  # noqa: PLC0415
+
+    found = [SCORES_FILENAME] if _has_score(capsule_dir, max_record_bytes) else []
+    try:
+        names = list_capsule_dir_names(
+            capsule_dir, "eval-results", operation="compliance export"
+        )
+    except (CapsuleEntryError, OSError):
+        names = []
+    for name in names:
+        rel = f"eval-results/{name}"
+        if name.endswith(".json") and _is_eval_result(capsule_dir, rel, max_record_bytes):
+            found.append(rel)
+    return found
 
 
 def _check_tool_permissions(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
@@ -281,6 +365,7 @@ def _check_lineage(capsule_dir: Path, max_record_bytes: int | None = None) -> bo
 
 _EVIDENCE_CHECKERS: dict[str, _EvidenceChecker] = {
     "model_calls": _check_model_calls,
+    "answered_model_calls": _check_answered_model_calls,
     "tool_permissions": _check_tool_permissions,
     "pii_scan": _check_pii_scan,
     "policy_events": _check_policy_events,
@@ -290,12 +375,40 @@ _EVIDENCE_CHECKERS: dict[str, _EvidenceChecker] = {
 }
 
 #: Every ``evidence_type`` token a profile may use (one checker each).
-KNOWN_EVIDENCE_TYPES: frozenset[str] = frozenset(_EVIDENCE_CHECKERS)
+#: ``answered_model_calls`` is how ``model_calls`` is read for an evaluation control.
+KNOWN_EVIDENCE_TYPES: frozenset[str] = frozenset(_EVIDENCE_CHECKERS) - {"answered_model_calls"}
+
+#: The most a control marked ``asks_about`` scores without what it asks for.
+_OUTCOME_NOT_SHOWN_SCORE = 0.5
+
+EVALUATION_FOUND = "Evaluation records in the capsule (scores.jsonl or eval-results/)"
+EVALUATION_MISSING = (
+    "Evaluation results: no score or eval result in a capsule is counted (scores added "
+    "after sealing are not); a model call record does not show an evaluation"
+)
+DATA_OUTCOME_MISSING = (
+    "Outcome: no record shows that what this control asks was achieved; a redaction "
+    "manifest or a model call record is supporting evidence only"
+)
+ALL_CALLS_FAILED = "every recorded model call failed"
+
+
+def _requirements(control: Control) -> list[EvidenceRequirement]:
+    """*control*'s requirements, as they are checked: a failed call evaluates nothing."""
+    if control.asks_about != "evaluation":
+        return control.evidence_requirements
+    return [
+        req.model_copy(update={"evidence_type": "answered_model_calls"})
+        if req.evidence_type == "model_calls"
+        else req
+        for req in control.evidence_requirements
+    ]
 
 
 #: The capsule file each checker reads (``seal_signature`` reads the seal itself).
 _EVIDENCE_SOURCES: dict[str, str] = {
     "model_calls": "model-calls.jsonl",
+    "answered_model_calls": "model-calls.jsonl",
     "tool_permissions": "tool-permission-events.jsonl",
     "policy_events": "tool-permission-events.jsonl",
     "pii_scan": "redaction_manifest.json",
@@ -372,6 +485,8 @@ class AuditEngine:
         #: Scanned capsules whose capture stopped part way; filled by :meth:`scan`.
         self._incomplete: frozenset[Path] = frozenset()
         self._broken: frozenset[Path] = frozenset()
+        #: Evaluation files each capsule holds, counted or not; read once per scan.
+        self._evaluations: dict[Path, list[str]] = {}
         #: Whether only sealed files are scored; decided by :meth:`scan`.
         self._seal_required = require_seal
 
@@ -397,6 +512,7 @@ class AuditEngine:
         )
 
         capsule_dirs = self._find_capsules()
+        self._evaluations = {}
         # What a stopped capture left out is unknown, so what it holds meets no control.
         self._incomplete = frozenset(
             cd for cd in capsule_dirs if incomplete_capsule_kind(cd) is not None
@@ -547,6 +663,36 @@ class AuditEngine:
             if cd in self._incomplete
         )
 
+    def _evaluation_files(self, capsule_dir: Path) -> list[str]:
+        if capsule_dir not in self._evaluations:
+            self._evaluations[capsule_dir] = evaluation_record_files(
+                capsule_dir, self._max_record_bytes
+            )
+        return self._evaluations[capsule_dir]
+
+    def _counts_evaluation(self, capsule_dir: Path) -> bool:
+        """The rules of :meth:`_check_evidence`, for the capsule's evaluation files."""
+        if (
+            capsule_dir in self._incomplete
+            or capsule_dir in self._broken
+            or capsule_dir in self._undigested
+            or (self._seal_required and capsule_dir in self._unsealed)
+        ):
+            return False
+        uncovered = self._uncovered.get(capsule_dir, frozenset())
+        return any(name not in uncovered for name in self._evaluation_files(capsule_dir))
+
+    def _evaluation_not_counted(self, capsule_dirs: list[Path]) -> str:
+        """:data:`EVALUATION_MISSING`, saying why an evaluation that is there does not count."""
+        holders = [cd for cd in capsule_dirs if self._evaluation_files(cd)]
+        if not holders:
+            return EVALUATION_MISSING
+        if all(cd in self._incomplete for cd in holders):
+            return f"{EVALUATION_MISSING} — {CAPTURE_INCOMPLETE_REASON}"
+        if any(cd in self._undigested for cd in holders):
+            return f"{EVALUATION_MISSING} — {PRE_DIGEST_SEAL_NOTE}"
+        return f"{EVALUATION_MISSING} — {INTEGRITY_NOTE}"
+
     def _incomplete_findings(self, capsule_dirs: list[Path]) -> list[AuditFinding]:
         """One ``capture_incomplete`` notice per skipped capsule, naming its controls.
 
@@ -559,7 +705,7 @@ class AuditEngine:
                 continue
             held: dict[str, bool] = {}
             for control in self._profile.controls:
-                for req in control.evidence_requirements:
+                for req in _requirements(control):
                     if req.evidence_type in held:
                         continue
                     try:
@@ -569,10 +715,17 @@ class AuditEngine:
                     except AuditRecordTooLargeError:
                         # A notice must not fail a scan; the unread record may be evidence.
                         held[req.evidence_type] = True
+            evaluated = False
+            if any(c.asks_about == "evaluation" for c in self._profile.controls):
+                try:
+                    evaluated = bool(self._evaluation_files(cd))
+                except AuditRecordTooLargeError:
+                    evaluated = True  # as above: the unread file may be evidence
             control_ids = [
                 c.id
                 for c in self._profile.controls
-                if any(held[r.evidence_type] for r in c.evidence_requirements)
+                if any(held[r.evidence_type] for r in _requirements(c))
+                or (evaluated and c.asks_about == "evaluation")
             ]
             scope = (
                 f"not counted for {', '.join(control_ids)}"
@@ -601,6 +754,10 @@ class AuditEngine:
         if not uncounted:
             if self._held_by_incomplete(req, capsule_dirs):
                 return f"{req.description} — {CAPTURE_INCOMPLETE_REASON}"
+            if req.evidence_type == "answered_model_calls":
+                recorded = req.model_copy(update={"evidence_type": "model_calls"})
+                if any(self._check_evidence(cd, recorded) for cd in capsule_dirs):
+                    return f"{req.description} — {ALL_CALLS_FAILED}"
             return req.description
         if any(cd in self._undigested for cd in uncounted):
             return f"{req.description} — {PRE_DIGEST_SEAL_NOTE}"
@@ -626,6 +783,7 @@ class AuditEngine:
             )
 
         # For each requirement, check whether *any* capsule satisfies it.
+        requirements = _requirements(control)
         found_descs: list[str] = []
         missing_descs: list[str] = []
         contributing_capsule_ids: list[str] = []
@@ -633,7 +791,7 @@ class AuditEngine:
         # L18: evidence this version never captures, absent from every scanned
         # capsule, is reported as not captured — never scored as a failure.
         uncaptured = [
-            r for r in control.evidence_requirements
+            r for r in requirements
             if evidence_is_uncaptured(
                 r.evidence_type,
                 [
@@ -645,7 +803,7 @@ class AuditEngine:
         ]
         not_captured_descs = [not_captured_note(r.description) for r in uncaptured]
         uncaptured_required = any(r.required for r in uncaptured)
-        scored_reqs = [r for r in control.evidence_requirements if r not in uncaptured]
+        scored_reqs = [r for r in requirements if r not in uncaptured]
         if uncaptured and not scored_reqs:
             return ControlCoverage(
                 control_id=control.id,
@@ -738,6 +896,35 @@ class AuditEngine:
             # What this version captures is all present, but a required part of
             # the control is not captured at all: never claim full coverage.
             status = "partial"
+
+        if control.asks_about == "evaluation":
+            evaluated = [cd for cd in capsule_dirs if self._counts_evaluation(cd)]
+            uncovered = [
+                cd
+                for cd in capsule_dirs
+                if cd not in self._incomplete
+                and self._evaluation_files(cd)
+                and not (cd not in self._unsealed and self._counts_evaluation(cd))
+            ]
+            if uncovered and not any(cd not in self._unsealed for cd in evaluated):
+                unestablished_descs.append(EVALUATION_FOUND)
+            unestablished_ids += [c.name for c in uncovered if c.name not in unestablished_ids]
+            if evaluated:
+                found_descs.append(EVALUATION_FOUND)
+                contributing_capsule_ids += [
+                    c.name for c in evaluated if c.name not in contributing_capsule_ids
+                ]
+                if status == "missing":
+                    status, coverage_score = "partial", _OUTCOME_NOT_SHOWN_SCORE
+            else:
+                missing_descs.append(self._evaluation_not_counted(capsule_dirs))
+                if status == "covered":
+                    status = "partial"
+                coverage_score = min(coverage_score, _OUTCOME_NOT_SHOWN_SCORE)
+        elif control.asks_about == "data_outcome" and status != "missing":
+            missing_descs.append(DATA_OUTCOME_MISSING)
+            status = "partial"
+            coverage_score = min(coverage_score, _OUTCOME_NOT_SHOWN_SCORE)
 
         return ControlCoverage(
             control_id=control.id,

@@ -5687,7 +5687,10 @@ after sealing, a damaged or substituted seal, a linked or non-directory `.seal`)
 additive, optional `findings: [{code: "seal_invalid", message}]` on each binding whose control
 asks for seal evidence, and `nova evidence bind` prints a finding line; a capsule that was
 never sealed gets no finding (the binding is just unsatisfied for that evidence). A binding
-with no finding serialises exactly as before. A seal that **verifies** but does not name some
+with no finding serialises exactly as before. For a control the profile marks `asks_about`
+([what a status means](#what-covered-means)), a binding is at most `partial` unless evaluation
+evidence is in the capsule, which is then cited; for an `evaluation` control,
+`model-calls.jsonl` is not cited when every recorded call failed. A seal that **verifies** but does not name some
 or all of the capsule's evidence streams (the same stream set knowledge-graph ingest reads) gets
 a second, non-blocking code, `seal_unbound` (works today), on the same bindings: the seal is
 still cited, the finding only says an edit to those streams would not be detected by the seal
@@ -15739,6 +15742,22 @@ a capsule's NovaSeal seal **verifies** — signature, content binding and capsul
 self-asserted; a file merely named `seal-bundle.json` no longer counts, and a genuine `.seal/`
 now does. The types read from a `.jsonl` stream need at least one JSON object record in it: a
 file of garbage or torn lines is not evidence.
+
+<a id="what-covered-means"></a>**What a status means (works today).** `covered` means a
+supporting record exists in a scanned capsule, **not** that the obligation is met. Every audit
+output says so: the table, `report --format text`, `verify`, `bundle`, `coverage`, the HTTP
+routes and the console (`status_meaning` in JSON, additive). For some controls a record of a run
+cannot show what is asked, and a profile marks them with `asks_about`:
+
+| `asks_about` | Built-in controls | Rule |
+|---|---|---|
+| `evaluation` | NIST AI RMF `MAP-2.1`, `MAP-3.1`, `MEASURE-1.1`, `MEASURE-2.1`, `MEASURE-2.5`, `MANAGE-3.1`; EU AI Act `AIA-ART15-ACCURACY`; ISO/IEC 42001 `ISO42-9.1-MONITORING-EVAL`, `ISO42-10.1-CONTINUAL-IMPROVEMENT` | A model call that failed (`status` `error`, `timeout` or `denied`, or an `error` block) does not count. Without evaluation evidence the control is at most `partial`, scored at most 50%. Evaluation evidence is a score in the capsule's `scores.jsonl` that is not withdrawn or replaced, or a JSON object in `eval-results/*.json`; with it and no successful call the control is `partial`. The seal rules below apply to these files too, and scores added after sealing are not counted |
+| `data_outcome` | GDPR `GDPR-ART5-DATA-MIN`, `GDPR-ART5-ACCURACY`, `GDPR-ART17-ERASURE` | At most `partial`, scored at most 50%: a redaction manifest does not show that the data was minimised, is accurate or was erased |
+
+The reason is listed in `evidence_missing`. Earlier releases reported these controls `covered`
+from any model call record, or from a redaction manifest alone, so scores and exit codes change
+for the same capsules. A control not in the table is scored as before.
+
 The summary's `Seals` line counts capsules: `Seals : N of M capsules carry a seal that verifies
 and covers their evidence`. It used to print `Seals: verified` when **any one** capsule's seal
 verified, which read as "the capsules are sealed" though an unsealed capsule is not a finding.

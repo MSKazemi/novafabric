@@ -8289,6 +8289,7 @@ def create_app(
         """List evidence checkers for a compliance profile."""
         try:
             from novafabric.compliance.audit.loader import load_profile_confined
+            from novafabric.compliance.audit.models import COVERED_MEANING
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -8317,6 +8318,7 @@ def create_app(
             "framework": ctrl_profile.framework,
             "control_count": len(ctrl_profile.controls),
             "checkers": checkers,
+            "status_meaning": COVERED_MEANING,
         }
 
     @app.post("/api/compliance/audit/report", dependencies=[Depends(verify_token)])
@@ -12447,6 +12449,7 @@ def create_app(
             "missing_controls": report.missing_controls,
             "not_captured_controls": report.not_captured_controls,
             "coverages": [cov.model_dump(by_alias=True) for cov in report.coverages],
+            "status_meaning": report.status_meaning,
             # Additive. ``threshold_met`` keeps meaning "score >= threshold"; the gate a
             # caller acts on (the CLI's exit code) is ``gate_passed``: that AND no BLOCKING
             # finding, so a capsule whose .seal fails verification does not pass. A
@@ -12575,6 +12578,7 @@ def create_app(
             "content_base64": base64.b64encode(raw).decode(),
             "size_bytes": len(raw),
             "findings": [f.model_dump() for f in report.findings],
+            "status_meaning": report.status_meaning,
         }
 
     @app.post("/api/compliance/audit/verify", dependencies=[Depends(verify_token)])
@@ -12591,7 +12595,7 @@ def create_app(
         from pydantic import ValidationError as _PydanticValidationError  # noqa: PLC0415
 
         try:
-            from novafabric.compliance.audit.models import AuditReport
+            from novafabric.compliance.audit.models import COVERED_MEANING, AuditReport
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -12623,6 +12627,7 @@ def create_app(
                 "overall_score": report.overall_score,
                 "claimed_evidence_seal_verified": report.evidence_seal_verified,
                 "note": note,
+                "status_meaning": COVERED_MEANING,
                 "errors": [],
             }
         except _PydanticValidationError as exc:  # what is wrong in the caller's own report

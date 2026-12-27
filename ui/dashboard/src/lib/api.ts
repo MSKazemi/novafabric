@@ -2604,7 +2604,7 @@ export const api = {
 
   // ---------- Compliance audit (v0.16 — ADR-0061) ----------
   auditMap: (profile: string) =>
-    request<{ profile: string; profile_name: string; framework: string; control_count: number; checkers: Array<Record<string, unknown>> }>(
+    request<{ profile: string; profile_name: string; framework: string; control_count: number; checkers: Array<Record<string, unknown>>; status_meaning?: string }>(
       '/api/compliance/audit/map', { profile }
     ),
   auditReport: (run_id: string, profile: string) =>
@@ -2843,16 +2843,17 @@ export const api = {
       capsule_count: number; total_controls: number; covered_controls: number;
       partial_controls: number; missing_controls: number;
       coverages: Array<Record<string, unknown>>;
+      status_meaning?: string;
     }>('/api/compliance/audit/coverage', { profile, threshold: String(threshold) }),
 
   auditBundle: (profile = 'nist-ai-rmf') =>
-    postJson<{ ok: boolean; profile: string; report_id: string; overall_score: number; filename: string; content_base64: string; size_bytes: number }>(
+    postJson<{ ok: boolean; profile: string; report_id: string; overall_score: number; filename: string; content_base64: string; size_bytes: number; status_meaning?: string }>(
       '/api/compliance/audit/bundle', { profile }
     ),
 
   auditVerify: (report: Record<string, unknown>) =>
     // Schema check only: `valid` means well-formed; score and seal flag are the report's claims.
-    postJson<{ ok: boolean; valid: boolean; checked?: 'schema'; report_id?: string; profile?: string; overall_score?: number; claimed_evidence_seal_verified?: boolean; note?: string; errors: string[] }>(
+    postJson<{ ok: boolean; valid: boolean; checked?: 'schema'; report_id?: string; profile?: string; overall_score?: number; claimed_evidence_seal_verified?: boolean; note?: string; status_meaning?: string; errors: string[] }>(
       '/api/compliance/audit/verify', { report }
     ),
 

@@ -222,6 +222,7 @@ def _build_profile(raw: object) -> ControlProfile:
             framework=framework,
             evidence_requirements=requirements,
             weight=ctrl_data.get("weight", 1.0),
+            asks_about=ctrl_data.get("asks_about"),
         )
         if not (math.isfinite(control.weight) and control.weight > 0):
             # A zero weight hides a control from the overall score; a negative one

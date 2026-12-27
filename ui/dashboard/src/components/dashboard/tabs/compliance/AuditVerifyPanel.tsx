@@ -66,6 +66,9 @@ export default function AuditVerifyPanel() {
               <span className="text-[10px] font-mono text-[var(--color-text-faint)]">{(result.overall_score * 100).toFixed(1)}%</span>
             )}
           </div>
+          {result.status_meaning && (
+            <p className="text-[10px] text-[var(--color-text-faint)]">{result.status_meaning}</p>
+          )}
           {result.note && (
             <p className="text-[10px] text-[var(--color-text-faint)]">{result.note}</p>
           )}

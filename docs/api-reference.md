@@ -1559,7 +1559,11 @@ answered **413** and no graph or event is built from part of it. `emit-openlinea
 server, or a local one with any `--max-diff-*` limit set, one record (or a
 `redaction_manifest.json`) over the byte limit is answered **413**, naming the file. The bundle is
 built and sent from memory, so it is also answered **413** when the run files it would carry are
-over the byte limit together. `nova audit` has neither limit.
+over the byte limit together. `nova audit` has neither limit. The limit also covers
+`scores.jsonl` records and `eval-results/*.json` files. The answers of the
+`/api/compliance/audit/*` routes carry `status_meaning`: `covered` means a supporting record
+exists, not that the obligation is met
+([rules](cli-reference.md#what-covered-means)).
 
 **EU AI Act export** *(works today)*. `POST /api/compliance/euaiact/export` reads each run's record
 files a piece or a line at a time, so large files are examined completely. A server with read limits

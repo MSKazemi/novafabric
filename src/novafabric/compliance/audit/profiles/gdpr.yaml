@@ -4,6 +4,7 @@ framework: GDPR
 version: "2016/679"
 controls:
   - id: GDPR-ART5-DATA-MIN
+    asks_about: data_outcome
     title: Data minimisation principle (Art. 5(1)(c))
     description: >
       Personal data shall be adequate, relevant and limited to what is
@@ -15,6 +16,7 @@ controls:
         description: PII scan results demonstrating personal data detection and minimisation
 
   - id: GDPR-ART5-ACCURACY
+    asks_about: data_outcome
     title: Accuracy of personal data (Art. 5(1)(d))
     description: >
       Personal data shall be accurate and, where necessary, kept up to date.
@@ -26,6 +28,7 @@ controls:
         description: PII scan audit trail documenting personal data locations and states
 
   - id: GDPR-ART17-ERASURE
+    asks_about: data_outcome
     title: Right to erasure ("right to be forgotten") (Art. 17)
     description: >
       The data subject shall have the right to obtain from the controller the

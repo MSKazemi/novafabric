@@ -22,7 +22,11 @@ from novafabric._capsule_fs import (
     read_required_capsule_file,
     sha256_required_capsule_file,
 )
-from novafabric.compliance.audit.engine import SEAL_UNBOUND_MESSAGE, seal_verdict_of_evidence
+from novafabric.compliance.audit.engine import (
+    SEAL_UNBOUND_MESSAGE,
+    evaluation_record_files,
+    seal_verdict_of_evidence,
+)
 from novafabric.compliance.audit.loader import load_profile
 from novafabric.compliance.audit.models import BLOCKING_FINDING_CODES, ControlProfile
 from novafabric.compliance.export._seal_guard import add_export_note
@@ -108,6 +112,12 @@ class CriterionBinding(BaseModel):
         return data
 
 
+def _answered_model_calls(capsule_dir: Path) -> bool:
+    from novafabric.compliance.audit.engine import _check_answered_model_calls  # noqa: PLC0415
+
+    return _check_answered_model_calls(capsule_dir)
+
+
 def _pii_manifest_parses(capsule_dir: Path) -> bool:
     from novafabric.compliance.audit.engine import _check_pii_scan  # noqa: PLC0415
 
@@ -190,7 +200,13 @@ def build_bindings(
                     findings.append(unbound)
             if req.evidence_type == "pii_scan" and not _pii_manifest_parses(capsule_dir):
                 continue  # compliance-privacy-04: the PII manifest, parsed
-            ref = _ref_for(capsule_dir, rel)
+            ref = _ref_for(capsule_dir, rel)  # first: it refuses a linked stream
+            if (
+                control.asks_about == "evaluation"
+                and req.evidence_type == "model_calls"
+                and not _answered_model_calls(capsule_dir)
+            ):
+                continue
             if ref is not None and rel not in uncovered:
                 refs.append(ref)
         if wanted and len(refs) == wanted:
@@ -199,6 +215,18 @@ def build_bindings(
             status = "partial"
         else:
             status = "unsatisfied"
+        if control.asks_about is not None:
+            evaluations: list[EvidenceRef] = []
+            if control.asks_about == "evaluation":
+                for name in evaluation_record_files(capsule_dir):
+                    if name not in uncovered and (ref := _ref_for(capsule_dir, name)):
+                        evaluations.append(ref)
+            if evaluations:
+                refs += evaluations
+                if status == "unsatisfied":
+                    status = "partial"
+            elif status == "satisfied":
+                status = "partial"  # as the audit: a record does not show the outcome
         bindings.append(
             CriterionBinding(
                 criterion_id=control.id,

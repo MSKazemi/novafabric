@@ -38,6 +38,7 @@ controls:
         description: Model call records showing AI usage context
 
   - id: MAP-2.1
+    asks_about: evaluation
     title: AI capabilities and limitations identified
     description: >
       Scientific findings related to AI capabilities and limitations are
@@ -51,6 +52,7 @@ controls:
         description: Asset lineage showing model provenance
 
   - id: MAP-3.1
+    asks_about: evaluation
     title: Benefits and costs of AI system assessed
     description: >
       Potential benefits and costs related to AI system deployment are
@@ -61,6 +63,7 @@ controls:
         description: Run capsules capturing actual AI usage and outcomes
 
   - id: MEASURE-1.1
+    asks_about: evaluation
     title: AI risk measurement approaches identified
     description: >
       Approaches and metrics for measurement of AI risks are identified
@@ -71,6 +74,7 @@ controls:
         description: Evaluation runs captured
 
   - id: MEASURE-2.1
+    asks_about: evaluation
     title: AI systems tested for risks
     description: >
       AI systems are tested for bias, fairness, and other risks prior to
@@ -84,6 +88,7 @@ controls:
         description: Signed evidence of testing run integrity
 
   - id: MEASURE-2.5
+    asks_about: evaluation
     title: AI system performance monitored
     description: >
       AI system performance and effectiveness are monitored in operation
@@ -120,6 +125,7 @@ controls:
         description: Policy decisions showing active governance
 
   - id: MANAGE-3.1
+    asks_about: evaluation
     title: Risk responses documented and monitored
     description: >
       AI risk management responses are documented and monitored for
