@@ -26,6 +26,7 @@ CALL = json.dumps({
     "params": {"name": "slow", "arguments": {}},
 }).encode()
 REPLY = b'{"jsonrpc": "2.0", "id": 1, "result": {"content": []}}'
+NOTIFICATION = b'{"jsonrpc": "2.0", "method": "notifications/initialized"}'
 
 
 class _Upstream(ThreadingHTTPServer):
@@ -148,13 +149,22 @@ def listening(tmp_path: Path, upstream: _Upstream) -> Iterator[int]:
         thread.join(timeout=5)
 
 
-def _ask(port: int) -> socket.socket:
+def _ask(port: int, body: bytes = CALL) -> socket.socket:
     client = socket.create_connection(("127.0.0.1", port), timeout=10)
     client.sendall(
         b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
-        b"Content-Length: %d\r\n\r\n%s" % (len(CALL), CALL)
+        b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
     )
     return client
+
+
+def _read_to(client: socket.socket, expected: bytes) -> bytes:
+    got = b""
+    while expected not in got:
+        piece = client.recv(65536)
+        assert piece, got
+        got += piece
+    return got
 
 
 def _record(tmp_path: Path) -> dict[str, Any]:
@@ -186,16 +196,71 @@ def test_a_client_that_hangs_up_ends_the_upstream_request(
 def test_a_waiting_client_is_not_cut(
     tmp_path: Path, upstream: _Upstream, listening: int, pipelined: bytes,
 ) -> None:
-    upstream.silent_s = 1.0  # several looks of the watch
+    upstream.silent_s = 2.0  # past the grace after sending: the watch is looking
     with _ask(listening) as client:
         client.sendall(pipelined)
-        got = b""
-        while REPLY not in got:
-            piece = client.recv(65536)
-            assert piece, got
-            got += piece
-    assert got.startswith(b"HTTP/1.0 200")
+        assert _read_to(client, REPLY).startswith(b"HTTP/1.0 200")
     assert _record(tmp_path)["status"] == "success"
+
+
+def test_bytes_after_the_request_do_not_hide_a_hang_up(
+    tmp_path: Path, upstream: _Upstream, listening: int,
+) -> None:
+    upstream.hold = True
+    client = _ask(listening)
+    client.sendall(b"\r\n")
+    assert upstream.asked.wait(timeout=10)
+    client.close()
+    assert upstream.closed.wait(timeout=10), "the upstream request stayed open"
+
+
+@pytest.mark.parametrize("body", [NOTIFICATION, CALL], ids=["notification", "call"])
+def test_a_client_that_closes_at_once_still_has_its_message_sent(
+    upstream: _Upstream, listening: int, body: bytes,
+) -> None:
+    for _ in range(10):
+        _ask(listening, body).close()
+    deadline = time.monotonic() + 10
+    while len(upstream.paths) < 10 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert len(upstream.paths) == 10
+
+
+@pytest.mark.parametrize("body", [NOTIFICATION, CALL], ids=["notification", "call"])
+def test_a_half_closed_client_has_its_message_sent_and_a_prompt_answer(
+    upstream: _Upstream, listening: int, body: bytes,
+) -> None:
+    with _ask(listening, body) as client:
+        client.shutdown(socket.SHUT_WR)
+        assert _read_to(client, REPLY).startswith(b"HTTP/1.0 200")
+    assert upstream.paths == ["/mcp"]
+
+
+def test_a_message_that_expects_no_reply_keeps_the_short_read_limit(tmp_path: Path) -> None:
+    with patch("httpx.Client", side_effect=httpx.ConnectError("nope")) as client:
+        _proxy(tmp_path, "http://upstream.invalid/mcp")._relay(NOTIFICATION, {}, _Sink())
+    assert client.call_args.kwargs["timeout"].read == 60.0
+
+
+def test_the_watch_outlives_an_error(
+    upstream: _Upstream, listening: int,
+) -> None:
+    upstream.hold = True
+    real, failed = select.poll, []
+
+    def _once() -> Any:
+        # The test upstream uses select.select, so only the watch calls this.
+        if not failed:
+            failed.append(True)
+            raise OSError(24, "Too many open files")
+        return real()
+
+    with patch("select.poll", _once):
+        client = _ask(listening)
+        assert upstream.asked.wait(timeout=10)
+        client.close()
+        assert upstream.closed.wait(timeout=10), "the watch ended with the error"
+    assert failed
 
 
 @pytest.mark.parametrize("path", ["/mcp", "/mcp/", "/mcp/?next=a/"])

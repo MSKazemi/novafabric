@@ -920,6 +920,9 @@ DEFAULT_UPSTREAM_TIMEOUT_S = 3600.0
 #: Longest wait for a client, or the upstream, to take bytes; not raised with the
 #: read limit.
 _WRITE_TIMEOUT_S = 60.0
+#: Read limit for a message that expects no reply (a notification): no tool is at
+#: work on it, and its client is not watched.
+_NO_REPLY_TIMEOUT_S = 60.0
 
 
 class MCPHttpProxy:
@@ -960,11 +963,12 @@ class MCPHttpProxy:
         self._stopped = False
         self._hangups = HangupWatch()
 
-    def _timeout(self) -> "httpx.Timeout":
+    def _timeout(self, *, expects_reply: bool = True) -> "httpx.Timeout":
         import httpx
 
+        read = self._upstream_timeout_s
         return httpx.Timeout(
-            self._upstream_timeout_s,
+            read if expects_reply else min(read, _NO_REPLY_TIMEOUT_S),
             connect=min(self._upstream_timeout_s, _CONNECT_TIMEOUT_S),
             write=min(self._upstream_timeout_s, _WRITE_TIMEOUT_S),
         )
@@ -1048,7 +1052,8 @@ class MCPHttpProxy:
         arrives instead. A ``tools/call`` is recorded once the
         stream ends, from what reached the client, before the client is told the
         stream is complete; a failure to record never cuts the client's stream.
-        A hang-up on *client* ends the upstream request, however silent it is.
+        A hang-up on *client* ends the upstream request of a message that expects a
+        reply, however silent the upstream is, but never before it has been sent.
         If the matching JSON-RPC response arrived, the record is that response
         however the stream ended. If it did not, the record is an error: the
         upstream failed (``UpstreamError``) or the client hung up
@@ -1086,10 +1091,11 @@ class MCPHttpProxy:
         closed = False  # the proxy was stopped, and has recorded this request
         failure: Exception | None = None
         abort = UpstreamAbort()
+        expects_reply = any("method" in m and "id" in m for m in _messages(request_msg))
         try:
             with (
-                self._hangups.watching(client, abort),
-                httpx.Client(timeout=self._timeout()) as upstream,
+                self._hangups.watching(client if expects_reply else None, abort),
+                httpx.Client(timeout=self._timeout(expects_reply=expects_reply)) as upstream,
                 upstream.stream(
                     "POST", self._upstream_url, content=request_body,
                     headers=self._upstream_headers(request_headers),

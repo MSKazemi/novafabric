@@ -1209,9 +1209,12 @@ failed), `ClientDisconnected` (the client hung up), `NoResponse` (the answer hel
 response) or `HttpError` (an HTTP error status with no JSON-RPC body). The limit is
 an idle limit per read, not a limit on the call, and defaults to one hour: a tool
 can work silently for that long. Writing to the upstream or to the client gives up
-after at most 60 s. A client that closes its connection (or only its sending side)
-ends the upstream request within a second, however silent the upstream is, and a
-`tools/call` without its response is recorded as `ClientDisconnected`. Only POST is proxied: a GET (a server-initiated stream) or
+after at most 60 s, and so does reading the answer to a message that expects no reply
+(a notification). A client that closes its connection while it is owed a reply ends
+the upstream request, however silent the upstream is, and a `tools/call` without its
+response is recorded as `ClientDisconnected`. The message is always sent upstream
+first, and the request is left open for 1 s after that, so the end comes within about
+2 s. A client that closes only its sending side looks the same and is cut too. Only POST is proxied: a GET (a server-initiated stream) or
 DELETE (ending a session) gets `501`. A request body over 32 MiB is refused with
 `413`, and an unusable `Content-Length` with `400`.
 
