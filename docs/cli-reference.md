@@ -1160,7 +1160,7 @@ nova mcp-proxy --listen 127.0.0.1:8765 --upstream-url http://upstream-mcp.intern
 
 Options:
 - `--listen host:port` — HTTP mode: bind a TCP listener; requires `--upstream-url`, and a trailing command is refused
-- `--upstream-url URL` — HTTP mode: the upstream MCP server URL
+- `--upstream-url URL` — HTTP mode: the upstream MCP server URL, requested exactly as given, a trailing `/` included. Give the address the server answers on: a redirect is passed to the client, which may then call the server directly, past the proxy
 - `--upstream-timeout FLOAT` — HTTP mode: timeout in seconds for each upstream read, not for the whole call (default: `3600`, at most `86400`); connecting gives up after at most 5 s per upstream address
 - `--allowed-host NAME` — HTTP mode: also answer requests addressed to this host name; repeatable. Other `Host` values and cross-origin requests get 403 (loopback names and the `--listen` host are answered; a network bind also answers IPv4 addresses)
 - `--capsule-dir PATH` — active capsule directory (see below)

@@ -113,6 +113,16 @@ def test_a_silent_call_is_cut_only_at_the_limit(tmp_path: Path, upstream: _Upstr
     assert (cut.status, waited.status) == (502, 200)
 
 
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/", "/mcp/?next=a/"])
+def test_the_upstream_url_is_requested_as_given(
+    tmp_path: Path, upstream: _Upstream, path: str,
+) -> None:
+    proxy = _proxy(tmp_path, f"{upstream.root}{path}")
+    proxy.serve_one_request_for_test(CALL)
+    proxy._relay(CALL, {}, _Sink())
+    assert upstream.paths == [path, path]
+
+
 @pytest.mark.parametrize(
     ("args", "expected"), [([], 3600.0), (["--upstream-timeout", "7200"], 7200.0)],
 )

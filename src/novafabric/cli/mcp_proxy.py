@@ -139,7 +139,7 @@ def mcp_proxy_cmd(
         typer.Option(
             "--upstream-url",
             help=(
-                "HTTP mode: upstream MCP server URL "
+                "HTTP mode: upstream MCP server URL, requested exactly as given "
                 "(e.g. http://localhost:9000/mcp). Required with --listen."
             ),
         ),

@@ -944,7 +944,7 @@ class MCPHttpProxy:
             raise ValueError(f"upstream_url {problem}")
         self._listen_host = listen_host
         self._listen_port = listen_port
-        self._upstream_url = upstream_url.rstrip("/")
+        self._upstream_url = upstream_url
         self._writer = writer
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
