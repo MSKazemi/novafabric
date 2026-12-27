@@ -83,6 +83,7 @@ SLOW = frozenset(
 #: ``(file, function, call)`` that stays on the loop, and why.
 ALLOWED = {
     ("serve/app.py", "collector_status_endpoint", "read_text"): "a small status file",
+    ("serve/app.py", "_lifespan", "ingest_all"): "startup: nothing is served until it returns",
 }
 
 
