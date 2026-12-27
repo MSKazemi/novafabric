@@ -9,6 +9,8 @@ from __future__ import annotations
 import datetime
 import gc
 import json
+import threading
+import time
 import weakref
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -41,7 +43,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.capture.finalize import seal_capsule  # noqa: E402
 from novafabric.serve import app as serve_app  # noqa: E402
-from novafabric.serve import off_loop  # noqa: E402
+from novafabric.serve import off_loop, run_detail_read  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 TOKEN = "test-token-1234567890abcdef"
@@ -206,6 +208,7 @@ def _get_as_a_server_would(
     send: Callable[[Any], Awaitable[None]],
     *,
     then_gone: bool = False,
+    query: str = "",
 ) -> None:
     """One GET handed to the app, for the clients that ``TestClient`` cannot play."""
     messages = [{"type": "http.request", "body": b"", "more_body": False}]
@@ -225,7 +228,7 @@ def _get_as_a_server_would(
         "scheme": "http",
         "path": path,
         "raw_path": path.encode(),
-        "query_string": b"",
+        "query_string": query.encode(),
         "root_path": "",
         "headers": [(k.lower().encode(), v.encode()) for k, v in HEADERS.items()],
         "client": ("127.0.0.1", 50000),
@@ -244,8 +247,9 @@ class _Records(list):  # type: ignore[type-arg]
     """A list that can be watched: a plain one takes no weak reference."""
 
 
+@pytest.mark.parametrize("query", ["", "limit=5"], ids=["whole", "paged"])
 def test_a_parsed_run_detail_is_not_kept_while_a_client_reads_it(
-    client: TestClient, runs: Path, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, runs: Path, monkeypatch: pytest.MonkeyPatch, query: str
 ) -> None:
     run_id = _large_ids(1)[0]
     _write(runs, run_id, padding=LARGE)
@@ -272,11 +276,48 @@ def test_a_parsed_run_detail_is_not_kept_while_a_client_reads_it(
         else:
             sent.extend(message.get("body", b""))
 
-    _get_as_a_server_would(client, f"/api/runs/{run_id}", send)
+    _get_as_a_server_would(client, f"/api/runs/{run_id}", send, query=query)
 
     assert status == [200]
     assert json.loads(bytes(sent))["manifest"]["run_id"] == run_id
     assert kept == [False]
+
+
+def test_a_run_read_that_waits_for_the_reader_holds_no_turn(
+    client: TestClient, runs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Paged and limit-checked reads share one reader thread; a turn held in its queue
+    # would stop every other read of a large run for as long as the reader is busy.
+    waiting_id, other_id = _large_ids(2)
+    _write(runs, waiting_id, padding=LARGE)
+    _write(runs, other_id, padding=LARGE)
+    reading, released = threading.Event(), threading.Event()
+    real = run_detail_read.RunRead.check_size
+
+    def check_size(self: Any, cdir: Path) -> None:
+        if not reading.is_set():
+            reading.set()
+            released.wait(40)
+        real(self, cdir)
+
+    monkeypatch.setattr(run_detail_read.RunRead, "check_size", check_size)
+
+    def get(path: str) -> Any:
+        return client.get(f"/api/runs/{path}", headers=HEADERS)
+
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(get, f"{RUN_ID}?limit=5")
+        assert reading.wait(30)
+        queued = pool.submit(get, f"{waiting_id}?limit=5")
+        time.sleep(1)  # time for it to reach the reader's queue
+        diagnosed = pool.submit(get, f"{other_id}/diagnose")
+        try:
+            answered = done_within([diagnosed], 1, 10)
+        finally:
+            released.set()
+
+    assert [a.status_code for a in answered] == [200]
+    assert [first.result().status_code, queued.result().status_code] == [200, 200]
 
 
 def test_reads_beyond_the_waiting_limit_are_refused(
@@ -284,7 +325,7 @@ def test_reads_beyond_the_waiting_limit_are_refused(
 ) -> None:
     run_id = _large_ids(1)[0]
     _write(runs, run_id, padding=LARGE)
-    monkeypatch.setattr(off_loop, "MAX_WAITING_LARGE", 2, raising=False)
+    monkeypatch.setattr(off_loop, "MAX_WAITING", 2)
     held = HeldParse(monkeypatch)
 
     def diagnose() -> Any:

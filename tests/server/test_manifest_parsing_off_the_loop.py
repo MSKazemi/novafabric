@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import threading
+import time
 import zipfile
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,7 @@ from _manifest_loop_watch import (  # noqa: E402
     HeldParse,
     around_parses,
     done_within,
+    in_request_thread,
     large_parses_at_once,
     manifest_text,
     record_parses,
@@ -158,6 +160,52 @@ class _SlottedStore:
                 yield cdir
         finally:
             self._slots.release()
+
+    def free(self) -> int:
+        taken = 0
+        while self._slots.acquire(blocking=False):
+            taken += 1
+        for _ in range(taken):
+            self._slots.release()
+        return taken
+
+
+def test_reads_of_any_size_that_wait_leave_download_slots_free(
+    client: TestClient, store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(store, RUN_ID, padding=LARGE)
+    _write(store, OTHER_RUN_ID)
+    slotted = _SlottedStore(store)
+    client.app.state.capsule_store = slotted  # type: ignore[attr-defined]
+    release = threading.Event()
+    parsing: list[None] = []
+
+    def hold(_stream: Any) -> None:
+        if in_request_thread():
+            parsing.append(None)
+            release.wait(40)
+
+    around_parses(monkeypatch, hold)
+
+    def read(run_id: str) -> Any:
+        return client.get(f"/v0/capsules/{run_id}")
+
+    with ThreadPoolExecutor(17) as pool:
+        # One large read and four small ones take every turn there is.
+        running = [pool.submit(read, r) for r in [RUN_ID, *[OTHER_RUN_ID] * 4]]
+        deadline = time.monotonic() + 30
+        while len(parsing) < 5 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        waiting = [pool.submit(read, r) for r in [RUN_ID, OTHER_RUN_ID] * 6]
+        try:
+            refused = done_within(waiting, 4)
+            free = slotted.free()
+        finally:
+            release.set()
+
+    assert [a.status_code for a in refused] == [503] * 4
+    assert free == 3
+    assert [f.result().status_code for f in running] == [200] * 5
 
 
 def test_large_reads_that_wait_leave_download_slots_free(
