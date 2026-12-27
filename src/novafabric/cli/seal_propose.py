@@ -801,7 +801,8 @@ def _refuse_stale_evidence_or_exit(capsule_id: str, digest_hex: str) -> None:
         err_console.print(
             f"[red]Error:[/red] {escape(failure)} — nothing was proposed. If a `nova redact` "
             "of an earlier release rewrote them, run `nova redact` on the capsule again: it "
-            "lists again the files its redaction proof accounts for.",
+            "lists again the files its redaction proof accounts for. It does not repair what "
+            "another command rewrote (see the upgrade guide, v0.128.0).",
             soft_wrap=True,
         )
         raise typer.Exit(code=1)

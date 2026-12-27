@@ -35,7 +35,7 @@ work through the lists below.
 | Scripts that walk the whole capsule store (`export-blob`, `lineage import`, `lineage emit-openlineage`, `aibom generate --all`, `annotate queue populate`): a folder without `capsule.yaml` now makes them exit 1. Keep such a folder, it is evidence: move it out of the store. | `find <store> -mindepth 1 -maxdepth 1 -type d ! -exec test -f '{}/capsule.yaml' \; -print` lists the folders to look at |
 | Jobs that pass a config, token, key or dataset through a pipe or `<(…)`: write it to a file first. Pipes, sockets and devices are refused. A dataset may be at most 256 MiB, each of the other files 4 MiB. | search the jobs for `<(` and `/dev/` |
 | Scripts that run `nova rollback` on a name that is in production under several asset types: add `--type`. | `nova list --status production` shows the name once per type |
-| Jobs that gate on `nova seal verify` or the seal verify routes: run it once for each approved capsule with the new release. It now reads the evidence files. For a never-sealed capsule redacted by the old release, [run `nova redact` again](../cli-reference.md#nova-redact-capsule), then propose and approve again. | exit 10 names files that are not those of the approved `capsule.yaml` |
+| Jobs that gate on `nova seal verify` or the seal verify routes: run it once for each approved capsule with the new release. It now reads the evidence files. A never-sealed capsule that an old command rewrote, not only `nova redact`, fails: [see what to do](#capsules-that-an-earlier-releases-commands-rewrote-v01280). | exit 10 names files that are not those of the approved `capsule.yaml` |
 | CI gates on `nova diff --assert-no-regressions`: [give every job the key of the baseline](../cli-reference.md#nova-diff-capsule-a-capsule-b) ("Comparing request settings in CI"), and plan to capture the baseline again with the new release. | run the gate once on a known good pair |
 
 ### During (to v0.128.0)
@@ -98,6 +98,22 @@ nova label propose-move prompt:triage production --to 8 --identity alice
 
 A named policy needs `opa` on `PATH`, as before.
 
+#### Capsules that an earlier release's commands rewrote (v0.128.0)
+
+This applies to capsules that were **never sealed**. Releases up to v0.127.0 had commands of their own
+that rewrote files which `capsule.yaml` lists in `evidence_digests`, and left the old digests in place.
+`nova seal verify` did not read the files then. It does now, so such a capsule exits 10, and
+`nova seal propose` refuses it, naming the files. Nobody tampered with it, but the capsule cannot show
+that.
+
+| What rewrote it | What to do |
+|---|---|
+| `nova redact`, or the redact button of `nova serve` | Run `nova redact <capsule>` with the new release, read the files and `unsafe_skips` it names, then propose and approve again. [When this does not work](../cli-reference.md#nova-redact-capsule): capture the run again. |
+| The copy that `nova migrate` wrote | The source capsule is unchanged. Move the copy aside, run `nova migrate` again with the new release, then propose and approve the new copy. |
+| `nova validate --schemas --write`; `nova export-c2pa` over the marker of `nova capture --mark-provenance`; `nova energy attest`; writers of scores, asset records, facets or lineage on a finished capsule | **`nova redact` does not repair these, and no other command does.** Put back the capsule directory from a copy or backup made before that command ran, or capture the run again. A seal bypass does not pass it either. |
+
+Do not edit `evidence_digests` by hand to make a capsule pass: an approval would then cover files that
+nothing vouches for.
 
 ### Going back (to v0.128.0)
 

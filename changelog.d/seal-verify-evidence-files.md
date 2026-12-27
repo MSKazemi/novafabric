@@ -11,7 +11,15 @@ section: Security
   says `evidence files not checked` in place of saying nothing. `nova seal propose` refuses a capsule
   whose files are not as listed.
 
-  Upgrade step: verify your approved capsules once after upgrading. A never-sealed capsule that an
-  earlier release redacted now exits 10: run `nova redact` on it again, then propose and approve it
-  again. A capsule redacted more than once, or changed by something else as well, cannot be brought
-  up to date this way.
+  Upgrade step: verify your approved capsules once after upgrading. A never-sealed capsule whose
+  listed files a command of an earlier release rewrote now exits 10, although nobody tampered with it:
+
+  - after `nova redact`: run it again, check the files and `unsafe_skips` it names, then propose and
+    approve again. This does not work for every capsule, for example one redacted more than once.
+  - a copy written by `nova migrate`: migrate the unchanged source again.
+  - after `nova validate --schemas --write`, `nova export-c2pa` over a provenance marker, or the
+    energy, score, asset-record, facet and lineage writers on a finished capsule: **no command repairs
+    it**, `nova redact` included. Restore the capsule from a copy made before, or capture the run
+    again.
+
+  The upgrade guide has the same list.
