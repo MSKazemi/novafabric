@@ -13470,7 +13470,7 @@ Options:
 
 <a id="hold-audit-log"></a>The audit log is checked before a hold is placed or released. When it takes no entry, nothing
 changes and the command exits 1. When the entry is lost after the change, the command says that the
-change was done and not recorded, and exits 1: do not repeat it. A `place` that fails after the
+change was done and not recorded, and exits 1: do not repeat it. A `nova hold create` that fails after the
 hold reached the ledger (the ledger could not be flushed to disk) leaves the hold in effect, and it
 is still recorded in the audit log: run `nova hold list` before you place it again. So is a partly written
 ledger line that could not be removed, which reads as a hold: its entry carries `ledger_line: incomplete`.

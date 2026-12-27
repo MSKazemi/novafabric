@@ -91,6 +91,15 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.126.0
+
+- The capsule secret rules mask more forms of a secret, also in `capsule.yaml` and when a capsule's finalization
+  fails (rule pack 0.15.6).
+- Support bundles and audit records mask a `Bearer` credential with two to four apostrophes in a row (experimental).
+- Comparing a run and the MLflow model registry calls refuse a Databricks address (experimental).
+- The MLflow run lookup, feedback import and score receipts follow no redirect (experimental).
+- Details: the CHANGELOG `[0.126.0]` section and the [release note](docs/releases/v0.126.0.md).
+
 ### 0.125.0
 
 - Evidence Bundle verification, `nova verify-envelope` and signed approvals refuse a JSON object that names a key
