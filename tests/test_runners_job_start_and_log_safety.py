@@ -390,3 +390,26 @@ def test_logs_in_a_linked_output_directory_are_read(tmp_path: Path) -> None:
 
     assert pair == (b"out\n", b"err\n")
     assert metadata == {}
+
+
+@pytest.mark.parametrize("reason", ["TERM_CWD_NOTEXIST", "TERM_PRE_EXEC_FAIL: pre-exec failed"])
+def test_an_lsf_job_that_lsf_never_started_is_reported_as_not_run(
+    reason: str, stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``LSB_EXIT_IF_CWD_NOTEXIST=Y``: LSF ends the job itself, so no script line runs."""
+    monkeypatch.chdir(tmp_path)
+    runner = LSFRunner(
+        bsub_bin=stub("bsub", "#!/bin/sh\ncat >/dev/null\necho 'Job <9> is submitted'\n"),
+        bjobs_bin=stub("bjobs", (
+            "#!/bin/sh\ncase \"$*\" in\n"
+            "*exit_code*) echo 1 ;;\n"
+            f"*exit_reason*) echo '{reason}' ;;\n"
+            "*) echo '9 u EXIT q h h n t' ;;\nesac\n"
+        )),
+    )
+
+    result = runner.run(_spec(tmp_path, ["true"]))
+
+    assert (result.exit_code, result.runner_status) == (127, "failed_setup")
+    assert "was not run" in (result.runner_error or "")
+    assert reason in (result.runner_error or "")

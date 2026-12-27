@@ -478,9 +478,20 @@ class LSFRunner:
 
         workload_exit = 0 if last_state in _LSF_SUCCESS_STATES else self._exit_code(job_id)
 
-        killed_by = (
-            None if last_state in _LSF_SUCCESS_STATES else self._kill_reason(job_id)
+        keyword, reason = (
+            (None, "") if last_state in _LSF_SUCCESS_STATES else self._exit_reason(job_id)
         )
+        if last_state == "EXIT" and keyword in _LSF_NOT_KILLS:
+            # The job script never ran, so it left no marker of its own.
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT,
+                runner_status="failed_setup",
+                stdout=stdout_bytes,
+                stderr=stderr_bytes,
+                runner_error=f"LSF did not start the job, so the command was not run: {reason}",
+                runner_metadata=runner_metadata,
+            )
+        killed_by = _kill_text(keyword, reason)
 
         return RunnerJobResult(
             exit_code=workload_exit,
@@ -508,6 +519,13 @@ class LSFRunner:
 
         An exit code above 128 is not enough: a program can return 137 itself.
         """
+        return _kill_text(*self._exit_reason(job_id))
+
+    def _exit_reason(self, job_id: str) -> tuple[str | None, str]:
+        """The ``TERM_*`` keyword of ``bjobs``' exit reason, and the whole reason.
+
+        ``(None, "")`` when LSF gives none.
+        """
         try:
             done = subprocess.run(
                 [self._bjobs, "-noheader", "-o", "exit_reason", job_id],
@@ -515,11 +533,11 @@ class LSFRunner:
             )
             reason = done.stdout.decode(errors="replace").strip()
         except Exception:  # noqa: BLE001 — an older bjobs, a timeout
-            return None
+            return None, ""
         found = _LSF_KILL_REASON.search(reason)
-        if done.returncode != 0 or found is None or found[0] in _LSF_NOT_KILLS:
-            return None
-        return f"LSF terminated the job: {reason}"
+        if done.returncode != 0 or found is None:
+            return None, ""
+        return found[0], reason
 
     def _cancel_unconfirmed(self, job_name: str | None) -> dict[str, Any]:
         """Cancel the job an unfinished ``bsub`` may have submitted; the outcome."""
@@ -628,6 +646,13 @@ class LSFRunner:
 # ------------------------------------------------------------------
 # Module-level helpers
 # ------------------------------------------------------------------
+
+def _kill_text(keyword: str | None, reason: str) -> str | None:
+    """What to report for a job LSF killed; ``None`` when the reason is not a kill."""
+    if keyword is None or keyword in _LSF_NOT_KILLS:
+        return None
+    return f"LSF terminated the job: {reason}"
+
 
 def _submit_dir_check(capsule_dir: Path) -> str:
     """The job script's refusal to run in the directory LSF falls back to.
