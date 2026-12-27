@@ -1,14 +1,38 @@
-"""What an export for a caller who may not read the whole capsule leaves out.
+"""What an export leaves out, and how it says so.
 
-``nova serve`` uses it for the audit bundle and the RO-Crate below ``admin``. The CLI
-never does: the files are the local user's own.
+Hidden files and the masked manifest are for a caller who may not read the whole
+capsule: ``nova serve`` uses them for the audit bundle and the RO-Crate below ``admin``,
+and the CLI never does, the files being the local user's own. A file whose name cannot
+be an archive member is left out for everyone.
 """
 
 from __future__ import annotations
 
+import re
+
 #: Holds the signed copy of the whole manifest, so what is masked in
 #: ``capsule.yaml`` can still be read from it.
 SEAL_ENVELOPE = ".seal/manifest.dsse"
+
+_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def unsafe_name_reason(rel: str) -> str | None:
+    """Why capsule file *rel* cannot be an archive member, or None when it can."""
+    try:
+        rel.encode("utf-8")
+    except UnicodeEncodeError:
+        return "name is not UTF-8"
+    if rel.startswith("\\") or _DRIVE.match(rel) or ".." in rel.replace("\\", "/").split("/"):
+        return "name leads outside the archive where a backslash separates folders"
+    return None
+
+
+def printable_name(rel: str) -> str:
+    """*rel* on one line that any UTF-8 document or terminal can take."""
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in rel
+    )
 
 
 def is_hidden(rel: str) -> bool:

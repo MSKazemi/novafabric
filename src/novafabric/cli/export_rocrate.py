@@ -42,6 +42,11 @@ def export_rocrate_cmd(
     packaging research data with structured metadata. Use for publishing
     runs to scientific repositories or data archives.
 
+    The crate holds every regular file of the capsule, subfolders included, as
+    they are. What is left out (files added after sealing, special files, names
+    no archive can hold) is printed and recorded in the crate metadata. The
+    crate carries no checksums or signature of its own.
+
     A capsule holding a symbolic link is refused (exit 1, nothing written):
     the export never follows a link. So is a capsule whose redaction-proof.json
     is missing, unusable or records unsafe_skips, unless --allow-unsafe-skips.

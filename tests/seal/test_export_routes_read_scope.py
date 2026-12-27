@@ -111,11 +111,8 @@ def test_below_admin_no_hidden_file_and_no_recorded_reason(
     assert "not complete" in said
     assert "finalization_error" in said
     assert not any(name in said for name in HIDDEN)
-    if url == AUDIT:
-        assert set(ORDINARY) <= set(files)
-        assert f"{len(HIDDEN)} hidden file(s)" in said
-    else:  # the crate packs top-level files and the seal only
-        assert "1 hidden file(s)" in said
+    assert set(ORDINARY) <= set(files)
+    assert f"{len(HIDDEN)} hidden file(s)" in said
 
 
 @pytest.mark.parametrize("url", [AUDIT, ROCRATE], ids=["audit-bundle", "ro-crate"])
@@ -125,8 +122,7 @@ def test_admin_gets_every_file_as_written(tmp_path: Path, url: str) -> None:
     members = _archive(capsule, url, "admin")
 
     files = _capsule_members(members, capsule, url)
-    expected = set(HIDDEN) if url == AUDIT else {".env"}
-    assert expected <= set(files)
+    assert set(HIDDEN) <= set(files)
     assert files["capsule.yaml"] == (capsule / "capsule.yaml").read_bytes()
     assert _said(members, url) == ""
     assert NOTE not in members
@@ -143,8 +139,7 @@ def test_a_sealed_capsule_still_verifies_and_nothing_is_said(tmp_path: Path, url
     assert ".seal/manifest.dsse" in files
     assert _said(members, url) == ""
     assert NOTE not in members
-    if url == AUDIT:  # the crate packs no inputs/ or outputs/, for any scope
-        assert _verify_copy(tmp_path, capsule, files) == 0
+    assert _verify_copy(tmp_path, capsule, files) == 0
 
 
 @pytest.mark.parametrize("url", [AUDIT, ROCRATE], ids=["audit-bundle", "ro-crate"])

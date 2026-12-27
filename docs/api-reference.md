@@ -380,7 +380,8 @@ are returned as they are.
 
 *Status: experimental.*
 
-`POST /api/compliance/audit/bundle` and `POST /api/compliance/export/rocrate` need `read`. For a
+`POST /api/compliance/audit/bundle` and `POST /api/compliance/export/rocrate` need `read`. Both
+archives hold the run's files, `inputs/` and `outputs/` included. For a
 scope below `admin` their archive also differs from the capsule:
 
 - `capsule.yaml` holds the fixed text above in place of `metadata.finalization_error`. Where that
@@ -1452,9 +1453,9 @@ A run over a limit is answered **413**, naming the limit. These routes take no p
 or use the `nova` command line, which has none. With `"all": true`, `POST /api/aibom/generate` counts
 such a run as failed and goes on. The check reads the files as they stand, so records that a running
 capture appends afterwards are not counted. It does not bound the size of `outputs/` or `inputs/`,
-and other routes are not covered by it. `POST /api/compliance/export/rocrate` also answers **413**
-when the top-level and seal files its crate would pack are over the byte limit: the crate is built
-and sent from memory.
+and other routes are not covered by it. `POST /api/compliance/export/rocrate` is the exception: it
+packs every file of the run, `outputs/` and `inputs/` included, and answers **413** when they are
+over the byte limit, because the crate is built and sent from memory.
 
 **A redaction proof and model calls** *(works today)*. On a shared server, or a local one with any
 `--max-diff-*` limit set, a `redaction-proof.json` over the byte or value limit is answered **413**

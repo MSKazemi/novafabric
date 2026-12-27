@@ -8323,6 +8323,21 @@ nova export-rocrate ~/.novafabric/capsules/01HX.../
 nova export-rocrate ~/.novafabric/capsules/01HX.../ --output ./out.rocrate.zip
 ```
 
+The crate holds every regular file of the capsule, subfolders included (`inputs/`, `outputs/`,
+`.seal/`, hidden files), as the capsule holds them: the export redacts nothing itself. Left out,
+printed by the command and named in the root entity of `ro-crate-metadata.json`:
+
+- files added after sealing (`novafabric:notCoveredBySeal`);
+- entries that are not regular files, and names that cannot be an archive member (not UTF-8, or
+  leading outside the archive where a backslash separates folders) (`novafabric:leftOut`).
+
+Files are streamed, and the command sets no size limit.
+
+**What a crate proves.** On its own, nothing: it has no checksums and no signature, and anyone can
+edit it. A sealed capsule's `.seal/` is packed, so `nova verify` on the extracted folder checks the
+files the seal covers (it reports `ro-crate-metadata.json` as not covered). A file left out of the
+crate that the seal covers is reported missing.
+
 A capsule whose `.seal` does not verify is refused (exit `1`, no archive; the dashboard API
 answers `409`). An unsealed capsule exports as before.
 
@@ -8333,8 +8348,8 @@ Options:
 
 A capsule holding a symbolic link anywhere is refused (exit 1, no archive written); the export
 never follows a link. See [Concepts](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
-A capsule holding a top-level `ro-crate-metadata.json` is refused the same way: that name is the
-crate's own metadata, and a second member of it would replace the metadata NovaFabric writes.
+A capsule holding a top-level `ro-crate-metadata.json` (a file or a folder) is refused the same
+way: that name is the crate's own metadata, and a second member of it would replace the metadata NovaFabric writes.
 
 #### nova export-rocrate-science --capsule \<capsule\>
 
@@ -15752,7 +15767,21 @@ capsule holding a symbolic link, a symlinked `.seal` included, is refused first 
 tool. `POST /api/compliance/examiner/bagit` answers HTTP 409; its message names the run id, not the capsule's
 path, which goes to the server log.
 
-**Output:** BagIt ZIP containing `bagit.txt`, `bag-info.txt`, `manifest-sha256.txt`, `tagmanifest-sha256.txt`, and the capsule payload under `data/`. The payload is **every regular file of the capsule** — the streams, `inputs/`, `outputs/` and `.seal/` included — streamed and checksummed; a special file (FIFO, socket, device) is named in `bag-info.txt` as `Payload-Omitted`, and a capsule holding a symbolic link is refused. Releases up to v0.107.0 bagged only `capsule.yaml`, top-level ZIPs and `audit-report.json`, yet the checksums verified clean.
+**Output:** BagIt ZIP containing `bagit.txt`, `bag-info.txt`, `manifest-sha256.txt`, `tagmanifest-sha256.txt`, `verify.sh`, and the capsule payload under `data/`. Manifest paths begin with `data/`, and `%`, CR and LF in a name are percent-encoded (RFC 8493 §2.1.3). Files left out (added after sealing, not regular files, names that cannot be an archive member, `audit-report.json` with `--no-audit-report`) are named in `bag-info.txt` as `Payload-Omitted`. `<capsule-id>` must be one plain name. The payload is **every regular file of the capsule** — the streams, `inputs/`, `outputs/` and `.seal/` included — streamed and checksummed; a special file (FIFO, socket, device) is named in `bag-info.txt` as `Payload-Omitted`, and a capsule holding a symbolic link is refused.
+
+**Checking a received bag.** Unzip it, then run `bash verify.sh` in the bag folder (needs `bash` and
+`sha256sum` or `shasum`). It fails on an empty or missing manifest, a changed or missing file, a
+file under `data/` that the manifest does not list, a symbolic link under `data/`, and a tag file
+that differs from `tagmanifest-sha256.txt`. Files added outside `data/` that no manifest lists are
+not checked.
+
+**What a bag proves.** That its files agree with its own manifests, which catches damage and
+partial transfer. It does **not** show who made the bag, when, or that nothing was replaced: the
+bag is not signed, and whoever can change a file can rewrite the manifests and `verify.sh`. Run a
+`verify.sh` only from a source you trust, or use your own BagIt validator instead. For a sealed
+capsule, `nova verify <bag>/data` checks the seal that travels with it.
+
+Releases up to v0.107.0 bagged only `capsule.yaml`, top-level ZIPs and `audit-report.json`, yet the checksums verified clean.
 
 ### nova export-examiner pccp
 

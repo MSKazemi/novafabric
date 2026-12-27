@@ -229,8 +229,8 @@ def whole_run_detail(
 def rocrate_too_large_detail(limit: int, found: int) -> str:
     """What a 413 says when the files an RO-Crate would pack are over the byte limit."""
     return (
-        f"Not done: the top-level and seal files an RO-Crate of this run would pack are "
-        f"{found:,} bytes, above the API limit of {limit:,} bytes (nova serve --max-diff-bytes, or "
+        f"Not done: the files an RO-Crate of this run would pack are {found:,} bytes, above "
+        f"the API limit of {limit:,} bytes (nova serve --max-diff-bytes, or "
         f"{ENV_MAX_DIFF_BYTES}). The `nova` command line has no such limit."
     )
 

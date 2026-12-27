@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
+import subprocess
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -134,7 +137,8 @@ class TestBagItExporter:
                 if not line.strip():
                     continue
                 checksum, filename = line.split("  ", 1)
-                actual_bytes = zf.read(f"{CAPSULE_ID}/data/{filename.strip()}")
+                assert filename.startswith("data/")  # relative to the bag, RFC 8493
+                actual_bytes = zf.read(f"{CAPSULE_ID}/{filename}")
                 actual_sha256 = hashlib.sha256(actual_bytes).hexdigest()
                 assert actual_sha256 == checksum, (
                     f"Checksum mismatch for {filename}: "
@@ -779,7 +783,7 @@ def test_the_bag_carries_every_capsule_file(tmp_path: Path) -> None:
         for rel, data in files.items():
             assert f"cap-full/data/{rel}" in names, rel
             assert zf.read(f"cap-full/data/{rel}") == data
-            assert f"{hashlib.sha256(data).hexdigest()}  {rel}" in manifest
+            assert f"{hashlib.sha256(data).hexdigest()}  data/{rel}\n" in manifest
 
 
 def test_the_bag_never_contains_itself(tmp_path: Path) -> None:
@@ -810,3 +814,188 @@ def test_a_naive_created_at_does_not_abort_the_iso_export(tmp_path: Path) -> Non
         period_end=datetime(2026, 12, 31, tzinfo=timezone.utc),
     )
     assert any("run-naive" in str(r) for r in exporter._build_capsule_index())
+
+
+# --- RFC 8493 layout and the bundled verify.sh ---------------------------------------
+
+#: Names a manifest has to carry exactly: spaces, a percent sign, a line feed.
+_AWKWARD = ("outputs/with space.txt", "outputs/50% done", "outputs/two\nlines")
+
+
+def _bag(tmp_path: Path, extra: tuple[str, ...] = _AWKWARD) -> Path:
+    """An extracted bag of a small capsule; the directory holding ``bagit.txt``."""
+    cap = tmp_path / "cap-bag"
+    for rel in ("inputs/data.csv", *extra):
+        (cap / rel).parent.mkdir(parents=True, exist_ok=True)
+        (cap / rel).write_text(f"content of {rel!r}\n")
+    (cap / "capsule.yaml").write_text("run_id: cap-bag\n")
+    (cap / "redaction-proof.json").write_text("{}")
+    bag = BagItExporter(capsule_id="cap-bag", data_dir=cap).export(output_dir=tmp_path / "bags")
+    with zipfile.ZipFile(bag) as zf:
+        zf.extractall(tmp_path / "received")
+    return tmp_path / "received" / "cap-bag"
+
+
+def _verify(bag: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(bag / "verify.sh")], capture_output=True, text=True, timeout=60
+    )
+
+
+def _entries(manifest: Path) -> dict[str, str]:
+    """``{filepath: checksum}`` of a manifest, paths as written."""
+    lines = manifest.read_text(encoding="utf-8").split("\n")
+    return {path: digest for digest, path in (line.split("  ", 1) for line in lines if line)}
+
+
+def test_manifest_paths_are_relative_to_the_bag_and_encoded(tmp_path: Path) -> None:
+    bag = _bag(tmp_path)
+
+    assert set(_entries(bag / "manifest-sha256.txt")) == {
+        "data/capsule.yaml",
+        "data/redaction-proof.json",
+        "data/inputs/data.csv",
+        "data/outputs/with space.txt",
+        "data/outputs/50%25 done",
+        "data/outputs/two%0Alines",
+    }
+
+
+def test_the_tag_manifest_covers_every_other_tag_file(tmp_path: Path) -> None:
+    bag = _bag(tmp_path)
+
+    entries = _entries(bag / "tagmanifest-sha256.txt")
+
+    assert set(entries) == {"bagit.txt", "bag-info.txt", "manifest-sha256.txt", "verify.sh"}
+    for name, digest in entries.items():
+        assert hashlib.sha256((bag / name).read_bytes()).hexdigest() == digest, name
+
+
+def test_payload_oxum_counts_the_payload(tmp_path: Path) -> None:
+    bag = _bag(tmp_path)
+    files = [path for path in (bag / "data").rglob("*") if path.is_file()]
+
+    info = (bag / "bag-info.txt").read_text()
+
+    assert f"Payload-Oxum: {sum(f.stat().st_size for f in files)}.{len(files)}\n" in info
+
+
+def test_a_line_break_in_a_contact_adds_no_bag_info_line(tmp_path: Path) -> None:
+    cap = tmp_path / "cap-mail"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: cap-mail\n")
+    (cap / "redaction-proof.json").write_text("{}")
+    exporter = BagItExporter(capsule_id="cap-mail", data_dir=cap)
+
+    bag = exporter.export(output_dir=tmp_path / "bags", contact_email="a@b.example\nX: y")
+
+    with zipfile.ZipFile(bag) as zf:
+        assert "\nX: y" not in zf.read("cap-mail/bag-info.txt").decode()
+
+
+def test_an_id_that_is_not_one_name_is_refused(tmp_path: Path) -> None:
+    cap = tmp_path / "cap-id"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: ../elsewhere\n")
+    (cap / "redaction-proof.json").write_text("{}")
+
+    with pytest.raises(ValueError, match="capsule_id"):
+        BagItExporter(capsule_id="../elsewhere", data_dir=cap).export(output_dir=tmp_path / "bags")
+
+    assert not (tmp_path / "bags").exists()
+
+
+def test_a_name_that_is_not_utf8_is_left_out_and_said(tmp_path: Path) -> None:
+    cap = tmp_path / "cap-bytes"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: cap-bytes\n")
+    (cap / "redaction-proof.json").write_text("{}")
+    try:
+        (cap / os.fsdecode(b"bad\xff")).write_text("x")
+    except (OSError, UnicodeError):
+        pytest.skip("this file system takes no such name")
+
+    bag = BagItExporter(capsule_id="cap-bytes", data_dir=cap).export(output_dir=tmp_path / "bags")
+
+    with zipfile.ZipFile(bag) as zf:
+        info = zf.read("cap-bytes/bag-info.txt").decode()
+        assert not [name for name in zf.namelist() if "bad" in name]
+    assert "Payload-Omitted: bad\\udcff (name is not UTF-8)" in info
+
+
+def test_verify_sh_accepts_the_bag_it_came_with(tmp_path: Path) -> None:
+    result = _verify(_bag(tmp_path))
+
+    assert result.returncode == 0, result.stderr
+    assert "no signature is checked" in result.stdout
+
+
+def _empty_manifest(bag: Path) -> None:
+    (bag / "manifest-sha256.txt").write_text("")
+
+
+def _no_manifest(bag: Path) -> None:
+    (bag / "manifest-sha256.txt").unlink()
+
+
+def _no_tag_manifest(bag: Path) -> None:
+    (bag / "tagmanifest-sha256.txt").unlink()
+
+
+def _changed_file(bag: Path) -> None:
+    (bag / "data" / "outputs" / "with space.txt").write_text("changed\n")
+
+
+def _missing_file(bag: Path) -> None:
+    (bag / "data" / "outputs" / "with space.txt").unlink()
+
+
+def _unlisted_file(bag: Path) -> None:
+    (bag / "data" / "outputs" / "added later.txt").write_text("x")
+
+
+def _unlisted_hidden_file(bag: Path) -> None:
+    (bag / "data" / ".added").write_text("x")
+
+
+def _linked_file(bag: Path) -> None:
+    target = bag / "data" / "inputs" / "data.csv"
+    copy = bag.parent / "copy.csv"
+    copy.write_bytes(target.read_bytes())
+    target.unlink()
+    target.symlink_to(copy)
+
+
+def _rewritten_manifest(bag: Path) -> None:
+    changed = bag / "data" / "inputs" / "data.csv"
+    before = hashlib.sha256(changed.read_bytes()).hexdigest()
+    changed.write_text("changed\n")
+    manifest = bag / "manifest-sha256.txt"
+    after = hashlib.sha256(changed.read_bytes()).hexdigest()
+    manifest.write_text(manifest.read_text().replace(before, after))
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        _empty_manifest,
+        _no_manifest,
+        _no_tag_manifest,
+        _changed_file,
+        _missing_file,
+        _unlisted_file,
+        _unlisted_hidden_file,
+        _linked_file,
+        _rewritten_manifest,
+    ],
+)
+def test_verify_sh_fails_on_a_bag_that_does_not_match(
+    tmp_path: Path, tamper: Callable[[Path], None]
+) -> None:
+    bag = _bag(tmp_path)
+    tamper(bag)
+
+    result = _verify(bag)
+
+    assert result.returncode != 0, result.stdout
+    assert "FAIL:" in result.stderr

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import zipfile
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
-from novafabric.compliance.export.ro_crate import export_ro_crate
+from novafabric.compliance.export.ro_crate import RoCrateTooLargeError, export_ro_crate
 
 
 @pytest.fixture
@@ -213,3 +214,91 @@ class TestExportRoCrateCli:
         assert result.exit_code == 1, result.output
         assert isinstance(result.exception, SystemExit)
         assert not out.exists()
+
+
+class TestRoCrateCarriesEveryCapsuleFile:
+    """The crate held top-level files and the seal only, and said it held the run's files."""
+
+    @staticmethod
+    def _plant(capsule: Path, *names: str) -> None:
+        for name in names:
+            (capsule / name).parent.mkdir(parents=True, exist_ok=True)
+            (capsule / name).write_text(f"content of {name}")
+
+    @staticmethod
+    def _root(zf: zipfile.ZipFile) -> dict:
+        graph = json.loads(zf.read("ro-crate-metadata.json"))["@graph"]
+        return next(node for node in graph if node["@id"] == "./")
+
+    def test_files_in_subfolders_are_packed_and_listed(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        names = ("inputs/data.csv", "outputs/stdout.log", "outputs/deep dir/50% done")
+        self._plant(minimal_capsule_dir, *names)
+        out = tmp_path / "out.zip"
+
+        export_ro_crate(minimal_capsule_dir, out)
+
+        with zipfile.ZipFile(out) as zf:
+            for name in names:
+                assert zf.read(name) == f"content of {name}".encode()
+            root = self._root(zf)
+        parts = {part["@id"] for part in root["hasPart"]}
+        assert {"inputs/data.csv", "outputs/stdout.log"} <= parts
+        assert "outputs/deep%20dir/50%25%20done" in parts
+        assert "Contains every regular file" in root["description"]
+        assert "novafabric:leftOut" not in root
+
+    def test_a_special_file_is_said_to_be_left_out(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("no FIFOs on this platform")
+        os.mkfifo(minimal_capsule_dir / "pipe")
+        out = tmp_path / "out.zip"
+
+        result = CliRunner().invoke(
+            app, ["export-rocrate", str(minimal_capsule_dir), "--output", str(out)]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "pipe: left out, not a regular file" in result.output
+        with zipfile.ZipFile(out) as zf:
+            root = self._root(zf)
+        assert "pipe: left out, not a regular file" in root["novafabric:leftOut"]
+        assert "Does not contain every file" in root["description"]
+
+    def test_a_name_that_climbs_out_on_windows_is_left_out(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        if os.sep != "/":
+            pytest.skip("a backslash is a separator here")
+        (minimal_capsule_dir / "..\\up").write_text("x")
+        out = tmp_path / "out.zip"
+
+        export_ro_crate(minimal_capsule_dir, out)
+
+        with zipfile.ZipFile(out) as zf:
+            assert "..\\up" not in zf.namelist()
+            assert any("..\\up" in line for line in self._root(zf)["novafabric:leftOut"])
+
+    def test_the_byte_limit_leaves_no_archive(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "out.zip"
+
+        with pytest.raises(RoCrateTooLargeError):
+            export_ro_crate(minimal_capsule_dir, out, max_bytes=10)
+
+        assert not out.exists()
+
+    def test_an_archive_inside_the_capsule_never_packs_itself(
+        self, minimal_capsule_dir: Path
+    ) -> None:
+        out = minimal_capsule_dir / "crate.zip"
+
+        export_ro_crate(minimal_capsule_dir, out)
+        export_ro_crate(minimal_capsule_dir, out)
+
+        with zipfile.ZipFile(out) as zf:
+            assert "crate.zip" not in zf.namelist()

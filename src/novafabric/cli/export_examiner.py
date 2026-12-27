@@ -92,7 +92,9 @@ def export_bagit(
     """Export a BagIt-packaged evidence archive from a capsule.
 
     BagIt (RFC 8493) is a standard for digital preservation and evidence
-    exchange used by forensic examiners and archivists. A capsule holding a
+    exchange used by forensic examiners and archivists. The bag is not signed:
+    its verify.sh shows that the files agree with the bag's own manifests, not
+    who made the bag. A capsule holding a
     symbolic link is refused (exit 1, nothing written), and so is a capsule whose
     .seal fails verification (exit 2, nothing written). A capsule whose
     redaction-proof.json is missing, unusable or records unsafe_skips is refused

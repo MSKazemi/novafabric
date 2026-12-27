@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -13019,7 +13020,10 @@ def create_app(
             from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
                 CapsuleSealInvalidError,
             )
-            from novafabric.compliance.export.ro_crate import export_ro_crate  # noqa: PLC0415
+            from novafabric.compliance.export.ro_crate import (  # noqa: PLC0415
+                RoCrateTooLargeError,
+                export_ro_crate,
+            )
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -13048,6 +13052,7 @@ def create_app(
                     shown_manifest=functools.partial(shown_manifest_text, full=full),
                     leave_out_hidden=not full,
                     allow_unsafe_skips=bool(body.get("allow_unsafe_skips")),
+                    max_bytes=None if bounds is None else bounds[1],
                 )
                 zip_bytes = zip_path.read_bytes()
             return base64.b64encode(zip_bytes).decode(), len(zip_bytes)
@@ -13057,6 +13062,10 @@ def create_app(
                 zip_base64, size_bytes = await asyncio.get_running_loop().run_in_executor(
                     rocrate_exports, copy_context().run, build_zip
                 )
+            except RoCrateTooLargeError as exc:  # it grew since it was measured
+                assert bounds is not None
+                detail = rocrate_too_large_detail(bounds[1], bounds[1] + 1)
+                raise HTTPException(status_code=413, detail=detail) from exc
             except CapsuleEntryError as exc:
                 detail = client_error_text(
                     exc,
@@ -16573,21 +16582,19 @@ def _crate_bytes(cdir: Path, *, hidden: bool) -> int:
     *hidden* says whether the crate packs files hidden by their name.
     """
     from novafabric.compliance.export._left_out import is_hidden  # noqa: PLC0415
-    from novafabric.compliance.export.ro_crate import is_crate_file  # noqa: PLC0415
 
     total = 0
-    for folder in ("", ".seal", "seal"):
-        try:
-            if folder and (cdir / folder).is_symlink():
-                continue  # the export refuses a link
-            with os.scandir(cdir / folder) as entries:
-                for entry in entries:
-                    rel = f"{folder}/{entry.name}" if folder else entry.name
-                    packed = is_crate_file(rel) and (hidden or not is_hidden(rel))
-                    if packed and entry.is_file(follow_symlinks=False):
-                        total += entry.stat(follow_symlinks=False).st_size
-        except OSError:  # no such folder, or one the export reports
-            continue
+    for folder, _, names in os.walk(cdir):  # no link below cdir is followed
+        for name in names:
+            path = Path(folder) / name
+            if not hidden and is_hidden(path.relative_to(cdir).as_posix()):
+                continue
+            try:
+                found = path.lstat()
+            except OSError:  # gone, or one the export reports
+                continue
+            if stat.S_ISREG(found.st_mode):
+                total += found.st_size
     return total
 
 
