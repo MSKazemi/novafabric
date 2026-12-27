@@ -8809,7 +8809,9 @@ A capsule counts as covered only when its `aibom.json` passes the `nova aibom va
 An empty, corrupt or schema-invalid `aibom.json` is reported as invalid and is not counted.
 Before this fix, any file named `aibom.json` counted, so an empty file could show as `complete`.
 The dashboard route `GET /api/aibom/status` counts the same way (works today): sealed capsules
-without one are in `capsules_sealed_without_aibom`, not in `capsules_missing_aibom`.
+without one are in `capsules_sealed_without_aibom`, not in `capsules_missing_aibom`. A folder that
+lost `capsule.yaml` or cannot be read is counted in `total_capsules` and `capsules_left_out`, and
+keeps the status from `complete`, as in the command.
 
 Options (`nova aibom generate`) — **per-deployment automation (CRA)**:
 - `<capsule_dir>` — optional positional: generate for a single capsule
@@ -9367,8 +9369,11 @@ today)*.
 
 A directory with no `capsule.yaml` gets no record. *(works today)* The command names such
 directories on stderr with their number (the first 20 names), and the HTTP endpoint answers
-`skipped_directories: {count, names, reason}`. They have no date, so `--from` and `--to` do not
-apply to them; hidden directories are not counted. The JSON written by `--output` or to stdout is
+`skipped_directories: {count, names, reason}`. A skipped directory that holds capsule records or a
+seal, or cannot be read, may be a damaged capsule *(works today)*: the command names these in a
+second warning, and the endpoint adds `damaged: {count, names}` to `skipped_directories`. The exit
+code is not changed. They have no date, so `--from` and `--to` do not apply to them; hidden
+directories are not counted. The JSON written by `--output` or to stdout is
 still the list of records and does not carry this.
 
 ```bash
@@ -15353,7 +15358,7 @@ instead of showing no runs (works today). A folder that does not exist yet is ac
 | `POST /api/compliance/export/ropa` | GDPR Art.30 RoPA entry for a run ID. Body: `{run_id, controller_name?, controller_contact?}`. Returns `{ok, run_id, document, completeness, missing_fields, note}`. Mirrors `nova export-ropa`. A capsule whose `.seal` fails verification is refused: HTTP 409, `detail` = a message that names the run id and `nova verify`, never a server path, no document (the CLI exits `2`); an unsealed capsule still exports, unsigned. Dashboard: **ComplianceTab → GDPR Art.30 RoPA Export**. |
 | `POST /api/compliance/export/aibom` | CycloneDX 1.7 AI-SBOM for a run ID. Body: `{run_id}`. Returns `{ok, run_id, bom_format, serial_number, component_count, skipped_lines, components, generated_at, note}`. Mirrors `nova export-aibom`. Dashboard: **ComplianceTab → AI-SBOM Export**. |
 | `POST /api/compliance/export/nist-rmf` | NIST AI RMF 1.0 quantitative risk report for a run ID. Body: `{run_id}`. Returns `{ok, run_id, govern_score, map_score, measure_score, manage_score, overall_score, risk_level, metrics, missing_evidence, generated_at, note}`. A function score is from 0 to 1, or `null` when the function has no score. Mirrors `nova export-nist-rmf`. Dashboard: **ComplianceTab → NIST AI RMF Report**. |
-| `GET /api/aibom/status` | CRA SBOM compliance coverage across all capsules. Returns `{ok, regulation, cra_deadline, spec_version, capsule_directory, total_capsules, capsules_with_aibom, capsules_missing_aibom, capsules_invalid_aibom, coverage_status}`. Mirrors `nova aibom status`. One check runs at a time (429 otherwise) and has 10 seconds; over that the answer is 504 and no partial count. A capsule is covered only when its `aibom.json` passes the `nova aibom validate` check. `capsules_invalid_aibom` counts the files that do not (empty, corrupt, schema-invalid or linked); `capsules_missing_aibom` counts capsules with no file. Dashboard: **ComplianceTab → AI-SBOM Coverage Status**. |
+| `GET /api/aibom/status` | CRA SBOM compliance coverage across all capsules. Returns `{ok, regulation, cra_deadline, spec_version, capsule_directory, total_capsules, capsules_with_aibom, capsules_missing_aibom, capsules_invalid_aibom, coverage_status}`. Mirrors `nova aibom status`. One check runs at a time (429 otherwise) and has 10 seconds; over that the answer is 504 and no partial count. A capsule is covered only when its `aibom.json` passes the `nova aibom validate` check. `capsules_invalid_aibom` counts the files that do not (empty, corrupt, schema-invalid or linked); `capsules_missing_aibom` counts capsules with no file; `capsules_left_out` counts folders that lost `capsule.yaml` or cannot be read. Dashboard: **ComplianceTab → AI-SBOM Coverage Status**. |
 
 **v0.12.8 fixes** — eval results panel:
 
@@ -16230,7 +16235,8 @@ Each clause is keyed by its ISO/IEC 42001 clause number; its `title` is a short 
 clause's topic, not the standard's heading. Keep the official wording in your licensed copy.
 
 **Omitted capsules.** A capsule that cannot be placed in the period (no `created_at`, one that is not an
-ISO 8601 time, a `capsule.yaml` that is not a mapping, or no `capsule.yaml`) is not listed as evidence.
+ISO 8601 time, a `capsule.yaml` that is not a mapping, or no `capsule.yaml` in a folder that holds
+another manifest, a seal or capsule records) is not listed as evidence.
 `iso42001-evidence.json` then carries `omitted_capsules`, a `{capsule_id, reason}` entry for every one
 (absent when there is none), and one warning on stderr gives the count and the first ids.
 `POST /api/compliance/examiner/iso42001` returns the same list and says so in `note`.

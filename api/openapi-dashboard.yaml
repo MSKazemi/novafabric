@@ -2893,7 +2893,11 @@ paths:
 
         ``capsules_sealed_without_aibom`` counts sealed capsules with no
 
-        ``aibom.json``: they are not part of ``capsules_missing_aibom``. One check
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``.
+
+        ``capsules_left_out`` counts folders that lost ``capsule.yaml`` or cannot be
+
+        read: they are part of ``total_capsules`` and never covered. One check
 
         runs at a time (429), within a time limit (504): no part of a count is sent.'
       parameters:

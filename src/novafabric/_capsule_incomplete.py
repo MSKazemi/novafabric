@@ -154,6 +154,27 @@ def left_out_reason(folder: Path) -> str | None:
     return reason
 
 
+def looks_damaged(folder: Path) -> bool:
+    """True for a folder with no usable manifest that may be a capsule all the same."""
+    return not folder.is_symlink() and left_out_reason(folder) in (NO_MANIFEST, UNREADABLE)
+
+
+def counts_as_capsule(folder: Path) -> bool:
+    """True for a folder a count of capsules includes.
+
+    One with ``capsule.yaml``, or one that :func:`looks_damaged`: losing the manifest or the
+    permission to read a capsule does not make it one capsule fewer.
+    """
+    try:
+        if not folder.is_dir():
+            return False
+        if (folder / "capsule.yaml").exists():
+            return True
+    except OSError:
+        pass  # cannot tell
+    return looks_damaged(folder)
+
+
 def _capture_running(folder: Path) -> bool:
     """True while the capture of *folder* holds its run lock. A sealed capsule runs no more."""
     from novafabric.capture import _run_lock  # noqa: PLC0415

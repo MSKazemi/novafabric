@@ -445,6 +445,20 @@ def test_aibom_status_counts_aibom_files(
     assert body["coverage_status"] in {"partial", "complete"}
 
 
+def test_aibom_status_is_not_complete_while_a_capsule_lacks_its_manifest(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    (capsule_dir / "01COMPLIANCE000000000001" / "aibom.json").write_text(_VALID_BOM)
+    (capsule_dir / "lost").mkdir()
+    (capsule_dir / "lost" / "trace.jsonl").write_text("{}\n")
+
+    body = client.get("/api/aibom/status", headers=AUTH_HEADERS).json()
+
+    assert (body["total_capsules"], body["capsules_left_out"]) == (2, 1)
+    assert body["capsules_missing_aibom"] == 0
+    assert body["coverage_status"] == "partial"
+
+
 _VALID_BOM = (
     '{"bomFormat": "CycloneDX", "specVersion": "1.7",'
     ' "serialNumber": "urn:uuid:00000000-0000-0000-0000-000000000000",'

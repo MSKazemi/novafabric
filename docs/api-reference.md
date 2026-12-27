@@ -1591,7 +1591,8 @@ listed with `manifest_error` and is neither filtered by date nor seal-checked. A
 digits) is replaced in the record, and its `manifest_error` names the field. When any record is
 incomplete for one of these reasons the answer carries `incomplete_records`, their number. `nova euaiact
 export` has no such limit. Directories with no `capsule.yaml` get no record: the answer counts and
-names them (at most 20 names) in `skipped_directories`.
+names them (at most 20 names) in `skipped_directories`, with `damaged: {count, names}` for those
+that may be damaged capsules.
 
 **Evidence bundles** *(works today)*. A bundle is verified by hashing its capsule copy a piece at a
 time, so the size of the run's `outputs/` does not add to the server's memory. The redaction proof in

@@ -59,6 +59,7 @@ from novafabric._capsule_fs import (
     open_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric._capsule_incomplete import looks_damaged
 from novafabric._utf8 import encodable
 from novafabric.compliance._retention import retention_ends
 from novafabric.compliance.export._seal_guard import (
@@ -338,12 +339,22 @@ def parse_range_bound(value: str, *, end: bool = False) -> datetime:
 SKIPPED_NAMES_SHOWN = 20
 
 
-def skipped_summary(names: list[str]) -> dict[str, Any]:
-    """What a report says of the directories the export left out for lack of a manifest."""
+def skipped_summary(names: list[str], root: Path | None = None) -> dict[str, Any]:
+    """What a report says of the directories the export left out for lack of a manifest.
+
+    With *root*, the directory scanned, ``damaged`` names those of them that hold capsule
+    records or a seal, or cannot be read; it is absent when none does.
+    """
+    damaged = [name for name in names if root is not None and looks_damaged(root / name)]
     return {
         "count": len(names),
         "names": names[:SKIPPED_NAMES_SHOWN],
         "reason": "no capsule.yaml",
+        **(
+            {"damaged": {"count": len(damaged), "names": damaged[:SKIPPED_NAMES_SHOWN]}}
+            if damaged
+            else {}
+        ),
     }
 
 

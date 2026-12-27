@@ -3011,7 +3011,10 @@ export const api = {
       }>;
       incomplete_records?: number;
       /** Directories left out of `records`. Absent when none were, and on an older server. */
-      skipped_directories?: { count: number; names: string[]; reason: string };
+      skipped_directories?: {
+        count: number; names: string[]; reason: string;
+        damaged?: { count: number; names: string[] };
+      };
       count: number;
       retention_months: number;
       log_retention_floor_months?: number;
@@ -3080,6 +3083,7 @@ export const api = {
       capsule_directory: string; total_capsules: number; capsules_with_aibom: number;
       capsules_missing_aibom: number; capsules_invalid_aibom: number;
       capsules_sealed_without_aibom: number;
+      capsules_left_out?: number;
       coverage_status: 'no_capsules' | 'partial' | 'complete'; note: string;
     }>('/api/aibom/status'),
 

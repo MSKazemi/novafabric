@@ -52,6 +52,7 @@ import anyio.to_thread
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from novafabric._capsule_incomplete import counts_as_capsule
 from novafabric.server.ingest import SPOOL_DIR_NAME
 
 if TYPE_CHECKING:
@@ -118,8 +119,9 @@ def measure_capsule_store(
 ) -> QuotaUsage:
     """Derive usage from the existing capsule store (no new ledger).
 
-    Capsule count = immediate subdirectories holding a ``capsule.yaml``
-    (the same definition the list route uses); total bytes = every file
+    Capsule count = immediate subdirectories holding a ``capsule.yaml``, and
+    those that lost it or cannot be read but may be capsules
+    (:func:`~novafabric._capsule_incomplete.counts_as_capsule`); total bytes = every file
     under the store, sized with ``lstat`` (a symlink counts as the link, never
     its target, and symlinked directories are not followed). The ingest spool
     (``<capsule_dir>/.ingest-tmp/``) is skipped: it holds uploads still being
@@ -134,7 +136,7 @@ def measure_capsule_store(
         for entry in capsule_dir.iterdir():
             if entry.name == SPOOL_DIR_NAME:
                 continue
-            if entry.is_dir() and (entry / "capsule.yaml").exists():
+            if counts_as_capsule(entry):
                 capsules += 1
     except OSError:  # pragma: no cover — store vanished mid-scan
         return QuotaUsage(capsules=0, total_bytes=0)

@@ -48,6 +48,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     refuse_capsule_links,
 )
+from novafabric._capsule_incomplete import NO_MANIFEST, left_out_reason
 from novafabric._capsule_manifest import MANIFEST_NAMES
 from novafabric._hashutil import sha256_file_hex, sha256_hex
 from novafabric._safe_path import publishing_file, require_path_segment
@@ -1004,8 +1005,11 @@ class ISO42001Exporter:
                 omit(child, f"capsule.yaml is over {self.max_manifest_bytes:,} bytes")
                 continue
             if capsule_text is None:
-                # Another manifest or a seal says this is a capsule all the same.
-                if any(os.path.lexists(child / n) for n in (*MANIFEST_NAMES, ".seal")):
+                # Another manifest, a seal or capsule records say this is a capsule all
+                # the same.
+                if any(
+                    os.path.lexists(child / n) for n in (*MANIFEST_NAMES, ".seal")
+                ) or left_out_reason(child) == NO_MANIFEST:
                     omit(child, "no capsule.yaml")
                 continue
             data = _bounded_yaml.safe_load(capsule_text)

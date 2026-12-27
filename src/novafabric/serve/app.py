@@ -13097,7 +13097,11 @@ def create_app(
             incomplete = sum(1 for r in records if any(key in r for key in partial))
             return encodable_answer({
                 **({"incomplete_records": incomplete} if incomplete else {}),
-                **({"skipped_directories": skipped_summary(skipped)} if skipped else {}),
+                **(
+                    {"skipped_directories": skipped_summary(skipped, capsule_dir)}
+                    if skipped
+                    else {}
+                ),
                 "ok": True,
                 "records": records,
                 "count": len(records),
@@ -13770,9 +13774,16 @@ def create_app(
         """Show CRA SBOM compliance status — nova aibom status.
 
         ``capsules_sealed_without_aibom`` counts sealed capsules with no
-        ``aibom.json``: they are not part of ``capsules_missing_aibom``. One check
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``.
+        ``capsules_left_out`` counts folders that lost ``capsule.yaml`` or cannot be
+        read: they are part of ``total_capsules`` and never covered. One check
         runs at a time (429), within a time limit (504): no part of a count is sent.
         """
+        from novafabric._capsule_incomplete import (  # noqa: PLC0415
+            RUNNING,
+            folders_without_manifest,
+        )
+
         _CRA_DEADLINE = "2027-12-11"  # SBOM duties (Art. 71(2))
         caps_dir = capsule_dir
 
@@ -13797,6 +13808,12 @@ def create_app(
             for entry in iter_capsule_dirs(caps_dir):
                 _check_time()
                 states.append(coverage_state(entry, check=_check_time))
+            _check_time()
+            try:
+                left_out = folders_without_manifest(caps_dir)
+            except OSError:
+                return states  # the store cannot be listed: nothing was counted
+            states.extend("left_out" for why in left_out.values() if why != RUNNING)
             return states
 
         try:
@@ -13813,6 +13830,7 @@ def create_app(
         invalid = states.count("invalid")
         missing = states.count("missing")
         sealed = states.count("sealed")
+        uncounted = states.count("left_out")
         if total == 0:
             coverage_status = "no_capsules"
         elif covered == total:
@@ -13830,6 +13848,7 @@ def create_app(
             "capsules_missing_aibom": missing,
             "capsules_invalid_aibom": invalid,
             "capsules_sealed_without_aibom": sealed,
+            "capsules_left_out": uncounted,
             "coverage_status": coverage_status,
             "note": "nova aibom status — CRA SBOM compliance coverage",
         }

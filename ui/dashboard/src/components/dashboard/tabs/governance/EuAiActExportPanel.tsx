@@ -24,7 +24,10 @@ export default function EuAiActExportPanel() {
       capture_incomplete?: string;
     }>;
     incomplete_records?: number;
-    skipped_directories?: { count: number; names: string[]; reason: string };
+    skipped_directories?: {
+      count: number; names: string[]; reason: string;
+      damaged?: { count: number; names: string[] };
+    };
     count: number;
     retention_months: number;
     log_retention_floor_months?: number;
@@ -124,6 +127,14 @@ export default function EuAiActExportPanel() {
               {skipped.count !== 1 ? 'are' : 'is'} not in this export ({skipped.reason}):{' '}
               {skipped.names.join(', ')}
               {skippedUnnamed > 0 && ` and ${skippedUnnamed} more`}
+              {skipped.damaged && (
+                <div className="mt-1">
+                  {skipped.damaged.count} of them may be damaged capsules (capsule records or a seal
+                  but no capsule.yaml, or unreadable): {skipped.damaged.names.join(', ')}
+                  {skipped.damaged.count > skipped.damaged.names.length &&
+                    ` and ${skipped.damaged.count - skipped.damaged.names.length} more`}
+                </div>
+              )}
             </div>
           )}
 

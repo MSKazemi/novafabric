@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import zipfile
 from pathlib import Path
 
@@ -387,6 +388,27 @@ class TestMeasureCapsuleStore:
         )
         assert usage.total_bytes == expected_bytes
         assert usage.total_bytes >= 15
+
+    def test_a_capsule_that_lost_its_manifest_is_still_counted(self, tmp_path: Path) -> None:
+        cdir = tmp_path / "capsules"
+        cdir.mkdir()
+        _seed_capsule(cdir, "a")
+        (cdir / "b").mkdir()
+        (cdir / "b" / "trace.jsonl").write_text("{}\n")
+        assert measure_capsule_store(cdir).capsules == 2
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads every directory")
+    def test_one_unreadable_folder_does_not_zero_the_count(self, tmp_path: Path) -> None:
+        cdir = tmp_path / "capsules"
+        cdir.mkdir()
+        _seed_capsule(cdir, "a")
+        closed = cdir / "closed"
+        closed.mkdir()
+        closed.chmod(0)
+        try:
+            assert measure_capsule_store(cdir).capsules == 2
+        finally:
+            closed.chmod(0o700)
 
     def test_missing_dir_is_zero(self, tmp_path: Path) -> None:
         assert measure_capsule_store(tmp_path / "nope") == QuotaUsage(

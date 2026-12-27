@@ -65,6 +65,19 @@ def test_the_list_of_skipped_names_is_bounded_and_the_count_is_not(tmp_path: Pat
     assert len(summary["names"]) == SKIPPED_NAMES_SHOWN
 
 
+def test_only_a_skipped_directory_that_may_be_a_capsule_is_called_damaged(
+    tmp_path: Path,
+) -> None:
+    root = _with_skipped(tmp_path)
+    (root / "stray").mkdir()
+    skipped: list[str] = []
+    EuAiActExporter(root).export(skipped=skipped)
+    summary = skipped_summary(skipped, root)
+    assert summary["count"] == 2
+    assert summary["damaged"] == {"count": 1, "names": ["run-no-manifest"]}
+    assert "damaged" not in skipped_summary(["stray"], root)
+
+
 def test_the_command_names_the_skipped_directory_beside_the_json(tmp_path: Path) -> None:
     result = CliRunner().invoke(
         euaiact_app, ["export", "--capsules-dir", str(_with_skipped(tmp_path))]
@@ -94,6 +107,7 @@ def test_the_api_reports_skipped_directories_and_keeps_the_reason(tmp_path: Path
         "count": 1,
         "names": ["run-no-manifest"],
         "reason": "no capsule.yaml",
+        "damaged": {"count": 1, "names": ["run-no-manifest"]},
     }
     rows = {r["run_id"]: r for r in body["records"]}
     assert rows["run-stopped"]["capture_incomplete"] == CAPTURE_INCOMPLETE_REASON
