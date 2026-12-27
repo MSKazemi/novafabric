@@ -604,7 +604,8 @@ characters or more and a digit.
 
 **In the manifest and the recorded command** (works today). Under a key, or beside a `value`, whose name ends in a
 secret's name (`API_TOKEN`, `client_secret`), a list, an object or a `{name, value}` pair is masked like the value
-written after that name. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
+written after that name. Every string inside such a list or object is masked, also one that is no secret, such
+as the name of a Kubernetes object in `secret.secretName` or a time in `token.expires_at`. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
 `\r` or `\t`.
 
 **Not detected** by the default pack (checked against pack 0.15.6):
@@ -612,6 +613,7 @@ written after that name. In a shell command line (`sh -c`) a secret flag is also
 - a value after a name that starts with a short word, a quote or `;` inside its quotes, or an apostrophe
   (`password=ab …`, `password=";…"`, `token=ab'…`), and a key without a known prefix pattern that a line break or
   an apostrophe splits;
+- a `Bearer` token split by an escaped apostrophe (`Bearer ab\'…`, `ab'\''…`);
 - an HTTP `Cookie` header, and `Authorization` schemes other than `Bearer` (such as `Basic`);
 - a flag and its value in running text (`--token …`): flags are read in the recorded command of a run only;
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
