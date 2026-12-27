@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ import yaml
 from novafabric._capsule_fs import count_capsule_lines as _count_jsonl
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
+from novafabric.adapters._streaming import ABANDONED, CANCELLED
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
@@ -50,6 +52,10 @@ def _now() -> str:
 #: cap an invocation is simply not captured — fail-open, the run is unaffected.
 _MAX_LIVE_INVOCATIONS = 64
 
+#: ADK's cancel message when the synchronous ``Runner.run`` caller stops reading:
+#: a close, not a cancellation (``after_run`` follows).
+_CALLER_CLOSED_EARLY = "adk-runner-caller-closed-early"
+
 
 class InvocationLimitReached(RuntimeError):
     """An invocation ran uncaptured: too many were already in flight."""
@@ -60,7 +66,8 @@ class _Run:
 
     __slots__ = (
         "writer", "run_id", "span_id", "created_at", "t0", "hook_token", "invocation",
-        "task", "on_task_done", "cwd", "event_errors",
+        "task", "on_task_done", "cwd", "event_errors", "context", "caller",
+        "caller_cancels", "outer_error", "answered",
     )
 
     def __init__(
@@ -82,6 +89,14 @@ class _Run:
         #: author -> (error_code, error_message) of its last error event, until
         #: that author answers. Per author: parallel agents interleave events.
         self.event_errors: dict[str, tuple[str, str]] = {}
+        #: ADK's InvocationContext, the task that started the run, and what that
+        #: task was already unwinding from, to tell how the run ends.
+        self.context: Any = None
+        self.caller: asyncio.Task[Any] | None = None
+        self.caller_cancels = 0
+        self.outer_error: BaseException | None = None
+        #: The last event answered the run: ADK had nothing left to do.
+        self.answered = False
 
 
 def _pick(ctx: Any, invocation_context: Any) -> Any:
@@ -91,6 +106,52 @@ def _pick(ctx: Any, invocation_context: Any) -> Any:
 def _invocation_key(ctx: Any) -> str:
     inv = getattr(ctx, "invocation_id", None)
     return str(inv) if inv is not None else f"ctx-{id(ctx)}"
+
+
+def _answers_the_run(context: Any, event: Any) -> bool:
+    """True when nothing is left to run after *event*.
+
+    A final response alone does not say so: in a sequential, loop, parallel or
+    custom agent, and for a task or single-turn sub-agent, work follows it. Only
+    a final response from an ``LlmAgent`` under nothing but ``LlmAgent`` ends
+    the run. Anything that cannot be read this way is not an answer.
+    """
+    try:
+        from google.adk.agents import LlmAgent
+
+        if (
+            event.partial
+            or event.long_running_tool_ids  # the run is paused, not answered
+            or not event.is_final_response()
+        ):
+            return False
+        agent = context.agent.root_agent.find_agent(event.author)
+        if agent is None:
+            return False
+        while agent is not None:
+            if not isinstance(agent, LlmAgent) or agent.mode in ("task", "single_turn"):
+                return False
+            agent = agent.parent_agent
+        return True
+    except Exception:
+        _log.debug("google_adk: could not tell whether the run answered", exc_info=True)
+        return False
+
+
+def _closed_early_reason(run: _Run, context: Any) -> str | None:
+    """Why the run ADK is reporting as finished did not finish, or ``None``.
+
+    ADK also calls ``after_run`` when the caller stops reading (``break``, an
+    exception in the loop body, ``aclose()``) and when the run is aborted.
+    """
+    if getattr(context, "is_aborted", False) is True:
+        return CANCELLED
+    unwinding = sys.exception()
+    if unwinding is run.outer_error:  # None, or the caller's own ``except`` block
+        return None
+    if isinstance(unwinding, (GeneratorExit, asyncio.CancelledError)):
+        return None if run.answered else ABANDONED
+    return None
 
 
 class NovaAdkPlugin:
@@ -121,9 +182,10 @@ class NovaAdkPlugin:
         from novafabric.replay._errors import ReplayDivergenceError
 
         try:
-            key = _invocation_key(_pick(ctx, invocation_context))
+            context = _pick(ctx, invocation_context)
+            key = _invocation_key(context)
             self._begin(key)
-            self._watch_task(key)
+            self._watch_task(key, context)
         except (ConcurrentCaptureRefused, ReplayDivergenceError):
             # strict mode is an explicit operator request to refuse; a replay
             # divergence (ADR-0306 Q7) fails closed like every dispatcher's
@@ -168,8 +230,8 @@ class NovaAdkPlugin:
         with self._lock:
             self._runs[key] = run
 
-    def _watch_task(self, key: str) -> None:
-        """Close the capsule if the driving task ends and no callback has.
+    def _watch_task(self, key: str, context: Any) -> None:
+        """Note who started the run, and close it if that task ends and no callback has.
 
         ADK calls neither ``after_run`` nor ``on_run_error`` when the task is
         cancelled from outside (a timeout, a dropped request), which would leave
@@ -178,15 +240,20 @@ class NovaAdkPlugin:
         task = asyncio.current_task()
         with self._lock:
             run = self._runs.get(key)
-        if task is None or run is None or run.task is not None:
+        if task is None or run is None or run.caller is not None:
             return
+        run.context, run.caller = context, task
+        run.caller_cancels, run.outer_error = task.cancelling(), sys.exception()
         # A task that only advances the generator by one step ends long before
         # the invocation does.
         if type(task.get_coro()).__name__ == "async_generator_asend":
             return
 
         def _on_done(done: asyncio.Task[Any]) -> None:
-            reason = "cancelled" if done.cancelled() else "no_final_response"
+            if done.cancelled():
+                reason: str | None = CANCELLED
+            else:
+                reason = None if run.answered else "no_final_response"
             self._close(key, None, partial=reason)
 
         run.task, run.on_task_done = task, _on_done
@@ -224,7 +291,46 @@ class NovaAdkPlugin:
     async def after_run_callback(
         self, ctx: Any = None, *, invocation_context: Any = None, **kwargs: Any
     ) -> None:
-        self._end(_pick(ctx, invocation_context), None)
+        context = _pick(ctx, invocation_context)
+        reason = None
+        try:
+            with self._lock:
+                run = self._runs.get(_invocation_key(context))
+            if run is not None:
+                reason = _closed_early_reason(run, context)
+        except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
+            note_capture_failure("google-adk", "capsule", exc)
+        self._close(_invocation_key(context), None, partial=reason)
+
+    async def after_agent_callback(
+        self, *, agent: Any = None, callback_context: Any = None, **kwargs: Any
+    ) -> None:
+        """Close a run the caller is cancelling.
+
+        ADK reports no end of run then, but it does call this as the run's agent
+        unwinds, before the cancellation reaches the caller. Closing here
+        releases the wire hooks even when the caller's task goes on, as it does
+        after ``asyncio.timeout``. A cancellation the run survives (a sibling
+        branch, a timeout inside an agent) is left alone.
+        """
+        unwinding = sys.exception()
+        if not isinstance(unwinding, asyncio.CancelledError):
+            return
+        try:
+            key = _invocation_key(callback_context)
+            with self._lock:
+                run = self._runs.get(key)
+            if run is None or run.caller is None or unwinding.args[:1] == (_CALLER_CLOSED_EARLY,):
+                return
+            from google.adk.agents import BaseAgent
+
+            root = getattr(run.context, "agent", None)
+            if isinstance(root, BaseAgent) and getattr(agent, "name", None) != root.name:
+                return
+            if run.caller.cancelling() > run.caller_cancels:
+                self._close(key, None, partial=CANCELLED)
+        except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
+            note_capture_failure("google-adk", "capsule", exc)
 
     async def on_run_error_callback(
         self,
@@ -274,9 +380,10 @@ class NovaAdkPlugin:
         finished_at = _now()
         duration_ms = int((time.monotonic() - run.t0) * 1000)
         cap_dir = writer.capsule_dir
-        # ADK ends a run whose model refused or cut the answer as a finished one.
+        # ADK ends a run whose model refused or cut the answer as a finished one,
+        # and a caller may stop reading right after it.
         event_error = None
-        if error is None and not partial:
+        if error is None:
             event_error = next(iter(run.event_errors.values()), None)
         failed = error is not None or event_error is not None
 
@@ -380,12 +487,14 @@ class NovaAdkPlugin:
             author = str(getattr(event, "author", "") or "")
             code = getattr(event, "error_code", None)
             if code:
+                run.answered = False
                 run.event_errors[author] = (
                     str(getattr(code, "value", code))[:64],
                     str(getattr(event, "error_message", "") or ""),
                 )
             elif getattr(event, "content", None) is not None:
                 run.event_errors.pop(author, None)
+                run.answered = _answers_the_run(run.context, event)
         except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
             note_capture_failure("google-adk", "capsule", exc)
 

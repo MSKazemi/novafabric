@@ -1,0 +1,287 @@
+"""An ADK run that did not finish never reads ``success``.
+
+Two ways it did. A caller that stops reading ``run_async`` (``break``, an exception in
+the loop body, ``aclose()``) gets ``after_run_callback`` from ADK as for a finished
+run. A run cancelled by ``asyncio.timeout`` in the caller's own task gets no run
+callback at all, so it stayed open, with the wire hooks claimed, until the task ended.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+import yaml
+
+pytest.importorskip("google.adk.runners")
+
+from google.adk.agents import BaseAgent, LlmAgent, ParallelAgent, SequentialAgent  # noqa: E402
+from google.adk.events import Event  # noqa: E402
+from google.adk.models import BaseLlm, LlmResponse  # noqa: E402
+from google.adk.runners import Runner  # noqa: E402
+from google.adk.sessions import InMemorySessionService  # noqa: E402
+from google.genai import types  # noqa: E402
+
+from novafabric.adapters.google_adk import make_plugin  # noqa: E402
+
+
+def _content(*parts: types.Part) -> types.Content:
+    return types.Content(role="model", parts=list(parts))
+
+
+def _text(text: str) -> types.Content:
+    return _content(types.Part(text=text))
+
+
+class _Says(BaseAgent):
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        yield Event(author=self.name, invocation_id=ctx.invocation_id, content=_text("hi"))
+
+
+class _Raises(BaseAgent):
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        raise ValueError("boom")
+        yield  # pragma: no cover
+
+
+class _Hangs(BaseAgent):
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        await asyncio.sleep(60)
+        yield  # pragma: no cover
+
+
+class _Refused(BaseAgent):
+    """Yields what a refused model call yields: an error event, and no exception."""
+
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        yield Event(
+            author=self.name, invocation_id=ctx.invocation_id,
+            error_code="SAFETY", error_message="refused",
+        )
+
+
+class _GivesUpOnAChild(BaseAgent):
+    """Stops its sub-agent with a timeout of its own and carries on."""
+
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        try:
+            async with asyncio.timeout(0.05):
+                async for event in self.sub_agents[0].run_async(ctx):
+                    yield event  # pragma: no cover
+        except TimeoutError:
+            pass
+        yield Event(author=self.name, invocation_id=ctx.invocation_id, content=_text("done"))
+
+
+class _SlowModel(BaseLlm):
+    async def generate_content_async(
+        self, llm_request: Any, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        await asyncio.sleep(60)
+        yield LlmResponse(content=_text("late"))  # pragma: no cover
+
+
+class _AnsweringModel(BaseLlm):
+    async def generate_content_async(
+        self, llm_request: Any, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        yield LlmResponse(content=_text("answer"))
+
+
+class _ToolCallingModel(BaseLlm):
+    async def generate_content_async(
+        self, llm_request: Any, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        yield LlmResponse(content=_content(
+            types.Part(function_call=types.FunctionCall(name="lookup", args={}))
+        ))
+
+
+def lookup() -> str:
+    """Look something up."""
+    return "found"  # pragma: no cover
+
+
+def _drive(
+    tmp_path: Path, agent: BaseAgent, consume: Any
+) -> tuple[dict[str, Any], list[str]]:
+    """Run *consume*(events) in one task; returns the capsule and the released hooks."""
+    released: list[str] = []
+
+    async def _main() -> None:
+        sessions = InMemorySessionService()
+        session = await sessions.create_session(app_name="app", user_id="u")
+        runner = Runner(
+            agent=agent, app_name="app", session_service=sessions,
+            plugins=[make_plugin(data_dir=tmp_path)],
+        )
+
+        def _events() -> Any:
+            return runner.run_async(
+                user_id="u", session_id=session.id,
+                new_message=types.Content(role="user", parts=[types.Part(text="hi")]),
+            )
+
+        await consume(_events)
+        await asyncio.sleep(0.2)  # ADK's generator is closed by the loop's finalizer
+
+    with (
+        patch("novafabric.adapters.google_adk.capture_environment", MagicMock(return_value={})),
+        patch("novafabric.capture.hooks.install_all", return_value="own:test"),
+        patch("novafabric.capture.hooks.uninstall_all", side_effect=released.append),
+    ):
+        asyncio.run(_main())
+
+    (path,) = tmp_path.glob("*/capsule.yaml")
+    manifest: dict[str, Any] = yaml.safe_load(path.read_text())
+    return manifest, released
+
+
+async def _read_all(events: Any) -> None:
+    async for _ in events():
+        pass
+
+
+async def _break(events: Any) -> None:
+    async for _ in events():
+        break
+
+
+async def _raise_in_body(events: Any) -> None:
+    with pytest.raises(KeyError):
+        async for _ in events():
+            raise KeyError("caller")
+
+
+async def _aclose(events: Any) -> None:
+    async with aclosing(events()) as stream:
+        await anext(stream)
+
+
+def _sequence(second: type[BaseAgent]) -> SequentialAgent:
+    return SequentialAgent(name="seq", sub_agents=[_Says(name="a1"), second(name="a2")])
+
+
+@pytest.mark.parametrize("stop", [_break, _raise_in_body, _aclose])
+@pytest.mark.parametrize("second", [_Raises, _Says], ids=["next_would_fail", "next_unrun"])
+def test_stopping_before_the_next_agent_is_a_partial_capsule(
+    tmp_path: Path, stop: Any, second: type[BaseAgent]
+) -> None:
+    manifest, released = _drive(tmp_path, _sequence(second), stop)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "abandoned"
+    assert released == ["own:test"]
+
+
+def test_a_failing_sub_agent_read_to_the_end_fails_the_run(tmp_path: Path) -> None:
+    async def _consume(events: Any) -> None:
+        with pytest.raises(ValueError, match="boom"):
+            await _read_all(events)
+
+    manifest, _ = _drive(tmp_path, _sequence(_Raises), _consume)
+
+    assert (manifest["status"], manifest["error"]["type"]) == ("failure", "ValueError")
+
+
+def test_an_error_event_fails_an_abandoned_run(tmp_path: Path) -> None:
+    agent = SequentialAgent(name="seq", sub_agents=[_Refused(name="a1"), _Says(name="a2")])
+
+    manifest, _ = _drive(tmp_path, agent, _break)
+
+    assert (manifest["status"], manifest["error"]["type"]) == ("failure", "AdkEventError")
+
+
+def test_a_run_read_to_the_end_is_a_success(tmp_path: Path) -> None:
+    manifest, released = _drive(tmp_path, _sequence(_Says), _read_all)
+
+    assert (manifest["status"], manifest["exit_code"]) == ("success", 0)
+    assert released == ["own:test"]
+
+
+def test_a_run_inside_the_callers_except_block_is_a_success(tmp_path: Path) -> None:
+    async def _consume(events: Any) -> None:
+        try:
+            raise KeyError("earlier")
+        except KeyError:
+            await _read_all(events)
+
+    manifest, _ = _drive(tmp_path, _sequence(_Says), _consume)
+
+    assert manifest["status"] == "success"
+
+
+@pytest.mark.parametrize("stop", [_break, _raise_in_body, _aclose])
+def test_stopping_at_an_llm_agents_answer_is_a_success(tmp_path: Path, stop: Any) -> None:
+    """``if event.is_final_response(): break`` on a lone ``LlmAgent`` leaves nothing unrun."""
+    agent = LlmAgent(name="one", model=_AnsweringModel(model="fake"))
+
+    manifest, _ = _drive(tmp_path, agent, stop)
+
+    assert manifest["status"] == "success"
+    assert "partial_reason" not in manifest["metadata"]
+
+
+def test_stopping_at_a_tool_call_is_a_partial_capsule(tmp_path: Path) -> None:
+    agent = LlmAgent(name="one", model=_ToolCallingModel(model="fake"), tools=[lookup])
+
+    manifest, _ = _drive(tmp_path, agent, _break)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "abandoned"
+
+
+@pytest.mark.parametrize(
+    "agent",
+    [
+        LlmAgent(name="slow", model=_SlowModel(model="fake")),
+        _Hangs(name="hangs"),
+        _sequence(_Hangs),
+    ],
+    ids=["llm_agent", "custom_agent", "sequential_agent"],
+)
+def test_a_timeout_in_the_callers_task_closes_the_run_at_once(
+    tmp_path: Path, agent: BaseAgent
+) -> None:
+    """The capsule is written and the hooks are free before the caller goes on."""
+    seen: list[str] = []
+
+    async def _consume(events: Any) -> None:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.3):
+                await _read_all(events)
+        # No await here: what the caller does next must not reach this capsule.
+        (path,) = tmp_path.glob("*/capsule.yaml")
+        seen.append(yaml.safe_load(path.read_text())["status"])
+
+    manifest, released = _drive(tmp_path, agent, _consume)
+
+    assert seen == ["partial"]
+    assert manifest["metadata"]["partial_reason"] == "cancelled"
+    assert released == ["own:test"]
+
+
+def test_an_agents_own_timeout_does_not_close_the_run(tmp_path: Path) -> None:
+    agent = _GivesUpOnAChild(name="parent", sub_agents=[_Hangs(name="child")])
+
+    manifest, released = _drive(tmp_path, agent, _read_all)
+
+    assert manifest["status"] == "success"
+    assert released == ["own:test"]
+
+
+def test_a_failing_parallel_branch_is_a_failure_not_a_cancellation(tmp_path: Path) -> None:
+    """The sibling branch is cancelled; the run failed."""
+    agent = ParallelAgent(name="par", sub_agents=[_Raises(name="a1"), _Hangs(name="a2")])
+
+    async def _consume(events: Any) -> None:
+        with pytest.raises(Exception):  # noqa: B017 -- ADK chooses the wrapper type
+            await _read_all(events)
+
+    manifest, _ = _drive(tmp_path, agent, _consume)
+
+    assert manifest["status"] == "failure"

@@ -17264,12 +17264,18 @@ result = await Runner.run(agent, "hello")
 The adapter registers a `NovaCapsuleTracingProcessor` via `add_trace_processor()`.
 Each trace produces one capsule in the adapter default directory (`$NOVAFABRIC_HOME/runs/`, or `./.novafabric/runs/` when `NOVAFABRIC_HOME` is unset). `capture_mode` is
 `sdk-decorator` and `command` is a `@openai-agents:<workflow>` label (the trace's `RunConfig.workflow_name`), so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
-The capsule's `status` follows the SDK's own span errors. An error on an **agent** span — where the SDK records
-`Max turns exceeded`, `Guardrail tripwire triggered` and an exception escaping the agent — makes it `failure` with
-`exit_code: 1` and `error: {type: AgentRunError, message}` (the SDK's span message, never its `data`). An error on any
-other span, such as a tool error fed back to the model, leaves the run `success` and is counted in
-`metadata.span_errors` by span type. A cancelled run (a timeout, `result.cancel()`) puts no error on any
-span and is recorded `partial` with `metadata.partial_reason: cancelled` (works today).
+The capsule's `status` says how the trace's runs ended (works today):
+
+- **An error on an agent span** — where the SDK records `Max turns exceeded`, among others — is `failure`
+  with `exit_code: 1` and `error: {type: AgentRunError, message}` (the SDK's span message, never its `data`).
+- **An exception that leaves a run or a `with trace(...)` block** is `failure` too, with `error.type` the
+  exception's class: a `ModelBehaviorError` (a call to an unknown tool, output that does not parse) or an
+  exception of your own. It stays a `failure` when you catch a run's exception inside your own trace.
+- **A cancelled run** (a timeout, `result.cancel()`) is `partial` with `metadata.partial_reason: cancelled`;
+  a trace left open by a generator you stop reading is `partial` with `abandoned`.
+- **An error on any other span**, such as a tool error fed back to the model, leaves the run `success` and is
+  counted in `metadata.span_errors` by span type. So does a failed run of an agent used as a tool, when the
+  outer run goes on.
 
 Top-level alias: `from novafabric.adapters import register_openai_agents`
 
@@ -17365,8 +17371,20 @@ runner = Runner(
 )
 ```
 
-The adapter implements `before_run_callback` and `after_run_callback` on a
-`NovaAdkPlugin` instance. `capture_mode` is `sdk-decorator` and `command` is an `@google-adk:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
+The adapter is a `NovaAdkPlugin` instance that follows ADK's run, agent and event callbacks. A run that
+raised, or reported an error event, is `failure`. A run that did not finish is `partial`:
+
+| What happened | `metadata.partial_reason` |
+|---|---|
+| Your task was cancelled (`task.cancel()`, `asyncio.timeout`, `wait_for`); the capsule is written before the cancellation reaches your code | `cancelled` |
+| You stopped reading `run_async` (`break`, an exception in the loop body, `aclose()`) before the run finished | `abandoned` |
+| Your task ended and ADK reported nothing | `no_final_response` |
+
+Stopping at the final response of an `LlmAgent` that has only `LlmAgent` around it is `success`. In a
+`SequentialAgent`, `LoopAgent`, `ParallelAgent`, custom agent or `Workflow`, or at the answer of a `task`
+or `single_turn` sub-agent, more may have been due, so the run is `partial`: read the events to the end
+to record a `success`. A `Workflow` cancelled while none of its agents is running is closed only when
+your task ends. `capture_mode` is `sdk-decorator` and `command` is an `@google-adk:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
 
 Top-level alias: `from novafabric.adapters import make_google_adk_plugin`
 

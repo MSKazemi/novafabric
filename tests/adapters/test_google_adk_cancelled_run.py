@@ -30,16 +30,8 @@ class _Hanging(BaseAgent):
         yield  # pragma: no cover
 
 
-@pytest.mark.parametrize(
-    ("inline", "reason"),
-    # A timeout inside the consuming task leaves no trace of the cancellation on
-    # the task once it ends, so only "no final response" can be said.
-    [(False, "cancelled"), (True, "no_final_response")],
-    ids=["task_cancelled", "timeout_in_task"],
-)
-def test_a_cancelled_invocation_is_a_partial_capsule(
-    tmp_path: Path, inline: bool, reason: str
-) -> None:
+@pytest.mark.parametrize("inline", [False, True], ids=["task_cancelled", "timeout_in_task"])
+def test_a_cancelled_invocation_is_a_partial_capsule(tmp_path: Path, inline: bool) -> None:
     released: list[str] = []
 
     async def _main() -> None:
@@ -80,5 +72,5 @@ def test_a_cancelled_invocation_is_a_partial_capsule(
     (path,) = tmp_path.glob("*/capsule.yaml")
     manifest = yaml.safe_load(path.read_text())
     assert manifest["status"] == "partial"
-    assert manifest["metadata"]["partial_reason"] == reason
+    assert manifest["metadata"]["partial_reason"] == "cancelled"
     assert released == ["own:test"]
