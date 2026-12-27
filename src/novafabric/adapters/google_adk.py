@@ -98,7 +98,8 @@ class _Run:
         self.caller: asyncio.Task[Any] | None = None
         self.caller_cancels = 0
         self.outer_error: BaseException | None = None
-        #: The last event answered the run: ADK had nothing left to do.
+        #: The last event answered the run: ADK had nothing left to do. Read only
+        #: when ADK closes the run; it cannot tell how a task ended.
         self.answered = False
 
 
@@ -118,12 +119,24 @@ def _is_cancellation(unwinding: BaseException | None) -> bool:
     )
 
 
+def _is_sync_run(task: asyncio.Task[Any]) -> bool:
+    """True for the task ``Runner.run`` drives the invocation in.
+
+    Only ADK can cancel it, and does when the caller stops reading. That cancel's
+    message is gone by the time ADK's root task, where the agents run, unwinds, so
+    the task is told by its coroutine's name. Were ADK to rename it, such a run
+    would read as cancelled.
+    """
+    return getattr(task.get_coro(), "__name__", None) == "_invoke_run_async"
+
+
 def _answers_the_run(context: Any, event: Any) -> bool:
     """True when nothing is left to run after *event*.
 
     A final response alone does not say so: in a sequential, loop, parallel or
-    custom agent, and for a task or single-turn sub-agent, work follows it. Only
-    a final response from an ``LlmAgent`` under nothing but ``LlmAgent`` ends
+    custom agent, and for a task or single-turn sub-agent, work follows it, and
+    so does an ``after_agent_callback``. Only a final response from an
+    ``LlmAgent`` under nothing but ``LlmAgent``, none with such a callback, ends
     the run. Anything that cannot be read this way is not an answer.
     """
     try:
@@ -139,7 +152,11 @@ def _answers_the_run(context: Any, event: Any) -> bool:
         if agent is None:
             return False
         while agent is not None:
-            if not isinstance(agent, LlmAgent) or agent.mode in ("task", "single_turn"):
+            if (
+                not isinstance(agent, LlmAgent)
+                or agent.mode in ("task", "single_turn")
+                or agent.after_agent_callback
+            ):
                 return False
             agent = agent.parent_agent
         return True
@@ -159,6 +176,8 @@ def _closed_early_reason(run: _Run, context: Any) -> str | None:
     unwinding = sys.exception()
     if unwinding is run.outer_error:  # None, or the caller's own ``except`` block
         return None
+    if _is_cancellation(unwinding):
+        return CANCELLED
     if isinstance(unwinding, (GeneratorExit, asyncio.CancelledError)):
         return None if run.answered else ABANDONED
     return None
@@ -260,10 +279,12 @@ class NovaAdkPlugin:
             return
 
         def _on_done(done: asyncio.Task[Any]) -> None:
+            # Never a success: ADK did not report the run's end. A caller that
+            # stopped reading and one that caught a timeout look the same here.
             if done.cancelled():
-                reason: str | None = CANCELLED
+                reason = ABANDONED if _is_sync_run(done) else CANCELLED
             else:
-                reason = None if run.answered else "no_final_response"
+                reason = "no_final_response"
             self._close(key, None, partial=reason)
 
         run.task, run.on_task_done = task, _on_done
@@ -327,12 +348,23 @@ class NovaAdkPlugin:
             key = _invocation_key(callback_context)
             with self._lock:
                 run = self._runs.get(key)
-            if run is None or run.caller is None:
-                return
-            from google.adk.agents import BaseAgent
+            if run is None or run.caller is None or _is_sync_run(run.caller):
+                return  # a caller that stopped reading: ``after_run`` follows
+            from google.adk.agents import BaseAgent, LlmAgent
 
             root = getattr(run.context, "agent", None)
-            if isinstance(root, BaseAgent) and getattr(agent, "name", None) != root.name:
+            # An LlmAgent tree runs in a task of ADK's, where only the caller's
+            # cancellation reaches the caller's task: any agent will do, such as
+            # a transfer target. In the caller's own task, an agent's inner
+            # timeout looks the same, so only the run's first agent counts.
+            in_adks_task = asyncio.current_task() is not run.caller and isinstance(
+                getattr(root, "root_agent", None), LlmAgent
+            )
+            if (
+                not in_adks_task
+                and isinstance(root, BaseAgent)
+                and getattr(agent, "name", None) != root.name
+            ):
                 return
             if run.caller.cancelling() > run.caller_cancels:
                 self._close(key, None, partial=CANCELLED)

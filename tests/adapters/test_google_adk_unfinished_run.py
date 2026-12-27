@@ -2,12 +2,14 @@
 
 Two ways it did. A caller that stops reading ``run_async`` (``break``, an exception in
 the loop body, ``aclose()``) gets ``after_run_callback`` from ADK as for a finished
-run. A run cancelled by ``asyncio.timeout`` in the caller's own task gets no run
-callback at all, so it stayed open, with the wire hooks claimed, until the task ended.
+run. A run cancelled by ``asyncio.timeout`` in the caller's own task may get no run
+callback at all, so it stayed open, with the wire hooks claimed, until the task ended;
+that end alone never says the run completed.
 """
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
@@ -22,6 +24,7 @@ pytest.importorskip("google.adk.runners")
 from google.adk.agents import BaseAgent, LlmAgent, ParallelAgent, SequentialAgent  # noqa: E402
 from google.adk.events import Event  # noqa: E402
 from google.adk.models import BaseLlm, LlmResponse  # noqa: E402
+from google.adk.plugins.base_plugin import BasePlugin  # noqa: E402
 from google.adk.runners import Runner  # noqa: E402
 from google.adk.sessions import InMemorySessionService  # noqa: E402
 from google.adk.tools import FunctionTool  # noqa: E402
@@ -167,8 +170,27 @@ def _slow_before_agent(cancel: _Cancel) -> LlmAgent:
     )
 
 
+class _SlowAfterRun(BasePlugin):
+    def __init__(self, cancel: _Cancel) -> None:
+        super().__init__(name="slow_after_run")
+        self.cancel = cancel
+
+    async def after_run_callback(self, *, invocation_context: Any) -> None:
+        await self.cancel.hang()
+
+
+class _TakesEvents(BasePlugin):
+    """Answers ``on_event_callback``, so ADK asks no plugin registered after it."""
+
+    def __init__(self) -> None:
+        super().__init__(name="takes_events")
+
+    async def on_event_callback(self, *, invocation_context: Any, event: Any) -> Any:
+        return event
+
+
 def _drive(
-    tmp_path: Path, agent: BaseAgent, consume: Any
+    tmp_path: Path, agent: BaseAgent, consume: Any, first: tuple[BasePlugin, ...] = ()
 ) -> tuple[dict[str, Any], list[str]]:
     """Run *consume*(events) in one task; returns the capsule and the released hooks."""
     released: list[str] = []
@@ -178,7 +200,7 @@ def _drive(
         session = await sessions.create_session(app_name="app", user_id="u")
         runner = Runner(
             agent=agent, app_name="app", session_service=sessions,
-            plugins=[make_plugin(data_dir=tmp_path)],
+            plugins=[*first, make_plugin(data_dir=tmp_path)],
         )
 
         def _events(**kwargs: Any) -> Any:
@@ -188,6 +210,11 @@ def _drive(
                 **kwargs,
             )
 
+        # the synchronous ``Runner.run``, for a test that drives it from a thread
+        _events.sync = lambda: runner.run(  # type: ignore[attr-defined]
+            user_id="u", session_id=session.id,
+            new_message=types.Content(role="user", parts=[types.Part(text="hi")]),
+        )
         await consume(_events)
         await asyncio.sleep(0.2)  # ADK's generator is closed by the loop's finalizer
 
@@ -336,6 +363,8 @@ def test_a_cancellation_outside_the_first_agent_is_partial_and_at_once(
 ) -> None:
     """A transfer target is not nested in the first agent; a ``before_agent_callback``
     runs before ADK will report that agent's end. Neither is an error of the run."""
+    if build is _slow_before_agent:  # only ADK's abort event reaches the adapter here
+        pytest.importorskip("google.adk.events._abort_events")
     cancel = _Cancel()
     seen: list[str] = []
 
@@ -402,3 +431,126 @@ def test_a_failing_parallel_branch_is_a_failure_not_a_cancellation(tmp_path: Pat
     manifest, _ = _drive(tmp_path, agent, _consume)
 
     assert manifest["status"] == "failure"
+
+
+async def _until_timed_out(events: Any, cancel: _Cancel) -> None:
+    """Read until *cancel* fires a timeout the caller catches, in a task that then ends."""
+
+    async def _body() -> None:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(None) as deadline:
+                cancel.now = lambda: deadline.reschedule(0)
+                await _read_all(events)
+
+    await asyncio.create_task(_body())
+
+
+def test_a_timeout_in_the_agents_after_callback_is_not_a_success(tmp_path: Path) -> None:
+    cancel = _Cancel()
+
+    async def _after(callback_context: Any) -> None:
+        await cancel.hang()
+
+    agent = LlmAgent(
+        name="one", model=_AnsweringModel(model="fake"), after_agent_callback=_after
+    )
+
+    manifest, _ = _drive(tmp_path, agent, lambda events: _until_timed_out(events, cancel))
+
+    assert manifest["status"] == "partial"
+
+
+def test_a_timeout_in_an_earlier_plugins_after_run_is_not_a_success(tmp_path: Path) -> None:
+    """NovaFabric's ``after_run`` is never reached, and the task ends normally."""
+    cancel = _Cancel()
+    agent = LlmAgent(name="one", model=_AnsweringModel(model="fake"))
+
+    manifest, released = _drive(
+        tmp_path, agent, lambda events: _until_timed_out(events, cancel),
+        first=(_SlowAfterRun(cancel),),
+    )
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "no_final_response"
+    assert released == ["own:test"]
+
+
+def test_a_transfer_is_closed_at_once_when_the_abort_event_is_not_seen(tmp_path: Path) -> None:
+    cancel = _Cancel()
+
+    manifest, _ = _drive(
+        tmp_path, _transfer_to_a_slow_model(cancel),
+        lambda events: _until_timed_out(events, cancel), first=(_TakesEvents(),),
+    )
+
+    # closed by the transfer target unwinding; the task's end would say otherwise
+    assert manifest["metadata"]["partial_reason"] == "cancelled"
+
+
+def test_a_task_that_ends_right_after_break_does_not_say_success(tmp_path: Path) -> None:
+    """ADK has not closed the generator yet: this looks like a caught timeout."""
+    agent = LlmAgent(name="one", model=_AnsweringModel(model="fake"))
+
+    async def _consume(events: Any) -> None:
+        await asyncio.create_task(_break(events))
+
+    manifest, _ = _drive(tmp_path, agent, _consume)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "no_final_response"
+
+
+def test_closing_the_stream_before_the_task_ends_records_the_answer(tmp_path: Path) -> None:
+    agent = LlmAgent(name="one", model=_AnsweringModel(model="fake"))
+
+    async def _consume(events: Any) -> None:
+        async def _body() -> None:
+            async with aclosing(events()) as stream:
+                async for _ in stream:
+                    break
+
+        await asyncio.create_task(_body())
+
+    manifest, _ = _drive(tmp_path, agent, _consume)
+
+    assert manifest["status"] == "success"
+
+
+def test_break_before_an_after_agent_callback_has_run_is_partial(tmp_path: Path) -> None:
+    async def _after(callback_context: Any) -> None:
+        return None
+
+    agent = LlmAgent(
+        name="one", model=_AnsweringModel(model="fake"), after_agent_callback=_after
+    )
+
+    manifest, _ = _drive(tmp_path, agent, _aclose)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "abandoned"
+
+
+def test_the_sync_runners_caller_stopping_during_a_tool_is_abandoned(tmp_path: Path) -> None:
+    async def wait() -> str:
+        """Wait."""
+        await asyncio.sleep(60)
+        return "done"  # pragma: no cover
+
+    agent = LlmAgent(
+        name="one", model=_ToolCallingModel(model="fake", tool="wait"),
+        tools=[FunctionTool(wait)],
+    )
+
+    async def _consume(events: Any) -> None:
+        def _first_event_only() -> None:
+            stream = events.sync()
+            next(stream)
+            time.sleep(0.5)  # let the tool start
+            stream.close()
+
+        await asyncio.to_thread(_first_event_only)
+
+    manifest, _ = _drive(tmp_path, agent, _consume)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "abandoned"

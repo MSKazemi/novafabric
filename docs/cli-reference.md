@@ -17372,21 +17372,44 @@ runner = Runner(
 ```
 
 The adapter is a `NovaAdkPlugin` instance that follows ADK's run, agent and event callbacks. A run that
-raised, or reported an error event, is `failure`. A run that did not finish is `partial`:
+raised, or reported an error event, is `failure`. It is `success` only when ADK reports the end of the run to
+the adapter and nothing was left to run; anything else is `partial`:
 
 | What happened | `metadata.partial_reason` |
 |---|---|
-| Your task was cancelled (`task.cancel()`, `asyncio.timeout`, `wait_for`); the capsule is written before the cancellation reaches your code | `cancelled` |
-| You stopped reading `run_async` (`break`, an exception in the loop body, `aclose()`) before the run finished | `abandoned` |
-| Your task ended and ADK reported nothing | `no_final_response` |
+| Your task was cancelled (`task.cancel()`, `asyncio.timeout`, `wait_for`), or the run stopped with `abort_signal` | `cancelled` |
+| You stopped reading (`break`, an exception in the loop body, `aclose()`, or `close()` on `Runner.run`) before the run finished | `abandoned` |
+| Your task ended and ADK had not reported the run's end | `no_final_response` |
 
-Stopping at the final response of an `LlmAgent` that has only `LlmAgent` around it is `success`. In a
-`SequentialAgent`, `LoopAgent`, `ParallelAgent`, custom agent or `Workflow`, or at the answer of a `task`
-or `single_turn` sub-agent, more may have been due, so the run is `partial`: read the events to the end
-to record a `success`. A run stopped with `abort_signal` is `partial` with `cancelled`. Closing before the
-cancellation reaches your code relies on the abort event ADK writes (checked with `google-adk` 2.16); with
-an ADK that writes none, only a cancellation that unwinds the run's first agent is closed at once, and any
-other when your task ends. `capture_mode` is `sdk-decorator` and `command` is an `@google-adk:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
+**Stopping at the final answer** is `success` only for an `LlmAgent` that has only `LlmAgent` around it, none
+with an `after_agent_callback`, and only if ADK closes the generator before your task ends. A task that ends
+right after `break` looks the same to the adapter as one that caught a timeout, so it records `partial`
+(`no_final_response`). To record the answer, close the stream yourself:
+
+```python
+async with contextlib.aclosing(runner.run_async(...)) as events:
+    async for event in events:
+        if event.is_final_response():
+            break
+```
+
+In a `SequentialAgent`, `LoopAgent`, `ParallelAgent`, custom agent or `Workflow`, or at the answer of a `task`
+or `single_turn` sub-agent, more may have been due: read the events to the end to record a `success`.
+
+**When a cancelled run is closed.** Closing it writes the capsule and releases the capture hooks; until then
+later HTTP calls in the process are recorded in it.
+
+- With `google-adk` 2.14.1 to 2.17.1, before the cancellation reaches your code.
+- With 2.11.0 to 2.13.0, the same while an agent is running. A cancellation in the `before_agent_callback`
+  of the run's first agent or of a transfer target, in another plugin's `before_run_callback`, or in a
+  `Workflow` with no agent running closes the run when your task ends.
+- On all of these, a cancellation in another plugin's `after_run_callback` closes the run when your task ends,
+  as does one in an `after_agent_callback` before 2.14.1.
+
+Releases before 2.11.0 have not been checked. **Register `make_plugin()` ahead of plugins that answer
+callbacks** (ADK asks no plugin after one that returns a value): behind one, the adapter can miss events,
+errors and the end of a run. A plugin registered after it that fails in `after_run_callback` is not seen.
+`capture_mode` is `sdk-decorator` and `command` is an `@google-adk:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
 
 Top-level alias: `from novafabric.adapters import make_google_adk_plugin`
 
