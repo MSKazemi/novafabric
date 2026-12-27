@@ -8679,6 +8679,10 @@ destination — an already-present blob whose bytes match its name is skipped, s
 atomic completion marker: it lists every member's `capsule_id`, `content_hash`, and
 `size`, plus a `batch_digest` over the sorted member list, so a recipient can verify
 integrity **and completeness** offline. Source capsules are never modified.
+One packed member is in memory at a time, so memory does not grow with each capsule. Every
+member is checked, packed and hashed before anything is written, then packed again as it is
+written. A capsule that changes in between fails the export (exit 1): no manifest is written, blobs
+already written stay, and you can run it again (works today).
 If the destination already holds a manifest listing a member the new batch does not, it is first
 copied to `export-manifest.<sha256>.json` beside it, so the earlier batch still verifies. A `--dest`
 with a URL scheme other than `s3://` or `file:` is refused (exit 1). Both work today.

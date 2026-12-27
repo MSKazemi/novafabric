@@ -59,6 +59,10 @@ class DuplicateCapsuleIdError(CapsulePackError):
     """Two different capsules in one batch carry the same capsule id."""
 
 
+class CapsuleChangedError(CapsulePackError):
+    """A capsule no longer packs to the bytes the batch was checked with."""
+
+
 def capsule_identifier(capsule_dir: Path) -> str:
     """The capsule's id: ``run_id`` from ``capsule.yaml``, else the dir name."""
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError,

@@ -76,6 +76,8 @@ from novafabric.export_blob.models import (
 from novafabric.export_blob.packing import (
     NOT_COVERED_HEADER,
     SEAL_COVERAGE_HEADER,
+    CapsuleChangedError,
+    CapsulePackError,
     CapsulePackLinkError,
     DuplicateCapsuleIdError,
     capsule_identifier,
@@ -531,6 +533,47 @@ def _member_findings(content_hash: str, data: bytes) -> _MemberFindings:
     return found
 
 
+@dataclass(frozen=True)
+class _PackRecipe:
+    """What builds one member's bytes again, so a batch never holds them all."""
+
+    capsule_dir: Path
+    excluded: frozenset[str]
+    among: frozenset[str]
+    headers: dict[str, str]
+
+    def pack(self) -> bytes:
+        return pack_capsule(
+            self.capsule_dir, excluded=self.excluded, among=self.among, headers=self.headers
+        )
+
+
+def _blob_is_intact(dest: ExportDestination, content_hash: str) -> bool:
+    present = dest.get_blob(content_hash)
+    return present is not None and "sha256:" + compute_sha256(present) == content_hash
+
+
+def _write_member(
+    dest: ExportDestination, content_hash: str, recipe: _PackRecipe, *, worm: bool
+) -> None:
+    """Pack one member again and write it, if it still packs to *content_hash*.
+
+    Raises:
+        CapsuleChangedError: the capsule no longer packs to what was checked.
+    """
+    changed = (
+        f"capsule {recipe.capsule_dir.name} changed while the batch was being exported; "
+        "no manifest was written"
+    )
+    try:
+        data = recipe.pack()
+    except CapsulePackError as exc:
+        raise CapsuleChangedError(f"{changed} ({exc})") from exc
+    if "sha256:" + compute_sha256(data) != content_hash:
+        raise CapsuleChangedError(changed)
+    dest.put_blob(content_hash, data, worm=worm)
+
+
 def export_batch(
     selection: CapsuleSelection,
     dest: ExportDestination,
@@ -558,10 +601,15 @@ def export_batch(
     is set: exporting distributes the capsule bytes, so an incompletely-redacted
     capsule must not leave quietly. A member whose ``.seal`` fails verification
     refuses the batch (:class:`CapsuleSealInvalidError`), waived or not.
+
+    One member's bytes are in memory at a time. Every member is checked, packed
+    and hashed before anything is written, then packed again as it is written; a
+    capsule that changed in between raises :class:`CapsuleChangedError`, leaving
+    the blobs already written and no manifest.
     """
     members: list[ExportMember] = []
     seen: dict[str, tuple[str, Path]] = {}  # capsule_id -> first (content_hash, dir)
-    payloads: dict[str, bytes] = {}
+    recipes: dict[str, _PackRecipe] = {}  # content_hash -> how to build its bytes
     coverage: dict[str, dict[str, Any]] = {}  # content_hash -> seal coverage record
     trust: dict[str, dict[str, Any]] = {}  # content_hash -> trust flags
     from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
@@ -603,12 +651,13 @@ def export_batch(
         if record and record.get("note"):
             headers[SEAL_COVERAGE_HEADER] = str(record["note"])
         note_seal_limits(capsule_dir, outside, run=capsule_dir.resolve().name)
-        data = pack_capsule(
+        recipe = _PackRecipe(
             capsule_dir,
-            excluded={item.path for item in outside},
-            among=set(listed),
+            excluded=frozenset(item.path for item in outside),
+            among=frozenset(listed),
             headers=headers,
         )
+        data = recipe.pack()
         content_hash = "sha256:" + compute_sha256(data)
         capsule_id = capsule_identifier(capsule_dir)
         first_hash, first_dir = seen.setdefault(capsule_id, (content_hash, capsule_dir))
@@ -621,7 +670,8 @@ def export_batch(
         members.append(
             ExportMember(capsule_id=capsule_id, content_hash=content_hash, size=len(data))
         )
-        payloads[content_hash] = data
+        recipes[content_hash] = recipe
+        del data  # before the next member is packed
         if record is not None:
             coverage[content_hash] = {"content_hash": content_hash, **record}
         trust[content_hash] = {
@@ -632,7 +682,7 @@ def export_batch(
 
     written = skipped = 0
     unlocked: dict[str, str] = {}
-    for content_hash, data in sorted(payloads.items()):
+    for content_hash, recipe in sorted(recipes.items()):
         if dest.blob_exists(content_hash):
             if worm is not None:
                 skipped += 1
@@ -642,12 +692,11 @@ def export_batch(
                 continue
             # The name alone proves nothing: a truncated or altered blob skipped
             # here would be signed into a manifest that can never verify.
-            present = dest.get_blob(content_hash)
-            if present is not None and "sha256:" + compute_sha256(present) == content_hash:
+            if _blob_is_intact(dest, content_hash):
                 skipped += 1
                 continue
             log.warning("blob %s at the destination is damaged; writing it again", content_hash)
-        dest.put_blob(content_hash, data, worm=worm is not None)
+        _write_member(dest, content_hash, recipe, worm=worm is not None)
         written += 1
 
     batch_digest = compute_batch_digest(members)
