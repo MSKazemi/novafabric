@@ -34,7 +34,7 @@ def _shown(value: object) -> str:
 
 #: What the fast path reads itself.
 READ = [
-    "a: 1\nb: [1, 2.5, .nan, -.inf, 0x1F, 0o7, 017, 1_000, 190:20:30, +3]\n",
+    "a: 1\nb: [1, 2.5, .nan, -.inf, 0x1F, 0o7, 017, 1_000, +3]\nc: 190:20:30\n",
     "a: [yes, No, on, OFF, true, null, Null, ~, '']\nb:\nc: {}\nd: []\n",
     "when: 2026-07-24\nagain: 2026-07-24\nat: 2026-07-24T10:00:00Z\nt: 2026-07-24 10:00:00 +02:00\n",
     "command: [python, -V]\nenv: {A: '1', B: \"two words\"}\n",
@@ -42,7 +42,7 @@ READ = [
     "text: a long line\n  folded into one\n\n  and a second\nurl: http://host:80/a#b\n",
     "q: \"a \\\"quote\\\" and \\x41 \\u00e9 \\\n  joined\"\ns: 'it''s\n\n  two'\n",
     "a: 1\na: 2\n1: x\ntrue: y\n1.0: z\n'1': w\n",
-    "# a comment\na: 1  # another\n---\n",
+    "---\n# a comment\na: 1  # another\n",
     "[a, b]\n",
     "plain\n",
     "? a\n: b\n",
@@ -69,6 +69,8 @@ LEFT = [
     "? [a]\n: 1\n",
     "%YAML 1.1\n---\na: 1\n",
     "a: 1\n---\nb: 2\n",
+    "a: 1\n---\n",
+    "b: [190:20:30]\n",
     "a: 2026-13-45\n",
     "a: [1\n",
     "a: b: c\n",
@@ -138,6 +140,19 @@ def test_a_large_document_is_refused_as_before(tail: str) -> None:
 
     assert type(found.value) is type(expected.value)
     assert str(found.value) == str(expected.value)
+
+
+@needs_libyaml
+@pytest.mark.parametrize(
+    "form",
+    ["{}: 1\n", "'{}': 1\n", "- {}: 1\n", "{{{}: 1}}\n", "[{}: 1]\n", "a:\n  {}: 1\n"],
+)
+def test_the_longest_key_is_the_loaders(form: str) -> None:
+    for length in range(1015, 1035):  # an unquoted or quoted key may take 1024 characters
+        text = form.format("k" * length)
+        value = _bounded_yaml._load_large(text, BoundedSafeLoader)
+        if value is not _bounded_yaml._NOT_READ:
+            assert _shown(value) == _shown(_by_the_loader(text, BoundedSafeLoader)), length
 
 
 _PIECES = [
