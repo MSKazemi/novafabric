@@ -3191,7 +3191,7 @@ _CONTROL_BYTES = bytes([*range(1, 7), *range(0x0E, 0x1B), *range(0x1C, 0x20), 0x
 #: The words a name rule starts from, where a value can follow: not `max_tokens`. One
 #: pattern each, so that each search is for a literal. Looked for in lower-cased bytes.
 _NAME_WORD_RES = tuple(
-    re.compile(word + rb"""(?=[\\"'\]\s:=_\-\x07\x08\x1b])""")
+    re.compile(word + rb"""(?=[\\"'\]\s:=_\-\x07\x08\x1b\x91-\x94])""")
     for word in (
         rb"pass(?:word|wd|phrase)", rb"secret(?:[_\-]?key)?", rb"token",
         rb"api[_ \-]?key", rb"access[_ \-]?key",
@@ -3204,6 +3204,46 @@ _SPLITTING_BYTES_RE = re.compile(rb"\x1b\[[0-?]{0,64}[ -/]{0,8}[@-~]|[\x07\x08\x
 _STRAY_BYTES_RE = re.compile(r"([\udc80-\udcbf]+)")
 #: No shorter piece of text holds a name and a value.
 _SHORTEST_NAMED = 12
+#: cp1252's curly quotes, as ``surrogateescape`` reads them: quotes to a name rule. The text
+#: is read once as it is and once with these, so nothing is masked that was not before.
+_CP1252_QUOTES = str.maketrans({0xDC91: "'", 0xDC92: "'", 0xDC93: '"', 0xDC94: '"'})
+_ASCII_QUOTE_RE = re.compile(r"""["']""")
+_WRITTEN_QUOTE_RE = re.compile("[\"'\udc91-\udc94]")
+
+
+def _readings(text: str) -> tuple[str, ...]:
+    """*text*, and *text* with cp1252's quotes read as quotes where it has any."""
+    quoted = text.translate(_CP1252_QUOTES)
+    return (text,) if quoted == text else (text, quoted)
+
+
+def _with_quotes_of(masked: str, original: str) -> str:
+    """*masked* with each quote written as *original* wrote it: masking takes no quote."""
+    written = _WRITTEN_QUOTE_RE.findall(original)
+    if len(written) != len(_ASCII_QUOTE_RE.findall(masked)):
+        return masked
+    marks = iter(written)
+    return _ASCII_QUOTE_RE.sub(lambda _m: next(marks), masked)
+
+
+#: A byte-order mark that shows UTF-16 text, and the codec behind it.
+_UTF16_BOMS = {codecs.BOM_UTF16_LE: "utf-16-le", codecs.BOM_UTF16_BE: "utf-16-be"}
+
+
+def _utf16_text(data: bytes, ref: str) -> tuple[str, str] | None:
+    """``(codec, text)`` of a text file written as UTF-16 with a byte-order mark, else None.
+
+    As PowerShell's ``>`` writes. Read as bytes, no rule sees a value in it.
+    """
+    codec = _UTF16_BOMS.get(data[:2])
+    if codec is None or data.startswith(codecs.BOM_UTF32_LE):
+        return None
+    if not ref.lower().endswith(_TEXT_SUFFIXES):
+        return None
+    try:
+        return codec, data[2:].decode(codec)
+    except UnicodeDecodeError:
+        return None
 
 
 def _between_stray_bytes(text: str) -> Iterator[tuple[int, int]]:
@@ -3344,13 +3384,14 @@ def _protected_spans(
         found = list(_match_spans(text, start, stop, rules))
     else:
         found = []
-        for first, last in _between_stray_bytes(text[start:stop]):
-            if last - first >= _SHORTEST_NAMED:
-                piece = text[start + first : start + last]
-                found += (
-                    (start + first + a, start + first + b)
-                    for a, b in _match_spans(piece, 0, len(piece), rules)
-                )
+        for reading in _readings(text[start:stop]):
+            for first, last in _between_stray_bytes(reading):
+                if last - first >= _SHORTEST_NAMED:
+                    piece = reading[first:last]
+                    found += (
+                        (start + first + a, start + first + b)
+                        for a, b in _match_spans(piece, 0, len(piece), rules)
+                    )
     merged: list[tuple[int, int]] = []
     for first, last in sorted(found):
         tail = _MATCH_TAIL_RE.match(text, last)
@@ -4017,6 +4058,13 @@ class SecretScannerV0:
         findings = self._binary_findings(original, len(original), kind, ref, 0)
         hash_before = _sha256(original)
         if not findings:
+            wide = _utf16_text(original, ref)
+            if wide is not None:
+                masked_wide = self._mask_utf16(
+                    ref, kind, original, wide, stat.S_IMODE(st.st_mode), hash_before
+                )
+                if masked_wide is not None:
+                    return masked_wide
             data = io.BytesIO(original)
             if _holds_named_text(data, ref):
                 masked = self._mask_named_in_text(
@@ -4053,6 +4101,26 @@ class SecretScannerV0:
             ),
             findings,
             len(original),
+        )
+
+    def _mask_utf16(
+        self, ref: str, kind: str, original: bytes, wide: tuple[str, str],
+        file_mode: int, hash_before: str,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
+        """Mask UTF-16 text as any text, written back as it was; None when nothing matches."""
+        codec, text = wide
+        findings = self._span_findings(text, _RULES, kind, ref, 0)
+        if not findings:
+            return None
+        redacted = original[:2] + self._redact_text(text).encode(codec, errors="replace")
+        self._replace(ref, redacted, file_mode)
+        return (
+            self._target(
+                kind, ref, bytes_scanned=len(original), findings=findings,
+                hash_before=hash_before, hash_after=_sha256(redacted),
+            ),
+            findings,
+            max(0, len(original) - len(redacted)),
         )
 
     def _scan_large_artifact(
@@ -4142,38 +4210,53 @@ class SecretScannerV0:
         offset = 0
         for segment in segments():
             # Each rule sees only what lies between the stray bytes.
-            for start, end in _between_stray_bytes(segment):
-                checkpoint()
-                if end - start >= _SHORTEST_NAMED:
-                    piece = segment[start:end]
-                    matches = _matches(piece, _NAME_RULES)
-                    if any(m[2] is _SCAN_LIMIT_RULE for m in matches):
-                        return None
-                    findings += self._match_findings(
-                        piece, matches, kind, ref, offset + start, None
-                    )
+            first_of_segment = len(findings)
+            for reading in _readings(segment):
+                seen = {f["byte_offset"] for f in findings[first_of_segment:]}
+                for start, end in _between_stray_bytes(reading):
+                    checkpoint()
+                    if end - start >= _SHORTEST_NAMED:
+                        piece = reading[start:end]
+                        matches = _matches(piece, _NAME_RULES)
+                        if any(m[2] is _SCAN_LIMIT_RULE for m in matches):
+                            return None
+                        findings += (
+                            f
+                            for f in self._match_findings(
+                                piece, matches, kind, ref, offset + start, None
+                            )
+                            if f["byte_offset"] not in seen
+                        )
             offset += len(segment)
         if not findings:
             return None
         after = hashlib.sha256()
         written = 0
 
+        def mask_pieces(segment: str) -> str:
+            parts: list[str] = []
+            done = 0
+            for start, end in _between_stray_bytes(segment):
+                checkpoint()
+                if end - start < _SHORTEST_NAMED:
+                    continue
+                piece = segment[start:end]
+                masked = _redact(piece, _NAME_RULES, self._strategy_for)
+                if masked != piece:
+                    parts += (segment[done:start], masked)
+                    done = end
+            parts.append(segment[done:])
+            return "".join(parts)
+
         def redacted() -> Iterator[bytes]:
             nonlocal written
             for segment in segments():
-                parts: list[str] = []
-                done = 0
-                for start, end in _between_stray_bytes(segment):
-                    checkpoint()
-                    if end - start < _SHORTEST_NAMED:
-                        continue
-                    piece = segment[start:end]
-                    masked = _redact(piece, _NAME_RULES, self._strategy_for)
-                    if masked != piece:
-                        parts += (segment[done:start], masked)
-                        done = end
-                parts.append(segment[done:])
-                text = "".join(parts)
+                text = mask_pieces(segment)
+                quoted = text.translate(_CP1252_QUOTES)
+                if quoted != text:
+                    masked = mask_pieces(quoted)
+                    if masked != quoted:
+                        text = _with_quotes_of(masked, text)
                 if whole:  # quotes a JSON or YAML value that the marker would retype
                     text = keep_structure(ref, segment, text)
                 chunk = text.encode("utf-8", errors="surrogateescape")

@@ -2648,6 +2648,9 @@ Failure semantics (the contract your masker lives under):
   a file with a NUL byte or a byte that is not UTF-8 (for a file over the limit, one
   in its first 8 MiB). The built-in scanner still covers them, streaming a large file
   in 8 MiB windows that overlap by 64 KiB; a binary that carries a secret is dropped.
+  In a log or text file, cp1252 curly quotes are read as quotes, and UTF-16 text that starts
+  with a byte-order mark is masked in its own encoding *(works today)*. Not covered: UTF-16
+  without a byte-order mark, or a UTF-16 file over 64 MiB.
   A window of text ends where it splits no match. Residual: a single match
   longer than 64 KiB, or a cut forced because 32 MiB of text offers no such place (no
   whitespace, or whitespace only inside matches), may differ at that one point.

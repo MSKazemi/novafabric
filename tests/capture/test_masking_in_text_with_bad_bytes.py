@@ -68,6 +68,38 @@ def test_a_document_with_a_bad_byte_is_masked(tmp_path: Path, name: str) -> None
     assert b"caf\xe9" in after
 
 
+@pytest.mark.parametrize(
+    ("opening", "closing"), [(b"\x93", b"\x94"), (b"\x91", b"\x92")]
+)
+@pytest.mark.parametrize("name", [b"password = ", b"password: "])
+def test_a_value_in_cp1252_curly_quotes_is_masked_and_the_quotes_stay(
+    tmp_path: Path, name: bytes, opening: bytes, closing: bytes
+) -> None:
+    data = b"caf\xe9 \"a\"\n" + name + opening + _VALUE.encode() + closing + b"\n"
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", data)
+    assert after == data.replace(_VALUE.encode(), b"[REDACTED:named-secret-value]")
+    assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("bom", "codec"), [(b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")]
+)
+def test_utf16_text_with_a_byte_order_mark_is_masked_in_its_encoding(
+    tmp_path: Path, bom: bytes, codec: str
+) -> None:
+    data = bom + _LINE.decode().encode(codec)
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", data)
+    assert after == bom + _MASKED.decode().encode(codec)
+    assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]
+
+
+def test_utf16_text_with_nothing_to_mask_stays_byte_for_byte(tmp_path: Path) -> None:
+    data = b"\xff\xfe" + "nothing here\n".encode("utf-16-le")
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", data)
+    assert after == data
+    assert proof["findings"] == []
+
+
 def test_a_value_with_a_bad_byte_is_masked_whole(tmp_path: Path) -> None:
     after, proof = _scan(tmp_path, "outputs/stdout.txt", b"DB_PASSWORD=p\xe4ss" + _LINE[12:])
     assert after == _MASKED
