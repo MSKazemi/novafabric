@@ -55,7 +55,9 @@ fi
 # check first: a capture problem must not cost you the job. Writing a directory is
 # the check, because an existing one can still be read-only or on a stale mount.
 if mkdir -p "${CAPSULE_DIR}" && write_test="$(mktemp -d "${CAPSULE_DIR}/.write-test.XXXXXX")"; then
-    rmdir "${write_test}"
+    # Neither the clean-up nor the warning below may stop the job under `set -e`:
+    # some storage allows create but not delete, and stderr can be on a full disk.
+    rmdir "${write_test}" || true
     nova capture \
         --output-dir "${CAPSULE_DIR}" \
         --environment production \
@@ -63,6 +65,6 @@ if mkdir -p "${CAPSULE_DIR}" && write_test="$(mktemp -d "${CAPSULE_DIR}/.write-t
         python3 "${SCRIPT_DIR}/payload.py"
     echo "job.sbatch: capsules are under ${CAPSULE_DIR}"
 else
-    echo "job.sbatch: capture is off, cannot write under ${CAPSULE_DIR}; no capsule" >&2
+    echo "job.sbatch: capture is off, cannot write under ${CAPSULE_DIR}; no capsule" >&2 || true
     exec python3 "${SCRIPT_DIR}/payload.py"
 fi
