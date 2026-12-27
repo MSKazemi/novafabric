@@ -310,9 +310,12 @@ nova storage validate
 ```
 
 **Rollback:** nothing to undo. No command in this phase moves or deletes local
-capsules, and there is no switch that makes capture or `nova server` store
-capsules in the object store: the server keeps capsule content on the
-filesystem. `NOVA_OCS_BACKEND` only sets the default `--backend` of
+capsules, and nothing here makes capture or `nova server` store capsules in the
+object store: the server keeps capsule content on the filesystem by default. Its
+opt-in [S3 capsule store](server-deployment.md#s3-capsule-store-experimental)
+(experimental, one organization only) is configured separately, does not use the
+Object Capsule Store and migrates no existing capsules.
+`NOVA_OCS_BACKEND` only sets the default `--backend` of
 `nova backup`, `nova restore` and `nova rebuild-metadata-db`, which read the
 bucket named by `NOVA_S3_BUCKET`.
 

@@ -197,7 +197,7 @@ variable "labels" {
 }
 
 variable "object_storage_endpoint_url" {
-  description = "EXPERIMENTAL, optional. https URL of an EXISTING S3-compatible object-storage endpoint you operate (for example a SeaweedFS or other S3-compatible service). null (default) changes nothing. When set it is only written, as a commented placeholder, into the rendered server.env.example for you to copy: no NovaFabric server release reads it yet (server capsule storage is the filesystem; see #236), and this module never provisions a bucket or accepts credentials. The URL must not embed credentials."
+  description = "EXPERIMENTAL, optional. https URL of an EXISTING S3-compatible object-storage endpoint you operate (for example a SeaweedFS or other S3-compatible service). null (default) changes nothing. When set it is only written, as a commented placeholder, into the rendered server.env.example for reference, under a name the server does not read: this module does not configure the server's experimental S3 capsule store (the filesystem is the default), and it never provisions a bucket or accepts credentials. The URL must not embed credentials."
   type        = string
   default     = null
 

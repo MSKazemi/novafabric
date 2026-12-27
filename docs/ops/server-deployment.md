@@ -1138,7 +1138,8 @@ hold secrets.
 The server can keep accepted capsules in an S3-compatible bucket you operate.
 The bucket must exist, and the service must honour conditional create
 (`If-None-Match: *`): the server checks this at start-up and refuses to start
-otherwise. `boto3` comes with the `worm-s3` or `scale` extra.
+otherwise. `boto3` comes with the `worm-s3` or `scale` extra; neither the
+`server` extra nor the release image includes it.
 
 ```yaml
 capsule_store:

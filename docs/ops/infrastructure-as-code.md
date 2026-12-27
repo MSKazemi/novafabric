@@ -17,7 +17,7 @@ Terraform, which this project does not test or document further.
 | AWS EC2 example `deploy/iac/examples/aws-ec2` | **experimental**, a first slice of #239: `init -backend=false`, `validate` and tests against a mock provider in CI only; never applied, and not deployed by any workflow |
 | GCP Compute Engine example `deploy/iac/examples/gcp-compute` | **experimental**, a first slice of #241: `init -backend=false`, `validate` and tests against a mock provider in CI only; never applied, and not deployed by any workflow |
 | Azure | **future design** (#240): no module, example or workflow |
-| Existing object-storage endpoint for capsules | **future design**: waits on the server storage boundary (#236, #237) |
+| Existing object-storage endpoint for capsules | **future design** as module wiring: the input only writes a commented placeholder. The server's own [S3 capsule store](server-deployment.md#s3-capsule-store-experimental) is **experimental** and you configure it by hand |
 | Kubernetes | use the [Helm chart](../../deploy/helm/novafabric/README.md) instead (see [Server Deployment](server-deployment.md)) |
 
 The server itself is **experimental and single-tenant** whatever installs it.
@@ -68,8 +68,16 @@ LTS (Python 3.12, the minimum NovaFabric supports). cloud-init reads it on the
 - **Optional existing object-storage endpoint (experimental).**
   `object_storage_endpoint_url` (default `null`) records the https URL of an
   S3-compatible service you run. It appears only as a commented placeholder in
-  `server.env.example`. No server release reads it (**planned**, #236/#237), the
-  module provisions no bucket, and it accepts no credentials.
+  `server.env.example`, under a name the server does not read; the module
+  provisions no bucket and accepts no credentials. The server does have an
+  opt-in [S3 capsule store](server-deployment.md#s3-capsule-store-experimental) (**experimental**, one
+  organization only; filesystem is the default). To try it on a host, add
+  `novafabric[worm-s3]` to the virtualenv (the module installs only
+  `novafabric[server]`, which has no `boto3`), give the service AWS
+  credentials, and set `NOVAFABRIC_SERVER_CAPSULE_STORE_BACKEND=s3`,
+  `NOVAFABRIC_SERVER_CAPSULE_STORE_BUCKET` and, for a service other than AWS,
+  `NOVAFABRIC_SERVER_CAPSULE_STORE_ENDPOINT_URL` in the env file. This project
+  has not tested these steps with the module.
 - **Evidence is on its own disk.** In both examples the capsules, the
   registry and the server token live on a dedicated data volume, not on the
   boot disk, so replacing the instance never takes them with it.
@@ -367,7 +375,7 @@ labels on this page stay as they are.
   [Compose bundle steps for GCP](#compose-release-bundle-on-the-compute-engine-vm-experimental-not-tested)
   are manual, and so is running the [AWS bootstrap script](aws-ec2.md#compose-release-bundle-on-the-instance).
 - No secret-store fetch on the host: you write the env file.
-- No object-storage input, managed database, DNS, certificate or load balancer;
+- No object-storage wiring, managed database, DNS, certificate or load balancer;
   see [staged cloud extensions](#staged-cloud-extensions-not-tested) for what
   exists and what is verified.
 - No Azure example: Azure (#240) is future design.
@@ -391,10 +399,10 @@ deployment; the library's own label, where it has one, is in the column before.
 | Managed Kubernetes | EKS | GKE | The generic [Helm chart](../../deploy/helm/novafabric/README.md). CI installs, upgrades and rolls it back on Kind (Kubernetes 1.37) only. Its hooks are generic: `serviceAccount.annotations` (where an IRSA or Workload Identity binding would go; nothing in the chart uses a cloud identity), `storageClass`, `ingress.className` and `service.type`. For GKE there is an optional [values overlay](../../deploy/helm/novafabric/README.md#google-kubernetes-engine-values-experimental-not-run-on-gke) | **experimental**: the GKE overlay is checked by rendering only and has not run on GKE; EKS has no example (epic #228) |
 | Managed PostgreSQL | RDS | Cloud SQL | Server mode takes any PostgreSQL through the chart's `externalDatabase.*` values or `NOVAFABRIC_POSTGRES_DSN`. The examples take `backend = "postgres"` and `postgres_dsn_secret_ref`, but the host does not fetch that secret: you write the env file. CI tests PostgreSQL 16 in containers only. TLS to the database (`sslmode`) is not documented, and there is no IAM database authentication. The server is **experimental** whatever database it uses | **future design**: no managed instance has been used |
 | Key management | AWS KMS | Cloud KMS | NovaSeal signing backends (`AwsKmsSigningBackend`, `GcpKmsSigningBackend`; install `novafabric[seal-aws]` or `novafabric[seal-gcp]`) and key-wrapping backends for encryption at rest (`AwsKmsWrappingBackend`, `GcpKmsWrappingBackend`), both **experimental** in the [ROADMAP](../../ROADMAP.md) (the interfaces they implement have their own [stability labels](../novaseal-stability.md)). Tested with moto and in-memory fakes; no CI run reaches a live KMS ([encryption at rest](encryption-at-rest.md)) | **future design** as part of a deployment: neither example nor the chart configures a KMS key, and the examples name no key for their disks ([deployment matrix](deployment-matrix.md#data-residency-and-identity-ownership)) |
-| Object storage | S3 | GCS | Write-once (WORM) adapters, **experimental** ([glossary](../glossary.md)); install `novafabric[worm-s3]` or `novafabric[worm-gcs]`. `nova backup`, `nova restore` and `nova rebuild-metadata-db` use the S3 family when `--backend` or `NOVA_OCS_BACKEND` selects it and `NOVA_S3_BUCKET` names the bucket (GCS and Azure: from Python only, no setting names their bucket or container yet); `nova storage validate` checks an S3 bucket's Object Lock (`--endpoint`, `--bucket`). Tested with mocks, and nightly against a SeaweedFS S3-compatible endpoint; never against AWS S3 or GCS in CI | **future design**: the server stores capsule content on the filesystem only; an object store behind the server waits on the storage boundary (#236, #237) |
+| Object storage | S3 | GCS | Write-once (WORM) adapters, **experimental** ([glossary](../glossary.md)); install `novafabric[worm-s3]` or `novafabric[worm-gcs]`. `nova backup`, `nova restore` and `nova rebuild-metadata-db` use the S3 family when `--backend` or `NOVA_OCS_BACKEND` selects it and `NOVA_S3_BUCKET` names the bucket (GCS and Azure: from Python only, no setting names their bucket or container yet); `nova storage validate` checks an S3 bucket's Object Lock (`--endpoint`, `--bucket`). Tested with mocks, and nightly against a SeaweedFS S3-compatible endpoint; never against AWS S3 or GCS in CI. Separately, `nova server` has an opt-in [S3 capsule store](server-deployment.md#s3-capsule-store-experimental) (experimental; `novafabric[worm-s3]` or `novafabric[scale]`; the filesystem is the default). It covers upload, get, list, evidence export and seal verification, for one organization and sealed capsules only; delete, score submission, replay, registration suggestions and usage reports answer `501`. It is tested with an in-process stand-in and a SeaweedFS container, never against AWS S3. There is no GCS server store, and the S3 store has not been run against GCS | **future design**: neither example nor the chart creates a bucket or configures the server to use one, and neither the `[server]` extra nor the release image includes `boto3`. The server's S3 capsule store is in the column before |
 
-**No Cloud Run or other serverless path.** The server keeps capsules on a
-filesystem and, by default, its registry in SQLite, which needs file locking.
+**No Cloud Run or other serverless path.** By default the server keeps capsules
+on a filesystem and its registry in SQLite, which needs file locking.
 Cloud Run's persistent file option is an NFS mount, and "Cloud Run does not
 support NFS locking"
 ([Cloud Run: NFS volume mounts](https://cloud.google.com/run/docs/configuring/services/nfs-volume-mounts#limitations),

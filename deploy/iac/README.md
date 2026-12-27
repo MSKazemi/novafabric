@@ -62,9 +62,8 @@ instance, firewall and disk:
 - **Optional existing object-storage endpoint (experimental).**
   `object_storage_endpoint_url` (default `null`, no change in behaviour) takes the
   https URL of an S3-compatible service you already run. It is only written as a
-  commented placeholder into the rendered `server.env.example`; no NovaFabric
-  server release reads it yet (server capsule storage is the filesystem, **planned**
-  behind #236/#237), the module provisions no bucket, and it accepts no
+  commented placeholder into the rendered `server.env.example`, under a name
+  the server does not read; the module provisions no bucket, and it accepts no
   credentials or URL with embedded credentials.
 - An **exact release** is required (`novafabric_version = "X.Y.Z"`), and pip
   runs with `--disable-pip-version-check`, so no update check is made from the
@@ -96,8 +95,13 @@ instance, firewall and disk:
 - `postgres`: an **existing** PostgreSQL service you operate. Nothing here
   provisions a database. `workers > 1` requires it.
 
-An existing object-storage endpoint for capsules is **not** an input yet: the
-server-side storage boundary is still being decided (#236, #237).
+The module does **not** configure the server to keep capsules in object
+storage (**future design**); the default is the filesystem. The server has an
+opt-in [S3 capsule store](../../docs/ops/server-deployment.md#s3-capsule-store-experimental)
+(**experimental**, one organization only) that you configure by hand; see
+[what a host gets](../../docs/ops/infrastructure-as-code.md#secure-defaults).
+Its contract is still a draft
+([RFC-0003](../../docs/rfcs/RFC-0003-server-storage-236.md)).
 
 ## Validate offline
 

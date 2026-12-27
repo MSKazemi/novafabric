@@ -4,8 +4,8 @@
 AWS or Google Cloud. Several have code in this repository (NovaSeal's cloud KMS backends, the S3
 and GCS WORM adapters), none is wired into a deployment path or verified against a live service.
 These tests keep each row honest: one maturity label for the deployment extension, install
-extras that exist, and an object-storage row that agrees with the server's filesystem-only
-capsule storage.
+extras that exist, and an object-storage row that agrees with the server's capsule storage:
+filesystem by default, with an opt-in experimental S3 store.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import tomllib
 from pathlib import Path
 
 import pytest
+
+from novafabric.server.config import CapsuleStoreConfig
 
 REPO = Path(__file__).resolve().parents[2]
 PAGE = REPO / "docs" / "ops" / "infrastructure-as-code.md"
@@ -64,12 +66,13 @@ def test_every_install_extra_named_exists() -> None:
     assert named <= extras, named - extras
 
 
-def test_the_object_storage_row_agrees_that_server_capsules_are_files() -> None:
+def test_the_object_storage_row_agrees_with_the_server_capsule_store() -> None:
     dashboard = (REPO / "docs" / "dashboard.md").read_text(encoding="utf-8")
     assert "always filesystem" in dashboard
-    deployment = _cells("Object storage")[4]
-    assert "on the filesystem only" in deployment
-    assert "#236" in deployment and "#237" in deployment
+    assert CapsuleStoreConfig().backend == "filesystem"
+    exists = _cells("Object storage")[3]
+    assert "S3 capsule store" in exists and "filesystem is the default" in exists
+    assert "one organization" in exists
 
 
 def test_the_commands_said_to_use_nova_ocs_backend_are_the_ones_that_do() -> None:
