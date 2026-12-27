@@ -703,6 +703,17 @@ class ObjectCapsuleStore:
         once it reaches ``max_wal_attempts``).
         """
         try:
+            # A requeued or once-signed row may be listed already: the capsule was
+            # stored again, or an earlier attempt committed it and could not say so.
+            listed = (entry.requeued or entry.signed_leaf) and self._chain.has_put(
+                entry.tenant, entry.run_id, entry.capsule_uri
+            )
+            # The object was uploaded by an earlier call, so its lock is asked for
+            # before it is downloaded: an unlocked capsule is not fetched each pass.
+            # A missing one is left to the download, which counts against the row.
+            asked = not listed and self._adapter.object_exists(entry.capsule_uri)
+            if asked:
+                self._require_confirmed_lock(entry.capsule_uri)
             # The row may be old: committing over a lost or damaged object would
             # list a capsule that no read can return. Checked before signing so
             # nothing enters the Merkle log for it.
@@ -713,15 +724,11 @@ class ObjectCapsuleStore:
             sibling_exists = self._adapter.object_exists(novaseal_key)
             if sibling_exists:
                 self._check_existing_sibling(novaseal_key, entry.capsule_sha256)
-            # A requeued or once-signed row may be listed already: the capsule was
-            # stored again, or an earlier attempt committed it and could not say so.
-            if (entry.requeued or entry.signed_leaf) and self._chain.has_put(
-                entry.tenant, entry.run_id, entry.capsule_uri
-            ):
+            if listed:
                 self._wal.mark_drained(row_id)
                 return "drained"
-            # The object was uploaded by an earlier call. Asked before signing.
-            self._require_confirmed_lock(entry.capsule_uri)
+            if not asked:  # still before signing
+                self._require_confirmed_lock(entry.capsule_uri)
             if sibling_exists:
                 self._require_confirmed_lock(novaseal_key)
             leaf = self._leaf_for(row_id, entry)

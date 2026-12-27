@@ -447,3 +447,18 @@ def test_wrapping_adapters_pass_the_question_on(unlocked: tuple[str, ...]) -> No
 
     for wrapper in wrappers:
         assert wrapper.confirm_lock(_KEY, _DAYS) is (not unlocked)
+
+
+def test_a_drain_does_not_download_an_unlocked_capsule(
+    mem_wal: LocalWal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = _Locking()
+    _store(adapter, NovaSealDisabledClient(), mem_wal).put_capsule("acme", "run-1", _CONTENT)
+    adapter.unlocked.add(_KEY)
+    read: list[str] = []
+    real = adapter.get_object
+    monkeypatch.setattr(adapter, "get_object", lambda key: read.append(key) or real(key))
+
+    assert _store(adapter, _Signer(), mem_wal).drain_wal() == 0
+
+    assert read == []
