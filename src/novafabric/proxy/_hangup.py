@@ -1,11 +1,13 @@
-"""Ending the upstream request of a client that hung up.
+"""Ending the upstream request of a client that hung up during a streamed reply.
 
 A thread that waits for a silent upstream does not look at its client, so an
 abandoned call held its thread and both connections until the upstream read limit
 passed.
 
-The upstream request is never ended before it has been sent: a client's message
-reaches the upstream whether or not the client waits for the answer.
+A request is ended only once the upstream's response headers have arrived. Before
+that the upstream may not have read it, and a server that sees the connection
+close first drops it (ASGI servers do); no wait is long enough to rule that out.
+So a call still waiting for headers is held. Linux only.
 """
 from __future__ import annotations
 
@@ -23,48 +25,28 @@ _log = logging.getLogger(__name__)
 
 #: How long one look at the watched connections lasts.
 _POLL_SECONDS = 0.25
-#: How long after its request was sent a call is left alone. A server that has not
-#: read the body yet when the connection closes drops the request (ASGI servers do).
-_SENT_GRACE_SECONDS = 1.0
 #: ``poll`` reports this when the peer closes, whatever it sent before. Linux, the
 #: supported platform; nothing is watched elsewhere.
 _PEER_CLOSED = getattr(select, "POLLRDHUP", 0x2000)
 
 
 class UpstreamAbort:
-    """Ends one upstream request from another thread, by shutting down its socket.
-
-    Give :meth:`trace` to httpx as the ``trace`` extension: it is the only way to
-    reach the socket before the response headers have arrived, and to know that the
-    request has been sent. Call the object only once :meth:`ready` is true.
-    """
+    """Ends one upstream request from another thread, by shutting down its socket."""
 
     def __init__(self) -> None:
         self.aborted = False
-        self._sock: socket.socket | None = None
-        self._ready_at: float | None = None
-
-    def trace(self, event: str, info: dict[str, Any]) -> None:
-        if event.endswith((".connect_tcp.complete", ".start_tls.complete")):
-            self._sock = info["return_value"].get_extra_info("socket")
-        elif event.endswith(".receive_response_headers.started"):
-            # Also after a write the upstream cut short. A tunnel's CONNECT is not
-            # the client's request.
-            if info["request"].method != b"CONNECT":
-                self._ready_at = time.monotonic() + _SENT_GRACE_SECONDS
-
-    def ready(self) -> bool:
-        """True once the request has been sent and the upstream had time to read it."""
-        return self._ready_at is not None and time.monotonic() >= self._ready_at
+        #: The ``httpx.Response`` under way, set by :meth:`HangupWatch.watching`.
+        self.response: Any = None
 
     def __call__(self) -> None:
         self.aborted = True
-        if self._sock is None:
+        stream = self.response.extensions.get("network_stream")
+        if stream is None:
             return
         try:
             # The plain socket call: SSLSocket.shutdown drops the TLS state that
             # the reading thread is using.
-            socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+            socket.socket.shutdown(stream.get_extra_info("socket"), socket.SHUT_RDWR)
         except OSError:
             pass  # closed already: there is nothing left to end
 
@@ -82,11 +64,15 @@ class HangupWatch:
         self._thread: threading.Thread | None = None
 
     @contextmanager
-    def watching(self, sock: socket.socket | None, abort: UpstreamAbort) -> Iterator[None]:
-        """Call *abort* if the peer of *sock* has closed while the block runs."""
+    def watching(
+        self, sock: socket.socket | None, abort: UpstreamAbort, response: Any,
+    ) -> Iterator[None]:
+        """End *response* with *abort* if the peer of *sock* closes while the block
+        runs, or closed before it."""
         if sock is None or sys.platform != "linux":
             yield
             return
+        abort.response = response
         with self._lock:
             self._watched[sock] = abort
             if self._thread is None:
@@ -122,13 +108,13 @@ class HangupWatch:
             if not self._watched:
                 self._thread = None
                 return False
-            ready = {s.fileno(): s for s, abort in self._watched.items() if abort.ready()}
-            for fd in ready:
+            watched = {sock.fileno(): sock for sock in self._watched}
+            for fd in watched:
                 poller.register(fd, _PEER_CLOSED)
         for fd, _events in poller.poll(_POLL_SECONDS * 1000):
             with self._lock:
                 # None: its request is over, and the socket may be closed.
-                abort = self._watched.pop(ready[fd], None)
+                abort = self._watched.pop(watched[fd], None)
                 if abort is not None:
                     abort()
         return True

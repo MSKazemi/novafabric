@@ -1,6 +1,7 @@
 """``nova mcp-proxy`` (HTTP): how the upstream is reached."""
 from __future__ import annotations
 
+import asyncio
 import json
 import select
 import socket
@@ -36,6 +37,8 @@ class _Upstream(ThreadingHTTPServer):
     #: proxy closes the connection.
     hold = False
     stream = False
+    #: How long a stream stays silent after its headers before it answers.
+    late_event_s = 0.0
 
     def __init__(self) -> None:
         self.paths: list[str] = []
@@ -66,6 +69,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.asked.set()
             if select.select([self.connection], [], [], 20)[0]:
                 self.server.closed.set()
+            return
+        if self.server.late_event_s:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            time.sleep(self.server.late_event_s)
+            self.wfile.write(b"data: " + REPLY + b"\n\n")
             return
         time.sleep(self.server.silent_s)
         try:
@@ -178,11 +188,10 @@ def _record(tmp_path: Path) -> dict[str, Any]:
     return record
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_a_client_that_hangs_up_ends_the_upstream_request(
-    tmp_path: Path, upstream: _Upstream, listening: int, stream: bool,
+def test_a_client_that_hangs_up_ends_a_silent_stream(
+    tmp_path: Path, upstream: _Upstream, listening: int,
 ) -> None:
-    upstream.hold, upstream.stream = True, stream
+    upstream.hold, upstream.stream = True, True
     client = _ask(listening)
     assert upstream.asked.wait(timeout=10)
     client.close()
@@ -192,21 +201,75 @@ def test_a_client_that_hangs_up_ends_the_upstream_request(
     assert record["error"]["type"] == "ClientDisconnected"
 
 
+def test_a_call_without_response_headers_is_held(
+    upstream: _Upstream, listening: int,
+) -> None:
+    upstream.hold = True
+    client = _ask(listening)
+    assert upstream.asked.wait(timeout=10)
+    client.close()
+    assert not upstream.closed.wait(timeout=1.5), "ended before its headers arrived"
+
+
+@pytest.mark.parametrize("http", ["h11", "httptools"])
+def test_a_slow_to_read_upstream_gets_the_message_of_a_client_that_left(
+    tmp_path: Path, http: str,
+) -> None:
+    uvicorn = pytest.importorskip("uvicorn")
+    pytest.importorskip(http)
+    seen: list[str] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            return
+        await asyncio.sleep(2.0)  # a token check, say, before the body is read
+        seen.append((await receive())["type"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": REPLY})
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=port, http=http, lifespan="off", log_level="critical",
+    ))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    proxy = _proxy(tmp_path, f"http://127.0.0.1:{port}/mcp")
+    proxy_thread = threading.Thread(target=proxy.run, daemon=True)
+    proxy_thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while proxy._server is None or not server.started:
+            assert time.monotonic() < deadline, "not started"
+            time.sleep(0.01)
+        _ask(int(proxy._server.server_address[1])).close()
+        while not seen and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert seen == ["http.request"]
+    finally:
+        server.should_exit = True
+        if proxy._server is not None:
+            proxy._server.shutdown()
+        thread.join(timeout=5)
+        proxy_thread.join(timeout=5)
+
+
 @pytest.mark.parametrize("pipelined", [b"", b"\r\n"])
 def test_a_waiting_client_is_not_cut(
     tmp_path: Path, upstream: _Upstream, listening: int, pipelined: bytes,
 ) -> None:
-    upstream.silent_s = 2.0  # past the grace after sending: the watch is looking
+    upstream.late_event_s = 1.0  # several looks of the watch
     with _ask(listening) as client:
         client.sendall(pipelined)
-        assert _read_to(client, REPLY).startswith(b"HTTP/1.0 200")
+        assert _read_to(client, REPLY).split(b" ")[1] == b"200"
     assert _record(tmp_path)["status"] == "success"
 
 
 def test_bytes_after_the_request_do_not_hide_a_hang_up(
     tmp_path: Path, upstream: _Upstream, listening: int,
 ) -> None:
-    upstream.hold = True
+    upstream.hold, upstream.stream = True, True
     client = _ask(listening)
     client.sendall(b"\r\n")
     assert upstream.asked.wait(timeout=10)
@@ -245,7 +308,7 @@ def test_a_message_that_expects_no_reply_keeps_the_short_read_limit(tmp_path: Pa
 def test_the_watch_outlives_an_error(
     upstream: _Upstream, listening: int,
 ) -> None:
-    upstream.hold = True
+    upstream.hold, upstream.stream = True, True
     real, failed = select.poll, []
 
     def _once() -> Any:

@@ -1210,11 +1210,14 @@ response) or `HttpError` (an HTTP error status with no JSON-RPC body). The limit
 an idle limit per read, not a limit on the call, and defaults to one hour: a tool
 can work silently for that long. Writing to the upstream or to the client gives up
 after at most 60 s, and so does reading the answer to a message that expects no reply
-(a notification). A client that closes its connection while it is owed a reply ends
-the upstream request, however silent the upstream is, and a `tools/call` without its
-response is recorded as `ClientDisconnected`. The message is always sent upstream
-first, and the request is left open for 1 s after that, so the end comes within about
-2 s. A client that closes only its sending side looks the same and is cut too. Only POST is proxied: a GET (a server-initiated stream) or
+(a notification). On Linux, a client that closes its connection (or only its sending
+side) during an SSE reply ends the upstream request, however silent the stream is, and
+a `tools/call` without its response is recorded as `ClientDisconnected`. Nothing is
+ended before the upstream's response headers arrive, so a silent non-streaming call is
+still held, with its thread and connections, until the upstream answers, the limit
+passes or the proxy is stopped; a JSON reply is not cut either. An upstream that sends
+the headers of a stream before it has read the request can lose the message of a
+client that has left. On other systems nothing is cut. Only POST is proxied: a GET (a server-initiated stream) or
 DELETE (ending a session) gets `501`. A request body over 32 MiB is refused with
 `413`, and an unusable `Content-Length` with `400`.
 

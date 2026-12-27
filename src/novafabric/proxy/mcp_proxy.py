@@ -925,6 +925,10 @@ _WRITE_TIMEOUT_S = 60.0
 _NO_REPLY_TIMEOUT_S = 60.0
 
 
+def _media_type(response: "httpx.Response") -> str:
+    return str(response.headers.get("content-type", "application/json")).split(";")[0].strip()
+
+
 class MCPHttpProxy:
     """Transparent MCP HTTP proxy.
 
@@ -1052,8 +1056,8 @@ class MCPHttpProxy:
         arrives instead. A ``tools/call`` is recorded once the
         stream ends, from what reached the client, before the client is told the
         stream is complete; a failure to record never cuts the client's stream.
-        A hang-up on *client* ends the upstream request of a message that expects a
-        reply, however silent the upstream is, but never before it has been sent.
+        A hang-up on *client* during an SSE answer ends the upstream request,
+        however silent the stream is; nothing is ended before its headers arrive.
         If the matching JSON-RPC response arrived, the record is that response
         however the stream ended. If it did not, the record is an error: the
         upstream failed (``UpstreamError``) or the client hung up
@@ -1094,18 +1098,19 @@ class MCPHttpProxy:
         expects_reply = any("method" in m and "id" in m for m in _messages(request_msg))
         try:
             with (
-                self._hangups.watching(client if expects_reply else None, abort),
                 httpx.Client(timeout=self._timeout(expects_reply=expects_reply)) as upstream,
                 upstream.stream(
                     "POST", self._upstream_url, content=request_body,
                     headers=self._upstream_headers(request_headers),
-                    extensions={"trace": abort.trace},
                 ) as response,
+                self._hangups.watching(
+                    client if expects_reply and _media_type(response) == "text/event-stream"
+                    else None,
+                    abort, response,
+                ),
             ):
                 status = response.status_code
-                content_type = (
-                    response.headers.get("content-type", "application/json").split(";")[0].strip()
-                )
+                content_type = _media_type(response)
                 relay_headers = _filter_response_headers(response.headers)
                 if keep:
                     answer = _answer_for(request_msg, content_type)
@@ -1155,17 +1160,12 @@ class MCPHttpProxy:
                              failure_text(exc))
         if closed:
             # Cut short, like the connection when the process ends: never marked complete.
-            if not streaming and not abort.aborted:
+            if not streaming:
                 sink.start(503, None, [], 0)
             return
         if abort.aborted:
             # Whatever ending the request made the upstream read raise is not its failure.
             client_gone, failure = True, None
-            if read_later and not streaming:
-                # As for an upstream that gave no answer: the offers stay as they were.
-                with self._flight_lock:
-                    self._flights.pop(id(flight), None)
-                return
         failed_with = failure_text(failure) if failure is not None else None
 
         if failure is not None and not streaming:
@@ -1193,9 +1193,8 @@ class MCPHttpProxy:
         elif streaming and failed_with is not None:
             no_response = ("error", "UpstreamError", failed_with)
         elif client_gone:
-            when = "mid-stream" if streaming else "before the response"
             no_response = ("error", "ClientDisconnected",
-                           f"the client closed the connection {when}")
+                           "the client closed the connection mid-stream")
         elif streaming:
             no_response = ("error", "NoResponse",
                            "the stream ended without the response to this request")
@@ -1228,9 +1227,8 @@ class MCPHttpProxy:
                 except Exception as exc:  # noqa: BLE001 - the client's response comes first
                     _log.warning("mcp-proxy: could not record a call: %r", exc)
         if not streaming:
-            if not client_gone:
-                sink.start(status, content_type, relay_headers, len(whole))
-                sink.write(whole)
+            sink.start(status, content_type, relay_headers, len(whole))
+            sink.write(whole)
         elif failure is None and not client_gone:
             sink.end()
 
