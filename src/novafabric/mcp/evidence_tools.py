@@ -1058,6 +1058,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         evaluator = PolicyEvaluator(policy, ReplayFlags(mode="mocked"))
     except ReplayPolicyMalformedError:
         block("mocked", "replay_policy_malformed")
+        block("intervention", "replay_policy_malformed")
     else:
         coverage = evaluator.coverage(served)
         unservable = not_servable_by_system(recorded, coverage)
@@ -1074,6 +1075,15 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         not_served = not_served_tool_calls(served, coverage)
         if not_served:
             block("mocked", "tool_surface_not_served", lifted_by="--permissive")
+        # Intervention intercepts no tool: every allow=false stops a strict one.
+        denies = evaluator.unheld_denies(served) if reexecutes or undecided else []
+        if denies:
+            block(
+                "intervention",
+                "tool_override_unenforceable",
+                count=len(denies),
+                lifted_by="--permissive",
+            )
         unenforceable = evaluator.unenforceable_overrides(served)
         if unenforceable:
             block(

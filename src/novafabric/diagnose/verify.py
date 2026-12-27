@@ -317,8 +317,10 @@ def _verify_step(
     ``INCONCLUSIVE`` or ``REFUTED`` verdict with the reason recorded.
     """
     from novafabric.replay._engine import MASKING_ERROR_TYPE, ReplayEngine
+    from novafabric.replay._errors import INTERVENTION_PERMISSIVE_ADVICE
     from novafabric.replay._flags import ReplayFlags
     from novafabric.replay._intervention import InterventionError, InterventionSpec
+    from novafabric.replay._policy import ReplayPolicyMalformedError
 
     hypothesis = step.as_dict()
     taxonomy = step.taxonomy
@@ -365,7 +367,8 @@ def _verify_step(
         engine = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base_dir)
         try:
             result = engine.run()
-        except InterventionError as exc:
+        except (InterventionError, ReplayPolicyMalformedError) as exc:
+            # An unreadable replay.yaml override stops the replay as a deny does.
             return _inconclusive(
                 f"intervention replay failed: {exc}", intervention=intervention_meta
             )
@@ -380,6 +383,8 @@ def _verify_step(
 
     if result.status == "aborted":
         message = (result.error or {}).get("message", "replay aborted")
+        # `nova diagnose` has no --permissive to pass.
+        message = str(message).replace(INTERVENTION_PERMISSIVE_ADVICE, "")
         return _inconclusive(
             f"intervention replay aborted: {message}",
             intervention=intervention_meta,

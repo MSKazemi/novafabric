@@ -164,7 +164,9 @@ def replay_cmd(
                 "LangChain and Pydantic AI tools: their declared class, LangChain and Agents "
                 "tools not passed through wrap_tools: unknown), never "
                 "if replay.yaml says `allow: false`, and unconsumed recordings are "
-                "only reported. Default is fail-closed."
+                "only reported. Default is fail-closed. intervention mode: send a "
+                "model request with no recorded answer, and start although "
+                "replay.yaml says `allow: false` (that mode intercepts no tool)."
             ),
         ),
     ] = False,
@@ -288,7 +290,10 @@ def replay_cmd(
       intervention — experimental: substitute one captured event per an
                      InterventionSpec, re-execute downstream under mocked
                      semantics, emit a diffable counterfactual capsule (a
-                     substituted tool result is not delivered: tools run live).
+                     substituted tool result is not delivered: tools run live, and
+                     replay.yaml and the --allow-* flags do not apply to them; a
+                     replay.yaml `allow: false` makes it refuse to start unless
+                     --permissive).
                      A model request with no recorded answer is refused and the
                      replay fails; --permissive sends it
 
@@ -388,10 +393,12 @@ def replay_cmd(
          function before it ran (error.type UndeclaredToolRefused, status aborted);
          or the project's maskers could not be loaded or could not mask the
          replay capsule (error.type MaskingPipelineError)
-      3  mocked: refused to start (also under --dry-run) because a replay.yaml
-         `allow: false` override names a tool recorded on a transport replay
-         cannot intercept (error.type ToolOverrideUnenforceable); --permissive
-         starts anyway and reports override_unenforceable
+      3  mocked and intervention: refused to start (also under --dry-run)
+         because a replay.yaml `allow: false` override cannot be enforced
+         (error.type ToolOverrideUnenforceable): in mocked, it names a tool
+         recorded on a transport replay cannot intercept; intervention
+         intercepts no tool, so any such override. --permissive starts anyway
+         and reports override_unenforceable
       4  --require-faithful: the fidelity verdict is not `faithful` (partial
          network observation coverage included; it
          replaces the code the replay would otherwise exit with)

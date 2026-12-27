@@ -547,3 +547,34 @@ class TestCli:
         )
         assert result.exit_code == 1
         assert_flag_in_help(result, "--replay-dir")
+
+    @pytest.mark.parametrize(
+        "allow", [False, "no"], ids=["denied-tool", "unreadable-override"]
+    )
+    def test_a_replay_policy_that_stops_the_replay_is_inconclusive(
+        self, tmp_path: Path, allow: object
+    ) -> None:
+        cap = _write_capsule(
+            tmp_path,
+            "run-policy",
+            command=_script(tmp_path, _ALWAYS_FAIL_SCRIPT),
+            trace=[
+                {"span_id": "root", "name": "root", "started_at": "2026-07-01T00:00:00Z"}
+            ],
+            model_calls=[
+                {
+                    "span_id": "m1",
+                    "parent_span_id": "root",
+                    "model": "gpt",
+                    "status": "error",
+                    "error": "boom",
+                    "started_at": "2026-07-01T00:00:01Z",
+                }
+            ],
+        )
+        (cap / "replay.yaml").write_text(
+            yaml.safe_dump({"tool_overrides": [{"tool_name": "send", "allow": allow}]})
+        )
+        search = search_root_cause(cap, replays_base_dir=tmp_path / "replays")
+        assert search.attempts[0].verdict is Verdict.INCONCLUSIVE
+        assert "--permissive" not in json.dumps(search.as_dict())

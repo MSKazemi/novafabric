@@ -911,7 +911,9 @@ restriction from it is trusted and a permission is not:
   reports `override_not_honoured`.
 
 The result lists every override under `replay_contract.tool_overrides`. Outside `mocked`
-mode no tool dispatcher exists and the overrides only colour the `--dry-run` report. The
+mode no tool dispatcher exists: `intervention` refuses to start on an `allow: false`
+(see [below](#intervention-mode-experimental)), and the capsule checks, which run nothing,
+only show the overrides in their `--dry-run` report. The
 older `action: replay | refuse` form is still read as `allow: true | false`.
 
 ### `semantic` mode
@@ -947,7 +949,11 @@ unobserved child process was seen; either makes `nova diagnose` inconclusive.
 Only a substituted
 **model** response reaches the re-executed workload: intervention installs no
 tool dispatcher, so tools run live and a substituted **tool** result changes the
-output capsule and the checks only. A substituted model reply does not reach
+output capsule and the checks only. For the same reason `replay.yaml` and the
+`--allow-*` flags do not gate any tool here: `--dry-run` lists each recorded call as
+`[LIVE]`, and a `replay.yaml` `allow: false`, which cannot be enforced, makes a replay
+without `--permissive` refuse to start (`ToolOverrideUnenforceable`, exit 3).
+A substituted model reply does not reach
 it either when replay still answers that call as recorded (a generic-wire
 call's recorded bytes, a failed call's recorded error), cannot serve the
 changed record, or holds no response for the call and nothing takes one from

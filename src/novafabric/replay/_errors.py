@@ -444,6 +444,10 @@ class ReplayToolRecordNotServableError(ReplayDivergenceError):
     kind = "tool_result_not_servable"
 
 
+#: The end of the intervention refusal, for a command that has no ``--permissive`` to cut.
+INTERVENTION_PERMISSIVE_ADVICE = "; pass --permissive to run it anyway and report this"
+
+
 class ReplayOverrideUnenforceableError(Exception):
     """A strict mocked replay refused to start: a ``replay.yaml`` ``allow: false``
     override names a tool the capsule recorded on a transport replay cannot
@@ -463,9 +467,22 @@ class ReplayOverrideUnenforceableError(Exception):
     #: Divergence kind reported instead under ``--permissive``.
     kind = "override_unenforceable"
 
-    def __init__(self, unenforceable: list[dict[str, Any]]) -> None:
+    def __init__(
+        self, unenforceable: list[dict[str, Any]], *, intervention: bool = False
+    ) -> None:
         self.unenforceable = list(unenforceable)
-        super().__init__(self.describe(self.unenforceable))
+        describe = self.describe_intervention if intervention else self.describe
+        super().__init__(describe(self.unenforceable))
+
+    @staticmethod
+    def describe_intervention(unenforceable: list[dict[str, Any]]) -> str:
+        """The same refusal for ``--mode intervention``, which intercepts no tool."""
+        names = ", ".join(repr(u["tool_name"]) for u in unenforceable)
+        return (
+            f"replay.yaml tool_overrides `allow: false` cannot be enforced for {names}: "
+            "--mode intervention intercepts no tool, so a call to it would run live. A "
+            f"strict replay refuses to start{INTERVENTION_PERMISSIVE_ADVICE}"
+        )
 
     @staticmethod
     def describe(unenforceable: list[dict[str, Any]]) -> str:

@@ -863,6 +863,7 @@ class ReplayEngine:
         if self._flags.mode == "intervention":
             return self._intervention(
                 manifest, run_id, model_calls, tool_calls, env_warnings,
+                evaluator,
                 recorded_model_records=recorded_model_records,
             )
 
@@ -925,6 +926,7 @@ class ReplayEngine:
         model_calls: list[dict[str, Any]],
         tool_calls: list[dict[str, Any]],
         env_warnings: list[Any],
+        evaluator: PolicyEvaluator,
         *,
         recorded_model_records: list[Any] | None = None,
     ) -> ReplayResult:
@@ -969,6 +971,37 @@ class ReplayEngine:
             )
             write_replay_result(refused, result_dir, self._masking)
             return refused
+
+        # No tool is intercepted here, so an allow=false cannot be held: a strict
+        # replay runs nothing, as `mocked` does for a transport it cannot intercept.
+        not_reexecuted = not_reexecutable_reason(manifest)
+        if not_reexecuted is None and evaluator.has_deny_override():
+            not_enforced = ReplayOverrideUnenforceableError(
+                evaluator.unheld_denies(tool_calls), intervention=True
+            )
+            if evaluator.intervention_refuses():
+                refused = ReplayResult(
+                    replay_id=replay_id,
+                    replay_of_run_id=run_id,
+                    mode="intervention",
+                    status="aborted",
+                    start_time=start,
+                    end_time=_now(),
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    policy_flags_used=self._flags.active_flag_names(),
+                    env_warnings=[w.as_dict() for w in env_warnings],
+                    tool_calls_recorded=len(tool_calls),
+                    error=not_enforced.as_error(),
+                )
+                write_replay_result(refused, result_dir, self._masking)
+                return refused
+            env_warnings = [*env_warnings, EnvWarning(
+                field="replay.yaml",
+                recorded="allow: false",
+                current="",
+                severity="major",
+                message=f"{not_enforced.kind} (--permissive): {not_enforced}",
+            )]
 
         spec = load_intervention_spec(self._flags.intervention_file)
         mutated_model_calls, mutated_tool_calls, matched_index = apply_intervention(
@@ -1016,7 +1049,6 @@ class ReplayEngine:
         unserved = spec.target.stream == "model-calls" and _left_unserved(
             model_calls, mutated_model_calls, matched_index
         )
-        not_reexecuted = not_reexecutable_reason(manifest)
         if not_reexecuted is None:
             plan = require_reexecution_plan(manifest, "intervention")
             exit_code, run_error = self._run_mocked_subprocess(
@@ -1176,19 +1208,26 @@ class ReplayEngine:
         result_dir = self._base_dir / replay_id
         not_servable = not_servable or {}
 
-        report = evaluator.dry_run_report(tool_calls, unreadable=unreadable)
+        # Intervention answers from every recorded call and runs nothing, so it
+        # has no served tool call to cover another.
+        withheld: ReplayContentWithheldError | None = None
+        not_run: str | None = None
+        reason: str | None = None
+        if self._flags.mode == "intervention":
+            withheld = _withheld_refusal(recorded_model_records or [], tool_calls)
+            reason = not_reexecutable_reason(manifest)
+            if withheld is not None:
+                not_run = "the replay is refused because recorded content was withheld"
+            elif reason is not None:
+                not_run = "no command is re-executed"
+        report = evaluator.dry_run_report(tool_calls, unreadable=unreadable, not_run=not_run)
         # Say what the real run would do with a capsule that records no
         # command: `mocked` refuses it (same message, same error), and
         # `intervention` emits the counterfactual streams without re-running.
         refusal: dict[str, Any] | None = None
-        withheld: ReplayContentWithheldError | None = None
-        # Intervention answers from every recorded call and runs nothing, so it
-        # has no served tool call to cover another.
-        if self._flags.mode == "intervention":
-            withheld = _withheld_refusal(recorded_model_records or [], tool_calls)
-            if withheld is not None:
-                refusal = withheld.as_error()
-                report = f"REFUSED: {withheld}\n\n{report}"
+        if self._flags.mode == "intervention" and withheld is not None:
+            refusal = withheld.as_error()
+            report = f"REFUSED: {withheld}\n\n{report}"
         if self._flags.mode == "mocked":
             # ADR-0319: each recorded model call replay cannot serve would run live.
             coverage = evaluator.coverage(tool_calls)
@@ -1301,13 +1340,24 @@ class ReplayEngine:
                         )
                         + "and the replay's temporary directory.\n"
                     )
-        elif self._flags.mode == "intervention":
-            reason = not_reexecutable_reason(manifest)
-            if reason is not None and refusal is None:
+        elif self._flags.mode == "intervention" and refusal is None:
+            if reason is not None:
                 report = (
                     f"NOT RE-EXECUTED: {reason}; --mode intervention would emit "
                     f"the counterfactual streams only.\n\n{report}"
                 )
+            elif evaluator.has_deny_override():
+                not_enforced = ReplayOverrideUnenforceableError(
+                    evaluator.unheld_denies(tool_calls), intervention=True
+                )
+                if evaluator.intervention_refuses():
+                    refusal = not_enforced.as_error()
+                    report = f"REFUSED: {not_enforced}\n\n{report}"
+                else:
+                    report = (
+                        f"WARNING ({not_enforced.kind}, --permissive): {not_enforced}"
+                        f"\n\n{report}"
+                    )
 
         result = ReplayResult(
             replay_id=replay_id,

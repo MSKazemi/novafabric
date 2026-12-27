@@ -1621,7 +1621,8 @@ on a tool recorded on a surface replay cannot intercept (HTTP, shell, an undecla
 function) cannot be enforced: a strict replay refuses to start
 (`ToolOverrideUnenforceable`, exit 3), and `--permissive` runs it and reports
 `override_unenforceable`. Each override's outcome is listed under
-`replay_contract.tool_overrides` in `replay_result.yaml`.
+`replay_contract.tool_overrides` in `replay_result.yaml`. An `intervention` replay
+intercepts no tool, so there any `allow: false` refuses the start unless `--permissive`.
 
 This is the mode for CI and regression testing: re-run the recorded command
 against its recorded responses and diff the result.

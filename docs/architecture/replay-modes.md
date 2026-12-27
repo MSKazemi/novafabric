@@ -1126,7 +1126,10 @@ a **restriction** from it is trusted and a **permission** is not:
 | `allow: false` | served (serving is not re-execution) | refused, **even under `--permissive`** | a strict replay **refuses to start** (`ToolOverrideUnenforceable`, exit 3); `--permissive` starts, the tool runs live, and an `override_unenforceable` divergence is reported |
 | `allow: true` | re-executed live **only** with the operator's ladder flag for its class (MCP: `--allow-unknown-mutation`); otherwise served and reported `override_not_honoured`. The record is consumed either way | same gate | runs live anyway |
 
-An override naming a tool the capsule never recorded is reported
+`intervention` intercepts no tool, so any `allow: false` makes a strict one refuse to
+start, and `--dry-run` lists the recorded calls it would run as `[LIVE]`.
+
+In `mocked`, an override naming a tool the capsule never recorded is reported
 `override_unused`. While an `allow: false` override is in force, a failed
 dispatcher install stops the replayed process (exit 86) even under
 `--permissive`, since nothing else could hold it. `--dry-run` prints the same
@@ -1185,7 +1188,7 @@ differ from the recording.
 | `0` | the replay succeeded, or a `--dry-run` that the real run would not refuse |
 | `1` | the replay failed or was aborted: `CapsuleSealInvalid` (`mocked` and `intervention`), `CapsuleNotReplayable`, `ModelSurfaceNotServable`, `ToolSurfaceNotServed` or `ReplayContentWithheld` (all also under `--dry-run`), a divergence under the fail-closed default (even when the workload itself exited 0), a launch error or timeout |
 | `2` | `--environment` did not match the capsule's recorded environment |
-| `3` | `mocked` refused to start (also under `--dry-run`): a `replay.yaml` `allow: false` override names a tool recorded on a transport replay cannot intercept (`status: aborted`, `error.type: ToolOverrideUnenforceable`; experimental, ADR-0306) |
+| `3` | `mocked` or `intervention` refused to start (also under `--dry-run`): a `replay.yaml` `allow: false` override cannot be enforced, because it names a tool recorded on a transport `mocked` cannot intercept, or because `intervention` intercepts no tool (`status: aborted`, `error.type: ToolOverrideUnenforceable`; experimental, ADR-0306) |
 | `4` | `--require-faithful` (`mocked` only, experimental, ADR-0321): the fidelity verdict is not `faithful`, which includes every run whose `network_observation_coverage` is not `complete`. It replaces the code the replay would otherwise exit with; a faithful replay exits `0` under the flag even when the replayed command failed as it did at capture. A replay refused before it ran keeps its refusal code |
 | `5` | `--hermetic` could not set up a sandbox (`error.type: HermeticUnavailable`, also under `--dry-run`; experimental, ADR-0322; see [Hermetic replay](#hermetic-replay---hermetic-experimental-adr-0322)) |
 | `N` | `mocked` / `intervention`: the replayed command's own non-zero exit code, including `86` when the dispatcher could not be installed |
