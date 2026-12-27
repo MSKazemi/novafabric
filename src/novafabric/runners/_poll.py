@@ -1,4 +1,5 @@
-"""Jittered polling sleep for scheduler runners.
+"""Jittered polling sleep for scheduler runners, and what their job runners share:
+cancelling a job, checking that it ran in the submit directory, reading its logs.
 
 Many concurrent runners polling the same scheduler API (Slurm ``sacct``, the
 Kubernetes API, LSF ``bjobs``, PBS ``qstat``) on a fixed interval synchronise
@@ -11,9 +12,12 @@ The randomness is for load-spreading only, not security.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import random
+import shlex
+import stat
 import subprocess
 import time
 from collections.abc import Callable, Collection
@@ -253,25 +257,41 @@ def _mark_incomplete(metadata: dict[str, Any], *streams: str) -> None:
     metadata.update(_local._incomplete(*named))
 
 
-def _read_log(path: Path, stream: str) -> tuple[bytes, bool]:
-    """The first :data:`~novafabric.runners._local.OUTPUT_CAP_BYTES` of a job log, and
-    whether that left something out.
+def _read_log(path: Path, stream: str) -> tuple[bytes, bool, str | None]:
+    """The first :data:`~novafabric.runners._local.OUTPUT_CAP_BYTES` of a job log,
+    whether that left something out, and why a log that is there was not read.
 
     A job writes as much as it likes to the shared filesystem; the same bound as
     the local runner's applies to what is read into memory and the capsule.
+
+    The workload can write here too, so the log must be a regular file: a link is
+    not followed into the capsule and a FIFO is not waited on. Only the last part of
+    *path* is checked; an ``output_dir`` that is itself a link works.
     """
-    if not path.exists():
-        return b"", False
     cap = _local.OUTPUT_CAP_BYTES
-    with path.open("rb") as log:
-        data = log.read(cap)
-        dropped = os.fstat(log.fileno()).st_size - len(data)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return b"", False, None
+    except OSError as exc:
+        linked = exc.errno == errno.ELOOP and os.path.islink(path)
+        return b"", False, "it is a symbolic link" if linked else str(exc.strerror)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return b"", False, "it is not a regular file"
+        with open(fd, "rb", closefd=False) as log:
+            data = log.read(cap)
+        dropped = os.fstat(fd).st_size - len(data)
+    except OSError as exc:  # e.g. a stale handle on a shared filesystem
+        return b"", False, str(exc.strerror)
+    finally:
+        os.close(fd)
     if dropped > 0:
         data += (
             f"\n[novafabric] {dropped} byte(s) of {stream} not kept "
             f"(capture keeps the first {cap})\n"
         ).encode()
-    return data, dropped > 0
+    return data, dropped > 0, None
 
 
 #: Waits for a finished job's log files to show up on the submit host (an NFS
@@ -294,11 +314,11 @@ def read_finished_logs(
     """
     expected = (stdout_path, stderr_path) if require_stderr else (stdout_path,)
     for _ in range(LOG_SETTLE_POLLS):
-        if all(p.exists() for p in expected):
+        if all(os.path.lexists(p) for p in expected):
             break
         jittered_sleep(min(poll_interval, 1.0))
     stdout, stderr = read_log_pair(stdout_path, stderr_path, metadata=metadata)
-    missing = [str(p) for p in expected if not p.exists()]
+    missing = [str(p) for p in expected if not os.path.lexists(p)]
     if missing:
         _mark_incomplete(
             metadata,
@@ -316,11 +336,62 @@ def read_log_pair(
 ) -> tuple[bytes, bytes]:
     """A job's stdout and stderr logs, capped; empty for one that is absent.
 
-    *metadata* is told which logs did not fit the cap.
+    *metadata* is told which logs did not fit the cap or could not be read; the
+    returned stderr names each one that could not be read, and why.
     """
-    stdout, out_cut = _read_log(stdout_path, "stdout")
-    stderr, err_cut = _read_log(stderr_path, "stderr")
-    _mark_incomplete(
-        metadata, *(name for name, cut in (("stdout", out_cut), ("stderr", err_cut)) if cut)
-    )
+    stdout, out_cut, out_unread = _read_log(stdout_path, "stdout")
+    stderr, err_cut, err_unread = _read_log(stderr_path, "stderr")
+    lost = (("stdout", out_cut or out_unread), ("stderr", err_cut or err_unread))
+    _mark_incomplete(metadata, *(name for name, why in lost if why))
+    for path, why in ((stdout_path, out_unread), (stderr_path, err_unread)):
+        if why:
+            stderr += (
+                f"\n[novafabric] WARNING: job log not read, output not captured: "
+                f"{path} ({why})\n"
+            ).encode()
     return stdout, stderr
+
+
+#: The file a job script leaves in the capsule when it ran nothing.
+_NOT_RUN_MARKER = ".nova-not-run"
+
+#: The job script's exit status then, and the runners' for a command never started.
+NOT_RUN_EXIT = 127
+
+NOT_RUN_ERROR = (
+    "the job could not change to the submit directory on its compute node, "
+    "so the command was not run; see stderr"
+)
+
+
+def enter_submit_dir(change: str, shown: str, capsule_dir: Path) -> str:
+    """Job script lines that run *change* and end the job when it fails.
+
+    A job that stays in another directory runs the command on other files and can
+    succeed. *change* is the shell test that enters the submit directory, *shown* the
+    shell word naming it; both are already quoted.
+    """
+    marker = shlex.quote(str(capsule_dir.absolute() / _NOT_RUN_MARKER))
+    return (
+        f"{change} || {{\n"
+        "  printf '[novafabric] cannot change to the submit directory %s; "
+        f"the command was not run\\n' {shown} >&2\n"
+        f"  echo 1 > {marker} || :\n"
+        f"  exit {NOT_RUN_EXIT}\n"
+        "}"
+    )
+
+
+def command_not_run(capsule_dir: Path) -> bool:
+    """Whether the job script reported that it ran nothing; its marker is removed.
+
+    The workload can write the capsule directory, so only ask this about a job that
+    failed: the marker then changes how a failure is worded, never whether it is one.
+    """
+    marker = capsule_dir / _NOT_RUN_MARKER
+    found = os.path.lexists(marker)
+    try:
+        marker.unlink(missing_ok=True)  # not evidence: keep it out of the seal
+    except OSError:
+        pass
+    return found

@@ -26,8 +26,11 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
+import tempfile
+import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -95,6 +98,9 @@ def _run_bounded(
             raise
         stdout, stderr, truncated = _collect(drains, _DRAIN_TIMEOUT_S)
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr), truncated
+
+#: How ``docker run`` begins its own errors. A workload can print the same text.
+_DOCKER_ERROR_LINE = re.compile(rb"^(?:docker: |Error response from daemon: )", re.MULTILINE)
 
 #: Variables the ``docker`` CLI itself -- or a credential helper / CLI plugin it
 #: spawns -- reads from its own environment: which daemon and context to use,
@@ -264,7 +270,72 @@ class DockerRunner:
             IMAGE_PROVENANCE_KEY: image_block(image, resolve_docker_image(before, after)),
         }
 
+    def _daemon_recorded_start(
+        self, container: str, since: int, client_env: dict[str, str]
+    ) -> bool:
+        """Whether the daemon's event log says *container* was started.
+
+        False also when the log cannot be read or no longer holds the event.
+        """
+        argv = [
+            self._docker, "events",
+            "--since", str(since), "--until", str(int(time.time()) + 2),
+            "--filter", f"container={container}", "--filter", "event=start",
+        ]
+        try:
+            proc = subprocess.run(argv, capture_output=True, timeout=10, env=client_env)
+        except subprocess.TimeoutExpired as exc:
+            # A daemon clock behind this one puts --until in its future: it streams on.
+            return bool((exc.stdout or b"").strip())
+        except OSError:
+            return False
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+
+    def _docker_failed(
+        self,
+        container: str,
+        cidfile: Path | None,
+        since: int,
+        stderr: bytes,
+        client_env: dict[str, str],
+    ) -> str | None:
+        """What shows that an exit status of 125 is Docker's own failure; ``None``
+        when nothing does, and the status is the workload's.
+
+        Strongest evidence first: the daemon's start event, then the ``--cidfile``
+        the client writes when it creates the container (neither is within the
+        workload's reach), and last the client's error line on stderr, which a
+        workload can print too.
+        """
+        container_id = ""
+        if cidfile is not None:
+            try:
+                container_id = cidfile.read_text().strip()
+            except OSError:
+                pass  # never written
+        if self._daemon_recorded_start(container_id or container, since, client_env):
+            return None
+        if cidfile is not None and not container_id:
+            return "no container was created"
+        if _DOCKER_ERROR_LINE.search(stderr):
+            return (
+                "docker printed its own error and the daemon shows no start of the "
+                "container"
+            )
+        return None
+
     def run(self, spec: RunnerJobSpec) -> RunnerJobResult:
+        # For --cidfile: a directory the workload is not given.
+        try:
+            scratch = tempfile.mkdtemp(prefix="nova-cid-")
+        except OSError:  # the run goes on with one piece of evidence less
+            return self._run(spec, None)
+        try:
+            return self._run(spec, Path(scratch) / "cid")
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def _run(self, spec: RunnerJobSpec, cidfile: Path | None) -> RunnerJobResult:
         opts = spec.runner_options or {}
         image = opts.get("image") if isinstance(opts.get("image"), str) else None
         if not image:
@@ -329,6 +400,8 @@ class DockerRunner:
         # client on timeout does not stop the container (capture-runners-04).
         container = f"novafabric-{spec.run_id.lower()}"
         argv.extend(["--name", container])
+        if cidfile is not None:
+            argv.extend(["--cidfile", str(cidfile)])
 
         # Default-deny (ADR-0270): NOVAFABRIC_* plus the operator's explicit
         # extra_env. The orchestrator passes its full env in spec.env, and
@@ -382,6 +455,7 @@ class DockerRunner:
         # resolves to is what `docker run` uses) and again after it (what it
         # pulled, when nothing was local). Never trust the tag itself.
         before = self._inspect_image(image)
+        started_at = int(time.time())
 
         try:
             proc, truncated = _run_bounded(argv, timeout=timeout, env=client_env)
@@ -435,18 +509,24 @@ class DockerRunner:
             )
 
         # docker exit codes:
-        #   125 = docker daemon error / image pull failure / bad arg
+        #   125 = docker daemon error / image pull failure / bad arg -- or the
+        #         workload's own status, so it takes evidence (_docker_failed)
         #   126 = container command not executable
         #   127 = container command not found
         #   else = workload exit code
         runner_status = "completed"
         runner_error: str | None = None
         if proc.returncode == 125:
-            runner_status = "failed_setup"
-            runner_error = (
-                "docker run reported a setup failure (image pull, "
-                "daemon error, or bad argument). See stderr."
+            # An hour of slack: the daemon's clock need not agree with this one.
+            why = self._docker_failed(
+                container, cidfile, started_at - 3600, proc.stderr, client_env
             )
+            if why is not None:
+                runner_status = "failed_setup"
+                runner_error = (
+                    "docker run reported a setup failure (image pull, daemon error, "
+                    f"or bad argument): {why}. See stderr."
+                )
 
         return RunnerJobResult(
             exit_code=proc.returncode,

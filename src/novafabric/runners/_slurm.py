@@ -41,11 +41,15 @@ from novafabric.runners._env import (
 )
 from novafabric.runners._options import coerce_str_dict
 from novafabric.runners._poll import (
+    NOT_RUN_ERROR,
+    NOT_RUN_EXIT,
     UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
     cancel_unconfirmed,
+    command_not_run,
+    enter_submit_dir,
     jittered_sleep,
     read_finished_logs,
     read_log_pair,
@@ -126,6 +130,10 @@ def _build_batch_script(
     # The workload may change directory, and its children read these two.
     capsule_dir = capsule_dir.absolute()
     lines: list[str] = [_BATCH_SHEBANG, "set -e"]
+    # ``--chdir`` alone is not enough: a node without the directory must not run the
+    # command somewhere else.
+    submit_dir = _shell_quote(str(Path.cwd()))
+    lines.append(enter_submit_dir(f"cd {submit_dir}", submit_dir, capsule_dir))
     # Default-deny (ADR-0270). PATH is the one addition SLURM needs: the batch
     # script runs on a compute node that must find the same interpreter.
     # The operator's explicit ``extra_env`` is the only other way in (ADR-0311).
@@ -689,6 +697,14 @@ class SlurmRunner:
                 exit_code=124, runner_status="timeout",
                 stdout=stdout_bytes, stderr=stderr_bytes,
                 runner_error=error,
+                runner_metadata=runner_metadata,
+            )
+
+        if command_not_run(spec.capsule_dir) and last_state == "FAILED":
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT, runner_status="failed_setup",
+                stdout=stdout_bytes, stderr=stderr_bytes,
+                runner_error=NOT_RUN_ERROR,
                 runner_metadata=runner_metadata,
             )
 

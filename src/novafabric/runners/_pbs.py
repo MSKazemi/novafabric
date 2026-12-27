@@ -49,10 +49,14 @@ from novafabric.runners._env import scrub_client_output, shell_safe_env
 from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     LOG_SETTLE_POLLS,
+    NOT_RUN_ERROR,
+    NOT_RUN_EXIT,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
     cancel_unconfirmed,
+    command_not_run,
+    enter_submit_dir,
     jittered_sleep,
     pbs_walltime_s,
     read_finished_logs,
@@ -102,7 +106,7 @@ _PBS_SCRIPT_TEMPLATE = """\
 #PBS -e {log_dir}/stderr.{run_id}.log
 #PBS -r n
 {forward_pythonpath}
-cd "$PBS_O_WORKDIR"
+{enter_dir}
 
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
 export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
@@ -281,6 +285,11 @@ class PBSRunner:
                 "#PBS -v PYTHONPATH\n" if os.environ.get("PYTHONPATH") else ""
             ),
             status_file=_shell_quote(str(status_path)),
+            # An unset variable counts as a failure: ``cd ""`` goes nowhere and succeeds.
+            enter_dir=enter_submit_dir(
+                '[ -n "$PBS_O_WORKDIR" ] && cd "$PBS_O_WORKDIR"', '"$PBS_O_WORKDIR"',
+                spec.capsule_dir,
+            ),
         )
         script_content = render(
             command=" ".join(_shell_quote(a) for a in spec.command),
@@ -445,6 +454,17 @@ class PBSRunner:
                 runner_error=(
                     f"qstat still reports state {last_state!r} after {timeout}s"
                 ),
+                runner_metadata=runner_metadata,
+            )
+
+        # A forgotten job that ran nothing recorded no status, only the marker.
+        if command_not_run(spec.capsule_dir) and exit_status_str in ("", str(NOT_RUN_EXIT)):
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT,
+                runner_status="failed_setup",
+                stdout=stdout_bytes,
+                stderr=stderr_bytes,
+                runner_error=NOT_RUN_ERROR,
                 runner_metadata=runner_metadata,
             )
 

@@ -55,11 +55,15 @@ from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     INTERRUPT_SETTLE_INTERVAL_S,
     LOG_SETTLE_POLLS,
+    NOT_RUN_ERROR,
+    NOT_RUN_EXIT,
     UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
     cancel_unconfirmed,
+    command_not_run,
+    enter_submit_dir,
     jittered_sleep,
     lsf_walltime_s,
     read_finished_logs,
@@ -105,6 +109,7 @@ _LSF_SCRIPT_TEMPLATE = """\
 #BSUB -e {log_dir}/stderr.%J.log
 #BSUB -rn
 {resource_line}
+{enter_dir}
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
 export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
 export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
@@ -295,6 +300,7 @@ class LSFRunner:
             span_id=_shell_quote(span_id),
             extra_exports=extra_exports,
             command=command_str,
+            enter_dir=_enter_dir(spec.capsule_dir),
         )
 
         scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
@@ -459,6 +465,16 @@ class LSFRunner:
                 runner_metadata=runner_metadata,
             )
 
+        if command_not_run(spec.capsule_dir) and last_state == "EXIT":
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT,
+                runner_status="failed_setup",
+                stdout=stdout_bytes,
+                stderr=stderr_bytes,
+                runner_error=NOT_RUN_ERROR,
+                runner_metadata=runner_metadata,
+            )
+
         workload_exit = 0 if last_state in _LSF_SUCCESS_STATES else self._exit_code(job_id)
 
         killed_by = (
@@ -611,6 +627,19 @@ class LSFRunner:
 # ------------------------------------------------------------------
 # Module-level helpers
 # ------------------------------------------------------------------
+
+def _enter_dir(capsule_dir: Path) -> str:
+    """The job script's change to the submit directory.
+
+    LSF starts a job elsewhere when the host lacks that directory. ``LS_SUBCWD`` is
+    LSF's own name for it; the path ``nova capture`` was run in stands in without one.
+    """
+    return (
+        "_nf_submit_dir=${LS_SUBCWD-}\n"
+        f'[ -n "$_nf_submit_dir" ] || _nf_submit_dir={_shell_quote(str(Path.cwd()))}\n'
+        + enter_submit_dir('cd "$_nf_submit_dir"', '"$_nf_submit_dir"', capsule_dir)
+    )
+
 
 def _shell_quote(arg: str) -> str:
     """POSIX-shell quoting (``shlex.quote``, as SlurmRunner).

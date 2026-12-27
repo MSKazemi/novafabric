@@ -862,6 +862,17 @@ Arguments are single-quoted in both scripts, so the job
 sees them verbatim. For `slurm`, `pbs` and `lsf`, an `output_dir` that cannot be created
 is a setup failure and nothing is submitted.
 
+**Submit directory (works today, tested against stand-in scheduler commands).** A `slurm`,
+`lsf` or `pbs` job changes to the directory `nova capture` was run in before it runs the
+command. When the compute node cannot (the directory is not mounted there, for example),
+the command is **not** run: the job ends with status 127, its stderr names the directory,
+and the run is recorded as a failure with `error.type: WorkloadNotStarted`.
+
+**Job logs.** The runners read a log only if it is a regular file. A symbolic link, a FIFO,
+a directory or an unreadable file at the log's path is not read: stderr in the capsule says
+why, and the run is marked `metadata.workload_output: incomplete`. `output_dir` itself can
+be a symbolic link.
+
 ```bash
 nova capture --runner lsf \
   --runner-option queue=normal \
@@ -1147,8 +1158,22 @@ filesystem; check the capsule directory directly.
 
 ### Docker image pull fails
 
-`docker run` exit code 125 indicates a Docker daemon-level failure, which
-includes image pull errors. Check:
+`docker run` uses exit code 125 for its own failures, which include image pull errors.
+A workload can also exit with 125, so the runner reports a setup failure ("Workload never
+started") only when something shows that Docker failed, in this order (works today,
+tested against a stand-in `docker`):
+
+1. The daemon's event log has a `start` event for the container (`docker events`): the
+   status is the workload's, whatever its stderr says.
+2. Otherwise, `--cidfile` holds no container ID: no container was created.
+3. Otherwise, stderr has a line that starts with `docker: ` or
+   `Error response from daemon: ` (a workload can print such a line too).
+
+With none of these the run is recorded as a workload that exited with 125. The daemon keeps
+a limited number of events, so on a busy host the start event can be gone when it is read;
+a workload that then both exits 125 and prints such a line is reported as a setup failure.
+
+To check an image pull:
 
 ```bash
 docker pull myorg/agent-runtime:abc1234
