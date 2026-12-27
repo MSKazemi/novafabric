@@ -449,10 +449,11 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 `assets.jsonl`, `lineage.jsonl` and every file under `inputs/` and `outputs/`
 (`ARTIFACT_SCAN_TARGETS`, `ARTIFACT_SCAN_DIRS`). The manifest is redacted before
 `capsule.yaml` is written. Binaries are scanned by string extraction, and a binary
-that carries a key-shaped match is dropped. A final residual pass rescans every
+that carries a key-shaped match is dropped
+([which files count as binary](#text-with-bytes-that-are-not-utf-8)). A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.7, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.8, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written. Where a
   value a person chose was found (such as a URL password), the value recorded for
@@ -483,7 +484,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.7 (39 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.8 (40 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -602,6 +603,13 @@ token or in a client, app or consumer secret: `{"accessToken": "…"}`, `"client
 a `Bearer` token with an apostrophe inside it (`Bearer ab'…`, `ab''…`) when what follows the apostrophe has 8
 characters or more and a digit.
 
+**API key fields** (from pack 0.15.8, works today, rule `api-key-field`). The value under a quoted key that ends in
+`api_key`, `apiKey` or `api-key` is masked, in the forms a password field is read in, and also when the line ends
+after it: `{"api_key": "…"}`, `'x-api-key': '…'`, `"apiKey": "…"`. The value needs what a password needs. A value
+that starts as a reference or a placeholder (`${…}`, `$(…)`, `$NAME`, `{{…}}`, `<…>`, `%NAME%`, `os.environ/…`) and
+one written as an environment variable name (`OPENAI_API_KEY_2`) are kept. A value under `secret` or `token` alone
+is still not read, since a document often holds a name, a count or a position in a list there.
+
 **Split `sk-` keys** (from pack 0.15.7, works today). The rule `split-api-key` masks an `sk-` key that holds an
 apostrophe (`sk-ab'…`, `sk-ab''…`, also written `'\''` or `'"'"'`), wherever in the key it stands, when what
 follows has 8 characters or more and a digit.
@@ -612,7 +620,7 @@ written after that name. Every string inside such a list or object is masked, al
 as the name of a Kubernetes object in `secret.secretName` or a time in `token.expires_at`. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
 `\r` or `\t`.
 
-**Not detected** by the default pack (checked against pack 0.15.7):
+**Not detected** by the default pack (checked against pack 0.15.8):
 
 - a value after a name that starts with a short word, a quote or `;` inside its quotes, or an apostrophe
   (`password=ab …`, `password=";…"`, `token=ab'…`), and a key without a known prefix pattern that a line break or
@@ -657,8 +665,8 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
 - a value after a name (`password=…`) that is shorter than 8 characters, has only letters or only digits, or
   starts with any other character than a letter, a digit or one of `_ + / ~ ! @ # % ^ * -`; one after
   ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
-  as in JSON (`"api_key": "…"`), except before an arrow, `:=` or `==` and under a password key (rule
-  `password-field`, above); one after another arrow (`password → …`, `~>`,
+  as in JSON (`"secret": "…"`), except before an arrow, `:=` or `==` and under a password, credential or API
+  key name (rules `password-field`, `credential-field` and `api-key-field`, above); one after another arrow (`password → …`, `~>`,
   `-->`), after `->` without quotes and without a space beside it, or after the name of a PHP property with its
   visibility (`["password":protected]=>`, `[password:protected] => …`); one after a name of a place
   in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
@@ -794,6 +802,17 @@ Whether a flag takes a value cannot be read from an argument vector. A flag that
 is kept (`--show-token script.py`; `--show-token=value` is still masked). After any other
 switch with a secret-like name, the next argument is masked although it is not a secret,
 and the capsule then cannot be re-run.
+
+### Text with bytes that are not UTF-8
+
+(Works today.) A file under `inputs/` or `outputs/`, or another scanned file, that holds a NUL or a byte that is not
+UTF-8 is still read as text by every rule, and masked in place with all its other bytes unchanged, unless it is a
+binary. It is one when it starts as a known binary format (images, archives, executables, PDF, SQLite, Parquet,
+NumPy, pickle and others). A file other than `outputs/stdout.txt` and `outputs/stderr.txt` is also one when it
+starts with NUL or a control byte, or holds many control or `0xFF` bytes. A binary is never rewritten: only the
+rules for key formats read it, and a match drops it. So a value that only its name marks as a secret is kept in a
+binary. Binary output printed to stdout or stderr without a known header is read as text. That is slower, and a
+very long stretch of it with no white space and many control bytes is replaced by a `scan-limit` marker.
 
 ### Size limits
 

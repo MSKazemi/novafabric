@@ -348,11 +348,12 @@ That is why the project says *secret-scanned*, never
   `password=`, `api_key:` or `client_secret=` in plain text, with 8 characters or more, a digit and a
   letter (rule `named-secret-value`, pack 0.14.0, works today), or under one of the quoted keys named in
   the next item. A shorter one, and one of only letters or only digits, is kept;
-- under a quoted key, as in JSON or a Python dictionary, a value under most names, `pwd`, `token`, `secret`
-  and `api_key` among them, unless it has a known key format. Masked there is the value under a key that ends
+- under a quoted key, as in JSON or a Python dictionary, a value under most names, `pwd`, `token` and `secret`
+  among them, unless it has a known key format. Masked there is the value under a key that ends
   in `password`, `passwd` or `passphrase` (rule `password-field`, from pack 0.15.4, works today) or in an access,
   refresh, ID, auth, session, bearer or API token or a client, app or consumer secret (rule `credential-field`,
-  from pack 0.15.6, works today), when it has 8 characters or more, a letter and a digit, and no space, quote or
+  from pack 0.15.6, works today) or an API key (`api_key`, `apiKey`; rule `api-key-field`, from pack 0.15.8,
+  works today), when it has 8 characters or more, a letter and a digit, and no space, quote or
   backslash. `capsule.yaml` is read by its structure too, and masks
   [more shapes of a password](architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not);
 - the rest of a value whose start another rule took (`password_<64 hex>-…`, `api_key=<64 hex>:…`),

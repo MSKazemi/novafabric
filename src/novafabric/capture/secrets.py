@@ -129,7 +129,10 @@ PACK_NAME = "gitleaks-core-v0"
 #        under a quoted key such as `accessToken` or `client_secret`, and
 #        `split-bearer-token`, a `Bearer` token with an apostrophe inside it.
 # 0.15.7: one new rule, `split-api-key`, an `sk-` key with an apostrophe inside it.
-PACK_VERSION = "0.15.7"
+# 0.15.8: one new rule, `api-key-field`, the value under a quoted key such as `api_key` or
+#        `apiKey`. A file that is text with a byte that is not UTF-8, or a NUL, is read by all
+#        rules as text (see :func:`_is_binary_format`).
+PACK_VERSION = "0.15.8"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -690,7 +693,7 @@ _MARKED_REST_RE = re.compile(
 # `password-field`: the value under a quoted key, as JSON and a Python dictionary write it. A
 # structure redacted string by string reads the same key (:func:`_mask_password_field`), so a
 # digest over the structure agrees with the stored line. Only words for a password: under
-# `token`, `secret` or `api_key` a document often holds something else.
+# `token` or `secret` a document often holds something else.
 _PASSWORD_WORD = r"(?i:pass(?:word|wd|phrase))"
 _PASSWORD_KEY_RE = re.compile(_PASSWORD_WORD + r"\Z")
 _MARKERS = r"(?:\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])++"
@@ -737,6 +740,27 @@ _CREDENTIAL_FIELD = (
     + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
     + rf"(?!{_BRACED_NAME}\\*+[\"'])({_FIELD_VALUE})"
     + r"(?=\1\2(?:\s|\\++[rnt]){0,64}+[,}\]])"
+)
+
+# `api-key-field`: the same for a key that says it holds an API key: `api_key`, `apiKey`,
+# `x-api-key`. Not `api_key_id` or `apiKeyEnv`, which do not end in the word.
+_API_KEY_WORD = r"(?i:api[_\-]?key)"
+_API_KEY_KEY_RE = re.compile(_API_KEY_WORD + r"\Z")
+#: A config often says here where the key is: a variable, a template, a placeholder in angle
+#: brackets or the name of an environment variable.
+_KEY_REFERENCE = (
+    r"(?:\$\{|\$\(|\$[A-Z_]|\{\{|<|%[A-Z_][A-Z0-9_]*+%|os\.environ/"
+    rf"|[A-Z]++(?:_[A-Z0-9]++)++(?!{_FIELD_CHAR}))"
+)
+_API_KEY_VALUE = rf"(?!{_KEY_REFERENCE}){_FIELD_VALUE}"
+_API_KEY_VALUE_RE = re.compile(_API_KEY_VALUE)
+# A line that holds only the pair, as a fragment of a config prints it, is read too.
+_API_KEY_FIELD = (
+    r"(?=[aA])" + _API_KEY_WORD
+    + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
+    + rf"({_API_KEY_VALUE})"
+    + r"(?=\1\2(?:(?:\s|\\++[rnt]){0,64}+(?:[,}\]]|\Z)"
+    + r"""|[ \t]{0,4}+(?:\r?\n|\\++[rn]|\\*+["'])))"""
 )
 
 # An opaque bearer token has no shape of its own. After an `Authorization` name any run
@@ -962,6 +986,8 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(_PASSWORD_FIELD)},
     {"id": "credential-field", "severity": "medium", "secret_group": 3,
      "pattern": re.compile(_CREDENTIAL_FIELD)},
+    {"id": "api-key-field", "severity": "medium", "secret_group": 3,
+     "pattern": re.compile(_API_KEY_FIELD)},
     # Last: it reads a name only, so any rule that knows the value names it better.
     {"id": "named-secret-value", "severity": "medium",
      "secret_group": 1, "yields": True,
@@ -994,6 +1020,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     "password-field": (0, 15, 4),
     **dict.fromkeys(("credential-field", "split-bearer-token"), (0, 15, 6)),
     "split-api-key": (0, 15, 7),
+    "api-key-field": (0, 15, 8),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
@@ -1084,13 +1111,13 @@ _BINARY_BLOCK_RE = re.compile(rb"[\x07\x09-\x0f\x1b\x20-\x7e]{8,}")
 _BINARY_BLOCK_RULES = [r for r in _RULES if r["id"] in ("aws-secret-access-key", "private-key")]
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # A binary with a match is DROPPED, so only rules with a distinctive key prefix may
-# decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
+# decide it. The first three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
 # PDF's uppercase-hex /ID -- and would delete ordinary binaries (media blobs that
 # model-calls.jsonl references by hash). They still apply to text artifacts, where
-# a false positive only masks a string. The fourth knows a name, not a key.
+# a false positive only masks a string. The others know a name, not a key.
 _BINARY_EXCLUDED_RULES = frozenset(
     {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
-     "password-field", "credential-field"}
+     "password-field", "credential-field", "api-key-field"}
 )
 # The rules allowed to DROP a file: on binary content, and on a file *name*. A path
 # like `outputs/media/<64-hex>` must never be dropped by the bare-hex Together rule.
@@ -1132,8 +1159,8 @@ def _sha256(data: bytes) -> str:
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
-     "named-secret-value", "password-field", "credential-field", "encoded-url-credential",
-     "encoded-url-password"}
+     "named-secret-value", "password-field", "credential-field", "api-key-field",
+     "encoded-url-credential", "encoded-url-password"}
 )
 
 
@@ -1249,18 +1276,21 @@ def _mask_password_field(
     key: Any, value: Any, strategy_for: Callable[[str], str],
     without: frozenset[str] = frozenset(),
 ) -> Any:
-    """*value*, already redacted on its own, as ``password-field`` or ``credential-field``
-    leaves it under *key*.
+    """*value*, already redacted on its own, as ``password-field``, ``credential-field`` or
+    ``api-key-field`` leaves it under *key*.
     """
     if not (isinstance(key, str) and isinstance(value, str)):
         return value
+    shape = _PASSWORD_VALUE_RE
     if _PASSWORD_KEY_RE.search(key):
         rule_id = "password-field"
     elif _CREDENTIAL_KEY_RE.search(key) and not _BRACED_NAME_RE.fullmatch(value):
         rule_id = "credential-field"
+    elif _API_KEY_KEY_RE.search(key):
+        rule_id, shape = "api-key-field", _API_KEY_VALUE_RE
     else:
         return value
-    if rule_id in without or not _PASSWORD_VALUE_RE.fullmatch(value):
+    if rule_id in without or not shape.fullmatch(value):
         return value
     return _replacement(rule_id, strategy_for(rule_id), value)
 
@@ -1802,9 +1832,15 @@ def _limit_secret(start: int, end: int) -> str:
 
 
 def _utf8_length(text: str, start: int, end: int) -> int:
-    """``len(text[start:end].encode())`` without a copy of the whole span."""
+    """``len(text[start:end].encode())`` without a copy of the whole span.
+
+    A byte that was not UTF-8 counts as the one byte it was (``surrogateescape``).
+    """
     step = max(1, _SCAN_PIECE_CHARS)
-    return sum(len(text[at : min(end, at + step)].encode()) for at in range(start, end, step))
+    return sum(
+        len(text[at : min(end, at + step)].encode(errors="surrogateescape"))
+        for at in range(start, end, step)
+    )
 
 
 def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
@@ -2960,6 +2996,49 @@ def _is_binary(data: bytes) -> bool:
     return False
 
 
+# A file that is not clean UTF-8 is still usually text: a program that prints one Latin-1
+# word, or separates its output with NUL. Read as a binary it would skip every rule that goes
+# by a name. A real binary must not be read as text, or a match would rewrite it in place.
+
+#: The streams ``nova capture`` writes: what the workload printed.
+_OUTPUT_STREAMS = frozenset({"outputs/stdout.txt", "outputs/stderr.txt"})
+#: How a binary format starts. Several are plain letters, so a NUL or a control byte must
+#: follow near the start as well (:data:`_BINARY_SNIFF_BYTES`).
+_BINARY_MAGIC = (
+    b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"RIFF", b"OggS", b"fLaC", b"ID3",  # media
+    b"PK\x03\x04", b"\x1f\x8b", b"BZh", b"\xfd7zXZ", b"(\xb5/\xfd", b"7z\xbc\xaf", b"Rar!",
+    b"!<arch>", b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa", b"\xca\xfe\xba\xbe",
+    b"SQLite format 3\x00", b"PAR1", b"ARROW1", b"\x89HDF", b"\x93NUMPY", b"GGUF",
+    b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05",  # pickle
+    b"\xde\x12\x04\x95", b"\x95\x04\x12\xde",  # gettext catalog
+)
+_BINARY_SNIFF_BYTES = 4096
+#: Control bytes that text does not hold. Not NUL, which separates the lines of some output,
+#: nor tabs, line breaks, BEL, backspace, the shift bytes or ESC.
+_CONTROL_BYTES = bytes([*range(1, 7), *range(0x10, 0x1B), *range(0x1C, 0x20), 0x7F])
+
+
+def _is_binary_format(ref: str, data: bytes) -> bool:
+    """Whether *data*, which is not clean UTF-8, is a binary rather than text with bad bytes.
+
+    One of capture's own output streams is one only when it starts as a known binary format:
+    text stays text however much else the program printed after it. Any other file is one
+    also when it starts with NUL or a control byte, or holds many control or ``0xFF`` bytes.
+    """
+    if data.startswith(b"%PDF-"):
+        return True
+    head = data[:_BINARY_SNIFF_BYTES]
+    known = head.startswith(_BINARY_MAGIC) or head[4:8] == b"ftyp" or head[257:262] == b"ustar"
+    if known and (b"\0" in head or len(head.translate(None, _CONTROL_BYTES)) < len(head)):
+        return True
+    if ref in _OUTPUT_STREAMS or not data:
+        return False
+    if data[0] == 0 or data[0] in _CONTROL_BYTES:
+        return True
+    controls = len(data) - len(data.translate(None, _CONTROL_BYTES))
+    return controls > 8 + len(data) // 100 or data.count(0xFF) > len(data) // 4
+
+
 #: Window and overlap for streaming an artifact over MAX_ARTIFACT_SCAN_BYTES.
 #: The overlap bounds the longest match that is always seen whole.
 _STREAM_WINDOW_BYTES = 8 * 1024 * 1024
@@ -3036,7 +3115,8 @@ def _text_segments(fh: BinaryIO, digest: Any) -> Iterator[str]:
     so a match up to the overlap's length is never split. *digest*, if given, is
     updated with the raw bytes.
     """
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    # A byte that is not UTF-8 is written back as it was.
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="surrogateescape")
     carry = ""
     while True:
         raw = fh.read(_STREAM_WINDOW_BYTES)
@@ -3507,8 +3587,11 @@ class SecretScannerV0:
         return self._scan_text_bytes(ref, kind, original, file_mode)
 
     def _scan_text_bytes(
-        self, ref: str, kind: str, original: bytes, file_mode: int
+        self, ref: str, kind: str, original: bytes, file_mode: int, errors: str = "replace"
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+        """*errors*: ``surrogateescape`` for an artifact, whose bytes that are not UTF-8 are
+        kept as they are.
+        """
         hash_before = _sha256(original)
         if (ref, hash_before) in self._clean:
             # The residual pass over bytes the main pass read: the same rules would
@@ -3521,7 +3604,7 @@ class SecretScannerV0:
                 [],
                 0,
             )
-        content = original.decode("utf-8", errors="replace")
+        content = original.decode("utf-8", errors=errors)
         signatures: dict[str, str] = {}
         if ref == "model-calls.jsonl":
             content = "\n".join(_shield_line(x, signatures) for x in content.split("\n"))
@@ -3530,7 +3613,7 @@ class SecretScannerV0:
         # to replace nothing.
         if findings:
             content = keep_structure(ref, content, self._redact_text(content))
-        redacted = _unshield(content, signatures).encode("utf-8")
+        redacted = _unshield(content, signatures).encode("utf-8", errors=errors)
         removed = 0
         if redacted != original:
             # An atomic rename: whatever is at *ref* now (a link swapped in
@@ -3575,8 +3658,10 @@ class SecretScannerV0:
             # is too big to hold in memory, so it is scanned in a stream.
             return self._scan_large_artifact(path, fh, ref, kind, size, stat.S_IMODE(st.st_mode))
         original = fh.read()
-        if not _is_binary(original):
-            return self._scan_text_bytes(ref, kind, original, stat.S_IMODE(st.st_mode))
+        if not (_is_binary(original) and _is_binary_format(ref, original)):
+            return self._scan_text_bytes(
+                ref, kind, original, stat.S_IMODE(st.st_mode), "surrogateescape"
+            )
 
         # Binary: scan extracted strings; a binary cannot be redacted in place,
         # so one that carries a secret is dropped from the capsule (ADR-0009).
@@ -3630,7 +3715,7 @@ class SecretScannerV0:
         """
         first = fh.read(_STREAM_WINDOW_BYTES)
         fh.seek(0)
-        if _looks_binary(first):
+        if _looks_binary(first) and _is_binary_format(ref, first):
             return self._scan_large_binary(path, fh, ref, kind, size)
         before = hashlib.sha256()
         findings: list[dict[str, Any]] = []
@@ -3655,7 +3740,7 @@ class SecretScannerV0:
         def redacted() -> Iterator[bytes]:
             nonlocal written
             for segment in _text_segments(fh, None):
-                chunk = self._redact_text(segment).encode("utf-8")
+                chunk = self._redact_text(segment).encode("utf-8", errors="surrogateescape")
                 after.update(chunk)
                 written += len(chunk)
                 yield chunk
