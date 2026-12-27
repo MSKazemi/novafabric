@@ -110,7 +110,10 @@ MASKING_LIMIT_LINES: tuple[str, ...] = (
     "word shorter than four characters is not replaced either. A quoted value that",
     "starts with ; and then a space, after a token or key name without quotes, is",
     "not replaced if it holds no digit and is shorter than eight characters or",
-    "holds a space, or if the line was cut off (token=\"; two words\"). An sk- key",
+    "holds a space, a bracket, <, >, =, +, ;, a comma or a backslash, or if the",
+    "line was cut off (token=\"; two words\"). After a password name, such a value",
+    "without a digit that holds a bracket, <, >, =, + or a backslash is not",
+    "replaced either. An sk- key",
     "split by an apostrophe stays where the rest is s, t, d, m, ll, re or ve, or",
     "is fewer than eight letters right after sk- or a prefix that ends in -.",
 )

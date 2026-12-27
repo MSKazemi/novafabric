@@ -402,6 +402,14 @@ def test_the_delimiter_first_forms_the_rules_do_not_cover(line: str) -> None:
     assert redact_line(line) == line
 
 
+@pytest.mark.parametrize("sign", [*"+=()<>[]{}", "\\"])
+@pytest.mark.parametrize("name", ["token", "api_key", "password"])
+def test_a_sign_in_a_word_after_a_semicolon_leaves_it_readable(name: str, sign: str) -> None:
+    """Pinned so the documented limit stays true."""
+    line = f'{name}="; {_WORD}{sign}{_WORD}"'
+    assert redact_line(line) == line
+
+
 @pytest.mark.parametrize(
     "line",
     [

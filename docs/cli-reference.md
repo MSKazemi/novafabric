@@ -12926,8 +12926,10 @@ The third form is a value in plain quotes that starts with `;` or `,`, after a t
 When a space or a tab follows the `;`, it is replaced when a digit stands in it before the next quote character
 of either kind, or when it is one word of eight characters or more with the closing quote right after it (`v30`).
 So `token="; hunter"` stays readable, as do `token="; two words"`, `token="; it's9"` and, also after a password name,
-every such value that starts with `,` and a space. The same shape is ordinary text and code (`sep_token = "; and "`), which
-is why no digit-free value of a token or a key is taken. A value that starts with `;` or `,` also needs a closing quote
+every such value that starts with `,` and a space. A value after `;` and a space that holds no digit and holds one of
+`+ = ( ) < > [ ] { }` or a backslash also stays readable, however long it is, after a token, key or password name
+(`token="; example+value"`); after a token or key name, so does one with `;` or `,` inside it. The same shape is
+ordinary text and code (`sep_token = "; and "`), which is why no digit-free value of a token or a key is taken. A value that starts with `;` or `,` also needs a closing quote
 followed by a space, one of `,;)]}&` or the end of the line (`token=";x9y8".` stays readable), and stays readable when
 a quote follows that first character. A line cut off before the closing quote is covered only for a value that starts
 with `;` and goes on, after any spaces, as one run of 8 or more characters with a digit and with no space, quote or one
