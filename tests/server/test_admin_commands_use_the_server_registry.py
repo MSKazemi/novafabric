@@ -14,6 +14,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from novafabric.cli.main import app
+from novafabric.registry.store import get_db_path
 from novafabric.server import api_keys, rbac_store
 from novafabric.server import config as server_config
 
@@ -129,7 +130,8 @@ def test_a_configured_registry_that_is_missing_is_refused(
     missing = tmp_path / "missing.db"
     result = _server(*args, "--config", _config(tmp_path, missing))
     assert result.exit_code == 2, result.output
-    assert "configured db_path does not exist" in result.output
+    assert "the database named by db_path in" in result.output
+    assert "does not exist" in result.output
     assert not missing.exists()
 
 
@@ -153,3 +155,118 @@ def test_a_broken_default_config_refuses_without_quoting_it(
     named = tmp_path / "named.db"
     result = _server("assign-role", "alice@example.com", "writer", "--db-path", named)
     assert result.exit_code == 0, result.output
+
+
+#: One command of each kind: it creates, changes or lists.
+COMMANDS = [
+    ("assign-role", "alice@example.com", "writer"),
+    ("revoke-role", "alice@example.com", "writer"),
+    ("list-scim-events",),
+    ("api-key", "create", "--owner", "alice"),
+    ("api-key", "list"),
+    ("api-key", "revoke", "abc"),
+    ("api-key", "rotate", "abc"),
+]
+
+
+def _seeded(db: Path) -> Path:
+    rbac_store.assign_role("alice@example.com", "writer", "t", db_path=db)
+    return db
+
+
+@pytest.mark.parametrize("args", COMMANDS, ids=" ".join)
+@pytest.mark.parametrize("source", ["flag", "config", "default config", "env", "default"])
+def test_each_command_says_which_file_and_why(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _own_default_config: Path,
+    args: tuple[str, ...],
+    source: str,
+) -> None:
+    db = _seeded(get_db_path() if source == "default" else tmp_path / "srv.db")
+    extra: tuple[object, ...] = ()
+    said = "from the default"
+    if source == "flag":
+        extra, said = ("--db-path", db), "from --db-path"
+    elif source == "config":
+        conf = _config(tmp_path, db)
+        extra, said = ("--config", conf), f"from db_path in {conf}"
+    elif source == "default config":
+        _own_default_config.write_text(f"db_path: {db}\n")
+        said = f"from db_path in {_own_default_config}"
+    elif source == "env":
+        monkeypatch.setenv("NOVAFABRIC_SERVER_DB_PATH", str(db))
+        said = "from NOVAFABRIC_SERVER_DB_PATH"
+
+    result = _server(*args, *extra)
+
+    assert result.stderr.splitlines()[0] == f"Registry: {db.absolute()} ({said})"
+    assert "does not exist" not in result.stderr
+    assert "warning: this path" not in result.stderr
+    assert "Registry:" not in result.stdout
+
+
+def test_a_stale_default_config_is_visible_on_a_revoke(
+    tmp_path: Path, _own_default_config: Path
+) -> None:
+    old = tmp_path / "old.db"
+    _, record = api_keys.create_key("alice", ["reader"], actor="t", db_path=old)
+    _own_default_config.write_text(f"db_path: {old}\n")
+    result = _server("api-key", "revoke", record["key_id"])
+    assert result.exit_code == 0, result.output
+    assert f"Registry: {old} (from db_path in {_own_default_config})" in result.stderr
+
+
+@pytest.mark.parametrize("args", [COMMANDS[0], COMMANDS[3]], ids=" ".join)
+def test_a_file_that_will_be_created_is_said(tmp_path: Path, args: tuple[str, ...]) -> None:
+    typo = tmp_path / "tpyo.db"
+    result = _server(*args, "--config", _config(tmp_path, typo))
+    assert result.exit_code == 0, result.output
+    assert "does not exist and will be created" in result.stderr
+    assert typo.exists()
+
+
+@pytest.mark.parametrize(
+    ("configured", "warning"),
+    [("rel.db", "relative to the current directory"), ("~/t.db", "~ is not expanded")],
+)
+def test_a_relative_or_home_path_is_warned_about_and_read_as_the_server_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: str, warning: str
+) -> None:
+    work = tmp_path / "work"
+    (work / "~").mkdir(parents=True)
+    monkeypatch.chdir(work)
+    conf = tmp_path / "server.yaml"
+    conf.write_text(f"db_path: '{configured}'\n")
+
+    result = _server("assign-role", "alice@example.com", "writer", "--config", conf)
+
+    assert result.exit_code == 0, result.output
+    assert f"Registry: {work / configured} " in result.stderr
+    assert warning in result.stderr
+    assert (work / configured).exists()
+
+
+@pytest.mark.parametrize("args", [("list-scim-events",), ("api-key", "list")], ids=" ".join)
+@pytest.mark.parametrize("named", ["--config", "--db-path"])
+def test_a_damaged_default_registry_does_not_stop_a_list_of_another(
+    tmp_path: Path, args: tuple[str, ...], named: str
+) -> None:
+    default = get_db_path()
+    default.parent.mkdir(parents=True, exist_ok=True)
+    default.write_bytes(b"not a database" * 100)
+    db = _seeded(tmp_path / "srv.db")
+    value = _config(tmp_path, db) if named == "--config" else db
+
+    result = _server(*args, "--json", named, value)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == []  # stdout holds the JSON and nothing else
+
+
+def test_a_url_in_the_config_is_refused_without_being_shown(tmp_path: Path) -> None:
+    conf = tmp_path / "server.yaml"
+    conf.write_text("db_path: postgresql://nova:s3cret@db/nova\n")
+    result = _server("assign-role", "alice@example.com", "writer", "--config", conf)
+    assert result.exit_code == 2, result.output
+    assert "s3cret" not in result.output

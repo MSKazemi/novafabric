@@ -17,12 +17,13 @@ Install the [server] extra to use: pip install novafabric[server]
 from __future__ import annotations
 
 import contextlib
+import os
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Literal, Optional
 
 import typer
 
@@ -97,27 +98,78 @@ _ConfigOption = Annotated[
 ]
 
 
-def _configured_registry(
-    cfg: "ServerConfig", db_path: Optional[Path], *, must_exist: bool  # noqa: UP007
-) -> Optional[Path]:  # noqa: UP007
-    """``--db-path``, else the config's ``db_path``, else None (the registry default).
+#: ``create`` may make the file, ``change`` acts on rows in it, ``read`` only lists them.
+_Access = Literal["create", "change", "read"]
 
-    With *must_exist*, a configured file that is missing is refused (exit 2): the
-    command only acts on rows that are there.
+
+def _announce_registry(path: Path, source: str, *, creates: bool) -> None:
+    """Say on stderr which file a command acts on: the wrong one reads as success otherwise."""
+    from novafabric._oneline import visible  # noqa: PLC0415
+
+    # ``absolute`` only: the path is neither expanded nor resolved, as the server opens it.
+    typer.echo(f"Registry: {visible(path.absolute())} (from {source})", err=True)
+    if not os.path.exists(path):
+        missing = " and will be created." if creates else " yet."
+        typer.echo(f"note: this file does not exist{missing}", err=True)
+    if str(path).startswith("~"):
+        typer.echo(
+            "warning: ~ is not expanded in this path: it names a folder called ~ in the "
+            "current directory.",
+            err=True,
+        )
+    elif not path.is_absolute():
+        typer.echo(
+            "warning: this path is relative to the current directory: a server started "
+            "elsewhere reads another file.",
+            err=True,
+        )
+
+
+def _use_registry(
+    cfg: Optional["ServerConfig"],  # noqa: UP007
+    db_path: Optional[Path],  # noqa: UP007
+    config: Optional[Path],  # noqa: UP007
+    *,
+    access: _Access,
+) -> Optional[Path]:  # noqa: UP007
+    """Check and announce the registry: ``--db-path``, else the config's, else the default.
+
+    Returns None for the default one. A configured file that is missing is refused
+    (exit 2) unless the command creates it.
     """
-    if db_path is not None or not cfg.db_path:
-        return db_path
-    configured = Path(cfg.db_path)
-    require_sqlite_database(configured, named_by="the configured db_path" if must_exist else None)
-    return configured
+    configured = cfg.db_path if cfg is not None and db_path is None else None
+    if db_path is not None:
+        path, source = db_path, "--db-path"
+    elif configured:
+        from novafabric.server.config import default_config_path  # noqa: PLC0415
+
+        path = Path(configured)
+        if os.environ.get("NOVAFABRIC_SERVER_DB_PATH"):
+            source = "NOVAFABRIC_SERVER_DB_PATH"
+        else:
+            source = f"db_path in {(config or default_config_path()).absolute()}"
+    else:
+        path = _nf_paths.registry_db_path()
+        source = "NOVAFABRIC_DB_PATH" if os.environ.get("NOVAFABRIC_DB_PATH") else "the default"
+    require_local_path(path, "the registry database")  # before it is printed: a URL
+    if configured:
+        named_by = None if access == "create" else f"the database named by {source}"
+        require_sqlite_database(path, named_by=named_by)
+    elif access == "read" and db_path is not None:
+        require_sqlite_database(db_path, named_by="--db-path")
+    elif access == "read":
+        require_sqlite_database(None)
+    _announce_registry(path, source, creates=access != "read")
+    return path if db_path is not None or configured else None
 
 
 def _server_registry(
-    db_path: Optional[Path], config: Optional[Path], *, must_exist: bool = False  # noqa: UP007
+    db_path: Optional[Path], config: Optional[Path], *, access: _Access  # noqa: UP007
 ) -> Optional[Path]:  # noqa: UP007
     """The registry the server reads, so a command changes the file the server acts on."""
     if db_path is not None and config is None:
-        return db_path  # nothing to look up; an unusable default config stays out of it
+        # Nothing to look up; an unusable default config stays out of it.
+        return _use_registry(None, db_path, None, access=access)
     import pydantic  # noqa: PLC0415
 
     from novafabric.server.config import ServerConfigFileError, load_config  # noqa: PLC0415
@@ -135,7 +187,7 @@ def _server_registry(
             err=True,
         )
         raise typer.Exit(code=2) from None
-    return _configured_registry(cfg, db_path, must_exist=must_exist)
+    return _use_registry(cfg, db_path, config, access=access)
 
 
 @server_app.command("start")
@@ -941,7 +993,7 @@ def assign_role_cmd(
         typer.echo(f"Invalid role '{role}'. Choose from: {roles_str}", err=True)
         raise typer.Exit(code=1)
 
-    db_path = _server_registry(db_path, config)
+    db_path = _server_registry(db_path, config, access="create")
     # Imported before the write: it needs the server extra, and a missing extra
     # must refuse the command, not fail it after the row is stored.
     from novafabric.server.rbac import NOT_IN_FORCE_EXPLANATION, role_assignments_in_force
@@ -1000,8 +1052,7 @@ def list_scim_events_cmd(
     """
     from novafabric.server.scim_store import list_audit_events
 
-    require_sqlite_database(db_path, named_by="--db-path")
-    db_path = _server_registry(db_path, config, must_exist=True)
+    db_path = _server_registry(db_path, config, access="read")
     events = list_audit_events(subject=subject, db_path=db_path)
 
     if as_json:
@@ -1266,7 +1317,7 @@ def revoke_role_cmd(
     except Exception as exc:  # noqa: BLE001 — e.g. invalid keys; unchanged exit 1
         typer.echo(f"Failed to revoke role: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    db_path = _configured_registry(cfg, db_path, must_exist=True)
+    db_path = _use_registry(cfg, db_path, config, access="change")
 
     try:
         deleted = revoke_role(user, role, db_path=db_path, oidc_configured=cfg.oidc.enabled)
@@ -1477,8 +1528,8 @@ def api_key_create_cmd(
       nova server api-key create --owner svc:ci-bot --roles reader,writer --expires-in 90d
     """
     require_local_path(db_path, "--db-path")
-    db_path = _server_registry(db_path, config)
     require_text(owner, "--owner")
+    db_path = _server_registry(db_path, config, access="create")
     from novafabric.server.api_keys import BlankWorkspaceError, InvalidRoleError, create_key
 
     role_list = [r.strip() for r in roles.split(",") if r.strip()]
@@ -1530,8 +1581,7 @@ def api_key_list_cmd(
     """
     from novafabric.server.api_keys import list_keys
 
-    require_sqlite_database(db_path, named_by="--db-path")
-    db_path = _server_registry(db_path, config, must_exist=True)
+    db_path = _server_registry(db_path, config, access="read")
     keys = list_keys(db_path=db_path)
 
     if as_json:
@@ -1595,8 +1645,8 @@ def api_key_revoke_cmd(
       nova server api-key revoke a1b2c3d4
     """
     require_local_path(db_path, "--db-path")
-    db_path = _server_registry(db_path, config, must_exist=True)
     require_utf8(key_id, "KEY_ID")
+    db_path = _server_registry(db_path, config, access="change")
     from novafabric.server.api_keys import UnknownKeyError, revoke_key
 
     try:
@@ -1650,8 +1700,8 @@ def api_key_rotate_cmd(
       nova server api-key rotate a1b2c3d4 --overlap-seconds 3600
     """
     require_local_path(db_path, "--db-path")
-    db_path = _server_registry(db_path, config, must_exist=True)
     require_utf8(key_id, "KEY_ID")
+    db_path = _server_registry(db_path, config, access="change")
     from novafabric.server.api_keys import (
         RevokedKeyError,
         RotateOverlapError,

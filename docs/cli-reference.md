@@ -12484,6 +12484,20 @@ configured `db_path` does not exist. A config that cannot be used also exits `2`
 keeps exit `1` for an invalid value) and nothing is changed. With `--db-path` and no `--config`,
 `assign-role`, `list-scim-events` and the `api-key` commands read no config.
 
+Each of these commands prints the registry on stderr, as an absolute path with its source
+(works today). stdout and `--json` output hold only the command's result:
+
+```text
+Registry: /srv/nova/registry.db (from db_path in /etc/novafabric/server.yaml)
+```
+
+The source is `--db-path`, `db_path in <config file>`, `NOVAFABRIC_SERVER_DB_PATH`,
+`NOVAFABRIC_DB_PATH` or `the default`. A `note:` says when the file does not exist and whether the
+command creates it. A `warning:` marks a relative path, and a `~`, which is not expanded: both are
+read as `nova server start` reads them. **Check this line**: a command cannot tell which `--config`
+a running server was started with, so a default config left over from an earlier setup sends it to
+another file.
+
 `nova serve` reads no server config: for a dashboard started with `--db-path`, give these commands
 the same `--db-path`.
 

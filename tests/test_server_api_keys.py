@@ -823,7 +823,9 @@ class TestCli:
              "--db-path", str(db)],
         )
         assert result.exit_code == 1, result.output
-        assert result.stderr.startswith("the workspace name is empty"), result.stderr
+        registry, error = result.stderr.splitlines()
+        assert registry.startswith("Registry: ")
+        assert error.startswith("the workspace name is empty"), result.stderr
         assert KEY_PREFIX not in result.output
         assert list_keys(db_path=db) == []
 
