@@ -8665,9 +8665,11 @@ exceptions below.
   so (`nova:pii_withheld`). Two different datasets can then look the same, so such a component
   says how many records it stands for (`nova:withheld_records`), and
   `nova:records_with_withheld_name` gives the totals per file.
-- **Size.** The file stays within the 16 MiB the dashboard reads. Recorded datasets that do not
-  fit are left out, in name order; `nova:datasets_left_out` gives the number and the command
-  warns. A component `version` over the schema's 1024 characters is cut, ends in `...[cut]`, and
+- **Size.** The file stays within the 16 MiB the dashboard reads. Components that do not fit are
+  left out, recorded datasets first, in name order; `nova:datasets_left_out` and
+  `nova:components_left_out` give the numbers, the command warns, and the console's AI-SBOM
+  Export panel says the list is not complete. With `--citations` each component repeats the
+  inclusion proof, so a large proof leaves room for fewer. A component `version` over the schema's 1024 characters is cut, ends in `...[cut]`, and
   carries `nova:version_cut`.
 
 One `machine-learning-model` component is written per model named in `model-calls.jsonl` (or by

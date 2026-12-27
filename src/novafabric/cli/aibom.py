@@ -21,7 +21,7 @@ from novafabric._paths import default_capsule_dir
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._capsule_check import (
     capsule_problem,
-    echo_datasets_left_out,
+    echo_components_left_out,
     echo_skipped_lines,
     require_readable_capsule,
 )
@@ -264,7 +264,7 @@ def aibom_generate_cmd(
             include_datasets=include_datasets,
         )
         echo_skipped_lines(cap, doc.left_out, "the AI-SBOM")
-        echo_datasets_left_out(cap, doc.datasets_left_out)
+        echo_components_left_out(cap, doc.datasets_left_out, doc.components_left_out)
         exporter.export_json(doc, out_path)
         return True
 

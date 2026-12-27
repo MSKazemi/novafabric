@@ -106,8 +106,10 @@ class AIBOMDocument(BaseModel):
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     #: Per capsule file, the lines and records that could not be read into the BOM.
     left_out: dict[str, int] = Field(default_factory=dict)
-    #: Recorded datasets not listed, to keep the file within :data:`MAX_AIBOM_BYTES`.
+    #: Datasets, and other components, not listed to keep the file within
+    #: :data:`MAX_AIBOM_BYTES`.
     datasets_left_out: int = 0
+    components_left_out: int = 0
 
 
 def _sha256_hashes(digest: Any) -> list[dict[str, str]]:
@@ -162,10 +164,10 @@ _UNNAMED_MODEL = "unknown-model"
 #: Manifest keys that say something of a model without naming it.
 _MANIFEST_MODEL_KEYS = ("model_version", "provider", "input_tokens", "output_tokens")
 
-#: The largest ``aibom.json`` the dashboard reads. Recorded datasets are listed up to it.
+#: The largest ``aibom.json`` the dashboard reads; no larger one is built.
 MAX_AIBOM_BYTES = 16 * 1024 * 1024
-#: Room kept for what surrounds the components.
-_AIBOM_HEADROOM_BYTES = 64 * 1024
+#: Room kept for the properties that say what was left out.
+_NOTES_BYTES = 1024
 #: ``maxLength`` of a component ``version`` in the CycloneDX 1.7 schema.
 _MAX_VERSION_CHARS = 1024
 _CUT_MARK = "...[cut]"
@@ -460,14 +462,18 @@ class AIBOMExporter:
             ]
 
         components = [_finished(c) for c in components]
-        datasets_left_out = self._add_datasets(
-            components,
-            recorded,
-            run_id,
-            citations=citations,
-            capsule_digest=capsule_digest,
-            inclusion_proof=inclusion_proof,
-        )
+        components += [
+            _finished(
+                self._dataset_component(
+                    dataset,
+                    run_id,
+                    citations=citations,
+                    capsule_digest=capsule_digest,
+                    inclusion_proof=inclusion_proof,
+                )
+            )
+            for dataset in recorded
+        ]
 
         from importlib.metadata import version as _pkg_version
 
@@ -533,14 +539,6 @@ class AIBOMExporter:
             {"name": "nova:records_with_withheld_name", "value": f"{name}: {count}"}
             for name, count in sorted(withheld.items())
         )
-        if datasets_left_out:
-            properties.append(
-                {
-                    "name": "nova:datasets_left_out",
-                    "value": f"{datasets_left_out}: not listed, to keep the file within "
-                    f"{MAX_AIBOM_BYTES} bytes",
-                }
-            )
         # With no model component, the citation of the capsule goes on the run itself.
         if not model_specs and model_evidence:
             metadata["component"]["externalReferences"] = model_evidence
@@ -558,14 +556,14 @@ class AIBOMExporter:
         if properties:
             metadata["properties"] = properties
 
-        return AIBOMDocument(
+        document = AIBOMDocument(
             metadata=metadata,
-            components=components,
             capsule_id=str(capsule_dir.name),
             run_id=run_id,
             left_out=left_out,
-            datasets_left_out=datasets_left_out,
         )
+        self._fit(document, components)
+        return document
 
     def to_payload(self, document: AIBOMDocument) -> dict[str, Any]:
         """Return the CycloneDX 1.7 JSON payload dict for *document*."""
@@ -616,46 +614,46 @@ class AIBOMExporter:
             json.dump(self.to_payload(document), fh, indent=2, default=str)
         return output_path
 
-    def _add_datasets(
-        self,
-        components: list[AIBOMComponent],
-        datasets: list[RecordedDataset],
-        run_id: str,
-        *,
-        citations: bool,
-        capsule_digest: str | None,
-        inclusion_proof: dict[str, Any] | None,
-    ) -> int:
-        """Append *datasets* to *components* while the file stays readable.
+    def _fit(self, document: AIBOMDocument, candidates: list[AIBOMComponent]) -> None:
+        """Add to *document* the *candidates* that keep its file within :data:`MAX_AIBOM_BYTES`.
 
-        Returns how many were not appended.
+        *document* is measured as :meth:`export_json` writes it. The candidates are taken in
+        order, so recorded datasets, which come last, are the first to be left out.
         """
 
-        def written_bytes(component: AIBOMComponent) -> int:
-            text = json.dumps(self._component_to_cdx(component), indent=2, default=str)
-            # As :meth:`export_json` writes it, two levels deep and followed by a comma.
-            return len(text) + 4 * (text.count("\n") + 1) + 2
+        def written(value: dict[str, Any]) -> str:
+            return json.dumps(value, indent=2, default=str)
 
-        room = MAX_AIBOM_BYTES - _AIBOM_HEADROOM_BYTES
-        room -= sum(written_bytes(c) for c in components)
-        dropped = 0
-        for dataset in datasets:
-            component = _finished(
-                self._dataset_component(
-                    dataset,
-                    run_id,
-                    citations=citations,
-                    capsule_digest=capsule_digest,
-                    inclusion_proof=inclusion_proof,
-                )
+        def room_left() -> int:
+            return MAX_AIBOM_BYTES - _NOTES_BYTES - len(written(self.to_payload(document)))
+
+        def say(name: str, value: str) -> None:
+            document.metadata.setdefault("properties", []).append(
+                {"name": name, "value": value}
             )
-            size = written_bytes(component)
-            if size > room:
-                dropped += 1
-                continue
-            room -= size
-            components.append(component)
-        return dropped
+
+        room = room_left()
+        # A very large inclusion proof on the run itself leaves no room for anything.
+        if room < 0 and document.metadata["component"].pop("externalReferences", None):
+            say("nova:citation_left_out", "the capsule citation is too large for the file")
+            room = room_left()
+        for component in candidates:
+            text = written(self._component_to_cdx(component))
+            # Two levels deep in the file, and followed by a comma.
+            size = len(text) + 4 * (text.count("\n") + 1) + 2
+            if size <= room:
+                room -= size
+                document.components.append(component)
+            elif component.type == "data":
+                document.datasets_left_out += 1
+            else:
+                document.components_left_out += 1
+        for name, count in (
+            ("nova:datasets_left_out", document.datasets_left_out),
+            ("nova:components_left_out", document.components_left_out),
+        ):
+            if count:
+                say(name, f"{count}: not listed, to keep the file within {MAX_AIBOM_BYTES} bytes")
 
     def _dataset_component(
         self,

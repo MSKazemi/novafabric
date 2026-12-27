@@ -3053,6 +3053,7 @@ export const api = {
     postJson<{
       ok: boolean; run_id: string; bom_format: string; serial_number: string;
       component_count: number;
+      datasets_left_out?: number; components_left_out?: number;
       components: Array<{ type: string; name: string; version: string; description: string; licenses: object[]; properties: object[] }>;
       generated_at: string; note: string;
     }>(

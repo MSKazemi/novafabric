@@ -83,6 +83,12 @@ export default function AIBOMExportPanel({ runIds }: { runIds: string[] }) {
             </span>
             <CopyButton text={JSON.stringify(result, null, 2)} />
           </div>
+          {((result.datasets_left_out ?? 0) > 0 || (result.components_left_out ?? 0) > 0) && (
+            <p role="status" className="text-[10px] text-[var(--color-status-warning)]">
+              This list is not complete. Left out to keep the AI-SBOM within its size limit:{' '}
+              {result.datasets_left_out ?? 0} dataset(s), {result.components_left_out ?? 0} other component(s).
+            </p>
+          )}
           <div className="space-y-1">
             {result.components.map((comp, i) => (
               <div key={i} className="text-[10px] font-mono bg-[var(--color-bg-sunken)] rounded px-2 py-1 flex items-center gap-2">

@@ -20,7 +20,7 @@ from novafabric import _paths as _nf_paths
 from novafabric._bounded_read import read_regular_text
 from novafabric._safe_path import replacing_file
 from novafabric.cli._capsule_check import (
-    echo_datasets_left_out,
+    echo_components_left_out,
     echo_skipped_lines,
     require_readable_capsule,
 )
@@ -978,7 +978,7 @@ def export_aibom_cmd(
         console.print(f"[red]✗[/red] AI-SBOM export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
     echo_skipped_lines(capsule_dir, doc.left_out, "the AI-SBOM")
-    echo_datasets_left_out(capsule_dir, doc.datasets_left_out)
+    echo_components_left_out(capsule_dir, doc.datasets_left_out, doc.components_left_out)
 
     written = exporter.export_json(doc, out_path)
     console.print(

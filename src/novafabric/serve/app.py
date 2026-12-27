@@ -13324,6 +13324,7 @@ def create_app(
                 "component_count": len(doc.components),
                 "skipped_lines": sum(doc.left_out.values()),
                 "datasets_left_out": doc.datasets_left_out,
+                "components_left_out": doc.components_left_out,
                 "components": [
                     {
                         "type": c.type,

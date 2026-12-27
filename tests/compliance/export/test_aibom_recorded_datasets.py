@@ -285,6 +285,8 @@ def _envelope(nonce: str) -> str:
         "envelope",
         f"[REDACTED:sha256:{'9f' * 32}:EMAIL]",
         "[REDACTED:sha256:[REDACTED:together-api-key]:EMAIL]",
+        # Overlapping detections, as one rule list.
+        f"[REDACTED:sha256:{'9f' * 32}:EMAIL+SUBJECT_ID]",
     ],
 )
 def test_data_withheld_for_a_subject_is_marked_and_counted(
@@ -375,7 +377,7 @@ def test_a_long_version_is_cut_and_marked(tmp_path: Path) -> None:
 def test_datasets_that_do_not_fit_are_counted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    limit = 72 * 1024  # 8 KiB of components over the headroom
+    limit = 72 * 1024
     monkeypatch.setattr("novafabric.compliance.export.aibom.MAX_AIBOM_BYTES", limit)
     records = [_consumption(f"dataset:d{i:03d}@1") for i in range(200)]
     capsule = _capsule(tmp_path, assets=records)
@@ -395,3 +397,54 @@ def test_datasets_that_do_not_fit_are_counted(
     ]
     assert said.startswith(f"{200 - listed}: ")
     assert f"too large to read: {200 - listed}" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        {"resolved_version": "1"},
+        {"resolved_version": "unknown"},
+    ],
+    ids=["resolved", "unresolved"],
+)
+def test_a_withheld_name_shared_with_a_prompt_is_still_listed(
+    tmp_path: Path, prompt: dict[str, str]
+) -> None:
+    if prompt["resolved_version"] == "unknown":
+        record = _unresolved(f"prompt:{_envelope('1')}@1")
+    else:
+        record = _resolved("prompt", _envelope("1"), "1")
+    capsule = _capsule(tmp_path, assets=[record, _consumption(f"{_envelope('2')}@1")])
+
+    found = _data(AIBOMExporter().build_aibom(capsule))
+
+    assert list(found) == [("[pii-withheld]", "1")]
+    assert found[("[pii-withheld]", "1")]["asset_type"] == ["not-recorded"]
+    assert found[("[pii-withheld]", "1")]["withheld_records"] == ["assets.jsonl: 1"]
+
+
+@pytest.mark.parametrize("datasets", [0, 400])
+def test_a_large_citation_does_not_take_the_file_over_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, datasets: int
+) -> None:
+    limit = 200 * 1024
+    monkeypatch.setattr("novafabric.compliance.export.aibom.MAX_AIBOM_BYTES", limit)
+    capsule = tmp_path / "cap"
+    capsule.mkdir()
+    proof = {"log": "l", "tree_size": 1, "proof": "p" * 100_000}
+    (capsule / "capsule.yaml").write_text(
+        json.dumps({"run_id": "R1", "inclusion_proof": proof}), encoding="utf-8"
+    )
+    (capsule / "assets.jsonl").write_text(
+        "".join(
+            f"{json.dumps(_consumption(f'dataset:d{i:03d}@1'))}\n" for i in range(datasets)
+        ),
+        encoding="utf-8",
+    )
+    exporter = AIBOMExporter()
+
+    document = exporter.build_aibom(capsule, citations=True)
+    out = exporter.export_json(document, tmp_path / "aibom.json")
+
+    assert out.stat().st_size <= limit
+    assert len(document.components) + document.datasets_left_out == datasets

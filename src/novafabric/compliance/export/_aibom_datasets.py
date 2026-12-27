@@ -46,10 +46,12 @@ TYPE_NOT_RECORDED = "not-recorded"
 #: What the BOM holds in place of data ``--pii-subject`` encrypted or masked.
 PII_MARKER = "[pii-withheld]"
 # The envelope token and the mask-only marker of ``pii.capture_stage``. Both hold the
-# subject's hash. A secret rule may have redacted a part of one, hence the inner brackets.
+# subject's hash. Nothing is assumed of the other parts: the rule names of overlapping
+# detections are joined (``EMAIL+SUBJECT_ID``), and a secret rule may have redacted a part
+# of a marker, hence the inner brackets.
 _PII = re.compile(
     r"\[NFPII:(?:[^\[\]]|\[[^\[\]]*\])*\]"
-    r"|\[REDACTED:sha256:(?:[0-9a-f]{64}|\[[^\[\]]*\]):[A-Z0-9_]*\]"
+    r"|\[REDACTED:sha256:(?:[^\[\]]|\[[^\[\]]*\])*\]"
 )
 
 
@@ -281,27 +283,40 @@ def recorded_datasets(capsule_dir: Path) -> tuple[list[RecordedDataset], dict[st
     """
     mentions, left_out = _mentions(capsule_dir)
 
+    # A withheld name stands for any number of names, so a record without a type that
+    # shares one with another kind of asset cannot be taken to be about that asset.
+    others = {
+        (m.name, m.version, m.registry)
+        for m in mentions
+        if m.withheld and not m.unresolved and m.kind not in (None, _DATASET)
+    }
+
     versioned: dict[tuple[str, str, str], _Group] = {}
+    untyped: dict[tuple[str, str, str], _Group] = {}
     requests: list[_Mention] = []
     for mention in mentions:
         if mention.unresolved:
             requests.append(mention)
         else:
             key = (mention.name, mention.version, mention.registry)
-            versioned.setdefault(key, _Group()).mentions.append(mention)
+            apart = mention.kind is None and key in others
+            (untyped if apart else versioned).setdefault(key, _Group()).mentions.append(mention)
 
     unmatched: dict[tuple[str, str, str], _Group] = {}
     for request in requests:
         group = versioned.get((request.name, request.version, request.registry))
         own = {m.kind for m in group.mentions if m.kind} if group else set()
-        if group is not None and (not own or request.kind in own):
+        # As above: a withheld record without a type takes no other kind from a request.
+        takes_any = not own and (not request.withheld or request.kind in (None, _DATASET))
+        if group is not None and (takes_any or request.kind in own):
             # The run also reported this very version: one dataset, not two.
             group.requests.append(request)
         else:
             key = (request.name, request.kind or "", request.registry)
             unmatched.setdefault(key, _Group()).requests.append(request)
 
-    found = [_dataset(g) for g in (*versioned.values(), *unmatched.values())]
+    groups = (*versioned.values(), *untyped.values(), *unmatched.values())
+    found = [_dataset(g) for g in groups]
     return (
         sorted(
             (d for d in found if d is not None),
