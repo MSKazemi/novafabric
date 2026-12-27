@@ -445,6 +445,7 @@ def _import_archive(
                 "unmapped": result.unmapped,
                 "omitted": result.omitted,
                 "samples": sample_meta,
+                "aggregates": result.aggregates,
                 "members": members,
             }
             replace_capsule_file(

@@ -57,6 +57,7 @@ import math
 import os
 import stat
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -142,6 +143,9 @@ _SAMPLE_KEPT_STRUCTURED = ("model_usage", "role_usage", "limit")
 #: A categorical score value longer than this is text, not a verdict: no Score is made for it.
 _MAX_CATEGORICAL_LEN = 64
 
+#: Sample totals of one ``results.scores`` entry, given back by an export.
+_SAMPLE_COUNTS = ("scored_samples", "unscored_samples")
+
 #: Sample fields the score mapping consumes directly.
 _MAPPED_SAMPLE_FIELDS = ("id", "epoch", "scores")
 
@@ -182,6 +186,8 @@ class InspectImportResult(BaseModel):
     omitted: list[str] = Field(default_factory=list)
     #: ``{subject, id, epoch}`` of each sample: a score holds only the digest of them.
     samples: list[dict[str, Any]] = Field(default_factory=list)
+    #: The source entry of each aggregate score, so an export can give it back.
+    aggregates: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _digest(obj: Any) -> str:
@@ -201,6 +207,23 @@ def _sample_identity(subject: str, sample: dict[str, Any]) -> dict[str, Any] | N
     if masked != str(sample_id):
         sample_id = f"{masked}~{subject[7:15]}"  # two masked ids stay distinct
     return {"subject": subject, "id": sample_id, "epoch": epoch}
+
+
+def _entry_qualifiers(entry: dict[str, Any], scorer: str) -> list[str]:
+    """What tells *entry* from another ``results.scores`` entry of the same scorer.
+
+    A dict-valued scorer writes one entry per key (``name``), and epoch reducers one per
+    reducer. A name ``<scorer>/<metric>`` over that one metric is how our own export
+    writes a capsule score, and says nothing the score name does not.
+    """
+    name, reducer, metrics = (entry.get(k) for k in ("name", "reducer", "metrics"))
+    own_form = isinstance(metrics, dict) and [f"{scorer}/{m}" for m in metrics] == [name]
+    found: list[str] = []
+    if isinstance(name, str) and name and name != scorer and not own_form:
+        found.append(name)
+    if isinstance(reducer, str) and reducer:
+        found.append(reducer)
+    return found
 
 
 def _scorer_card_digest(scorer: str) -> str:
@@ -373,6 +396,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
     omitted: list[str] = []
     scores: list[Score] = []
     identities: list[dict[str, Any]] = []
+    aggregates: list[dict[str, Any]] = []
     names: dict[str, str] = {}
 
     def score_name(value: Any) -> str:
@@ -481,19 +505,45 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
         agg_subject = _digest(
             {"task": provenance.task, "task_id": provenance.task_id, "scope": "results"}
         )
-        for entry_idx, entry in enumerate(results.get("scores", []) or []):
+        aggregate_entries = results.get("scores", []) or []
+        # A scorer with several entries needs more than its name to tell them apart.
+        per_scorer = Counter(
+            str(e.get("scorer") or e.get("name") or "")
+            for e in aggregate_entries
+            if isinstance(e, dict) and not _is_computed(e)
+        )
+        taken: set[str] = set()
+        for entry_idx, entry in enumerate(aggregate_entries):
             if not isinstance(entry, dict):
                 unmapped[f"results.scores[{entry_idx}]"] = entry
                 continue
-            marks = entry.get("metadata")
-            if isinstance(marks, dict) and marks.get(_COMPUTED_KEY) is True:
+            if _is_computed(entry):
                 # Our own export's average over the sample scores, which are imported.
                 omitted.append(f"results.scores[{entry_idx}]")
                 continue
-            scorer = score_name(entry.get("scorer") or entry.get("name"))
+            raw_scorer = entry.get("scorer") or entry.get("name")
+            scorer = score_name(raw_scorer)
             if not scorer:
                 unmapped[f"results.scores[{entry_idx}]"] = entry
                 continue
+            name, reducer = entry.get("name"), entry.get("reducer")
+            name = score_name(name) if isinstance(name, str) and name else scorer
+            reducer = score_name(reducer) if isinstance(reducer, str) and reducer else None
+            label = scorer
+            if per_scorer[str(raw_scorer)] > 1:
+                parts = [score_name(p) for p in _entry_qualifiers(entry, str(raw_scorer))]
+                if parts:
+                    label = f"{scorer}[{','.join(parts)}]"
+            for key, value in entry.items():
+                if key in ("name", "scorer", "metrics") or value is None or value in ({}, []):
+                    continue
+                if key == "reducer" and isinstance(value, str):
+                    continue
+                # Scorer arguments and free metadata are hand-written text: named only.
+                if key in ("params", "metadata"):
+                    omitted.append(f"results.scores[{entry_idx}].{key}")
+                else:
+                    _keep_or_omit(f"results.scores[{entry_idx}].{key}", value, unmapped, omitted)
             metrics = entry.get("metrics")
             if not isinstance(metrics, dict):
                 if metrics is not None:
@@ -504,13 +554,32 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                 metric_value = metric.get("value") if isinstance(metric, dict) else metric
                 mapped = _map_value(metric_value)
                 if mapped is None or mapped[1] is not ScoreValueType.NUMERIC:
-                    unmapped[f"results.scores.{scorer}.metrics.{metric_name}"] = metric
+                    unmapped[f"results.scores.{label}.metrics.{metric_name}"] = metric
                     continue
+                full_name, n = f"{label}/{metric_name}", 2
+                while full_name in taken:  # two entries that nothing else tells apart
+                    full_name, n = f"{label}~{n}/{metric_name}", n + 1
+                taken.add(full_name)
+                aggregates.append(
+                    {
+                        "score": full_name,
+                        "entry": entry_idx,
+                        "name": name,
+                        "scorer": scorer,
+                        "reducer": reducer,
+                        "metric": metric_name,
+                        **{
+                            key: entry[key]
+                            for key in _SAMPLE_COUNTS
+                            if type(entry.get(key)) is int
+                        },
+                    }
+                )
                 scores.append(
                     Score(
                         subject=agg_subject,
                         subject_kind="capsule",
-                        name=f"{scorer}/{metric_name}",
+                        name=full_name,
                         value=mapped[0],
                         value_type=ScoreValueType.NUMERIC,
                         source=_scorer_source(scorer),
@@ -526,6 +595,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
         unmapped=_json_safe(redact_json_strings(unmapped)),
         omitted=redact_json_strings(omitted),
         samples=identities,
+        aggregates=aggregates,
     )
 
 
@@ -562,6 +632,7 @@ def _read_eval_ledger(capsule_dir: Path) -> dict[str, Any]:
     return {
         "provenance": ledger.get("provenance"),
         "samples": ledger.get("samples"),
+        "aggregates": ledger.get("aggregates"),
         "unmapped": {
             "status": ledger.get("status"),
             **{f"results.{key}": value for key, value in totals},
@@ -639,6 +710,64 @@ def _source_identities(kept: object) -> dict[str, tuple[int | str, int]]:
         ):
             found[subject] = (sample_id, epoch)
     return found
+
+
+def _is_computed(entry: dict[str, Any]) -> bool:
+    """True for an aggregate our own export computed over the sample scores."""
+    marks = entry.get("metadata")
+    return isinstance(marks, dict) and marks.get(_COMPUTED_KEY) is True
+
+
+def _source_entries(kept: object) -> dict[str, dict[str, Any]]:
+    """``score name -> source entry`` from the import record; malformed rows are ignored."""
+    found: dict[str, dict[str, Any]] = {}
+    for row in kept if isinstance(kept, list) else []:
+        if not isinstance(row, dict) or type(row.get("entry")) is not int:
+            continue
+        if all(isinstance(row.get(k), str) for k in ("score", "name", "scorer", "metric")):
+            found[row["score"]] = row
+    return found
+
+
+def _results_entries(capsule_scores: list[Score], kept: object) -> list[dict[str, Any]]:
+    """The capsule-level scores as ``results.scores`` entries.
+
+    A score the import record knows goes back under its source entry's name, scorer and
+    reducer, one entry holding all its metrics. Any other is an entry of its own, named
+    by the score.
+    """
+    sources = _source_entries(kept)
+    rebuilt: dict[int, dict[str, Any]] = {}
+    entries: list[dict[str, Any]] = []
+    for s in capsule_scores:
+        imported = s.evaluator_id.startswith(INSPECT_EVALUATOR_PREFIX)
+        source = sources.get(s.name) if imported else None
+        scorer, _, metric = s.name.partition("/")
+        name, scorer = s.name, scorer or s.name
+        if source:
+            name, scorer, metric = source["name"], source["scorer"], source["metric"]
+        entry: dict[str, Any] = {"name": name, "scorer": scorer, "metrics": {}, "params": {}}
+        if source:
+            if isinstance(source.get("reducer"), str):
+                entry["reducer"] = source["reducer"]
+            entry.update({k: source[k] for k in _SAMPLE_COUNTS if type(source.get(k)) is int})
+        if isinstance(s.value, str):
+            # Inspect metrics are numeric; a categorical score is not one.
+            entry["metadata"] = {"dev.novafabric.value": s.value}
+            entries.append(entry)
+            continue
+        metric = metric or "value"
+        if source:
+            earlier = rebuilt.get(source["entry"])
+            if earlier is not None and metric not in earlier["metrics"]:
+                entry = earlier
+            else:
+                rebuilt[source["entry"]] = entry
+                entries.append(entry)
+        else:
+            entries.append(entry)
+        entry["metrics"][metric] = {"name": metric, "value": s.value}
+    return entries
 
 
 def _source_total(kept: object, key: str) -> int | None:
@@ -764,32 +893,9 @@ def export_inspect_log(
 
     # Capsule-level scores (e.g. re-exported Inspect aggregates) pass through, first:
     # Inspect's viewer shows the first metric as the run's score.
-    results_scores: list[dict[str, Any]] = []
-    for s in capsule_scores:
-        scorer, _, metric = s.name.partition("/")
-        if isinstance(s.value, str):
-            # Inspect metrics are numeric; a categorical score is not one.
-            results_scores.append(
-                {
-                    "name": s.name,
-                    "scorer": scorer or s.name,
-                    "metrics": {},
-                    "params": {},
-                    "metadata": {"dev.novafabric.value": s.value},
-                }
-            )
-            continue
-        results_scores.append(
-            {
-                "name": s.name,
-                "scorer": scorer or s.name,
-                "metrics": {
-                    (metric or "value"): {"name": metric or "value", "value": s.value}
-                },
-                "params": {},
-            }
-        )
+    results_scores = _results_entries(capsule_scores, record.get("aggregates"))
     # Aggregate metrics: booleans → accuracy (pass rate), numerics → mean.
+    taken_entries = {entry["name"] for entry in results_scores}
     names: list[str] = []
     for s in span_scores:
         if s.name not in names:
@@ -808,7 +914,8 @@ def export_inspect_log(
         metrics["count"] = {"name": "count", "value": len(group)}
         results_scores.append(
             {
-                "name": name,
+                # An entry given back from the source keeps the name; ours takes another.
+                "name": f"{name}~computed" if name in taken_entries else name,
                 "scorer": name,
                 "metrics": metrics,
                 "params": {},

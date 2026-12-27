@@ -10230,6 +10230,17 @@ Under a legal hold or WORM lock, an import that would replace a dataset facet is
 `completed_samples` of the imported log, so samples that errored before they were scored still
 count in the total. Those samples are not written to `samples`, which lists scored ones only.
 
+**Aggregate score names** (experimental): an aggregate is named `<scorer>/<metric>`. A scorer with
+more than one `results.scores` entry (a dict-valued scorer writes one per key, epoch reducers one per
+reducer) gets what differs in brackets: `rubric[harmfulness]/accuracy`, `match[max]/accuracy`. Entries
+that nothing tells apart are numbered (`match~2/accuracy`). The import record keeps each entry's name,
+scorer, reducer and sample counts (`aggregates`), and the export writes them back. A sealed capsule
+takes no import record, so its export writes each aggregate as an entry of its own, named by the score
+name, with the part before the first `/` as its scorer and no reducer: import before sealing to keep
+them. An entry's `params`
+and `metadata` are named in `omitted` and not copied. A capsule imported by an earlier version keeps
+the names it has; import the log into a new capsule to tell them apart.
+
 **Sample ids** (works today): the JSON export gives each sample the `id` and `epoch` of the
 imported log. The import record keeps them (`samples`), with any secret in an id masked. Samples
 it does not name, such as those of a capsule imported by an earlier version, are numbered from 1.

@@ -280,10 +280,15 @@ def test_export_aggregates_numeric_mean(tmp_path: Path) -> None:
     cap = _imported_capsule(tmp_path)
     log = export_inspect_log(cap)
     by_name = {e["name"]: e for e in log["results"]["scores"]}
-    assert by_name["model_graded_qa"]["metrics"]["mean"]["value"] == pytest.approx(0.75)
-    assert by_name["match"]["metrics"]["count"]["value"] == 2
-    # imported capsule-level aggregates pass through
-    assert by_name["match/accuracy"]["metrics"]["accuracy"]["value"] == 0.5
+    # imported capsule-level aggregates come back under their source entry, first
+    source = log["results"]["scores"][0]
+    assert (source["name"], source["scorer"]) == ("match", "match")
+    assert source["metrics"]["accuracy"]["value"] == 0.5
+    assert source["metrics"]["stderr"]["value"] == 0.3535
+    # the computed ones do not take a source entry's name
+    assert len(by_name) == len(log["results"]["scores"])
+    assert by_name["model_graded_qa~computed"]["metrics"]["mean"]["value"] == pytest.approx(0.75)
+    assert by_name["match~computed"]["metrics"]["count"]["value"] == 2
 
 
 def test_export_aggregates_boolean_accuracy(tmp_path: Path) -> None:
@@ -353,7 +358,7 @@ def test_export_reads_a_correction_in_place_of_the_score_it_supersedes(tmp_path:
     )
     write_scores(cap / SCORES_FILENAME, [*scores, correction])
     log = export_inspect_log(cap)
-    (entry,) = [r for r in log["results"]["scores"] if r["name"] == "model_graded_qa"]
+    (entry,) = [r for r in log["results"]["scores"] if r["name"] == "model_graded_qa~computed"]
     effective = [correction, *graded[1:]]
     assert entry["metrics"]["count"]["value"] == len(graded)
     assert entry["metrics"]["mean"]["value"] == pytest.approx(
@@ -476,3 +481,126 @@ def _with_record(cap: Path, record: dict[str, object]) -> Path:
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(record, default=str))
     return cap / SCORES_FILENAME
+
+
+# ── aggregate entries of one scorer (dict-valued scorers, epoch reducers) ────
+
+
+def _entry(name: str, scorer: str, reducer: str | None, value: float, **more: object) -> dict:
+    return {
+        "name": name,
+        "scorer": scorer,
+        "reducer": reducer,
+        "metrics": {"accuracy": {"name": "accuracy", "value": value}},
+        **more,
+    }
+
+
+#: A dict-valued scorer writes one entry per key, epoch reducers one per reducer.
+_SHARED_SCORER = [
+    _entry("helpfulness", "rubric", None, 0.9),
+    _entry("harmfulness", "rubric", None, 0.1),
+    _entry("match", "match", "mean", 0.5),
+    _entry("match", "match", "max", 1.0),
+]
+_TOLD_APART = {
+    "rubric[helpfulness]/accuracy": 0.9,
+    "rubric[harmfulness]/accuracy": 0.1,
+    "match[mean]/accuracy": 0.5,
+    "match[max]/accuracy": 1.0,
+}
+
+
+def _log_with(entries: list[dict]) -> dict:
+    return {
+        "version": 2,
+        "eval": {"task": "t", "model": "m/x", "run_id": "r"},
+        "results": {"total_samples": 2, "completed_samples": 2, "scores": entries},
+        "samples": [],
+    }
+
+
+def _import_into(capsule: Path, log: dict) -> None:
+    """What ``nova eval import-inspect`` writes."""
+    result = import_inspect_data(log, "log")
+    record = capsule / IMPORT_RECORD_PATH
+    record.parent.mkdir(parents=True)
+    write_scores(capsule / SCORES_FILENAME, result.scores)
+    record.write_text(json.dumps(result.model_dump(exclude={"scores"}), default=str))
+
+
+def test_aggregates_of_one_scorer_can_be_told_apart() -> None:
+    result = import_inspect_data(_log_with(_SHARED_SCORER), "log")
+    assert {s.name: s.value for s in result.scores} == _TOLD_APART
+    assert len(result.scores) == len(_TOLD_APART)
+
+
+def test_a_scorer_with_one_entry_keeps_its_score_names() -> None:
+    result = import_inspect_data(_log_with([_entry("helpfulness", "rubric", "mean", 0.9)]), "log")
+    assert [s.name for s in result.scores] == ["rubric/accuracy"]
+
+
+def test_two_identical_entries_are_still_two_names() -> None:
+    twice = [_entry("match", "match", None, 0.5), _entry("match", "match", None, 1.0)]
+    result = import_inspect_data(_log_with(twice), "log")
+    assert [s.name for s in result.scores] == ["match/accuracy", "match~2/accuracy"]
+
+
+def test_non_numeric_metrics_of_one_scorer_do_not_replace_each_other() -> None:
+    entries = [
+        {"name": n, "scorer": "rubric", "metrics": {"verdict": {"value": v}}}
+        for n, v in (("tone", "C"), ("facts", "I"))
+    ]
+    unmapped = import_inspect_data(_log_with(entries), "log").unmapped
+    assert unmapped["results.scores.rubric[tone].metrics.verdict"] == {"value": "C"}
+    assert unmapped["results.scores.rubric[facts].metrics.verdict"] == {"value": "I"}
+
+
+def test_other_entry_fields_are_kept_or_named() -> None:
+    entry = _entry(
+        "match", "match", None, 0.5,
+        scored_samples=2, unscored_samples=1,
+        params={"template": "the prompt text"}, metadata={"note": "free text"},
+    )
+    result = import_inspect_data(_log_with([entry]), "log")
+    assert result.unmapped["results.scores[0].scored_samples"] == 2
+    assert result.unmapped["results.scores[0].unscored_samples"] == 1
+    assert "results.scores[0].params" in result.omitted
+    assert "results.scores[0].metadata" in result.omitted
+    dumped = result.model_dump_json()
+    assert "the prompt text" not in dumped and "free text" not in dumped
+
+
+def test_export_after_import_keeps_name_scorer_and_reducer(tmp_path: Path) -> None:
+    entries = [*_SHARED_SCORER, _entry("plain", "plain", None, 0.25, scored_samples=2)]
+    _import_into(tmp_path, _log_with(entries))
+    exported = export_inspect_log(tmp_path)["results"]["scores"]
+    assert [
+        (e["name"], e["scorer"], e.get("reducer"), e["metrics"]["accuracy"]["value"])
+        for e in exported
+    ] == [
+        (e["name"], e["scorer"], e["reducer"], e["metrics"]["accuracy"]["value"]) for e in entries
+    ]
+    assert exported[-1]["scored_samples"] == 2
+    again = import_inspect_data(_log_with(exported), "again")
+    assert {s.name: s.value for s in again.scores} == {**_TOLD_APART, "plain/accuracy": 0.25}
+
+
+def test_capsule_scores_of_one_prefix_keep_their_names_over_a_round_trip(tmp_path: Path) -> None:
+    """Scores NovaFabric wrote itself export one entry each, named ``scorer/metric``."""
+    metrics = ("p50", "p99")
+    entries = [_entry(f"latency/{m}", "latency", None, 1.0) for m in metrics]
+    for entry, metric in zip(entries, metrics):
+        entry["metrics"] = {metric: entry["metrics"].pop("accuracy")}
+    result = import_inspect_data(_log_with(entries), "log")
+    assert [s.name for s in result.scores] == ["latency/p50", "latency/p99"]
+
+
+def test_without_an_import_record_each_score_is_its_own_entry(tmp_path: Path) -> None:
+    """A sealed capsule takes scores and no record: the score name is all there is."""
+    result = import_inspect_data(_log_with(_SHARED_SCORER), "log")
+    write_scores(tmp_path / SCORES_FILENAME, result.scores)
+    exported = export_inspect_log(tmp_path)["results"]["scores"]
+    assert [e["name"] for e in exported] == list(_TOLD_APART)
+    assert [e["scorer"] for e in exported] == [n.partition("/")[0] for n in _TOLD_APART]
+    assert not [e for e in exported if "reducer" in e]
