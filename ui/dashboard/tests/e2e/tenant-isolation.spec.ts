@@ -137,6 +137,24 @@ test('a 403 for tenant B\'s run reads as refused, with no data', async ({ page }
   await expectNoTenantB(page);
 });
 
+// A starting view (Appearance) moves sections and the first screen. It grants nothing.
+for (const view of ['developer', 'evidence', 'operations']) {
+  test(`the ${view} starting view leaves a refused run refused`, async ({ page }) => {
+    await page.addInitScript((v) => {
+      try { localStorage.setItem('novafabric.starting-view', v); } catch { /* a frame without storage */ }
+    }, view);
+    await mockTenants(page, { status: 403, detail: 'run belongs to another tenant' });
+    await openAs(page, TOKEN_A, `tab=runs&run=${RUN_B}`);
+    await expect(page.getByRole('alert')).toContainText('Access refused (run belongs to another tenant)');
+    await expectNoTenantB(page);
+
+    // Its own first screen holds nothing of tenant B either.
+    await page.goto('/dashboard');
+    await expect(nav(page)).toBeVisible();
+    await expectNoTenantB(page);
+  });
+}
+
 test('tenant B, with its own key, does see its run (the mock is not just empty)', async ({ page }) => {
   await mockTenants(page, { status: 404, detail: 'run not found' });
   await openAs(page, TOKEN_B, 'tab=runs');
