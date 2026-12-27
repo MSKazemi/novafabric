@@ -4118,7 +4118,9 @@ signals: error evidence (cues shared with ADR-0084), recency decay, an edge-conf
 multiplier, and failure correlation across sibling failed runs. A captured run node
 holds only its run id: a run's status and error are read from `DIR/<run-id>/capsule.yaml`,
 so pass `--capsule-dir` (works today). A run whose outcome cannot be read that way is listed
-in `unchecked_runs` and the notes say it was not checked. With `--capsule-dir`,
+in `unchecked_runs` and the notes say it was not checked. Only a directory directly inside
+`DIR` is read: a run id that is a path, and a run directory or `capsule.yaml` that is a
+symbolic link, are not followed, and that run is reported as not checked. With `--capsule-dir`,
 the responsible run is additionally step-attributed via the `nova diagnose` engine. No
 error signal upstream → `responsible: null`; the command never fabricates a culprit.
 For failure correlation at most 1000 other capsules are read; the notes say when more

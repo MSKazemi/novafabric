@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from novafabric.cli.lineage import lineage_app
 from novafabric.lineage._importer import index_capsule_lineage
 from novafabric.lineage._store import LineageStore
+from novafabric.lineage._types import LineageEdge
 from novafabric.lineage._writer import LineageWriter
 from novafabric.lineage.analytics import root_cause
 from novafabric.lineage.analytics.root_cause import rank_root_causes
@@ -115,3 +116,93 @@ def test_cli_without_capsule_dir_says_not_checked(
     assert result.exit_code == 0, result.output
     assert "not checked" in result.output
     assert "No error signal upstream" not in result.output
+
+
+def _outside(folder: Path, run_id: str) -> Path:
+    folder.mkdir(parents=True)
+    (folder / "capsule.yaml").write_text(json.dumps({"run_id": run_id, "status": "failure"}))
+    return folder
+
+
+def _spy_attribution(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Record the directories step attribution is asked to read."""
+    read: list[Path] = []
+    real = root_cause.attribute_failure
+
+    def spy(capsule_dir: Path, **kwargs: Any) -> Any:
+        read.append(capsule_dir)
+        return real(capsule_dir, **kwargs)
+
+    monkeypatch.setattr(root_cause, "attribute_failure", spy)
+    return read
+
+
+def _imported_failure(tmp_path: Path, upstream: str) -> LineageStore:
+    """B replayed from *upstream*, whose node says it failed, as imported lineage may."""
+    store = _store(tmp_path)
+    store.insert_edge(
+        LineageEdge(
+            edge_type="replayed_from",
+            source={"kind": "run", "run_id": "B"},
+            target={"kind": "run", "run_id": upstream, "status": "failed"},
+            confidence="declared",
+            capsule_run_id="B",
+        )
+    )
+    return store
+
+
+@pytest.mark.parametrize(
+    "run_id", ["../outside", "a/../../outside", "{tmp}/outside", "..", "a\\b"]
+)
+def test_attribution_does_not_read_a_run_id_that_is_not_a_plain_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_id: str
+) -> None:
+    ref = run_id.format(tmp=tmp_path)
+    _outside(tmp_path / "outside", ref)
+    (tmp_path / "caps" / "a").mkdir(parents=True)
+    read = _spy_attribution(monkeypatch)
+    report = rank_root_causes(
+        _imported_failure(tmp_path, ref), "B", capsule_dir=tmp_path / "caps"
+    )
+    assert read == []
+    assert report.responsible is not None
+    assert report.unchecked_runs == [ref]
+    assert any("was not read" in note for note in report.notes)
+
+
+@pytest.mark.parametrize("linked", ["directory", "manifest"])
+@pytest.mark.parametrize("node_says_failed", [False, True])
+def test_a_link_in_the_capsule_dir_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str, node_says_failed: bool
+) -> None:
+    outside = _outside(tmp_path / "outside", "A")
+    caps = tmp_path / "caps"
+    caps.mkdir()
+    if linked == "directory":
+        (caps / "A").symlink_to(outside, target_is_directory=True)
+    else:
+        (caps / "A").mkdir()
+        (caps / "A" / "capsule.yaml").symlink_to(outside / "capsule.yaml")
+    if node_says_failed:
+        store = _imported_failure(tmp_path, "A")
+    else:
+        _capture(tmp_path / "source", "B", _replay("A"))
+        store = LineageStore(db_path=tmp_path / "source" / "registry.db")
+    read = _spy_attribution(monkeypatch)
+    report = rank_root_causes(store, "B", capsule_dir=caps)
+    assert read == []
+    assert report.unchecked_runs == ["A"]
+    assert (report.responsible is not None) is node_says_failed
+
+
+def test_attribution_reads_a_plain_run_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _outside(tmp_path / "caps" / "A", "A")
+    read = _spy_attribution(monkeypatch)
+    report = rank_root_causes(
+        _imported_failure(tmp_path, "A"), "B", capsule_dir=tmp_path / "caps"
+    )
+    assert read == [tmp_path / "caps" / "A"]
+    assert report.unchecked_runs == []

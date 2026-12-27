@@ -17,6 +17,7 @@ timestamp), fixed tie-breaks.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_text_or_none
+from novafabric._safe_path import safe_child
 
 # Deliberate reuse of ADR-0084's error heuristics so the two attribution
 # surfaces classify failures identically.
@@ -93,7 +95,7 @@ class RootCauseReport:
     responsible: SuspectNode | None
     taxonomy: AgentErrorTaxonomy
     notes: list[str]
-    #: Upstream runs whose outcome is recorded nowhere that was read.
+    #: Upstream runs whose capsule was needed and not read, or records no outcome.
     unchecked_runs: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -140,17 +142,27 @@ def _records_outcome(payload: dict[str, Any]) -> bool:
     return bool(payload.get("status")) or _has_error(payload)
 
 
-def _capsule_outcome(capsule_dir: Path, ref: str) -> dict[str, Any]:
-    """``status`` / ``error`` of run *ref* from its capsule; empty when not known.
+def _run_dir(capsule_dir: Path, ref: str) -> Path | None:
+    """The directory of run *ref* in *capsule_dir*, or ``None`` when it must not be read.
 
-    *ref* can come from an imported capsule, so it is looked up as a directory
-    name and never as a path.
+    *ref* can come from an imported lineage file: it has to be one plain name, and
+    neither the directory nor its ``capsule.yaml`` may be a symbolic link.
     """
-    if ref in ("", ".", "..") or Path(ref).name != ref:
+    try:
+        run_dir = safe_child(capsule_dir, ref, field="run_id")
+    except ValueError:  # not one path segment, or a link out of capsule_dir
+        return None
+    return None if os.path.islink(run_dir / "capsule.yaml") else run_dir
+
+
+def _capsule_outcome(capsule_dir: Path, ref: str) -> dict[str, Any]:
+    """``status`` / ``error`` of run *ref* from its capsule; empty when not known."""
+    run_dir = _run_dir(capsule_dir, ref)
+    if run_dir is None:
         return {}
     try:
         text = read_capsule_text_or_none(
-            capsule_dir / ref, "capsule.yaml", operation="lineage root-cause"
+            run_dir, "capsule.yaml", operation="lineage root-cause"
         )
         manifest = None if text is None else _bounded_yaml.safe_load(text)
     except Exception:  # noqa: BLE001 — unreadable is "not checked", said in the notes
@@ -357,14 +369,14 @@ def rank_root_causes(
 
     responsible = next(s for s in suspects if "error signal" in " ".join(s.signals))
     taxonomy = _taxonomy_for(responsible, parsed[responsible.node_id]["payload"],
-                             capsule_dir, store, notes)
+                             capsule_dir, store, notes, unchecked)
     return RootCauseReport(
         run_ref=run_id,
         suspects=suspects,
         responsible=responsible,
         taxonomy=taxonomy,
         notes=notes,
-        unchecked_runs=unchecked,
+        unchecked_runs=sorted(unchecked),
     )
 
 
@@ -374,12 +386,23 @@ def _taxonomy_for(
     capsule_dir: Path | None,
     store: LineageStore,
     notes: list[str],
+    unchecked: list[str],
 ) -> AgentErrorTaxonomy:
     """Step-grade taxonomy via ADR-0084 when the capsule resolves, else cues."""
+    run_dir = None
     if suspect.kind == "run" and capsule_dir is not None:
-        candidate_dir = capsule_dir / suspect.ref
+        run_dir = _run_dir(capsule_dir, suspect.ref)
+        if run_dir is None:
+            if suspect.ref not in unchecked:
+                unchecked.append(suspect.ref)
+            notes.append(
+                f"The capsule of {suspect.ref} was not read: its run id is not a plain "
+                "directory name, or it is reached through a symbolic link; taxonomy "
+                "derived from lineage payload cues only."
+            )
+    if run_dir is not None:
         try:
-            attribution = attribute_failure(candidate_dir, lineage_store=store)
+            attribution = attribute_failure(run_dir, lineage_store=store)
         except CapsuleNotFoundError:
             notes.append(
                 f"No capsule found for {suspect.ref} under {capsule_dir}; "
