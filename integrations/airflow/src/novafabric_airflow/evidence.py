@@ -259,13 +259,18 @@ def capture(
     executable = shutil.which(nova or "nova")
     if executable is None:
         return _uncaptured(command, "the nova command was not found", stopper)
-    if not capsule_root or not Path(capsule_root).is_dir():
-        return _uncaptured(command, "the capsule root is not a directory", stopper)
-    out = Path(capsule_root).resolve() / attempt.directory_name() / uuid.uuid4().hex
+    # Even looking at the root can raise (no permission, a stale mount).
     try:
-        out.mkdir(parents=True)
+        if not capsule_root or not Path(capsule_root).is_dir():
+            problem = "the capsule root is not a directory"
+        else:
+            out = Path(capsule_root).resolve() / attempt.directory_name() / uuid.uuid4().hex
+            out.mkdir(parents=True)
+            problem = ""
     except OSError as exc:
-        return _uncaptured(command, f"cannot create the capsule directory: {exc.strerror}", stopper)
+        problem = f"cannot create the capsule directory: {exc.strerror}"
+    if problem:  # outside the try: an error of the command itself must not run it again
+        return _uncaptured(command, problem, stopper)
 
     try:
         exit_code = stopper.run(

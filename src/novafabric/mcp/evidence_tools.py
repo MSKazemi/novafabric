@@ -35,8 +35,9 @@ The rules every tool follows:
   (:func:`_in_form`), and names the fields it withheld.
 * **No author's prose.** Whoever made a capsule or a bundle chose its file names,
   run ids and quoted values. A file name is returned only in the form of a name
-  (:data:`~novafabric.trust.novaseal._quoted.NAME_PATH`, no space) and a signed run
-  id only when id-shaped; otherwise :data:`NOT_IN_FORM` stands in its place. An
+  (:func:`~novafabric.trust.novaseal._quoted.is_name_path`: any script's letters and
+  digits, no space or invisible character) and a signed run id only when id-shaped;
+  otherwise :data:`NOT_IN_FORM` stands in its place. An
   error line or seal note repeats such a value only on the same terms. Capsule and
   bundle names are returned as recorded: a client passes them back. Every returned
   string passes the ADR-0009 secret-redaction rule pack and has the scope
@@ -592,9 +593,9 @@ NOT_IN_FORM: Final[str] = "[value withheld: not in the field's form]"
 
 def _shown_name(name: str) -> str:
     """A file name the author chose, or :data:`NOT_IN_FORM` when it could be prose."""
-    from novafabric.trust.novaseal._quoted import NAME_PATH  # noqa: PLC0415
+    from novafabric.trust.novaseal._quoted import is_name_path  # noqa: PLC0415
 
-    return name if NAME_PATH.fullmatch(name) else NOT_IN_FORM
+    return name if is_name_path(name) else NOT_IN_FORM
 
 
 def _file_list(names: list[str]) -> dict[str, Any]:

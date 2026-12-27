@@ -362,3 +362,26 @@ def test_a_timed_out_task_ends_the_agent_and_keeps_its_capsule(
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
     assert len(list(root.rglob("capsule.yaml"))) == 1
+
+
+@pytest.mark.parametrize("call", ["is_dir", "iterdir"])
+def test_a_capsule_folder_that_cannot_be_read_keeps_the_exit_code_of_one_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    runs: list[list[str]] = []
+
+    def run(argv: list[str]) -> int:
+        runs.append(argv)
+        return 7
+
+    def stale(_self: Path) -> bool:
+        raise OSError(116, "Stale file handle")
+
+    monkeypatch.setattr(nova_task, "_run_quiet", run)
+    monkeypatch.setattr(Path, call, stale)
+    outcome = nova_task.capture(["agent"], tmp_path, _attempt(), nova=sys.executable)
+    assert (outcome.exit_code, outcome.evidence, outcome.capsule_dir) == (
+        7, nova_task.UNAVAILABLE, None,
+    )
+    assert "Stale file handle" in outcome.detail
+    assert len(runs) == 1

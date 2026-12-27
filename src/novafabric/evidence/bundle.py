@@ -160,10 +160,10 @@ def seal_notes_of(
     """What a run statement records its capsule's seal not to cover, one line each.
 
     *quote_free_text* False is for a caller that returns no text of the statement's
-    author: a run id or file name not in the form of a name is withheld, and so is
-    any other value NovaFabric does not itself write there.
+    author: a run id that is not id-shaped and a file name not in the form of a name
+    are withheld, and so is any other value NovaFabric does not itself write there.
     """
-    from novafabric.trust.novaseal._quoted import shown_name  # noqa: PLC0415
+    from novafabric.trust.novaseal._quoted import shown_id, shown_name  # noqa: PLC0415
     from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
         PRE_DIGEST_SEAL_NOTE,
         PROOF_NOT_COVERED_REASON,
@@ -177,7 +177,8 @@ def seal_notes_of(
         return str(value) if quote_free_text or value == written else "(withheld)"
 
     notes: list[str] = []
-    run_id = name(run_predicate.get("run_id"))
+    run_id = run_predicate.get("run_id")
+    run_id = str(run_id) if quote_free_text else shown_id(run_id)
     check = run_predicate.get("redaction_check")
     if isinstance(check, dict):
         notes.append(

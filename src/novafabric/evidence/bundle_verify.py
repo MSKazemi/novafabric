@@ -118,6 +118,22 @@ def _line(template: str, *values: object) -> str:
     return Reason(template.format(*values), template.format(*map(plain, values)))
 
 
+def _run_id(value: object) -> object:
+    """A run id (or capsule hash) of the bundle, for :func:`_line`: plain only as an id.
+
+    Stricter than a file name. What is not text is left for :func:`_line` to decide.
+    """
+    from novafabric.trust.novaseal._quoted import (  # noqa: PLC0415
+        SHA256_HEX,
+        Reason,
+        shown_id,
+    )
+
+    if not isinstance(value, str):
+        return value
+    return Reason(value, value if SHA256_HEX.fullmatch(value) else shown_id(value))
+
+
 def _said(line: str) -> str:
     """*line*, one NovaFabric worded, marked so that :func:`_line` repeats it."""
     from novafabric.trust.novaseal._quoted import Reason, plain_line  # noqa: PLC0415
@@ -704,7 +720,7 @@ def _subject_claim_problem(entry: object, signed: dict[str, _SignedRun]) -> str:
     """Why one manifest ``subject`` entry is not a run a verified statement signs."""
     if not isinstance(entry, dict) or not isinstance(entry.get("capsule_hash"), str):
         return _line("manifest subject entry has no capsule_hash: {!r:.80}", entry)
-    label = _subject_label(entry)
+    label = _run_id(_subject_label(entry))
     digest = _bare(entry["capsule_hash"])
     run = signed.get(digest)
     if run is None:
@@ -748,7 +764,7 @@ def _unsigned_claims(manifest: dict[str, Any], signed_runs: list[_SignedRun]) ->
         if isinstance(entry, dict) and isinstance(entry.get("capsule_hash"), str):
             digest = _bare(entry["capsule_hash"])
             if digest in seen:
-                label = _subject_label(entry)
+                label = _run_id(_subject_label(entry))
                 problems.append(_line("manifest subject {} is listed more than once", label))
             seen.add(digest)
     if not entries and signed_runs:
@@ -757,7 +773,10 @@ def _unsigned_claims(manifest: dict[str, Any], signed_runs: list[_SignedRun]) ->
         top = manifest["run_id"]
         if not any(top == r.run_id for r in signed_runs):
             problems.append(
-                _line("manifest run_id {!r:.80} is not a run any verified run statement signs", top)
+                _line(
+                    "manifest run_id {!r:.80} is not a run any verified run statement signs",
+                    _run_id(top),
+                )
             )
     return problems
 

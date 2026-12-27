@@ -7,12 +7,16 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from novafabric.evidence.bundle import seal_notes_of
+from novafabric.mcp import evidence_tools
 from novafabric.mcp.evidence_tools import (
     NOT_IN_FORM,
     REMOVED_SEAL_WITHHELD,
     EvidenceScope,
 )
+from novafabric.trust.novaseal._quoted import ID_FORM, is_name_path
 
 from .conftest import seal, write_bundle, write_capsule
 
@@ -78,7 +82,54 @@ def test_seal_notes_repeat_only_names_and_what_novafabric_writes() -> None:
     assert any(PROSE in note for note in seal_notes_of(predicate))
 
 
-def test_a_planted_link_is_not_named_unless_novafabric_writes_that_name(
+@pytest.mark.parametrize(
+    "name",
+    [
+        "r\u00e9sum\u00e9.txt",
+        "re\u0301sume\u0301.txt",  # the decomposed spelling, as macOS writes it
+        "\u62a5\u544a/\u7ed3\u679c.json",
+        "\u062f\u0627\u062f\u0647-\u06f1.csv",
+        ".seal/manifest.dsse",
+        "/abs/model-calls.jsonl",
+        "run-capsule/",
+    ],
+)
+def test_a_name_in_any_script_is_shown(name: str) -> None:
+    assert is_name_path(name)
+
+
+@pytest.mark.parametrize(
+    "char",
+    [
+        " ", "\t", "\n", "\x00", "\x1b", "\u00a0", "\u3000", "\u2028",  # blank or control
+        "\u202e", "\u2066", "\u200e",  # bidi
+        "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\U000e0041",  # format
+        "\u034f", "\u115f", "\u3164", "\uffa0", "\ufe0f", "\U000e0100",  # unseen letter or mark
+        "\u2800", "\udcff", "(", ":", "\uff0c",
+    ],
+    ids=lambda c: f"U+{ord(c):04X}",
+)
+def test_a_name_with_a_blank_unseen_or_other_character_is_not(char: str) -> None:
+    assert not is_name_path(f"a{char}b.txt")
+
+
+def test_a_run_id_keeps_the_id_form_that_a_file_name_need_not(
+    runs: Path, tmp_path: Path
+) -> None:
+    assert ID_FORM.pattern == evidence_tools._TOKEN.pattern
+    write_bundle(runs, tmp_path / "work", run_id="r\u00e9sum\u00e9")
+    result = _scope(runs).verify_bundle("run.zip")
+    assert result["run_ids"] == [NOT_IN_FORM]
+    note = seal_notes_of(
+        {"run_id": "r\u00e9sum\u00e9", "not_covered_by_seal": [{"path": "r\u00e9sum\u00e9.txt"}]},
+        quote_free_text=False,
+    )
+    assert note == [
+        "run <withheld name>: not exported, not covered by the seal (1): r\u00e9sum\u00e9.txt"
+    ]
+
+
+def test_a_planted_link_with_a_free_name_is_not_named(
     runs: Path, tmp_path: Path
 ) -> None:
     capsule = write_capsule(runs, "r1")

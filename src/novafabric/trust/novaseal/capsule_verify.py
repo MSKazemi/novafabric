@@ -61,7 +61,9 @@ from novafabric.trust.novaseal import (
 from novafabric.trust.novaseal._quoted import (
     FILE_NAME,
     SHA256_HEX,
+    UNNAMED_FILE,
     Reason,
+    is_name_path,
     own_field,
     own_file,
     plain_line,
@@ -310,8 +312,9 @@ class CapsuleVerification:
 
         *quote_free_text* False leaves out the free text of the capsule, for a
         caller that returns no capsule content: the recorded tamper note, a
-        ``log-entry.json`` id that is not a SHA-256, the name of a planted link or
-        special file, and what :meth:`CapsuleBinding.failure_reasons` leaves out."""
+        ``log-entry.json`` id that is not a SHA-256, a planted link or special file
+        whose name is not in the form of a name, and what
+        :meth:`CapsuleBinding.failure_reasons` leaves out."""
         errors = list(self.result.errors)
         errors.extend(self.binding.failure_reasons(quote_free_text=quote_free_text))
         if not self.capsule_id_ok:
@@ -334,7 +337,7 @@ class CapsuleVerification:
         special = self.special_entries
         if not quote_free_text:  # "<rel> (<kind>)": a planted entry can have any name
             special = tuple(
-                f"{own_file(rel)} ({kind}"
+                f"{rel if is_name_path(rel) else UNNAMED_FILE} ({kind}"
                 for rel, _, kind in (entry.rpartition(" (") for entry in special)
             )
         errors.extend(special_entry_errors(special))
