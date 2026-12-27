@@ -655,6 +655,7 @@ class CaptureOrchestrator:
         # OpenLineage event construction entirely when no transport is
         # configured. Building the event was ~tens of ms; the env-var
         # probe is microseconds.
+        _ol_start_timed_out = False
         try:
             from novafabric.lineage._ol_transport import (
                 emit_if_configured,
@@ -662,7 +663,7 @@ class CaptureOrchestrator:
             )
             if is_configured():
                 from novafabric.lineage._openlineage import build_start_event
-                emit_if_configured([build_start_event(
+                _ol_start_timed_out = emit_if_configured([build_start_event(
                     run_id,
                     [redact_secrets_in_text(a) for a in mask_secret_flag_values(command)],
                     created_at,
@@ -1103,6 +1104,7 @@ class CaptureOrchestrator:
         # circuit as the START event above.
         try:
             from novafabric.lineage._ol_transport import (
+                HTTP_DEADLINE_AFTER_TIMEOUT_S,
                 emit_if_configured,
                 is_configured,
             )
@@ -1112,10 +1114,14 @@ class CaptureOrchestrator:
                     skipped_lines_note,
                 )
                 _ol_skipped: dict[str, int] = {}
+                # START already waited out a full deadline: do not wait that long again.
+                _ol_wait = (
+                    {"deadline_s": HTTP_DEADLINE_AFTER_TIMEOUT_S} if _ol_start_timed_out else {}
+                )
                 emit_if_configured([build_complete_event(
                     run_id, manifest["command"], capsule_dir, exit_code, finished_at,
                     created_at, skipped=_ol_skipped,
-                )])
+                )], **_ol_wait)
                 if _ol_note := skipped_lines_note(_ol_skipped):
                     print(f"[novafabric] ⚠ {_ol_note}", file=sys.stderr)
         except Exception as _ol_exc:

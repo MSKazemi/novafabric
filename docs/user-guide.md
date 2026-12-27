@@ -1893,7 +1893,9 @@ number and sends the rest. See [what the events hold](concepts.md#openlineage-in
 
 You can also trigger automatic emission at capture time by setting
 `OPENLINEAGE_URL` before running `nova capture` — the orchestrator will post
-events without an explicit `emit-openlineage` call.
+events without an explicit `emit-openlineage` call. A slow or unreachable endpoint does
+not stop the run: each POST has a
+[total deadline](concepts.md#openlineage-integration), and a failed one is a warning.
 
 **Custom run facets (experimental, NF-036/037).** Add `--with-facets` to attach
 NovaFabric's custom facets to the COMPLETE event — `novafabric_capsule` (capsule/run id

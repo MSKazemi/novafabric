@@ -1187,6 +1187,18 @@ Events can be emitted:
 - Automatically at capture time if `OPENLINEAGE_URL` is set
 - On demand via `nova lineage emit-openlineage`
 
+**Slow or unreachable endpoints.** Each POST to an HTTP endpoint has a total deadline of
+5 seconds, so an endpoint that answers a little at a time is given up on. A capture then
+prints a warning and continues: it still runs the workload and keeps its exit code. When the
+`START` event ran out of time, the `COMPLETE` event gets 1 second instead of 5. A warning
+about a missed deadline does not mean the endpoint did not receive the event. Send it again
+with `nova lineage emit-openlineage <capsule>`, which exits `1` on a missed deadline.
+
+The deadline does not bound:
+
+- resolving the host name, where the timeouts of the system resolver apply;
+- connecting, when the name resolves to several addresses: each gets up to the deadline.
+
 This enables integration with data-catalog tools such as Marquez, Atlan, and
 OpenMetadata — so NovaFabric's run-level provenance can join the broader
 data-pipeline lineage you already track.
