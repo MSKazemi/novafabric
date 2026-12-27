@@ -33,6 +33,15 @@ def test_extract_score_dict_no_score_key() -> None:
     assert _extract_score(json.dumps({"accuracy": 0.9})) is None
 
 
+@pytest.mark.parametrize(
+    "raw",
+    ["true", "false", "NaN", "Infinity", "-Infinity", "1e999", "1" + "0" * 400],
+)
+def test_extract_score_that_is_no_finite_number_is_none(raw: str) -> None:
+    assert _extract_score(raw) is None
+    assert _extract_score(f'{{"score": {raw}}}') is None
+
+
 # --- integration tests ---
 
 @pytest.fixture()
@@ -87,6 +96,32 @@ def test_eval_history_404_unknown_asset(client_with_asset: tuple) -> None:
     client, _ = client_with_asset
     r = client.get("/api/assets/nonexistent/eval-history", headers={"Authorization": "Bearer tok"})
     assert r.status_code == 404
+
+
+def test_eval_history_answers_a_boolean_score_as_no_score(tmp_path: Path) -> None:
+    from novafabric.registry.store import get_connection, init_schema
+
+    db_path = tmp_path / "registry.db"
+    conn = get_connection(db_path)
+    init_schema(conn)
+    conn.execute(
+        "INSERT INTO assets (id, name, version, asset_type, status, created_at, spec_json) "
+        "VALUES ('asset-1', 'my-agent', '1.0.0', 'agent', 'staging', "
+        "'2026-05-12T00:00:00Z', '{}')"
+    )
+    conn.execute(
+        "INSERT INTO eval_results (asset_id, suite_name, passed, score_json, run_at) "
+        "VALUES ('asset-1', 'smoke', 0, '{\"score\": true}', '2026-05-12T10:00:00Z')"
+    )
+    conn.commit()
+    conn.close()
+
+    app = create_app(token="tok", capsule_dir=tmp_path, db_path=db_path)
+    r = TestClient(app, base_url="http://localhost").get(
+        "/api/assets/asset-1/eval-history", headers={"Authorization": "Bearer tok"}
+    )
+    assert r.status_code == 200
+    assert r.json()["history"][0]["score"] is None
 
 
 # ---------- GET /api/assets/{asset_id} — get_asset_by_id_endpoint ----------

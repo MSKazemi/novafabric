@@ -70,6 +70,7 @@ from novafabric._command_line import Option, gap, nova_argv, nova_command, or_ga
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._names import checked_name
+from novafabric._numbers import finite_number
 from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
@@ -958,9 +959,9 @@ def _extract_score(raw: object) -> float | None:
     Rules (in order):
     1. None / SQL NULL → None
     2. Parse as JSON; if it fails → None
-    3. Bare int/float → use directly
-    4. Dict with numeric "score" key → use that value
-    5. Otherwise → None
+    3. Bare finite number → use directly
+    4. Dict with a finite number under "score" → use that value
+    5. Otherwise, including booleans, NaN and infinities → None
     """
     import json as _json
 
@@ -970,11 +971,7 @@ def _extract_score(raw: object) -> float | None:
         parsed = _json.loads(raw) if isinstance(raw, str) else raw
     except (ValueError, TypeError, RecursionError):
         return None
-    if isinstance(parsed, (int, float)):
-        return float(parsed)
-    if isinstance(parsed, dict) and isinstance(parsed.get("score"), (int, float)):
-        return float(parsed["score"])
-    return None
+    return finite_number(parsed.get("score") if isinstance(parsed, dict) else parsed)
 
 
 #: S3 scale-slice caps: the most evidence bundles / incidents a single list

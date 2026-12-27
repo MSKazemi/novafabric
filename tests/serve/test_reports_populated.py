@@ -254,6 +254,28 @@ def test_release_comparison_without_a_score_is_not_evaluated(tmp_path: Path) -> 
     assert by_suite["swe"]["reason"] == "no result for vB"
 
 
+@pytest.mark.parametrize(
+    "score",
+    [float("nan"), float("inf"), float("-inf"), True, 10**400],
+    ids=["nan", "inf", "-inf", "bool", "too-large"],
+)
+@pytest.mark.parametrize("side", ["vA", "vB"])
+def test_release_comparison_newest_score_that_is_no_finite_number_is_not_evaluated(
+    tmp_path: Path, side: str, score: object
+) -> None:
+    # The newest result of *side* stands: an older score must not replace it.
+    db = _release_db(
+        tmp_path, ("gaia", "vA", 0.9), ("gaia", "vB", 0.9), ("gaia", side, score)
+    )
+    _, rows = report_release_comparison(db, "vA", "vB")
+    other = "score_b" if side == "vA" else "score_a"
+    mine = "score_a" if side == "vA" else "score_b"
+    assert rows == [{
+        "suite_name": "gaia", mine: None, other: 0.9, "delta": None,
+        "regression": False, "evaluated": False, "reason": f"no numeric score for {side}",
+    }]
+
+
 def test_release_comparison_unknown_version_is_not_found(tmp_path: Path) -> None:
     db = _release_db(tmp_path, ("gaia", "vA", 0.9))
     for path in (db, tmp_path / "absent.db"):
