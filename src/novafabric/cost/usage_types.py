@@ -56,9 +56,12 @@ _OPENAI_TOP: dict[str, str] = {
     "prompt_tokens": "input_tokens",
     "completion_tokens": "output_tokens",
     "total_tokens": "total_tokens",
+    # Perplexity: beside the completion count, not inside it.
+    "reasoning_tokens": "reasoning_tokens",
 }
 _OPENAI_PROMPT_DETAILS: dict[str, str] = {
     "cached_tokens": "cached_tokens",
+    "cache_write_tokens": "cache_write_tokens",  # OpenRouter
     "audio_tokens": "audio_input_tokens",
     "image_tokens": "image_input_tokens",
 }
@@ -227,6 +230,10 @@ def usage_from_openai(usage: object) -> dict[str, Any] | None:
             block,
             extra,
         )
+        # The detail wins over a top-level count, which SGLang fills with 0.
+        detail = _as_count(_get(_get(usage, "completion_tokens_details"), "reasoning_tokens"))
+        if detail is not None:
+            block["reasoning_tokens"] = detail
         return _finalize(block, extra)
     except Exception as exc:  # noqa: BLE001 — capture must never fail the workload
         log.debug("nova.usage: OpenAI usage extraction skipped: %s", exc)

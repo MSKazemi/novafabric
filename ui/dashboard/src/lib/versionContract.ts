@@ -21,7 +21,7 @@ import { api, getConnection, type ServerAccess, type ServerVersionInfo } from '.
  * the server's `API_CONTRACT_VERSION`) — a unit test and a pytest guard both
  * fail when one side moves without the other.
  */
-export const DASHBOARD_API_CONTRACT = '1.10';
+export const DASHBOARD_API_CONTRACT = '1.11';
 
 // Replaced at build time by astro.config.mjs (`vite.define`) with the
 // `version` in pyproject.toml — the novafabric release this bundle ships in,
@@ -41,7 +41,10 @@ export const DASHBOARD_BUILD_DIGEST: string =
     ? __NOVA_BUILD_DIGEST__
     : 'unknown';
 
-/** The read operations that `nova serve --experimental --console-read` mounts. A command form offers Run for each. */
+/**
+ * The read operations that `nova serve --experimental --console-read` mounts. A command form offers Run
+ * for each but the trust path check: it needs pinned public keys, which the form cannot send.
+ */
 const CONSOLE_READ_LABELS: Readonly<Record<string, string>> = {
   console_read_label_get: 'Asset label',
   console_read_label_list: 'Asset label list',
@@ -109,6 +112,7 @@ const CONSOLE_READ_LABELS: Readonly<Record<string, string>> = {
   console_read_retention_status: 'Retention status',
   console_read_retention_plan: 'Retention preview',
   console_read_retention_explain: 'Retention of one run',
+  console_read_trust_path_verify: 'Trust path check (experimental)',
 };
 
 /**
@@ -214,6 +218,7 @@ export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
   console_read_eval_suite_chain_verify: '1.10',
   console_read_safety_case_verify: '1.10',
   console_read_evidence_runai_verify: '1.10',
+  console_read_trust_path_verify: '1.11',
 };
 
 /** How to turn on a capability that depends on a `nova serve` flag. */

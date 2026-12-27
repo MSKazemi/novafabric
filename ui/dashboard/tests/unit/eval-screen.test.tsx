@@ -206,6 +206,15 @@ describe('scores of a run', () => {
     expect(scoresRegion().textContent).toContain('The server cut this list');
   });
 
+  it('says a cut list with no score is partial, not that the run has none', async () => {
+    replies['eval-score-list'] = answer([], { truncated: true });
+    openRun();
+    render(<EvalEvidence />);
+    const notice = await within(scoresRegion()).findByTestId('scores-part');
+    expect(notice.textContent).toContain('Partial: the server cut this list');
+    expect(scoresRegion().textContent).not.toContain('No scores on this run');
+  });
+
   it.each([
     [403, 'This token may not run this command.'],
     [404, 'The server found nothing with that name.'],
@@ -393,6 +402,14 @@ describe('score definitions', () => {
     render(<EvalEvidence />);
     await within(definitions()).findByText('No score definitions yet.');
     expect(definitions().textContent).toContain('nova eval score config add');
+  });
+
+  it('says a cut list with no definition is partial, not that there is none', async () => {
+    replies['eval-score-config-list'] = answer([], { truncated: true });
+    render(<EvalEvidence />);
+    const notice = await within(definitions()).findByTestId('definitions-part');
+    expect(notice.textContent).toContain('Partial: the server cut this list');
+    expect(definitions().textContent).not.toContain('No score definitions yet');
   });
 });
 

@@ -128,7 +128,8 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.15.6: two new rules, which leave the older ones as they were: `credential-field`, the value
 #        under a quoted key such as `accessToken` or `client_secret`, and
 #        `split-bearer-token`, a `Bearer` token with an apostrophe inside it.
-PACK_VERSION = "0.15.6"
+# 0.15.7: one new rule, `split-api-key`, an `sk-` key with an apostrophe inside it.
+PACK_VERSION = "0.15.7"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -767,6 +768,22 @@ _SPLIT_BEARER = (
     r"'{1,4}+(?=[A-Za-z0-9])(?=" + _TOKEN68 + r"{0,64}?[0-9])" + _TOKEN68 + r"{8,}+={0,2}+)"
 )
 
+# `split-api-key`: an `sk-` key with an apostrophe inside it, as a shell or YAML writes one,
+# which leaves too little on one side for the key rules. What follows has 8 characters or
+# more and a digit, as for a split `Bearer` token, and is no name with a value of its own.
+# `'sk-'name=…` names a prefix. The first part is read whole, so a long key split in its
+# middle keeps nothing; no start lies inside it, which keeps the scan linear.
+_SPLIT_APOSTROPHE = r"""(?:\\{0,4}+'(?:\\{0,4}+"'\\{0,4}+")?)"""
+_SPLIT_SK_KEY = (
+    r"(?=sk-)(?:" + _not_inside(r"[A-Za-z0-9_\-]") + f"|{_AFTER_ANY_ESCAPE})"
+    r"""sk-(?!(?<='sk-)'[A-Za-z0-9_\-]{0,64}+\\{0,4}+["']?[ \t]{0,4}[=:])"""
+    r"[A-Za-z0-9_\-]*+" + _SPLIT_APOSTROPHE +
+    rf"(?:[A-Za-z0-9_\-]{{0,7}}+{_SPLIT_APOSTROPHE}){{0,4}}"
+    rf"(?![A-Za-z0-9_\-]{{0,64}}?{_NEXT_NAME})"
+    r"(?=[A-Za-z_\-]{0,64}?[0-9])[A-Za-z0-9_\-]{8,}+"
+    rf"(?:{_SPLIT_APOSTROPHE}(?![A-Za-z0-9_\-]{{0,64}}?{_NEXT_NAME})[A-Za-z0-9_\-]++)*+"
+)
+
 _RULES: list[dict[str, Any]] = [
     # ADR-0193: our own credential format (`nvfk_<key_id>_<secret>`) — detect a
     # leaked NovaFabric API key in a capsule before anyone else does.
@@ -776,6 +793,10 @@ _RULES: list[dict[str, Any]] = [
     # posture as nvfk_ for our second first-party credential format.
     {"id": "novafabric-webhook-secret", "severity": "critical",
      "pattern": re.compile(r"nvwh_[A-Za-z0-9\-_]{8}_[A-Za-z0-9\-_]{30,60}")},
+    # Before the key rules: one of them would take the part before the apostrophe and
+    # leave the rest in clear.
+    {"id": "split-api-key", "severity": "critical",
+     "pattern": re.compile(_SPLIT_SK_KEY)},
     # No upper length bound on key bodies: a bound stops the match mid-key and
     # leaves the remainder in clear next to the [REDACTED] marker (pack 0.6.0).
     {"id": "anthropic-api-key", "severity": "critical",
@@ -972,6 +993,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     **dict.fromkeys(("encoded-url-credential", "encoded-url-password"), (0, 15, 0)),
     "password-field": (0, 15, 4),
     **dict.fromkeys(("credential-field", "split-bearer-token"), (0, 15, 6)),
+    "split-api-key": (0, 15, 7),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.

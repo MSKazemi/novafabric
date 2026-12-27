@@ -48,9 +48,12 @@ from __future__ import annotations
 import codecs
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
+from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -59,8 +62,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._capsule_fs import CapsuleFileTooLargeError, open_capsule_file
 from novafabric._capsule_fs import read_capsule_file as _read_member
-from novafabric._lines import split_lines
+from novafabric._lines import MAX_JSONL_LINE_BYTES, split_lines
 from novafabric._stored_record import StoredRecordError
 from novafabric.pii.dek.store import DataSubjectDEK, DEKStore
 
@@ -298,6 +302,15 @@ class EnvelopeKeyring:
             raise SubjectKeyErasedError("no DEK for this subject: erased")
         return dek
 
+    def open(
+        self, env: PIIEnvelope, *, run_id: str, field_path: str, span_index: int
+    ) -> str:
+        """The text of *env*, with the key of its subject."""
+        return open_value(
+            env, dek=self.dek_for(env.subject_ref),
+            run_id=run_id, field_path=field_path, span_index=span_index,
+        )
+
     def forget(self) -> None:
         """Drop cached keys (e.g. after an erasure in the same process)."""
         self._by_ref = None
@@ -334,9 +347,8 @@ def render_value(
             return LOCKED
         try:
             env = PIIEnvelope.from_token(m.group(0))
-            dek = keyring.dek_for(env.subject_ref)
-            return open_value(
-                env, dek=dek, run_id=run_id, field_path=field_path, span_index=span_index
+            return keyring.open(
+                env, run_id=run_id, field_path=field_path, span_index=span_index
             )
         except SubjectKeyErasedError:
             return ERASED
@@ -446,6 +458,7 @@ def read_capsule_file(
         sqlite3.Error: as for :func:`render_value`.
     """
 
+
     from novafabric import _bounded_yaml  # noqa: PLC0415
     from novafabric.masking._pipeline import _walk_mode
 
@@ -480,3 +493,235 @@ def read_capsule_file(
             + line[len(body):]
         )
     return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Whose text is it?
+# ---------------------------------------------------------------------------
+
+
+class CapsuleTextUnreadableError(PIIEnvelopeError):
+    """A file of a capsule cannot be read, so it is not known whose text it holds."""
+
+    def __init__(self, rel: str, why: str, *, over_limit: bool = False) -> None:
+        super().__init__(f"{rel}: {why}")
+        self.rel = rel
+        self.why = why
+        #: The file is longer than the probe holds (:data:`PROBE_MAX_BYTES`).
+        self.over_limit = over_limit
+
+
+#: The most of one file the probe holds: a line of a JSONL or text file, or a whole
+#: YAML document. A longer one counts as unreadable.
+PROBE_MAX_BYTES = MAX_JSONL_LINE_BYTES
+
+#: Tokens of one reference in one file that no key opens, after which only the keys of the
+#: subjects due for a shred are tried on the rest. It bounds the cost of an erased subject:
+#: every key on every one of its tokens.
+_TRIES = 16
+
+class ProbeStopped(BaseException):
+    """The ``check`` of :func:`subjects_opened` raised: ``error`` is what it raised.
+
+    Not an ``Exception``, so that no handler takes it for a file that cannot be read.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.error = error
+
+
+#: Enough of a file to tell a binary one.
+_HEAD_BYTES = 64 * 1024
+
+
+class _Probe(EnvelopeKeyring):
+    """A keyring that tries every key on a token and notes whose key opens it.
+
+    The pepper is no part of the associated data, so this also holds for a token whose
+    ``subject_ref`` was made with another pepper. It renders nothing.
+    """
+
+    def __init__(
+        self,
+        keys: Sequence[DataSubjectDEK],
+        due: Collection[str],
+        check: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(dek_store=None, pepper=None)
+        self.keys = keys
+        self.check = check
+        #: The keys of the due subjects not found yet: tried on every token.
+        self.sought = [dek for dek in keys if dek.subject_id in due]
+        self.opened: set[str] = set()
+        #: References whose key is known: one reference names one subject.
+        self.known: set[str] = set()
+        #: Reference -> its tokens of the current file that no key opened.
+        self.failed: dict[str, int] = {}
+
+    def tick(self) -> None:
+        """Let the caller stop the reading; asked at every line and every token."""
+        if self.check is None:
+            return
+        try:
+            self.check()
+        except Exception as exc:
+            raise ProbeStopped(exc) from exc
+
+    def open(
+        self, env: PIIEnvelope, *, run_id: str, field_path: str, span_index: int
+    ) -> str:
+        self.tick()
+        ref = env.subject_ref
+        if ref in self.known:
+            return ""
+        for dek in self.sought if self.failed.get(ref, 0) >= _TRIES else self.keys:
+            try:
+                open_value(
+                    env, dek=dek, run_id=run_id, field_path=field_path, span_index=span_index
+                )
+            except (PIIEnvelopeError, ValueError):
+                continue
+            self.opened.add(dek.subject_id)
+            self.known.add(ref)
+            self.sought = [d for d in self.sought if d.subject_id != dek.subject_id]
+            return ""
+        self.failed[ref] = self.failed.get(ref, 0) + 1
+        return ""
+
+
+@contextmanager
+def _naming(rel: str) -> Iterator[None]:
+    """Say which file it was. The text of an error can quote the file, so it is left out."""
+    try:
+        yield
+    except CapsuleTextUnreadableError:
+        raise
+    except CapsuleFileTooLargeError as exc:
+        raise CapsuleTextUnreadableError(rel, "too large", over_limit=True) from exc
+    except Exception as exc:
+        raise CapsuleTextUnreadableError(rel, type(exc).__name__) from exc
+
+
+def _protected_files(capsule_dir: Path) -> list[str]:
+    """The files of *capsule_dir* that the capture stage walks and that are there.
+
+    Raises:
+        CapsuleTextUnreadableError: a folder of them cannot be listed, or is a link.
+    """
+    from novafabric.capture import secrets  # noqa: PLC0415
+
+    fixed = [name for name, _ in (*secrets.SCAN_TARGETS, *secrets.ARTIFACT_SCAN_TARGETS)]
+    found = [name for name in fixed if os.path.lexists(capsule_dir / name)]
+    refused: list[Path] = []
+    for _path, ref, _kind in secrets.iter_artifact_targets(capsule_dir, refused.append):
+        if ref not in fixed:
+            found.append(ref)
+    refused += [
+        capsule_dir / name
+        for name, _ in secrets.ARTIFACT_SCAN_DIRS
+        if os.path.islink(capsule_dir / name)
+    ]
+    if refused:
+        raise CapsuleTextUnreadableError(refused[0].name, "a folder that cannot be listed")
+    return found
+
+
+def _manifest_run_id(capsule_dir: Path) -> str:
+    """The ``run_id`` of the manifest; the folder name when no manifest gives one."""
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
+    for name in ("capsule.yaml", "capsule.json"):
+        if os.path.lexists(capsule_dir / name):
+            with _naming(name):
+                data = _read_member(capsule_dir, name, operation=_PROBING)
+                manifest = _bounded_yaml.safe_load(data.decode("utf-8"))
+            if isinstance(manifest, dict) and isinstance(manifest.get("run_id"), str):
+                return str(manifest["run_id"])
+    return capsule_dir.name
+
+
+_PROBING = "reading whose text a capsule holds"
+
+
+def _probe_file(capsule_dir: Path, rel: str, probe: _Probe, run_id: str) -> None:
+    """Try the keys on the values of one file, holding one line of it at a time."""
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric.masking._pipeline import _walk_mode  # noqa: PLC0415
+
+    mode = _walk_mode(rel)
+    if mode == "yaml":
+        data = _read_member(
+            capsule_dir, rel, max_bytes=PROBE_MAX_BYTES, operation=_PROBING
+        )
+        parsed = _bounded_yaml.safe_load(data.decode("utf-8"))
+        if not isinstance(parsed, str):  # one bare string is protected, and so read, as text
+            _render_obj(parsed, "", rel, probe, run_id)
+            return
+    lineno = 0
+    for line in _probe_lines(capsule_dir, rel, jsonl=mode == "jsonl"):
+        probe.tick()
+        lineno += 1
+        locator = f"{rel}#L{lineno}"
+        if mode == "jsonl" and line.strip():
+            try:
+                record = json.loads(line.strip())
+            except json.JSONDecodeError:
+                pass  # protected, and so read, as one text value
+            else:
+                _render_obj(record, "", locator, probe, run_id)
+                continue
+        render_value(line, keyring=probe, run_id=run_id, field_path=locator)
+
+
+def _probe_lines(capsule_dir: Path, rel: str, *, jsonl: bool) -> Iterator[str]:
+    """The lines of *rel* as the capture stage numbers them, without their ends.
+
+    A binary text artifact has none: the stage wrote no token into it.
+
+    Raises:
+        CapsuleFileTooLargeError: a line is longer than :data:`PROBE_MAX_BYTES`.
+    """
+    with open_capsule_file(capsule_dir, rel, operation=_PROBING) as handle:
+        utf16 = None if jsonl else utf16_encoding(handle.read(_HEAD_BYTES))
+        handle.seek(0)
+        # A token is ASCII, so any one-byte decoding finds it and counts lines alike.
+        encoding = "utf-8" if jsonl else utf16 or "latin-1"
+        text = io.TextIOWrapper(
+            handle, encoding=encoding, errors="replace" if utf16 else "strict", newline="\n"
+        )
+        while chunk := text.readline(PROBE_MAX_BYTES + 1):
+            if not jsonl and utf16 is None and "\x00" in chunk:
+                return
+            if len(chunk) - chunk.endswith("\n") > PROBE_MAX_BYTES:
+                raise CapsuleFileTooLargeError(f"{rel} has a line over the read limit")
+            # A lone "\r" ends a line too, and "\r\n" is never cut in two.
+            yield from split_lines(chunk)
+
+
+def subjects_opened(
+    capsule_dir: Path,
+    keys: Sequence[DataSubjectDEK],
+    *,
+    due: Collection[str],
+    check: Callable[[], None] | None = None,
+) -> set[str]:
+    """The subjects of *keys* whose key opens a token in a file of *capsule_dir*.
+
+    Walks the files and locators of the capture stage, a line at a time. Every token is
+    tried with the keys of *due*; the other keys stop after ``_TRIES`` tokens of a
+    reference in a file that none of them opens. *check* is called as the reading goes on,
+    and stops it by raising.
+
+    Raises:
+        CapsuleTextUnreadableError: a file cannot be read, or is too large to, so it is
+            not known whose text it holds.
+        ProbeStopped: *check* raised, so nothing is known about the capsule.
+    """
+    probe = _Probe(keys, due, check)
+    run_id = _manifest_run_id(capsule_dir)
+    for rel in _protected_files(capsule_dir):
+        probe.failed.clear()
+        with _naming(rel):
+            _probe_file(capsule_dir, rel, probe, run_id)
+    return probe.opened

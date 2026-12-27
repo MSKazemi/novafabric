@@ -29,6 +29,13 @@ and parsing them was nearly all of the work. What is kept depends on the text al
 on a file's name or time, so the file is still read each time and a changed file is
 parsed. Each caller gets a copy of its own.
 
+A text over that length is read by libyaml's parser where it can be: only when it is
+printable ASCII and line feeds and holds nothing the two parsers may read differently
+(see :func:`_load_large`). The same constructors build the values and the depth rule is
+the same. Anything else, and every document that fails, is read by
+:class:`BoundedSafeLoader` as before, so what is refused and what an error says do not
+change. PyYAML's own parser took minutes on a manifest at the size limit.
+
 An error names the line, the column and what is wrong, and never quotes the document: a
 broken line may hold a secret, and callers print and log what the error says. A value that
 is not of its type (``2026-13-45``, ``!!int x``) raises :class:`YamlValueError`.
@@ -262,6 +269,118 @@ _kept_bytes = 0
 _kept_lock = threading.Lock()
 
 
+#: libyaml's parser for :func:`_load_large`; ``None`` without the binding.
+_LARGE_PARSER: Any = getattr(yaml, "CSafeLoader", None)
+
+#: A character for which the two parsers are not known to agree: anything but printable
+#: ASCII and the line feed (tabs, other line breaks, a byte order mark, controls).
+_NOT_ALIKE = re.compile(r"[^\n -~]")
+
+#: "No value": the text is left to the loader, or a mapping waits for its next key.
+_NOT_READ: Any = object()
+
+_STR_TAG = "tag:yaml.org,2002:str"
+
+
+class _Unalike(Exception):
+    """A document holds something that is left to :class:`BoundedSafeLoader`."""
+
+
+def _build(text: str, loader: Any) -> Any:
+    """The value of *text* from libyaml's events, without a node graph.
+
+    Iterative, so nesting costs no stack. Nothing that PyYAML's parser and libyaml may
+    read differently is taken: anchors, aliases, tags, directives, block scalars, a
+    ``?`` in an unquoted scalar, an unquoted one inside ``[]``/``{}`` that is empty or holds
+    ``:`` or ``#``, a merge or value key, a collection as a key, a second document.
+    """
+    constructors = loader.yaml_constructors
+    plain: dict[str, Any] = {}  # immutable values of unquoted scalars already built
+    open_nodes: list[Any] = []
+    keys: list[Any] = []  # for each open collection, the key that waits for its value
+    root: Any = None
+    documents = flow = 0
+    events: Any = yaml.parse(text, Loader=_LARGE_PARSER)
+    for event in events:
+        kind = type(event)
+        if kind is yaml.ScalarEvent:
+            if event.anchor is not None or event.tag is not None or len(open_nodes) >= MAX_DEPTH:
+                raise _Unalike
+            value = event.value
+            if not event.style:
+                if "?" in value or (flow and (not value or ":" in value or "#" in value)):
+                    raise _Unalike
+                built = plain.get(value, _NOT_READ)
+                if built is _NOT_READ:
+                    tag = loader.resolve(yaml.ScalarNode, value, (True, False))
+                    if tag == _STR_TAG:
+                        built = value
+                    else:
+                        construct = constructors.get(tag)
+                        if construct is None:  # a merge or value key
+                            raise _Unalike
+                        built = construct(loader, yaml.ScalarNode(tag, value))
+                    # A date is not kept: a writer marks one object met twice with an alias.
+                    if type(built) in (str, int, bool, float, type(None)):
+                        plain[value] = built
+                value = built
+            elif event.style not in ("'", '"'):
+                raise _Unalike
+        elif kind is yaml.SequenceStartEvent or kind is yaml.MappingStartEvent:
+            if event.anchor is not None or event.tag is not None or len(open_nodes) >= MAX_DEPTH:
+                raise _Unalike
+            value = [] if kind is yaml.SequenceStartEvent else {}
+        elif kind is yaml.SequenceEndEvent or kind is yaml.MappingEndEvent:
+            open_nodes.pop()
+            keys.pop()
+            flow -= bool(flow)  # all that is inside [] or {} is written that way too
+            continue
+        elif kind is yaml.DocumentStartEvent:
+            documents += 1
+            if documents > 1 or event.version is not None or event.tags:
+                raise _Unalike
+            continue
+        elif kind is yaml.AliasEvent:
+            raise _Unalike
+        else:
+            continue
+        if not open_nodes:
+            root = value
+        elif type(open_nodes[-1]) is list:
+            open_nodes[-1].append(value)
+        elif keys[-1] is _NOT_READ:
+            if type(value) is list or type(value) is dict:
+                raise _Unalike
+            keys[-1] = value
+        else:
+            open_nodes[-1][keys[-1]] = value
+            keys[-1] = _NOT_READ
+        if kind is not yaml.ScalarEvent:
+            open_nodes.append(value)
+            keys.append(_NOT_READ)
+            flow += bool(flow or event.flow_style)
+    return root
+
+
+def _load_large(stream: str | bytes, loader_class: type[BoundedSafeLoader]) -> Any:
+    """The value of *stream* read with libyaml, or ``_NOT_READ`` to leave it to the loader."""
+    if _LARGE_PARSER is None:
+        return _NOT_READ
+    try:
+        text = stream if isinstance(stream, str) else stream.decode("ascii")
+    except UnicodeDecodeError:
+        return _NOT_READ
+    if _NOT_ALIKE.search(text) is not None:
+        return _NOT_READ
+    loader = loader_class("")  # for its resolvers and constructors
+    try:
+        return _build(text, loader)
+    except (_Unalike, yaml.YAMLError, ValueError, LookupError, TypeError, AttributeError):
+        return _NOT_READ  # the loader reads it, and words the refusal if there is one
+    finally:
+        loader.dispose()
+
+
 def _load(stream: str | bytes | IO[str] | IO[bytes], loader_class: type[BoundedSafeLoader]) -> Any:
     global _kept_bytes
     key: _Key | None = None
@@ -280,6 +399,10 @@ def _load(stream: str | bytes | IO[str] | IO[bytes], loader_class: type[BoundedS
                 _kept_lock.release()
         if found is not None:
             return pickle.loads(found)  # noqa: S301 -- written below, never read from a file
+    elif isinstance(stream, (str, bytes)):
+        value = _load_large(stream, loader_class)
+        if value is not _NOT_READ:
+            return value
     loader = loader_class(stream)
     try:
         value = loader.get_single_data()

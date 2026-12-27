@@ -199,3 +199,23 @@ def test_a_redirect_answer_is_a_failed_call(tmp_path: Path, status: int) -> None
     record = relay(tmp_path, OPENAI, b"", status=status)
 
     assert record["status"] == "error"
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["buffered", "sse"])
+@pytest.mark.parametrize(("raw", "canonical"), [("model_length", "length"), ("eos", "stop")])
+def test_a_providers_own_finish_reason_is_recorded_as_a_schema_value(
+    tmp_path: Path, raw: str, canonical: str, streamed: bool
+) -> None:
+    choice: dict[str, Any] = {"index": 0, "finish_reason": raw}
+    reply: dict[str, Any] = {"id": "c1", "model": "gpt-x", "choices": [choice]}
+    if streamed:
+        choice["delta"] = {"content": "hi"}
+        body = f"data: {json.dumps(reply)}\n\ndata: [DONE]\n\n".encode()
+        record = relay(tmp_path, OPENAI, body, content_type="text/event-stream")
+    else:
+        choice["message"] = {"role": "assistant", "content": "hi"}
+        record = relay(tmp_path, OPENAI, json.dumps(reply).encode())
+
+    assert record["gen_ai.response.choices"][0]["finish_reason"] == canonical
+    assert record["gen_ai.response.finish_reasons"] == [canonical]
+    assert record["extensions"]["io.novafabric.provider_finish_reasons"] == [raw]

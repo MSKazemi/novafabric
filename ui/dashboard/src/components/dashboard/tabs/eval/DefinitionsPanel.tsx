@@ -52,13 +52,14 @@ export default function DefinitionsPanel() {
         <ReadFailed what="the score definitions" outcome={outcome as Parameters<typeof ReadFailed>[0]['outcome']} onRetry={load} />
       )}
       {outcome?.state === 'done' && outcome.answer.truncated && (
-        <PartNotice testId="definitions-part" shown="The server cut this list.">
-          It is not complete. Run the command in a terminal for all of it.
+        <PartNotice testId="definitions-part" shown={rows.length ? 'The server cut this list.' : 'Partial:'}>
+          {rows.length ? 'It is not complete.' : 'the server cut this list and sent no definition.'} Run the command in a terminal for all of it.
         </PartNotice>
       )}
       {outcome?.state === 'done' &&
         (rows.length === 0 ? (
-          <EmptyState message="No score definitions yet." cliCommand="nova eval score config add" />
+          // A cut list proves nothing about what it left out: no "none yet" then.
+          !outcome.answer.truncated && <EmptyState message="No score definitions yet." cliCommand="nova eval score config add" />
         ) : (
           <DataTable
             label="Score definitions"

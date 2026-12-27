@@ -111,7 +111,11 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: split by an apostrophe also when the rest is short and holds a digit, starts with ``-`` or
 #: ``_``, or the apostrophe is written ``\\'``.
 #: v29 takes up to four apostrophes in a row inside a ``Bearer`` credential (``ab''cd``).
-REDACTION_RULESET_VERSION = "v29"
+#: v30 masks an ``sk-`` key split by an apostrophe also when the rest is a few letters (not an
+#: English ending such as ``'s``) or the first part is long, and one word of 8 or more that
+#: stands after ``;`` in a quoted value of a token or a key, without a digit. It also replaces
+#: the whole line that holds a split ``sk-`` key, as no rule can tell where the key ends.
+REDACTION_RULESET_VERSION = "v30"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -335,6 +339,17 @@ _PASSWORD_SEMICOLON_RE = re.compile(
     rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
     rf"""(?="({_SEMICOLON_START}[^"\r\n()\[\]{{}}<>=+\\]*+)(?:"(?![^\s,;)\]}}&.:|>])|(?=[\r\n]|\Z))"""
     rf"""|'({_SEMICOLON_START}[^'\r\n()\[\]{{}}<>=+\\]*+)(?:'(?![^\s,;)\]}}&.:|>])|(?=[\r\n]|\Z)))""",
+    re.IGNORECASE,
+)
+
+#: v30: after a token or a key, one word of 8 or more that closes the quoted value. Such a value
+#: holds no space, which ``"; and "`` or ``"; print("`` in code do.
+_WORD_AFTER_SEMICOLON = r"""(?:;(?:[ \t]|\\++t)*+)[^\s"'()\[\]{}<>;,=+\\]{8,}+"""
+_ONE_WORD_SEMICOLON_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
+    rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
+    rf"""(?="({_WORD_AFTER_SEMICOLON})"(?![^\s,;)\]}}&.:|>])"""
+    rf"""|'({_WORD_AFTER_SEMICOLON})'(?![^\s,;)\]}}&.:|>]))""",
     re.IGNORECASE,
 )
 
@@ -745,6 +760,10 @@ _BEARER_RE = re.compile(
 #: key is taken. v27: also over more apostrophes, as they stand or as a shell writes one
 #: inside single quotes, and whatever follows the key (``…: rejected``). v28: also written
 #: ``\\'``, and a rest that starts with ``-`` or ``_``, or a shorter one that holds a digit.
+#: v30: the first part may be long (the key was split in its middle), and a shorter rest of
+#: letters counts after a first part that ends in a letter or a digit, unless it is what an
+#: English word takes after an apostrophe (``sk-learn's``). ``'sk-'prod`` names a prefix.
+#: The line that holds such a key is replaced whole (:func:`_without_split_key_lines`).
 _APOSTROPHE = r"""(?:\\{0,4}+'(?:"'"')?)"""
 _NO_SECRET_NAME_HERE = (
     r"(?!(?=[A-Za-z0-9_\-]*?(?i:" + _DENY_FRAGMENTS + r"))"
@@ -753,15 +772,20 @@ _NO_SECRET_NAME_HERE = (
 #: ``'sk-'environment=prod``: ``sk-`` closed by its own quote, then a word without a digit that
 #: has a value of its own. That is a prefix named in a text, not a key.
 _NOT_A_QUOTED_PREFIX = r"""(?!(?<='sk-)'[A-Za-z_\-]*+[\\"']*+\s*+[=:>\[\]])"""
+_SPLIT_KEY_MIDDLE = rf"(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}" + _NO_SECRET_NAME_HERE
 _SPLIT_KEY_RE = re.compile(
     _unjoined("sk-", r"[A-Za-z0-9_\-]")
     + "sk-"
     + _NOT_A_QUOTED_PREFIX
-    + rf"[A-Za-z0-9_\-]{{0,19}}+{_APOSTROPHE}(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}"
-    + _NO_SECRET_NAME_HERE
+    + r"[A-Za-z0-9_\-]*+"
+    + rf"(?:{_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
     + r"(?:(?=[_\-]{0,16}+[A-Za-z0-9])[A-Za-z0-9_\-]{8,}+"
     + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
     + rf"(?:{_APOSTROPHE}{_NO_SECRET_NAME_HERE}[A-Za-z0-9_\-]++)*+"
+    + rf"|(?<=[A-Za-z0-9]){_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
+    + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z]))"
+    + r"(?=[_\-]{0,6}+[A-Za-z])"
+    + r"[A-Za-z_\-]{1,7}+(?![A-Za-z0-9_\-]))"
 )
 
 #: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or
@@ -1273,6 +1297,7 @@ def _named_spans(text: str) -> list[tuple[int, int]]:
             _SPACED_SECRET_RE,
             _DELIMITED_SECRET_RE,
             _PASSWORD_SEMICOLON_RE,
+            _ONE_WORD_SEMICOLON_RE,
             _APOSTROPHE_QUOTED_RE,
         )
         for m in pattern.finditer(text)
@@ -1325,10 +1350,56 @@ def _mask_scheme_credentials(line: str) -> str:
     return _mask_spans(line, [*credentials, *named, *others])
 
 
+#: What ends a line here, as for every rule that stops at the end of one.
+_LINE_BREAK_RE: Final = re.compile(r"(\r\n|\r|\n)")
+
+
+def _holds_split_key(line: str) -> bool:
+    """Whether *line* holds a split ``sk-`` key, as it is written or as it is read."""
+    if _SPLIT_KEY_RE.search(line):
+        return True
+    read = without_unseen(line)
+    return read != line and _SPLIT_KEY_RE.search(read) is not None
+
+
+def _without_split_key_lines(text: str, mask: Callable[[str], str]) -> str:
+    """*mask* over *text*, with every line that holds a split ``sk-`` key replaced whole (v30).
+
+    Such a key can run into the name or the value that another rule goes by, so nothing of
+    its line is shown. A name on such a line may stand for a value on the next one, and the
+    key rule may take that name. So *mask* reads all of *text*, as it is and with a space for
+    each apostrophe of such a key, and a line on which the two differ is replaced too. Where
+    a rule has joined lines, they cannot be told apart and nothing is shown.
+    """
+    parts = _LINE_BREAK_RE.split(text)  # the lines, with the breaks between them
+    if not any(map(_holds_split_key, parts[::2])):
+        return mask(text)
+    if len(parts) == 1:
+        return REDACTED
+    # The key blocks go first: that rule alone may change how many lines there are.
+    blocks = redact_private_key_blocks(text)
+    parts = _LINE_BREAK_RE.split(blocks)
+    shown = _LINE_BREAK_RE.split(mask(blocks))
+    spaced = _SPLIT_KEY_RE.sub(lambda m: m[0].replace("'", " "), blocks)
+    other = _LINE_BREAK_RE.split(mask(spaced))
+    if not len(parts) == len(shown) == len(other):
+        return REDACTED
+    for at in range(0, len(parts), 2):
+        if shown[at] != other[at] or _holds_split_key(parts[at]):
+            shown[at] = REDACTED
+    return "".join(shown)
+
+
 def redact_line(line: str) -> str:
     """:func:`_redact_line_as_it_stands`, also over *line* as it is read (ruleset v25), and the
-    password of an ``auth:`` pair (v27, :func:`_with_auth_pairs`)."""
-    return _with_auth_pairs(line, lambda text: mask_as_read(text, _redact_line_as_it_stands))
+    password of an ``auth:`` pair (v27, :func:`_with_auth_pairs`). A line that holds a split
+    ``sk-`` key is replaced whole (v30, :func:`_without_split_key_lines`)."""
+    return _without_split_key_lines(
+        line,
+        lambda text: _with_auth_pairs(
+            text, lambda seen: mask_as_read(seen, _redact_line_as_it_stands)
+        ),
+    )
 
 
 def _redact_line_as_it_stands(line: str) -> str:
@@ -1391,7 +1462,8 @@ def _redact_line_by_the_rules(line: str) -> str:
     for a list, an object or an escaped string under a secret-like key. The
     word after ``Bearer`` or ``Basic`` is masked together with the value it names, if any.
     Ruleset v22: a split ``sk-`` key, a quoted value that starts with ``;`` or ``,``, and the
-    header and flag rules right after a written escape.
+    header and flag rules right after a written escape. The callers replace the whole line of
+    such a key (:func:`_without_split_key_lines`).
     """
     line = _mask_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
@@ -1414,9 +1486,16 @@ def _redact_line_by_the_rules(line: str) -> str:
 
 def mask_record_text(text: str, *, cut: bool = False) -> str:
     """:func:`_mask_record_text`, and the password of an ``auth:`` pair (v27,
-    :func:`_with_auth_pairs`). *cut* says that *text* was cut off.
+    :func:`_with_auth_pairs`). A line that holds a split ``sk-`` key is replaced whole (v30,
+    :func:`_without_split_key_lines`). With such a key and a character that shows nothing,
+    the whole record is replaced: its two readings cannot be lined up. *cut* says that *text*
+    was cut off.
     """
-    return _with_auth_pairs(text, lambda seen: _mask_record_text(seen, cut))
+    if without_unseen(text) != text and any(map(_holds_split_key, _LINE_BREAK_RE.split(text))):
+        return REDACTED
+    return _without_split_key_lines(
+        text, lambda whole: _with_auth_pairs(whole, lambda seen: _mask_record_text(seen, cut))
+    )
 
 
 def _mask_record_text(text: str, cut: bool) -> str:

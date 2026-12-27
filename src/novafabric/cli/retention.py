@@ -41,18 +41,20 @@ from novafabric import _paths as _nf_paths
 from novafabric._command_line import nova_command
 from novafabric._sqlite_util import DatabaseUnusableError
 from novafabric._storage_full import DELETE_ADVICE, caused_by_full_volume
+from novafabric._stored_record import StoredRecordError
 from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.pii.dek import (
     KEY_TEXT_NOTICE,
+    DataSubjectDEK,
     DEKStore,
     count_unreadable_rows,
     has_unrecorded_erasures,
     open_dek_store,
 )
-from novafabric.pii.dek.store import DAMAGED_KEY_DOC
+from novafabric.pii.dek.store import DAMAGED_KEY_DOC, read_keys_without_writing
 from novafabric.retention.actions import SweepExecutor, bounded_names
 from novafabric.retention.binding_holds import declared_binding_holds
 from novafabric.retention.holds import (
@@ -596,17 +598,20 @@ class _Sweep:
         which are then as due as they are.
         """
         excluded = plan is self.excluded
-        records = SweepExecutor(
+        executor = SweepExecutor(
             registry=registry,
             principal="dry-run",
             audit_log=None,
             hold_roots=self.locations,
             pepper=_pii_pepper(),
-        ).execute(
+            read_keys=_subject_keys,
+        )
+        records = executor.execute(
             self.plan if excluded else plan,
             dry_run=True, inventory=self.items, unreadable=self.blocking(),
         )
         if not excluded:
+            _say_keys_unreadable(executor)
             return records
         shown = {d.item.item_id for d in plan}
         return [r for r in records if r.item_id in shown]
@@ -636,6 +641,27 @@ def _unreadable_keys(acted: list[PlannedDecision]) -> tuple[int, int]:
             err=True,
         )
         return 0, 0
+
+
+def _subject_keys() -> list[DataSubjectDEK] | None:
+    """The keys of ``dek.db``, without writing it; ``None`` when it is there and cannot be read."""
+    try:
+        return read_keys_without_writing(_nova_home() / "dek.db")
+    except FileNotFoundError:
+        return []
+    except (StoredRecordError, OSError, sqlite3.Error):
+        return None
+
+
+def _say_keys_unreadable(executor: SweepExecutor) -> None:
+    if executor.keys_unreadable:
+        typer.echo(
+            f"Warning: cannot read the keys of {_nova_home() / 'dek.db'} without writing it, so "
+            "this preview cannot tell whether a capsule that stays holds text of a subject; such "
+            "a crypto-shred is shown skipped (inventory_incomplete). apply reads the store and "
+            "decides.",
+            err=True,
+        )
 
 
 def _shreds_to_record() -> bool:
@@ -1125,6 +1151,7 @@ def apply_cmd(
             hold_roots=sweep.locations,
             pepper=_pii_pepper(),
             include_sealed=include_sealed,
+            read_keys=_subject_keys if dry_run else None,  # apply asks the store it opened
         )
         records = executor.execute(
             plan, dry_run=dry_run, limit=limit, inventory=sweep.items,
@@ -1140,6 +1167,7 @@ def apply_cmd(
         if dek_store is not None:
             dek_store.close()
 
+    _say_keys_unreadable(executor)
     _say_key_text_left(executor.key_text_left)
     _say_key_copies_left(executor.key_copies_left)
     for late in executor.recorded_late:

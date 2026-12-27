@@ -7,17 +7,17 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **312 HTTP routes** and **2 WebSocket routes**: 211 in
+The `nova serve` dashboard server exposes **313 HTTP routes** and **2 WebSocket routes**: 211 in
 the generated tables, 16 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
-2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 80 in
+2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), 81 in
 [Console read operations](#console-read-operations-experimental), and the 3 TV-5 HTTP routes plus both WebSockets in
 [Conditional routes](#conditional-routes-tv-5-and-websockets-experimental). That is every route
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`; `--console-read` adds
 `/api/console/read/*`. The authorization table
-classifies all 312 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 313 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -115,7 +115,7 @@ printed it. The page removes it from the address bar and exchanges it:
 | Method | Path | What it does |
 |---|---|---|
 | `POST` | `/api/session` | Takes `{"ticket": "…"}`, or an `Authorization: Bearer` token, and sets the session cookie. Answers `{"expires_in": 28800, "page_key": "…"}`; **401** for a used, expired or unknown ticket or token. A page that already holds a page key sends it as `X-Nova-Session`, and that sign-in is [continued or ended](#signing-in-again). **429** with `Retry-After` after too many refused sign-ins from one address. |
-| `DELETE` | `/api/session` | Ends the session and clears the cookie (the dashboard's Disconnect), and with it the session's unused [stream tickets](#live-streams-tickets-and-token-re-checks), its open live streams and the `topology-viewer` tokens it asked for. The page key decides which session that is, so it also works with the cookie of a session that was just replaced, or with none. A cookie that by now belongs to another sign-in is left as it is, and so is that sign-in. **403** when the cookie's session is live and the page key ends nothing. |
+| `DELETE` | `/api/session` | Ends the session and clears the cookie (the dashboard's Disconnect), and with it the session's unused [stream tickets](#live-streams-tickets-and-token-re-checks), its open live streams and the `topology-viewer` tokens it asked for. The page key decides which session that is, so it also works with the cookie of a session that was just replaced, or with none. A cookie that by now belongs to another sign-in is left as it is, and so is that sign-in. **403** when the cookie's session is live and the page key ends nothing. A successful answer carries `Clear-Site-Data: "cache"` *(experimental)*. |
 
 The cookie `nova_session_<port>` is `HttpOnly`, `SameSite=Strict` and `Path=/`. It is a session
 cookie (no `Max-Age`). The server ends the session after 30 minutes without a request, and after
@@ -454,6 +454,14 @@ A shared server also caps the reports that are built and not yet sent (`GET /api
 resets a connection whose response makes no progress (**experimental**). See
 [reports not yet sent and stalled sends](operator-guide.md#reports-not-yet-sent-and-stalled-sends-nova-serve).
 
+Only a few requests read a capsule's manifest at once, one when it is over 256 KiB, and the others
+wait their turn (`GET /v0/capsules/{run_id}`; on `nova serve` the run detail, run children, failure
+diagnosis, forensics timeline, safety case, trust radar and OpenLineage events). A run detail that is
+paged or held to read limits takes its turn at its own reader instead, one at a time. When 8
+requests already wait, the next is answered **503** with `Retry-After: 5`; on `nova server` its code
+is `server_busy`. The places in the queue are not shared out between callers: one caller who keeps
+asking for a large run can fill them, and the others are then answered 503.
+
 `nova serve` and `nova server` check the credential first: with a body within the size limit, a
 missing or invalid credential is answered **401** whatever the body holds, and a body with a declared
 length is not read for it. Role and scope checks (**403**) apply as usual within the limit.
@@ -742,6 +750,7 @@ tab offers **Run on the server** in the form of a command whose capability is li
 | `POST` | `/api/console/read/preservation-reseal-verify` | `read` | `run_id` | `nova preservation reseal verify --json` |
 | `POST` | `/api/console/read/preservation-ltv-verify` | `read` | `run_id` | `nova preservation ltv verify --json` |
 | `POST` | `/api/console/read/ledger-status` | `read` | `run_id` | `nova ledger status --format json` |
+| `POST` | `/api/console/read/trust-path-verify` | `read` | `run_id`, `anchors`, optional `max_depth`, `revoked`, `strict_depth` | `nova trust-path verify --json` |
 | `POST` | `/api/console/read/pii-status` | `admin` | `run_id` | `nova pii status --json` |
 | `POST` | `/api/console/read/capture-ui-show` | `read` | `run_id` | `nova capture-ui show --json` |
 | `POST` | `/api/console/read/capture-ui-verify` | `read` | `run_id` | `nova capture-ui verify --json` |
@@ -808,6 +817,13 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   there is none; it checks no signature. A run whose streams and chains are together over 64 MiB or 200,000 records
   is **413**, the limits of `ledger verify`, and the read stops at its time limit between streams. Below `admin`,
   stream file names are cleaned as in other console reads.
+- **Trust path check** (**experimental**). `trust-path-verify` walks the path recorded in one run against anchors
+  **you** send: `anchors` is a list of 1 to 32 `{"org", "public_key"}`, each key one Ed25519 or ECDSA P-256 public
+  key as PEM text, where the command takes a key file. The capsule's own anchors are never used and no key of the
+  server is read. `revoked` takes at most 256 org ids or key digests. A walk that fails, a run without a trust path
+  and a malformed path are each a **200** with `path_walk_ok` `false`, as the command reports them; anything but a
+  public key in `public_key` is **422**. It reads one run and writes nothing. The dashboard's form offers no
+  **Run** for it: the form has no field that sends a key.
 - **`pii status` needs `admin`.** It tells which subject HMACs of a run have a key, since when and in which tenant.
   It reads the server's `dek.db` and `NOVA_PII_PEPPER`. It makes no copy of the key store: when only a copy could
   read it (a write-ahead log left without its index) the answer is **503**.
@@ -2029,7 +2045,7 @@ API. It is not a lifecycle promise: the deprecation windows above still apply on
 `nova server` API.
 
 `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
-`MAJOR.MINOR` string (`1.10` today). `GET /api/version` reports it as `api_contract`, and the
+`MAJOR.MINOR` string (`1.11` today). `GET /api/version` reports it as `api_contract`, and the
 generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
 the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
 contract it was built for (`DASHBOARD_API_CONTRACT` in

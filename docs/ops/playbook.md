@@ -1,9 +1,9 @@
 # Operator playbook: install, verify, back up, upgrade, recover
 
-> **Written for NovaFabric v0.124.0** (tag `v0.124.0`, commit `b437a0ab`, released 2026-12-26).
-> On 2026-12-26 the published v0.124.0 wheel, sdist, image and chart were checked as in §2. The wheel
+> **Written for NovaFabric v0.126.0** (tag `v0.126.0`, commit `5ee409de`, released 2026-12-27).
+> On 2026-12-27 the published v0.126.0 wheel, sdist, image and chart were checked as in §2. The wheel
 > was installed with no extras into a clean Python 3.12 environment, and the local-mode checklists in
-> §4 to §6 were run against it in throwaway homes, as was a local upgrade from v0.122.0 (§7, §8).
+> §4 to §6 were run against it in throwaway homes, as was a local upgrade from v0.125.0 (§7, §8).
 > **Not run for this page:** a live Docker host (§3a steps 3 and 5 to 7, and its upgrade and
 > roll-back), a Kubernetes cluster (`helm install`, `upgrade`, `rollback`, `list`), and Postgres
 > (`pg_dump`, `--profile pg`, `--dsn`). Where CI ran one of these for this release, the step says so.
@@ -24,12 +24,12 @@ label; instead, each step says whether it was run for this page.
 
 ## 0. Find the version you have
 
-| Where it runs | Command | What you see on v0.124.0 |
+| Where it runs | Command | What you see on v0.126.0 |
 |---|---|---|
-| CLI (pip, uv, pipx) | `nova --version` | `novafabric 0.124.0 (build b437a0ab250e04017e99765a8480ab8efefad0eb)`: the version and the commit it was built from |
-| Python environment | `python -m pip show novafabric` | `Version: 0.124.0` |
-| Container image | `docker run --rm --entrypoint nova ghcr.io/mskazemi/novafabric:0.124.0 --version` | the same line as the CLI (the image's own entrypoint waits for Postgres, so override it) |
-| Container image (no run) | `docker image inspect <image> --format '{{index .Config.Labels "org.opencontainers.image.version"}}'` | `0.124.0` |
+| CLI (pip, uv, pipx) | `nova --version` | `novafabric 0.126.0 (build 5ee409de5894b1ccb21689c28502c47c3e981b3b)`: the version and the commit it was built from |
+| Python environment | `python -m pip show novafabric` | `Version: 0.126.0` |
+| Container image | `docker run --rm --entrypoint nova ghcr.io/mskazemi/novafabric:0.126.0 --version` | the same line as the CLI (the image's own entrypoint waits for Postgres, so override it) |
+| Container image (no run) | `docker image inspect <image> --format '{{index .Config.Labels "org.opencontainers.image.version"}}'` | `0.126.0` |
 | Helm release | `helm list` | `CHART` is `novafabric-<version>`. The chart's `appVersion` is the image tag it deploys unless `image.tag` is set |
 | Running server | `GET /v0/version` with a `reader` token ([monitoring](monitoring.md) §3) | structured build identity |
 
@@ -62,47 +62,47 @@ runs for each one), see the [deployment matrix](deployment-matrix.md).
 - PostgreSQL **16**, the service image the CI integration tier runs.
 - Linux x86_64. The image is also built for arm64 but is not tested there.
 - Kubernetes **1.37** and Helm **v3.22.1** for the chart (**experimental**): the versions `helm-kind.yml`
-  installs, upgrades and rolls back it with. Helm 4 is untested. Before the v0.124.0 chart was
-  published, that gate also upgraded the published v0.122.0 chart to this release. It did not run
-  `helm rollback` to v0.122.0, because the database schema changed (§8).
+  installs, upgrades and rolls back it with. Helm 4 is untested. On the v0.126.0 release commit that
+  gate also installed the published v0.125.0 chart, upgraded it to that source tree and rolled it back
+  ([run 52084275305](https://github.com/MSKazemi/novafabric/actions/runs/52084275305)).
 
 ---
 
 ## 2. Check the release artifacts before you install them
 
-What v0.124.0 publishes, and what each artifact carries:
+What v0.126.0 publishes, and what each artifact carries:
 
 | Artifact | Where | Integrity evidence | Check |
 |---|---|---|---|
 | Wheel + sdist | PyPI `novafabric` | SHA-256 digests on PyPI; GitHub artifact attestation (SLSA build provenance) signed by `publish-pypi.yml`; uploaded by Trusted Publishing (OIDC, no stored token) | 2a: **works today** (run for this page) |
-| Wheel SBOM (CycloneDX) | artifact of the `publish-pypi.yml` run, not a release asset | none beyond the run itself. The step is `continue-on-error`, so a release can ship without one. The artifact expires (v0.124.0: 2027-03-26) | download it from the Actions run |
+| Wheel SBOM (CycloneDX) | artifact of the `publish-pypi.yml` run, not a release asset | none beyond the run itself. The step is `continue-on-error`, so a release can ship without one. The artifact expires (v0.126.0: 2027-03-27) | download it from the Actions run |
 | Container image (amd64, arm64) | `ghcr.io/mskazemi/novafabric:<X.Y.Z>` | keyless cosign signature (Fulcio + Rekor) on the digest; GitHub attestation (SLSA provenance); BuildKit SBOM + provenance; trivy report as a run artifact; a fixable CRITICAL finding on either platform stops the release before the image is tagged or signed (**experimental**, see [release process](../release-process.md)) | 2b: **works today** (run for this page) |
 | Helm chart | `oci://ghcr.io/mskazemi/charts/novafabric` | **experimental:** from v0.116.0, a keyless cosign signature and a GitHub attestation from `publish-chart.yml` on the OCI digest, and its `.tgz` SHA-256 in the signed release manifest once that is attached. v0.115.0 and earlier: no signature or attestation of its own | 2c: run for this page |
 | GitHub Release | `v<X.Y.Z>` on the repository | release notes; the offline browser verifier `bundle-verifier.html` with its `.sha256`; and (**experimental**) `release-manifest.json` and the Compose bundle, each with its Sigstore bundle, attached after publication by the release check `verify-release.yml` once every channel passes | [Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental) |
 
-Values for **v0.124.0**, read from PyPI and GHCR on 2026-12-26:
+Values for **v0.126.0**, read from PyPI and GHCR on 2026-12-27:
 
 | Item | Expected value |
 |---|---|
-| `novafabric-0.124.0-py3-none-any.whl` SHA-256 | `6b73434e5c4ab6452e89e7d48b4f7d51a5adfa165bc954d214082c567afd69c8` |
-| `novafabric-0.124.0.tar.gz` SHA-256 | `e2dba913bd0344acdfb451823b70776e1a80bb4a1a0ca7cad13c4c179462927a` |
-| Image digest for tag `0.124.0` | `sha256:3d96f01355a7e6452c384fae97883900bf132147010b51474eb7d17850c3f53e` |
-| Chart `0.124.0` OCI manifest digest | `sha256:335826ea8130bb7489264774b68bace1ba93dbfbd9ff06dd0ec32bcdad2b2f0f` |
-| Chart `novafabric-0.124.0.tgz` SHA-256 | `f32bb750113ea14c8e7fcf7f58799512f28750cfa7e50360667ae69f76f4ed08` |
-| Signer of the wheel attestation | `https://github.com/MSKazemi/novafabric/.github/workflows/publish-pypi.yml@refs/tags/v0.124.0` |
-| Signer of the image signature and attestation | `https://github.com/MSKazemi/novafabric/.github/workflows/release-image.yml@refs/tags/v0.124.0` |
-| Signer of the chart signature and attestation | `https://github.com/MSKazemi/novafabric/.github/workflows/publish-chart.yml@refs/tags/v0.124.0` |
+| `novafabric-0.126.0-py3-none-any.whl` SHA-256 | `ca4021ea455f60de5de0b0dfdddd3034b4b32bf24fa07208793f97fd289479d8` |
+| `novafabric-0.126.0.tar.gz` SHA-256 | `4de77a44491c7e7be223225ae3f9511962481b9c550bfd3d44d87444e4e0fdbb` |
+| Image digest for tag `0.126.0` | `sha256:0309e1a56b9056135053efa426d16ff993f63b02b439c0099ac9ae4f38b980b9` |
+| Chart `0.126.0` OCI manifest digest | `sha256:f78be12f8e6fc65f80bf7f0d952854e93709bfc279343089efbf32b1d3ae30d2` |
+| Chart `novafabric-0.126.0.tgz` SHA-256 | `59bedc31036467a72722e33b9757a6c14ca8501b59819873e1646ad00ecfa125` |
+| Signer of the wheel attestation | `https://github.com/MSKazemi/novafabric/.github/workflows/publish-pypi.yml@refs/tags/v0.126.0` |
+| Signer of the image signature and attestation | `https://github.com/MSKazemi/novafabric/.github/workflows/release-image.yml@refs/tags/v0.126.0` |
+| Signer of the chart signature and attestation | `https://github.com/MSKazemi/novafabric/.github/workflows/publish-chart.yml@refs/tags/v0.126.0` |
 | OIDC issuer (all three) | `https://token.actions.githubusercontent.com` |
 
 For another version, derive the same values from the same sources (the commands below print them).
 Do not copy them from this page. **Experimental:** a signed, machine-readable release manifest that
 carries the file hashes and the image digest is written after publication by the release check
 `verify-release.yml`, which checks the channels from a clean runner, and attached to the GitHub
-Release. The check runs daily, so a release of the same day may not carry it yet: on 2026-12-26
-v0.124.0 carried only the browser verifier, although a manual, check-only run of the release check had
+Release. The check runs daily, so a release of the same day may not carry it yet: on 2026-12-27
+v0.126.0 carried only the browser verifier, although a manual, check-only run of the release check had
 passed every channel
-([run 51957714136](https://github.com/MSKazemi/novafabric/actions/runs/51957714136)). The signature on
-v0.122.0's manifest verified on 2026-12-26
+([run 52090666943](https://github.com/MSKazemi/novafabric/actions/runs/52090666943)). v0.125.0 carried
+no manifest on that day either. The signature on v0.122.0's manifest verified on 2026-12-26
 ([Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental)). The manifest
 format (versions 1 and 2) is stable; the scripts and the release check that write, sign and check it are
 experimental. **Experimental:**
@@ -117,7 +117,7 @@ its manifest.
 1. Download the exact version without installing it:
 
    ```bash
-   V=0.124.0
+   V=0.126.0
    python -m pip download "novafabric==$V" --no-deps --only-binary=:all: -d nf-dl/
    ```
 
@@ -149,7 +149,7 @@ its manifest.
    pinned requirements file with `--require-hashes`, or the offline wheel mirror in
    [Air-gapped install](air-gapped-install.md) §2.
 
-PyPI also serves a PEP 740 provenance record for the v0.124.0 wheel, written by the PyPI upload action.
+PyPI also serves a PEP 740 provenance record for the v0.126.0 wheel, written by the PyPI upload action.
 This project documents no check for it. Step 3 is the documented one.
 
 ### 2b. Container image
@@ -164,7 +164,7 @@ below), `publish-image.yml` for v0.109.0 and earlier. Put the right file name in
 1. Check the signature with an exact identity, not a prefix match:
 
    ```bash
-   V=0.124.0
+   V=0.126.0
    cosign verify "ghcr.io/mskazemi/novafabric:$V" \
      --certificate-identity "https://github.com/MSKazemi/novafabric/.github/workflows/release-image.yml@refs/tags/v$V" \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -182,11 +182,11 @@ below), `publish-image.yml` for v0.109.0 and earlier. Put the right file name in
      --source-ref "refs/tags/v$V"
    ```
 
-3. Deploy by digest, not by tag. Tags such as `0.124.0`, `0.124` and `latest` can be moved; a digest
-   cannot. Example: `ghcr.io/mskazemi/novafabric@sha256:3d96f01355a7e6452c384fae97883900bf132147010b51474eb7d17850c3f53e`.
+3. Deploy by digest, not by tag. Tags such as `0.126.0`, `0.126` and `latest` can be moved; a digest
+   cannot. Example: `ghcr.io/mskazemi/novafabric@sha256:0309e1a56b9056135053efa426d16ff993f63b02b439c0099ac9ae4f38b980b9`.
 
 Docker Hub is an optional mirror that is pushed only when the repository has a Docker Hub token
-configured. For v0.124.0, `docker.io/kazemi/novafabric:0.124.0` had the same digest on 2026-12-26. The
+configured. For v0.126.0, `docker.io/kazemi/novafabric:0.126.0` had the same digest on 2026-12-27. The
 signature and attestation above are made for the GHCR reference.
 
 ### 2c. Helm chart
@@ -196,13 +196,13 @@ provenance ([Release manifest](../release-manifest.md#signed-helm-chart-experime
 v0.115.0 and earlier has neither: pin its OCI digest and check the file against the signed release
 manifest. Steps 1 to 4 were run for this page with Helm v3.22.1 and cosign v3.0.6; step 5 was not.
 
-1. `helm pull oci://ghcr.io/mskazemi/charts/novafabric --version 0.124.0` prints a `Digest:` line.
+1. `helm pull oci://ghcr.io/mskazemi/charts/novafabric --version 0.126.0` prints a `Digest:` line.
    Compare it with the expected chart digest.
 2. Check the signature and the provenance of that digest:
 
    ```bash
-   V=0.124.0
-   DIGEST=sha256:335826ea8130bb7489264774b68bace1ba93dbfbd9ff06dd0ec32bcdad2b2f0f
+   V=0.126.0
+   DIGEST=sha256:f78be12f8e6fc65f80bf7f0d952854e93709bfc279343089efbf32b1d3ae30d2
    cosign verify "ghcr.io/mskazemi/charts/novafabric@$DIGEST" \
      --certificate-identity "https://github.com/MSKazemi/novafabric/.github/workflows/publish-chart.yml@refs/tags/v$V" \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -212,12 +212,12 @@ manifest. Steps 1 to 4 were run for this page with Helm v3.22.1 and cosign v3.0.
      --source-ref "refs/tags/v$V"
    ```
 
-3. `sha256sum novafabric-0.124.0.tgz` must equal the expected `.tgz` value. When the release carries
+3. `sha256sum novafabric-0.126.0.tgz` must equal the expected `.tgz` value. When the release carries
    `release-manifest.json`, compare with its `helm-chart` entry too, after you have verified that file's
    signature
    ([Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental)).
-4. `helm show chart novafabric-0.124.0.tgz`. `version` and `appVersion` must both be `0.124.0`.
-5. Install from the file you checked (`helm install nova ./novafabric-0.124.0.tgz …`) and set
+4. `helm show chart novafabric-0.126.0.tgz`. `version` and `appVersion` must both be `0.126.0`.
+5. Install from the file you checked (`helm install nova ./novafabric-0.126.0.tgz …`) and set
    `image.digest` to the image digest you verified in 2b. The bundled Postgres also needs
    `postgres.auth.password` or a Secret
    ([Helm README](../../deploy/helm/novafabric/README.md)).
@@ -243,10 +243,10 @@ What exists:
 
 1. Choose the path in §1 and follow its install guide.
 2. Pin the version on every channel:
-   - pip: `python -m pip install "novafabric==0.124.0"`. Add only the extras you use, for example
-     `'novafabric[server]==0.124.0'`; [Installation](../installation.md) lists them.
+   - pip: `python -m pip install "novafabric==0.126.0"`. Add only the extras you use, for example
+     `'novafabric[server]==0.126.0'`; [Installation](../installation.md) lists them.
    - image: the digest you verified in §2b.
-   - chart: `--version 0.124.0`, or the `.tgz` you verified in §2c.
+   - chart: `--version 0.126.0`, or the `.tgz` you verified in §2c.
 3. Server, container and Helm paths: provision Postgres, TLS, auth and secrets yourself. Neither the
    package nor the chart does this for production. The chart's bundled Postgres is for evaluation only
    ([Helm README](../../deploy/helm/novafabric/README.md)).
@@ -255,7 +255,7 @@ What exists:
 
 ### 3a. Single-host Docker Compose (experimental)
 
-These steps apply to a checkout of the v0.124.0 tag. [Installation](../installation.md#docker-compose-stack-first-run) is the detailed page; this
+These steps apply to a checkout of the v0.126.0 tag. [Installation](../installation.md#docker-compose-stack-first-run) is the detailed page; this
 is the order to run it in. Every script below is Python 3 standard library only. Steps 1, 2 and 4 were
 run for this page on a copy of the tag's files; the others were checked against the scripts and the
 `Makefile`, not run against a live Docker host.
@@ -274,13 +274,13 @@ run for this page on a copy of the tag's files; the others were checked against 
 `make dev-up` builds the image from the source tree, so the image you run is not the signed one in §2b.
 To run the signed image instead, build the versioned Compose release bundle from its digest
 ([Installation](../installation.md#compose-release-bundle-experimental)), or download it from a
-GitHub Release (v0.110.0 is the first to carry one, signed). The release check attaches it, so a release
-of the same day may not have it yet: v0.124.0 did not on 2026-12-26. The bundle's `README.md` carries
-its own verify, install, upgrade and rollback steps, and
+GitHub Release (v0.110.0 is the first to carry one, signed). The release check attaches it, so a recent
+release may not have it yet: on 2026-12-27 v0.125.0 and v0.126.0 did not, and v0.124.0 did. The
+bundle's `README.md` carries its own verify, install, upgrade and rollback steps, and
 `python3 scripts/compose_preflight.py --compose-file <bundle>/compose.yaml` checks an unpacked bundle.
-On 2026-12-26 CI built the v0.124.0 bundle from the tag and the published image digest, deployed it,
-upgraded to it from the signed v0.122.0 bundle and rolled back
-([run 51957714136](https://github.com/MSKazemi/novafabric/actions/runs/51957714136), job
+On 2026-12-27 CI built the v0.126.0 bundle from the tag and the published image digest, deployed it,
+upgraded to it from the signed v0.124.0 bundle and rolled back
+([run 52090666943](https://github.com/MSKazemi/novafabric/actions/runs/52090666943), job
 `compose-smoke`).
 
 **Back up and upgrade the source-tree stack.** Dump PostgreSQL first, and copy the data directory:
@@ -315,7 +315,7 @@ log. `NOVAFABRIC_AUDIT_LOG_PATH` matters: the audit log location does not follow
 1. Check the CLI and the environment:
 
    ```bash
-   nova --version                 # novafabric 0.124.0 (build b437a0ab…)
+   nova --version                 # novafabric 0.126.0 (build 5ee409de…)
    nova doctor --check-extras     # exit 0; lists each extra as complete or incomplete, with the install command
    ```
 
@@ -341,7 +341,7 @@ log. `NOVAFABRIC_AUDIT_LOG_PATH` matters: the audit log location does not follow
    )
    ```
 
-   On v0.124.0 every command exits 0. `timestamp_ok=None` is expected: no timestamp authority is
+   On v0.126.0 every command exits 0. `timestamp_ok=None` is expected: no timestamp authority is
    configured, so the seal carries no trusted time ([Getting Started](../getting-started.md), "Seal your
    captures"). `nova verify` also ends with `Completeness: UNKNOWN`: a seal does not show that every
    event of the run was recorded. If `python3` is not on `PATH`, the capture still writes a capsule,
@@ -353,7 +353,7 @@ log. `NOVAFABRIC_AUDIT_LOG_PATH` matters: the audit log location does not follow
    - Local mode does not need that step: capture, validate, verify, backup and restore all ran on a
      home in this state.
    - `nova db upgrade` needs the `server` extra (it imports Alembic and SQLAlchemy). On a base install
-     it exits 2 and says which extra to install. With `'novafabric[server]==0.124.0'` installed it
+     it exits 2 and says which extra to install. With `'novafabric[server]==0.126.0'` installed it
      succeeds, and the report then reads `Schema version  1` and `Migrations  up to date`.
 
 4. Server, container and Helm paths: also probe `/livez` and `/readyz`, and call `/v0/version` with a
@@ -436,8 +436,8 @@ restore: experimental, not run for this page.**
      `nova restore` reported the registry schema at head. `nova db upgrade --track registry --backend
      sqlite` (`server` extra) records it, and the report then reads `up to date`.
 5. Rehearse it with the scripted single-host restore drill, `scripts/backup_restore_drill.py`:
-   [Backup & Restore Runbook](backup-restore.md) §1.8. It passed for this page with v0.122.0 making the
-   set and v0.124.0 restoring it (`--backup-nova`, `--nova`). CI runs it on pull requests that touch the
+   [Backup & Restore Runbook](backup-restore.md) §1.8. It passed for this page with v0.125.0 making the
+   set and v0.126.0 restoring it (`--backup-nova`, `--nova`). CI runs it on pull requests that touch the
    backup code and nightly, also with the latest published release making the set.
 
 Moving capsules between instances, rather than restoring one: `nova export-blob` + `nova import`,
@@ -448,33 +448,42 @@ Moving capsules between instances, rather than restoring one: `nova export-blob`
 ## 7. Upgrade
 
 The authoritative procedure is the [Upgrade guide](upgrade-guide.md). The contract is N → N+1 for one
-minor at a time (**works today** as a release gate). Skipping minors is outside it. v0.123.0 was never
-published, so the step to v0.124.0 is from v0.122.0, and the notes of **both** versions apply.
+minor at a time (**works today** as a release gate). Skipping minors is outside it.
 
 1. Read the release notes for each version you will cross ([`docs/releases/`](../releases/), section
-   "Behaviour changes and upgrade notes"). From v0.122.0, work through both lists of the upgrade guide
-   ([v0.122.0 to v0.124.0](upgrade-guide.md#from-v01220-to-v01240) and
-   [from v0.122.0](upgrade-guide.md#from-v01220-before-during-after-going-back)). v0.124.0 has many
-   behaviour changes; for example, while `novaseal.yaml` does not load (also for one unknown key),
-   `nova verify` exits 1 even for an intact seal, and new captures stay unsealed.
+   "Behaviour changes and upgrade notes"), and work through the upgrade guide's
+   [list for this release](upgrade-guide.md#this-release-before-during-after-going-back). From v0.125.0
+   that list is enough. From v0.124.0, add
+   [v0.124.0 to v0.125.0](upgrade-guide.md#from-v01240-to-v01250). From v0.122.0 or older, also add
+   [v0.122.0 to v0.124.0](upgrade-guide.md#from-v01220-to-v01240) and
+   [from v0.122.0](upgrade-guide.md#from-v01220-before-during-after-going-back), which has the database
+   migration. Changes that most often need action:
+   - **v0.126.0:** capture the recorded run of a CI replay gate again (a replay of an older capsule with
+     masked output can read `not_compared`). The MLflow comparison, registry, feedback, score receipt
+     and run lookup calls (**experimental**) refuse a Databricks address; the last three also follow no
+     redirect.
+   - **v0.125.0:** `nova redact` stops after 600 seconds unless you raise `--time-limit`. A legal hold is
+     placed or released only when the audit log can take the record. Behind a reverse proxy, name it in
+     `FORWARDED_ALLOW_IPS`, or all clients of `nova serve` share one limit on refused sign-ins.
 2. Back up and verify the set with the **old** release, and copy what the set leaves out (§5).
 3. Stop every writer: `nova serve`, `nova server`, running captures, `nova api-proxy` and
-   `nova mcp-proxy`. On HPC nodes, replace the spool forwarder first (upgrade guide).
+   `nova mcp-proxy`. When you come from v0.122.0 or older, replace the spool forwarder on HPC nodes
+   first (upgrade guide).
 4. Install the new version, pinned and checked (§2, §3): `python -m pip install -U "novafabric==<new>"`,
    with the extras you use.
-5. With the `server` extra, migrate **both** tracks: `nova db upgrade --backend postgres` (the
-   MetadataStore track; it has the new migration in v0.124.0), then
-   `nova db upgrade --track registry --backend postgres`. Use `--backend sqlite` for SQLite. Postgres
-   needs `NOVAFABRIC_METADATA_DSN` for the first and `NOVAFABRIC_POSTGRES_DSN` for the second (upgrade
-   guide §4 and §4b). Without the `server` extra, skip this step: the local SQLite stores need no
-   command.
+5. v0.125.0 and v0.126.0 add no database migration. From v0.122.0 or older there is one (MetadataStore
+   track): with the `server` extra, migrate **both** tracks with `nova db upgrade --backend postgres`,
+   then `nova db upgrade --track registry --backend postgres`. Use `--backend sqlite` for SQLite.
+   Postgres needs `NOVAFABRIC_METADATA_DSN` for the first and `NOVAFABRIC_POSTGRES_DSN` for the second
+   (upgrade guide §4 and §4b). Without the `server` extra, skip this step: the local SQLite stores need
+   no command.
 6. Start one writer again: `nova server start --backend postgres` (server mode) or
    `nova serve --experimental` (dashboard).
 7. Against the real home, run `nova doctor --check-storage`, `nova validate` and `nova verify` on a
    recent capsule, and `nova seal log verify` if you seal.
 
-For this page, a sealed v0.122.0 SQLite home was upgraded this way to v0.124.0 (with the `server`
-extra): both tracks migrated, and the older capsule validated and verified.
+For this page, a sealed v0.125.0 SQLite home was upgraded this way to v0.126.0 (with the `server`
+extra): `nova db upgrade` exited 0 on both tracks, and the older capsule validated and verified.
 
 Helm: `helm upgrade nova oci://ghcr.io/mskazemi/charts/novafabric --version <new>`, keeping
 `replicaCount: 1`. The chart stops the old pod first (`Recreate`) and its init container migrates. A
@@ -499,8 +508,11 @@ page.
 Supported ([Upgrade guide](upgrade-guide.md) §7):
 
 1. **Code back by one minor, schema left as it is** — only if the release you are leaving added no
-   migration on either track. **v0.124.0 added one** (MetadataStore `v006` on Postgres, `v002` on
-   SQLite), so after it ran:
+   migration on either track. **v0.126.0 and v0.125.0 added none**, so from v0.126.0 you can install
+   v0.125.0 again. What differs afterwards is listed under
+   [Going back](upgrade-guide.md#going-back) for this release.
+   **v0.124.0 added one** (MetadataStore `v006` on Postgres, `v002` on SQLite), so to reach v0.122.0
+   after it ran:
    - v0.122.0's `nova db upgrade` stops with `Can't locate revision identified by 'v006'` (or `'v002'`).
      The image, the chart and the systemd unit run it before the server, so they do not start, and
      `helm rollback` alone is not enough. Restore the pre-upgrade backup, or undo the one migration by
@@ -515,8 +527,9 @@ Supported ([Upgrade guide](upgrade-guide.md) §7):
 3. **Anything further, or a failed migration:** reinstall the version that wrote the pre-upgrade
    backup, then restore the backup with it (§6): a newer `nova restore` may migrate the data again.
 
-For this page, after the §7 rehearsal, v0.122.0 still validated the capsule, its `nova db upgrade`
-stopped with the `'v002'` error, and its `nova restore <set> --force` restored the pre-upgrade set.
+For this page, after the §7 rehearsal, v0.125.0 ran `nova db upgrade` on both tracks with exit 0,
+validated and verified the old capsule and one that v0.126.0 had written, and its
+`nova restore <set> --force` restored the pre-upgrade set.
 
 Not supported: schema downgrades (`alembic downgrade`), Postgres → SQLite, and downgrading capsules or
 sealed evidence.
@@ -548,6 +561,10 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 | `nova verify` fails a check | read the itemised ✓/✗ lines. Treat a signature failure as an integrity incident | [Incident runbook](incident-runbook.md) §6 |
 | Runs on disk but missing from the dashboard | restart `nova serve` (it adds new and changed capsules to its runs index) | [Incident runbook](incident-runbook.md) §5 |
 | Disk full under the home | free space with retention, not by hand-deleting capsules | [Incident runbook](incident-runbook.md) §4 |
+| `nova hold` exits 1, or the dashboard API answers 503, when you place or release a hold | the audit log cannot be written: check the disk and the permissions of the file | [Upgrade guide](upgrade-guide.md#from-v01240-to-v01250) |
+| Placing a hold failed partway | run `nova hold list` before you place it again: the hold can be in effect | [Upgrade guide](upgrade-guide.md#this-release-before-during-after-going-back) |
+| `nova redact` exits 2 at its time limit | nothing was rewritten, so treat the run as not redacted; pass `--time-limit SECONDS` | [CLI reference](../cli-reference.md) |
+| After an upgrade to v0.126.0, a replay gate reads `not_compared` (exit 4 with `--require-faithful`) | masked output under the new rules: capture the recorded run again | [Replay modes](../architecture/replay-modes.md#masked-values) |
 | A restore reports a failed step | it exits 1 and its per-step receipts name the step | [Backup & restore runbook](backup-restore.md) |
 
 ---

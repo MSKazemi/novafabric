@@ -32,7 +32,6 @@ silent drop.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +42,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._seal_guard import broken_seal
 from novafabric.forensics.timeline import TimelineEvent, merge_timeline
+from novafabric.serve import off_loop
 from novafabric.serve.capsule_loader import load_capsule_manifest, load_jsonl_counted
 from novafabric.serve.http_cache import conditional_json
 
@@ -187,14 +187,19 @@ def build_forensics_router(
         cdir = resolve_capsule(run_id, capsule_dir)
         if hold_run is not None:
             await hold_run(cdir, request)
-        manifest = load_capsule_manifest(cdir)
-        records, gaps = _collect_evidence(run_id, cdir, manifest)
-        timeline = merge_timeline(run_id, records, gaps=gaps)
+
+        def _timeline() -> dict[str, Any]:
+            manifest = load_capsule_manifest(cdir)
+            records, gaps = _collect_evidence(run_id, cdir, manifest)
+            return merge_timeline(run_id, records, gaps=gaps).model_dump(mode="json")
+
+        async with off_loop.manifest_turn(request, cdir):
+            timeline = await off_loop.in_thread(_timeline)
+            seal = await off_loop.in_thread(broken_seal, cdir)
         # A sealed capsule's reconstructed timeline is immutable, so a content
         # ETag lets the polling dashboard skip re-downloading it (S6).
-        seal = await asyncio.to_thread(broken_seal, cdir)
         # In the payload, so a seal that breaks changes the ETag.
-        payload = {**timeline.model_dump(mode="json"), **seal.fields()}
+        payload = {**timeline, **seal.fields()}
         return conditional_json(request, payload, max_age=60)
 
     return router

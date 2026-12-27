@@ -241,7 +241,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 
 **Limited:** `nova seal sign` — Only Sigstore keyless signing works: the Seal tab, the route and `--backend sigstore`. The command's default, `--backend local`, is not implemented: it exits 2 and signs nothing.
 
-**Limited:** `nova trust-path show` — The Evidence tab shows the trust path stored in a run, by its id, unverified: no signature is checked, no statement digest is computed again and no anchor is matched (nova trust-path verify, with anchors you pin, stays in the CLI). A path that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
+**Limited:** `nova trust-path show` — The Evidence tab shows the trust path stored in a run, by its id, unverified: no signature is checked, no statement digest is computed again and no anchor is matched (nova trust-path verify, with anchors you pin, is not run by this page: run it in a terminal, or send the public keys to the API of a server started with --console-read, experimental). A path that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
 
 **Limited:** `nova ledger verify` — The Spine tab checks structure only: it takes no `--pubkey` or `--root-pubkey`, so no signature is verified.
 

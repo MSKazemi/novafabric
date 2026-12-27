@@ -74,6 +74,14 @@ async function mockTenants(page: Page, foreign: Foreign) {
     if (path === '/api/runs/search') {
       return reply(200, runSearchPage({ items: [mine.summary], nextCursor: null, totalApprox: 1 }));
     }
+    // What the Evidence and Ops screens read, so each has data of the session's own to show.
+    if (path === '/api/evidence') {
+      const bundle = { bundle_id: mine.id, run_id: mine.id, timestamp: '2026-07-21T10:00:00Z', size_bytes: 1024, verified: true };
+      return reply(200, { bundles: [bundle], count: 1, total: 1 });
+    }
+    if (path === '/api/doctor') {
+      return reply(200, { ok: true, checks: [{ name: 'store', ok: true, detail: mine.command }] });
+    }
     const m = /^\/api\/runs\/([^/]+)$/.exec(path);
     if (m) {
       const id = decodeURIComponent(m[1]);
@@ -136,6 +144,30 @@ test('a 403 for tenant B\'s run reads as refused, with no data', async ({ page }
   await expect(page.getByRole('alert')).toContainText('Access refused (run belongs to another tenant)');
   await expectNoTenantB(page);
 });
+
+// A starting view (Appearance) moves sections and the first screen. It grants nothing.
+// `own` is tenant A's data on that screen: nothing of B is looked for until it has loaded.
+for (const { view, screen, own } of [
+  { view: 'developer', screen: 'Runs', own: 'python tenant_a_job.py' },
+  { view: 'evidence', screen: 'Evidence', own: RUN_A },
+  { view: 'operations', screen: 'Ops', own: 'python tenant_a_job.py' },
+]) {
+  test(`the ${view} starting view leaves a refused run refused`, async ({ page }) => {
+    await page.addInitScript((v) => {
+      try { localStorage.setItem('novafabric.starting-view', v); } catch { /* a frame without storage */ }
+    }, view);
+    await mockTenants(page, { status: 403, detail: 'run belongs to another tenant' });
+    await openAs(page, TOKEN_A, `tab=runs&run=${RUN_B}`);
+    await expect(page.getByRole('alert')).toContainText('Access refused (run belongs to another tenant)');
+    await expectNoTenantB(page);
+
+    // Its own first screen holds nothing of tenant B either.
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(screen);
+    await expect(page.getByText(own).first()).toBeVisible();
+    await expectNoTenantB(page);
+  });
+}
 
 test('tenant B, with its own key, does see its run (the mock is not just empty)', async ({ page }) => {
   await mockTenants(page, { status: 404, detail: 'run not found' });

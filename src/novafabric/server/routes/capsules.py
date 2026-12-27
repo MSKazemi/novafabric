@@ -71,6 +71,7 @@ from novafabric.retention.derived import (
 )
 from novafabric.retention.external import ExternalStores
 from novafabric.retention.holds import HoldLocations
+from novafabric.serve import off_loop
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.serve.seal_listing import SealListing
@@ -688,30 +689,38 @@ def _index_and_meter(
     summary="Get a run capsule by run_id",
     responses={
         200: {"model": CapsuleDetail, "description": "The run capsule."},
-        **error_responses(400, 401, 403, 404, 409, 413, 422),
+        **error_responses(400, 401, 403, 404, 409, 413, 422, 503),
     },
 )
 async def get_capsule(
     run_id: str,
+    request: Request,
     store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     with _refusing(run_id):
         lease = await run_in_threadpool(store.materialize, run_id)
     with lease as cdir:
-        return await _capsule_detail(cdir)
+        return await _capsule_detail(cdir, request)
 
 
-async def _capsule_detail(cdir: Path) -> dict[str, Any]:
+def _manifest_detail(cdir: Path) -> dict[str, Any]:
+    """What a capsule's detail takes from its manifest."""
     manifest = _load_manifest(cdir)
     detail = _capsule_summary(_named(manifest, cdir.name))
     for name in ("schema_version", "novafabric_version", "capture_mode"):
         detail[name] = encodable(manifest.get(name))
     for name in ("model_call_count", "tool_call_count", "mutating_tool_count"):
         detail[name] = encodable(manifest.get(name, 0))
+    return detail
+
+
+async def _capsule_detail(cdir: Path, request: Request) -> dict[str, Any]:
     from novafabric.eval.score_store import seal_findings
 
-    findings = await asyncio.to_thread(seal_findings, cdir)
+    async with off_loop.manifest_turn(request, cdir):
+        detail = await off_loop.in_thread(_manifest_detail, cdir)
+        findings = await off_loop.in_thread(seal_findings, cdir)
     if findings:
         detail["findings"] = findings
         detail["seal_invalid"] = True

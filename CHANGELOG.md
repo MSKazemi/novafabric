@@ -11,6 +11,114 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.127.0] - 2026-12-27
+
+A correctness and security minor release with some behaviour changes; **read the upgrade notes before you
+upgrade.** More split keys and quoted values are masked, `crypto-shred` keeps a key that a remaining capsule
+still needs also under another pepper, some capsule reads move off the event loop and can answer 503 when busy,
+and capture records more of a model reply. See [the release note](docs/releases/v0.127.0.md).
+
+### Added
+
+- Console: **starting views** *(experimental)*. Appearance → Starting view (Developer, Evidence,
+  Operations) puts that work's tabs first and chooses the screen a bare `/dashboard` address opens.
+  It hides no tab and changes no permission.
+
+- **The server can run `trust-path verify` (experimental).** With `nova serve --experimental --console-read`,
+  `POST /api/console/read/trust-path-verify` checks the trust path of one run against anchors sent as PEM public
+  keys, and answers what `nova trust-path verify --json` prints. It takes no file path and writes nothing. The
+  dashboard's form offers no **Run** for it. The dashboard API contract is now 1.11.
+
+### Changed
+
+- **The console's registry and lineage reads (experimental) have more tests** of what they refuse
+  and show: `eval card`, `eval score config`, `prompt list` and `insights`. No behaviour changes.
+
+### Fixed
+
+- **Several capsule reads now parse the manifest off the event loop.** These are
+  `GET /v0/capsules/{run_id}` of `nova server`, and the run detail of a local `nova serve`, its
+  run children, failure diagnosis, forensics timeline, safety case, trust radar and OpenLineage
+  events. Runs with a manifest over 256 KiB are taken one at a time, so one large run can wait
+  for another; the others are taken four at a time. When 8 requests already wait, the
+  next is answered 503 with `Retry-After`; the queue is shared by all callers. A run detail that
+  is paged or held to read limits waits for its own reader instead. Large runs can still take
+  seconds to read, and a manifest that the faster read below does not take stays slow. Some
+  other routes still parse the manifest on the event loop, and so do the routes above when a run
+  is asked for by a manifest `run_id` that differs from its directory name.
+
+- **Capture keeps more of what a model reply states.** On raw HTTP (`httpx`, `requests`), Responses
+  API and legacy completion replies now record the reply's model, token usage and finish reason. A
+  Groq stream records its usage, and Perplexity reasoning counts and OpenRouter cache-write counts
+  are recorded as `reasoning_tokens` and `cache_write_tokens`, no longer under `extra`. Perplexity
+  counts reasoning beside the output, so a token total that expects it inside the output can now
+  read "contradictory token counts" for such a call made through the OpenAI SDK.
+- **The finish reasons `model_length`, `eos`, `insufficient_system_resource` and `aborted` are
+  recorded as a value the schema allows.** The provider's own value is kept beside it, and mocked
+  replay of an OpenAI Chat Completions call still serves that one. This holds for the SDK hook, raw
+  HTTP and `nova api-proxy`.
+- **A successful (2xx) raw HTTP reply that states an error is recorded as a failed call** (`status:
+  error`). A `GET`, which reads an earlier result back, is not marked. Mocked replay serves the
+  recorded bytes as before. A reply whose body was not recorded is judged by its HTTP status alone.
+- **A cut Anthropic SDK stream no longer records the placeholder output count** of its first event.
+  The count stays unreported.
+
+- **A cut Dashboards list with nothing to show says it is partial.** When the server lists only some
+  of the dashboard and widget files and none of them can be shown, the console no longer says that
+  nothing is installed or that no file passed validation. It shows the "Partial:" notice with the
+  reason.
+
+- **A cut console list with nothing to show says it is partial.** When the server cut a list and sent
+  nothing from it, the console no longer says that there is nothing: no score on the run, no score
+  definition, no saved view, no recorded alert, or no row matching a dashboard widget. It shows a
+  "Partial" notice with the reason.
+
+- **Disconnect in the dashboard also asks the browser to empty its cache for the server.** Some
+  polled reads may be kept by a browser for a few seconds of freshness, and stayed in its cache
+  after the sign-out. A successful sign-out answer now asks the browser to drop them
+  (experimental). Browsers honour that only over HTTPS or on `localhost` and `127.0.0.1`
+  (Firefox from version 138), and a refused sign-out (403) does not ask.
+  A sign-in made in the same page right afterwards waits for that answer, five seconds at most.
+  A session that runs out sends no such answer.
+
+- **A large capsule manifest is read much faster.** YAML over 64 KiB is now parsed with
+  libyaml when it is printable ASCII and uses nothing that libyaml could read differently
+  from PyYAML (no anchors, aliases, tags or block scalars, for example). The same limits and
+  value rules apply, and every other document, and every one that is refused, is read as
+  before. A host with no NovaSeal log also no longer parses the manifest of an unsealed
+  capsule a second time to look for a removed seal.
+
+### Security
+
+- **A `crypto-shred` keeps a subject's key while a capsule that stays holds text that the key opens,
+  also one captured under another `NOVA_PII_PEPPER`** (experimental). Before, such a capsule was not
+  recognised, and the sweep could make its text unreadable. The item is `skipped`
+  (`subject_in_retained_capsule`), or `inventory_incomplete` when a file of such a capsule cannot be
+  read, also one with a line over 16 MiB. The key can go once those capsules are due for the shred too, or are deleted or purged;
+  `nova pii erase` destroys it without looking at capsules. Only capsules directly in the swept
+  capsule directory are looked at.
+
+- **The MCP evidence server repeats less of a capsule in `verify_capsule` errors** (experimental).
+  A manifest key is given only when the run-capsule schema names it, and a file name of the signed
+  manifest only when NovaFabric writes a file of that name; any other reads `<unnamed field>` or
+  `<unnamed file>`. A reason can still quote other names found in the capsule directory, so treat
+  the errors as data. `nova verify` still names them all.
+
+- **More command lines quote their values for a shell.** The `nova kg init` command that the server
+  logs after a knowledge-graph failure, and the `METHOD /path` lines `nova server` stores in audit
+  records, quote a word a shell would act on. Older records are not rewritten.
+
+- **More split keys and quoted values are masked.** Capsule rule pack 0.15.7 (39 rules) adds a rule
+  for an `sk-` key with an apostrophe inside it, when what follows the apostrophe has 8 characters or
+  more and a digit. The support bundle and exported records (ruleset `v30`, experimental) also mask a
+  rest of one to seven letters after such an apostrophe (not an English ending such as `'s`), and,
+  after a token or key name, a quoted value that is `;` and one word of 8 characters or more. They
+  replace a line holding such a split key whole, so nothing on that line stays readable; of a text of
+  several lines, the other lines stay, except in some cases where more is replaced. Not every form is
+  covered: what stays readable is listed in
+  [the Run Capsule page](docs/architecture/run-capsule.md) and
+  [the CLI reference](docs/cli-reference.md).
+
 ## [0.126.0] - 2026-12-27
 
 A correctness and security minor release with some behaviour changes; **read the upgrade notes before you

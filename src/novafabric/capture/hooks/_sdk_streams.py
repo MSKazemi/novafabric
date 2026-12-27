@@ -186,6 +186,8 @@ class OpenAIChatStreamAccumulator:
         self.model = self.model or _get(chunk, "model")
         if _get(chunk, "usage") is not None:
             self.usage = _get(chunk, "usage")
+        elif isinstance(groq := _get(_get(chunk, "x_groq"), "usage"), dict):
+            self.usage = _StreamUsage(**groq)  # Groq's place for a stream's usage
         for choice in _get(chunk, "choices") or []:
             index = int(_get(choice, "index") or 0)
             state = self._choices.setdefault(
@@ -285,6 +287,8 @@ class AnthropicStreamAccumulator:
             self.id = _get(message, "id")
             self.model = _get(message, "model")
             self.usage = _token_counts(_get(message, "usage"))
+            # A placeholder until ``message_delta``: not the call's output count.
+            self.usage.pop("output_tokens", None)
         elif kind == "content_block_start":
             block = _get(event, "content_block")
             self._blocks[int(_get(event, "index") or 0)] = {

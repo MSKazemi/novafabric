@@ -24,8 +24,9 @@ from typer.testing import CliRunner
 
 from novafabric.cli import retention as cli_retention
 from novafabric.cli.main import app
+from novafabric.pii.capture_stage import SubjectEnvelopeStage
 from novafabric.pii.dek import DEKStore
-from novafabric.pii.envelope import subject_ref
+from novafabric.pii.envelope import subject_ref, subjects_opened
 from novafabric.retention import sweep as sweep_mod
 from novafabric.retention.actions import SweepExecutor
 from novafabric.retention.holds import active_hold_ids, place_hold, release_hold
@@ -1346,3 +1347,427 @@ def test_nothing_is_said_when_no_key_may_be_destroyed(capsules: Path) -> None:
     shutil.rmtree(capsules / "run-dev")
     _capsule(capsules, "run-new", days=1)
     assert "another store" not in _retention("plan").output
+
+
+# ---------------------------------------------------------------------------
+# The key stays while a capsule that stays holds text that it opens. The capsule may name
+# the subject by the HMAC of another NOVA_PII_PEPPER: the pepper is no part of the
+# encryption, so the key itself says whose text it is.
+# ---------------------------------------------------------------------------
+
+OLD_PEPPER = "retention-test-pepper-of-before"
+_PII = "contact someone@example.com"
+_PLACES = ["outputs/stdout.txt", "model-calls.jsonl", "capsule.yaml"]
+
+
+def _captured(
+    capsule: Path, *, subject: str = SUBJECT, pepper: str = OLD_PEPPER,
+    where: str = "outputs/stdout.txt", keys: Path | None = None,
+) -> Path:
+    """*capsule* as ``nova capture --pii-subject`` leaves it, written by its own stage."""
+    db = keys or capsule.parents[1] / "dek.db"
+    stage = SubjectEnvelopeStage(
+        subject, pepper=pepper.encode(), dek_store_factory=lambda: DEKStore(db)
+    )
+    (capsule / "redaction_manifest.json").unlink()
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    run_id, target = manifest["run_id"], capsule / where
+    if where == "capsule.yaml":
+        manifest.update(stage.mask_mapping({"command": _PII}, where, "capsule-yaml", run_id)[0])
+        target.write_text(yaml.dump(manifest))
+        stage.run(capsule, run_id, targets=[])
+    else:
+        target.parent.mkdir(exist_ok=True)
+        line = json.dumps({"text": _PII}) if where.endswith(".jsonl") else _PII
+        target.write_text(line + "\n")
+        stage.run(capsule, run_id, targets=[(where, "trace")])
+    assert "[NFPII:" in target.read_text()
+    return capsule
+
+
+def _new_key(capsules: Path, subject: str) -> None:
+    store = DEKStore(capsules.parent / "dek.db")
+    store.get_or_create_dek(subject)
+    store.close()
+
+
+def _erase(subject: str) -> None:
+    result = runner.invoke(app, ["pii", "erase", subject, "--retention-months", "0"])
+    assert result.exit_code == 0, result.output
+
+
+_STAYS: dict[str, Callable[[Path, str], object]] = {
+    "not due by a binding": lambda c, w: _captured(_capsule(c, "run-old", env="prod"), where=w),
+    "not yet due": lambda c, w: _captured(_capsule(c, "run-old", days=10), where=w),
+    "locked": lambda c, w: (
+        _captured(_capsule(c, "run-old"), where=w), _lock(c, "run-old")
+    ),
+}
+
+
+@pytest.mark.parametrize("where", _PLACES)
+@pytest.mark.parametrize("stays", sorted(_STAYS))
+def test_a_capsule_of_another_pepper_that_stays_keeps_the_key(
+    capsules: Path, stays: str, where: str
+) -> None:
+    _STAYS[stays](capsules, where)
+    held = json.loads(_retention("plan", "--json").stdout)["held"]
+    previewed = {r["item_id"]: r["reason"] for r in held}
+
+    _apply("--yes")
+
+    assert _key_is_live(capsules)
+    said = ("skipped", "subject_in_retained_capsule: run-old")
+    assert _reasons()["run-dev"] == said
+    assert previewed["run-dev"] == said[1]
+
+
+def test_the_text_is_opened_with_the_run_id_of_the_manifest(capsules: Path) -> None:
+    """A copy under another name stays (``identity_mismatch``), and its text still opens."""
+    _captured(_capsule(capsules, "run-old"))
+    (capsules / "run-old").rename(capsules / "run-copy")
+    _apply("--yes")
+    assert _key_is_live(capsules)
+    assert _reasons()["run-dev"] == ("skipped", "subject_in_retained_capsule: run-copy")
+
+
+def test_a_due_capsule_of_another_pepper_does_not_keep_the_key(capsules: Path) -> None:
+    """It is to be shredded too, so nothing that must stay can lose its text."""
+    _captured(_capsule(capsules, "run-old"))
+    _apply("--yes")
+    assert _reasons()["run-dev"] == ("applied", None)
+    assert not _key_is_live(capsules)
+
+
+@pytest.mark.parametrize("when", [_at_the_prompt, _while_it_runs], ids=["prompt", "during"])
+def test_a_due_capsule_of_another_pepper_locked_meanwhile_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch, when: Callable[..., None]
+) -> None:
+    _captured(_capsule(capsules, "run-old"))
+    when(monkeypatch, lambda: _lock(capsules, "run-old"))
+    _apply(*([] if when is _at_the_prompt else ["--yes"]))
+    assert _key_is_live(capsules)
+    assert _reasons()["run-dev"] == ("skipped", "subject_in_retained_capsule: run-old")
+
+
+def test_a_capsule_of_another_pepper_that_arrives_while_the_sweep_runs_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _while_it_runs(monkeypatch, lambda: _captured(_capsule(capsules, "run-old", env="prod")))
+    _apply("--yes")
+    assert _key_is_live(capsules)
+    assert _reasons()["run-dev"] == ("skipped", "subject_in_retained_capsule: run-old")
+
+
+def test_a_kept_capsule_whose_text_cannot_be_read_keeps_the_key(
+    capsules: Path, tmp_path: Path
+) -> None:
+    old = _captured(_capsule(capsules, "run-old", env="prod"), where="model-calls.jsonl")
+    elsewhere = tmp_path / "moved.jsonl"
+    (old / "model-calls.jsonl").rename(elsewhere)
+    (old / "model-calls.jsonl").symlink_to(elsewhere)
+
+    _apply("--yes")
+
+    assert _key_is_live(capsules)
+    assert _reasons()["run-dev"] == ("skipped", "inventory_incomplete: run-old")
+
+
+def _bob_stays(capsules: Path) -> Path:
+    _new_key(capsules, "bob")
+    return _captured(_capsule(capsules, "run-kept", env="prod"), subject="bob", pepper=PEPPER)
+
+
+def _erased_and_unlogged(capsules: Path) -> None:
+    _bob_stays(capsules)
+    _erase("bob")
+    Path(os.environ["NOVAFABRIC_AUDIT_LOG_PATH"]).unlink()
+
+
+def _fake_ref(capsules: Path) -> None:
+    entry = {"protection": "envelope", "subject_id_hmac": "sha256:" + "0" * 64}
+    kept = _capsule(capsules, "run-kept", env="prod")
+    (kept / "redaction_manifest.json").write_text(json.dumps({"entries": [entry]}))
+
+
+def _key_replaced(capsules: Path) -> None:
+    """Text under a key of this subject that is gone already: nothing is left to keep."""
+    _captured(_capsule(capsules, "run-kept", env="prod"))
+    _erase(SUBJECT)
+    _new_key(capsules, SUBJECT)
+
+
+def _binary_output(capsules: Path) -> None:
+    outputs = _bob_stays(capsules) / "outputs"
+    (outputs / "image.bin").write_bytes(b"\x00\x01[NFPII:\xff\xfe")
+
+
+_DOES_NOT_STAY_IN_THE_WAY: dict[str, Callable[[Path], object]] = {
+    "another key store": lambda c: _captured(
+        _capsule(c, "run-kept", env="prod"), keys=c.parents[1] / "other-dek.db"
+    ),
+    "another subject": _bob_stays,
+    "an erased subject, audit log lost": _erased_and_unlogged,
+    "an HMAC of nobody": _fake_ref,
+    "text of a key that is gone": _key_replaced,
+    "a binary output": _binary_output,
+}
+
+
+@pytest.mark.parametrize("kept", sorted(_DOES_NOT_STAY_IN_THE_WAY))
+def test_a_kept_capsule_without_text_under_the_key_does_not_keep_it(
+    capsules: Path, kept: str
+) -> None:
+    _DOES_NOT_STAY_IN_THE_WAY[kept](capsules)
+    _apply("--yes")
+    assert _reasons()["run-dev"] == ("applied", None)
+    assert not _key_is_live(capsules)
+
+
+# ---------------------------------------------------------------------------
+# Reading a kept capsule: bounded, named in the log, and said when it cannot be done.
+# ---------------------------------------------------------------------------
+
+
+def _held(*command: str) -> dict[str, str]:
+    result = _retention(*command, "--json")
+    return {r["item_id"]: r["reason"] for r in json.loads(result.stdout)["held"]}
+
+
+@pytest.mark.parametrize("rel", ["model-calls.jsonl", "outputs/stdout.txt"])
+def test_a_line_over_the_read_limit_keeps_the_key_and_says_so(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch, rel: str
+) -> None:
+    monkeypatch.setattr("novafabric.pii.envelope.PROBE_MAX_BYTES", 1024, raising=False)
+    old = _captured(_capsule(capsules, "run-old", env="prod"))
+    (old / rel).write_text("x" * 4096 + "\n")
+
+    _apply("--yes")
+
+    assert _key_is_live(capsules)
+    said = "inventory_incomplete: run-old (a file is over the read limit)"
+    assert _reasons()["run-dev"] == ("skipped", said)
+
+
+def test_a_sparse_file_is_not_read_whole(capsules: Path) -> None:
+    old = _captured(_capsule(capsules, "run-old", env="prod"))
+    (old / "model-calls.jsonl").write_bytes(b"")
+    os.truncate(old / "model-calls.jsonl", 1 << 28)
+
+    _apply("--yes")
+
+    said = "inventory_incomplete: run-old (a file is over the read limit)"
+    assert _reasons()["run-dev"] == ("skipped", said)
+
+
+_TEXTS: dict[str, bytes] = {
+    "longer than the limit, line by line": b"x\n" * 4000 + f"{_PII}\n".encode(),
+    "lone carriage returns": f"first\rsecond\r{_PII}\r\nlast\n".encode(),
+    "utf-16": f"first\n{_PII}\n".encode("utf-16"),
+    "not utf-8": b"caf\xe9\n" + f"{_PII}\n".encode(),
+}
+
+
+@pytest.mark.parametrize("text", sorted(_TEXTS))
+def test_the_token_is_found_however_the_text_is_laid_out(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setattr("novafabric.pii.envelope.PROBE_MAX_BYTES", 1024, raising=False)
+    old = _capsule(capsules, "run-old", env="prod")
+    (old / "redaction_manifest.json").unlink()
+    (old / "outputs").mkdir()
+    (old / "outputs" / "stdout.txt").write_bytes(_TEXTS[text])
+    db = capsules.parent / "dek.db"
+    stage = SubjectEnvelopeStage(
+        SUBJECT, pepper=OLD_PEPPER.encode(), dek_store_factory=lambda: DEKStore(db)
+    )
+    stage.run(old, "run-old", targets=[("outputs/stdout.txt", "output-artifact")])
+
+    _apply("--yes")
+
+    assert _reasons()["run-dev"] == ("skipped", "subject_in_retained_capsule: run-old")
+
+
+def _linked_outputs(capsule: Path) -> None:
+    outside = capsule.parents[1] / "outputs-elsewhere"
+    (capsule / "outputs").rename(outside)
+    (capsule / "outputs").symlink_to(outside)
+
+
+def test_a_linked_outputs_folder_keeps_the_key(capsules: Path) -> None:
+    _linked_outputs(_captured(_capsule(capsules, "run-old", env="prod")))
+    _apply("--yes")
+    assert _key_is_live(capsules)
+    assert _reasons()["run-dev"] == ("skipped", "inventory_incomplete: run-old")
+
+
+def test_an_unreadable_capsule_that_arrives_while_the_sweep_runs_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _while_it_runs(
+        monkeypatch,
+        lambda: _linked_outputs(_captured(_capsule(capsules, "run-old", env="prod"))),
+    )
+    _apply("--yes")
+    assert _key_is_live(capsules)
+    outcome, reason = _reasons()["run-dev"]
+    assert outcome == "skipped"
+    assert str(reason).startswith("inventory_incomplete: ")
+    assert str(reason).endswith("run-old")
+
+
+def test_the_log_names_the_capsule_and_the_file_that_cannot_be_read(
+    capsules: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    old = _captured(_capsule(capsules, "run-old", env="prod"), where="model-calls.jsonl")
+    (old / "model-calls.jsonl").write_bytes(b"\xff\n")
+
+    _apply("--yes")
+
+    said = [r.getMessage() for r in caplog.records if "cannot read" in r.getMessage()]
+    assert any("model-calls.jsonl" in m and "run-old" in m for m in said), said
+
+
+def _many_tokens(capsule: Path, where: str) -> Path:
+    """*capsule* with 17 tokens in *where*; the last one is its own, the others are of
+    another run."""
+    home = capsule.parents[1]
+    earlier = _captured(_capsule(home / "earlier", "run-before"))
+    copied = (earlier / "outputs" / "stdout.txt").read_text().strip()
+    (capsule / "redaction_manifest.json").unlink()
+    target = capsule / where
+    target.parent.mkdir(exist_ok=True)
+    texts = [copied] * 16 + [_PII]
+    if where.endswith(".jsonl"):
+        texts = [json.dumps({"text": text}) for text in texts]
+    target.write_text("".join(f"{text}\n" for text in texts))
+    stage = SubjectEnvelopeStage(
+        SUBJECT, pepper=OLD_PEPPER.encode(),
+        dek_store_factory=lambda: DEKStore(home / "dek.db"),
+    )
+    stage.run(capsule, capsule.name, targets=[(where, "trace")])
+    assert target.read_text().count("[NFPII:") == 17
+    return capsule
+
+
+@pytest.mark.parametrize("where", ["outputs/stdout.txt", "model-calls.jsonl"])
+@pytest.mark.parametrize("stays", ["locked", "not due by a binding"])
+def test_a_due_key_is_tried_on_every_token_of_a_kept_capsule(
+    capsules: Path, stays: str, where: str
+) -> None:
+    env = "dev" if stays == "locked" else "prod"
+    kept = _many_tokens(_capsule(capsules, "run-old", env=env), where)
+    if stays == "locked":
+        _lock(capsules, "run-old")
+    store = DEKStore(capsules.parent / "dek.db")
+    keys = store.read_keys()
+    store.close()
+    # Only the key of a due subject is tried on every token.
+    assert subjects_opened(kept, keys, due=set()) == set()
+    assert subjects_opened(kept, keys, due={SUBJECT}) == {SUBJECT}
+
+    held = _held("plan")
+    _apply("--yes")
+
+    assert _key_is_live(capsules)
+    said = "subject_in_retained_capsule: run-old"
+    assert _reasons()["run-dev"] == ("skipped", said)
+    assert held["run-dev"] == said
+
+
+def test_a_capsule_of_many_tokens_that_arrives_while_the_sweep_runs_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _while_it_runs(
+        monkeypatch,
+        lambda: _many_tokens(_capsule(capsules, "run-old", env="prod"), "model-calls.jsonl"),
+    )
+    _apply("--yes")
+    assert _key_is_live(capsules)
+    assert _reasons()["run-dev"] == ("skipped", "subject_in_retained_capsule: run-old")
+
+
+def test_an_erased_subject_costs_a_bounded_number_of_tries(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.pii import envelope
+
+    kept = _capsule(capsules, "run-kept", env="prod")
+    _new_key(capsules, "bob")
+    _captured(kept, subject="bob", where="outputs/stdout.txt")
+    line = (kept / "outputs" / "stdout.txt").read_text()
+    (kept / "outputs" / "stdout.txt").write_text(line * 200)
+    _erase("bob")
+    _new_key(capsules, "carol")
+    tried: list[str] = []
+    real = envelope.open_value
+
+    def counting(env: Any, **kwargs: Any) -> str:
+        tried.append(kwargs["dek"].subject_id)
+        return real(env, **kwargs)
+
+    monkeypatch.setattr(envelope, "open_value", counting)
+
+    _apply("--yes")
+
+    assert _reasons()["run-dev"] == ("applied", None)
+    # One file, one reference, 200 tokens: each reading gives up on a key after 16 of them,
+    # except on the key of the due subject, which is tried on every one.
+    # The run reads it twice (the sweep, then the preview of what it did not act on).
+    assert 0 < tried.count("carol") <= 2 * 16
+    assert 200 <= tried.count(SUBJECT) <= 2 * 200
+
+
+def test_a_preview_judges_which_capsules_stay_once(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not once for every capsule it previews."""
+    for number in range(11):
+        _capsule(capsules, f"run-{number}")
+    judged: list[str] = []
+    real = SweepExecutor._stays
+
+    def counting(self: SweepExecutor, other: Any) -> bool:
+        judged.append(other.item_id)
+        return real(self, other)
+
+    monkeypatch.setattr(SweepExecutor, "_stays", counting)
+
+    assert _held("plan") == {}
+    assert 0 < len(judged) <= 2 * 12
+
+
+@pytest.mark.parametrize("command", [("plan",), ("apply", "--dry-run")], ids=["plan", "dry-run"])
+def test_every_preview_tries_the_key(capsules: Path, command: tuple[str, ...]) -> None:
+    _captured(_capsule(capsules, "run-old", env="prod"))
+    assert _held(*command)["run-dev"] == "subject_in_retained_capsule: run-old"
+
+
+def _keys_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(*_: object, **__: object) -> list[object]:
+        raise OSError("only a copy could read it now")
+
+    monkeypatch.setattr(cli_retention, "read_keys_without_writing", refused)
+
+
+@pytest.mark.parametrize("command", [("plan",), ("apply", "--dry-run")], ids=["plan", "dry-run"])
+def test_a_preview_without_the_keys_does_not_say_that_the_key_goes(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]
+) -> None:
+    _captured(_capsule(capsules, "run-old", env="prod"))
+    _keys_cannot_be_read(monkeypatch)
+
+    result = _retention(*command, "--json")
+
+    held = {r["item_id"]: r["reason"] for r in json.loads(result.stdout)["held"]}
+    assert held["run-dev"] == "inventory_incomplete: run-old"
+    assert result.stderr.count("cannot read the keys of") == 1
+
+
+def test_a_preview_without_the_keys_is_silent_when_nothing_depends_on_them(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _keys_cannot_be_read(monkeypatch)
+    result = _retention("plan", "--json")
+    assert json.loads(result.stdout)["held"] == []
+    assert "cannot read the keys of" not in result.stderr

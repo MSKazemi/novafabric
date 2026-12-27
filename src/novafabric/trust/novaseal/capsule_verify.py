@@ -57,7 +57,15 @@ from novafabric.trust.novaseal import (
     unanchored_claims,
     verify_seal_dir,
 )
-from novafabric.trust.novaseal._quoted import FILE_NAME, SHA256_HEX, quoted
+from novafabric.trust.novaseal._quoted import (
+    FILE_NAME,
+    SHA256_HEX,
+    Reason,
+    own_field,
+    own_file,
+    plain_line,
+    quoted,
+)
 from novafabric.trust.novaseal.envelope import SEAL_METADATA_KEY, extract_payload
 
 if TYPE_CHECKING:
@@ -154,21 +162,31 @@ class CapsuleBinding:
             and not self.unsealed_refs
         )
 
-    def failure_reasons(self) -> list[str]:
-        """One human-readable line per failed binding check."""
+    def failure_reasons(self, *, quote_free_text: bool = True) -> list[str]:
+        """One human-readable line per failed binding check.
+
+        *quote_free_text* False repeats no key, file name or value of a manifest
+        that is not one of NovaFabric's own names."""
         reasons = list(self.errors)
         if self.manifest_present and not self.manifest_ok:
             if self.differing_keys:
+                keys = self.differing_keys
                 reasons.append(
                     f"{self.manifest_name} disagrees with the signed payload: "
-                    + ", ".join(self.differing_keys)
+                    + ", ".join(keys if quote_free_text else map(own_field, keys))
                 )
             elif not self.errors:
                 reasons.append(f"{self.manifest_name} does not match the signed payload")
         reasons.extend(self.reasons)
-        reasons.extend(f"evidence file modified after sealing: {p}" for p in self.mismatched)
-        reasons.extend(f"evidence file missing: {p}" for p in self.missing)
-        return reasons
+        for what, paths in (
+            ("modified after sealing", self.mismatched),
+            ("missing", self.missing),
+        ):
+            reasons.extend(
+                f"evidence file {what}: {p if quote_free_text else own_file(p)}" for p in paths
+            )
+        # Plain ``str`` only: a caller may write these to a format that takes no subclass.
+        return [str(r) if quote_free_text else plain_line(r) for r in reasons]
 
 
 @dataclass(frozen=True)
@@ -289,11 +307,12 @@ class CapsuleVerification:
     def all_errors(self, *, quote_free_text: bool = True) -> list[str]:
         """Every failure reason, NovaSeal's first, then binding, id and chains.
 
-        *quote_free_text* False leaves out the two values that are free text of
-        the capsule: the recorded tamper note and a ``log-entry.json`` id that is
-        not a SHA-256, for a caller that returns no capsule content."""
+        *quote_free_text* False leaves out the free text of the capsule, for a
+        caller that returns no capsule content: the recorded tamper note, a
+        ``log-entry.json`` id that is not a SHA-256, and what
+        :meth:`CapsuleBinding.failure_reasons` leaves out."""
         errors = list(self.result.errors)
-        errors.extend(self.binding.failure_reasons())
+        errors.extend(self.binding.failure_reasons(quote_free_text=quote_free_text))
         if not self.capsule_id_ok:
             claimed = self.log_entry_capsule_id
             if not quote_free_text and not SHA256_HEX.fullmatch(str(claimed)):
@@ -500,7 +519,10 @@ def _manifest_binding(
             present=True,
             name=carrier,
             errors=(
-                f"the seal names an unknown manifest file {quoted(carrier, FILE_NAME)}",
+                Reason(
+                    f"the seal names an unknown manifest file {quoted(carrier, FILE_NAME)}",
+                    "the seal names an unknown manifest file",
+                ),
             ),
             handled=handled,
         )
@@ -511,8 +533,11 @@ def _manifest_binding(
         if name == primary or not check.exists or name in covered or check.matches:
             continue
         unsealed.append(name)
-        detail = check.error or "disagrees with the signed payload: " + ", ".join(check.differing)
-        reasons.append(f"{name} is a manifest file the seal does not cover ({detail})")
+        line = f"{name} is a manifest file the seal does not cover ({{}})"
+        differs = "disagrees with the signed payload: "
+        detail = check.error or differs + ", ".join(check.differing)
+        plain = check.error or differs + ", ".join(map(own_field, check.differing))
+        reasons.append(Reason(line.format(detail), line.format(plain)))
 
     if primary is None:
         # Not every sealed directory is a run capsule — the object capsule store
@@ -562,9 +587,12 @@ def _unsealed_refs(
             continue
         if entry_exists(capsule_dir, target) and target not in unsealed:
             unsealed.append(target)
-            reasons.append(
-                f"{target} is named by the signed manifest ({key}) but was not covered "
+            line = (
+                "{} is named by the signed manifest ({}) but was not covered "
                 "by the seal: it was added after sealing"
+            )
+            reasons.append(
+                Reason(line.format(target, key), line.format(own_file(target), own_field(key)))
             )
     return tuple(unsealed), tuple(reasons)
 

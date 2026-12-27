@@ -3,7 +3,8 @@
 ``POST /api/session`` takes the single-use ticket of a ``nova serve`` link, or an
 ``Authorization: Bearer`` token, and answers with the session cookie and the page
 key that must accompany it. ``DELETE /api/session`` ends the session and clears
-the cookie; it needs that key. Both routes need the same proof of a same-origin
+the cookie; it needs that key. Its answer also asks the browser to empty its cache for
+this origin (``Clear-Site-Data``). Both routes need the same proof of a same-origin
 page as any cookie request.
 
 An address with too many refused sign-ins gets 429 and ``Retry-After``. A token is
@@ -37,6 +38,9 @@ from novafabric.serve.mutation_audit import unrecorded
 from novafabric.serve.sign_in_limit import source_of
 
 _NO_STORE = {"Cache-Control": "private, no-store"}
+# Polled reads may be kept for a few seconds of freshness, and stay on disk after that.
+# A sign-out asks the browser to drop them: they hold what the session could read.
+_SIGNED_OUT = {**_NO_STORE, "Clear-Site-Data": '"cache"'}
 _NOT_OWN_PAGE = "not a same-origin dashboard request"
 _TOO_MANY = "too many refused sign-ins from this address"
 
@@ -152,7 +156,9 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
         if not ended:
             raise HTTPException(status_code=403, detail="not this session's page key")
         answer = {"ok": True}
-        response = JSONResponse(content=unrecorded(answer) if lost else answer, headers=_NO_STORE)
+        response = JSONResponse(
+            content=unrecorded(answer) if lost else answer, headers=_SIGNED_OUT
+        )
         if sessions.has(session_id):  # another tab's sign-in, which stays
             return response
         response.delete_cookie(

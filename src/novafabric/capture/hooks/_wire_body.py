@@ -39,7 +39,7 @@ from novafabric.capture._url_params import (
 )
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, ResponseNotRead
-from novafabric.capture.hooks._wire_usage import apply_usage
+from novafabric.capture.hooks._wire_usage import apply_usage, note_reply_error
 from novafabric.capture.run_settings import WIRE_RESPONSES_ENV, run_settings
 
 #: ``API_SURFACE_EXT`` value -- and replay queue -- of a generic wire record.
@@ -507,6 +507,8 @@ def apply_response(
     }
     if status < 400:
         apply_usage(record, sink.chunks)
+    if 200 <= status < 300:
+        note_reply_error(record, sink.chunks, status=status)
 
 
 def has_wire_response(record: Any) -> bool:

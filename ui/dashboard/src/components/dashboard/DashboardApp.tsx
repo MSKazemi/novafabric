@@ -9,7 +9,10 @@ import TopologyLauncher, { requestTopology } from './TopologyLauncher';
 import { TabCapabilityGate } from '../ui/CapabilityGate';
 import { forgetCapabilities, mayRead, primeCapabilities } from '../../lib/featureGate';
 import { ALL_TABS, NAV_DESTINATIONS, NAV_GROUPS, SHORTCUT_TAB, TAB_CAPABILITY, TAB_LABEL, TAB_REGISTRY, TAB_SHORTCUT, type Tab } from '../../lib/tabRegistry';
-import { readCollapsed, readLayout, useLayout, useViewHeadingFocus, VIEW_HEADING_ID, writeCollapsed } from '../../lib/layout';
+import {
+  inStartingOrder, readCollapsed, readLayout, readStartingView, STARTING_VIEWS, useLayout, useStartingView,
+  useViewHeadingFocus, VIEW_HEADING_ID, writeCollapsed,
+} from '../../lib/layout';
 import Sidebar from './Sidebar';
 import ConnectPanel from './ConnectPanel';
 import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
@@ -76,7 +79,8 @@ function writeTabParam(t: Tab): void {
     // The sessions and drift views are part of the Runs and Diff tabs: choosing the tab
     // again must leave them.
     const leftSubView = p.get('sub') === 'sessions' || p.get('sub') === 'drift';
-    if (t === 'home') p.delete('tab'); else p.set('tab', t);
+    // With a starting view a bare address opens that view's screen, so Home is named.
+    if (t === 'home' && !readStartingView()) p.delete('tab'); else p.set('tab', t);
     // Sub-navigation belongs to the tab that opened it — carrying ?sub= across
     // a tab switch would deep-link a group the new tab does not have.
     p.delete('sub');
@@ -103,6 +107,23 @@ function tabFromUrl(): Tab {
   return 'home';
 }
 
+/** A link that names one of these opens what it did before there were starting views. */
+const RUN_PARAMS = ['run', 'run_ids', 'run_a', 'run_b'];
+
+/**
+ * The view of this page load. A bare address opens the starting view's first screen and then
+ * names it, so that reload and Back agree with what is shown.
+ */
+function firstTab(): Tab {
+  const home = STARTING_VIEWS.find((v) => v.id === readStartingView())?.home;
+  const named = tabFromUrl();
+  if (!home || named !== 'home') return named;
+  const params = new URLSearchParams(window.location.search);
+  if (['tab', ...RUN_PARAMS].some((name) => params.has(name))) return named;
+  writeUrlParams({ tab: home }, 'replace');
+  return home;
+}
+
 export default function DashboardApp() {
   return (
     <ToastProvider>
@@ -121,7 +142,7 @@ function DashboardInner() {
   const serverReachable = useServerReachable(serverInfo?.base ?? null);
 
   // Layout
-  const [tab, setTab] = useState<Tab>(tabFromUrl);
+  const [tab, setTab] = useState<Tab>(firstTab);
   const [diffIds, setDiffIds] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
     const ids = parseRunIds(window.location.search);
@@ -149,6 +170,7 @@ function DashboardInner() {
     };
   }, []);
   const layout = useLayout();
+  const startingView = useStartingView();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
   useViewHeadingFocus(tab, layout === 'areas', headingRef, viewRef);
@@ -505,7 +527,7 @@ function DashboardInner() {
   // Command-palette entries: jump to any view + global actions.
   const paletteCommands = useMemo<Command[]>(() => {
     // Each view's entry shows its CLI equivalent where one exists (#283).
-    const groups = layout === 'areas' ? NAV_DESTINATIONS : NAV_GROUPS;
+    const groups = inStartingOrder(layout === 'areas' ? NAV_DESTINATIONS : NAV_GROUPS, startingView);
     const navCommands: Command[] = navPaletteCommands(groups, (t) => { setTab(t); writeTabParam(t); });
     // Compliance sub-groups are deep-linkable — surface them in the palette.
     const complianceCommands: Command[] = COMPLIANCE_GROUPS.map(g => ({
@@ -530,7 +552,7 @@ function DashboardInner() {
       { id: 'act:disconnect', label: 'Disconnect', group: 'Action', keywords: 'logout sign out', run: handleDisconnect },
     ];
     return [...navCommands, ...complianceCommands, ...actions];
-  }, [handleDisconnect, layout]);
+  }, [handleDisconnect, layout, startingView]);
 
   // Live entity search for the palette: jump to any run / asset / incident by id.
   // Rebuilt on each opening, so what it has read lasts no longer than the palette.

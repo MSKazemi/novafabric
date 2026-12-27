@@ -42,6 +42,15 @@ _COHERE_TO_CANONICAL = {
     "TIMEOUT": "error",
 }
 
+#: Values OpenAI-compatible providers send that the enum does not list: Mistral
+#: (``model_length``), Together (``eos``) and DeepSeek (the other two).
+OPENAI_COMPATIBLE_FINISH_REASONS = {
+    "model_length": "length",
+    "eos": "stop",
+    "insufficient_system_resource": "error",
+    "aborted": "error",
+}
+
 CANONICAL_FINISH_REASONS = frozenset(
     {"stop", "length", "content_filter", "tool_calls", "error"}
 )
@@ -67,7 +76,7 @@ def canonical_finish_reason(provider: str, raw: Any) -> str | None:
     # ``function_call`` reason is the pre-tools spelling of ``tool_calls``.
     if value == "function_call":
         return "tool_calls"
-    return value
+    return OPENAI_COMPATIBLE_FINISH_REASONS.get(value, value)
 
 
 #: Spellings with one meaning in the enum whoever the provider is: the OTel GenAI

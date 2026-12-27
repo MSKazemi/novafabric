@@ -38,7 +38,7 @@ class _FakeLog:
 
 
 @pytest.fixture
-def log(monkeypatch: pytest.MonkeyPatch) -> Any:
+def log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Point the server's log lookup at a fake log that holds RUN, and return a setter."""
     from novafabric.trust.novaseal import config as seal_config
     from novafabric.trust.novaseal import merkle
@@ -50,7 +50,9 @@ def log(monkeypatch: pytest.MonkeyPatch) -> Any:
             raise state["error"]
         return _FakeLog(state["runs"])
 
-    monkeypatch.setattr(seal_config, "resolve_merkle_db_uri", lambda *a, **k: "/nonexistent")
+    place = tmp_path / "merkle.db"
+    place.touch()  # nothing is opened at a place where there is nothing
+    monkeypatch.setattr(seal_config, "resolve_merkle_db_uri", lambda *a, **k: str(place))
     monkeypatch.setattr(merkle, "open_existing_merkle_log", _open)
     return state
 

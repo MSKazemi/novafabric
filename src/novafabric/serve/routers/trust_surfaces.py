@@ -31,6 +31,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric.serve import off_loop
 
 
 def build_trust_surfaces_router(
@@ -63,7 +64,10 @@ def build_trust_surfaces_router(
         cdir = resolve_capsule(run_id, capsule_dir)
         if hold_proof is not None:
             await hold_proof(cdir, request)
-        radar = build_trust_radar(flags_from_capsule(cdir), capsule_id=run_id)
+        async with off_loop.manifest_turn(request, cdir):
+            radar = await off_loop.in_thread(
+                lambda: build_trust_radar(flags_from_capsule(cdir), capsule_id=run_id)
+            )
         return radar.model_dump(mode="json")
 
     @router.get("/api/runs/{run_id}/redaction-xray")

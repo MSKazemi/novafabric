@@ -332,8 +332,8 @@ MLflow sends its first request to the address you give, so with `http://` that r
 crossed the network unencrypted when the redirect arrives.
 
 **Databricks is refused.** `publish_run` and `link_run` raise `MlflowLinkError` for a `databricks`
-or `databricks://profile` tracking URI, dry runs included, and all three do so for a client whose
-`tracking_uri` is one: MLflow can send those requests with the Databricks SDK, which may follow
+or `databricks://profile` tracking URI, dry runs included, and both, as well as `check_link`, do so for a
+client whose `tracking_uri` is one: MLflow can send those requests with the Databricks SDK, which may follow
 redirects whatever NovaFabric sets. These functions have not been tested against Databricks.
 `compare_run` (`--mlflow-run`) and the [model registry calls](mlflow-registry.md) refuse it too, and
 so do `import_feedback`, `score_receipt` and `check_score_receipt`; `lookup_run` asks nothing and
@@ -551,7 +551,7 @@ is `None`. Without a `tracking_uri` (or a `client`) nothing is looked up, and
 | `client_missing` | `None` | `mlflow` is not installed. |
 | `unauthorized`, `forbidden` | `None` | Refused with 401 or 403. |
 | `timeout`, `unreachable` | `None` | No answer in time, or the host could not be resolved or connected to. |
-| `unavailable` | `None` | Any other failure, including a 404 for the endpoint itself and a SQLite file that does not exist. |
+| `unavailable` | `None` | Any other failure, including a redirect, a 404 for the endpoint itself and a SQLite file that does not exist. Also a Databricks address, which is not asked. |
 | `identity_mismatch` | `None` | The server returned a different run. |
 
 The result and the log line hold no tracking URI, credential or error text. MLflow decides how

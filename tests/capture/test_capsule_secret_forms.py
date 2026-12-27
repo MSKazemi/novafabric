@@ -1,8 +1,9 @@
-"""Secret forms that the capsule rules read (pack 0.15.6).
+"""Secret forms that the capsule rules read (pack 0.15.7).
 
 A value under a secret name in a list, an object or a name and value pair; the proof of a
 value that only its name marks; a camel-case key in JSON; a ``Bearer`` token split by an
-apostrophe; and a flag after a written line break in a shell command line.
+apostrophe; an ``sk-`` key split by one; and a flag after a written line break in a shell
+command line.
 """
 
 from __future__ import annotations
@@ -212,6 +213,62 @@ def test_a_name_after_bearer_keeps_its_name() -> None:
     )
 
 
+# ── an ``sk-`` key split by an apostrophe ──
+
+_SK = "sk" + "-"
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "{sk}ab'{v}",
+        "{sk}'{v}",
+        "{sk}proj-ab'{v}",
+        "{sk}ant-api03-ab'{v}",
+        "{sk}ab''{v}",
+        "{sk}ab'\\''{v}",
+        "{sk}ab'\"'\"'{v}",
+        "{sk}ab'cd'{v}",
+        "{sk}abcdefghijklmnopqrstuvwx'{v}",
+        "provider rejected {sk}ab'{v} today",
+        "x\\n{sk}ab'{v}",
+    ],
+)
+def test_nothing_of_a_split_sk_key_stays(written: str) -> None:
+    text = written.format(sk=_SK, v=_SHAPED)
+
+    masked = secrets.redact_secrets_in_text(text)
+
+    assert _SHAPED not in masked and _SK not in masked and "[REDACTED:split-api-key]" in masked
+    assert secrets.redact_secrets_in_text(masked) == masked
+    stored = secrets.redact_secrets_in_text(json.dumps({"h": text}))
+    assert _SHAPED not in json.loads(stored)["h"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see the sk-learn's guide",
+        "sk-learn's `fit` and sk-image's",
+        "a key starts with 'sk-' and is long",
+        "if value.startswith('sk-'):",
+        "prefix = 'sk-' + generated12345",
+        "--prefix 'sk-'environment1=prod",
+        "the task-'collector12345' step",
+        "disk-'x9abc12345' is full",
+        "keys = ['sk-', 'abcdefg12345']",
+        "sk-ab'x9abc1",
+    ],
+)
+def test_text_that_is_no_split_sk_key_is_unchanged(text: str) -> None:
+    assert secrets.redact_secrets_in_text(text) == text
+
+
+def test_an_older_pack_did_not_have_the_split_sk_key_rule() -> None:
+    assert "split-api-key" in secrets.rules_newer_than("0.15.6")
+    assert "split-api-key" not in secrets.rules_newer_than("0.15.7")
+
+
 # ── a flag after a written line break ──
 
 
@@ -289,6 +346,10 @@ def test_ordinary_text_and_code_are_unchanged(text: str) -> None:
         "Bearer a'",
         "Bearer a''''",
         "Authorization: Bearer ab'",
+        "sk-",
+        "sk-a'",
+        "sk-a''''",
+        "\\nsk-a",
         'accessToken": "',
         'clientSecret\\": \\"a',
         "\\n--token",

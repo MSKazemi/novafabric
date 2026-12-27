@@ -19,8 +19,9 @@ when you need to go back. Labels follow the
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
-is v0.126.0 and the one before it is v0.125.0. From v0.125.0 this list is enough. From v0.124.0, also work through
-[From v0.124.0 to v0.125.0](#from-v01240-to-v01250). From v0.122.0 or older, also work through that list,
+is v0.127.0 and the one before it is v0.126.0. From v0.126.0 this list is enough. From v0.125.0, also work through
+[From v0.125.0 to v0.126.0](#from-v01250-to-v01260). From v0.124.0, also work through that list and
+[From v0.124.0 to v0.125.0](#from-v01240-to-v01250). From v0.122.0 or older, also work through both lists,
 [From v0.122.0 to v0.124.0](#from-v01220-to-v01240) and
 [From v0.122.0](#from-v01220-before-during-after-going-back), which has the steps of that upgrade and its database
 migration.
@@ -39,6 +40,7 @@ number:
 | v0.124.0 | 1.9 |
 | v0.125.0 | 1.10 |
 | v0.126.0 | 1.10 |
+| v0.127.0 | 1.11 |
 
 No `nova` command prints the contract; `GET /api/version` returns it as `api_contract`. The contract
 says what the dashboard can expect of this API. It does not promise that a dashboard of one release
@@ -50,14 +52,61 @@ See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-con
 | Do this | Check |
 |---|---|
 | Take a backup with the **old** release. No database migration is new, but a backup is still the only fully supported way back. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
-| Jobs that compare a run with MLflow, read its model registry, import its feedback, take or check score receipts, or look up a run (experimental): give them an address that is not a Databricks one. A `databricks` or `databricks-uc` address is now refused, see the table below. | search the jobs for `--mlflow-uri`, `registry_uri=` and `tracking_uri=` |
+| Clients of the capsule reads in the table below: let them retry a 503 that has `Retry-After`. | the retry settings of those clients |
 
 ### During
 
 Stop every server, capture and proxy, install the new release, start one server, check `/readyz` and reload open
-dashboard pages. There is no database migration, and the dashboard API contract stays 1.10.
+dashboard pages. There is no database migration. The dashboard API contract is now 1.11.
 
 ### After
+
+| What is different | Check |
+|---|---|
+| **Some capsule reads can answer 503 with `Retry-After` when busy**: `GET /v0/capsules/{run_id}` of `nova server`, and the run detail, run children, failure diagnosis, forensics timeline, safety case, trust radar and OpenLineage events of `nova serve`, when 8 requests already wait to read a capsule manifest. See [the API reference](../api-reference.md). | monitoring of 503 answers |
+| **CI replay gates: capture the recorded run again.** The secret rules changed (rule pack 0.15.7). When anything was masked in the output of the recorded run or of the replay, a replay of an older capsule can read `not_compared`, and `--require-faithful` then exits 4 ([details](../architecture/replay-modes.md#masked-values)). | `grep -l 'REDACTED:' <capsule store>/*/outputs/stdout.txt` lists the capsules |
+| **A `crypto-shred` can be `skipped`** (experimental) with `subject_in_retained_capsule` or `inventory_incomplete`, because it now also looks at the text of capsules captured under another `NOVA_PII_PEPPER`. See [`nova retention`](../cli-reference.md). | run `nova retention plan` and read the skipped items |
+| **A successful raw HTTP reply that states an error is recorded as a failed call** (`status: error`). Capsules captured earlier are not changed. | gates and reports that count failed model calls |
+| Capture records more of a model reply: model, usage and finish reason of Responses API and legacy completion replies over raw HTTP, the usage of a Groq stream, and Perplexity and OpenRouter counts as `reasoning_tokens` and `cache_write_tokens` instead of under `extra`. A token total can read "contradictory token counts" for a Perplexity call made through the OpenAI SDK. | programs that read these fields |
+| The finish reasons `model_length`, `eos`, `insufficient_system_resource` and `aborted` are recorded as a value the schema allows, with the provider's own value beside it. A cut Anthropic SDK stream records no output count. | programs that match these values |
+| Support bundles, `nova serve` records and log lines and SIEM exports mask more (ruleset `v30`, experimental). A line holding an `sk-` key split by an apostrophe is replaced whole. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v30` |
+| The MCP evidence server can answer `<unnamed field>` or `<unnamed file>` in `verify_capsule` errors (experimental). | programs that read names from those errors; `nova verify` names them all |
+| `nova server` audit records and a knowledge-graph recovery log line quote a word a shell would act on. | programs that match these lines |
+| Console (experimental): starting views, a partial notice for a cut list with nothing to show, and **Disconnect** also asks the browser to empty its cache for the server. | reload open pages |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+### Going back
+
+No database migration has to be undone. Install v0.126.0 again. These differences remain:
+
+| What to know | Check |
+|---|---|
+| Its `crypto-shred` does not recognise a capsule captured under another `NOVA_PII_PEPPER` and can destroy a key that such a capsule needs (experimental). | if the pepper ever changed, remove the `crypto-shred` bindings first |
+| A replay by v0.126.0 of a capsule captured by v0.127.0 can read `not_compared` when output was masked, because the rule packs differ. | capture the recorded run again |
+| It masks with ruleset `v29` and rule pack 0.15.6 again, and parses capsule manifests where large ones hold up other requests. | support bundles before you share them |
+
+---
+
+## From v0.125.0 to v0.126.0
+
+**Status: works today.** The changes of v0.126.0, for an installation that is still on v0.125.0 or older. "This
+release" in it means v0.126.0 and every later one. From v0.124.0 or older, work through it together with the lists
+below.
+
+### Before (to v0.126.0)
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. No database migration is new, but a backup is still the only fully supported way back. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| Jobs that compare a run with MLflow, read its model registry, import its feedback, take or check score receipts, or look up a run (experimental): give them an address that is not a Databricks one. A `databricks` or `databricks-uc` address is now refused, see the table below. | search the jobs for `--mlflow-uri`, `registry_uri=` and `tracking_uri=` |
+
+### During (to v0.126.0)
+
+Stop every server, capture and proxy, install the new release, start one server, check `/readyz` and reload open
+dashboard pages. There is no database migration, and the dashboard API contract stays 1.10.
+
+### After (to v0.126.0)
 
 | What is different | Check |
 |---|---|
@@ -82,7 +131,7 @@ dashboard pages. There is no database migration, and the dashboard API contract 
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
-### Going back
+### Going back (to v0.126.0)
 
 No database migration has to be undone. Install v0.125.0 again. These differences remain:
 

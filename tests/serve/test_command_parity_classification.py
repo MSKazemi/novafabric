@@ -520,7 +520,7 @@ def test_the_evidence_tab_shows_the_trust_and_liability_records_of_a_run() -> No
         assert "does not check the seal" in limited, name
         assert "no JSON output" in limited, name
         assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
-    # The verifiers walk a chain or check signatures; no route does either.
+    # The verifiers walk a chain or check signatures: the server can run both, no screen does.
     for name in ("model chain verify", "trust-path verify"):
         assert parity[f"nova {name}"] == {"status": "builder-only"}, name
 

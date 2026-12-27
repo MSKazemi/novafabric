@@ -637,6 +637,7 @@ def charge_gaps(
     if system == "openai":
         parents = {
             "cached_tokens": "input",
+            "cache_write_tokens": "input",
             "audio_input_tokens": "input",
             "image_input_tokens": "input",
             "reasoning_tokens": "output",

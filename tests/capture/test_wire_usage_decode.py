@@ -203,7 +203,7 @@ def test_requests_buffered(capsule: Path, monkeypatch: pytest.MonkeyPatch) -> No
         (200, ["not", "an", "object"]),
         (429, OPENAI_BODY),
         (200, {"object": "chat.completion", "usage": {"prompt_tokens": "5"},
-               "choices": [{"index": 0, "finish_reason": "model_length"}]}),
+               "choices": [{"index": 0, "finish_reason": "not_a_known_value"}]}),
     ],
 )
 def test_nothing_is_invented(status: int, body: Any) -> None:

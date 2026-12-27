@@ -81,6 +81,15 @@ describe('RunsSavedViewsBar', () => {
     expect(localStorage.getItem('nova.savedViews.runs')).toBeNull();
   });
 
+  it('says a cut list with no view is partial, not that none is saved', async () => {
+    listSavedViews.mockResolvedValue({
+      views_dir: '/v', views: [], truncated: true, warnings: ['only the first 1,000 view files are listed'],
+    });
+    render(<RunsSavedViewsBar current={current} onApply={() => {}} />);
+    expect(await screen.findByTestId('saved-views-part')).toHaveTextContent('Partial: only the first 1,000 view files are listed.');
+    expect(screen.queryByText('none saved')).toBeNull();
+  });
+
   it('falls back to browser-local views when the server has none to offer', async () => {
     listSavedViews.mockRejectedValue(new Error('404 Not Found'));
     render(<RunsSavedViewsBar current={current} onApply={() => {}} />);

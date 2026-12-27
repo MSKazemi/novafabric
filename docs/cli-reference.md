@@ -782,7 +782,7 @@ patterns:
     transport: "http"
 ```
 
-Since ADR-0324 (**experimental**) a call to a registry host made outside an SDK call is also recorded with its response body and served by mocked replay from those bytes (generic wire; see [replay modes](architecture/replay-modes.md)), so adding a host here also makes it replayable. For such a call the model name (`gen_ai.response.model`; otherwise it mirrors the request), the token counts (`gen_ai.usage.*`, `nova.usage`) and the finish reason are read from the recorded response when it has the Anthropic Messages, OpenAI Chat Completions, Gemini `generateContent` or Gemini Interactions API shape, buffered or SSE (**experimental**; for `generateContent` also the JSON-array stream; no finish reason is read for Gemini); `nova cost estimate` prices those counts, using the requested model when the catalog has no entry for the reported one. A `gzip` or `deflate` stream is decompressed for the record and replayed as plain text, without `content-encoding`. Other shapes, a body that was not recorded (recording off; a `br` or `zstd` stream read over `httpx`) and counts the provider did not send (a stream without `stream_options.include_usage`, or abandoned before its end) are left out of `nova.usage`; the `gen_ai.usage.*` scalars, which every record must hold, stay 0. Gemini and Vertex requests name the model in the URL path, so `gen_ai.request.model` is read from there when the body has none. Gemini counts are copied as sent into `nova.usage`, where `output_tokens` is `candidatesTokenCount` and `reasoning_tokens` the thinking tokens; `gen_ai.usage.output_tokens` is their sum (for a reply that only thought, the thinking tokens, when the reply's total confirms it). A Gemini `GET` records no counts, so a background interaction, whose counts are only read back that way, has none. The reply to a Gemini or Vertex interaction cancel request records no counts either, because the API reference does not say whether its `usage` repeats what an earlier call already reported; the record says so under `extensions["io.novafabric.usage_not_recorded"]`. `nova api-proxy` reads Gemini replies the same way. A user-override file **replaces** the vendored default — copy the entries you still want from the default before editing. To override per-invocation, set `NOVAFABRIC_URL_REGISTRY=/abs/path/to/registry.yaml`. Per RFC-0001 §"Adoption / migration plan," merge semantics for overrides are deferred to v0.6 with a dedicated ADR.
+Since ADR-0324 (**experimental**) a call to a registry host made outside an SDK call is also recorded with its response body and served by mocked replay from those bytes (generic wire; see [replay modes](architecture/replay-modes.md)), so adding a host here also makes it replayable. For such a call the model name (`gen_ai.response.model`; otherwise it mirrors the request), the token counts (`gen_ai.usage.*`, `nova.usage`) and the finish reason are read from the recorded response when it has the Anthropic Messages, OpenAI Chat Completions, legacy completions or Responses API, Gemini `generateContent` or Gemini Interactions API shape, buffered or SSE (**experimental**; reading a stored Responses API response back, or cancelling it, records no counts; a successful reply that states an error records the call as failed; for `generateContent` also the JSON-array stream; no finish reason is read for Gemini); `nova cost estimate` prices those counts, using the requested model when the catalog has no entry for the reported one. A `gzip` or `deflate` stream is decompressed for the record and replayed as plain text, without `content-encoding`. Other shapes, a body that was not recorded (recording off; a `br` or `zstd` stream read over `httpx`) and counts the provider did not send (a stream without `stream_options.include_usage`, or abandoned before its end) are left out of `nova.usage`; the `gen_ai.usage.*` scalars, which every record must hold, stay 0. Gemini and Vertex requests name the model in the URL path, so `gen_ai.request.model` is read from there when the body has none. Gemini counts are copied as sent into `nova.usage`, where `output_tokens` is `candidatesTokenCount` and `reasoning_tokens` the thinking tokens; `gen_ai.usage.output_tokens` is their sum (for a reply that only thought, the thinking tokens, when the reply's total confirms it). A Gemini `GET` records no counts, so a background interaction, whose counts are only read back that way, has none. The reply to a Gemini or Vertex interaction cancel request records no counts either, because the API reference does not say whether its `usage` repeats what an earlier call already reported; the record says so under `extensions["io.novafabric.usage_not_recorded"]`. `nova api-proxy` reads Gemini replies the same way. A user-override file **replaces** the vendored default — copy the entries you still want from the default before editing. To override per-invocation, set `NOVAFABRIC_URL_REGISTRY=/abs/path/to/registry.yaml`. Per RFC-0001 §"Adoption / migration plan," merge semantics for overrides are deferred to v0.6 with a dedicated ADR.
 
 **MCP capture (v0.5).** Each `call_tool` invocation produces a `tool-calls.jsonl`
 record with `transport: "mcp"` and a complete `mcp` sub-object:
@@ -6308,6 +6308,10 @@ orgs signed; it is never the anchor, CA or trust authority, and a valid path pro
 chain composes — **not** that the foreign evidence is correct. Revocation input is
 verifier-supplied until the NF-369 record lands (future design); `nova federate` and
 `nova trust-anchor add` remain **planned**.
+
+On a server started with `nova serve --experimental --console-read`, `POST /api/console/read/trust-path-verify`
+(**experimental**) answers what `verify --json` prints, for a run named by its id and anchors sent as PEM text
+([Console read operations](api-reference.md#console-read-operations-experimental)).
 
 ```bash
 nova trust-path show --capsule 01KZ...
@@ -12807,7 +12811,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v29`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v30`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12906,6 +12910,15 @@ a digit, when it starts with `-` or `_`, and when the apostrophe is written `\'`
 (`sk-ab'abcd`, as in `sk-learn's`).
 From `v29` (experimental) a `Bearer` credential is also read over up to four apostrophes in a row (`ab''cd`, as
 YAML writes one inside single quotes).
+From `v30` (experimental) the rest of an `sk-` key split by an apostrophe is also replaced when it is one to seven
+letters after a first part that ends in a letter or a digit (`sk-ab'abcd`), except `s`, `t`, `d`, `m`, `ll`, `re` and
+`ve` (`sk-learn's`), and when the part before the apostrophe is long. After a token or key name, a quoted value that
+is `;`, any spaces and then one word of eight characters or more is replaced without a digit
+(`token="; examplevalue"`).
+Also from `v30`, a line holding an `sk-` key split by an apostrophe, as described above, is replaced whole by one
+`[REDACTED]`, so nothing else on that line stays readable. In a text of several lines the other lines stay. More is
+replaced when a name on such a line stands for a value on another one, and the whole text when a rule joins lines,
+or when an audit record also holds a character that shows nothing.
 In audit records a value is also replaced under a camel-case key such as `accessToken`, `clientSecret` or `dbPass`.
 A line with `\/`, as JSON and PHP write a slash, is also read with `/`; when that reading finds a secret, the line
 is shown that way.
@@ -12914,10 +12927,13 @@ Three forms are not covered: a value that holds a space and is written without q
 nothing between them (`passwordX`, `-pX`) is not recognised. After a flag, a first word shorter than four characters
 is not replaced either (`--password ab cd` stays as written).
 The third form is a value in plain quotes that starts with `;` or `,`, after a token or key name in a line of text.
-When a space or a tab follows the `;`, it is replaced only when a digit stands in it before the next quote character
-of either kind, so `token="; hunter"` stays readable, as do `token="; it's9"` and, also after a password name, every
-such value that starts with `,` and a space. The same shape is ordinary text and code (`sep_token = "; and "`), which
-is why no digit-free value of a token or a key is taken. A value that starts with `;` or `,` also needs a closing quote
+When a space or a tab follows the `;`, it is replaced when a digit stands in it before the next quote character
+of either kind, or when it is one word of eight characters or more with the closing quote right after it (`v30`).
+So `token="; hunter"` stays readable, as do `token="; two words"`, `token="; it's9"` and, also after a password name,
+every such value that starts with `,` and a space. A value after `;` and a space that holds no digit and holds one of
+`+ = ( ) < > [ ] { }` or a backslash also stays readable, however long it is, after a token, key or password name
+(`token="; example+value"`); after a token or key name, so does one with `;` or `,` inside it. The same shape is
+ordinary text and code (`sep_token = "; and "`), which is why no digit-free value of a token or a key is taken. A value that starts with `;` or `,` also needs a closing quote
 followed by a space, one of `,;)]}&` or the end of the line (`token=";x9y8".` stays readable), and stays readable when
 a quote follows that first character. A line cut off before the closing quote is covered only for a value that starts
 with `;` and goes on, after any spaces, as one run of 8 or more characters with a digit and with no space, quote or one
@@ -14042,9 +14058,20 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   shred of one subject only. `nova capture --pii-subject` records one subject per capsule, so this
   concerns manifests written by other tools: use [`nova pii erase`](#nova-pii-erase-subject_id) for each
   subject.
-- **Keep one `NOVA_PII_PEPPER` for as long as the capsules are kept.** `apply` compares subjects by
-  their HMAC under the current pepper. After a change it does not see that a capsule captured
-  before belongs to the same subject, and may destroy a key that capsule still needs. See
+- **A capsule of another `NOVA_PII_PEPPER` keeps the key too.** A capsule names its subject by an
+  HMAC under the pepper of its capture, but the pepper is no part of the encryption. So before
+  `apply` destroys a key, it tries the key on the text of each capsule that stays and names an HMAC
+  that no key has under the current pepper. When the key opens a value, the item is `skipped`
+  (`subject_in_retained_capsule`); when a file of such a capsule cannot be read, it is `skipped`
+  (`inventory_incomplete`), and the log names the capsule and the file. The files are read a line
+  at a time: a line, or a YAML or JSON document such as `env.lock`, of more than 16 MiB counts as
+  one that cannot be read, and the reason says `(a file is over the read limit)`. `plan` and `apply --dry-run`
+  show the same. When they cannot read the keys of `dek.db` without writing it, they warn and show
+  `inventory_incomplete` for a shred that such a capsule could stop. The key can go once those
+  capsules are due for the shred too, or are deleted or purged (a WORM lock, a hold or a retention
+  window delays that, and the shred with it). `nova pii erase <subject>` destroys the key without
+  looking at capsules; legal holds and the retention window still apply to it. Other commands still
+  compare by HMAC, so keep one pepper: see
   [PII pepper management](novaseal-key-management.md#6-pii-pepper-management-nova_pii_pepper).
 - **Unknown subjects fail closed.** "Cannot read which subjects" is never treated as "no
   subject" (subjects, and their keys, exist only in capsules captured with `--pii-subject`). A capsule whose `redaction_manifest.json` is present but unusable (a symbolic
@@ -14094,9 +14121,8 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   that home, and these are **not** looked at: capsules in another store (another `--capsule-dir`,
   `$NOVAFABRIC_HOME/runs`), capsules deeper than one folder, copies and exports. A capture folder that
   has neither a capsule manifest nor a `redaction_manifest.json` yet is not seen either: a capture that
-  has only just started does not keep the key. One captured under another `NOVA_PII_PEPPER` is read
-  but not recognised. If such a capsule holds the subject, its encrypted text can no longer be read.
-  When a crypto-shred is due, `plan` and `apply` name the first two on stderr, `apply` before the
+  has only just started does not keep the key. A capsule outside the swept directory that holds the
+  subject loses its encrypted text with the key, whichever pepper it was captured with. When a crypto-shred is due, `plan` and `apply` name the first two on stderr, `apply` before the
   question.
 - `lost+found` is passed over only when it is the file system's own: closed to the command, owned by
   root, and in the root of a mounted file system. Any other directory of that name counts like the

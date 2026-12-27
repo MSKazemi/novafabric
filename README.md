@@ -177,7 +177,7 @@ hooks plug in through the `novafabric.hooks` entry-point group.
 
 **Redaction is a precondition.** Before a capsule is finalized, NovaFabric
 secret-scans the event streams, the manifest, `env.lock` and every file under `inputs/`
-and `outputs/` (38 API-key and token rules, one of them for the password in a
+and `outputs/` (39 API-key and token rules, one of them for the password in a
 `user:password@` URL and one for a value after a name such as `api_key=`; PII masking is a separate opt-in). Detected
 values are redacted in place, and a hash-chained `redaction-proof.json` records what was
 checked. The scanner matches **known key formats** and a few **names**: a capsule is *secret-scanned*, not
@@ -272,7 +272,7 @@ W3C PROV · C2PA (experimental). Each claim is listed, with how to check it, in
 
 ## Status
 
-**Beta: v0.126.0.**
+**Beta: v0.127.0.**
 
 - **Usable today:** local capture, replay, diff, lineage (SQLite), signed
   Evidence Bundles, secret scanning and redaction, the asset registry, policy and approval gates,
@@ -381,7 +381,7 @@ To cite a specific software release:
   author  = {Seyedkazemi Ardebili, Mohsen},
   title   = {{NovaFabric}: replayable, verifiable execution evidence for {AI} agents},
   url     = {https://github.com/MSKazemi/novafabric},
-  version = {0.126.0},
+  version = {0.127.0},
   license = {Apache-2.0}
 }
 ```

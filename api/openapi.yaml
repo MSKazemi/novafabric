@@ -2886,7 +2886,7 @@ info:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
   title: NovaFabric Multi-User REST API
-  version: 0.126.0
+  version: 0.127.0
 openapi: 3.1.0
 paths:
   /.well-known/mcp.json:
@@ -5614,7 +5614,22 @@ paths:
         '500':
           $ref: '#/components/responses/CapsuleIntegrity'
         '503':
-          $ref: '#/components/responses/Unavailable'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The server is busy or cannot reach what it reads; retry after
+            `Retry-After`.
+          headers:
+            Retry-After:
+              description: Seconds to wait before a retry.
+              schema:
+                type: integer
+            X-Nova-Admission:
+              description: '`busy` when the request was refused before any of it was
+                handled, so sending it again is safe.'
+              schema:
+                type: string
       security:
       - bearer: []
       summary: Get a run capsule by run_id

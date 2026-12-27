@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import AppearancePanel from './AppearancePanel';
 import AreaNav from './AreaNav';
-import { useLayout } from '../../lib/layout';
+import { inStartingOrder, useLayout, useStartingView } from '../../lib/layout';
 import Badge from '../ui/primitives/Badge';
 import Icon from '../ui/primitives/Icon';
 import { NAV_GROUPS, TAB_SHORTCUT, type Tab, type TabEntry } from '../../lib/tabRegistry';
@@ -31,6 +31,7 @@ export default function Sidebar({
   const [showAppearance, setShowAppearance] = useState(false);
   const gearRef = useRef<HTMLButtonElement>(null);
   const layout = useLayout();
+  const startingView = useStartingView();
 
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
     // Default: every group collapsed EXCEPT the one holding the tab we open on,
@@ -225,7 +226,7 @@ export default function Sidebar({
         <AreaNav tab={tab} collapsed={collapsed} renderRow={renderRow} onTabChange={onTabChange} />
       ) : (
       <nav className="flex-1 overflow-y-auto py-1" role="navigation">
-        {NAV_GROUPS.map((group) => {
+        {inStartingOrder(NAV_GROUPS, startingView).map((group) => {
           const groupHasActive = group.items.some(i => i.id === tab);
           // Every group collapses, including the one holding the active tab —
           // pinning it open made its header a dead button (you could open a

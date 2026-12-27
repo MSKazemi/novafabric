@@ -364,10 +364,13 @@ def test_logout_ends_the_session_and_clears_the_cookie(built: Built) -> None:
     kept = client.cookies[COOKIE]
     refused = client.delete("/api/session", headers={**page, "sec-fetch-site": "cross-site"})
     assert refused.status_code == 403
+    assert "clear-site-data" not in refused.headers
     assert client.get("/api/stats", headers=page).status_code == 200
 
     res = client.delete("/api/session", headers=page)
     assert res.status_code == 200, res.text
+    # The reads a browser was allowed to keep go with the session (live/sign-out-cache.spec.ts).
+    assert res.headers["clear-site-data"] == '"cache"'
     assert "max-age=0" in res.headers["set-cookie"].lower()
     stale = built.client()
     stale.cookies.set(COOKIE, kept)

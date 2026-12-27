@@ -391,6 +391,7 @@ _SAMPLES = {
     "password-field": ('{"pass' + 'word": "', ALNUM40[:28]),
     "credential-field": ('{"access' + 'Token": "', ALNUM40[:28]),
     "split-bearer-token": ("Authorization: Bearer ab'", ALNUM40[:28]),
+    "split-api-key": ("", "sk" + "-ab'" + ALNUM40[:28]),
 }
 
 # SGR, erase, cursor, two-byte, charset, strings (OSC/DCS), shift-in, 8-bit CSI.

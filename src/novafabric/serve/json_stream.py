@@ -86,3 +86,24 @@ async def streamed_json_response(content: dict[str, Any]) -> StreamingResponse:
         media_type="application/json",
         headers={"content-length": str(length)},
     )
+
+
+def json_chunks(content: dict[str, Any]) -> list[bytes]:
+    """The body of :func:`streamed_json_response`, serialized whole: for a thread.
+
+    The chunks take little memory beside a parsed *content*, so they can be what is
+    kept while a client reads.
+    """
+    try:
+        return list(iter_json(content))
+    except PydanticSerializationError:
+        return list(iter_json(encodable(content)))
+
+
+def chunked_json_response(chunks: list[bytes]) -> StreamingResponse:
+    """A 200 JSON response that sends the *chunks* of :func:`json_chunks`."""
+    return StreamingResponse(
+        iter(chunks),
+        media_type="application/json",
+        headers={"content-length": str(sum(map(len, chunks)))},
+    )

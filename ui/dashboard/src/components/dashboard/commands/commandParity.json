@@ -1574,7 +1574,7 @@
     "status": "real-panel",
     "tab": "evidence",
     "api": "/api/runs/",
-    "limited": "The Evidence tab shows the trust path stored in a run, by its id, unverified: no signature is checked, no statement digest is computed again and no anchor is matched (nova trust-path verify, with anchors you pin, stays in the CLI). A path that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
+    "limited": "The Evidence tab shows the trust path stored in a run, by its id, unverified: no signature is checked, no statement digest is computed again and no anchor is matched (nova trust-path verify, with anchors you pin, is not run by this page: run it in a terminal, or send the public keys to the API of a server started with --console-read, experimental). A path that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova trust-path verify": {
     "status": "builder-only"

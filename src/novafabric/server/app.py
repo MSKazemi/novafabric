@@ -21,6 +21,7 @@ from fastapi import Depends, FastAPI
 from novafabric._paths import default_capsule_dir
 from novafabric.retention.holds import HoldLocations
 from novafabric.serve.csp import NO_SCRIPT_POLICY
+from novafabric.serve.off_loop import ManifestReadsBusy
 from novafabric.serve.response_headers import install_security_headers
 from novafabric.serve.routers.api_docs import build_api_docs_router
 from novafabric.serve.stream_auth import recheck_seconds
@@ -381,6 +382,8 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.add_exception_handler(CapsuleStoreUnavailableError, capsule_store_unavailable_handler)
     app.add_exception_handler(CapsuleStoreIntegrityError, capsule_integrity_handler)
     app.add_exception_handler(CapsuleStoreBusyError, capsule_store_busy_handler)
+    # Too many reads wait for a turn: the same answer as for the download slots.
+    app.add_exception_handler(ManifestReadsBusy, capsule_store_busy_handler)
     app.add_exception_handler(
         CapsuleUnreadableError,
         capsule_unreadable_handler,  # type: ignore[arg-type]

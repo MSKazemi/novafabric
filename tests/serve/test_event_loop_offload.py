@@ -34,6 +34,20 @@ HEADERS = {"host": "127.0.0.1:4321"}
 # does not look like a blocked loop.
 _HOLD_SECS = 30.0
 _HEALTH_BOUND_SECS = 10.0
+# Only a hang guard: how long a cold first request takes to reach its work depends
+# on the runner, and a request that ends without reaching it fails at once.
+_ENTER_GUARD_SECS = 120.0
+
+
+def _wait_until_entered(
+    entered: threading.Event, request: threading.Thread, never: str
+) -> None:
+    """Wait for *request* to reach its blocking work, however slow the runner is."""
+    deadline = time.monotonic() + _ENTER_GUARD_SECS
+    while not entered.wait(timeout=0.1):
+        if not request.is_alive() or time.monotonic() > deadline:
+            break
+    assert entered.is_set(), never
 
 
 @pytest.fixture
@@ -71,7 +85,7 @@ class TestEventLoopOffload:
 
         t = threading.Thread(target=call_stats, daemon=True)
         t.start()
-        assert entered.wait(timeout=5), "stats computation never started"
+        _wait_until_entered(entered, t, "stats computation never started")
 
         # While stats is blocked in its worker thread, health must still answer.
         start = time.monotonic()
@@ -112,7 +126,7 @@ def _assert_health_answers_during(
     t = threading.Thread(target=call, daemon=True)
     t.start()
     try:
-        assert entered.wait(timeout=5), f"{path} never reached its blocking work"
+        _wait_until_entered(entered, t, f"{path} never reached its blocking work")
         start = time.monotonic()
         resp = client.get("/api/health", headers=HEADERS)
         health_secs = time.monotonic() - start

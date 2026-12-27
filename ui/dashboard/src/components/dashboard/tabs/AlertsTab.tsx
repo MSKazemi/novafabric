@@ -16,6 +16,7 @@ import { alertTriage } from '../triage/triageModel';
 import { ALERTING_OFF_REASON, alertCounts, alertWindow, type CountValue } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 import EmptyState from '../../ui/EmptyState';
+import PartNotice from '../../ui/PartNotice';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
 
 // Operational alerts feed (ADR-0192). Reads /api/alerts/recent — the
@@ -302,13 +303,20 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
             </Button>
           )}
           empty={
-            <EmptyState
-              variant="inline"
-              message={counts?.alertingOff ? 'No alerts in the logs this server reads.' : 'No operational alerts recorded.'}
-              hint={counts?.alertingOff
-                ? 'With no alert endpoint configured, sources record none.'
-                : 'Alerts appear here when a quota breach, sustained rate-limiting, policy violation, drift detection, seal-verify failure, or backup failure fires (ADR-0192).'}
-            />
+            // A cut read proves nothing about older alerts: no "none recorded" then.
+            data?.truncated === true ? (
+              <PartNotice role="note" testId="alerts-part" shown="Partial:">
+                the server read only the newest part of its alert logs and found no alert there.
+              </PartNotice>
+            ) : (
+              <EmptyState
+                variant="inline"
+                message={counts?.alertingOff ? 'No alerts in the logs this server reads.' : 'No operational alerts recorded.'}
+                hint={counts?.alertingOff
+                  ? 'With no alert endpoint configured, sources record none.'
+                  : 'Alerts appear here when a quota breach, sustained rate-limiting, policy violation, drift detection, seal-verify failure, or backup failure fires (ADR-0192).'}
+              />
+            )
           }
           footer={
             <TruncationNotice

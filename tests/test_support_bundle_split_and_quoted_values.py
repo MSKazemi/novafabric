@@ -6,7 +6,9 @@ exported record.
 
 from __future__ import annotations
 
+import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -106,6 +108,32 @@ def test_a_split_key_with_a_short_or_signed_rest_is_masked(line: str) -> None:
 @pytest.mark.parametrize(
     "line",
     [
+        "sk-ab'abcd",
+        "sk-ab'Q was rejected",
+        "api_key='sk-ab'abcd'",
+        "sk-proj-ab'aBcDeFg",
+        "sk-ab'cd'efgh",
+        "sk-abcdefghijklmnopqrstuv'wxyz",
+    ],
+)
+def test_a_split_key_with_a_short_rest_of_letters_is_masked(line: str) -> None:
+    for masked in (redact_line(line), mask_record_text(line)):
+        assert REDACTED in masked
+        assert "sk-" not in masked
+        assert "abcd'" not in masked and "BcDe" not in masked and "efgh" not in masked
+
+
+def test_a_split_key_with_a_long_first_part_is_masked_whole() -> None:
+    _assert_masked(f"sk-proj-abcdefghijklmno'{_X}")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "sk-learn's-style API",
+        "they'll say sk-ab'll do",
+        "--prefix 'sk-proj-'prod",
+        "models = ['sk-a', 'sk-b']",
         "see the sk-learn's guide",
         "sk-learn's `fit` and sk-image's",
         "the sk-'word' prefix",
@@ -362,17 +390,49 @@ def test_a_string_that_ends_after_a_password_name_is_unchanged(line: str) -> Non
 @pytest.mark.parametrize(
     "line",
     [
-        f"token=';\t{_WORD}'",
-        f'secret_sep = "; {_WORD}"',
-        f'--token="; {_WORD}"',
+        'token="; hunter"',
+        'token="; two words here"',
+        'sep_token = "; and "',
+        'stop_token = "; otherwise "',
         f'api_key="; {_WORD}',
+        'echo "token="; continue',
         f'password=", {_X}"',
-        f'token=";{_X}".',
     ],
 )
 def test_the_delimiter_first_forms_the_rules_do_not_cover(line: str) -> None:
     """Pinned so the documented limit stays true: ``"; word"`` is also ordinary code."""
     assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("sign", [*"+=()<>[]{}", "\\"])
+@pytest.mark.parametrize("name", ["token", "api_key", "password"])
+def test_a_sign_in_a_word_after_a_semicolon_leaves_it_readable(name: str, sign: str) -> None:
+    """Pinned so the documented limit stays true."""
+    line = f'{name}="; {_WORD}{sign}{_WORD}"'
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'token="; {_WORD}"',
+        f"api_key='; {_WORD}'",
+        f"token=';\t{_WORD}'",
+        f'secret_sep = "; {_WORD}"',
+        f'--token="; {_WORD}"',
+        f'client_secret = ";{_WORD}".',
+        f'token=";{_X}".',
+        f'token="; {_WORD}", "n": 1',
+    ],
+)
+def test_one_word_after_a_semicolon_is_masked_without_a_digit(line: str) -> None:
+    _assert_masked_word(line)
+
+
+def _assert_masked_word(line: str) -> None:
+    for masked in (redact_line(line), mask_record_text(line)):
+        assert _WORD not in masked and _X not in masked
+        assert REDACTED in masked
 
 
 @pytest.mark.parametrize(
@@ -400,16 +460,16 @@ def test_the_manifest_and_the_reference_state_the_delimiter_limit() -> None:
     text = " ".join(MASKING_LIMIT_LINES)
     reference = " ".join((_ROOT / "docs" / "cli-reference.md").read_text("utf-8").split())
     assert "starts with ; and then a space" in text
-    assert "unless it holds a digit" in text
+    assert "shorter than eight characters or holds a space" in text
     for phrase in (
-        "replaced only when a digit stands in it before the next quote character",
+        "one word of eight characters or more",
         '`token="; hunter"` stays readable',
     ):
         assert phrase in reference
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v29"
+    assert REDACTION_RULESET_VERSION == "v30"
 
 
 @pytest.mark.parametrize(
@@ -443,4 +503,242 @@ def test_the_ruleset_version_says_so() -> None:
 def test_long_hostile_lines_take_linear_time(unit: str) -> None:
     started = time.process_time()
     redact_line(unit * 20_000)
+    assert time.process_time() - started < 20
+
+
+#: Split keys that run into what follows them: the first part long, the apostrophe in each
+#: way it is written, and the older short forms.
+_KEYS_BEFORE = [
+    "sk-proj-a1b2c3d4e5f6g7h8i9j0k1'",
+    "sk-svcacct-a1b2c3d4e5f6g7h8i9j0k1\\'",
+    "sk-admin-a1b2c3d4e5f6g7h8i9j0k1'\"'\"'",
+    "sk-ant-api03-a1b2c3d4e5f6g7h8i9j0k1'",
+    "sk-abcd'",
+    "sk-ab'",
+    "sk-'",
+]
+_TAIL = "Hunter2" + "Value99"
+#: Longer than twenty characters, with letters and digits: a token as URL userinfo.
+_URL_TOKEN = "a1b2c3d4e5" + "f6g7h8i9j0k1"
+
+
+@pytest.mark.parametrize("key", _KEYS_BEFORE)
+@pytest.mark.parametrize(
+    ("rest", "secret"),
+    [
+        (f"--password {_TAIL}", _TAIL),
+        (f"--password={_TAIL}", _TAIL),
+        (f'--password "{_TAIL}"', _TAIL),
+        (f"--password='{_TAIL}'", _TAIL),
+        (f"--token {_TAIL}", _TAIL),
+        (f'--api-key="{_TAIL}"', _TAIL),
+        (f"--client-secret {_TAIL}", _TAIL),
+        (f"auth:bob:{_TAIL}", _TAIL),
+        (f"Bearer {_TAIL}", _TAIL),
+        (f"https://{_URL_TOKEN}@h/x", _URL_TOKEN),
+    ],
+)
+def test_a_split_key_does_not_take_the_name_of_the_value_after_it(
+    key: str, rest: str, secret: str
+) -> None:
+    assert secret not in redact_line(rest)
+    for mask in (redact_line, mask_record_text):
+        out = mask(key + rest)
+        assert secret not in out, f"{mask.__name__}: {out!r}"
+        assert "a1b2c3d4e5f6" not in out, f"{mask.__name__}: {out!r}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"sk-proj-abcd'efghij&{_TAIL}",
+        f"sk-svcacct-abcd'efgh&{_TAIL}",
+        f"sk-abcd'efgh!{_TAIL}",
+        f"sk-proj-a1b2c3d4e5f6g7h8i9j0k1'wxyz&{_TAIL}",
+        f"sk-proj-abcd\\'efghij&{_TAIL}",
+    ],
+)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "--password {}",
+        "--password={}",
+        '--password "{}"',
+        '--password="{}"',
+        "--token {}",
+        "--api-key={}",
+        "-u bob:{}",
+        "--user=bob:{}",
+        "password={}",
+        "postgresql://u:{}@db/x",
+    ],
+)
+def test_a_value_that_holds_a_split_key_is_masked_whole(line: str, value: str) -> None:
+    for mask in (redact_line, mask_record_text):
+        out = mask(line.format(value))
+        for part in (_TAIL, "efgh", "wxyz", "a1b2c3d4e5f6"):
+            assert part not in out, f"{mask.__name__}: {out!r}"
+
+
+_OTHER_SECRETS = [
+    f"--password {_TAIL}",
+    f"--token='{_TAIL}'",
+    f'password="{_TAIL}"',
+    f"--api-key={_TAIL}",
+    f"Bearer {_TAIL}",
+    f"auth: bob:{_TAIL}",
+]
+
+
+def _cases_of(test: object) -> list[str]:
+    return list(test.pytestmark[0].args[1])  # type: ignore[attr-defined]
+
+
+def _hidden(mask: Callable[[str], str], line: str) -> set[str]:
+    """The words of *line* that *mask* does not show."""
+    out = mask(line)
+    return {word for word in re.findall(r"[A-Za-z0-9]{4,}", line) if word not in out}
+
+
+@pytest.mark.parametrize(
+    "case",
+    _cases_of(test_a_key_split_by_an_apostrophe_is_masked)
+    + _cases_of(test_a_split_key_with_a_short_or_signed_rest_is_masked)
+    + _cases_of(test_a_split_key_with_a_short_rest_of_letters_is_masked),
+)
+def test_what_two_lines_mask_apart_stays_masked_in_one(case: str) -> None:
+    for mask in (redact_line, mask_record_text):
+        for other in _OTHER_SECRETS:
+            hidden = _hidden(mask, case) | _hidden(mask, other)
+            for line in (f"{case} {other}", f"{case}'{other}", f"{other} {case}"):
+                out = mask(line)
+                shown = sorted(word for word in hidden if word in out)
+                assert not shown, f"{mask.__name__}({line!r}) = {out!r}"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "sk-'--password ",
+        "sk-abcd'efgh ",
+        "sk-abcd'--token x ",
+        "sk-abcdefghijklmnopqrstuvwxyz0123'--password x' ",
+        "--password sk-ab'cd ",
+        "sk-ab'auth:a:",
+        "sk-ab'Bearer ",
+        "sk-ab'-u a:",
+        "sk-ab'https://",
+        "a",
+        "a'",
+    ],
+)
+def test_a_long_line_with_split_keys_is_masked_quickly(unit: str) -> None:
+    line = ("sk-" + unit * 80_000)[:80_000]
+    started = time.process_time()
+    redact_line(line)
+    assert time.process_time() - started < 5
+
+
+_P = "Zq9x" + "Passw0rd"
+
+#: Lines on which another rule, or none, would leave a part readable next to the split key.
+_LINES_WITH_A_SPLIT_KEY = [
+    f"secret: -u sk-abcd'efgh1234:{_P}",
+    f"password=--token 'sk-'abcdefgh12:{_P}",
+    f"token=>'sk-'7'\"'\"'h,{_P}",
+    f"sk-a'x\u200bauth={_P}",
+    f"-u sk-abcd'auth:{_P}",
+    f"sk-proj-abcd'auth:bob:{_P}sk-admin-https://{_NL},",
+    f"sk-proj-a1b2c3d4e5f6g7h8i9j0k1'--password {_TAIL}",
+    f"--password sk-proj-abcd'efghij&{_TAIL}",
+    f"2026-12-27 ERROR key sk-ab'abcd rejected for {_P}",
+    f"sk\u200b-ab'abcd {_P}",
+]
+
+
+@pytest.mark.parametrize("line", _LINES_WITH_A_SPLIT_KEY)
+def test_a_line_with_a_split_key_is_replaced_whole(line: str) -> None:
+    assert redact_line(line) == REDACTED
+    assert mask_record_text(line) == REDACTED
+    assert redact_value({"message": line}) == {"message": REDACTED}
+
+
+def test_only_the_lines_with_a_split_key_are_replaced() -> None:
+    text = f"start ok\n-u sk-abcd'auth:{_P}\r\nstill here\nsk-ab'abcd\n"
+    shown = f"start ok\n{REDACTED}\r\nstill here\n{REDACTED}\n"
+    assert redact_line(text) == shown
+    assert mask_record_text(text) == shown
+    assert redact_value([text]) == [shown]
+
+
+@pytest.mark.parametrize("name", ["password:", "password =", "-u", "authorization:"])
+def test_a_name_on_a_replaced_line_still_masks_the_next_one(name: str) -> None:
+    value = f"bob:{_P}" if name == "-u" else _P
+    for mask in (redact_line, mask_record_text):
+        out = mask(f"sk-ab'abcd {name}\n{value}\nstill here")
+        assert _P not in out, out
+        assert out.startswith(f"{REDACTED}\n") and out.endswith("still here"), out
+
+
+def test_a_key_block_beside_a_split_key_keeps_the_other_lines() -> None:
+    begin, end = "-----BEGIN PRIVATE" + " KEY-----", "-----END PRIVATE" + " KEY-----"
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw" * 2
+    out = redact_line(f"{begin}\n{body}\n{body}\n{end}\nsk-ab'abcd\nstill here")
+    assert out == f"{begin}\n{REDACTED}\n{end}\n{REDACTED}\nstill here"
+
+
+def test_a_record_with_a_split_key_and_an_unseen_character_is_replaced_whole() -> None:
+    text = f"key sk-'abcdefgh12 \"password\":\nbob:{_P}\n{_TAIL} Bearer \u200b\nsk-ab'abcd"
+    assert mask_record_text(text) == REDACTED
+
+
+def test_a_user_flag_that_ends_a_split_key_still_masks_the_next_line() -> None:
+    for mask in (redact_line, mask_record_text):
+        out = mask(f"sk-ab'-u\nbob:{_P}\nstill here")
+        assert out == f"{REDACTED}\n{REDACTED}\nstill here", out
+
+
+def test_nothing_is_shown_where_a_rule_joins_the_lines_beside_a_split_key() -> None:
+    text = f'"password": [\n"{_P}",\n"{_TAIL}"\n]\nsk-ab\'abcd'
+    for mask in (redact_line, mask_record_text):
+        out = mask(text)
+        assert _P not in out and _TAIL not in out and "abcd" not in out, out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "the task-'collector' step",
+        "task-a'b12345678 ran",
+        "disk-usage'0123456789 is high",
+        "pip install sk-learn",
+        "sk-learn's `fit` and sk-image's",
+        "'sk-'prod is the prefix",
+        "auth: ok",
+        "auth: error: refused",
+        "auth: user's token expired",
+        "auth: basic handshake failed",
+    ],
+)
+def test_a_line_without_a_split_key_stays_readable(line: str) -> None:
+    text = f"{line}\nsk-ab'abcd\n{line}"
+    for mask in (redact_line, mask_record_text):
+        assert mask(line) == line
+        assert mask(text) == f"{line}\n{REDACTED}\n{line}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "sk-ab'abcd " * 18_000,
+        "sk-ab'abcd\n" * 18_000,
+        "sk-" + "a'" * 100_000,
+        "sk-" * 66_000 + "'",
+        "\\n" * 66_000 + "sk-'",
+        "x\n" * 100_000 + "sk-ab'abcd",
+    ],
+)
+def test_200_000_characters_with_a_split_key_take_little_time(text: str) -> None:
+    started = time.process_time()
+    redact_line(text)
     assert time.process_time() - started < 20

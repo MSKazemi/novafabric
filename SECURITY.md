@@ -91,6 +91,17 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.127.0
+
+- `crypto-shred` keeps a subject's key while a capsule that stays holds text that the key opens, also one captured
+  under another pepper (experimental).
+- The capsule secret rules mask an `sk-` key that an apostrophe splits, under limits the release note states (rule
+  pack 0.15.7). Support bundles and exported records mask more split keys and quoted values, and replace a line
+  holding such a split key whole (experimental).
+- The MCP evidence server repeats fewer names of a capsule in `verify_capsule` errors (experimental).
+- More command lines in server logs and `nova server` audit records are quoted for a shell.
+- Details: the CHANGELOG `[0.127.0]` section and the [release note](docs/releases/v0.127.0.md).
+
 ### 0.126.0
 
 - The capsule secret rules mask more forms of a secret, also in `capsule.yaml` and when a capsule's finalization

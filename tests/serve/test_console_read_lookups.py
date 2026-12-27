@@ -273,6 +273,20 @@ def test_a_score_config_is_found_by_name_version_or_digest(home: Path) -> None:
     assert history == [latest, first]
 
 
+def test_below_admin_a_score_config_shows_no_host_path(home: Path) -> None:
+    stored = "/home/alice/secret/notes.md"
+    register_config("helpful", ScoreValueType.BOOLEAN, f"see {stored}")
+    reader = _client(home, _reader())
+
+    for route, params in ((CONFIG_GET, {"ref": "helpful"}), (CONFIG_SHOW, {"name": "helpful"})):
+        response = reader.post(route, json=params)
+        assert response.status_code == 200, response.text
+        assert "alice" not in response.text
+        assert "see notes.md" in response.text
+        # admin gets the record as it is stored.
+        assert stored in _post(home, route, **params).text
+
+
 def test_an_unknown_score_config_is_not_found(home: Path) -> None:
     register_config("helpful", ScoreValueType.BOOLEAN, "first")
 
