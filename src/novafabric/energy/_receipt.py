@@ -21,12 +21,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._lines import split_lines
 from novafabric.capsule.ulid_util import new_ulid
 
 SCHEMA_VERSION = "0.1.0"
@@ -320,6 +322,37 @@ def without_enclosing_totals(receipts: Iterable[EnergyReceipt]) -> list[EnergyRe
     return receipts
 
 
+def rehash_redacted_receipts(original: str, redacted: str) -> str:
+    """*redacted*, with ``payload_hash`` computed again for the receipts a redaction changed.
+
+    Both are the text of ``energy-receipts.jsonl``. Only a receipt whose hash matched in
+    *original* gets a new one, so that redaction does not read as tampering and a receipt
+    that was already bad stays bad. Nothing else of *redacted* changes.
+    """
+    before_lines = split_lines(original, keepends=True)
+    after_lines = split_lines(redacted, keepends=True)
+    if len(before_lines) != len(after_lines):  # no line can be paired: leave the hashes
+        return redacted
+    for at, (old, new) in enumerate(zip(before_lines, after_lines, strict=True)):
+        if old == new:
+            continue
+        try:
+            before = EnergyReceipt.model_validate(json.loads(old))
+            after = EnergyReceipt.model_validate(json.loads(new))
+        except (ValueError, RecursionError):
+            continue
+        if before.payload_hash != before.compute_payload_hash():
+            continue
+        digest = after.compute_payload_hash()
+        after_lines[at] = re.sub(
+            r'("payload_hash"\s*:\s*")' + re.escape(before.payload_hash) + '"',
+            lambda m: f'{m[1]}{digest}"',
+            new,
+            count=1,
+        )
+    return "".join(after_lines)
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -419,6 +452,7 @@ __all__: Sequence[str] = (
     "Sampling",
     "Seal",
     "declared_receipt",
+    "rehash_redacted_receipts",
     "unavailable_receipt",
     "without_enclosing_totals",
 )

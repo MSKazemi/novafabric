@@ -3952,7 +3952,14 @@ class SecretScannerV0:
         # No finding means no rule matched, so redacting would scan it all again
         # to replace nothing.
         if findings:
-            content = keep_structure(ref, content, self._redact_text(content))
+            masked = keep_structure(ref, content, self._redact_text(content))
+            if ref == "energy-receipts.jsonl":  # its lines carry a hash of themselves
+                from novafabric.energy._receipt import (  # noqa: PLC0415
+                    rehash_redacted_receipts,
+                )
+
+                masked = rehash_redacted_receipts(content, masked)
+            content = masked
         redacted = _unshield(content, signatures).encode("utf-8")
         removed = 0
         if redacted != original:
