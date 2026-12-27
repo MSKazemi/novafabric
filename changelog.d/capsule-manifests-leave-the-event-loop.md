@@ -9,7 +9,10 @@ section: Fixed
   for another; the others are taken four at a time. When 8 requests already wait, the
   next is answered 503 with `Retry-After`; the queue is shared by all callers. In one
   measurement with a 16 MiB manifest, the capsule read, the run detail, the forensics timeline
-  and the run children held other requests for up to 2.7 s, against 140 to 144 s before; the
-  reads themselves took 286 to 292 s, against 285 to 288 s. Some other routes still parse the
-  manifest on the event loop, and so do these when a run is asked for by a manifest `run_id`
-  that differs from its directory name.
+  and the run children held other requests for up to 2.7 s, against 140 to 144 s before; both
+  were measured with the pure-Python YAML parser. With the faster read of large manifests in
+  this release, the reads of a 16 MiB plain ASCII manifest took 7.1 to 7.8 s. Manifests that
+  the faster read does not take (not printable ASCII, or with anchors, aliases, tags or block
+  scalars, for example) stay as slow as before. Some other routes
+  still parse the manifest on the event loop, and so do these when a run is asked for by a
+  manifest `run_id` that differs from its directory name.
