@@ -122,7 +122,7 @@ def test_text_artifact_is_masked_line_by_line_and_keeps_other_bytes(tmp_path: Pa
     assert finding["byte_offset"] == len(b"first line\r\n")
 
 
-def test_binary_and_oversize_artifacts_are_not_offered_to_maskers(
+def test_binary_artifacts_and_oversize_lines_are_not_offered_to_maskers(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     from novafabric.capture import secrets as secrets_mod

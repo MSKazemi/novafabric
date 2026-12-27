@@ -2,14 +2,15 @@
 
 Runs at capture, over the same targets the ADR-0009 secret scanner walks --
 the structured streams (``SCAN_TARGETS``), the artifact files
-(``env.lock``, ``assets.jsonl``, ``lineage.jsonl``) and every text file under
-``inputs/`` and ``outputs/`` (one value per line) -- plus the manifest, via
-:meth:`MaskingPipeline.mask_mapping`, before ``capsule.yaml`` is written.
-Binary and oversize artifacts are not offered to maskers (a masker takes a
-string, never a raw blob -- ADR-0135 D1); the built-in scanner still covers
-them. It runs **after** the built-in scanners and **before** the capsule is
-finalized; the orchestrator's final ADR-0009 residual pass runs after it, so
-the built-in rules always have the last word over masker output.
+(``env.lock``, ``assets.jsonl``, ``lineage.jsonl``) and every other text file the
+capsule keeps: under ``inputs/`` and ``outputs/``, a job scheduler's logs and job
+script, and what the workload wrote there (one value per line) -- plus the
+manifest, via :meth:`MaskingPipeline.mask_mapping`, before ``capsule.yaml`` is
+written. Binary artifacts are not offered to maskers (a masker takes a string,
+never a raw blob -- ADR-0135 D1); the built-in scanner still covers them. It runs
+**after** the built-in scanners and **before** the capsule is finalized; the
+orchestrator's final ADR-0009 residual pass runs after it, so the built-in rules
+always have the last word over masker output.
 Built-in redaction is never disabled — maskers observe already-redacted
 markers. Every mask a masker applies is attributed in the redaction proof
 (``masker_findings[]``); every failure/abort is recorded
@@ -21,16 +22,17 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import json
 import logging
 import os
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, BinaryIO, TextIO
 
 import yaml
 
@@ -41,11 +43,12 @@ from novafabric.capture import secrets as _secrets
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.file_effects import FILE_EFFECTS_REF
 from novafabric.capture.secrets import (
-    ARTIFACT_SCAN_DIRS,
     ARTIFACT_SCAN_TARGETS,
     SCAN_TARGETS,
     iter_artifact_targets,
+    iter_other_targets,
 )
+from novafabric.capture.streams import CAPSULE_STREAMS
 from novafabric.masking._models import UNCHANGED, MaskContext, MaskField
 from novafabric.masking._registry import LoadedMasker, import_guard, refused_imports
 
@@ -233,8 +236,8 @@ class MaskingPipeline:
         """After a file's structured masking raised: mask it as text, else withhold it.
 
         Returns the ``action_taken`` to record — ``redact`` when the text pass ran,
-        ``drop`` when the file's content was replaced by a placeholder (binary,
-        oversize, or the text pass failed too). The schema allows only these two: a
+        ``drop`` when the file's content was replaced by a placeholder (binary, or
+        the text pass failed too). The schema allows only these two: a
         masking error never leaves the value in place.
         """
         try:
@@ -342,16 +345,20 @@ class MaskingPipeline:
         findings: list[dict[str, Any]],
         errors: list[dict[str, Any]],
     ) -> bool:
-        """Mask a free-text artifact (``inputs/**``, ``outputs/**``) one line at a time.
+        """Mask a free-text file (``outputs/**``, a job log, ...) one line at a time.
 
         Each line, without its terminator, is one value (ref ``<file>#L<n>``). A
-        binary or oversize artifact is skipped: maskers take strings, never raw
-        blobs (ADR-0135 D1), and the built-in scanner already covers both.
+        binary artifact is skipped: maskers take strings, never raw blobs (ADR-0135
+        D1), and the built-in scanner covers it. A file over the scan bound is read
+        a line at a time (:meth:`_mask_large_text`).
         Returns whether the file was scanned (False for a skipped one).
         """
         with open_capsule_file(root, filename, operation=_FILE_OPERATION) as fh:
-            if os.fstat(fh.fileno()).st_size > _secrets.MAX_ARTIFACT_SCAN_BYTES:
-                return False
+            st = os.fstat(fh.fileno())
+            if st.st_size > _secrets.MAX_ARTIFACT_SCAN_BYTES:
+                return self._mask_large_text(
+                    fh, root, filename, kind, run_id, findings, errors
+                )
             data = fh.read()
         if _secrets._is_binary(data):
             return False
@@ -372,7 +379,60 @@ class MaskingPipeline:
             changed = changed or new != body
             out.append(new + line[len(body):])
         if changed:
-            _rewrite(root, filename, "".join(out))
+            _rewrite(root, filename, "".join(out), file_mode=st.st_mode & 0o7777)
+        return True
+
+    def _mask_large_text(
+        self,
+        fh: BinaryIO,
+        root: Path,
+        filename: str,
+        kind: str,
+        run_id: str,
+        findings: list[dict[str, Any]],
+        errors: list[dict[str, Any]],
+    ) -> bool:
+        """:meth:`_mask_text` for a file too large to hold: all its output is kept.
+
+        A line over the bound cannot be given to a masker, so it alone is replaced
+        by a marker and recorded. Whether a file is binary is decided by its start,
+        as the built-in scanner decides it; a later byte that is not UTF-8 is written
+        back as it was.
+        """
+        if _secrets._looks_binary(fh.read(_secrets._STREAM_WINDOW_BYTES)):
+            return False
+        fh.seek(0)
+        lines = bounded_lines(
+            io.TextIOWrapper(fh, encoding="latin-1", newline=""),
+            _secrets.MAX_ARTIFACT_SCAN_BYTES,
+        )
+
+        def masked() -> Iterator[bytes]:
+            byte_pos = 0
+            for lineno, (raw, ending, size) in enumerate(lines, start=1):
+                line_start = byte_pos
+                byte_pos += size + len(ending)
+                ref = f"{filename}#L{lineno}"
+                if raw is None:
+                    errors.append(_pipeline_error(ref, "drop", reason="oversize"))
+                    logger.warning(
+                        "novafabric.masking: %s is too long to mask; the line is withheld", ref
+                    )
+                    yield _LINE_WITHHELD + ending
+                    continue
+                body = raw.decode("utf-8", errors="surrogateescape")
+                if body.strip():
+                    field = MaskField(target_kind=kind, target_ref=ref, byte_offset=line_start)
+                    body = self._apply_chain(field, body, run_id, findings, errors)
+                yield body.encode("utf-8", errors="surrogateescape") + ending
+
+        replace_capsule_file(
+            root,
+            filename,
+            masked(),
+            operation=_FILE_OPERATION,
+            file_mode=os.fstat(fh.fileno()).st_mode & 0o7777,
+        )
         return True
 
     def mask_mapping(
@@ -583,27 +643,57 @@ class MaskingPipeline:
             self._worker = None
 
 
-#: Files parsed as structured data; anything else under ``inputs/`` / ``outputs/``
-#: is free text (one value per line) even when it happens to be YAML or JSON --
-#: re-serializing an arbitrary workload artifact would rewrite bytes nobody masked.
-_STRUCTURED_YAML: frozenset[str] = frozenset({"capsule.yaml", "env.lock"})
-_STRUCTURED_JSONL: frozenset[str] = frozenset(
-    name for name, _ in SCAN_TARGETS + ARTIFACT_SCAN_TARGETS if name.endswith(".jsonl")
+#: Files parsed as structured data, all NovaFabric's own; any other file is free text
+#: (one value per line) even when it happens to be YAML or JSON -- re-serializing an
+#: arbitrary workload file would rewrite bytes nobody masked.
+_STRUCTURED_YAML: frozenset[str] = frozenset(
+    {"capsule.yaml", "env.lock", "file-effects.json", "replay.yaml"}
 )
-_TEXT_DIRS: frozenset[str] = frozenset(name for name, _ in ARTIFACT_SCAN_DIRS)
+_STRUCTURED_JSONL: frozenset[str] = frozenset(
+    name
+    for name in (
+        *(name for name, _ in SCAN_TARGETS + ARTIFACT_SCAN_TARGETS),
+        *CAPSULE_STREAMS,
+        "energy-receipts.jsonl",
+    )
+    if name.endswith(".jsonl")
+)
+
+#: What stands for a line too long to give to a masker.
+_LINE_WITHHELD = b"[novafabric: line withheld \xe2\x80\x94 too long to mask]"
 
 
 #: The ``operation`` named in a ``_capsule_fs`` refusal.
 _FILE_OPERATION = "the masking pipeline"
 
 
-def _pipeline_error(target_ref: str, action: str) -> dict[str, Any]:
+def bounded_lines(text: TextIO, limit: int) -> Iterator[tuple[bytes | None, bytes, int]]:
+    """``(body, ending, len(body))`` of each line of *text*, holding one line of it.
+
+    *text* is a Latin-1 reader with ``newline=""``, so a character is a byte and a
+    line ends where :func:`~novafabric._lines.split_lines` ends it. *body* is None
+    for a line of more than *limit* bytes; its length is still given.
+    """
+    most = limit + 2  # a whole line: the limit and the two bytes that can end it
+    while line := text.readline(most):
+        size = len(line.rstrip("\r\n"))
+        fits = size <= limit
+        while len(line) == most and not line.endswith(("\n", "\r")):
+            line = text.readline(most)
+            size += len(line.rstrip("\r\n"))
+            fits = False
+        body = line.rstrip("\r\n")
+        ending = line[len(body):].encode("latin-1")
+        yield (body.encode("latin-1") if fits else None), ending, size
+
+
+def _pipeline_error(target_ref: str, action: str, *, reason: str = "raised") -> dict[str, Any]:
     """The ``masker_errors`` entry for a failure of the pipeline itself."""
     return {
         "masker_id": _PIPELINE_ID,
         "masker_version": _PIPELINE_VERSION,
         "target_ref": target_ref,
-        "reason": "raised",
+        "reason": reason,
         "action_taken": action,
         "detail_hash": None,
     }
@@ -666,33 +756,34 @@ def run_or_withhold(
     return findings, errors
 
 
-def _rewrite(root: Path, filename: str, text: str) -> None:
+def _rewrite(root: Path, filename: str, text: str, *, file_mode: int | None = None) -> None:
     """Replace capsule file *filename* with *text*, never through a planted link."""
-    replace_capsule_file(root, filename, text.encode("utf-8"), operation=_FILE_OPERATION)
+    replace_capsule_file(
+        root, filename, text.encode("utf-8"), operation=_FILE_OPERATION, file_mode=file_mode
+    )
 
 
 def _walk_mode(ref: str) -> str:
     """``jsonl`` | ``yaml`` | ``text`` for a capsule-relative ref."""
     if ref in _STRUCTURED_JSONL:
         return "jsonl"
-    if ref in _STRUCTURED_YAML:
-        return "yaml"
-    if ref.split("/", 1)[0] in _TEXT_DIRS:
-        return "text"
-    return "jsonl" if ref.endswith(".jsonl") else "yaml"
+    return "yaml" if ref in _STRUCTURED_YAML else "text"
 
 
 def default_targets(capsule_dir: Path) -> list[tuple[str, str]]:
     """Every ``(ref, kind)`` the built-in ADR-0009 scanner walks in ``capsule_dir``.
 
-    The structured streams, then the artifact targets in the scanner's own order
-    (:func:`novafabric.capture.secrets.iter_artifact_targets`) -- one enumeration,
-    so the masking walk and the built-in walk cannot drift apart.
+    The structured streams, then the artifact targets and every other file the
+    capsule keeps, in the scanner's own order
+    (:func:`novafabric.capture.secrets.iter_artifact_targets`,
+    :func:`~novafabric.capture.secrets.iter_other_targets`) -- one enumeration, so
+    the masking walk and the built-in walk cannot drift apart.
     """
     walk = list(SCAN_TARGETS)
     # A folder that cannot be read is passed over here: the scanner names it as skipped.
-    found = iter_artifact_targets(capsule_dir, unreadable=lambda _folder: None)
-    walk.extend((ref, kind) for _path, ref, kind in found)
+    for targets in (iter_artifact_targets, iter_other_targets):
+        found = targets(capsule_dir, unreadable=lambda _folder: None)
+        walk.extend((ref, kind) for _path, ref, kind in found)
     return walk
 
 

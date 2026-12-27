@@ -855,6 +855,12 @@ way and pipes its script to `qsub` on stdin (works today, unit-tested only). It 
 `nova-<run>.pbs` in the capsule directory: a copy with the `extra_env` values and the values
 of `--password`/`--token`/`--api-key` style arguments masked, not the file that was submitted.
 
+With `slurm`, `pbs` and `lsf` the job's log files are in the capsule by default, beside the
+copies in `outputs/`. Secret redaction, `--masker` and `--pii-subject` apply to them, and to the
+kept `.pbs` script, as to any other file of the capsule. With `output_dir` set outside the
+capsule, the scheduler's files there are not part of it and are left as written (apart from the
+LSF job report masking above).
+
 If `sbatch`, `bsub`, `qsub` or `kubectl apply` rejects a job and its message quotes the
 script or manifest, those argument values are masked in the recorded stdout and stderr, as
 are `extra_env` values of 8 characters or more or under a credential-like name (works today).

@@ -1593,6 +1593,83 @@ def iter_artifact_targets(
             yield path, path.relative_to(capsule_dir).as_posix(), kind
 
 
+def _regular_files(
+    capsule_dir: Path, unreadable: Callable[[Path], object] | None = None
+) -> list[Path]:
+    """Every regular file of a capsule outside ``.seal/``, sorted; no link is followed.
+
+    *unreadable* is told of each folder that cannot be listed or searched. Without it
+    such a folder is passed over, or its files raise.
+    """
+    found: list[Path] = []
+
+    def _not_listed(exc: OSError) -> None:
+        if unreadable is not None:
+            unreadable(Path(exc.filename or capsule_dir))
+
+    for dirpath, dirnames, filenames in os.walk(
+        capsule_dir, onerror=_not_listed, followlinks=False
+    ):
+        if Path(dirpath) == capsule_dir:
+            dirnames[:] = [d for d in dirnames if d not in _RESIDUAL_EXCLUDED_DIRS]
+        dirnames.sort()
+        for name in filenames:
+            path = Path(dirpath) / name
+            try:
+                if _is_regular_file(path):
+                    found.append(path)
+            except OSError:  # listed, but the folder cannot be searched
+                if unreadable is None:
+                    raise
+                unreadable(Path(dirpath))
+    return sorted(found)
+
+
+def _is_own_record(path: Path, ref: str) -> bool:
+    """Whether *ref* is NovaFabric's own file, which the maskers do not read.
+
+    The manifest is masked as a mapping before it is written; the proof, the redaction
+    manifest and the replay policy are composed here; a workload's hook and capture-health
+    reports are read and removed before the seal; and the hook loader is known by its
+    bytes, so a file the workload put in its place is read like any other.
+    """
+    from novafabric.capture.workload_health import WORKLOAD_HEALTH_PREFIX  # noqa: PLC0415
+    from novafabric.capture.workload_hooks import HOOKS_PREFIX  # noqa: PLC0415
+    from novafabric.runners._sitecustomize import HOOK_LOADER  # noqa: PLC0415
+
+    if ref in _RESIDUAL_EXCLUDED or ref in ("redaction_manifest.json", "replay.yaml"):
+        return True
+    if ref.startswith((WORKLOAD_HEALTH_PREFIX, HOOKS_PREFIX)) and ref.endswith(".json"):
+        return "/" not in ref
+    if ref != "sitecustomize.py":
+        return False
+    loader = HOOK_LOADER.encode()
+    try:
+        return path.stat().st_size == len(loader) and path.read_bytes() == loader
+    except OSError:
+        return False
+
+
+def iter_other_targets(
+    capsule_dir: Path, unreadable: Callable[[Path], object] | None = None
+) -> Iterator[tuple[Path, str, str]]:
+    """``(path, ref, kind)`` for every other file the capsule keeps.
+
+    What no list names and :func:`iter_artifact_targets` does not walk: a job
+    scheduler's log files, the kept job script, anything the workload wrote into the
+    capsule directory. The maskers read these too, so that no file a capsule keeps
+    goes round them.
+    """
+    listed = {name for name, _ in (*_SCAN_TARGETS, *ARTIFACT_SCAN_TARGETS)}
+    walked = {name for name, _ in ARTIFACT_SCAN_DIRS}
+    for path in _regular_files(capsule_dir, unreadable):
+        ref = path.relative_to(capsule_dir).as_posix()
+        top, slash, _rest = ref.partition("/")
+        if ref in listed or (slash and top in walked) or _is_own_record(path, ref):
+            continue
+        yield path, ref, OTHER_FILE_KIND
+
+
 _VALID_STRATEGIES = {"mask", "hash", "drop"}
 
 
@@ -3495,10 +3572,11 @@ class SecretScannerV0:
         staged: StagedRedaction | None = None,
         as_written: Mapping[str, bytes] | None = None,
     ) -> None:
-        """*all_streams*: the main pass also scans every other ``*.jsonl`` at the capsule's
-        root. Capture passes it, so ``capsule.yaml``, written after that pass, is never on
-        disk beside a raw stream. ``nova redact`` does not: a finished capsule may hold
-        signed files added after capture.
+        """*all_streams*: the main pass also scans every other file the capsule keeps
+        (:func:`iter_other_targets`). Capture passes it, so ``capsule.yaml``, written after
+        that pass, is never on disk beside a raw stream, and a masker reads each file after
+        the built-in rules. ``nova redact`` does not: a finished capsule may hold signed
+        files added after capture.
 
         *staged*: rewrites and removals are held there instead of made, so a scan that
         stops has changed nothing. *as_written*: ``ref -> bytes`` to scan in place of a
@@ -3675,24 +3753,7 @@ class SecretScannerV0:
         structured = dict(_SCAN_TARGETS)
         fixed = dict(ARTIFACT_SCAN_TARGETS)
         dirs = dict(ARTIFACT_SCAN_DIRS)
-        found: list[Path] = []
-        def _not_listed(exc: OSError) -> None:
-            self._unread.add(Path(exc.filename or self._dir))
-
-        for dirpath, dirnames, filenames in os.walk(
-            self._dir, onerror=_not_listed, followlinks=False
-        ):
-            if Path(dirpath) == self._dir:
-                dirnames[:] = [d for d in dirnames if d not in _RESIDUAL_EXCLUDED_DIRS]
-            dirnames.sort()
-            for name in filenames:
-                path = Path(dirpath) / name
-                try:
-                    if _is_regular_file(path):
-                        found.append(path)
-                except OSError:  # listed, but the folder cannot be searched
-                    self._unread.add(Path(dirpath))
-        for path in sorted(found):
+        for path in _regular_files(self._dir, self._unread.add):
             ref = path.relative_to(self._dir).as_posix()
             if ref in _RESIDUAL_EXCLUDED:
                 continue
@@ -4419,14 +4480,9 @@ class SecretScannerV0:
 
         artifacts = list(self._artifact_targets())
         self._refuse_unread()
-        targets.extend(self._skipped_folders(set()))
         if self._all_streams:
-            listed = {name for name, _ in (*_SCAN_TARGETS, *ARTIFACT_SCAN_TARGETS)}
-            artifacts += [
-                (path, path.name, OTHER_FILE_KIND)
-                for path in sorted(self._dir.glob("*.jsonl"))
-                if path.name not in listed and path.is_file() and not path.is_symlink()
-            ]
+            artifacts += list(iter_other_targets(self._dir, self._unread.add))
+        targets.extend(self._skipped_folders(set()))
         for path, ref, kind in artifacts:
             checkpoint()
             target, file_findings, removed = self._scan_artifact(path, ref, kind)

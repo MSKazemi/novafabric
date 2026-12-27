@@ -2631,16 +2631,23 @@ Failure semantics (the contract your masker lives under):
   never un-redact them.
 - **Same files as the built-in scanner.** Your masker is offered every string value
   of the call and event streams, `env.lock`, `assets.jsonl`, `lineage.jsonl` and the
-  manifest (before `capsule.yaml` is written), and every *line* of each text file
-  under `inputs/` and `outputs/` (`target_ref` `outputs/stdout.txt#L3`). Binary files
-  and files over the 64 MiB scan limit are not offered to maskers; the built-in
-  scanner still covers them, streaming a file that large in 8 MiB windows that
-  overlap by 64 KiB, so it is never held in memory. A text file is redacted in
-  place exactly as a small one would be; a binary that carries a secret is
-  dropped. A window of text ends where it splits no match. Residual: a single match
+  manifest (before `capsule.yaml` is written), and every *line* of every other text
+  file the capsule keeps (`target_ref` `outputs/stdout.txt#L3`): the files under
+  `inputs/` and `outputs/`, the job log files a `slurm`, `pbs` or `lsf` capture leaves
+  in the capsule, the kept `.pbs` job script, and files the workload wrote into the
+  capsule directory. It is not offered `redaction-proof.json`,
+  `redaction_manifest.json`, `replay.yaml` or NovaFabric's own hook loader, or a file
+  NovaFabric composes after the masking step from already masked data. A file over the
+  64 MiB scan limit is read a line at a time, so all of it is kept; only a line that is
+  itself over the limit is replaced by a marker and recorded in `masker_errors[]`
+  (`reason: oversize`, `action_taken: drop`). Binary files are not offered to maskers:
+  a file with a NUL byte or a byte that is not UTF-8 (for a file over the limit, one
+  in its first 8 MiB). The built-in scanner still covers them, streaming a large file
+  in 8 MiB windows that overlap by 64 KiB; a binary that carries a secret is dropped.
+  A window of text ends where it splits no match. Residual: a single match
   longer than 64 KiB, or a cut forced because 32 MiB of text offers no such place (no
   whitespace, or whitespace only inside matches), may differ at that one point.
-  Releases up to v0.107.0 skipped such files entirely and sealed them unscanned.
+  Releases up to v0.107.0 skipped files over the limit entirely and sealed them unscanned.
 - **Built-ins last, too.** After every masker has run, a final built-in pass
   rescans the finished capsule. A masker whose output looks like a key cannot leak
   it: the pass redacts it and records it in `residual_check`.
@@ -2651,7 +2658,10 @@ Failure semantics (the contract your masker lives under):
 - **Fail-safe for the workload.** A masker failure never crashes or blocks the captured
   command; capture continues. If the masking step itself fails, the files it was to mask
   are withheld, never stored unmasked. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
-masker: where maskers apply they withhold every file the maskers read. A masker that cannot be *loaded*, however, aborts capture
+  masker: where maskers apply they withhold every file the maskers read. This includes the job log
+  files in the capsule, which may be the only copy of output past the capture cap; to keep the
+  raw logs whatever happens, set the runner's `output_dir` outside the capsule (files there are
+  yours and are neither masked nor withheld). A masker that cannot be *loaded*, however, aborts capture
   before the workload starts — expected masking is never silently skipped. The error
   names the cause: "not found" only when the configured module itself does not exist;
   a module that exists but fails to import (a missing dependency, a syntax error) is
