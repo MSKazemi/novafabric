@@ -10,5 +10,5 @@ section: Security
   use `role.assign` and `role.revoke`. When the log cannot be written, a grant or a new service
   account is refused with 503, and a revoke or disable goes ahead and answers
   `audit_recorded: false`. SCIM changes are not refused. Changes made before the upgrade are not
-  added. Check your SIEM filters for the new types. An older release cannot read the new types: it
-  reports those lines as unreadable, although the chain still verifies.
+  added. Check your SIEM filters for the new types. Audit
+  queries of an older release report those lines as unreadable, although the chain still verifies.

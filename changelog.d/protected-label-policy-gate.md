@@ -12,7 +12,8 @@ section: Security
   1), approve that protection change, and propose the move again.
 - **Policy decisions on protected labels are audited.** Every allow and deny of
   `nova label approve-move` is written to the audit log, a refusal prints its `decision_id` for
-  `nova policy explain`, and no move is applied when the entry cannot be written.
+  `nova policy explain`, and no move is applied when the entry cannot be written. As before, a
+  refused `approve-move` still exits 0: read its output, not the exit code.
 - **`nova policy sign` and `POST /api/policy/sign` store nothing they cannot stand behind.** A
   private key that does not match the certificate, and a certificate that is expired or not yet
   valid, are now refused instead of reported as signed.
