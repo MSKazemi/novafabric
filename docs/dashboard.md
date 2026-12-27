@@ -247,6 +247,24 @@ What is deliberately *not* in the URL: the half-finished Compare selection (ADR-
 checkboxes, unsubmitted filter text, and the *Replay result* view (it shows a result
 produced in your session, so a link to it would open on nothing).
 
+### Starting views *(experimental)*
+
+A starting view puts the tabs of one kind of work first. Choose it under **Appearance → Starting
+view**; **Default** is the start and changes nothing.
+
+| Starting view | A bare `/dashboard` address opens | First in the classic sidebar | First of the five areas |
+|---|---|---|---|
+| **Developer** | Runs | Runs & Debug | Investigate |
+| **Evidence** | Evidence | Provenance & Trust, Compliance, Reports & Export | Evidence & Trust |
+| **Operations** | Ops | Platform | Operations |
+
+- It changes the order of the sidebar (and of the command palette) and the first screen, nothing
+  else. All 30 tabs, `?tab=` links, `g` shortcuts and the palette work as before.
+- It gives no access. The server decides what may be read, so a run it refuses stays refused.
+- Choosing a view does not move you; the first screen applies the next time the console is opened
+  without a tab in the address. While a view is chosen, Home is written as `?tab=home`.
+- The choice is stored in this browser as one word (`novafabric.starting-view`).
+
 ### Five-area navigation *(experimental)*
 
 The sidebar has a second layout that sorts the same 30 tabs into five areas. **The classic layout

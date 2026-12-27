@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
-import { setLayout, useLayout } from '../../lib/layout';
+import { setLayout, setStartingView, STARTING_VIEWS, useLayout, useStartingView } from '../../lib/layout';
 import { setSingleKeyShortcutsEnabled, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
+import { TAB_LABEL } from '../../lib/tabRegistry';
 
 type Theme = 'light' | 'dark' | 'system';
 type Accent = 'indigo' | 'green' | 'violet' | 'cyan' | 'amber' | 'rose';
@@ -67,6 +68,8 @@ export default function AppearancePanel({ sidebarCollapsed, triggerRef, onClose 
   const [singleKeys, setSingleKeys] = useState<boolean>(() => singleKeyShortcutsEnabled());
   const [isDark, setIsDark] = useState(true);
   const layout = useLayout();
+  const startingView = useStartingView();
+  const starting = STARTING_VIEWS.find((v) => v.id === startingView);
   const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -219,6 +222,35 @@ export default function AppearancePanel({ sidebarCollapsed, triggerRef, onClose 
         </div>
         <p className="mt-1.5 text-[10px] text-[var(--color-text-muted)]">
           Five areas is experimental. Your classic sidebar settings are kept.
+        </p>
+      </section>
+
+      {/* Starting view: order and first screen only (lib/layout.ts). */}
+      <section>
+        <p className="text-2xs font-semibold uppercase tracking-widest text-[var(--color-text-faint)] mb-1.5 select-none">
+          Starting view
+        </p>
+        <div role="group" aria-label="Starting view" className="grid grid-cols-2 gap-1">
+          {[{ id: null, label: 'Default' }, ...STARTING_VIEWS].map(({ id, label }) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={startingView === id}
+              onClick={() => setStartingView(id)}
+              className={clsx(
+                'py-1 rounded border text-[10px] transition-colors',
+                startingView === id
+                  ? 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)] text-[var(--color-text)]'
+                  : 'border-[var(--color-border)] text-[var(--color-text-faint)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-1.5 text-[10px] text-[var(--color-text-muted)]">
+          {starting ? `Opens on ${TAB_LABEL[starting.home]}, with its sections first. ` : 'Opens on Home. '}
+          Every view stays available.
         </p>
       </section>
 

@@ -6,6 +6,7 @@
  * classic sidebar's width once, as a starting point, and never writes a classic preference.
  */
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from 'react';
+import type { Tab } from './tabRegistry';
 
 export type Layout = 'classic' | 'areas';
 
@@ -67,6 +68,56 @@ export function writeCollapsed(layout: Layout, collapsed: boolean): void {
   } catch {
     /* storage unavailable: the width simply does not persist */
   }
+}
+
+/**
+ * A starting view is a presentation preference: it moves some sidebar sections up and names the
+ * screen a bare address opens. It hides no view and grants nothing; the server still decides
+ * what may be read. `first` names sections of both layouts.
+ */
+export type StartingView = 'developer' | 'evidence' | 'operations';
+
+export const STARTING_VIEW_KEY = 'novafabric.starting-view';
+
+export const STARTING_VIEWS: ReadonlyArray<{ id: StartingView; label: string; home: Tab; first: readonly string[] }> = [
+  { id: 'developer', label: 'Developer', home: 'runs', first: ['Investigate', 'Runs & Debug'] },
+  { id: 'evidence', label: 'Evidence', home: 'evidence', first: ['Evidence & Trust', 'Provenance & Trust', 'Compliance', 'Reports & Export'] },
+  { id: 'operations', label: 'Operations', home: 'ops', first: ['Operations', 'Platform'] },
+];
+
+/** As `unstored` above; `undefined` means storage is the truth. */
+let unstoredView: StartingView | null | undefined;
+
+export function readStartingView(): StartingView | null {
+  if (unstoredView !== undefined) return unstoredView;
+  try {
+    const stored = localStorage.getItem(STARTING_VIEW_KEY);
+    return STARTING_VIEWS.find((v) => v.id === stored)?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStartingView(view: StartingView | null): void {
+  try {
+    if (view) localStorage.setItem(STARTING_VIEW_KEY, view);
+    else localStorage.removeItem(STARTING_VIEW_KEY);
+    unstoredView = undefined;
+  } catch {
+    unstoredView = view;
+  }
+  window.dispatchEvent(new Event(CHANGED));
+}
+
+export function useStartingView(): StartingView | null {
+  return useSyncExternalStore(subscribe, readStartingView, () => null);
+}
+
+/** The sections with the starting view's own first. A sort, so none can be added or lost. */
+export function inStartingOrder<G extends { label: string }>(groups: readonly G[], view: StartingView | null): G[] {
+  const first = STARTING_VIEWS.find((v) => v.id === view)?.first ?? [];
+  const place = (g: G) => (first.includes(g.label) ? first.indexOf(g.label) : first.length);
+  return [...groups].sort((a, b) => place(a) - place(b));
 }
 
 export const VIEW_HEADING_ID = 'view-heading';
