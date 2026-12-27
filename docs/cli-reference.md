@@ -13824,6 +13824,16 @@ store are kept. A held or WORM-locked capsule keeps its jobs, and a failure whil
 keeps the capsule. A replay that is still running stops being a job and is named under
 `not_erased` (`replay-outputs`), because it may still write its output.
 
+**Linked OTLP log records** (experimental). The same commands and routes remove
+`runs/<run_id>.jsonl` from the [OTLP log store](architecture/otlp-ingest.md)
+(`$NOVAFABRIC_OTLP_LOG_DIR`, default `$NOVAFABRIC_HOME/otlp-logs`), with any body text stored
+there. A refused delete keeps the file. A file that cannot be removed keeps the capsule; a failure
+at a later step can keep the capsule with its records already removed. While another capsule in the
+same store has that run id, the file stays. Run the delete or sweep with the same
+`NOVAFABRIC_OTLP_LOG_DIR` as the server that receives the logs, or its records are not found.
+Left in place: records filed by trace id (`traces/`) or by day (`unlinked/`), which name no run,
+and records that arrive after the delete, which start a new file for that run id.
+
 **Knowledge graph** (experimental). The command, the server and dashboard delete routes and a
 `nova retention apply` purge also remove the run from the local knowledge graph and its ingest
 tracker. The graph is looked for at `NOVA_KG_PATH` when set, else at `<capsule-dir>/.nova/kg/`
@@ -13977,6 +13987,7 @@ run's data. It is detected from:
 | `kuzudb-lineage` | a file at `./.nova/kg/lineage.kuzu`, or `NOVA_KUZU_PATH`, `NOVA_KUZU_DB_PATH` or `NOVA_LINEAGE_BACKEND=kuzudb` set, unless the delete cleared the run from the file. Not named does not mean that no other capsule store used the removed rows |
 | `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set, unless the delete cleared the run from the graph. Not named does not mean that no other capsule store used the removed rows |
 | `non-sqlite-lineage` | any other value of `NOVA_LINEAGE_BACKEND` except `sqlite` |
+| `otlp-logs` | linked log records kept because a manifest does not say which run it has; or `NOVAFABRIC_OTLP_LOG_DIR` names a directory that is not on this host; or the log store is behind a link that does not resolve |
 | `nats-jetstream` | `NOVA_NATS_URL`, `NOVA_NATS_STREAM` or `NOVAFABRIC_SPOOL_STREAM` set |
 | `openlineage-file` | `OPENLINEAGE_FILE` set |
 | `openlineage-endpoint` | `OPENLINEAGE_URL` set |

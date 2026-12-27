@@ -860,7 +860,9 @@ Standalone OTLP *logs* (`resourceLogs`) are ingested by `POST /api/otlp/v1/logs`
 separate sidecar store, `$NOVAFABRIC_OTLP_LOG_DIR` (default `$NOVAFABRIC_HOME/otlp-logs`), one
 JSONL stream per run (`novafabric.run_id` attribute), else per trace id, else per UTC day.
 Each record notes whether its run's capsule was `sealed`, `unsealed` or `absent` when the
-log arrived. The sidecar is correlation data, not sealed evidence. By default only
+log arrived. The sidecar is correlation data, not sealed evidence. Deleting or purging a run
+removes its per-run stream; streams per trace id or day, and records that arrive later, stay.
+By default only
 metadata is kept: times, severity (mapped to `log_level` exactly as above), ids,
 `service.name`, attribute keys, and the body's type, length and keyed digest
 (`body.content_digest`: HMAC-SHA-256 under this installation's content-digest key, so

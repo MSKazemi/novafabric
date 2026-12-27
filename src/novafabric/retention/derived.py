@@ -4,7 +4,8 @@ A capsule's run is indexed in three local SQLite files: the registry database
 (runs cache, content search, lineage graph), the metadata store and the query
 row cache; also in the local knowledge graph and its ingest tracker, if present.
 The server's replay jobs of the capsule go from the jobs database, with the report
-files a job wrote. Replay capsules, other replay output, Evidence Bundles, the copy an
+files a job wrote. So do the OTLP log records linked to the run (``runs/<run_id>.jsonl``
+in the log store, ADR-0293). Replay capsules, other replay output, Evidence Bundles, the copy an
 export has staged and seal proposals are kept and named: some are signed.
 A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
@@ -19,7 +20,8 @@ log of the knowledge graph and the lineage file (KuzuDB), graph counts
 added without a capsule key (NATS, earlier versions), a knowledge graph
 kept at a path this process is not configured with, the NATS JetStream streams,
 OpenLineage output, local spool segments, the DuckDB and ClickHouse evidence
-stores, and blocks the filesystem has already released. :func:`not_erased`
+stores, OTLP log records filed by trace id or day, or received after the delete,
+and blocks the filesystem has already released. :func:`not_erased`
 reports the stores this process can tell are configured or present and that the
 delete did not clear.
 """
@@ -59,6 +61,7 @@ from novafabric.kg.capsule_ingest import manifest_run_id, recorded_run_id
 from novafabric.kg.isolated import IsolatedKG, KGBusyError
 from novafabric.lineage._store import remove_run_lineage
 from novafabric.metadata_store.sqlite import remove_run_rows
+from novafabric.otel.logs_ingest import ENV_LOG_DIR, default_log_store_dir, run_log_path
 from novafabric.query.cache import cache_db_path, forget_capsule
 from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.retention.external import (
@@ -72,11 +75,15 @@ from novafabric.retention.external import (
     postgres_lineage_dsns,
     postgres_registry_selected,
 )
+from novafabric.retention.holds import unresolved_link_on_path
 from novafabric.retention.models import SweepItem
 from novafabric.retention.sweep import scan_capsules
 from novafabric.server import capsule_index
 
 log = logging.getLogger(__name__)
+
+#: What :func:`not_erased` calls the OTLP log records linked to a run.
+OTLP_LOG_STORE = "otlp-logs"
 
 #: A reader (a status or topology query) holds the graph for a moment: wait for it.
 _GRAPH_BUSY_ATTEMPTS = 10
@@ -295,6 +302,11 @@ def not_erased(
     graph = env.get("NOVA_KG_PATH")
     if graph and not os.path.exists(graph) and "knowledge-graph" not in left:
         left.append("knowledge-graph")
+    # And for the log store: named and not here, or behind a link that leads nowhere.
+    logs = env.get(ENV_LOG_DIR, "").strip()
+    unreachable = unresolved_link_on_path(default_log_store_dir() / "runs") is not None
+    if (unreachable or (logs and not os.path.exists(logs))) and OTLP_LOG_STORE not in left:
+        left.append(OTLP_LOG_STORE)
     return left + _copy_stores()
 
 
@@ -692,6 +704,26 @@ def _kept_records(run_ids: Iterable[str], known: RunIdDirs) -> list[str]:
     return left
 
 
+def _has_run_logs(log_store: Path) -> bool:
+    """Whether the log store has a ``runs`` directory.
+
+    Raises ``OSError`` when that cannot be told, so that the capsule is kept.
+    """
+    try:
+        os.stat(log_store / "runs")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def _logs_may_remain(log_store: Path, doubt: Iterable[str], unsure: bool) -> bool:
+    """As :func:`_search_index_keeps`, for the log files: call it after the removal."""
+    if unsure:
+        return any((log_store / "runs").glob("*.jsonl"))
+    paths = (run_log_path(log_store, i) for i in doubt)
+    return any(path is not None and os.path.lexists(path) for path in paths)
+
+
 def drop_derived_rows(
     run_id: str,
     capsule_path: Path,
@@ -705,8 +737,9 @@ def drop_derived_rows(
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
 
-    The capsule's replay jobs go too. *left* also gets the names of the records of
-    the run that are kept (replay output, Evidence Bundles, seal proposals).
+    The capsule's replay jobs go too, and the OTLP log records linked to the run.
+    *left* also gets the names of the records of the run that are kept (replay output,
+    Evidence Bundles, seal proposals).
 
     *registry_path* is the registry database of a server started on another one.
     *graph* is :func:`graph_entry` of the capsule, read before it was moved: the
@@ -740,6 +773,9 @@ def drop_derived_rows(
     can wait many seconds. No SQLite delete is committed until every database has
     taken its own, so one that refuses leaves the rows in the others too; the
     graph has lost the run by then, and ingest adds the kept capsule again.
+
+    A log file cannot be put back, so it is removed last, before the commits. One
+    that cannot be removed raises.
     """
     paths = (registry_path or registry_db_path(), metadata_db_path(), cache_db_path())
     opened: dict[Path, sqlite3.Connection] = {}  # one per file, or we block ourselves
@@ -763,7 +799,9 @@ def drop_derived_rows(
         unsure = not graph.run_id_known
         has_graph = any(path.exists() for path in _by_graph([graph]))
         has_external = external is not None and external.present()
-        if registry is not None or metadata is not None or has_graph or has_external:
+        log_store = default_log_store_dir()
+        has_logs = _has_run_logs(log_store)
+        if registry is not None or metadata is not None or has_graph or has_external or has_logs:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
             # Before the first delete: an unlistable store removes nothing.
             entries = [replace(graph, run_id=i) for i in ids]
@@ -813,6 +851,13 @@ def drop_derived_rows(
             records = _kept_records({run_id, graph.run_id, graph.capsule_path.name}, known)
             if running and "replay-outputs" not in records:
                 records.insert(0, "replay-outputs")
+        if has_logs:
+            for i in ids:
+                log_file = run_log_path(log_store, i)
+                if i not in kept and log_file is not None:
+                    log_file.unlink(missing_ok=True)
+            if _logs_may_remain(log_store, doubt, unsure):
+                remains.append(OTLP_LOG_STORE)
         for conn in opened.values():
             conn.commit()
         if remains:
