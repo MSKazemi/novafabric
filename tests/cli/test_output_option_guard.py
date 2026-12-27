@@ -475,7 +475,7 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "masking/_pipeline.py:_rewrite",
         "pii/capture_stage.py:_large_text",
         "pii/capture_stage.py:_write_manifest",
-        "pii/capture_stage.py:run",
+        "pii/capture_stage.py:_run_held",
         "pii/capture_stage.py:_rewrite",
         "runners/_slurm_energy.py:_append_receipt",
     ),

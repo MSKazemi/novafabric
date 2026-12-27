@@ -96,6 +96,8 @@ class Outcome:
     detail: str = ""
     #: The files were replaced because maskers apply (also on ``failed``).
     withheld: bool = False
+    #: Files that could be neither replaced nor removed, so they are as they were.
+    kept: tuple[str, ...] = ()
 
 
 def _store_candidates(store: Path) -> list[tuple[str, Path | None]]:
@@ -394,7 +396,12 @@ def _redact_capsule(
         )
         _fsync_dir(capsule)
     except Exception as exc:  # noqa: BLE001 -- any failure keeps the raw files and is reported
-        return Outcome(run_id, "failed", f"{type(exc).__name__}: {exc}", bool(withheld))
+        from novafabric.masking._pipeline import UnmaskedFileError  # noqa: PLC0415
+
+        replaced, kept = bool(withheld), tuple[str, ...]()
+        if isinstance(exc, UnmaskedFileError):  # raised after the others were withheld
+            replaced, kept = bool(exc.done), tuple(exc.refs)
+        return Outcome(run_id, "failed", f"{type(exc).__name__}: {exc}", replaced, kept)
     detail = f"{note['findings']} finding(s) redacted"
     if masked:
         detail = f"{len(withheld)} file(s) withheld ({masked_why}); {detail}"

@@ -22,6 +22,7 @@ from typing import Any, BinaryIO, NamedTuple
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     open_capsule_file,
+    remove_capsule_file,
     replace_capsule_file,
     writable_folder,
 )
@@ -3871,8 +3872,9 @@ class SecretScannerV0:
 
     def _remove(self, path: Path) -> None:
         if self._staged is None:
-            with writable_folder(self._dir, path.relative_to(self._dir).as_posix()):
-                path.unlink()
+            ref = path.relative_to(self._dir).as_posix()
+            with writable_folder(self._dir, ref):
+                remove_capsule_file(self._dir, ref, operation=_SCAN_OPERATION)
         else:
             self._staged.remove(path.relative_to(self._dir).as_posix())
 
@@ -3889,6 +3891,27 @@ class SecretScannerV0:
                 findings=[],
                 hash_before=_EMPTY_HASH,
                 hash_after=_EMPTY_HASH,
+                skip_reason=reason[:500],
+            ),
+            [],
+            0,
+        )
+
+    def _unreadable(
+        self, ref: str, kind: str
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+        """A skipped target for a file that may not be opened.
+
+        The scan goes on, so the maskers still run and withhold this one file rather
+        than a failed finalisation withholding all of them. One that stays unreadable
+        fails ``evidence_digests``: it is never sealed unread.
+        """
+        reason = f"the file {ref} cannot be read, so it was not read"
+        logger.warning("novafabric.secrets: %s", reason)
+        return (
+            self._target(
+                kind, ref, bytes_scanned=0, findings=[],
+                hash_before=_EMPTY_HASH, hash_after=_EMPTY_HASH,
                 skip_reason=reason[:500],
             ),
             [],
@@ -3958,6 +3981,10 @@ class SecretScannerV0:
             fh = self._open(ref)
         except (CapsuleEntryError, IsADirectoryError, NotADirectoryError) as exc:
             return self._refused(ref, kind, exc)
+        except PermissionError:
+            if self._staged is not None:
+                raise  # a redaction must not succeed past what it did not read
+            return self._unreadable(ref, kind)
         with fh:
             return self._scan_open_artifact(path, fh, ref, kind)
 

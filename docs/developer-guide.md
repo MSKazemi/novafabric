@@ -2663,9 +2663,12 @@ Failure semantics (the contract your masker lives under):
   command; capture continues. If the masking step itself fails, the files it was to mask
   are withheld, never stored unmasked. An energy receipt keeps its figures; only its text is
   withheld. A read-only folder in the capsule is made writable for the rewrite and then set
-  back. If a file can be neither masked, withheld nor removed (one that another user owns,
-  say), the other files are still masked, the file is named in the log, and the capture
-  fails with the capsule left unfinished. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
+  back. A file that cannot be opened is recorded as skipped in the proof and withheld. If a
+  file can be neither masked, withheld nor removed (one that another user owns, say), the
+  other files are still done, the file is named in the log, and the capture fails with the
+  capsule left unfinished; `nova capture` then withholds the others, as after any capture that
+  did not finish. A link put in place of a capsule folder is never followed to rewrite or
+  remove a file. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
   masker: where maskers apply they withhold every file the maskers read. This includes the job log
   files in the capsule, which may be the only copy of output past the capture cap; to keep the
   raw logs whatever happens, set the runner's `output_dir` outside the capsule (files there are

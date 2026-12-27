@@ -1259,23 +1259,71 @@ def _parent_dir_fd(
     return dir_fd
 
 
+def _strict_parent_dir_fd(
+    root: Path, parts: tuple[str, ...], rel_s: str, operation: str
+) -> int:
+    """:func:`_parent_dir_fd` for a delete or a mode change: *root* may not be a link either.
+
+    A rewrite lets an unpinned root be the link the caller named. Removing a file or
+    changing a mode through one would act outside the capsule if it was swapped in.
+    """
+    if capsule_root_is_pinned(root):
+        return _parent_dir_fd(root, parts, rel_s, operation, CapsuleLinkError)
+    fd = os.open(current_capsule_dir(root), _DIR_FLAGS | _NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            next_fd = _open_at(
+                part, _DIR_FLAGS | _NOFOLLOW, fd, rel_s, operation, CapsuleLinkError
+            )
+            os.close(fd)
+            fd = next_fd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def remove_capsule_file(
+    root: Path, rel: str | PurePosixPath, *, operation: str = "this operation"
+) -> None:
+    """Remove capsule file *rel*, following no link; a file already gone is removed.
+
+    Raises:
+        ValueError: *rel* is absolute, empty or holds ``..``.
+        CapsuleEntryError: *root* or a folder of *rel* is a link, or *root* is no
+            longer the pinned directory. Nothing is removed.
+        OSError: the file or its folder cannot be opened or changed.
+    """
+    parts = _split_rel(rel)
+    rel_s = "/".join(parts)
+    if os.unlink not in os.supports_dir_fd:  # pragma: no cover - non-POSIX fallback
+        if any(root.joinpath(*parts[:i]).is_symlink() for i in range(len(parts))):
+            raise CapsuleLinkError(f"{rel_s} goes through a symlink", links=(rel_s,))
+        root.joinpath(*parts).unlink(missing_ok=True)
+        return
+    dir_fd = _strict_parent_dir_fd(root, parts, rel_s, operation)
+    try:
+        with suppress(FileNotFoundError):
+            os.unlink(parts[-1], dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 @contextmanager
 def writable_folder(root: Path, rel: str | PurePosixPath) -> Iterator[None]:
     """Let the owner write to the folder of capsule file *rel* while it is rewritten.
 
     A workload can leave a folder read-only, and a rewrite renames a new file into
-    it. The folder is opened following no link and its mode is put back. One that
-    cannot be changed (another owner, a read-only filesystem) is left as it is,
-    and the rewrite itself then fails.
+    it. The folder is opened following no link, the capsule root included, and its
+    mode is put back. One that cannot be changed (another owner, a read-only
+    filesystem) is left as it is, and the rewrite itself then fails.
     """
     parts = _split_rel(rel)
     fd: int | None = None
     restore: int | None = None
     if os.open in os.supports_dir_fd:
         try:
-            fd = _parent_dir_fd(
-                root, parts, "/".join(parts), "rewriting a file", CapsuleLinkError
-            )
+            fd = _strict_parent_dir_fd(root, parts, "/".join(parts), "rewriting a file")
             mode = stat.S_IMODE(os.fstat(fd).st_mode)
             if not mode & stat.S_IWUSR:
                 os.fchmod(fd, mode | stat.S_IWUSR)

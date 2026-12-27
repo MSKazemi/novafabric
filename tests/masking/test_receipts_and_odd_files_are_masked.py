@@ -1,8 +1,9 @@
 """Files the masking steps have to take care with.
 
 An energy receipt carries a hash of itself, so masking one has to keep it verifiable.
-A workload can also use the name of NovaFabric's redaction manifest, or leave a folder
-read-only; neither may keep a file from the maskers.
+A workload can also use the name of NovaFabric's redaction manifest, leave a folder
+read-only or a file unreadable, or swap a folder for a link while the files are done.
+None of these may keep a file from the maskers, or make them touch one outside.
 """
 
 from __future__ import annotations
@@ -14,7 +15,14 @@ from typing import Any
 
 import pytest
 
-from novafabric._capsule_fs import replace_capsule_file
+from novafabric._capsule_fs import (
+    CapsuleRootChangedError,
+    remove_capsule_file,
+    replace_capsule_file,
+    writable_folder,
+)
+from novafabric.capture import secrets
+from novafabric.capture.recover import redact_after_failed_finalise
 from novafabric.energy._receipt import (
     ActionKind,
     ActionRef,
@@ -26,6 +34,7 @@ from novafabric.energy._seal import receipt_integrity_errors
 from novafabric.masking import MaskerSpec, MaskingPipeline, _pipeline
 from novafabric.masking._registry import LoadedMasker
 from novafabric.masking.examples import EmailMasker
+from novafabric.pii import capture_stage as _capture_stage
 from novafabric.pii.capture_stage import ChainedCaptureStages, SubjectEnvelopeStage
 from novafabric.pii.dek.store import DEKStore
 
@@ -45,6 +54,7 @@ class _Broken:
 
 def _masker(masker: Any = None, **spec: Any) -> MaskingPipeline:
     chosen: Any = masker or EmailMasker()
+    spec.setdefault("timeout_ms", 30_000)
     return MaskingPipeline(
         [LoadedMasker(masker=chosen, spec=MaskerSpec(id=chosen.masker_id, **spec))]
     )
@@ -218,3 +228,117 @@ def test_a_file_that_cannot_be_changed_does_not_stop_the_others(
     assert EMAIL not in later
     # Masked, not withheld with everything else by the fallback for a failed step.
     assert how == "withhold" or later == "mail [MASKED:email]\n"
+
+
+@pytest.mark.parametrize("what", ["folder", "root"])
+@pytest.mark.parametrize("how", ["run", "withhold", "pii-subject"])
+def test_a_link_swapped_in_never_reaches_a_file_outside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, what: str
+) -> None:
+    capsule = _capsule(tmp_path)
+    (capsule / "sub").mkdir()
+    (capsule / "sub" / "notes.txt").write_text(f"mail {EMAIL}\n")
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    victim = outside / "sub" / "notes.txt"
+    victim.write_text(f"keep {EMAIL}\n")
+    swapped: list[bool] = []
+
+    # The swap comes after the list of files is taken and the file is read.
+    def swapping(root: Path, rel: str, data: Any, **kwargs: Any) -> None:
+        if os.fspath(rel) == "sub/notes.txt" and not swapped:
+            swapped.append(True)
+            link = capsule / "sub" if what == "folder" else capsule
+            link.rename(tmp_path / "moved")
+            link.symlink_to(outside / "sub" if what == "folder" else outside)
+        replace_capsule_file(root, rel, data, **kwargs)
+
+    module = _capture_stage if how == "pii-subject" else _pipeline
+    monkeypatch.setattr(module, "replace_capsule_file", swapping)
+
+    with pytest.raises((_pipeline.UnmaskedFileError, CapsuleRootChangedError)):
+        if how == "run":
+            _masker().run(capsule, run_id=RUN_ID)
+        elif how == "withhold":
+            _pipeline.withhold_streams(capsule)
+        else:
+            _stage(tmp_path).run(capsule, run_id=RUN_ID)
+
+    assert swapped
+    assert victim.read_text() == f"keep {EMAIL}\n"
+
+
+def test_nothing_is_removed_or_made_writable_through_a_linked_root(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("keep")
+    link = tmp_path / "capsule"
+    link.symlink_to(outside)
+    outside.chmod(0o500)
+    try:
+        with writable_folder(link, "notes.txt"):
+            assert outside.stat().st_mode & 0o777 == 0o500
+        with pytest.raises(OSError):
+            remove_capsule_file(link, "notes.txt")
+        assert (outside / "notes.txt").read_text() == "keep"
+    finally:
+        outside.chmod(0o700)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file"
+)
+def test_an_unreadable_file_is_skipped_by_the_scan_and_withheld_by_the_maskers(
+    tmp_path: Path,
+) -> None:
+    capsule = _capsule(tmp_path)
+    locked = capsule / "locked.log"
+    locked.write_text(f"mail {EMAIL}\n")
+    locked.chmod(0)
+
+    proof = secrets.SecretScannerV0(capsule, RUN_ID, all_streams=True).scan_and_redact()
+    _masker().run(capsule, run_id=RUN_ID)
+
+    (target,) = [t for t in proof["targets"] if t["ref"] == "locked.log"]
+    assert target["skipped"]
+    assert locked.read_text().startswith("[novafabric: locked.log withheld")
+
+
+def test_recovery_says_which_file_it_could_not_withhold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capsule(tmp_path)
+    (capsule / "model-calls.jsonl").write_text('{"prompt": "hello"}\n')
+    (capsule / "a-stuck.log").write_text(f"mail {EMAIL}\n")
+
+    def refusing(root: Path, rel: str, data: Any, **kwargs: Any) -> None:
+        if os.fspath(rel) == "a-stuck.log":
+            raise PermissionError("another owner's")
+        replace_capsule_file(root, rel, data, **kwargs)
+
+    monkeypatch.setattr(_pipeline, "replace_capsule_file", refusing)
+    monkeypatch.setattr(_pipeline, "_removed", lambda _root, _name: False)
+
+    outcome = redact_after_failed_finalise(RUN_ID, capsule, masked=True)
+
+    assert (outcome.status, outcome.withheld, outcome.kept) == (
+        "failed", True, ("a-stuck.log",)
+    )
+
+
+@pytest.mark.parametrize("step", ["masker", "pii-subject"])
+def test_a_large_file_with_nothing_to_mask_is_not_rewritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    monkeypatch.setattr(secrets, "MAX_ARTIFACT_SCAN_BYTES", 100)
+    capsule = _capsule(tmp_path)
+    log = capsule / "job.log"
+    log.write_text("nothing to see\n" * 20)
+    before = log.stat()
+    stage = _masker() if step == "masker" else _stage(tmp_path)
+
+    stage.run(capsule, run_id=RUN_ID)
+
+    after = log.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert [path.name for path in capsule.iterdir()] == ["job.log"]

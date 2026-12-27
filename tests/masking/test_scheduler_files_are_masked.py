@@ -101,9 +101,8 @@ def _capture(
 
 
 def _masker() -> MaskingPipeline:
-    return MaskingPipeline(
-        [LoadedMasker(masker=EmailMasker(), spec=MaskerSpec(id="novafabric-email"))]
-    )
+    spec = MaskerSpec(id="novafabric-email", timeout_ms=30_000)
+    return MaskingPipeline([LoadedMasker(masker=EmailMasker(), spec=spec)])
 
 
 def _subject_stage(tmp_path: Path) -> SubjectEnvelopeStage:

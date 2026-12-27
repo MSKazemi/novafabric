@@ -77,7 +77,9 @@ from novafabric.compliance.pii.manifest import RedactionManifest, RedactionManif
 from novafabric.masking._pipeline import (
     RECEIPTS_FILE,
     UnmaskedFileError,
+    _NothingChanged,
     _removed,
+    _root_held,
     _walk,
     _walk_mode,
     _walk_receipt,
@@ -320,6 +322,12 @@ class SubjectEnvelopeStage:
         SHA-256 of the matched value), and a hash of a low-entropy PII value would
         survive the erasure it is meant to support (EDPB 01/2025).
         """
+        with _root_held(capsule_dir):
+            return self._run_held(capsule_dir, run_id, targets)
+
+    def _run_held(
+        self, capsule_dir: Path, run_id: str, targets: list[tuple[str, str]] | None
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         errors: list[dict[str, Any]] = []
         stuck: list[str] = []
         walk = default_targets(capsule_dir) if targets is None else targets
@@ -558,6 +566,7 @@ class SubjectEnvelopeStage:
             text.seek(0)
 
             def protected() -> Iterator[bytes]:
+                changed = False
                 for lineno, (raw, ending, _size) in enumerate(bounded_lines(text, limit), 1):
                     assert raw is not None  # checked above; the file is ours to read
                     # Per line, as decode_text reads a whole file: UTF-8, else Latin-1,
@@ -568,11 +577,18 @@ class SubjectEnvelopeStage:
                         body, encoding = raw.decode("latin-1"), "latin-1"
                     new = self._protect(body, f"{filename}#L{lineno}", run_id, errors,
                                         mask_only=mask_only)
+                    changed = changed or new != body
                     yield new.encode(encoding) + ending
+                if not changed:
+                    raise _NothingChanged
 
-            replace_capsule_file(
-                root, filename, protected(), operation=_FILE_OPERATION, file_mode=file_mode
-            )
+            try:
+                replace_capsule_file(
+                    root, filename, protected(), operation=_FILE_OPERATION,
+                    file_mode=file_mode,
+                )
+            except _NothingChanged:
+                pass  # the file stays as it was
         return True
 
     def _withhold_oversize(

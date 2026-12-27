@@ -32,6 +32,7 @@ import re
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
@@ -42,8 +43,11 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    capsule_root_is_pinned,
+    capsule_roots_held,
     open_capsule_file,
     read_capsule_text,
+    remove_capsule_file,
     replace_capsule_file,
     writable_folder,
 )
@@ -85,12 +89,36 @@ class UnmaskedFileError(OSError):
     """Files that could be neither masked, withheld nor removed.
 
     Raised once every other file has been done, so the capsule stays unfinished
-    rather than being sealed with them. An ``OSError``: it is one.
+    rather than being sealed with them. An ``OSError``: it is one. ``done`` holds
+    the ``masker_errors`` entries of the files that were withheld, when
+    :func:`withhold_streams` raised it.
     """
 
-    def __init__(self, refs: list[str]) -> None:
+    def __init__(self, refs: list[str], done: list[dict[str, Any]] | None = None) -> None:
         super().__init__(f"could not mask, withhold or remove: {', '.join(refs)}")
         self.refs = list(refs)
+        self.done = list(done or [])
+
+
+class _NothingChanged(Exception):
+    """Internal: raised by a streamed rewrite that changed no byte, which drops it."""
+
+
+@contextmanager
+def _root_held(capsule_dir: Path) -> Iterator[None]:
+    """Hold *capsule_dir* to the directory it is now, so a link put in its place is refused.
+
+    ``nova capture`` has pinned it already, and that pin stays. Recovery and an
+    in-process capture have not.
+
+    Raises:
+        CapsuleRootChangedError: *capsule_dir* is not a real directory.
+    """
+    if capsule_root_is_pinned(capsule_dir) or not os.path.lexists(capsule_dir):
+        yield
+        return
+    with capsule_roots_held(capsule_dir):
+        yield
 
 
 class _MaskerTimeout(Exception):
@@ -207,13 +235,24 @@ class MaskingPipeline:
         e.g. to a file written after the main pass; by default every target the
         built-in scanner walks is masked (:func:`default_targets`).
 
-        Never raises: an unexpected pipeline failure is logged, recorded in
-        the errors list, and capture continues (fail-safe for the workload).
+        An unexpected pipeline failure is logged, recorded in the errors list,
+        and capture continues (fail-safe for the workload).
+
+        Raises:
+            UnmaskedFileError: a file could be neither masked, withheld nor
+                removed; every other file is done.
+            CapsuleRootChangedError: *capsule_dir* is not a real directory.
         """
+        if not self._maskers:
+            return [], []
+        with _root_held(capsule_dir):
+            return self._run_held(capsule_dir, run_id, targets)
+
+    def _run_held(
+        self, capsule_dir: Path, run_id: str, targets: list[tuple[str, str]] | None
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         findings: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
-        if not self._maskers:
-            return findings, errors
         stuck: list[str] = []
         try:
             walk = default_targets(capsule_dir) if targets is None else targets
@@ -458,6 +497,7 @@ class MaskingPipeline:
 
         def masked() -> Iterator[bytes]:
             byte_pos = 0
+            changed = False
             for lineno, (raw, ending, size) in enumerate(lines, start=1):
                 line_start = byte_pos
                 byte_pos += size + len(ending)
@@ -467,21 +507,29 @@ class MaskingPipeline:
                     logger.warning(
                         "novafabric.masking: %s is too long to mask; the line is withheld", ref
                     )
+                    changed = True
                     yield _LINE_WITHHELD + ending
                     continue
                 body = raw.decode("utf-8", errors="surrogateescape")
                 if body.strip():
                     field = MaskField(target_kind=kind, target_ref=ref, byte_offset=line_start)
-                    body = self._apply_chain(field, body, run_id, findings, errors)
+                    new = self._apply_chain(field, body, run_id, findings, errors)
+                    changed = changed or new != body
+                    body = new
                 yield body.encode("utf-8", errors="surrogateescape") + ending
+            if not changed:
+                raise _NothingChanged
 
-        replace_capsule_file(
-            root,
-            filename,
-            masked(),
-            operation=_FILE_OPERATION,
-            file_mode=os.fstat(fh.fileno()).st_mode & 0o7777,
-        )
+        try:
+            replace_capsule_file(
+                root,
+                filename,
+                masked(),
+                operation=_FILE_OPERATION,
+                file_mode=os.fstat(fh.fileno()).st_mode & 0o7777,
+            )
+        except _NothingChanged:
+            pass  # the file stays as it was
         return True
 
     def mask_mapping(
@@ -873,6 +921,13 @@ def withhold_streams(
     one that can be neither raises :class:`UnmaskedFileError` after the others are
     done, and the capsule stays unfinished.
     """
+    with _root_held(capsule_dir):
+        return _withhold_held(capsule_dir, targets, why)
+
+
+def _withhold_held(
+    capsule_dir: Path, targets: list[tuple[str, str]] | None, why: str
+) -> list[dict[str, Any]]:
     errors: list[dict[str, Any]] = []
     stuck: list[str] = []
     for filename, _kind in default_targets(capsule_dir) if targets is None else targets:
@@ -891,15 +946,19 @@ def withhold_streams(
                     continue
         errors.append(_pipeline_error(filename, "drop"))
     if stuck:
-        raise UnmaskedFileError(stuck)
+        raise UnmaskedFileError(stuck, errors)
     return errors
 
 
 def _removed(capsule_dir: Path, filename: str) -> bool:
-    """Remove a file that could not be rewritten; False, and logged, if it stays."""
+    """Remove a file that could not be rewritten; False, and logged, if it stays.
+
+    No link is followed: a folder or a capsule root that was swapped for one is
+    refused, never removed through.
+    """
     try:
-        (capsule_dir / filename).unlink(missing_ok=True)
-    except OSError as exc:
+        remove_capsule_file(capsule_dir, filename, operation=_FILE_OPERATION)
+    except (OSError, CapsuleEntryError) as exc:
         logger.error(
             "novafabric.masking: %s can be neither rewritten nor removed (%s); "
             "it is not masked and the capsule stays unfinished",
@@ -926,7 +985,7 @@ def run_or_withhold(
             else pipeline.run(capsule_dir, run_id, targets=targets)
         )
     except UnmaskedFileError:
-        raise  # every other file is done; withholding them all would lose them
+        raise  # not a failed step: every other file is done
     except BaseException as exc:
         # No traceback: an exception message can quote a value.
         logger.error(
