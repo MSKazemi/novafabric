@@ -2268,7 +2268,8 @@ This section is about the multi-user `nova server`, not `nova serve`.
 Every route that changes something writes one record per completed call, naming the caller, the
 action and the object by identifier. No token, sign-in code, SAML assertion, capsule content or
 request body is recorded. The caller is named by the whole authenticated subject, never a part
-of it; in the dashboard audit log (`actor_token_fp`) it is masked and cut as `args` are. A webhook
+of it; in the dashboard audit log (`actor_token_fp`) it is masked and cut as `args` are. A SAML
+sign-in is the exception: it names the subject only by a hash (below). A webhook
 update that changes nothing writes none.
 
 | Records written to | Actions |
@@ -2334,12 +2335,28 @@ submissions and role revocations record their refusals too. Not recorded:
 
 - a call refused before the handler runs: authentication, role, step-up, rate limit, quota, or a
   body of the wrong shape;
-- a refused call of a sign-in route or a rejected SAML assertion, because anyone can send one and
-  could fill the log;
+- a refused call of a sign-in route, because anyone can send one and could fill the log. Rejected
+  SAML assertions are recorded, but only up to a limit (below);
 - a refused SCIM call, because the provisioning log holds changes and has no field for a refusal;
 - a refused organization, workspace, membership, service-account, offline-token, role-assignment,
   API-key or webhook call: these routes record completed actions only, apart from the service account
   whose token could not be issued, above.
+
+**SAML sign-in records** (`saml_sign_in`; SAML itself is experimental and off by default). `args`
+holds `event` (`saml_assertion_accepted` or `saml_assertion_rejected`), `assertion_id`,
+`idp_entity_id`, `sub_hash`, `mapped_roles`, `idp_initiated`, `received_at` and, for a rejection,
+`reject_reason`. No NameID, attribute value or XML is recorded. `sub_hash`, also the
+`actor_token_fp`, is `sha256:` and the SHA-256 of the subject. It is not keyed, so anyone who reads
+the log and already has a candidate address can check whether it matches. An accepted assertion has
+`result: error` with `saml_session_unavailable`, because no session is issued; a rejected one has
+`saml_assertion_rejected`.
+
+A rejected assertion whose signature did not verify takes nothing from the posted document: its
+record has `event`, `idp_entity_id`, `reject_reason` and `received_at` only, and
+`actor_token_fp: anonymous`. Each server process writes at most 10 such records, and at most 10 for
+rejected assertions that did verify, in each hour. The next record it writes counts the ones left
+out in `rejections_not_recorded`; until then, and after a restart, that count is not in the log. A
+request with no `SAMLResponse`, or one that is not base64, is not recorded.
 
 `POST /v0/seal/{capsule_id}/verify` only verifies and writes no record.
 

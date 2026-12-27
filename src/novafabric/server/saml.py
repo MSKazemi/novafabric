@@ -25,10 +25,11 @@ assertion — it never skips signature validation.
 from __future__ import annotations
 
 import base64
+import contextlib
 import enum
 import hashlib
 import time
-from collections.abc import Container
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -232,6 +233,9 @@ class ParsedAssertion:
     #: Optional and defaulted so a view built without them keeps its meaning.
     subject_not_before: datetime | None = None
     subject_not_on_or_after: datetime | None = None
+    #: The audiences of each ``AudienceRestriction`` on its own: every one of
+    #: them must name this SP (rule V4), which the flat ``audiences`` cannot say.
+    audience_restrictions: tuple[tuple[str, ...], ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -360,8 +364,11 @@ def validate_assertion_policy(
     if parsed.issuer != config.idp.entity_id:
         raise SamlValidationError("issuer_mismatch", "assertion issuer is not the configured IdP")
 
-    # V4 — audience
-    if config.sp_entity_id not in parsed.audiences:
+    # V4 — audience. Several AudienceRestriction elements are all conditions
+    # (SAML Core §2.5.1.4); the audiences within one are alternatives.
+    if config.sp_entity_id not in parsed.audiences or any(
+        config.sp_entity_id not in restriction for restriction in parsed.audience_restrictions
+    ):
         raise SamlValidationError(
             "audience_mismatch", "AudienceRestriction does not name this SP"
         )
@@ -519,7 +526,8 @@ def build_audit_record(
     ts = (received_at or datetime.now(timezone.utc)).isoformat()
     return SamlAuditRecord(
         event=SamlAuditEvent.accepted if accepted else SamlAuditEvent.rejected,
-        assertion_id=assertion_id,
+        # An IdP chooses the ID; one that left it out must not cost the record.
+        assertion_id=assertion_id or "(none)",
         idp_entity_id=idp_entity_id,
         sub_hash=hash_subject(subject),
         mapped_roles=mapped_roles,
@@ -527,6 +535,69 @@ def build_audit_record(
         received_at=ts,
         reject_reason=reject_reason,
     )
+
+
+def rejected_audit_fields(
+    config: SamlConfig, reason: str, parsed: ParsedAssertion | None
+) -> dict[str, object]:
+    """What the record of a rejected assertion holds.
+
+    *parsed* is None when no signature vouches for the posted document: the record
+    then takes nothing from it. A verified assertion that broke a policy rule is
+    named by its ID and the hash of its subject, when the subject resolves.
+    """
+    if parsed is not None:
+        with contextlib.suppress(SamlValidationError):
+            return build_audit_record(
+                accepted=False,
+                assertion_id=parsed.assertion_id,
+                idp_entity_id=config.idp.entity_id,
+                subject=resolve_subject(parsed, config),
+                mapped_roles=[],
+                idp_initiated=parsed.in_response_to is None,
+                reject_reason=reason,
+            ).model_dump(mode="json")
+    return {
+        "event": SamlAuditEvent.rejected.value,
+        "idp_entity_id": config.idp.entity_id,
+        "reject_reason": reason,
+        "received_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+class RejectionRecordBudget:
+    """How many rejected assertions may still get an audit record.
+
+    The ACS takes no credential, so one record per rejection would let anyone grow
+    the append-only log as fast as they can post. At most ``max_records`` are
+    granted per window and the rest are only counted. Verified and unverified
+    assertions are counted apart, so that unsigned posts do not use up the records
+    of signed ones. Single-process only.
+    """
+
+    def __init__(
+        self,
+        max_records: int = 10,
+        window_seconds: float = 3600.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._max = max_records
+        self._window = window_seconds
+        self._clock = clock
+        # verified → (end of the window, records granted in it, rejections left out)
+        self._state: dict[bool, tuple[float, int, int]] = {}
+
+    def take(self, *, verified: bool) -> int | None:
+        """None: write no record. Else how many were left out since the last one."""
+        now = self._clock()
+        ends, granted, omitted = self._state.get(verified, (0.0, 0, 0))
+        if now >= ends:
+            ends, granted = now + self._window, 0
+        if granted >= self._max:
+            self._state[verified] = (ends, granted, omitted + 1)
+            return None
+        self._state[verified] = (ends, granted + 1, 0)
+        return omitted
 
 
 # ---------------------------------------------------------------------------

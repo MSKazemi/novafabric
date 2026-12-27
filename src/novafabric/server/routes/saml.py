@@ -21,6 +21,7 @@ signature under an XXE-hardened parser.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
@@ -40,7 +41,11 @@ from novafabric.server.saml import (
 from novafabric.server.schemas import CHALLENGE_HEADERS, ErrorEnvelope, error_responses
 
 if TYPE_CHECKING:
-    from novafabric.server.saml import AssertionReplayStore, PendingAuthnRequests
+    from novafabric.server.saml import (
+        AssertionReplayStore,
+        ParsedAssertion,
+        PendingAuthnRequests,
+    )
 
 router = APIRouter(prefix="/auth/saml", tags=["auth"])
 
@@ -102,6 +107,31 @@ def _pending_requests(request: Request) -> "PendingAuthnRequests":
     return pending
 
 
+def _record_rejection(
+    request: Request, saml: SamlConfig, reason: str, parsed: "ParsedAssertion | None"
+) -> bool:
+    """Record a reject decision, within the budget. False when a due record was lost."""
+    from novafabric.server.saml import RejectionRecordBudget, rejected_audit_fields
+
+    budget = getattr(request.app.state, "saml_rejection_budget", None)
+    if budget is None:
+        budget = RejectionRecordBudget()
+        request.app.state.saml_rejection_budget = budget
+    omitted = budget.take(verified=parsed is not None)
+    if omitted is None:
+        return True
+    fields = rejected_audit_fields(saml, reason, parsed)
+    if omitted:
+        fields["rejections_not_recorded"] = omitted
+    return route_audit.write(
+        "saml_sign_in",
+        operation="POST /v0/auth/saml/acs",
+        actor=str(fields.get("sub_hash", "anonymous")),
+        args=fields,
+        error="saml_assertion_rejected",
+    )
+
+
 @router.get(
     "/login",
     response_model=None,
@@ -140,13 +170,17 @@ async def sp_initiated_login(request: Request) -> Response:
         zlib.crc32(saml.acs_url.encode()).to_bytes(4, "big")
     ).decode().rstrip("=").lower()
     issue_instant = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Configured URLs often carry `&`, which XML takes only as `&amp;`.
+    quoted = {'"': "&quot;"}
+    acs_url = escape(saml.acs_url, quoted)
+    destination = escape(saml.idp.sso_url, quoted)
     authn_request = (
         '<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" '
         'xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" '
         f'ID="{request_id}" Version="2.0" IssueInstant="{issue_instant}" '
         'ProtocolBinding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" '
-        f'AssertionConsumerServiceURL="{saml.acs_url}" Destination="{saml.idp.sso_url}">'
-        f"<saml:Issuer>{saml.sp_entity_id}</saml:Issuer>"
+        f'AssertionConsumerServiceURL="{acs_url}" Destination="{destination}">'
+        f"<saml:Issuer>{escape(saml.sp_entity_id)}</saml:Issuer>"
         "</samlp:AuthnRequest>"
     )
     # HTTP-Redirect binding: raw DEFLATE (no zlib header) + base64 + urlencode.
@@ -223,6 +257,7 @@ async def assertion_consumer_service(request: Request) -> Response:
 
     from novafabric.server.saml import (
         SamlValidationError,
+        build_audit_record,
         map_attributes_to_roles,
         resolve_subject,
         validate_assertion_policy,
@@ -244,6 +279,7 @@ async def assertion_consumer_service(request: Request) -> Response:
         return error_response(500, "saml_idp_cert_unreadable", "IdP certificate could not be read")
 
     pending = _pending_requests(request)
+    parsed = None
     try:
         parsed = parse_and_verify_response(response_xml, idp_cert_pem=idp_cert_pem)
         validate_assertion_policy(
@@ -263,15 +299,25 @@ async def assertion_consumer_service(request: Request) -> Response:
         )
         # No scheme is registered for an assertion: this names what the API itself takes.
         answer.headers.update(bearer_challenge(request))
-        return answer
+        kept = _record_rejection(request, saml, exc.reason, parsed)
+        return answer if kept else unrecorded(answer)
 
     if parsed.in_response_to:
         pending.discard(parsed.in_response_to)
+    # The subject is often an email address and the log is append-only: hash only.
+    record = build_audit_record(
+        accepted=True,
+        assertion_id=parsed.assertion_id,
+        idp_entity_id=saml.idp.entity_id,
+        subject=subject,
+        mapped_roles=roles,
+        idp_initiated=parsed.in_response_to is None,
+    )
     recorded = route_audit.write(
         "saml_sign_in",
         operation="POST /v0/auth/saml/acs",
-        actor=subject,
-        args={"subject": subject, "roles": roles},
+        actor=record.sub_hash,
+        args=record.model_dump(mode="json", exclude_none=True),
         error="saml_session_unavailable",
     )
 

@@ -205,3 +205,33 @@ def test_unparsable_subject_confirmation_time_is_rejected() -> None:
     with pytest.raises(SamlValidationError) as ei:
         parse_and_verify_response(xml, idp_cert_pem=cert_pem.decode())
     assert ei.value.reason == "time_malformed"
+
+
+def test_each_audience_restriction_is_kept_apart() -> None:
+    key_pem, cert_pem = _make_idp_keypair()
+    one = "<saml:Audience>https://sp.example.com</saml:Audience></saml:AudienceRestriction>"
+    xml = _signed_variant(
+        key_pem,
+        cert_pem,
+        one,
+        one + "<saml:AudienceRestriction>"
+        "<saml:Audience>https://other.example.com</saml:Audience></saml:AudienceRestriction>",
+    )
+
+    parsed = parse_and_verify_response(xml, idp_cert_pem=cert_pem.decode())
+
+    assert parsed.audience_restrictions == (
+        ("https://sp.example.com",),
+        ("https://other.example.com",),
+    )
+    assert parsed.audiences == ("https://sp.example.com", "https://other.example.com")
+
+
+def test_doctype_past_the_first_bytes_is_rejected() -> None:
+    key_pem, cert_pem = _make_idp_keypair()
+    body = _signed_response(key_pem, cert_pem).split(b"?>", 1)[-1]
+    padding = b"<!--" + b"x" * 5000 + b"-->"
+    xxe = padding + b'<!DOCTYPE foo [<!ENTITY x "y">]>' + body
+    with pytest.raises(SamlValidationError) as ei:
+        parse_and_verify_response(xxe, idp_cert_pem=cert_pem.decode())
+    assert ei.value.reason == "xxe_doctype_rejected"

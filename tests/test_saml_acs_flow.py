@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import base64
 import datetime
+import urllib.parse
+import zlib
 from pathlib import Path
 
 import pytest
@@ -137,11 +139,15 @@ def test_acs_still_501_without_opt_in(tmp_path: Path) -> None:
     assert resp.json()["error"]["code"] == "saml_not_available"
 
 
-def test_acs_verifies_a_signed_assertion_but_issues_no_unusable_token(tmp_path: Path) -> None:
+def test_acs_verifies_a_signed_assertion_but_issues_no_unusable_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # review server-12: a verified assertion was answered 200 with an HS256 demo
     # token that no server auth path accepts — SSO "succeeded" and could not
     # authenticate a single request. Until the ACS can issue a credential the
     # verifier honours, it says so instead.
+    log = tmp_path / "dashboard-audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(log))
     key_pem, cert_pem = _idp_keypair()
     cert_path = tmp_path / "idp.crt"
     cert_path.write_bytes(cert_pem)
@@ -161,6 +167,12 @@ def test_acs_verifies_a_signed_assertion_but_issues_no_unusable_token(tmp_path: 
     again = client.post("/v0/auth/saml/acs", data={"SAMLResponse": saml_response})
     assert again.status_code == 401
     assert "replayed" in again.json()["error"]["message"]
+
+    # Both decisions are recorded, and neither record holds the NameID.
+    written = log.read_text()
+    assert "saml_assertion_accepted" in written
+    assert "saml_assertion_rejected" in written
+    assert "alice@example.com" not in written
 
 
 def test_acs_rejects_tampered_assertion(tmp_path: Path) -> None:
@@ -202,3 +214,20 @@ def test_unauthenticated_logins_cannot_grow_the_pending_set_without_bound(
     pending = app_client.app.state.saml_pending_requests  # type: ignore[attr-defined]
     assert isinstance(pending, PendingAuthnRequests)
     assert len(pending) == 5
+
+
+def test_login_request_is_well_formed_xml_for_urls_with_ampersands(tmp_path: Path) -> None:
+    import lxml.etree as ET
+
+    _, cert_pem = _idp_keypair()
+    cert_path = tmp_path / "idp.crt"
+    cert_path.write_bytes(cert_pem)
+    config = _config(cert_path, experimental=True)
+    config["idp"]["sso_url"] = 'https://idp.example.org/sso?tenant=a&app="b"'
+    client = _client(tmp_path, config)
+
+    location = client.get("/v0/auth/saml/login", follow_redirects=False).headers["location"]
+    encoded = urllib.parse.unquote(location.split("SAMLRequest=", 1)[1])
+    request = ET.fromstring(zlib.decompress(base64.b64decode(encoded), -15))
+    assert request.get("Destination") == config["idp"]["sso_url"]
+    assert request.get("AssertionConsumerServiceURL") == ACS_URL

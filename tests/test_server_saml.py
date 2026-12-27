@@ -329,6 +329,28 @@ class TestValidationPolicy:
             _validate(_assertion(audiences=("https://other-sp.example",)), saml_config)
         assert exc.value.reason == "audience_mismatch"
 
+    def test_v4_every_audience_restriction_must_name_this_sp(
+        self, saml_config: SamlConfig
+    ) -> None:
+        other = "https://other-sp.example"
+        with pytest.raises(SamlValidationError) as exc:
+            _validate(
+                _assertion(
+                    audiences=(SP_ENTITY_ID, other),
+                    audience_restrictions=((SP_ENTITY_ID,), (other,)),
+                ),
+                saml_config,
+            )
+        assert exc.value.reason == "audience_mismatch"
+        # Within one restriction the audiences are alternatives.
+        _validate(
+            _assertion(
+                audiences=(other, SP_ENTITY_ID),
+                audience_restrictions=((other, SP_ENTITY_ID),),
+            ),
+            saml_config,
+        )
+
     def test_v5_not_yet_valid_rejected(self, saml_config: SamlConfig) -> None:
         now = datetime.now(timezone.utc)
         bad = _assertion(
@@ -533,6 +555,21 @@ class TestPendingAuthnRequests:
 # ---------------------------------------------------------------------------
 
 
+class TestRejectionRecordBudget:
+    def test_bounded_per_window_and_counts_what_it_left_out(self) -> None:
+        from novafabric.server.saml import RejectionRecordBudget
+
+        now = [0.0]
+        budget = RejectionRecordBudget(max_records=1, window_seconds=10, clock=lambda: now[0])
+        assert budget.take(verified=False) == 0
+        assert budget.take(verified=False) is None
+        assert budget.take(verified=False) is None
+        # Unsigned posts do not use up the records of signed assertions.
+        assert budget.take(verified=True) == 0
+        now[0] = 10.0
+        assert budget.take(verified=False) == 2
+
+
 class TestAuditRecord:
     def test_accepted_record(self) -> None:
         rec = build_audit_record(
@@ -560,6 +597,17 @@ class TestAuditRecord:
         )
         assert rec.event.value == "saml_assertion_rejected"
         assert rec.reject_reason == "expired"
+
+    def test_missing_assertion_id_still_makes_a_record(self) -> None:
+        rec = build_audit_record(
+            accepted=False,
+            assertion_id="",
+            idp_entity_id=IDP_ENTITY_ID,
+            subject="bob@example.com",
+            mapped_roles=[],
+            idp_initiated=True,
+        )
+        assert rec.assertion_id == "(none)"
 
     def test_closed_schema_rejects_name_id(self) -> None:
         with pytest.raises(ValidationError):

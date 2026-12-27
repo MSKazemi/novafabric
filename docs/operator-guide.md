@@ -1887,6 +1887,15 @@ neither `Conditions@NotOnOrAfter` nor `SubjectConfirmationData@NotOnOrAfter`
 Browser SSO profile already requires a bearer `SubjectConfirmationData` to carry
 `Recipient` and `NotOnOrAfter` (SAML Profiles §4.1.4.2), so a conforming IdP sends them.
 
+**What is logged.** An accepted or rejected assertion is recorded in the dashboard audit log
+with a SHA-256 hash of the subject, never the NameID itself. Rejections are recorded up to a
+limit per hour; see the [API reference](api-reference.md#audit-records-of-nova-server-routes-experimental).
+Releases before this change wrote the subject as it was; those lines stay in the log, so treat
+an existing `dashboard-audit.jsonl` as holding personal data.
+
+When an assertion has several `AudienceRestriction` elements, each one must name
+`sp_entity_id`.
+
 **Why it is off by default:** XML-DSIG signature verification (spec rules V1/V2)
 and the XXE-hardened parser (V10) require a SAML library, and ADR-0138 §D5 held
 that library as a pre-adoption gate. The gate **closed in v0.73.0**: `signxml`
