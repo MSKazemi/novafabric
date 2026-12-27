@@ -55,6 +55,7 @@ from novafabric.lineage.migration.parquet_replay import (
 from novafabric.lineage.migration.validate import (
     MAX_LISTED,
     against_target,
+    artifact_run,
     differing_edge_records,
     first_per_edge_id,
     unattributed_artifacts,
@@ -83,6 +84,8 @@ MAX_MIGRATION_VALUES = 8_000_000
 #: Names ``not_carried`` collects from the data; the edge's own fields are always named.
 MAX_NOT_CARRIED = 50
 _MORE_KEYS = "further keys (not named)"
+#: Not a version, but releases up to 0.127.0 stored it as it is: named, not rewritten.
+_EMPTY_SCHEMA_VERSION = "schema_version (empty: not a version, kept as it is)"
 
 
 class MigrationDivergenceError(Exception):
@@ -197,6 +200,7 @@ def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
     """Reconstruct a LineageEdge from a Parquet row dict."""
     capsule_run_id = str(row.get("capsule_run_id") or "")
     emitter = _parquet_json(row, "emitter")
+    version = row.get("schema_version")
     return LineageEdge(
         edge_id=str(row.get("edge_id", "")),
         edge_type=str(row.get("edge_type", "")),
@@ -204,7 +208,7 @@ def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
         target=with_artifact_run(_parquet_endpoint(row, "target"), capsule_run_id),
         confidence=str(row.get("confidence") or DEFAULT_CONFIDENCE),
         capsule_run_id=capsule_run_id,
-        schema_version=str(row.get("schema_version") or "0.1.0"),
+        schema_version="0.1.0" if version is None else str(version),
         created_at=str(row.get("created_at") or ""),
         direction=str(row.get("direction") or "source_to_target"),
         emitter=unknown_emitter() if emitter is None else emitter,
@@ -236,7 +240,7 @@ def _parse_lineage_jsonl(
     capsule_run_id: str,
     usage: dict[str, int] | None = None,
     not_carried: set[str] | None = None,
-    filled: set[str] | None = None,
+    stated: dict[str, set[str]] | None = None,
 ) -> tuple[list[LineageEdge], int]:
     """``(edges, skipped)`` for one ``lineage.jsonl``; *skipped* counts unusable lines.
 
@@ -246,8 +250,10 @@ def _parse_lineage_jsonl(
 
     *usage*, when given, receives the ``values`` scanned and the lines ``skipped``,
     also when the file is refused: the work was done either way. *not_carried*
-    receives the name of each field of a kept line that its edge does not hold, and
-    *filled* the ``edge_id`` of each whose ``capsule_run_id`` the line did not name.
+    receives the name of each field of a kept line that its edge does not hold or
+    holds with no valid value, and *stated* the ``edge_id`` of each kept line under
+    ``capsule_run_id``, ``source`` or ``target`` when the line names that capsule
+    itself (:func:`~novafabric.lineage.migration.validate.against_target`).
 
     Raises:
         ValueError: the lines together hold more than :data:`MAX_LINEAGE_VALUES`.
@@ -314,8 +320,14 @@ def _parse_lineage_jsonl(
                 edges.append(edge)
                 if not_carried is not None:
                     _note_uncarried(not_carried, uncarried_keys(record))
-                if filled is not None and not stated_run_id:
-                    filled.add(edge.edge_id)
+                    if not edge.schema_version:
+                        not_carried.add(_EMPTY_SCHEMA_VERSION)
+                if stated is not None:
+                    if stated_run_id:
+                        stated.setdefault("capsule_run_id", set()).add(edge.edge_id)
+                    for side in ("source", "target"):
+                        if artifact_run(record.get(side, {})):
+                            stated.setdefault(side, set()).add(edge.edge_id)
             except (
                 AttributeError, ValueError, KeyError, TypeError, RecursionError,
                 TooManyValuesError, TooDeepError, UnbalancedError,
@@ -356,7 +368,7 @@ def _read_capsule_lineage(
     capsule_run_id: str,
     usage: dict[str, int] | None = None,
     not_carried: set[str] | None = None,
-    filled: set[str] | None = None,
+    stated: dict[str, set[str]] | None = None,
 ) -> tuple[list[LineageEdge], int, bool]:
     """``(edges, skipped_lines, readable)`` for one capsule archive.
 
@@ -364,7 +376,7 @@ def _read_capsule_lineage(
     read — not the same as a capsule that has no lineage, which is readable with
     no edges. *usage*, when given, receives the ``bytes`` read, the ``values``
     scanned and the lines ``skipped``, also for a capsule that is then refused.
-    *not_carried* and *filled* are filled as in :func:`_parse_lineage_jsonl`.
+    *not_carried* and *stated* are filled as in :func:`_parse_lineage_jsonl`.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(capsule_bytes)) as zf:
@@ -383,7 +395,7 @@ def _read_capsule_lineage(
             raise ValueError(f"lineage.jsonl is larger than {MAX_LINEAGE_BYTES} bytes")
         if raw.count(b"\n") > MAX_LINEAGE_EDGES:
             raise ValueError(f"lineage.jsonl holds more than {MAX_LINEAGE_EDGES} lines")
-        edges, skipped = _parse_lineage_jsonl(raw, capsule_run_id, usage, not_carried, filled)
+        edges, skipped = _parse_lineage_jsonl(raw, capsule_run_id, usage, not_carried, stated)
     except zipfile.BadZipFile:
         log.warning(
             "Capsule %r is not a valid ZIP archive — skipping lineage extraction",
@@ -532,7 +544,7 @@ def migrate_from_ocs(
     skipped_lines = 0
     capsules_unreadable: list[str] = []
     not_carried: set[str] = set()
-    filled: set[str] = set()
+    stated: dict[str, set[str]] = {}
     keeps_records = _keeps_records(dest_store)
     loaded = kept_bytes = kept_values = 0
 
@@ -547,7 +559,8 @@ def migrate_from_ocs(
                 capsule_run_id=run_id,
                 usage=usage,
                 not_carried=not_carried,
-                filled=filled,
+                # Only a commit compares; a dry run has no limit on what it reads.
+                stated=stated if commit else None,
             )
             # A refused capsule returns no count; its usage still holds one.
             skipped_lines += usage.get("skipped", skipped)
@@ -590,7 +603,7 @@ def migrate_from_ocs(
             "not_carried": sorted(not_carried),
         }
 
-    all_edges, held = against_target(all_edges, dest_store, filled=filled)
+    all_edges, held = against_target(all_edges, dest_store, stated=stated)
     if unattributed_artifacts(all_edges):
         # The target's earlier record names no capsule, and a store keeps the first.
         not_carried.add("capsule_run_id")
@@ -684,6 +697,8 @@ def migrate(
                 raise ValueError(f"row {len(edges) + 1}: {exc} (nothing was written)") from exc
             edges.append(edge)
             _note_uncarried(not_carried, _parquet_uncarried(row))
+            if not edge.schema_version:
+                not_carried.add(_EMPTY_SCHEMA_VERSION)
             run_id_set.add(str(row.get("source_run_id", "")))
             run_id_set.add(str(row.get("target_run_id", "")))
 

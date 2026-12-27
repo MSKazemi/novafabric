@@ -91,6 +91,7 @@ prints `ok`.
 An edge whose `edge_id` the target already holds is compared and not written again, so it
 adds no node. A value of the wrong type in a text field (`null` included) is replaced by the
 default and named; a row whose `edge_id` or `edge_type` is not text refuses the file.
+An empty `schema_version` is not a version: it is kept as it is and named.
 `capsule_run_id` is named when an artifact's capsule is in neither the file nor the target:
 a line that names none cannot be attributed from a Parquet file, and equal paths of two runs
 are then one node.

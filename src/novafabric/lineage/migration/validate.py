@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -145,7 +145,7 @@ def first_per_edge_id(
     return list(first.values()), names
 
 
-def _artifact_run(node: dict[str, Any]) -> str:
+def artifact_run(node: dict[str, Any]) -> str:
     """The run an artifact endpoint is attributed to; empty when it names none."""
     artifact_ref = node.get("artifact_ref")
     if node.get("kind") != "artifact" or not isinstance(artifact_ref, dict):
@@ -155,7 +155,7 @@ def _artifact_run(node: dict[str, Any]) -> str:
 
 def _without_artifact_run(node: dict[str, Any]) -> dict[str, Any]:
     """*node* as it was before :func:`with_artifact_run` stamped it."""
-    if not _artifact_run(node):
+    if not artifact_run(node):
         return node
     artifact_ref = {k: v for k, v in node["artifact_ref"].items() if k != "capsule_run_id"}
     bare = {k: v for k, v in node.items() if k != "artifact_ref"}
@@ -180,17 +180,25 @@ def unattributed_artifacts(edges: Sequence[LineageEdge]) -> bool:
     return False
 
 
+#: What a migration from a capsule fills in: the line's capsule, and an artifact's.
+_FILLABLE = ("capsule_run_id", "source", "target")
+
+
 def _as_held(
-    edge: LineageEdge, stored: dict[str, Any], filled: bool, id_only: Collection[str]
+    edge: LineageEdge,
+    stored: dict[str, Any],
+    filled: Collection[str],
+    id_only: Collection[str],
 ) -> LineageEdge:
     """*edge* with what only one side could know taken from the record already stored.
 
     A line need not name its capsule. A migration from the capsule, and ``nova lineage
-    import``, fill it in; a Parquet file cannot. *filled* says that *edge* got its
-    capsule that way. A side in *id_only* comes from a file that holds its id and not
+    import``, fill it in; a Parquet file cannot. *filled* are the keys that *edge*
+    got that way and that no line with its ``edge_id`` states; a value some line
+    states is compared. A side in *id_only* comes from a file that holds its id and not
     what kind of node it is. Everything else stays as *edge* has it, to be compared.
     """
-    run_unknown = filled and not stored.get("capsule_run_id")
+    run_unknown = "capsule_run_id" in filled and not stored.get("capsule_run_id")
     changes: dict[str, Any] = {}
     for side in ("source", "target"):
         node, held = getattr(edge, side), stored.get(side)
@@ -201,8 +209,13 @@ def _as_held(
             if node.get("run_id") in ids:
                 changes[side] = held
         elif not edge.capsule_run_id:
-            changes[side] = with_artifact_run(node, _artifact_run(held))
-        elif run_unknown and not _artifact_run(held) and _artifact_run(node) == edge.capsule_run_id:
+            changes[side] = with_artifact_run(node, artifact_run(held))
+        elif (
+            run_unknown
+            and side in filled
+            and not artifact_run(held)
+            and artifact_run(node) == edge.capsule_run_id
+        ):
             changes[side] = _without_artifact_run(node)
     if not edge.capsule_run_id or run_unknown:
         changes["capsule_run_id"] = str(stored.get("capsule_run_id") or "")
@@ -213,16 +226,18 @@ def against_target(
     edges: Sequence[LineageEdge],
     target: AbstractLineageStore,
     *,
-    filled: Collection[str] = (),
+    stated: Mapping[str, Collection[str]] | None = None,
     id_only: Collection[str] = (),
 ) -> tuple[list[LineageEdge], set[str]]:
     """``(edges, held)``: what *target* holds already, read before anything is written.
 
     *held* are the ``edge_id`` values in the store. Writing such an edge again would
     keep the stored one and only add this one's nodes, which no edge then uses. Each
-    held edge is returned as :func:`_as_held` reads it. *filled* are the ``edge_id``
-    values whose capsule the line did not name. A target that cannot give records back
-    holds nothing as far as this can tell.
+    held edge is returned as :func:`_as_held` reads it. *stated* is given for edges
+    read from a capsule, where the rest was filled in from the capsule: for each of
+    ``capsule_run_id``, ``source`` and ``target``, the ``edge_id`` values for which a
+    line states the capsule itself. A target that cannot give records back holds
+    nothing as far as this can tell.
     """
     result: list[LineageEdge] = []
     held: set[str] = set()
@@ -235,7 +250,10 @@ def against_target(
             stored = records.get(edge.edge_id)
             if stored is not None:
                 held.add(edge.edge_id)
-                edge = _as_held(edge, stored, edge.edge_id in filled, id_only)
+                filled = () if stated is None else tuple(
+                    key for key in _FILLABLE if edge.edge_id not in stated.get(key, ())
+                )
+                edge = _as_held(edge, stored, filled, id_only)
             result.append(edge)
     return result, held
 

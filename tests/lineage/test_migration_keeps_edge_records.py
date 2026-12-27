@@ -22,7 +22,7 @@ from novafabric.lineage._importer import index_capsule_lineage
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LineageEdge
 from novafabric.lineage.backends.sqlite import SqliteLineageStore
-from novafabric.lineage.migration import validate
+from novafabric.lineage.migration import kit, validate
 from novafabric.lineage.migration.kit import (
     MigrationDivergenceError,
     migrate,
@@ -541,3 +541,108 @@ def test_a_run_id_that_is_a_list_skips_the_line(tmp_path: Path) -> None:
         run_ids=["r1"], commit=True,
     )
     assert (result["loaded"], result["skipped_lines"]) == (0, 1)
+
+
+# ── what a line states, against what a migration fills in ────────────────
+
+
+def _capsule(target: AbstractLineageStore, *records: dict[str, Any]) -> dict[str, Any]:
+    return migrate_from_ocs(_ocs(*records), "t", target, run_ids=["r1"], commit=True)
+
+
+@pytest.mark.parametrize("stated_first", [False, True])
+@pytest.mark.parametrize("edge_type", ["consumed", "depends_on"])
+def test_a_stated_capsule_is_compared_when_another_line_omits_it(
+    tmp_path: Path, stated_first: bool, edge_type: str
+) -> None:
+    omitted = _record(edge_type=edge_type, capsule_run_id=None)
+    lines = [_record(edge_type=edge_type), omitted]
+    if not stated_first:
+        lines.reverse()
+    target = SqliteLineageStore(db_path=tmp_path / "t.db")
+    _migrate(_parquet(tmp_path, omitted), target, commit=True)
+    with pytest.raises(MigrationDivergenceError, match="e1: capsule_run_id"):
+        _capsule(target, *lines)
+
+
+def test_two_lines_that_both_omit_the_capsule_do_not_diverge(tmp_path: Path) -> None:
+    record = _record(capsule_run_id=None)
+    target = SqliteLineageStore(db_path=tmp_path / "t.db")
+    _migrate(_parquet(tmp_path, record), target, commit=True)
+    result = _capsule(target, record, record)
+    assert (result["diverged"], result["not_carried"]) == (0, [])
+
+
+def _attributed_record(run_id: str | None) -> dict[str, Any]:
+    """An artifact line that names no capsule, or names it on the artifact ref only."""
+    record = _artifact_record()
+    if run_id is not None:
+        record["source"] = {
+            "kind": "artifact",
+            "artifact_ref": {"path": "out.txt", "capsule_run_id": run_id},
+        }
+    return record
+
+
+@pytest.mark.parametrize("also_omitted", [False, True])
+def test_a_capsule_stated_on_the_artifact_ref_alone_is_compared(
+    tmp_path: Path, also_omitted: bool
+) -> None:
+    target = SqliteLineageStore(db_path=tmp_path / "t.db")
+    _migrate(_parquet(tmp_path, _attributed_record(None)), target, commit=True)
+    lines = [_attributed_record("r1")]
+    if also_omitted:
+        lines.insert(0, _attributed_record(None))
+    with pytest.raises(MigrationDivergenceError, match="e1: .*source"):
+        _capsule(target, *lines)
+
+
+def test_an_artifact_capsule_the_target_holds_does_not_diverge(tmp_path: Path) -> None:
+    record = _attributed_record("r1")
+    db = tmp_path / "t.db"
+    target = SqliteLineageStore(db_path=db)
+    _migrate(_parquet(tmp_path, record), target, commit=True)
+    before = (_stored(db), _nodes(db))
+    assert _capsule(target, record)["diverged"] == 0
+    assert (_stored(db), _nodes(db)) == before
+
+
+@pytest.mark.parametrize("first", ["parquet", "capsule"])
+def test_an_empty_schema_version_is_kept_and_named_by_both_routes(
+    tmp_path: Path, first: str
+) -> None:
+    record = _record(schema_version="")
+    db = tmp_path / "t.db"
+    target = SqliteLineageStore(db_path=db)
+    routes = [
+        lambda: _migrate(_parquet(tmp_path, record), target, commit=True),
+        lambda: _capsule(target, record),
+    ]
+    if first == "capsule":
+        routes.reverse()
+    for route in routes:
+        result = route()
+        assert result["diverged"] == 0
+        assert result["not_carried"] == [
+            "schema_version (empty: not a version, kept as it is)"
+        ]
+    assert _stored(db)[0]["schema_version"] == ""
+
+
+@pytest.mark.parametrize("commit", [False, True])
+def test_only_a_commit_collects_what_the_lines_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commit: bool
+) -> None:
+    given: list[object] = []
+    read = kit._read_capsule_lineage
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        given.append(kwargs["stated"])
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(kit, "_read_capsule_lineage", spy)
+    migrate_from_ocs(
+        _ocs(_record()), "t", SqliteLineageStore(db_path=tmp_path / "t.db"),
+        run_ids=["r1"], commit=commit,
+    )
+    assert (given[0] is None) is not commit
