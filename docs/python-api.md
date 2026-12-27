@@ -151,6 +151,13 @@ wrote every call into `capsule_dir` itself, so a second call overwrote
   sealed**, and `metadata.finalization_error` names the failed step, e.g.
   `capture incomplete: env.lock: OSError`. Invalid *explicit* tagging arguments
   still raise before the function runs.
+- A library that raises while NovaFabric installs its hook (installing imports
+  the library) does not stop the call. That hook is left out and the others
+  still record; the warning `the <name> hook did not install` names the
+  exception type. The capsule then has `metadata.wire_capture:
+  scoped-truncated` and `capture-health.json` counts one dropped record for the
+  hook, however many calls were made. Framework adapters behave the same.
+  `KeyboardInterrupt`, `SystemExit` and a strict-mode refusal are still raised.
 - Thread-safe: each call writes to its own capsule directory.
 
 > The capsule this produces has the same shape as one produced by

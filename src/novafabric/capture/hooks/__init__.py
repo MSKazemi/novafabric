@@ -59,6 +59,10 @@ _layer_span_id = ""
 _plugin_writers: list[tuple[object, _lifecycle.LayerWriter]] = []
 #: True once the layer records less than it did: a plugin had to be removed from it.
 _layer_incomplete = False
+#: SDKs whose hook failed to install on this layer: every capture it serves lacks them.
+_failed_hooks: set[str] = set()
+#: SDKs whose failure was logged, once each: the layer is installed for every capture.
+_warned_hooks: set[str] = set()
 #: True in a child forked while another thread was installing or removing the layer.
 _fork_interrupted = False
 #: The thread installing or removing the layer right now, if any.
@@ -643,6 +647,8 @@ def install_all(
             else:
                 _install_thread_propagation()
                 _remove_plugins_holding_a_path()
+            for sdk_module in sorted(_failed_hooks):
+                _note_unpatched(sdk_module, capture)
         except BaseException:
             uninstall_all(token)
             raise
@@ -661,21 +667,33 @@ def _install_layer(parent_span_id: str) -> None:
 def _install_hooks(parent_span_id: str) -> None:
     writer: "CapsuleWriter" = _lifecycle.LayerWriter()  # type: ignore[assignment]
     for sdk_module, hook_module_path, hook_class_name in _BUILT_IN_HOOKS:
-        if not _is_sdk_available(sdk_module):
-            continue
+        # Installing imports the SDK, and a library can raise anything on import.
         try:
+            if not _is_sdk_available(sdk_module):
+                continue
             hook_module = importlib.import_module(hook_module_path)
             hook_cls = getattr(hook_module, hook_class_name)
-        except (ImportError, AttributeError):
-            # Defensive: if the hook module itself is broken (shouldn't
-            # happen with built-ins, but possible in dev), skip it
-            # rather than poison the rest of capture.
-            continue
-        hook = hook_cls(writer=writer, parent_span_id=parent_span_id)
-        _install_listed(hook)
+            _install_listed(hook_cls(writer=writer, parent_span_id=parent_span_id))
+        except ConcurrentCaptureRefused:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- only this library's recording is lost
+            _failed_hooks.add(sdk_module)
+            _warn_hook_failed(sdk_module, exc)
 
     _install_thread_propagation()
     _install_plugins(parent_span_id)
+
+
+def _warn_hook_failed(sdk_module: str, exc: Exception) -> None:
+    """Say, once per SDK, that its hook did not install. The type only, not the message."""
+    if sdk_module not in _warned_hooks:
+        _warned_hooks.add(sdk_module)
+        _log.warning(
+            "capture: the %s hook did not install (%s); the workload continues and "
+            "what that hook records is missing from the capsule",
+            sdk_module, type(exc).__name__,
+        )
+    _log.debug("capture: the %s hook did not install", sdk_module, exc_info=True)
 
 
 #: Per SDK a hook waits for: the capture whose record is missing if it is never patched.
@@ -834,12 +852,22 @@ def active_hooks() -> list[str]:
 
 
 def _install_listed(hook: Any) -> None:
-    """Install *hook*, listed first: a child forked half way can then take it off."""
+    """Install *hook*, listed first: a child forked half way can then take it off.
+
+    A hook that raises is uninstalled, so that nothing it patched before stays.
+    """
     _installed.append(hook)
     try:
         hook.install()
     except BaseException:
-        _installed.remove(hook)
+        try:
+            hook.uninstall()
+        except Exception as exc:  # noqa: BLE001 -- the install's own error is raised
+            _log.warning(
+                "capture: a half-installed hook did not uninstall (%s)", type(exc).__name__
+            )
+        finally:
+            _installed.remove(hook)
         raise
 
 
@@ -974,9 +1002,10 @@ def install_all_deferred(
         make = functools.partial(_make, hook_module_path, hook_class_name)
         if can_watch:
             _install_on_import(sdk_module, make, capture)
-        elif _is_sdk_available(sdk_module):
+        else:
             try:
-                _install_listed(make())
+                if _is_sdk_available(sdk_module):
+                    _install_listed(make())
             except Exception as exc:  # noqa: BLE001 -- the workload goes on without this hook
                 _note_unpatched(sdk_module, capture, exc)
 
@@ -1112,6 +1141,7 @@ def _remove_layer() -> None:
     _layer_changer = threading.get_ident()
     _deferred_layer = False
     _layer_incomplete = False
+    _failed_hooks.clear()
     _plugin_writers.clear()
     for hook in _installed:
         try:

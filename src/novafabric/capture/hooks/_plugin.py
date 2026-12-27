@@ -161,6 +161,13 @@ def install_discovered_plugins(
                 "novafabric: plugin '%s' install() raised (%s); skipping",
                 hook.info.name, exc,
             )
+            try:
+                instance.uninstall()  # take off whatever it patched before raising
+            except Exception as failure:  # noqa: BLE001
+                logger.warning(
+                    "novafabric: plugin '%s' uninstall() raised (%s)",
+                    hook.info.name, type(failure).__name__,
+                )
             continue
         installed.append(instance)
     return installed
