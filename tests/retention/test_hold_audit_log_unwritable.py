@@ -6,7 +6,9 @@ reported to the caller, who is not told that nothing happened.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -133,3 +135,63 @@ def test_the_commands_say_when_the_record_was_lost(
     code, said = _run("release", hold_id)
     assert code == 1 and "Released hold" in said and "not recorded" in said, said
     assert _active() == []
+
+
+def _fail_on(monkeypatch: pytest.MonkeyPatch, call: str, target: Path) -> None:
+    """Make ``os.<call>`` fail for the file at *target* and for no other file."""
+    real = getattr(os, call)
+
+    def failing(fd: int, *args: Any) -> Any:
+        try:
+            same = os.path.samestat(os.fstat(fd), os.stat(target))
+        except OSError:
+            same = False
+        if same:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(fd, *args)
+
+    monkeypatch.setattr(os, call, failing)
+
+
+@pytest.mark.parametrize("call", ["write", "fsync"])
+def test_an_audit_log_that_fails_late_is_reported_for_both_changes(
+    log: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    hs.place_hold("r", "exam", actor="tester")  # the log exists from here on
+    _fail_on(monkeypatch, call, log)
+    said: list[str] = []
+    record = hs.place_hold("s", "exam", actor="tester", not_recorded=said.append)
+    assert _active("s") == [record.hold_id]
+    assert hs.release_hold(record.hold_id, actor="tester", not_recorded=said.append) == ["s"]
+    assert _active("s") == []
+    assert [m.split()[0] for m in said] == ["hold.create", "hold.release"]
+    assert all("not recorded" in m for m in said)
+
+
+def _recorded(log: Path, event: str) -> list[str]:
+    return [e.details["hold_id"] for e in AuditLog(log).query() if e.event_type.value == event]
+
+
+def test_a_hold_in_the_ledger_is_recorded_when_the_ledger_fsync_fails(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = hs.place_hold("r", "exam", actor="tester").hold_id
+    _fail_on(monkeypatch, "fsync", tmp_path / "home" / "registries" / "r" / hs.HOLDS_FILENAME)
+    with pytest.raises(OSError, match="No space"):
+        hs.place_hold("r", "second", actor="tester")
+    active = _active()
+    assert len(active) == 2 and first in active  # it protects, although the call failed
+    assert sorted(_recorded(log, "hold.create")) == sorted(active)
+
+
+def test_a_hold_in_the_ledger_is_reported_when_fsync_and_the_record_both_fail(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hs.place_hold("r", "exam", actor="tester")
+    _lose_appends(monkeypatch)
+    _fail_on(monkeypatch, "fsync", tmp_path / "home" / "registries" / "r" / hs.HOLDS_FILENAME)
+    said: list[str] = []
+    with pytest.raises(OSError, match="No space"):
+        hs.place_hold("r", "second", actor="tester", not_recorded=said.append)
+    [message] = said
+    assert "hold.create" in message and "not recorded" in message

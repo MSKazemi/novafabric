@@ -5346,7 +5346,8 @@ which means nothing is stated, not that nothing was missed. The report is not si
 add `--mlflow-run`.
 
 **Comparison with an MLflow run** (`--coverage --mlflow-run ID --mlflow-uri URI`, experimental;
-tested with stand-in clients, and from the source tree against one MLflow 3.19.0 server). Adds an `mlflow` object to the report,
+tested with stand-in clients, and from the source tree against one MLflow 3.19.0 server). A Databricks `--mlflow-uri` is
+[refused](integrations/mlflow.md#redirects-are-not-followed), exit `2`. Adds an `mlflow` object to the report,
 with one entry per item:
 
 ```bash
@@ -13460,7 +13461,9 @@ Options:
 
 <a id="hold-audit-log"></a>The audit log is checked before a hold is placed or released. When it takes no entry, nothing
 changes and the command exits 1. When the entry is lost after the change, the command says that the
-change was done and not recorded, and exits 1: do not repeat it.
+change was done and not recorded, and exits 1: do not repeat it. A `place` that fails after the
+hold reached the ledger (the ledger could not be flushed to disk) leaves the hold in effect, and it
+is still recorded in the audit log: run `nova hold list` before you place it again.
 
 Holds are stored in **one store shared with the `/api/holds` routes**:
 `$NOVAFABRIC_HOME/registries/<registry>/holds.jsonl` (append-only; release stamps

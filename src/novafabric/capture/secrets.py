@@ -1195,6 +1195,38 @@ def _mask_password_field(
     return _replacement(rule_id, strategy_for(rule_id), value)
 
 
+def _mask_named_lines(
+    value: Any, strategy_for: Callable[[str], str], masked: list[tuple[str, str]]
+) -> Any:
+    """*value* with each string masked that the line ``key: value`` still names as a secret.
+
+    Redacted one string at a time, a value with a space or a quote in it never meets its key
+    name. :meth:`SecretScannerV0.assert_manifest_clean` reads the serialized text, where the two
+    stand together, and refuses to seal. Appends ``(rule_id, secret)`` to *masked*.
+    """
+    from novafabric import _fast_yaml  # noqa: PLC0415
+
+    if isinstance(value, list):
+        return [_mask_named_lines(v, strategy_for, masked) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out: dict[Any, Any] = {}
+    for key, item in value.items():
+        rules = (
+            scan_text_rule_ids(_fast_yaml.dump({key: item}))
+            if isinstance(key, str) and isinstance(item, str)
+            else []
+        )
+        if not rules:
+            out[key] = _mask_named_lines(item, strategy_for, masked)
+            continue
+        # A value that only its key names was chosen by a person: never a plain digest of it.
+        rule_id = next((r for r in rules if r in _GUESSABLE_RULES), "named-secret-value")
+        masked.append((rule_id, item))
+        out[key] = _replacement(rule_id, strategy_for(rule_id), item)
+    return out
+
+
 def _redact_strings(
     value: Any, *, anchored_only: bool = False, name: str | None = None,
     without: frozenset[str] = frozenset(),
@@ -3604,6 +3636,18 @@ class SecretScannerV0:
 
         redacted = _walk(manifest)
         after = _fast_yaml.dump(redacted)
+        if scan_text_rule_ids(after):  # the last gate would refuse this and leave it unsealed
+            masked: list[tuple[str, str]] = []
+            redacted = _mask_named_lines(redacted, self._strategy_for, masked)
+            after = _fast_yaml.dump(redacted)
+            # The text findings above normally name these; without one the digest would stay.
+            if not _holds_chosen_value(findings):
+                for rule_id, secret in masked:
+                    findings.append(self._finding(
+                        {"id": rule_id, "severity": rule_severity(rule_id)},
+                        "capsule-yaml", "capsule.yaml", max(before.find(secret), 0), secret,
+                        self._strategy_for(rule_id),
+                    ))
         target = self._target(
             "capsule-yaml", "capsule.yaml",
             bytes_scanned=len(before.encode()),

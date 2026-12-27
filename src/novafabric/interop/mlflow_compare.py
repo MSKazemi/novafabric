@@ -69,6 +69,7 @@ from novafabric.interop.mlflow_link import (
     _default_client,
     _describe_source,
     _quiet_mlflow,
+    _refuse_databricks,
 )
 from novafabric.interop.mlflow_registry import _failure
 from novafabric.interop.mlflow_sync import _VIEW_ALL, TAG_SYNC_RECORD_ID
@@ -377,13 +378,14 @@ def compare_run(
 
     Raises:
         MlflowLinkError: bad run id, unusable capsule or invalid seal, no destination, or
-            ``mlflow`` not installed or rejecting ``tracking_uri``, or a client of another
-            address.
+            ``mlflow`` not installed or rejecting ``tracking_uri``, a client of another
+            address, or a Databricks tracking URI.
     """
     if not _ID_RE.fullmatch(mlflow_run_id):
         raise MlflowLinkError(f"not an MLflow run id: {mlflow_run_id[:64]!r}")
     directory = Path(capsule_dir)
     capsule_run_id, digest, _, manifest = _capsule_identity(directory)
+    _refuse_databricks(client, tracking_uri)  # before a client of it exists
     dial = tracking_uri if client is None else None
     if client is None:
         if tracking_uri is None:

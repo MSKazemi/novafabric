@@ -332,6 +332,7 @@ crossed the network unencrypted when the redirect arrives.
 or `databricks://profile` tracking URI, dry runs included, and all three do so for a client whose
 `tracking_uri` is one: MLflow can send those requests with the Databricks SDK, which may follow
 redirects whatever NovaFabric sets. These functions have not been tested against Databricks.
+`compare_run` (`--mlflow-run`) and the [model registry calls](mlflow-registry.md) refuse it too.
 **A wrapper around a client is recognised only if it has that `tracking_uri` attribute.** Do not
 pass a Databricks client in a wrapper without it: redirects may then be followed.
 

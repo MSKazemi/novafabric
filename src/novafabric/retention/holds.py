@@ -956,23 +956,29 @@ def place_hold(
         source=canonical_holds_root() / registry / HOLDS_FILENAME,
     )
     reg_dir = record.source.parent
-    with _audit_room("no hold was placed"), _ledger_lock(reg_dir):
-        # A torn last line is ended first: glued to it, this hold would be lost.
-        with record.source.open("a+b") as f:
-            line = (json.dumps(record.as_dict()) + "\n").encode("utf-8")
-            append_line(f, line, name=record.source.name)
-            os.fsync(f.fileno())
-    _audit(
-        "hold.create",
-        actor=actor,
-        registry=registry,
-        hold_id=record.hold_id,
-        not_recorded=not_recorded,
-        reason=reason,
-        duration_days=duration_days,
-    )
-    if notice:
-        warn(notice)
+    written = False
+    try:
+        with _audit_room("no hold was placed"), _ledger_lock(reg_dir):
+            # A torn last line is ended first: glued to it, this hold would be lost.
+            with record.source.open("a+b") as f:
+                line = (json.dumps(record.as_dict()) + "\n").encode("utf-8")
+                append_line(f, line, name=record.source.name)
+                written = True
+                os.fsync(f.fileno())
+    finally:
+        # A line in the ledger is in effect even when a later step fails, so it is recorded.
+        if written:
+            _audit(
+                "hold.create",
+                actor=actor,
+                registry=registry,
+                hold_id=record.hold_id,
+                not_recorded=not_recorded,
+                reason=reason,
+                duration_days=duration_days,
+            )
+            if notice:
+                warn(notice)
     return record
 
 

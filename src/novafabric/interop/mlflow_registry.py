@@ -36,7 +36,8 @@ signs a separate statement about one instead.
 The registry is only the one the caller names: ``MLFLOW_TRACKING_URI`` and
 ``MLFLOW_REGISTRY_URI`` are not consulted, and no redirect is followed. One address can
 serve several MLflow workspaces; the one that ``MLFLOW_WORKSPACE`` or
-``mlflow.set_workspace`` chose is recorded. ``mlflow`` is an optional import.
+``mlflow.set_workspace`` chose is recorded. A Databricks registry URI is refused, because a
+redirect cannot be stopped there. ``mlflow`` is an optional import.
 """
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ from novafabric.interop.mlflow_link import (
     _default_client,
     _describe_source,
     _quiet_mlflow,
+    _refuse_databricks,
 )
 from novafabric.interop.mlflow_sync import _FINAL_STATUSES
 from novafabric.provenance.model_provenance import (
@@ -127,11 +129,14 @@ def _client(
     """The client to ask, and the registry it asks as it may be recorded."""
     if client is not None:
         own = getattr(client, "_registry_uri", None)  # MLflow has no public name for it
+        # A wrapper may say only where it tracks; MLflow's own client says both.
+        _refuse_databricks(None, own if own is not None else getattr(client, "tracking_uri", None))
         if registry_uri is not None and own != registry_uri:
             raise MlflowLinkError("the client does not say that it reads this registry_uri")
         return client, _registry_source(own)
     if registry_uri is None:
         raise MlflowLinkError("name the registry: give a registry_uri or a client")
+    _refuse_databricks(None, registry_uri)  # before a client of it exists
     source = _registry_source(registry_uri)
     made: Any = _default_client(registry_uri, registry_uri=registry_uri)
     return made, source
@@ -222,8 +227,9 @@ def read_registered_model(
     run and load the model by the version in the answer.
 
     Raises:
-        MlflowLinkError: bad arguments, no destination, ``mlflow`` not installed, or no
-            usable answer from the registry. Nothing is assumed in its place.
+        MlflowLinkError: bad arguments, no destination, a Databricks registry URI,
+            ``mlflow`` not installed, or no usable answer from the registry. Nothing is
+            assumed in its place.
     """
     if (version is None) == (alias is None):
         raise MlflowLinkError("give exactly one of version and alias")
@@ -369,7 +375,8 @@ def check_registered_model(
     and everything about it is ``unreadable``. See the module docstring on ``same``.
 
     Raises:
-        MlflowLinkError: no destination, or ``mlflow`` not installed.
+        MlflowLinkError: no destination, a Databricks registry URI, or ``mlflow`` not
+            installed.
     """
     registry, source = _client(registry_uri, client)
     if source is None or source != ref.registry_source:

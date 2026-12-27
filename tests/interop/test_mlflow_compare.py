@@ -550,7 +550,6 @@ def test_a_timeout_the_operator_set_is_used(capsule: Path, monkeypatch: pytest.M
         ("http://h.example", {"http_proxy": "http://proxy:3128"}, 0),
         ("https://h.example", {"all_proxy": "http://proxy:3128"}, 0),
         ("http://h.example", {"http_proxy": "http://proxy:3128", "no_proxy": "h.example"}, 1),
-        ("databricks", {}, 0),
         ("file:./mlruns", {}, 0),
     ],
 )

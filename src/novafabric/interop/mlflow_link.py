@@ -269,13 +269,15 @@ def _refuse_databricks(client: object, tracking_uri: str | None) -> None:
     target = tracking_uri if client is None else getattr(client, "tracking_uri", None)
     if not isinstance(target, str):
         return
+    # A Unity Catalog address names its server after ``uc:``.
+    address = target[3:] if target.lower().startswith("uc:") else target
     try:
-        scheme = urlsplit(target).scheme
+        scheme = urlsplit(address).scheme
     except ValueError:  # malformed: MLflow refuses it
         scheme = ""
-    if scheme.startswith("databricks") or target.startswith("databricks"):
+    if scheme.startswith("databricks") or address.startswith("databricks"):
         raise MlflowLinkError(
-            "a Databricks tracking URI is refused: MLflow can send its requests with the "
+            "a Databricks tracking or registry URI is refused: MLflow can send requests with the "
             "Databricks SDK, which may follow redirects whatever NovaFabric sets"
         )
 
