@@ -287,7 +287,8 @@ def replay_cmd(
                      responses are to each other (0.0-1.0). Bounded: at most
                      50000 pairs (316 responses with text), 180 s, and no
                      response over 10000 characters; past a limit there is no
-                     score and it exits 1
+                     score and it exits 1. With fewer than 2 responses, or
+                     none with text, there is no score either (exit 0)
       exact        — does not re-run: reports whether a byte-exact re-run is
                      possible (deterministic env.lock, seeds, no schema drift)
       intervention — experimental: substitute one captured event per an

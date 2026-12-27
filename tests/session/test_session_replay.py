@@ -450,3 +450,23 @@ def test_a_semantic_turn_with_nothing_to_compare_is_not_reproduced(
     assert "turn 0 not compared: fewer than 2" in (result.notes or "")
     assert "turn 1 not compared: fewer than 2" in (result.notes or "")
     _validator().validate(result.to_json_dict())
+
+
+def test_a_semantic_turn_of_responses_without_text_is_not_reproduced(tmp_path: Path) -> None:
+    sid, session_root, caps, replays = build_session(tmp_path, {RUN_1: None})
+    calls = [
+        {"gen_ai.response.choices": [{"message": {
+            "content": None, "tool_calls": [{"function": {"name": name}}]}}]}
+        for name in ("delete", "read")
+    ]
+    (caps / RUN_1 / "model-calls.jsonl").write_text(
+        "".join(json.dumps(call) + "\n" for call in calls)
+    )
+
+    result = replay_session(
+        sid, mode="semantic", root=session_root, capsule_base=caps, base_dir=replays
+    )
+
+    assert [t.status for t in result.turns] == ["skipped"]
+    assert result.whole_session_verdict == "partial"
+    assert "none of the 2 model responses has text" in (result.notes or "")

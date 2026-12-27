@@ -62,7 +62,42 @@ def test_a_long_response_with_no_pair_is_not_reported_as_compared(
     assert result.reason is not None
     assert "1 of 1 responses with text are longer than 4 characters" in result.reason
     assert "no text was compared" in result.reason
-    assert "were compared" not in result.reason
+    assert "were compared only" not in result.reason
+    assert "1 of them were in no compared pair" in result.reason
+
+
+def test_a_long_response_left_out_by_a_limit_is_not_reported_as_compared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_semantic, "MAX_CHARS", 4)
+    monkeypatch.setattr(_semantic, "MAX_PAIRS", 1)
+    result = compare_responses(["long-one", "long-two", "long-three"])
+    assert result.reason is not None
+    assert "3 of 3 responses with text are longer than 4 characters" in result.reason
+    assert "1 of them were in no compared pair" in result.reason
+    assert "were compared only" not in result.reason
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_responses_that_all_lack_text_get_no_score(count: int) -> None:
+    result = compare_responses([""] * count)
+    assert (result.score, result.incomplete) == (None, False)
+    assert result.reason is not None
+    assert f"none of the {count} model responses has text" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("texts", "score"), [(["", "abc"], 0.0), (["", "", "abc"], 0.3333)]
+)
+def test_a_response_without_text_still_counts_against_one_with_text(
+    texts: list[str], score: float
+) -> None:
+    assert compare_responses(texts).score == score
+
+
+def test_one_response_without_text_is_not_called_one_with_text() -> None:
+    reason = compare_responses([""]).reason or ""
+    assert "fewer than 2 model responses (1)" in reason
 
 
 def test_empty_responses_do_not_count_toward_the_pair_limit(

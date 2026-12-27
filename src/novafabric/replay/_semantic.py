@@ -7,6 +7,7 @@ measured only part of the run: it gets no score, only a statement of what was co
 
 A pair with an empty response (a turn that only calls tools) needs no comparison, so it
 counts toward neither the pair limit nor the time: it is 1.0 when both are empty, else 0.0.
+When every response is empty, no text can be compared and there is no score.
 """
 
 from __future__ import annotations
@@ -51,10 +52,16 @@ def compare_responses(texts: list[str]) -> Similarity:
         # A score needs two responses to compare. 1.0 here was a perfect
         # score built from no data (review replay-lineage-registry-09).
         return Similarity(None, (
-            f"fewer than 2 model responses with text ({len(texts)}); "
+            f"fewer than 2 model responses ({len(texts)}); "
             "there is nothing to compare, so no similarity score"
         ))
     filled = [text for text in texts if text]
+    if not filled:
+        # Equal empty strings would average 1.0 whatever the turns did.
+        return Similarity(None, (
+            f"none of the {len(texts)} model responses has text, "
+            "so no text was compared and there is no similarity score"
+        ))
     empty = len(texts) - len(filled)
     total = len(filled) * (len(filled) - 1) // 2
     pairs: Iterable[tuple[int, int]]
@@ -66,14 +73,20 @@ def compare_responses(texts: list[str]) -> Similarity:
 
     deadline = time.monotonic() + TIME_LIMIT_SECONDS
     ratios: list[float] = []
+    compared: set[int] = set()
     for i, j in pairs:
         if time.monotonic() >= deadline:
             break
         ratios.append(difflib.SequenceMatcher(
             None, filled[i][:MAX_CHARS], filled[j][:MAX_CHARS]
         ).ratio())
+        compared.update((i, j))
 
     long_texts = sum(len(text) > MAX_CHARS for text in filled)
+    # A limit, or having no other response with text, can leave one in no pair.
+    unpaired = sum(
+        len(text) > MAX_CHARS and k not in compared for k, text in enumerate(filled)
+    )
     cut = []
     if len(ratios) < total:
         limit = (
@@ -88,8 +101,9 @@ def compare_responses(texts: list[str]) -> Similarity:
             f"{long_texts} of {len(filled)} responses with text are longer than "
             f"{MAX_CHARS} characters"
             + (
-                f" and were compared only on their first {MAX_CHARS}" if ratios
-                else ", the most that is compared of one response"
+                f" and were compared only on their first {MAX_CHARS}" if not unpaired
+                else f", the most that is compared of one response, and {unpaired} of "
+                "them were in no compared pair"
             )
         )
     if not cut:
